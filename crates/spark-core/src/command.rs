@@ -168,7 +168,7 @@ impl fmt::Display for CommandError {
             CommandError::NoSuchComponent { node, component } => write!(f, "node '{node}' has no '{component}' component"),
             CommandError::RequiredComponent { component } => write!(f, "'{component}' is always present and cannot be removed"),
             CommandError::Cycle { node, parent } => write!(f, "cannot move '{node}' under '{parent}': it would become its own ancestor"),
-            CommandError::Reflect(e) => write!(f, "{e:?}"),
+            CommandError::Reflect(e) => write!(f, "{e}"),
             CommandError::Invalid(s) => f.write_str(s),
         }
     }

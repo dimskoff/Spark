@@ -21,6 +21,9 @@ gui = []
 [dependencies]
 spark-project.workspace = true
 spark-devtools.workspace = true
+# The scene editor: `.scene` / `.prefab` files, and the component registry the inspector is built from.
+spark-scene.workspace = true
+spark-reflect.workspace = true
 # The viewport panel runs the game in-process and draws it on egui's GPU device.
 engine = { package = "spark", path = "../spark" }
 # Same wgpu (30) / winit (0.30) as the engine: the viewport shares egui's GPU device (zero-copy).

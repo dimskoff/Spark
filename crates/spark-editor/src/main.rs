@@ -27,6 +27,8 @@ mod logcap;
 #[allow(unsafe_code)] // Win32 cursor calls, see the SAFETY comments
 mod os;
 mod process;
+#[allow(dead_code)] // until the panels are wired into the workspace
+mod scene;
 mod settings;
 mod syntax;
 mod theme;

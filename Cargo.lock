@@ -4143,6 +4143,8 @@ dependencies = [
  "spark",
  "spark-devtools",
  "spark-project",
+ "spark-reflect",
+ "spark-scene",
  "sys-locale",
  "toml",
  "trash",
