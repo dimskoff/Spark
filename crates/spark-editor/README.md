@@ -1,7 +1,30 @@
 # Spark Editor
 
-Project manager, code editor, game runner and live debugger for Spark games (egui / eframe).
-It is **not** a scene editor: a Spark game is plain code and stays that way.
+Scene editor, project manager, code editor, game runner and live debugger for Spark games (egui / eframe).
+A game can be all code, or keep its levels in `.scene` / `.prefab` files that you build here with the mouse.
+
+![Scene editor](../../docs/editor/scene-editor.png)
+
+## Scene editor
+
+Open any `.scene` / `.prefab` from the Project panel (a project opens `scenes/main.scene` by itself; new games made
+in the editor start from `spark new --template scene`).
+
+- **Hierarchy**: create (+ / right click), rename (F2), duplicate (Ctrl+D), delete (Del), drag to reparent or
+  reorder, Ctrl / Shift multi-select, search. Drop a `.prefab` from the Project panel to place an instance.
+- **Scene view**: the document drawn by the engine. Click to select, W / E / R move / rotate / scale gizmos
+  (World / Local, snapping), Q select, F frame, RMB + WASD fly, MMB pan, drop prefabs on the ground.
+- **Inspector**: generated from the component registry: every field of transform, mesh, material, body, light,
+  camera, script (props too) with ranges and units; add / remove components; nothing selected = the environment.
+- **Undo / redo** for every edit (Ctrl+Z / Ctrl+Y; a gizmo drag is one step), **Ctrl+S** writes the canonical
+  file (the same bytes `scene.save` and `spark mcp` would write), a `*` marks unsaved changes.
+- **Live**: while the game runs (F5), every edit and undo is also sent to it as a devtools command.
+
+Every action is a `spark_core::Command` through one `History` (`src/scene/document.rs`): the same commands an AI
+agent sends over `spark mcp scene_apply`.
+
+Scenario (checked on Linux, Xvfb + lavapipe): new project -> the scene opens -> click the crate -> drag the X arrow
+-> Ctrl+S (file updated) -> Del -> Ctrl+S (node gone) -> Ctrl+Z -> Ctrl+S (node back) -> `spark check` / `spark test` pass.
 
 ```
 spark-editor               welcome screen: recent projects, new game, open folder
@@ -25,6 +48,7 @@ The editor runs games with the `spark` that started it (`SPARK_EXE`).
 | `app` | screens (welcome / workspace), settings, global window state |
 | `welcome` | project manager: recent projects, new project, open, settings |
 | `workspace/` | an open game: dockable panels - explorer, documents (code editor), console, problems, game / debugger, assets (previews), viewport |
+| `scene/` | the scene editor: `document` (world + history + selection + files), `gizmo` (math), `hierarchy`, `inspector`, `view`, `live` |
 | `process` | child processes: the game (`spark --devtools ADDR`), `spark check`, `spark build` |
 | `logcap` | the logger; copies engine messages of the in-editor game to the console |
 | `i18n` + `locales/*.toml` | every UI string (English and Russian) |

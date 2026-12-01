@@ -228,6 +228,7 @@ impl SceneDocument {
         &self.root
     }
 
+    #[allow(dead_code)] // document API (tests, upcoming panels)
     pub fn kind(&self) -> FileKind {
         self.kind
     }
@@ -248,6 +249,7 @@ impl SceneDocument {
     }
 
     /// Changes whenever the world was edited (panels cache by it).
+    #[allow(dead_code)] // document API (tests, upcoming panels)
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -259,7 +261,7 @@ impl SceneDocument {
     // ------------------------------------------------------------------ saving
 
     /// The text of the file for the current state, and what cannot be represented in it (warnings).
-    pub fn to_text(&mut self) -> Result<(String, Vec<String>), String> {
+    pub fn file_text(&mut self) -> Result<(String, Vec<String>), String> {
         let mut captured = capture(&mut self.world);
         captured.kind = self.kind;
         captured.name = self.name.clone();
@@ -281,7 +283,7 @@ impl SceneDocument {
 
     /// Writes the file (through a temporary file and a rename: a crash leaves the old file or the new one).
     pub fn save(&mut self) -> Result<(), String> {
-        let (text, warnings) = self.to_text()?;
+        let (text, warnings) = self.file_text()?;
         write_atomic(&self.path, &text)?;
         self.warnings = warnings;
         self.history.seal();
@@ -290,6 +292,7 @@ impl SceneDocument {
     }
 
     /// Saves under another name; the document continues as that file.
+    #[allow(dead_code)] // document API (tests, upcoming panels)
     pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
         let (old_path, old_kind) = (self.path.clone(), self.kind);
         self.path = path.to_path_buf();
@@ -434,6 +437,7 @@ impl SceneDocument {
         self.selection = ids;
     }
 
+    #[allow(dead_code)] // document API (tests, upcoming panels)
     pub fn set_selection(&mut self, ids: Vec<NodeId>) {
         let world = &self.world;
         let mut seen = HashSet::new();
@@ -998,7 +1002,7 @@ mod tests {
         let mut again = SceneDocument::open(&game.0, &path).unwrap();
         assert!(!again.is_dirty() && again.warnings.is_empty(), "{:?}", again.warnings);
         assert_eq!(names(&again), "Plane Cube(Spot Light) Crate Camera");
-        assert_eq!(again.to_text().unwrap().0, text, "open -> save gives the same bytes");
+        assert_eq!(again.file_text().unwrap().0, text, "open -> save gives the same bytes");
         assert_eq!(again.world.scene.sun.intensity, 2.0);
     }
 
@@ -1164,7 +1168,7 @@ mod tests {
         let copy = doc.duplicate(std::slice::from_ref(&door)).unwrap()[0].clone();
         assert_eq!(names(&doc), "Door(Leaf) Door 2(Leaf)");
         assert_eq!(doc.prefab_role(&copy), Some(PrefabRole::Root("prefabs/door.prefab".into())), "a copy is an instance too");
-        let (text, warnings) = doc.to_text().unwrap();
+        let (text, warnings) = doc.file_text().unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(text.matches("prefab = \"prefabs/door.prefab\"").count(), 2, "{text}");
         assert_eq!(text.matches("\"leaf/material.color\" = \"#0000ff\"").count(), 2, "the override was copied: {text}");
@@ -1178,7 +1182,7 @@ mod tests {
         doc.redo().unwrap();
         doc.redo().unwrap();
         doc.redo().unwrap();
-        assert_eq!(doc.to_text().unwrap().0, text, "the registration of the instances survives undo / redo");
+        assert_eq!(doc.file_text().unwrap().0, text, "the registration of the instances survives undo / redo");
 
         doc.save().unwrap();
         let again = SceneDocument::open(&game.0, &path).unwrap();
@@ -1201,7 +1205,7 @@ mod tests {
         let path = game.path("prefabs/door.prefab");
         let mut doc = SceneDocument::open(&game.0, &path).unwrap();
         assert_eq!(doc.kind(), FileKind::Prefab);
-        assert_eq!(doc.to_text().unwrap().0, text, "the comment and the header name survive");
+        assert_eq!(doc.file_text().unwrap().0, text, "the comment and the header name survive");
         let root = doc.roots()[0].clone();
         doc.create(&NewNode::PointLight, Some(&root), Vec3::Y).unwrap();
         doc.save().unwrap();

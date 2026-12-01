@@ -39,6 +39,10 @@ pub enum SessionEvent {
     ScriptError(Option<String>),
     GameExited,
     BuildDone(bool),
+    /// The script of one object failed in the running game (node id, message); the game goes on.
+    ObjectScriptFailed(String, String),
+    /// The game (re)started its scripts: earlier object failures are history.
+    GameConnected,
 }
 
 struct Hello {
@@ -55,6 +59,8 @@ pub struct GameSession {
     server: Option<Server>,
     link: Option<Link<EditorCommand, GameMessage>>,
     hello: Option<Hello>,
+    /// Devtools protocol the connected game speaks.
+    protocol: u32,
     stats: Option<Stats>,
     frame_ms: VecDeque<f32>,
     scene: Option<SceneSnapshot>,
@@ -66,6 +72,8 @@ pub struct GameSession {
     restart: Option<PathBuf>,
     selected: Option<u32>,
     scene_filter: String,
+    /// Number of the next `EditorCommand::Command` (answers carry it back).
+    next_request: u64,
 }
 
 impl GameSession {
@@ -78,6 +86,7 @@ impl GameSession {
             server: None,
             link: None,
             hello: None,
+            protocol: 0,
             stats: None,
             frame_ms: VecDeque::new(),
             scene: None,
@@ -88,7 +97,20 @@ impl GameSession {
             restart: None,
             selected: None,
             scene_filter: String::new(),
+            next_request: 0,
         }
+    }
+
+    /// The running game takes commands (devtools protocol 4 or newer): edits of the scene document can follow live.
+    pub fn takes_commands(&self) -> bool {
+        self.link.as_ref().is_some_and(Link::is_alive) && self.protocol >= 4
+    }
+
+    /// Sends one command (JSON form of `spark_devtools::command_json`) to the running game. A command the game
+    /// cannot apply (a node that only exists in the editor) is answered with an error, which is only logged.
+    pub fn send_command(&mut self, json: serde_json::Value) {
+        self.next_request += 1;
+        self.send(EditorCommand::Command { request: self.next_request, json });
     }
 
     pub fn state(&self) -> GameState {
@@ -249,8 +271,10 @@ impl GameSession {
                             tf("game.connected", &[("engine", &h.engine), ("gpu", &h.gpu)]),
                             clock,
                         ));
+                        self.protocol = h.protocol;
                         self.hello = Some(Hello { engine: h.engine, gpu: h.gpu, pid: h.pid });
                         self.link = Some(link);
+                        events.push(SessionEvent::GameConnected);
                         self.server = None;
                         break;
                     }
@@ -283,10 +307,9 @@ impl GameSession {
                     }
                     GameMessage::Scene(scene) => self.scene = Some(scene),
                     GameMessage::Paused { paused } => self.paused = paused,
-                    // One object's script failed; the game runs on. The text is in the game's console; the marker on
-                    // the node comes with the inspector work.
+                    // One object's script failed; the game runs on. The hierarchy marks the node.
                     GameMessage::ScriptError { message, node_id: Some(node) } => {
-                        log::warn!("object script failed (node {node}): {}", message.unwrap_or_default());
+                        events.push(SessionEvent::ObjectScriptFailed(node, message.unwrap_or_default()));
                     }
                     GameMessage::ScriptError { message, node_id: None } => {
                         if message != self.script_error {
@@ -294,8 +317,17 @@ impl GameSession {
                             events.push(SessionEvent::ScriptError(message));
                         }
                     }
-                    // Answers to EditorCommand::Command (protocol 4): the editor still edits through SetObject.
-                    GameMessage::CommandResult(_) | GameMessage::Bye => {}
+                    // Answers to the live edits of the scene document. A rejected one is not a problem of the
+                    // document (the game may not have that node): it is only logged.
+                    GameMessage::CommandResult(r) => {
+                        if let Some(e) = r.error {
+                            log::debug!("live edit not applied by the game: {} ({})", e.message, e.code);
+                        }
+                    }
+                    GameMessage::Bye => {}
+                    // Messages of newer protocols this editor does not use.
+                    #[allow(unreachable_patterns)]
+                    _ => {}
                 }
             }
             if !alive {

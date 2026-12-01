@@ -119,10 +119,10 @@ impl Gizmo {
                 if tool == Tool::Move {
                     for axis in 0..3 {
                         let corners = self.plane_corners(axis).map(project);
-                        if let [Some(a), Some(b), Some(c), Some(d)] = corners {
-                            if in_quad(mouse, [a, b, c, d]) {
-                                return Some(Handle::Plane(axis));
-                            }
+                        if let [Some(a), Some(b), Some(c), Some(d)] = corners
+                            && in_quad(mouse, [a, b, c, d])
+                        {
+                            return Some(Handle::Plane(axis));
                         }
                     }
                 }

@@ -89,6 +89,13 @@ read the entries below for your old version and the new one, fix the code, then 
   next to the exe or inside the pack before); dev runs still write `error.log` next to `main.luau`. The error screen and the
   crash dialog show the real path. `spark_core::paths` holds the shared per-user folders.
 ### Added
+- **Spark Editor is a scene editor** (stage D): Hierarchy, Scene view with move / rotate / scale gizmos (snapping,
+  world / local), an Inspector generated from the component registry, undo / redo for every edit, Ctrl+S to the
+  canonical `.scene` / `.prefab` text, prefab drag and drop, and live mirroring of edits into the running game.
+  New layout: Hierarchy + Project left, Scene / Game / code middle, Inspector right, Console / Problems below.
+- `spark new --template scene`: a level in `scenes/main.scene` with a script attached to an object.
+- Root objects keep their order (`Scene::roots`); a deleted and restored root goes back to its place.
+- `History::state_id` (unsaved-changes tracking) and one undo step for a drag of several nodes.
 - **Object scripts: props are saved, `on_reload` per object.** `scene.save` now writes what a script changed in its
   declared props (`self.speed = 5`): a prop the scene already set takes the current value, a prop moved away from its
   declared default is added, a prop still at the default is not written; other fields of `self` stay run-time state.

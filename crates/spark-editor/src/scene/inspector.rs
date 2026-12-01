@@ -1,1 +1,1067 @@
-//! Placeholder: written in the next step.
+//! The Inspector panel: the properties of the selected nodes, or of the scene environment when nothing is selected.
+//!
+//! Nothing here knows the components by heart: the sections and their widgets are generated from the component
+//! registry (`engine::registry::registry()`) and the reflected field metadata (`spark_reflect`), so a field added to
+//! a component shows up here without touching the editor. Two sections are special on purpose:
+//!
+//! - `mesh`: the registry view of a mesh is a runtime handle (read-only), so the panel edits the *recipe*
+//!   ([`MeshSource`]) and commits it once per interaction (a drag must not build a mesh per pixel).
+//! - `script`: its props are free-form (the script declares them), so they get an editor by the kind of their value.
+//!
+//! Widgets do not touch the document: they collect [`Edit`]s, which the panel applies as commands afterwards. That
+//! keeps the widget code independent of the target (a node, the environment, the pending mesh recipe) and all the
+//! value logic in free functions that are tested without a window.
+
+use eframe::egui::{self, Align, Layout, RichText};
+use engine::doc::Environment;
+use engine::registry::{ComponentInfo, registry};
+use engine::{MeshSource, NodeId};
+use spark_reflect::{EnumInfo, FieldFlags, FieldInfo, FieldType, Reflect, ReflectEnum, TypeInfo, Unit, Value, VariantInfo};
+
+use super::SceneEvent;
+use super::document::SceneDocument;
+use crate::i18n::{t, tf};
+use crate::theme;
+
+/// Width of the label column.
+const LABEL_WIDTH: f32 = 104.0;
+
+/// Ranges in the registry use `f32::MAX` / `f32::MIN` for "no bound"; anything this large is treated as unbounded
+/// so the widget does not show or clamp to a 39-digit number.
+const UNBOUNDED: f64 = 1.0e30;
+
+/// Mesh recipes the inspector can edit (`asset`, `runtime` and `triangles` are shown read-only).
+pub const MESH_PRIMITIVES: [&str; 6] = ["cube", "box", "sphere", "cylinder", "plane", "quad"];
+
+// ---------------------------------------------------------------------------------------------------------
+// Pure parts: paths, tags, colors, units, defaults
+
+/// `("body", "mass")` -> `"body.mass"`; an empty prefix gives the bare name (environment fields, variant fields).
+pub fn join_path(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() { name.to_string() } else { format!("{prefix}.{name}") }
+}
+
+/// Splits the comma separated tags field: trimmed, empty entries dropped, duplicates removed (first one stays).
+pub fn parse_tags(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if !out.iter().any(|x| x == tag) {
+            out.push(tag.to_string());
+        }
+    }
+    out
+}
+
+/// The `tags` value as the text of the tags field.
+pub fn tags_text(v: &Value) -> String {
+    match v {
+        Value::List(items) => {
+            items.iter().filter_map(|i| if let Value::Str(s) = i { Some(s.as_str()) } else { None }).collect::<Vec<_>>().join(", ")
+        }
+        _ => String::new(),
+    }
+}
+
+/// Tags as the value the `tags` path takes.
+pub fn tags_value(tags: &[String]) -> Value {
+    Value::List(tags.iter().map(|s| Value::Str(s.clone())).collect())
+}
+
+/// Engine colors are sRGB floats 0..1; the color button works on bytes. Values outside 0..1 are clamped.
+pub fn color_to_u8(c: [f32; 4]) -> [u8; 4] {
+    c.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+pub fn color_from_u8(c: [u8; 4]) -> [f32; 4] {
+    c.map(|x| f32::from(x) / 255.0)
+}
+
+/// What a number widget needs to know about its field (also built without a `FieldInfo` for script props).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Meta {
+    pub range: Option<(f64, f64)>,
+    pub step: Option<f64>,
+    pub unit: Option<Unit>,
+    pub read_only: bool,
+}
+
+impl Meta {
+    pub const PLAIN: Meta = Meta { range: None, step: None, unit: None, read_only: false };
+
+    pub fn of(f: &FieldInfo, parent_read_only: bool) -> Meta {
+        Meta { range: f.range, step: f.step, unit: f.unit, read_only: parent_read_only || f.flags.contains(FieldFlags::READ_ONLY) }
+    }
+
+    /// Stored in radians, shown in degrees.
+    fn in_degrees(&self) -> bool {
+        self.unit == Some(Unit::Radians)
+    }
+}
+
+/// Stored value -> the number the widget shows (radians become degrees, rounded so 45 degrees reads `45`).
+pub fn to_shown(meta: &Meta, x: f64) -> f64 {
+    if meta.in_degrees() { (x.to_degrees() * 1.0e4).round() / 1.0e4 } else { x }
+}
+
+/// The number typed into the widget -> the stored value.
+pub fn from_shown(meta: &Meta, x: f64) -> f64 {
+    if meta.in_degrees() { x.to_radians() } else { x }
+}
+
+/// The widget's range in shown units; "no bound" sentinels become infinities.
+pub fn shown_range(meta: &Meta) -> (f64, f64) {
+    let Some((min, max)) = meta.range else { return (f64::NEG_INFINITY, f64::INFINITY) };
+    let lo = if min <= -UNBOUNDED { f64::NEG_INFINITY } else { to_shown(meta, min) };
+    let hi = if max >= UNBOUNDED { f64::INFINITY } else { to_shown(meta, max) };
+    (lo, hi)
+}
+
+/// Drag speed in shown units per pixel: the field's own step, else a default by the kind of number.
+pub fn drag_speed(is_int: bool, meta: &Meta) -> f64 {
+    if let Some(step) = meta.step {
+        return if meta.in_degrees() { step.to_degrees() } else { step };
+    }
+    if is_int {
+        return 0.1;
+    }
+    match meta.unit {
+        Some(Unit::Radians | Unit::Degrees) => 0.5,
+        _ => match shown_range(meta) {
+            // A 0..1 style factor needs finer steps than a distance.
+            (lo, hi) if hi - lo <= 1.0 => 0.005,
+            _ => 0.02,
+        },
+    }
+}
+
+/// The text after the number (`" m"`, `" kg"`); radians are shown in degrees.
+pub fn unit_suffix(meta: &Meta) -> String {
+    match meta.unit {
+        None => String::new(),
+        Some(Unit::Radians) => format!(" {}", Unit::Degrees.symbol()),
+        Some(u) => format!(" {}", u.symbol()),
+    }
+}
+
+fn clamp_to(meta: &Meta, x: f64) -> f64 {
+    match meta.range {
+        Some((min, max)) => x.clamp(min, max),
+        None => x,
+    }
+}
+
+/// True when no variant of the enum carries data (a plain choice, written as `Value::unit`).
+pub fn is_unit_enum(info: &EnumInfo) -> bool {
+    info.variants.iter().all(|v| v.fields.is_empty())
+}
+
+/// A variant with every field at its default: what switching the variant combo writes.
+pub fn variant_default(info: &EnumInfo, variant: &str) -> Option<Value> {
+    let v = info.variant(variant)?;
+    Some(Value::Enum { variant: v.name.to_string(), fields: v.fields.iter().map(|f| (f.name.to_string(), (f.default)())).collect() })
+}
+
+/// A struct with every saved field at its default (runtime handles are left for the decoder to fill).
+pub fn struct_default(info: &TypeInfo) -> Value {
+    Value::Map(
+        info.fields.iter().filter(|f| !f.flags.contains(FieldFlags::TRANSIENT)).map(|f| (f.name.to_string(), (f.default)())).collect(),
+    )
+}
+
+/// The value an `Option` field takes when its "set" checkbox is turned on (the field default is `None`, so the
+/// inner type decides): 1 for numbers (a mass of 1 kg, a tile of 1 m; clamped into the range), white, the first
+/// enum variant, a struct of defaults.
+pub fn default_value(ty: &FieldType, meta: &Meta) -> Value {
+    match ty {
+        FieldType::Bool => Value::Bool(false),
+        FieldType::Int => Value::Int(clamp_to(meta, 1.0).round() as i64),
+        FieldType::Float => Value::Float(clamp_to(meta, 1.0)),
+        FieldType::Str => Value::Str(String::new()),
+        FieldType::Vec2 => Value::Vec2([0.0; 2]),
+        FieldType::Vec3 => Value::Vec3([0.0; 3]),
+        FieldType::Vec4 => Value::Vec4([0.0; 4]),
+        FieldType::Color => Value::Color([1.0; 4]),
+        FieldType::Enum(info) => {
+            let info = info();
+            info.variants.first().and_then(|v| variant_default(info, v.name)).unwrap_or(Value::None)
+        }
+        FieldType::Struct(info) => struct_default(info()),
+        FieldType::Option(inner) => default_value(inner, meta),
+        FieldType::List(_) => Value::List(Vec::new()),
+        FieldType::NodeRef => Value::NodeRef(String::new()),
+        FieldType::Asset(_) => Value::Asset(String::new()),
+    }
+}
+
+/// The editor for a free-form value (a script prop): by the kind of the value it holds now.
+pub fn prop_type(v: &Value) -> Option<FieldType> {
+    Some(match v {
+        Value::Bool(_) => FieldType::Bool,
+        Value::Int(_) => FieldType::Int,
+        Value::Float(_) => FieldType::Float,
+        Value::Str(_) => FieldType::Str,
+        Value::Vec3(_) => FieldType::Vec3,
+        Value::Color(_) => FieldType::Color,
+        _ => return None,
+    })
+}
+
+/// Short read-only text of a value the inspector has no editor for.
+pub fn value_text(v: &Value) -> String {
+    match v {
+        Value::Bool(b) => b.to_string(),
+        Value::Int(i) => i.to_string(),
+        Value::Float(f) => f.to_string(),
+        Value::Str(s) | Value::NodeRef(s) | Value::Asset(s) => s.clone(),
+        Value::Vec2(a) => format!("{a:?}"),
+        Value::Vec3(a) => format!("{a:?}"),
+        Value::Vec4(a) | Value::Color(a) => format!("{a:?}"),
+        Value::Enum { variant, .. } => variant.clone(),
+        Value::List(items) => format!("[{}]", items.len()),
+        Value::Map(pairs) => format!("{{{}}}", pairs.len()),
+        Value::None => "-".to_string(),
+    }
+}
+
+/// Writes a field of an enum value in place (the pending mesh recipe). False when `v` has no such field.
+pub fn set_variant_field(v: &mut Value, name: &str, value: Value) -> bool {
+    let Value::Enum { fields, .. } = v else { return false };
+    match fields.iter_mut().find(|(k, _)| k == name) {
+        Some(slot) => {
+            slot.1 = value;
+            true
+        }
+        None => false,
+    }
+}
+
+fn as_f64(v: &Value) -> Option<f64> {
+    match v {
+        Value::Int(i) => Some(*i as f64),
+        Value::Float(f) => Some(*f),
+        _ => None,
+    }
+}
+
+fn variant_of(v: &Value) -> &str {
+    match v {
+        Value::Enum { variant, .. } => variant,
+        Value::Str(s) => s,
+        _ => "",
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Widgets: they draw a value and collect edits
+
+/// One change a widget asks for.
+#[derive(Clone, Debug, PartialEq)]
+struct Edit {
+    path: String,
+    value: Value,
+    /// Part of a drag / of typing: stays in the open undo step.
+    continuous: bool,
+}
+
+/// A text field being typed into: `(key, text)`. Text fields commit when they lose focus, so the text lives here
+/// (not in the document) while the field has focus.
+type TextBuffer = Option<(String, String)>;
+
+/// What the widgets of one section share.
+struct Cx<'a> {
+    edits: Vec<Edit>,
+    /// A drag stopped or a field lost focus: the undo step is complete.
+    end: bool,
+    text: &'a mut TextBuffer,
+    /// A color button changed a value: the step ends when the mouse button is released (the picker popup gives no
+    /// "drag stopped" of its own).
+    color_dirty: &'a mut bool,
+}
+
+impl<'a> Cx<'a> {
+    fn new(text: &'a mut TextBuffer, color_dirty: &'a mut bool) -> Self {
+        Self { edits: Vec::new(), end: false, text, color_dirty }
+    }
+
+    fn push(&mut self, path: &str, value: Value, continuous: bool) {
+        self.edits.push(Edit { path: path.to_string(), value, continuous });
+    }
+
+    fn finish(self) -> (Vec<Edit>, bool) {
+        (self.edits, self.end)
+    }
+}
+
+/// A label in the fixed-width left column, then the widgets.
+fn row<R>(ui: &mut egui::Ui, label: &str, doc: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(LABEL_WIDTH, ui.spacing().interact_size.y), egui::Sense::hover());
+        let builder = egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center));
+        let response = ui.scope_builder(builder, |ui| ui.add(egui::Label::new(label).truncate())).inner;
+        if !doc.is_empty() {
+            response.on_hover_text(doc);
+        }
+        add(ui)
+    })
+    .inner
+}
+
+/// A single-line text field that reports its text once, when it loses focus with a changed text.
+fn text_field(ui: &mut egui::Ui, buffer: &mut TextBuffer, key: &str, current: &str, enabled: bool, width: f32) -> Option<String> {
+    let mut text = match buffer {
+        Some((k, text)) if k == key => text.clone(),
+        _ => current.to_string(),
+    };
+    let edit = egui::TextEdit::singleline(&mut text).id(ui.make_persistent_id(("inspector-text", key))).desired_width(width);
+    let response = ui.add_enabled(enabled, edit);
+    if response.has_focus() {
+        *buffer = Some((key.to_string(), text.clone()));
+    } else if buffer.as_ref().is_some_and(|(k, _)| k == key) {
+        *buffer = None;
+    }
+    (response.lost_focus() && text != current).then_some(text)
+}
+
+/// A drag value in shown units. Returns the new stored value and whether the change is part of a drag / typing.
+fn number(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, is_int: bool, x: f64, prefix: &'static str, suffix: bool) -> Option<(f64, bool)> {
+    let mut shown = to_shown(meta, x);
+    let (min, max) = shown_range(meta);
+    let mut drag = egui::DragValue::new(&mut shown).speed(drag_speed(is_int, meta)).range(min..=max);
+    drag = if is_int { drag.fixed_decimals(0) } else { drag.max_decimals(4) };
+    if !prefix.is_empty() {
+        drag = drag.prefix(prefix);
+    }
+    if suffix {
+        drag = drag.suffix(unit_suffix(meta));
+    }
+    let response = ui.add_enabled(!meta.read_only, drag);
+    if response.drag_stopped() || response.lost_focus() {
+        cx.end = true;
+    }
+    response.changed().then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))
+}
+
+/// A row of drag values for a vector; the whole vector is written when one component changes.
+fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &str, a: [f32; N], wrap: fn([f32; N]) -> Value) {
+    const AXES: [&str; 4] = ["x ", "y ", "z ", "w "];
+    for i in 0..N {
+        if let Some((x, continuous)) = number(ui, cx, meta, false, f64::from(a[i]), AXES[i], false) {
+            let mut out = a;
+            out[i] = x as f32;
+            cx.push(path, wrap(out), continuous);
+        }
+    }
+}
+
+/// A combo box over variant names. Returns the newly picked one.
+fn variant_combo(
+    ui: &mut egui::Ui,
+    salt: &str,
+    current: &str,
+    names: impl Iterator<Item = &'static str>,
+    enabled: bool,
+) -> Option<&'static str> {
+    let mut picked = None;
+    ui.add_enabled_ui(enabled, |ui| {
+        egui::ComboBox::from_id_salt(("inspector-combo", salt)).selected_text(current).show_ui(ui, |ui| {
+            for name in names {
+                if ui.selectable_label(name == current, name).clicked() && name != current {
+                    picked = Some(name);
+                }
+            }
+        });
+    });
+    picked
+}
+
+/// The widget of a value that fits in one row. Types without an editor yet (lists, node references, assets) and
+/// values that do not match their type are shown as text.
+fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, path: &str, value: &Value) {
+    match (ty, value) {
+        (FieldType::Bool, Value::Bool(b)) => {
+            let mut on = *b;
+            if ui.add_enabled(!meta.read_only, egui::Checkbox::without_text(&mut on)).changed() {
+                cx.push(path, Value::Bool(on), false);
+            }
+        }
+        (FieldType::Int, v) if as_f64(v).is_some() => {
+            if let Some((x, continuous)) = number(ui, cx, meta, true, as_f64(v).unwrap_or_default(), "", true) {
+                cx.push(path, Value::Int(x.round() as i64), continuous);
+            }
+        }
+        (FieldType::Float, v) if as_f64(v).is_some() => {
+            if let Some((x, continuous)) = number(ui, cx, meta, false, as_f64(v).unwrap_or_default(), "", true) {
+                cx.push(path, Value::Float(x), continuous);
+            }
+        }
+        (FieldType::Str, Value::Str(s)) => {
+            if let Some(text) = text_field(ui, cx.text, path, s, !meta.read_only, f32::INFINITY) {
+                cx.push(path, Value::Str(text), false);
+            }
+        }
+        (FieldType::Vec2, Value::Vec2(a)) => vector(ui, cx, meta, path, *a, Value::Vec2),
+        (FieldType::Vec3, Value::Vec3(a)) => vector(ui, cx, meta, path, *a, Value::Vec3),
+        (FieldType::Vec4, Value::Vec4(a)) => vector(ui, cx, meta, path, *a, Value::Vec4),
+        (FieldType::Color, Value::Color(a) | Value::Vec4(a)) => {
+            let mut bytes = color_to_u8(*a);
+            let response = ui.add_enabled_ui(!meta.read_only, |ui| ui.color_edit_button_srgba_unmultiplied(&mut bytes)).inner;
+            if response.changed() {
+                cx.push(path, Value::Color(color_from_u8(bytes)), true);
+                *cx.color_dirty = true;
+            }
+        }
+        (FieldType::Enum(info), v @ (Value::Enum { .. } | Value::Str(_))) => enum_combo(ui, cx, info(), meta, path, v),
+        (_, v) => {
+            ui.weak(value_text(v));
+        }
+    }
+}
+
+/// The variant combo of an enum field. Switching writes the new variant with default fields.
+fn enum_combo(ui: &mut egui::Ui, cx: &mut Cx, info: &'static EnumInfo, meta: &Meta, path: &str, value: &Value) {
+    if let Some(picked) = variant_combo(ui, path, variant_of(value), info.variant_names(), !meta.read_only) {
+        let new = if is_unit_enum(info) { Some(Value::unit(picked)) } else { variant_default(info, picked) };
+        if let Some(new) = new {
+            cx.push(path, new, false);
+        }
+    }
+}
+
+/// True when the type needs more than one row (its own block of fields below the label).
+fn has_fields(ty: &FieldType, value: &Value) -> bool {
+    match ty {
+        FieldType::Struct(_) => matches!(value, Value::Map(_)),
+        FieldType::Enum(info) => info().variant(variant_of(value)).is_some_and(|v| !v.fields.is_empty()),
+        FieldType::Option(inner) => has_fields(inner, value),
+        _ => false,
+    }
+}
+
+/// The rows below a struct / data enum value.
+fn nested_fields(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, path: &str, value: &Value) {
+    match ty {
+        FieldType::Struct(info) => struct_fields(ui, cx, info(), path, value, meta.read_only),
+        FieldType::Enum(info) => {
+            if let Some(variant) = info().variant(variant_of(value)) {
+                variant_fields(ui, cx, variant, path, value, meta.read_only);
+            }
+        }
+        FieldType::Option(inner) => nested_fields(ui, cx, inner, meta, path, value),
+        _ => {}
+    }
+}
+
+/// One field: its label row, plus an indented block for structs, data enums and options of them.
+fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, path: &str, value: &Value) {
+    let (ty, meta) = (&f.ty, &Meta::of(f, read_only));
+    row(ui, f.name, f.doc, |ui| match ty {
+        FieldType::Option(inner) => {
+            let mut set = *value != Value::None;
+            if ui.add_enabled(!meta.read_only, egui::Checkbox::without_text(&mut set)).on_hover_text(t("inspector.option_set")).changed() {
+                cx.push(path, if set { default_value(inner, meta) } else { Value::None }, false);
+            }
+            if *value != Value::None && !matches!(**inner, FieldType::Struct(_)) {
+                simple_widget(ui, cx, inner, meta, path, value);
+            }
+        }
+        FieldType::Struct(_) => {}
+        _ => simple_widget(ui, cx, ty, meta, path, value),
+    });
+    if has_fields(ty, value) {
+        ui.indent(("inspector-nested", path), |ui| nested_fields(ui, cx, ty, meta, path, value));
+    }
+}
+
+fn fields(ui: &mut egui::Ui, cx: &mut Cx, infos: &'static [FieldInfo], prefix: &str, value: &Value, read_only: bool) {
+    let none = Value::None;
+    for f in infos {
+        if f.flags.contains(FieldFlags::HIDDEN) || f.flags.contains(FieldFlags::TRANSIENT) {
+            continue;
+        }
+        let path = join_path(prefix, f.name);
+        field_row(ui, cx, f, read_only, &path, value.field(f.name).unwrap_or(&none));
+    }
+}
+
+fn struct_fields(ui: &mut egui::Ui, cx: &mut Cx, info: &'static TypeInfo, prefix: &str, value: &Value, read_only: bool) {
+    fields(ui, cx, info.fields, prefix, value, read_only);
+}
+
+fn variant_fields(ui: &mut egui::Ui, cx: &mut Cx, variant: &'static VariantInfo, prefix: &str, value: &Value, read_only: bool) {
+    fields(ui, cx, variant.fields, prefix, value, read_only);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The panel
+
+/// The Inspector panel. Holds only what must survive between frames of one interaction.
+#[derive(Default)]
+pub struct InspectorPanel {
+    /// The text field being typed into.
+    text: TextBuffer,
+    /// A color was changed and the mouse button is still down.
+    color_dirty: bool,
+    /// The mesh recipe being dragged, not committed yet: `(node it was read from, recipe)`.
+    mesh_pending: Option<(NodeId, MeshSource)>,
+    /// The path typed into "Add component > script".
+    new_script: String,
+}
+
+impl InspectorPanel {
+    pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match doc.primary().cloned() {
+            Some(id) if doc.object(&id).is_some() => self.node(ui, doc, &id, events),
+            _ => self.environment(ui, doc, events),
+        });
+    }
+
+    /// Closes the undo step when a widget finished its interaction (or a color drag was released).
+    fn finish_interaction(&mut self, ui: &egui::Ui, doc: &mut SceneDocument, mut end: bool) {
+        if self.color_dirty && !ui.input(|i| i.pointer.any_down()) {
+            self.color_dirty = false;
+            end = true;
+        }
+        if end {
+            doc.end_interaction();
+        }
+    }
+
+    fn environment(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+        ui.strong(t("inspector.environment"));
+        ui.label(RichText::new(t("inspector.environment_hint")).color(theme::TEXT_DIM).small());
+        ui.separator();
+        let value = Environment::of(&doc.world.scene).to_value();
+        let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
+        struct_fields(ui, &mut cx, Environment::type_info(), "", &value, false);
+        let (edits, end) = cx.finish();
+        for e in edits {
+            if let Err(error) = doc.set_environment(&e.path, e.value, e.continuous) {
+                events.push(SceneEvent::Error(error));
+            }
+        }
+        self.finish_interaction(ui, doc, end);
+    }
+
+    fn node(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, id: &NodeId, events: &mut Vec<SceneEvent>) {
+        let Some(oid) = doc.object(id) else { return };
+        // Values come from the primary node; writes go to the whole selection.
+        let selection: Vec<NodeId> = doc.selection().to_vec();
+        self.header(ui, doc, id, &selection, events);
+
+        let present: Vec<(&'static ComponentInfo, Value)> =
+            registry().components.iter().filter_map(|c| (c.get)(&doc.world.scene[oid]).map(|v| (c, v))).collect();
+        for (component, value) in &present {
+            ui.separator();
+            let state_id = ui.make_persistent_id(("inspector-component", component.name));
+            let mut remove = false;
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true)
+                .show_header(ui, |ui| {
+                    ui.strong(component.name).on_hover_text(component.info().doc);
+                    if !component.required {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            remove = ui.small_button(t("inspector.remove")).on_hover_text(t("inspector.remove_hint")).clicked();
+                        });
+                    }
+                })
+                .body(|ui| match component.name {
+                    "mesh" => self.mesh_section(ui, doc, id, &selection, events),
+                    "script" => self.script_section(ui, doc, &selection, value, events),
+                    _ => self.component_section(ui, doc, &selection, component, value, events),
+                });
+            if remove && let Err(error) = doc.remove_component(&selection, component.name) {
+                events.push(SceneEvent::Error(error));
+            }
+        }
+
+        ui.separator();
+        let missing: Vec<&'static str> = registry()
+            .components
+            .iter()
+            .filter(|c| !c.required && !present.iter().any(|(p, _)| p.name == c.name))
+            .map(|c| c.name)
+            .collect();
+        self.add_component_menu(ui, doc, &selection, &missing, events);
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, id: &NodeId, selection: &[NodeId], events: &mut Vec<SceneEvent>) {
+        let mut report = |result: Result<(), String>| {
+            if let Err(error) = result {
+                events.push(SceneEvent::Error(error));
+            }
+        };
+        let name = doc.name(id);
+        let (visible, tags) = match doc.object(id).map(|o| &doc.world.scene[o]) {
+            Some(o) => (
+                registry().get_prop(o, "visible").ok() != Some(Value::Bool(false)),
+                tags_text(&registry().get_prop(o, "tags").unwrap_or(Value::None)),
+            ),
+            None => (true, String::new()),
+        };
+        row(ui, t("inspector.name"), "", |ui| {
+            let mut on = visible;
+            if ui.add(egui::Checkbox::without_text(&mut on)).on_hover_text(t("inspector.visible")).changed() {
+                report(doc.set_property(selection, "visible", Value::Bool(on), false));
+            }
+            if let Some(new) = text_field(ui, &mut self.text, "name", &name, true, f32::INFINITY) {
+                report(doc.rename(id, &new));
+            }
+        });
+        row(ui, t("inspector.id"), "", |ui| {
+            ui.label(RichText::new(id.to_string()).color(theme::TEXT_DIM).monospace());
+            if selection.len() > 1 {
+                ui.label(RichText::new(tf("inspector.selected", &[("count", &selection.len())])).color(theme::TEXT_DIM));
+            }
+        });
+        row(ui, t("inspector.tags"), t("inspector.tags_hint"), |ui| {
+            if let Some(new) = text_field(ui, &mut self.text, "tags", &tags, true, f32::INFINITY) {
+                report(doc.set_property(selection, "tags", tags_value(&parse_tags(&new)), false));
+            }
+        });
+    }
+
+    /// A section generated from the component's reflected fields.
+    fn component_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut SceneDocument,
+        selection: &[NodeId],
+        component: &'static ComponentInfo,
+        value: &Value,
+        events: &mut Vec<SceneEvent>,
+    ) {
+        let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
+        struct_fields(ui, &mut cx, component.info(), component.name, value, false);
+        let (edits, end) = cx.finish();
+        self.apply(ui, doc, selection, edits, end, events);
+    }
+
+    fn apply(
+        &mut self,
+        ui: &egui::Ui,
+        doc: &mut SceneDocument,
+        selection: &[NodeId],
+        edits: Vec<Edit>,
+        end: bool,
+        events: &mut Vec<SceneEvent>,
+    ) {
+        for e in edits {
+            if let Err(error) = doc.set_property(selection, &e.path, e.value, e.continuous) {
+                events.push(SceneEvent::Error(error));
+            }
+        }
+        self.finish_interaction(ui, doc, end);
+    }
+
+    /// The mesh recipe. Edits go to a pending copy; it becomes one `set_mesh` when the interaction ends.
+    fn mesh_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut SceneDocument,
+        id: &NodeId,
+        selection: &[NodeId],
+        events: &mut Vec<SceneEvent>,
+    ) {
+        let Some(current) = doc.mesh_source(id) else { return };
+        if self.mesh_pending.as_ref().is_some_and(|(node, _)| node != id) {
+            self.mesh_pending = None;
+        }
+        let source = self.mesh_pending.as_ref().map_or(current, |(_, s)| s.clone());
+        let info = MeshSource::enum_info();
+        let mut value = source.to_value();
+        let mut changed = false;
+        let mut commit = false;
+
+        row(ui, t("inspector.mesh_kind"), info.doc, |ui| {
+            let picked = variant_combo(ui, "mesh", source.variant_name(), MESH_PRIMITIVES.iter().copied(), true);
+            if let Some(new) = picked.and_then(|p| variant_default(info, p)) {
+                value = new;
+                changed = true;
+                commit = true;
+            }
+        });
+        let editable = MESH_PRIMITIVES.contains(&variant_of(&value));
+        let mut color_dirty = false;
+        let mut cx = Cx::new(&mut self.text, &mut color_dirty);
+        if let Some(variant) = info.variant(variant_of(&value)) {
+            variant_fields(ui, &mut cx, variant, "", &value, !editable);
+        }
+        let (edits, end) = cx.finish();
+        for e in edits {
+            changed |= set_variant_field(&mut value, &e.path, e.value);
+            commit |= !e.continuous;
+        }
+        commit |= end;
+
+        if changed {
+            match MeshSource::from_value(&value) {
+                Ok(source) => self.mesh_pending = Some((id.clone(), source)),
+                Err(error) => events.push(SceneEvent::Error(error.to_string())),
+            }
+        }
+        if commit && let Some((_, source)) = self.mesh_pending.take() {
+            // Only the nodes that already have a mesh: editing a recipe must not give meshes to lights and cameras.
+            let targets: Vec<NodeId> = selection.iter().filter(|n| doc.mesh_source(n).is_some()).cloned().collect();
+            if let Err(error) = doc.set_mesh(&targets, &source) {
+                events.push(SceneEvent::Error(error));
+            }
+        }
+    }
+
+    /// The script: its path (with a button to open the file) and the props it has values for.
+    fn script_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut SceneDocument,
+        selection: &[NodeId],
+        value: &Value,
+        events: &mut Vec<SceneEvent>,
+    ) {
+        let path = match value.field("path") {
+            Some(Value::Str(s)) => s.clone(),
+            _ => String::new(),
+        };
+        let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
+        row(ui, t("inspector.script_path"), t("inspector.script_path_hint"), |ui| {
+            if ui.small_button(t("inspector.open_script")).clicked() {
+                events.push(SceneEvent::OpenFile(doc.root().join(&path)));
+            }
+            if let Some(new) = text_field(ui, cx.text, "script.path", &path, true, f32::INFINITY) {
+                cx.push("script.path", Value::Str(new), false);
+            }
+        });
+        if let Some(Value::Map(props)) = value.field("props") {
+            for (name, prop) in props {
+                let prop_path = format!("script.props.{name}");
+                row(ui, name, "", |ui| match prop_type(prop) {
+                    Some(ty) => simple_widget(ui, &mut cx, &ty, &Meta::PLAIN, &prop_path, prop),
+                    None => {
+                        ui.weak(value_text(prop));
+                    }
+                });
+            }
+        }
+        let (edits, end) = cx.finish();
+        self.apply(ui, doc, selection, edits, end, events);
+    }
+
+    fn add_component_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut SceneDocument,
+        selection: &[NodeId],
+        missing: &[&'static str],
+        events: &mut Vec<SceneEvent>,
+    ) {
+        ui.add_enabled_ui(!missing.is_empty(), |ui| {
+            ui.menu_button(t("inspector.add_component"), |ui| {
+                for &name in missing {
+                    let result = match name {
+                        // A script needs its file: `{path: ""}` is not a valid component.
+                        "script" => {
+                            let mut add = false;
+                            ui.horizontal(|ui| {
+                                ui.label(name);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.new_script)
+                                        .hint_text(t("inspector.new_script_hint"))
+                                        .desired_width(160.0),
+                                );
+                                add = ui.add_enabled(!self.new_script.trim().is_empty(), egui::Button::new(t("inspector.add"))).clicked();
+                            });
+                            if !add {
+                                continue;
+                            }
+                            let path = std::mem::take(&mut self.new_script).trim().to_string();
+                            doc.add_component(selection, name, Some(Value::Map(vec![("path".to_string(), Value::Str(path))])))
+                        }
+                        "mesh" => {
+                            if !ui.button(name).clicked() {
+                                continue;
+                            }
+                            let targets: Vec<NodeId> = selection.iter().filter(|n| doc.mesh_source(n).is_none()).cloned().collect();
+                            doc.set_mesh(&targets, &MeshSource::Cube { size: 1.0 })
+                        }
+                        _ => {
+                            if !ui.button(name).clicked() {
+                                continue;
+                            }
+                            doc.add_component(selection, name, None)
+                        }
+                    };
+                    if let Err(error) = result {
+                        events.push(SceneEvent::Error(error));
+                    }
+                    ui.close();
+                }
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use eframe::egui;
+    use engine::{Fog, Shape, Vec3};
+
+    use super::super::document::NewNode;
+    use super::*;
+
+    /// A document in a temp folder that is never written to.
+    fn document() -> SceneDocument {
+        let root: PathBuf = std::env::temp_dir().join("spark-editor-inspector-tests");
+        SceneDocument::new_scene(&root, &root.join("a.scene"))
+    }
+
+    fn prop(doc: &SceneDocument, id: &NodeId, path: &str) -> Value {
+        registry().get_prop(&doc.world.scene[doc.object(id).unwrap()], path).unwrap()
+    }
+
+    #[test]
+    fn paths_are_joined_with_dots() {
+        assert_eq!(join_path("body", "mass"), "body.mass");
+        assert_eq!(join_path("", "ambient"), "ambient");
+        assert_eq!(join_path("body.shape", "radius"), "body.shape.radius");
+    }
+
+    #[test]
+    fn tags_are_parsed_trimmed_and_deduplicated() {
+        assert_eq!(parse_tags(" enemy, boss ,,enemy , "), vec!["enemy".to_string(), "boss".to_string()]);
+        assert!(parse_tags("  ").is_empty());
+        let value = tags_value(&parse_tags("a, b"));
+        assert_eq!(value, Value::List(vec![Value::Str("a".into()), Value::Str("b".into())]));
+        assert_eq!(tags_text(&value), "a, b");
+        assert_eq!(tags_text(&Value::None), "");
+    }
+
+    #[test]
+    fn colors_round_trip_through_bytes() {
+        assert_eq!(color_to_u8([1.0, 0.0, 0.5, 2.0]), [255, 0, 128, 255]);
+        for bytes in [[0, 1, 127, 255], [200, 100, 50, 0]] {
+            assert_eq!(color_to_u8(color_from_u8(bytes)), bytes);
+        }
+    }
+
+    #[test]
+    fn radians_are_shown_as_degrees() {
+        let rad = Meta { unit: Some(Unit::Radians), range: Some((1f64.to_radians(), 179f64.to_radians())), ..Meta::PLAIN };
+        assert_eq!(to_shown(&rad, f64::from(45f32.to_radians())), 45.0);
+        assert!((from_shown(&rad, 90.0) - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        let (lo, hi) = shown_range(&rad);
+        assert!((lo - 1.0).abs() < 1e-9 && (hi - 179.0).abs() < 1e-9);
+        assert_eq!(unit_suffix(&rad), " deg");
+        let meters = Meta { unit: Some(Unit::Meters), ..Meta::PLAIN };
+        assert_eq!(to_shown(&meters, 2.5), 2.5);
+        assert_eq!(from_shown(&meters, 2.5), 2.5);
+        assert_eq!(unit_suffix(&meters), " m");
+        assert_eq!(unit_suffix(&Meta::PLAIN), "");
+    }
+
+    #[test]
+    fn huge_bounds_are_unbounded() {
+        let m = Meta { range: Some((0.0, f64::from(f32::MAX))), ..Meta::PLAIN };
+        assert_eq!(shown_range(&m), (0.0, f64::INFINITY));
+        assert_eq!(shown_range(&Meta::PLAIN), (f64::NEG_INFINITY, f64::INFINITY));
+        let both = Meta { range: Some((f64::from(f32::MIN), f64::from(f32::MAX))), ..Meta::PLAIN };
+        assert_eq!(shown_range(&both), (f64::NEG_INFINITY, f64::INFINITY));
+    }
+
+    #[test]
+    fn drag_speed_prefers_the_field_step() {
+        assert_eq!(drag_speed(false, &Meta { step: Some(0.25), ..Meta::PLAIN }), 0.25);
+        assert_eq!(drag_speed(true, &Meta::PLAIN), 0.1);
+        assert_eq!(drag_speed(false, &Meta::PLAIN), 0.02);
+        assert_eq!(drag_speed(false, &Meta { range: Some((0.0, 1.0)), ..Meta::PLAIN }), 0.005);
+        assert_eq!(drag_speed(false, &Meta { unit: Some(Unit::Radians), ..Meta::PLAIN }), 0.5);
+        let rad_step = drag_speed(false, &Meta { unit: Some(Unit::Radians), step: Some(std::f64::consts::PI), ..Meta::PLAIN });
+        assert!((rad_step - 180.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn variant_defaults_decode_for_every_shape_and_primitive() {
+        let shapes = Shape::enum_info();
+        assert!(!is_unit_enum(shapes));
+        for name in shapes.variant_names() {
+            let v = variant_default(shapes, name).unwrap();
+            assert_eq!(Shape::from_value(&v).unwrap().variant_name(), name);
+        }
+        assert_eq!(
+            variant_default(shapes, "sphere"),
+            Some(Value::Enum { variant: "sphere".into(), fields: vec![("radius".into(), Value::Float(0.5))] })
+        );
+        assert_eq!(variant_default(shapes, "nope"), None);
+        let meshes = MeshSource::enum_info();
+        for name in MESH_PRIMITIVES {
+            let v = variant_default(meshes, name).unwrap();
+            let source = MeshSource::from_value(&v).unwrap();
+            assert_eq!(source.variant_name(), name);
+            assert!(source.is_primitive(), "{name}");
+        }
+    }
+
+    #[test]
+    fn option_defaults_are_sensible() {
+        let mass = Meta { range: Some((1e-6, f64::from(f32::MAX))), ..Meta::PLAIN };
+        assert_eq!(default_value(&FieldType::Option(&FieldType::Float), &mass), Value::Float(1.0));
+        assert_eq!(default_value(&FieldType::Float, &Meta { range: Some((2.0, 3.0)), ..Meta::PLAIN }), Value::Float(2.0));
+        assert_eq!(default_value(&FieldType::Int, &Meta { range: Some((3.0, 256.0)), ..Meta::PLAIN }), Value::Int(3));
+        assert_eq!(default_value(&FieldType::Color, &Meta::PLAIN), Value::Color([1.0; 4]));
+        // A struct of defaults is the type's own `Default`.
+        assert_eq!(default_value(&FieldType::Struct(Fog::type_info), &Meta::PLAIN), Fog::default().to_value());
+        let first = default_value(&FieldType::Enum(Shape::enum_info), &Meta::PLAIN);
+        assert_eq!(variant_of(&first), Shape::enum_info().variants[0].name);
+    }
+
+    #[test]
+    fn prop_editors_follow_the_value_kind() {
+        assert!(matches!(prop_type(&Value::Bool(true)), Some(FieldType::Bool)));
+        assert!(matches!(prop_type(&Value::Int(1)), Some(FieldType::Int)));
+        assert!(matches!(prop_type(&Value::Float(1.0)), Some(FieldType::Float)));
+        assert!(matches!(prop_type(&Value::Str("a".into())), Some(FieldType::Str)));
+        assert!(matches!(prop_type(&Value::Vec3([0.0; 3])), Some(FieldType::Vec3)));
+        assert!(matches!(prop_type(&Value::Color([0.0; 4])), Some(FieldType::Color)));
+        assert!(prop_type(&Value::List(Vec::new())).is_none());
+        assert_eq!(value_text(&Value::List(vec![Value::Int(1)])), "[1]");
+        assert_eq!(value_text(&Value::Asset("a.png".into())), "a.png");
+        assert_eq!(value_text(&Value::None), "-");
+    }
+
+    #[test]
+    fn a_pending_recipe_is_edited_in_place() {
+        let mut v = variant_default(MeshSource::enum_info(), "cylinder").unwrap();
+        assert!(set_variant_field(&mut v, "radius", Value::Float(2.0)));
+        assert!(!set_variant_field(&mut v, "nope", Value::Float(2.0)));
+        assert!(!set_variant_field(&mut Value::None, "radius", Value::Float(2.0)));
+        assert_eq!(MeshSource::from_value(&v).unwrap(), MeshSource::Cylinder { radius: 2.0, height: 1.0, segments: 24 });
+    }
+
+    #[test]
+    fn what_the_widgets_write_is_accepted_by_the_document() {
+        let mut doc = document();
+        let id = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        let sel = [id.clone()];
+        doc.add_component(&sel, "body", None).unwrap();
+        doc.add_component(&sel, "light", None).unwrap();
+
+        // Option on / off.
+        let body = registry().component("body").unwrap().info();
+        let mass = body.field("mass").unwrap();
+        let FieldType::Option(inner) = mass.ty else { panic!("mass is optional") };
+        doc.set_property(&sel, "body.mass", default_value(inner, &Meta::of(mass, false)), false).unwrap();
+        assert_eq!(prop(&doc, &id, "body.mass"), Value::Float(1.0));
+        doc.set_property(&sel, "body.mass", Value::None, false).unwrap();
+        assert_eq!(prop(&doc, &id, "body.mass"), Value::None);
+
+        // Switching a data enum, then editing a field of the variant.
+        doc.set_property(&sel, "body.shape", variant_default(Shape::enum_info(), "capsule").unwrap(), false).unwrap();
+        doc.set_property(&sel, "body.shape.radius", Value::Float(0.25), true).unwrap();
+        doc.end_interaction();
+        assert_eq!(prop(&doc, &id, "body.shape.radius"), Value::Float(0.25));
+
+        // A spot angle typed in degrees is stored in radians.
+        let light = registry().component("light").unwrap().info();
+        let FieldType::Enum(kinds) = light.field("kind").unwrap().ty else { panic!("light.kind is an enum") };
+        doc.set_property(&sel, "light.kind", variant_default(kinds(), "spot").unwrap(), false).unwrap();
+        let angle = Meta::of(kinds().variant("spot").unwrap().fields.iter().find(|f| f.name == "angle").unwrap(), false);
+        doc.set_property(&sel, "light.kind.angle", Value::Float(from_shown(&angle, 60.0)), false).unwrap();
+        let Value::Float(stored) = prop(&doc, &id, "light.kind.angle") else { panic!("angle is a float") };
+        assert_eq!(to_shown(&angle, stored), 60.0);
+
+        // Unit enum, tags, colors.
+        doc.set_property(&sel, "body.kind", Value::unit("static"), false).unwrap();
+        doc.set_property(&sel, "tags", tags_value(&parse_tags("a, b")), false).unwrap();
+        assert_eq!(tags_text(&prop(&doc, &id, "tags")), "a, b");
+        doc.set_property(&sel, "material.color", Value::Color(color_from_u8([255, 0, 0, 255])), true).unwrap();
+        doc.end_interaction();
+        assert_eq!(prop(&doc, &id, "material.color"), Value::Color([1.0, 0.0, 0.0, 1.0]));
+
+        // Environment: an optional struct turned on, edited, turned off.
+        let env = Environment::type_info();
+        let fog = env.field("fog").unwrap();
+        let FieldType::Option(fog_ty) = fog.ty else { panic!("fog is optional") };
+        doc.set_environment("fog", default_value(fog_ty, &Meta::of(fog, false)), false).unwrap();
+        assert_eq!(doc.world.scene.fog, Some(Fog::default()));
+        doc.set_environment("fog.near", Value::Float(3.0), false).unwrap();
+        assert_eq!(doc.world.scene.fog.map(|f| f.near), Some(3.0));
+        doc.set_environment("fog", Value::None, false).unwrap();
+        assert_eq!(doc.world.scene.fog, None);
+    }
+
+    /// Every field the panel generates a widget for has a value of a shape the widget understands (no field falls
+    /// back to the read-only text by mistake).
+    #[test]
+    fn every_visible_field_of_every_component_has_an_editor() {
+        fn check(ty: &FieldType, v: &Value, path: &str) {
+            match (ty, v) {
+                (FieldType::Option(_), Value::None) => {}
+                (FieldType::Option(inner), v) => check(inner, v, path),
+                (FieldType::Struct(info), Value::Map(_)) => check_fields(info().fields, v, path),
+                (FieldType::Enum(info), Value::Enum { variant, .. }) => {
+                    check_fields(info().variant(variant).unwrap_or_else(|| panic!("{path}: variant {variant}")).fields, v, path)
+                }
+                (FieldType::Bool, Value::Bool(_))
+                | (FieldType::Int, Value::Int(_))
+                | (FieldType::Float, Value::Float(_))
+                | (FieldType::Str, Value::Str(_))
+                | (FieldType::Vec2, Value::Vec2(_))
+                | (FieldType::Vec3, Value::Vec3(_))
+                | (FieldType::Vec4, Value::Vec4(_))
+                | (FieldType::Color, Value::Color(_))
+                | (FieldType::List(_) | FieldType::NodeRef | FieldType::Asset(_), _) => {}
+                (ty, v) => panic!("{path}: no editor for {ty:?} holding {v:?}"),
+            }
+        }
+        fn check_fields(infos: &'static [FieldInfo], value: &Value, prefix: &str) {
+            for f in infos.iter().filter(|f| !f.flags.contains(FieldFlags::HIDDEN) && !f.flags.contains(FieldFlags::TRANSIENT)) {
+                let path = join_path(prefix, f.name);
+                check(&f.ty, value.field(f.name).unwrap_or_else(|| panic!("{path}: missing")), &path);
+            }
+        }
+
+        let mut doc = document();
+        let id = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        for name in ["body", "light", "camera"] {
+            doc.add_component(std::slice::from_ref(&id), name, None).unwrap();
+        }
+        let o = &doc.world.scene[doc.object(&id).unwrap()];
+        for c in registry().components.iter().filter(|c| c.name != "script") {
+            let value = (c.get)(o).unwrap_or_else(|| panic!("{} is present", c.name));
+            check_fields(c.info().fields, &value, c.name);
+        }
+        check_fields(Environment::type_info().fields, &Environment::of(&doc.world.scene).to_value(), "");
+    }
+
+    /// The panel draws without a window: the environment, then a node with every component.
+    #[test]
+    fn the_panel_draws_the_environment_and_a_full_node() {
+        let mut doc = document();
+        let mut panel = InspectorPanel::default();
+        let mut events = Vec::new();
+        let ctx = egui::Context::default();
+        let frame = |doc: &mut SceneDocument, panel: &mut InspectorPanel, events: &mut Vec<SceneEvent>| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, doc, events));
+            // No renderer in a test: the font atlas upload is dropped on purpose.
+            out.textures_delta.clear();
+        };
+        frame(&mut doc, &mut panel, &mut events);
+
+        let id = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        let sel = [id.clone()];
+        for name in ["body", "light", "camera"] {
+            doc.add_component(&sel, name, None).unwrap();
+        }
+        let script = Value::Map(vec![
+            ("path".to_string(), Value::Str("src/door.luau".into())),
+            ("props".to_string(), Value::Map(vec![("speed".to_string(), Value::Float(2.0)), ("open".to_string(), Value::Bool(false))])),
+        ]);
+        doc.add_component(&sel, "script", Some(script)).unwrap();
+        doc.set_property(&sel, "body.shape", variant_default(Shape::enum_info(), "capsule").unwrap(), false).unwrap();
+        doc.set_selection(sel.to_vec());
+        let revision = doc.revision();
+        frame(&mut doc, &mut panel, &mut events);
+        frame(&mut doc, &mut panel, &mut events);
+        assert_eq!(events, Vec::new(), "drawing reports nothing");
+        assert_eq!(doc.revision(), revision, "drawing changes nothing");
+    }
+}

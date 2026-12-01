@@ -13,6 +13,8 @@ mod problems;
 mod viewport;
 mod watcher;
 
+pub(crate) use viewport::run_guarded;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -24,6 +26,11 @@ use spark_project::Project;
 use crate::app::AppAction;
 use crate::i18n::{self, Lang, t, tf};
 use crate::process::{self, JobKind, Level, editor_line};
+use crate::scene::document::{NewNode, SceneDocument, is_scene_file};
+use crate::scene::hierarchy::HierarchyPanel;
+use crate::scene::inspector::InspectorPanel;
+use crate::scene::view::SceneView;
+use crate::scene::{SceneEvent, live};
 use crate::settings::Settings;
 use crate::theme::{self, icon};
 use crate::toasts::Toasts;
@@ -66,6 +73,20 @@ pub enum Action {
     Check,
     Build,
     ShowTab(Tab),
+    /// Show a toast (`true` = an error).
+    Toast(bool, String),
+    /// Save the open scene document.
+    SaveScene,
+    SceneUndo,
+    SceneRedo,
+    /// Ask for a name and create a scene in this folder.
+    NewScene(PathBuf),
+    /// Add a node to the open scene (at the place the scene view looks at).
+    SceneCreate(NewNode),
+    SceneDelete,
+    SceneDuplicate,
+    /// Close the scene document without asking (after the unsaved dialog).
+    ForceOpenScene(PathBuf),
     ResetLayout,
     Settings,
     CloseProject,
@@ -87,6 +108,12 @@ pub enum Tab {
     Scene,
     /// The game drawn inside the editor: fly camera + Play mode.
     Viewport,
+    /// The nodes of the open scene document.
+    Hierarchy,
+    /// Properties of the selected node (or of the scene's environment).
+    Inspector,
+    /// The scene document in 3D: select and transform nodes.
+    SceneView,
 }
 
 enum Dialog {
@@ -115,6 +142,15 @@ enum Dialog {
     /// Leaving the project with unsaved documents.
     CloseProject,
     Settings,
+    NewScene {
+        dir: PathBuf,
+        name: String,
+        error: Option<String>,
+    },
+    /// Opening another scene while the open one has unsaved changes.
+    SwitchScene {
+        path: PathBuf,
+    },
 }
 
 pub struct Workspace {
@@ -134,16 +170,53 @@ pub struct Workspace {
     active_doc: Option<PathBuf>,
     clock: Instant,
     watcher_started: bool,
+    /// The open scene document (one at a time), with its three panels.
+    scene: Option<SceneDocument>,
+    hierarchy: HierarchyPanel,
+    inspector: InspectorPanel,
+    scene_view: SceneView,
+    /// Nodes whose object script failed in the running game (marked in the hierarchy).
+    failed_nodes: std::collections::HashSet<engine::NodeId>,
+    /// A scene panel had the focus last: Ctrl+S / Ctrl+Z / Delete belong to the scene, not to a code tab.
+    scene_focus: bool,
 }
 
+/// The layout of scene editors: hierarchy (and files) on the left, the scene / game / code in the middle, the
+/// inspector on the right, console and problems below.
 fn default_layout() -> DockState<Tab> {
-    let mut dock = DockState::new(vec![Tab::Start]);
+    let mut dock = DockState::new(vec![Tab::SceneView, Tab::Viewport, Tab::Start]);
     let tree = dock.main_surface_mut();
-    let [center, _explorer] = tree.split_left(NodeIndex::root(), 0.18, vec![Tab::Explorer]);
-    let [center, _debug] = tree.split_right(center, 0.74, vec![Tab::Debug, Tab::Scene]);
-    let [center, _bottom] = tree.split_below(center, 0.70, vec![Tab::Console, Tab::Problems]);
-    let [_code, _view] = tree.split_right(center, 0.45, vec![Tab::Viewport]);
+    let [center, left] = tree.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
+    let [_hierarchy, _explorer] = tree.split_below(left, 0.5, vec![Tab::Explorer]);
+    let [center, _right] = tree.split_right(center, 0.76, vec![Tab::Inspector, Tab::Debug, Tab::Scene]);
+    let [_center, _bottom] = tree.split_below(center, 0.72, vec![Tab::Console, Tab::Problems]);
     dock
+}
+
+/// The scene a project opens with: `scenes/main.scene`, else the first `.scene` found near the top of the game.
+fn first_scene(root: &Path) -> Option<PathBuf> {
+    let main = root.join("scenes").join("main.scene");
+    if main.is_file() {
+        return Some(main);
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut dirs = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if p.is_dir() {
+                if depth < 2 && !name.starts_with('.') && !matches!(name.as_str(), "dist" | "target" | "screenshots" | "docs") {
+                    dirs.push((p, depth + 1));
+                }
+            } else if p.extension().is_some_and(|x| x == "scene") {
+                found.push(p);
+            }
+        }
+    }
+    found.sort();
+    found.into_iter().next()
 }
 
 impl Workspace {
@@ -164,6 +237,12 @@ impl Workspace {
             active_doc: None,
             clock: Instant::now(),
             watcher_started: false,
+            scene: None,
+            hierarchy: HierarchyPanel::default(),
+            inspector: InspectorPanel::default(),
+            scene_view: SceneView::new(),
+            failed_nodes: std::collections::HashSet::new(),
+            scene_focus: false,
             project,
         };
         // Files of the last session, else the entry script.
@@ -183,6 +262,9 @@ impl Workspace {
             }
             None => {}
         }
+        if let Some(scene) = first_scene(&root) {
+            ws.open_scene(&scene, toasts);
+        }
         ws.console.push(editor_line(JobKind::Run, Level::Info, tf("workspace.opened", &[("path", &root.display())]), &ws.clock));
         ws
     }
@@ -192,11 +274,45 @@ impl Workspace {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        self.docs.any_dirty()
+        self.docs.any_dirty() || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
+    }
+
+    /// Saves the scene document. `false` when it could not be written (the reason is shown).
+    fn save_scene(&mut self, toasts: &mut Toasts) -> bool {
+        let Some(doc) = &mut self.scene else { return true };
+        match doc.save() {
+            Ok(()) => {
+                for w in doc.warnings.clone() {
+                    toasts.warning(w);
+                }
+                true
+            }
+            Err(e) => {
+                toasts.error(tf("scene.save_failed", &[("error", &e)]));
+                false
+            }
+        }
+    }
+
+    /// Opens a `.scene` / `.prefab` as the scene document (the caller dealt with unsaved changes of the old one).
+    fn open_scene(&mut self, path: &Path, toasts: &mut Toasts) {
+        match SceneDocument::open(&self.project.root, path) {
+            Ok(doc) => {
+                for w in &doc.warnings {
+                    toasts.warning(w.clone());
+                }
+                self.scene = Some(doc);
+                self.hierarchy = HierarchyPanel::default();
+                self.inspector = InspectorPanel::default();
+                self.failed_nodes.clear();
+                self.show_tab(Tab::SceneView);
+            }
+            Err(e) => toasts.error(e),
+        }
     }
 
     pub fn save_all(&mut self, toasts: &mut Toasts) -> bool {
-        let mut ok = true;
+        let mut ok = self.scene.as_ref().is_none_or(|d| !d.is_dirty()) || self.save_scene(toasts);
         for doc in self.docs.iter_mut().filter(|d| d.is_dirty()) {
             if let Err(e) = doc.save() {
                 toasts.error(e);
@@ -233,6 +349,7 @@ impl Workspace {
     ) -> Option<AppAction> {
         let ctx = ui.ctx().clone();
         self.viewport.set_gpu(gpu);
+        self.scene_view.set_gpu(gpu);
         self.assets.set_gpu(gpu);
         if !self.watcher_started {
             self.watcher_started = true;
@@ -303,7 +420,17 @@ impl Workspace {
                         toasts.error(t("game.script_error"));
                     }
                 }
-                SessionEvent::GameExited => self.problems.set_runtime(None),
+                SessionEvent::GameExited => {
+                    self.problems.set_runtime(None);
+                    self.failed_nodes.clear();
+                }
+                SessionEvent::GameConnected => self.failed_nodes.clear(),
+                SessionEvent::ObjectScriptFailed(node, message) => {
+                    self.console.push(editor_line(JobKind::Run, Level::Error, message, &self.clock));
+                    if let Ok(id) = engine::NodeId::new(&node) {
+                        self.failed_nodes.insert(id);
+                    }
+                }
                 SessionEvent::BuildDone(true) => {
                     toasts.success(tf("game.build_ok_path", &[("path", &self.project.root.join("dist").display())]))
                 }
@@ -311,6 +438,19 @@ impl Workspace {
                     toasts.error(t("game.build_failed_toast"));
                     self.show_tab(Tab::Console);
                 }
+            }
+        }
+
+        // Live link: the running game follows the edits of the scene document (its undo and redo too).
+        if let Some(doc) = &mut self.scene {
+            if self.game.takes_commands() {
+                for cmd in doc.take_applied() {
+                    if let Some(json) = live::live_json(&cmd) {
+                        self.game.send_command(json);
+                    }
+                }
+            } else {
+                doc.drop_applied();
             }
         }
 
@@ -366,6 +506,23 @@ impl Workspace {
         if self.dialog.is_some() || self.viewport.wants_keyboard() {
             return;
         }
+        // While a scene panel has the focus, save / undo / redo belong to the scene document. A text field that is
+        // being edited (a name in the inspector) keeps its own undo.
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        if self.scene.is_some() && !self.scene_view.wants_keyboard() {
+            let scene_keys = [
+                (KeyboardShortcut::new(ctrl_shift, Key::Z), Action::SceneRedo, !typing),
+                (KeyboardShortcut::new(ctrl, Key::Z), Action::SceneUndo, !typing),
+                (KeyboardShortcut::new(ctrl, Key::Y), Action::SceneRedo, !typing),
+            ];
+            ui.input_mut(|i| {
+                for (shortcut, action, on) in scene_keys {
+                    if on && i.consume_shortcut(&shortcut) {
+                        actions.push(action);
+                    }
+                }
+            });
+        }
         ui.input_mut(|i| {
             for (shortcut, action) in table {
                 if i.consume_shortcut(&shortcut) {
@@ -378,7 +535,8 @@ impl Workspace {
     // ------------------------------------------------------------------ chrome
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let fmt = |s: &KeyboardShortcut| ui.ctx().format_shortcut(s);
+        let ctx = ui.ctx().clone();
+        let fmt = |s: &KeyboardShortcut| ctx.format_shortcut(s);
         let sc_save = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S));
         let sc_save_all = fmt(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S));
         let sc_close = fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::W));
@@ -431,6 +589,49 @@ impl Workspace {
                     actions.push(Action::Quit);
                 }
             });
+            ui.menu_button(t("menu.scene"), |ui| {
+                let open = self.scene.is_some();
+                let (can_undo, can_redo, dirty) =
+                    self.scene.as_ref().map_or((false, false, false), |d| (d.can_undo(), d.can_redo(), d.is_dirty()));
+                if item(ui, t("scene.new"), "", true) {
+                    actions.push(Action::NewScene(root.join("scenes")));
+                }
+                if item(ui, t("scene.save"), &sc_save, open && dirty) {
+                    actions.push(Action::SaveScene);
+                }
+                ui.separator();
+                let undo = self
+                    .scene
+                    .as_ref()
+                    .and_then(|d| d.history().undo_label())
+                    .map_or(t("scene.undo").to_string(), |l| format!("{}: {l}", t("scene.undo")));
+                let redo = self
+                    .scene
+                    .as_ref()
+                    .and_then(|d| d.history().redo_label())
+                    .map_or(t("scene.redo").to_string(), |l| format!("{}: {l}", t("scene.redo")));
+                if item(ui, &undo, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)), can_undo) {
+                    actions.push(Action::SceneUndo);
+                }
+                if item(ui, &redo, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y)), can_redo) {
+                    actions.push(Action::SceneRedo);
+                }
+                ui.separator();
+                ui.menu_button(t("hierarchy.create"), |ui| {
+                    for (label, what) in create_menu() {
+                        if ui.add_enabled(open, egui::Button::new(t(label))).clicked() {
+                            actions.push(Action::SceneCreate(what));
+                            ui.close();
+                        }
+                    }
+                });
+                if item(ui, t("hierarchy.duplicate"), &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D)), open) {
+                    actions.push(Action::SceneDuplicate);
+                }
+                if item(ui, t("hierarchy.delete"), "Del", open) {
+                    actions.push(Action::SceneDelete);
+                }
+            });
             ui.menu_button(t("menu.game"), |ui| {
                 if item(ui, &format!("{} {}", icon::RUN, t("game.run")), "F5", !running) {
                     actions.push(Action::Run);
@@ -465,6 +666,9 @@ impl Workspace {
             });
             ui.menu_button(t("menu.view"), |ui| {
                 for (tab, label) in [
+                    (Tab::SceneView, t("tab.scene_view")),
+                    (Tab::Hierarchy, t("tab.hierarchy")),
+                    (Tab::Inspector, t("tab.inspector")),
                     (Tab::Explorer, t("tab.explorer")),
                     (Tab::Console, t("tab.console")),
                     (Tab::Problems, t("tab.problems")),
@@ -565,6 +769,11 @@ impl Workspace {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             ui.label(RichText::new(format!("{} {}", icon::FOLDER, self.project.root.display())).small().color(theme::TEXT_DIM));
+            if let Some(doc) = &self.scene {
+                let mark = if doc.is_dirty() { " *" } else { "" };
+                let text = format!("{} {}{mark} ({})", icon::SCENE, doc.game_path(), doc.node_count());
+                ui.label(RichText::new(text).small().color(if doc.is_dirty() { theme::WARN } else { theme::TEXT_DIM }));
+            }
             let (warnings, errors) = self.console.counts();
             let problems = self.problems.count();
             if problems > 0 {
@@ -635,6 +844,13 @@ impl Workspace {
             game: &mut self.game,
             viewport: &mut self.viewport,
             assets: &mut self.assets,
+            scene: &mut self.scene,
+            hierarchy: &mut self.hierarchy,
+            inspector: &mut self.inspector,
+            scene_view: &mut self.scene_view,
+            failed_nodes: &self.failed_nodes,
+            scene_events: Vec::new(),
+            clicked_scene: None,
             settings,
             actions,
         };
@@ -643,8 +859,28 @@ impl Workspace {
             .show_leaf_collapse_buttons(false)
             .show_leaf_close_all_buttons(false)
             .show_inside(ui, &mut viewer);
+        let scene_events = std::mem::take(&mut viewer.scene_events);
+        let clicked_scene = viewer.clicked_scene;
         if let Some((_, Tab::Doc(path))) = self.dock.find_active_focused() {
             self.active_doc = Some(path.clone());
+        }
+        // Keyboard shortcuts (save, undo) follow the panel that was clicked last: a click in the 3D view does not
+        // move the dock's focus, a click into a panel does.
+        if let Some(scene) = clicked_scene {
+            self.scene_focus = scene;
+        }
+        for e in scene_events {
+            match e {
+                SceneEvent::Error(m) => actions.push(Action::Toast(true, m)),
+                SceneEvent::Info(m) => actions.push(Action::Toast(false, m)),
+                SceneEvent::Focus(id) => {
+                    if let Some(doc) = &self.scene {
+                        self.scene_view.focus(doc, &id);
+                        self.hierarchy.reveal(doc, &id);
+                    }
+                }
+                SceneEvent::OpenFile(path) => actions.push(Action::OpenFile(path)),
+            }
         }
         // The active document was closed by its tab button.
         if let Some(p) = &self.active_doc
@@ -664,6 +900,7 @@ impl Workspace {
         actions: &mut Vec<Action>,
     ) -> Option<AppAction> {
         let is_file = matches!(self.dialog, Some(Dialog::NewFile { .. }));
+        let scene_name = self.scene.as_ref().map(SceneDocument::file_name).unwrap_or_default();
         let dialog = self.dialog.as_mut()?;
         let mut close = false;
         let mut result = None;
@@ -822,6 +1059,67 @@ impl Workspace {
                         }
                     });
                 }
+                Dialog::NewScene { dir, name, error } => {
+                    ui.heading(t("scene.new"));
+                    let rel = dir.strip_prefix(&self.project.root).unwrap_or(dir);
+                    ui.label(
+                        RichText::new(tf("dialog.in_folder", &[("path", &format!("/{}", rel.display()))])).small().color(theme::TEXT_DIM),
+                    );
+                    ui.add_space(6.0);
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                    if focus {
+                        r.request_focus();
+                    }
+                    if let Some(e) = error {
+                        ui.colored_label(theme::ERROR, e.as_str());
+                    }
+                    ui.add_space(8.0);
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let (ok, cancel) = buttons(ui, t("dialog.create"));
+                    if ok || enter {
+                        let mut file = name.trim().to_string();
+                        if !file.ends_with(".scene") && !file.ends_with(".prefab") {
+                            file.push_str(".scene");
+                        }
+                        let target = dir.join(&file);
+                        if !valid_file_name(&file) {
+                            *error = Some(t("dialog.bad_name").into());
+                        } else if target.exists() {
+                            *error = Some(tf("dialog.exists", &[("name", &file)]));
+                        } else {
+                            let mut doc = SceneDocument::new_scene(&self.project.root, &target);
+                            match doc.save() {
+                                Ok(()) => {
+                                    self.explorer.invalidate();
+                                    self.explorer.reveal(&target);
+                                    actions.push(Action::OpenFile(target));
+                                    close = true;
+                                }
+                                Err(e) => *error = Some(e),
+                            }
+                        }
+                    }
+                    close |= cancel;
+                }
+                Dialog::SwitchScene { path } => {
+                    ui.heading(t("dialog.unsaved_title"));
+                    ui.label(tf("dialog.unsaved_body", &[("name", &scene_name)]));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(theme::primary_button(t("dialog.save"))).clicked() {
+                            actions.push(Action::SaveScene);
+                            actions.push(Action::ForceOpenScene(path.clone()));
+                            close = true;
+                        }
+                        if ui.button(t("dialog.discard")).clicked() {
+                            actions.push(Action::ForceOpenScene(path.clone()));
+                            close = true;
+                        }
+                        if ui.button(t("common.cancel")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
                 Dialog::Settings => {
                     egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.75).show(ui, |ui| {
                         if crate::welcome::settings_page(ui, settings) {
@@ -849,6 +1147,7 @@ impl Workspace {
     // ------------------------------------------------------------------ actions
 
     fn handle(&mut self, action: Action, settings: &mut Settings, toasts: &mut Toasts) -> Option<AppAction> {
+        let action_kind = if matches!(action, Action::SceneUndo) { ActionKind::Undo } else { ActionKind::Other };
         match action {
             Action::OpenFile(path) => self.open_file(&path, None, toasts),
             Action::OpenText(path) => self.open_doc(&path, None, toasts),
@@ -859,7 +1158,15 @@ impl Workspace {
             }
             Action::Save(path) => self.save(&path, settings, toasts),
             Action::SaveActive => {
-                if let Some(p) = self.active_doc.clone() {
+                // Ctrl+S saves what the user works on: the scene after a click in a scene panel, or when the open code
+                // file has nothing to save; the code file otherwise.
+                let doc_dirty = self.active_doc.as_deref().and_then(|p| self.docs.get(p)).is_some_and(|d| d.is_dirty());
+                let scene_dirty = self.scene.as_ref().is_some_and(SceneDocument::is_dirty);
+                if scene_dirty && (self.scene_focus || !doc_dirty) {
+                    if self.save_scene(toasts) {
+                        toasts.success(t("scene.saved"));
+                    }
+                } else if let Some(p) = self.active_doc.clone() {
                     self.save(&p, settings, toasts);
                 }
             }
@@ -917,6 +1224,43 @@ impl Workspace {
                 }
             }
             Action::ShowTab(tab) => self.show_tab(tab),
+            Action::Toast(true, m) => toasts.error(m),
+            Action::Toast(false, m) => toasts.info(m),
+            Action::SaveScene => {
+                if self.save_scene(toasts) && self.scene.is_some() {
+                    toasts.success(t("scene.saved"));
+                }
+            }
+            Action::SceneUndo | Action::SceneRedo => {
+                if let Some(doc) = &mut self.scene {
+                    let result = if matches!(action_kind, ActionKind::Undo) { doc.undo() } else { doc.redo() };
+                    if let Err(e) = result {
+                        toasts.error(e);
+                    }
+                }
+            }
+            Action::NewScene(dir) => self.open_dialog(Dialog::NewScene { dir, name: "level.scene".into(), error: None }),
+            Action::SceneCreate(what) => {
+                let at = self.scene_view.spawn_point() + engine::Vec3::Y * what.lift();
+                if let Some(doc) = &mut self.scene {
+                    if let Err(e) = doc.create(&what, None, at) {
+                        toasts.error(e);
+                    }
+                } else {
+                    toasts.info(t("scene.none_open"));
+                }
+            }
+            Action::SceneDelete => {
+                if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::delete_selected) {
+                    toasts.error(e);
+                }
+            }
+            Action::SceneDuplicate => {
+                if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::duplicate_selected) {
+                    toasts.error(e);
+                }
+            }
+            Action::ForceOpenScene(path) => self.open_scene(&path, toasts),
             Action::ResetLayout => {
                 let open: Vec<Tab> =
                     self.dock.iter_all_tabs().filter(|(_, t)| matches!(t, Tab::Doc(_) | Tab::Asset(_))).map(|(_, t)| t.clone()).collect();
@@ -954,6 +1298,17 @@ impl Workspace {
     }
 
     fn open_file(&mut self, path: &Path, line: Option<u32>, toasts: &mut Toasts) {
+        // A scene or prefab opens as the scene document (as text: "Open as text" in the explorer menu).
+        if line.is_none() && is_scene_file(path) {
+            if self.scene.as_ref().is_some_and(|d| d.path() == path) {
+                self.show_tab(Tab::SceneView);
+            } else if self.scene.as_ref().is_some_and(SceneDocument::is_dirty) {
+                self.open_dialog(Dialog::SwitchScene { path: path.to_path_buf() });
+            } else {
+                self.open_scene(path, toasts);
+            }
+            return;
+        }
         if line.is_none() && assets::kind(path).is_some() {
             self.assets.open(path);
             self.add_code_tab(Tab::Asset(path.to_path_buf()));
@@ -1028,8 +1383,12 @@ impl Workspace {
                     let near = self.dock.find_tab(&Tab::Console).or_else(|| self.dock.find_tab(&Tab::Problems));
                     self.push_near(near, tab);
                 }
-                Tab::Debug | Tab::Scene => {
-                    let near = self.dock.find_tab(&Tab::Debug).or_else(|| self.dock.find_tab(&Tab::Scene));
+                Tab::Debug | Tab::Scene | Tab::Inspector => {
+                    let near = [Tab::Inspector, Tab::Debug, Tab::Scene].iter().find_map(|t| self.dock.find_tab(t));
+                    self.push_near(near, tab);
+                }
+                Tab::Hierarchy => {
+                    let near = self.dock.find_tab(&Tab::Explorer);
                     self.push_near(near, tab);
                 }
                 _ => self.dock.main_surface_mut().push_to_first_leaf(tab),
@@ -1070,6 +1429,7 @@ impl Workspace {
         if settings.save_before_run {
             self.save_all(toasts);
         }
+        self.failed_nodes.clear();
         if self.console.clear_on_run && !self.game.is_running() {
             self.console.clear();
         }
@@ -1113,8 +1473,48 @@ struct Viewer<'a> {
     game: &'a mut GameSession,
     viewport: &'a mut Viewport,
     assets: &'a mut AssetPreviews,
+    scene: &'a mut Option<SceneDocument>,
+    hierarchy: &'a mut HierarchyPanel,
+    inspector: &'a mut InspectorPanel,
+    scene_view: &'a mut SceneView,
+    failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
+    scene_events: Vec<SceneEvent>,
+    /// A panel was clicked this frame: `Some(true)` = a scene panel, `Some(false)` = any other.
+    clicked_scene: Option<bool>,
     settings: &'a Settings,
     actions: &'a mut Vec<Action>,
+}
+
+/// Whether an action is the undo (the two history actions share one handler).
+enum ActionKind {
+    Undo,
+    Other,
+}
+
+/// The entries of the "Create" menus: locale key and what it makes.
+fn create_menu() -> Vec<(&'static str, NewNode)> {
+    vec![
+        ("hierarchy.empty", NewNode::Empty),
+        ("hierarchy.cube", NewNode::cube()),
+        ("hierarchy.sphere", NewNode::sphere()),
+        ("hierarchy.cylinder", NewNode::cylinder()),
+        ("hierarchy.plane", NewNode::plane()),
+        ("hierarchy.point_light", NewNode::PointLight),
+        ("hierarchy.spot_light", NewNode::SpotLight),
+        ("hierarchy.camera", NewNode::Camera),
+    ]
+}
+
+/// What the scene panels show when no scene is open.
+fn no_scene(ui: &mut egui::Ui, root: &Path, actions: &mut Vec<Action>) {
+    ui.add_space(16.0);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(t("scene.none_open")).color(theme::TEXT_DIM));
+        ui.add_space(8.0);
+        if ui.button(t("scene.new")).clicked() {
+            actions.push(Action::NewScene(root.join("scenes")));
+        }
+    });
 }
 
 impl TabViewer for Viewer<'_> {
@@ -1158,10 +1558,20 @@ impl TabViewer for Viewer<'_> {
             Tab::Debug => format!("{} {}", icon::BUG, t("tab.debug")).into(),
             Tab::Scene => format!("{} {}", icon::SCENE, t("tab.scene")).into(),
             Tab::Viewport => format!("{} {}", icon::VIEWPORT, t("tab.viewport")).into(),
+            Tab::Hierarchy => format!("{} {}", icon::SCENE, t("tab.hierarchy")).into(),
+            Tab::Inspector => format!("{} {}", icon::INFO, t("tab.inspector")).into(),
+            Tab::SceneView => match self.scene.as_ref() {
+                Some(d) if d.is_dirty() => format!("{} {} {}", icon::SCENE, d.file_name(), icon::DOT).into(),
+                Some(d) => format!("{} {}", icon::SCENE, d.file_name()).into(),
+                None => format!("{} {}", icon::SCENE, t("tab.scene_view")).into(),
+            },
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
+            self.clicked_scene = Some(matches!(tab, Tab::Hierarchy | Tab::Inspector | Tab::SceneView));
+        }
         match tab {
             Tab::Start => start_page(ui, self.actions),
             Tab::Explorer => self.explorer.ui(ui, self.settings.show_hidden_files, self.actions),
@@ -1183,6 +1593,22 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Scene => self.game.scene_ui(ui),
             Tab::Viewport => self.viewport.ui(ui),
+            Tab::Hierarchy => match self.scene.as_mut() {
+                Some(doc) => self.hierarchy.ui(ui, doc, self.failed_nodes, &mut self.scene_events),
+                None => no_scene(ui, self.root, self.actions),
+            },
+            Tab::Inspector => match self.scene.as_mut() {
+                Some(doc) => {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.inspector.ui(ui, doc, &mut self.scene_events));
+                }
+                None => no_scene(ui, self.root, self.actions),
+            },
+            Tab::SceneView => match self.scene.as_mut() {
+                Some(doc) => self.scene_view.ui(ui, doc, &mut self.scene_events),
+                None => no_scene(ui, self.root, self.actions),
+            },
         }
     }
 
@@ -1329,7 +1755,18 @@ mod tests {
     #[test]
     fn default_layout_has_every_panel() {
         let dock = default_layout();
-        for tab in [Tab::Start, Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Scene, Tab::Viewport] {
+        for tab in [
+            Tab::Start,
+            Tab::Explorer,
+            Tab::Console,
+            Tab::Problems,
+            Tab::Debug,
+            Tab::Scene,
+            Tab::Viewport,
+            Tab::Hierarchy,
+            Tab::Inspector,
+            Tab::SceneView,
+        ] {
             assert!(dock.find_tab(&tab).is_some(), "{tab:?}");
         }
     }
