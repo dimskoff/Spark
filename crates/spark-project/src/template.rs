@@ -148,8 +148,8 @@ const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n";
 const AGENTS: &str = r##"# AGENTS.md - working on this game
 
 This is a game for **Spark Engine**: a native runtime (Rust + wgpu) where all game code is **Luau**.
-There is no scene editor - the scene, logic, UI and assets are all described in code
-(the optional Spark Editor is only a project manager, code editor, runner and live debugger).
+A game can be all code, or keep its levels in scene files (`*.scene`, `*.prefab`: plain TOML, see "Scenes and
+prefabs" in `docs/SPARK_API.md`) that both you and Spark Editor edit; `scene.load("scenes/main.scene")` loads one.
 
 ## Read first
 
@@ -298,16 +298,19 @@ pub enum Template {
     D2,
     /// Only the skeleton: `main.luau` with the callbacks, `game.toml`, the folders and the docs.
     Empty,
+    /// A level in a scene file (`scenes/main.scene`, edited in Spark Editor or as text) with a script on an object.
+    Scene,
 }
 
 impl Template {
-    /// `3d`, `2d` or `empty` (the values of `spark new --template`).
+    /// `3d`, `2d`, `empty` or `scene` (the values of `spark new --template`).
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "3d" => Ok(Self::D3),
             "2d" => Ok(Self::D2),
             "empty" => Ok(Self::Empty),
-            other => Err(format!("unknown template '{other}' (use 3d, 2d or empty)")),
+            "scene" => Ok(Self::Scene),
+            other => Err(format!("unknown template '{other}' (use 3d, 2d, empty or scene)")),
         }
     }
 }
@@ -368,6 +371,100 @@ function render()
 end
 "##;
 
+const MAIN_SCENE: &str = r##"-- {TITLE}: the level lives in scenes/main.scene (open it in Spark Editor, or edit the text).
+-- Behaviour is in scripts attached to objects (src/spinner.luau) and here.
+-- Run:   spark .          (saving any file reloads the game instantly)
+-- Ship:  spark build .    (one .exe with everything inside)
+
+function start()
+    scene.load("scenes/main.scene", { replace = true })
+end
+
+function render()
+    draw.text("{TITLE}", 20, 20, { size = 28, shadow = true })
+end
+"##;
+
+const SPINNER: &str = r##"-- A script attached to an object (see [node.script] in scenes/main.scene). `self` is this object's instance:
+-- the props below (set per object in the scene), `self.object`, and anything you store on it.
+
+local Spinner = {}
+Spinner.props = { speed = 1 }   -- turns per ~6 seconds; shown in the editor's inspector
+
+function Spinner:update(dt)
+    self.object:rotate_y(self.speed * dt)
+end
+
+return Spinner
+"##;
+
+const MAIN_SCENE_FILE: &str = r##"# The first level. Edit it in Spark Editor (spark editor .) or as text; `spark check .` validates it.
+[scene]
+format_version = 1
+
+[environment]
+ambient = "#4a5068"
+background = "#9cc8f0"
+
+[environment.sun]
+direction = [-0.5, -1, -0.3]
+
+[[node]]
+id = "camera"
+name = "Camera"
+
+[node.transform]
+position = [0, 4, 9]
+rotation = [-20, 0, 0]
+
+[node.camera]
+
+[[node]]
+id = "ground"
+name = "Ground"
+
+[node.mesh]
+primitive = "plane"
+width = 30.0
+depth = 30.0
+
+[node.material]
+color = "#5a8f4e"
+
+[[node]]
+id = "crate"
+name = "Crate"
+
+[node.transform]
+position = [0, 0.5, 0]
+
+[node.mesh]
+primitive = "cube"
+size = 1.0
+
+[node.material]
+color = "#c8873a"
+
+[node.script]
+path = "src/spinner.luau"
+
+[node.script.props]
+speed = 1.0
+"##;
+
+/// The starter scenario test of the scene template.
+const TEST_SCENE: &str = r##"-- Scenario test: plays the game headless and checks the result. Run: spark test .
+
+test.step("the level is loaded from scenes/main.scene")
+test.wait(0.1)
+local crate = test.find("Crate")
+test.expect(crate ~= nil, "the scene has a Crate")
+test.step("the script on the crate turns it")
+local before = crate.rotation.y
+test.wait(0.5)
+test.expect(crate.rotation.y ~= before, "src/spinner.luau should rotate the crate")
+"##;
+
 /// Writes the default (3D) starter game; see [`write_template_kind`].
 pub fn write_template(dir: &Path, title: &str) -> Result<(), String> {
     write_template_kind(dir, title, Template::D3)
@@ -393,6 +490,14 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
             (".gitignore", GITIGNORE.into()),
         ],
         Template::Empty => vec![("main.luau", MAIN_EMPTY.replace("{TITLE}", &t)), ("game.toml", toml), (".gitignore", GITIGNORE.into())],
+        Template::Scene => vec![
+            ("main.luau", MAIN_SCENE.replace("{TITLE}", &t)),
+            ("game.toml", toml),
+            ("scenes/main.scene", MAIN_SCENE_FILE.into()),
+            ("src/spinner.luau", SPINNER.into()),
+            ("tests/smoke.luau", TEST_SCENE.into()),
+            (".gitignore", GITIGNORE.into()),
+        ],
     };
     for (rel, text) in files {
         let p = dir.join(rel);

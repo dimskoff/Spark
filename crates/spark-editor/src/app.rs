@@ -86,7 +86,7 @@ impl EditorApp {
     }
 
     fn create_project(&mut self, dir: PathBuf, title: String) {
-        match spark_project::create(&dir, &title) {
+        match spark_project::create_from(&dir, &title, spark_project::template::Template::Scene) {
             Ok(dir) => {
                 if let Some(parent) = dir.parent() {
                     self.settings.projects_dir = Some(parent.to_path_buf());

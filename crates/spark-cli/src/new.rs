@@ -57,14 +57,14 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 fn create(args: &[String]) -> Result<PathBuf, String> {
-    const USAGE: &str = "usage: spark new path/to/game [--template 3d|2d|empty]";
+    const USAGE: &str = "usage: spark new path/to/game [--template 3d|2d|empty|scene]";
     let mut kind = Template::default();
     let mut path = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--template" => {
-                kind = Template::parse(it.next().ok_or_else(|| format!("--template needs a value (3d, 2d or empty)\n{USAGE}"))?)?
+                kind = Template::parse(it.next().ok_or_else(|| format!("--template needs a value (3d, 2d, empty or scene)\n{USAGE}"))?)?
             }
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}'\n{USAGE}")),
             p if path.is_none() => path = Some(p),
@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn every_template_passes_spark_check() {
-        for (flag, extra) in [("3d", "src/player.luau"), ("2d", "game.toml"), ("empty", "game.toml")] {
+        for (flag, extra) in [("3d", "src/player.luau"), ("2d", "game.toml"), ("empty", "game.toml"), ("scene", "scenes/main.scene")] {
             let dir = std::env::temp_dir().join(format!("spark-new-{flag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let args = vec!["--template".to_string(), flag.to_string(), dir.to_string_lossy().into_owned()];
