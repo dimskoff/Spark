@@ -720,6 +720,20 @@ impl Scene {
         std::mem::take(&mut self.script_props_changed)
     }
 
+    /// Script host -> document: replaces the prop values of the object's script component with what the running
+    /// instance holds now, so that a capture (a scene save) keeps what the script changed. Unlike a write through the
+    /// registry this does not restart the script and is not reported by [`Scene::take_script_props_changed`] (the
+    /// values come from the instance). Returns false when the object has no script.
+    pub fn store_script_props(&mut self, id: ObjectId, props: Vec<(String, Value)>) -> bool {
+        match self.get_mut(id).and_then(|o| o.script.as_mut()) {
+            Some(s) => {
+                s.props = props;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Adds an object. Prefer `World::spawn`, which also sets mesh bounds.
     pub fn add(&mut self, mut object: Object) -> ObjectId {
         self.count += 1;

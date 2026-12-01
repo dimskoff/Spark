@@ -99,7 +99,8 @@ pub(crate) fn spawn_prefab_call(lua: &Lua, path: &str, second: Value, third: Opt
         }
     };
     with_files(lua, |w, files| {
-        let (root, warnings) = spawn_prefab(w, path, files).map_err(|e| rt(format!("spawn(\"{path}\"): {e}")))?;
+        // Reading the prefab and loading its models is file work: it does not count as script time (the watchdog).
+        let (root, warnings) = crate::untimed(|| spawn_prefab(w, path, files)).map_err(|e| rt(format!("spawn(\"{path}\"): {e}")))?;
         for m in warnings {
             log::warn!("spawn(\"{path}\"): {m}");
         }
@@ -136,8 +137,11 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             want_scene("scene.load", &path)?;
             let replace = load_opts(opts)?;
             let loaded = with_files(lua, |w, files| {
-                let file = FsLoader::new(&files.root, true).read(&path).map_err(|e| rt(format!("scene.load: {e}")))?;
-                load_scene(w, &file, files, replace).map_err(|e| rt(format!("scene.load(\"{path}\"): {e}")))
+                // A level may load many models: like `Model.load`, that time is not charged to the script watchdog.
+                crate::untimed(|| {
+                    let file = FsLoader::new(&files.root, true).read(&path).map_err(|e| rt(format!("scene.load: {e}")))?;
+                    load_scene(w, &file, files, replace).map_err(|e| rt(format!("scene.load(\"{path}\"): {e}")))
+                })
             })?;
             for m in &loaded.warnings {
                 log::warn!("scene.load(\"{path}\"): {m}");
@@ -154,10 +158,13 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                     "scene.save(\"{path}\"): a packed game (spark build) cannot write its own files; scene.save works when the game runs from its folder"
                 )));
             }
+            // What object scripts changed in their props goes into the file too.
+            crate::object_scripts::store_props(lua)?;
             let saved = with_files(lua, |w, files| {
                 let full = w.assets.resolve(&path).map_err(|e| rt(format!("scene.save: {e}")))?;
                 let saved = save_scene(w, files).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
-                write_atomic(&full, &saved.text).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
+                // The durable write (fsync) can take long on a busy disk; it is not a script that hangs.
+                crate::untimed(|| write_atomic(&full, &saved.text)).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
                 Ok(saved)
             })?;
             for m in &saved.warnings {

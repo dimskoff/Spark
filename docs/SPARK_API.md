@@ -182,11 +182,12 @@ function update(dt) player:update(dt) end
   (the scene, objects and loaded assets stay): the file runs again and its returned table is updated **in place**, so
   every `local Player = require(...)` and every object script sees the new functions. Fields that are gone are removed.
   A module may define `function Player.on_reload(old) ... end`; it runs after the swap with a copy of the table as it
-  was (`old.count`), the place to carry state over. Objects you created with `setmetatable(o, Player)` keep working.
+  was (`old.count`), the place to carry state over (for a script attached to objects it is a callback of every
+  object instead: `function Door:on_reload(old)`, see "Object scripts"). Objects you created with `setmetatable(o, Player)` keep working.
   Local variables inside the module start fresh. A module that returns a function (not a table) restarts the game. A
   module that fails to load keeps its old version running and shows a "Module error" banner until you save a fix.
-  Scripts attached to objects keep their `self` state (no `start` / `on_destroy` again); an instance that had failed is
-  recreated with its props and `start` runs.
+  Scripts attached to objects keep their `self` state (no `start` / `on_destroy` again; `on_reload(self, old)` runs);
+  an instance that had failed is recreated with its props and `start` runs.
 - Errors name the module file and line: `src/ui/hud.luau:42: ...`.
 - Cycles (`a` requires `b` requires `a` while loading) are an error that shows the chain
   (`src/a.luau -> src/b.luau -> src/a.luau`): move the shared part into a third module or require inside a function.
@@ -414,6 +415,7 @@ function Door:update(dt)
 end
 function Door:on_collision(other, info) end
 function Door:on_destroy() end
+function Door:on_reload(old) end                      -- the file was saved while the game runs (hot reload)
 return Door
 
 -- main.luau
@@ -427,22 +429,29 @@ In a `.scene` / `.prefab` file the same is `[node.script]` with `path = "src/doo
 (see `docs/dev/adr/0003-scene-and-prefab-format.md`); loading the scene attaches the scripts.
 
 - **Callbacks** (all optional): `start(self)`, `update(self, dt)`, `fixed_update(self, dt)`, `late_update(self, dt)`,
-  `on_collision(self, other, info)` (when a contact starts; `info` like in `obj:on("collision", ...)`) and `on_destroy(self)`.
-  They run after the global callback of the same name, one object after the other **in the order the scripts were
-  attached** (not slot order), the same on every run. `start` runs once, before the first `update` of the object,
+  `on_collision(self, other, info)` (when a contact starts; `info` like in `obj:on("collision", ...)`), `on_destroy(self)`
+  and `on_reload(self, old)`.
+  The per-frame ones run after the global callback of the same name, one object after the other **in the order the
+  scripts were attached** (not slot order), the same on every run. `start` runs once, before the first `update` of the object,
   at the first frame stage after the script was attached (so `door:attach_script(...)` in `start()` works).
   `on_destroy` runs when the object is destroyed (`obj:destroy()` / `destroy(obj)`: the object still exists; any other
   removal: it is already gone, only `self` state is usable) or the script is detached or replaced. A game restart or
   a save of `main.luau` recreates everything without calling `on_destroy`. Saving only a script file (or any module it
-  requires) keeps the objects and their `self` state and swaps the code (see "Hot reload of modules" below).
+  requires) keeps the objects and their `self` state and swaps the code (see "Hot reload of modules" above); then
+  `on_reload(self, old)` runs once for every running object of that script, the place to fix up `self` for the new
+  code (`old` is the script's module table as it was before the save: `old.VERSION`, old defaults). In an object
+  script `on_reload` is this per-object callback, not the module hook `function M.on_reload(old)` of plain modules.
 - **`self`**: a table per object. `self.object` is the `Object`. Reading or writing a member of the Object on `self`
   (`self.position`, `self.visible`, `self:rotate_y(a)`) goes to the object; any other key is your own instance state
   (`self.closed`). Methods of the module are found on `self` too. `self.object:rotate_y(a)` skips the forwarding and is
   slightly faster in hot loops.
 - **`props`**: values from the scene file / `attach_script` override the declared defaults and must have the same type
-  (number, string, boolean, vector, table). A name the script does not declare is an error with a "did you mean". A
-  prop name that is also an Object member (`position`, `color`, `visible`, `id`, ...) or `object` is rejected when the
-  script loads. Props are initial values: changing `self.speed` at run time is not written back to the scene.
+  (number, string, boolean, vector, color, table). In a scene file a vector prop is `[x, y, z]` and a color prop a
+  color string (`"#ff8800"`, `"red"`) or `[r, g, b, a]`. A name the script does not declare is an error with a "did
+  you mean". A prop name that is also an Object member (`position`, `color`, `visible`, `id`, ...) or `object` is
+  rejected when the script loads. Props are the saved state of a script: `scene.save` writes the current value of every
+  declared prop the script changed (`self.speed = 5`) or the scene had set; a prop still at its declared default is
+  not written. Other fields of `self` (`self.closed`) are run-time state and are never saved.
 - **Errors are isolated**: an error in a callback of one object (including an infinite loop cut by the 5 s limit, or
   a bad prop) marks only that object failed. It is logged once with the code, the script, the callback, the object name
   and its node id, shown as a line at the bottom of the screen, and sent to the editor; the game and all other

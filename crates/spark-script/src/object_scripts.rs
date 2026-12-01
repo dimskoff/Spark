@@ -16,8 +16,13 @@
 //!   apply) and cached. Every object gets its own `self` table: the props, `self.object` (the `Obj` handle) and
 //!   whatever the script stores. Reads and writes of `Object` members on `self` (`self.position`, `self:rotate_y(a)`)
 //!   forward to the object; any other key is instance state.
-//! * Callbacks: `start`, `update`, `fixed_update`, `late_update`, `on_collision`, `on_destroy`. They run after the
-//!   global callback of the same name, in the order the scripts were attached (a monotonic sequence number).
+//! * Callbacks: `start`, `update`, `fixed_update`, `late_update`, `on_collision`, `on_destroy`, `on_reload`. The
+//!   per-frame ones run after the global callback of the same name, in the order the scripts were attached (a
+//!   monotonic sequence number). `on_reload(self, old)` runs for every running instance after a hot reload of the
+//!   script's file (`old` = the module table as it was before).
+//! * Props flow both ways: the component's values are applied to `self` when the instance starts (and when a command
+//!   changes them), and [`store_props`] copies what the script changed back into the component, so a scene saved
+//!   from a running game keeps it.
 //! * Isolation: every callback is a guarded call. An error, a watchdog interrupt (infinite loop) or an allocation
 //!   failure marks only that instance `Failed`: it is reported once (log, devtools, [`ScriptFailure`]) and skipped
 //!   from then on, while the game and the other objects keep running.
@@ -40,7 +45,7 @@ use crate::types::{LuaColor, Obj};
 pub(crate) type SharedObjects = Rc<RefCell<ObjectScripts>>;
 
 /// Callbacks an object script may define.
-pub const OBJECT_CALLBACKS: &[&str] = &["start", "update", "fixed_update", "late_update", "on_collision", "on_destroy"];
+pub const OBJECT_CALLBACKS: &[&str] = &["start", "update", "fixed_update", "late_update", "on_collision", "on_destroy", "on_reload"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
@@ -59,6 +64,7 @@ struct Class {
     late_update: Option<Function>,
     on_collision: Option<Function>,
     on_destroy: Option<Function>,
+    on_reload: Option<Function>,
 }
 
 struct Instance {
@@ -170,17 +176,89 @@ fn lua_kind(v: &Value) -> &'static str {
     }
 }
 
-/// Does the file/`attach_script` value fit the type of the declared default?
+/// The numbers of a list of exactly `N` numbers (`[1, 2, 3]` in a scene file is a list, not a `Vec3`).
+fn number_list<const N: usize>(items: &[Prop]) -> Option<[f32; N]> {
+    if items.len() != N {
+        return None;
+    }
+    let mut out = [0.0; N];
+    for (o, item) in out.iter_mut().zip(items) {
+        *o = match item {
+            Prop::Int(i) => *i as f32,
+            Prop::Float(f) if f.is_finite() => *f as f32,
+            _ => return None,
+        };
+    }
+    Some(out)
+}
+
+/// The color a value stands for when the declared default is a color: a color, four numbers, three numbers (opaque)
+/// or a color string (`"#ff8800"`, `"red"`), the forms a scene file, a command and `attach_script` can give.
+fn as_color(v: &Prop) -> Option<[f32; 4]> {
+    match v {
+        Prop::Color(c) | Prop::Vec4(c) => Some(*c),
+        Prop::Vec3([r, g, b]) => Some([*r, *g, *b, 1.0]),
+        Prop::List(items) => number_list::<4>(items).or_else(|| number_list::<3>(items).map(|[r, g, b]| [r, g, b, 1.0])),
+        Prop::Str(s) => spark_core::Color::parse(s).map(|c| [c.r, c.g, c.b, c.a]),
+        _ => None,
+    }
+}
+
+/// The vector a value stands for when the declared default is a vector: `Vec3` or a list of three numbers.
+fn as_vector(v: &Prop) -> Option<[f32; 3]> {
+    match v {
+        Prop::Vec3(a) => Some(*a),
+        Prop::List(items) => number_list::<3>(items),
+        _ => None,
+    }
+}
+
+/// Does the file / command / `attach_script` value fit the type of the declared default?
 fn compatible(def: &Value, v: &Prop) -> bool {
-    matches!(
-        (def, v),
-        (Value::Number(_) | Value::Integer(_), Prop::Int(_) | Prop::Float(_))
-            | (Value::String(_), Prop::Str(_) | Prop::Asset(_) | Prop::NodeRef(_))
-            | (Value::Boolean(_), Prop::Bool(_))
-            | (Value::Vector(_), Prop::Vec3(_))
-            | (Value::Table(_), Prop::List(_) | Prop::Map(_) | Prop::Vec2(_) | Prop::Vec4(_))
-            | (Value::UserData(_), Prop::Color(_) | Prop::Vec4(_))
-    )
+    match def {
+        Value::Number(_) | Value::Integer(_) => matches!(v, Prop::Int(_) | Prop::Float(_)),
+        Value::String(_) => matches!(v, Prop::Str(_) | Prop::Asset(_) | Prop::NodeRef(_)),
+        Value::Boolean(_) => matches!(v, Prop::Bool(_)),
+        Value::Vector(_) => as_vector(v).is_some(),
+        Value::Table(_) => matches!(v, Prop::List(_) | Prop::Map(_) | Prop::Vec2(_) | Prop::Vec3(_) | Prop::Vec4(_)),
+        Value::UserData(_) => as_color(v).is_some(),
+        _ => false,
+    }
+}
+
+/// A prop value as the Luau value an instance holds, guided by the declared default: three numbers become a vector
+/// for a vector prop, a color string or number list a `Color` for a color prop, and a short number list an array for
+/// an array-like table prop. Everything else converts as [`prop_to_lua`] does. Call it for [`compatible`] values.
+fn prop_to_lua_as(lua: &Lua, def: &Value, v: &Prop) -> LuaResult<Value> {
+    match def {
+        Value::Vector(_) => {
+            if let Some([x, y, z]) = as_vector(v) {
+                return Ok(Value::Vector(mlua::Vector::new(x, y, z)));
+            }
+        }
+        Value::UserData(_) => {
+            if let Some([r, g, b, a]) = as_color(v) {
+                return Ok(Value::UserData(lua.create_userdata(LuaColor(spark_core::Color::rgba(r, g, b, a)))?));
+            }
+        }
+        Value::Table(t) if t.raw_len() > 0 => {
+            let numbers: Option<&[f32]> = match v {
+                Prop::Vec2(a) => Some(a),
+                Prop::Vec3(a) => Some(a),
+                Prop::Vec4(a) => Some(a),
+                _ => None,
+            };
+            if let Some(numbers) = numbers {
+                let list = lua.create_table()?;
+                for n in numbers {
+                    list.push(*n)?;
+                }
+                return Ok(Value::Table(list));
+            }
+        }
+        _ => {}
+    }
+    prop_to_lua(lua, v)
 }
 
 /// A prop value from a document as a Luau value.
@@ -402,6 +480,7 @@ fn load_class(lua: &Lua, members: &Rc<HashSet<String>>, path: &str) -> Result<Rc
         late_update: f("late_update")?,
         on_collision: f("on_collision")?,
         on_destroy: f("on_destroy")?,
+        on_reload: f("on_reload")?,
     }))
 }
 
@@ -444,7 +523,7 @@ fn make_this(
         if !compatible(def, v) {
             return Err(format!("script prop '{k}' of {path} must be {} (like its default), got {}", lua_kind(def), v.type_name()));
         }
-        this.raw_set(k.as_str(), prop_to_lua(lua, v).map_err(err)?).map_err(err)?;
+        this.raw_set(k.as_str(), prop_to_lua_as(lua, def, v).map_err(err)?).map_err(err)?;
     }
     this.set_metatable(Some(class.meta.clone())).map_err(err)?;
     Ok(this)
@@ -576,21 +655,114 @@ fn apply_prop_changes(lua: &Lua, st: &SharedObjects) -> LuaResult<()> {
                 );
                 continue;
             }
-            this.raw_set(k.as_str(), prop_to_lua(lua, v)?)?;
+            this.raw_set(k.as_str(), prop_to_lua_as(lua, def, v)?)?;
         }
     }
     Ok(())
+}
+
+/// Script -> document: copies the declared props of every running instance from its `self` back into the object's
+/// script component (`scene.save` calls this first, so a scene saved from a running game keeps what the scripts
+/// changed; hosts call it through `ScriptGame::store_script_props`).
+///
+/// * A prop the component already overrides takes the current value (and stays listed, even at the default).
+/// * A prop the script changed away from its declared default becomes an override; one still at the default is not
+///   written, so the file stays small and follows later changes of the default.
+/// * Only declared props are stored: other fields of `self` are run-time state. A value that no longer fits the
+///   declared type (or cannot be a prop at all: a function) is left out with a warning, the previous override stays.
+///
+/// Nothing is restarted and no prop is pushed back into an instance: the values come from there.
+pub(crate) fn store_props(lua: &Lua) -> LuaResult<()> {
+    let Some(st) = shared(lua) else { return Ok(()) };
+    let targets: Vec<(ObjectId, String, Rc<Class>, Table)> = {
+        let s = st.borrow();
+        s.instances
+            .iter()
+            .filter(|i| i.state == State::Running)
+            .filter_map(|i| Some((i.id, i.path.clone(), i.class.clone()?, i.this.clone()?)))
+            .collect()
+    };
+    for (id, path, class, this) in targets {
+        let Some(script) = with(lua, |w| Ok(w.scene.get(id).and_then(|o| o.script().cloned())))? else { continue };
+        if script.path != path {
+            continue; // replaced by another script that has not started yet
+        }
+        // What the instance holds for a declared prop, as a prop value (`None` = nothing that can be stored).
+        let live = |k: &str, def: &Value| -> LuaResult<Option<Prop>> {
+            let cur: Value = this.raw_get(k)?;
+            if cur.is_nil() {
+                return Ok(None);
+            }
+            Ok(match lua_to_prop(&cur, &format!("script prop '{k}' of {path}"), 0) {
+                Ok(p) if compatible(def, &p) => Some(p),
+                Ok(p) => {
+                    log::warn!(
+                        "script {path}: prop '{k}' holds {} now, not {} like its default; it is not saved",
+                        p.type_name(),
+                        lua_kind(def)
+                    );
+                    None
+                }
+                Err(e) => {
+                    log::warn!("{}; it is not saved", names::clean_error(&e.to_string()));
+                    None
+                }
+            })
+        };
+        // The same value in the form `lua_to_prop` gives it, to compare with what the instance holds.
+        let normal = |def: &Value, v: &Prop| -> Option<Prop> { lua_to_prop(&prop_to_lua_as(lua, def, v).ok()?, "", 0).ok() };
+        let mut props: Vec<(String, Prop)> = Vec::with_capacity(script.props.len());
+        for (k, old) in &script.props {
+            let value = match class.props.iter().find(|(n, _)| n == k) {
+                // Not declared (reported when the script started): what the file said stays.
+                None => old.clone(),
+                Some((_, def)) => match live(k, def)? {
+                    // Unchanged: keep the form it was written in (`[1, 2, 3]`, `"#ff8800"`, `5.0`).
+                    Some(now) if compatible(def, old) && normal(def, old).as_ref() == Some(&now) => old.clone(),
+                    Some(now) => now,
+                    None => old.clone(),
+                },
+            };
+            props.push((k.clone(), value));
+        }
+        for (k, def) in &class.props {
+            if script.props.iter().any(|(n, _)| n == k) {
+                continue;
+            }
+            let Some(now) = live(k, def)? else { continue };
+            if lua_to_prop(def, "", 0).ok().as_ref() != Some(&now) {
+                props.push((k.clone(), now));
+            }
+        }
+        if props != script.props {
+            with(lua, |w| {
+                w.scene.store_script_props(id, props);
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `file` (game-relative, as hot reload reports it) is the file of a script attached to objects: its
+/// `on_reload` is then a callback of the instances, not a hook of the module (see [`refresh`]).
+pub(crate) fn is_script_file(lua: &Lua, file: &str) -> bool {
+    let Some(st) = shared(lua) else { return false };
+    let paths: Vec<String> = st.borrow().classes.keys().cloned().collect();
+    paths.iter().any(|p| crate::modules::game_file(lua, p).is_some_and(|f| f == file))
 }
 
 /// Hot reload of modules (ADR 0006): the scripts whose file is in `changed` (game-relative paths) are loaded again.
 ///
 /// * A running instance **keeps its `self` table** (props, everything the script stored); it gets the new metatable,
 ///   the new callbacks, and the defaults of props that did not exist before. No `on_destroy` / `start` runs: the
-///   object did not go away, only its code changed. The module's own `on_reload(old)` hook is the place to fix up state.
+///   object did not go away, only its code changed. Then its `on_reload(self, old)` runs, if the script has one: the
+///   place to fix up the state of the instance. `old` is the module table as it was before the reload (`olds`: one
+///   entry per reloaded file, by game-relative path). An error in it fails only that instance, like any callback.
 /// * An instance that had failed (an error in a callback, or the script did not load) is made again from scratch
 ///   with the props of its component, and `start` runs: saving a fix gives the object another try.
 /// * A script that does not load now keeps running with its previous code; the problem is added to `errors`.
-pub(crate) fn refresh(lua: &Lua, changed: &[String], errors: &mut Vec<String>) -> LuaResult<()> {
+pub(crate) fn refresh(lua: &Lua, changed: &[String], olds: &[(String, Table)], errors: &mut Vec<String>) -> LuaResult<()> {
     let Some(st) = shared(lua) else { return Ok(()) };
     let members = st.borrow().members.clone();
     let paths: Vec<String> =
@@ -610,6 +782,7 @@ pub(crate) fn refresh(lua: &Lua, changed: &[String], errors: &mut Vec<String>) -
         }
     }
     let mut again = Vec::new();
+    let mut reloaded: Vec<(usize, Function, Table, Value)> = Vec::new();
     let count = st.borrow().instances.len();
     for n in 0..count {
         let (state, path, this) = {
@@ -629,11 +802,21 @@ pub(crate) fn refresh(lua: &Lua, changed: &[String], errors: &mut Vec<String>) -
                         this.raw_set(k.as_str(), deep_copy(lua, v, 0)?)?;
                     }
                 }
+                if let Some(hook) = &class.on_reload {
+                    let file = crate::modules::game_file(lua, &path);
+                    let old = olds.iter().find(|(f, _)| Some(f) == file.as_ref()).map_or(Value::Nil, |(_, t)| Value::Table(t.clone()));
+                    reloaded.push((n, hook.clone(), this.clone(), old));
+                }
                 st.borrow_mut().instances[n].class = Some(class);
             }
             (State::Failed, _) => again.push(n),
             _ => {}
         }
+    }
+    // Every running instance has its new code now: tell them, in attach order (the indices are still valid: nothing
+    // was removed yet).
+    for (n, hook, this, old) in reloaded {
+        call_cb(lua, &st, n, "on_reload", hook, (this, old));
     }
     let mut redo = Vec::new();
     {

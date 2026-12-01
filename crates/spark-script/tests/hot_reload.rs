@@ -205,3 +205,60 @@ fn saving_a_module_with_50_models_loaded_takes_under_100_ms() {
     drop(game);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `on_reload` in an object script is a callback of every running instance (ADR 0005, section 4), not a function
+/// called once for the module.
+#[test]
+fn object_scripts_get_on_reload_once_per_instance_with_the_old_module() {
+    let door = |version: u32, hook: &str| {
+        format!(
+            "local D = {{}}\nD.version = {version}\nD.props = {{ step = 1 }}\nfunction D:start() self.n = self.step end\n{hook}function D:update(dt) self.x = self.n self.y = self.seen or 0 end\nreturn D\n"
+        )
+    };
+    let main = "function start()\n  local a = spawn(Mesh.cube(), 'white', { name = 'a' })\n  a:attach_script('scripts/door.luau', { step = 1 })\n  local b = spawn(Mesh.cube(), 'white', { name = 'b' })\n  b:attach_script('scripts/door.luau', { step = 2 })\nend\n";
+    let mut r = Run::new(&[("main.luau", main), ("scripts/door.luau", &door(1, ""))]);
+    r.frames(2);
+    assert_eq!((r.x("a"), r.x("b")), (1.0, 2.0));
+    let hook = "function D:on_reload(old)\n  self.n = self.n + 100\n  self.seen = old.version * 10 + D.version\nend\n";
+    r.save("scripts/door.luau", &door(2, hook));
+    assert!(Game::error(&r.game).is_none(), "{:?}", Game::error(&r.game));
+    r.frames(1);
+    assert_eq!((r.x("a"), r.x("b")), (101.0, 102.0), "each instance got on_reload once, with its own self");
+    let y = |r: &Run, name: &str| r.world.scene[r.world.scene.find(name).unwrap()].transform.position.y;
+    assert_eq!((y(&r, "a"), y(&r, "b")), (12.0, 12.0), "`old` is the module as it was (version 1), D is the new one");
+    assert!(r.world.script_failures().is_empty(), "{:?}", r.world.script_failures());
+    // A second save calls it again, once.
+    r.save("scripts/door.luau", &door(3, hook));
+    r.frames(1);
+    assert_eq!((r.x("a"), r.x("b")), (201.0, 202.0));
+    assert_eq!(y(&r, "a"), 23.0);
+}
+
+#[test]
+fn an_error_in_on_reload_fails_only_that_instance() {
+    let script = |hook: &str| {
+        format!("local D = {{}}\nD.props = {{ bad = false }}\n{hook}function D:update(dt) self.x = self.x + 1 end\nreturn D\n")
+    };
+    let main = "function start()\n  local a = spawn(Mesh.cube(), 'white', { name = 'a' })\n  a:attach_script('scripts/d.luau', { bad = true })\n  local b = spawn(Mesh.cube(), 'white', { name = 'b' })\n  b:attach_script('scripts/d.luau')\nend\n";
+    let mut r = Run::new(&[("main.luau", main), ("scripts/d.luau", &script(""))]);
+    r.frames(2);
+    r.save("scripts/d.luau", &script("function D:on_reload(old) if self.bad then error('reload boom') end end\n"));
+    assert!(Game::error(&r.game).is_none(), "the module itself reloaded: {:?}", Game::error(&r.game));
+    let (a, b) = (r.x("a"), r.x("b"));
+    r.frames(3);
+    assert_eq!(r.x("a"), a, "the instance whose on_reload failed is stopped");
+    assert_eq!(r.x("b"), b + 3.0, "the other one keeps running");
+    let f = r.world.script_failures();
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0].message.contains("on_reload()") && f[0].message.contains("reload boom") && f[0].object == "a", "{}", f[0].message);
+}
+
+#[test]
+fn a_misspelled_on_reload_in_an_object_script_is_reported() {
+    let main = "function start()\n  local a = spawn(Mesh.cube(), 'white', { name = 'a' })\n  a:attach_script('scripts/d.luau')\nend\n";
+    let mut r = Run::new(&[("main.luau", main), ("scripts/d.luau", "local D = {}\nfunction D:on_relaod(old) end\nreturn D\n")]);
+    r.frames(1);
+    let f = r.world.script_failures();
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0].message.contains("'on_relaod'") && f[0].message.contains("did you mean 'on_reload'?"), "{}", f[0].message);
+}

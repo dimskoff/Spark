@@ -172,19 +172,22 @@ pub(crate) fn changed(modules: &SharedModules) -> Vec<PathBuf> {
 
 /// What [`reload`] did.
 pub(crate) enum Reload {
-    /// The module table was updated in place: everybody who holds it sees the new code.
-    InPlace,
+    /// The module table was updated in place: everybody who holds it sees the new code. Carries a shallow copy of the
+    /// table as it was before (`None` when the module does not return a table, or returned the very same one).
+    InPlace(Option<Table>),
     /// Not possible without losing track of the old value (the module returns a function, a string, ...): restart the game.
     NeedsRestart(String),
 }
 
 /// Hot reload of one module (ADR 0006): runs the file again and, when old and new value are tables, copies the new
 /// fields into the table everybody already holds (fields that are gone are removed, the metatable follows), so
-/// `local Player = require("./player")` in other modules and the classes of object scripts see the new functions. Then
-/// the module's optional `on_reload(old)` is called with a copy of the table as it was before (`old.counter` ...).
+/// `local Player = require("./player")` in other modules and the classes of object scripts see the new functions. Then,
+/// with `call_hook`, the module's optional `on_reload(old)` is called with a copy of the table as it was before
+/// (`old.counter` ...). The caller turns the hook off for scripts attached to objects: there `on_reload` is a callback
+/// of every instance (`object_scripts::refresh`), which gets the same copy.
 ///
 /// The file's modification time is recorded first: a broken save is reported once, not on every poll.
-pub(crate) fn reload(lua: &Lua, path: &std::path::Path) -> LuaResult<Reload> {
+pub(crate) fn reload(lua: &Lua, path: &std::path::Path, call_hook: bool) -> LuaResult<Reload> {
     let modules = lua.app_data_ref::<SharedModules>().ok_or_else(|| rt("require is not available here"))?.clone();
     let root = modules.borrow().root.clone();
     let rel = path.strip_prefix(&root).unwrap_or(path).to_string_lossy().replace('\\', "/");
@@ -202,7 +205,7 @@ pub(crate) fn reload(lua: &Lua, path: &std::path::Path) -> LuaResult<Reload> {
     match (&old, &new) {
         (Value::Table(o), Value::Table(n)) => {
             if o.to_pointer() == n.to_pointer() {
-                return Ok(Reload::InPlace);
+                return Ok(Reload::InPlace(None));
             }
             if o.is_readonly() {
                 return Ok(Reload::NeedsRestart(format!("{rel} returns a frozen table")));
@@ -239,12 +242,14 @@ pub(crate) fn reload(lua: &Lua, path: &std::path::Path) -> LuaResult<Reload> {
             proxy.raw_set("__newindex", o.clone())?;
             n.set_metatable(Some(proxy))?;
             o.set_metatable(n_meta)?;
-            if let Some(hook) = o.raw_get::<Option<mlua::Function>>("on_reload")? {
-                hook.call::<()>(snapshot).map_err(|e| e.context(format!("in on_reload() of {rel}")))?;
+            if call_hook {
+                if let Some(hook) = o.raw_get::<Option<mlua::Function>>("on_reload")? {
+                    hook.call::<()>(snapshot.clone()).map_err(|e| e.context(format!("in on_reload() of {rel}")))?;
+                }
             }
-            Ok(Reload::InPlace)
+            Ok(Reload::InPlace(Some(snapshot)))
         }
-        (Value::Boolean(_), Value::Boolean(_)) => Ok(Reload::InPlace),
+        (Value::Boolean(_), Value::Boolean(_)) => Ok(Reload::InPlace(None)),
         _ => Ok(Reload::NeedsRestart(format!("{rel} returns a different kind of value than before"))),
     }
 }

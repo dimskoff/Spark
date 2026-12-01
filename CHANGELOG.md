@@ -43,6 +43,11 @@ read the entries below for your old version and the new one, fix the code, then 
 - `spark check` accepts UTF-8 files with a BOM (it reported a syntax error on every file).
 - Spark Editor: untagged stderr lines (panics) are no longer shown as Info.
 - Spark Editor: the Debug and Scene panels showed garbled separators and icons (text that had been double-encoded).
+- Object scripts: a vector prop (`offset = [0, 4, 0]`) or a color prop (`tint = "#ff8800"`) written in a `.scene` /
+  `.prefab` file was rejected ("must be a vector, got list"); the value is now read by the type of the declared default
+  (three numbers = a vector, a color string or number list = a color), so `scene.save` -> `scene.load` round-trips them.
+- `scene.load`, `scene.save` and `spawn("x.prefab")`: reading files, loading the level's models and the durable write
+  no longer count towards the "script ran too long" limit (like `Model.load`).
 - Linux / macOS: `cargo clippy -D warnings` is clean again (a Windows-only constant was compiled everywhere).
 
 - Script error tracebacks no longer show engine-internal frames (`__mlua_*`, `[C]: in ?`).
@@ -84,6 +89,12 @@ read the entries below for your old version and the new one, fix the code, then 
   next to the exe or inside the pack before); dev runs still write `error.log` next to `main.luau`. The error screen and the
   crash dialog show the real path. `spark_core::paths` holds the shared per-user folders.
 ### Added
+- **Object scripts: props are saved, `on_reload` per object.** `scene.save` now writes what a script changed in its
+  declared props (`self.speed = 5`): a prop the scene already set takes the current value, a prop moved away from its
+  declared default is added, a prop still at the default is not written; other fields of `self` stay run-time state.
+  From Rust: `ScriptGame::store_script_props`. `function Door:on_reload(old)` in an object script is called for every
+  running object after its file was hot-reloaded (`self` keeps its state, `old` is the module as it was). **Changed:**
+  for a script attached to objects the module-level call `Door.on_reload(old)` is no longer made (plain modules keep it).
 - **Commands on the scene environment**: `SetProperty` on the reserved node `@environment` (`sun.intensity`, `fog.color`, `ambient`, `sky.top`, ...) with undo, also over the devtools JSON form and MCP `scene_apply` on `.scene` files; other commands reject `@environment` and node ids cannot start with `@`.
 - **Tags, camera objects and the scene environment** (ADR 0005, C-17): `obj.tags`, `obj:has_tag(t)`, `obj:add_tag(t)`, `obj:remove_tag(t)` and `find_all_tagged(t)` (additive; tags are saved in `.scene` / `.prefab` as `tags = [...]` and can be overridden on a prefab instance, `"leaf/node.tags" = [...]`). A `[node.camera]` (`fov`, `near`, `far`, `ortho`, `active`) makes an object a camera: the `camera` global follows the first active camera object, and `camera.position = ...` / `camera.fov = ...` change that object so `scene.save` writes them; a scene without a camera object behaves exactly as before. Instantiating a scene no longer warns about `camera` and `tags`. The `[environment]` table (sun, ambient, background, fog, sky) already round-tripped and is covered by a test.
 - **Hot reload of one module** (ADR 0006): saving a module you `require` (or an object script) no longer restarts the game. The file runs again, its table is updated in place (everybody holding it sees the new functions), the optional `on_reload(old)` hook gets a copy of the previous table, and the scene, objects and loaded assets stay. Object scripts keep their `self` state. A broken module keeps the old version running with a "Module error" banner. `main.luau` (and a module that returns a function) still restarts. Files are checked every 50 ms (was 300). Measured with 50 models loaded: a reload takes under 1 ms. The devtools undo tokens are dropped when the game restarts (`World::resets`).

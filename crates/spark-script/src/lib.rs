@@ -419,6 +419,17 @@ impl ScriptGame {
         }
     }
 
+    /// Copies the props that object scripts changed (`self.speed = 5` for a declared prop) back into the `script`
+    /// components of their objects, so that a capture of the world (`spark_core::doc::capture`, a scene save) holds the
+    /// current values. `scene.save` in Luau does this by itself; a host that captures the world from Rust calls it
+    /// first. Cheap when no object has a script.
+    pub fn store_script_props(&mut self, world: &mut World) {
+        if !self.objects_active(world) {
+            return;
+        }
+        self.run(world, object_scripts::store_props);
+    }
+
     /// How many times a single module was hot-reloaded without restarting the game, and the time the last one took
     /// (from the change being noticed to the game running again; ADR 0006).
     pub fn module_reloads(&self) -> (u32, Option<Duration>) {
@@ -435,9 +446,17 @@ impl ScriptGame {
         let mut restart: Option<String> = None;
         let mut problems: Vec<String> = Vec::new();
         self.run(world, |lua| {
+            // The module tables as they were, for the `on_reload(self, old)` of object scripts.
+            let mut olds: Vec<(String, mlua::Table)> = Vec::new();
             for (p, rel) in changed.iter().zip(&rels) {
-                match modules::reload(lua, p) {
-                    Ok(modules::Reload::InPlace) => {}
+                // In a script attached to objects `on_reload` is a callback of each instance, not a module hook.
+                let scripted = object_scripts::is_script_file(lua, rel);
+                match modules::reload(lua, p, !scripted) {
+                    Ok(modules::Reload::InPlace(old)) => {
+                        if let (true, Some(old)) = (scripted, old) {
+                            olds.push((rel.clone(), old));
+                        }
+                    }
                     Ok(modules::Reload::NeedsRestart(why)) => {
                         restart = Some(why);
                         return Ok(());
@@ -445,7 +464,7 @@ impl ScriptGame {
                     Err(e) => problems.push(format!("{rel}: {}", names::clean_error(&e.to_string()))),
                 }
             }
-            object_scripts::refresh(lua, &rels, &mut problems)
+            object_scripts::refresh(lua, &rels, &olds, &mut problems)
         });
         if self.error.is_some() {
             return;

@@ -72,7 +72,8 @@ fn text_files_are_utf8_without_bom_or_double_encoding() {
 #[test]
 fn the_double_encoding_patterns_are_what_a_cp1251_round_trip_makes() {
     // UTF-8 bytes of the characters the editor and the docs use, read as Windows-1251: each starts with a pattern.
-    for (ch, seen) in [("·", "В·"), ("°", "В°"), ("×", "Г—"), ("–", "вЂ“"), ("…", "вЂ¦"), ("→", "в†’"), ("─", "в”Ђ"), ("○", "в—‹"), ("⚙", "вљ™")]
+    for (ch, seen) in
+        [("·", "В·"), ("°", "В°"), ("×", "Г—"), ("–", "вЂ“"), ("…", "вЂ¦"), ("→", "в†’"), ("─", "в”Ђ"), ("○", "в—‹"), ("⚙", "вљ™")]
     {
         assert!(DOUBLE_ENCODED.iter().any(|p| seen.starts_with(p)), "{ch} -> {seen}");
     }

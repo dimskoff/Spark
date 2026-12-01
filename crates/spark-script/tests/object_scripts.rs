@@ -305,3 +305,89 @@ fn a_script_that_does_not_return_a_table_fails_that_object_only() {
     assert!(f.iter().any(|m| m.contains("no such module")), "{f:?}");
     assert_eq!(r.x("ticker"), 2.0);
 }
+
+const KEEPER: &str = "local S = {}\nS.props = { speed = 2, label = 'closed', home = vec3(0, 0, 0), quiet = true, tint = Color.rgb(1, 0.5, 0) }\nfunction S:start() self.home = vec3(1, 2, 3) end\nfunction S:update(dt)\n  self.speed = self.speed + 1\n  self.label = 'open'\n  self.count = (self.count or 0) + 1\nend\nreturn S\n";
+
+#[test]
+fn props_a_script_changed_are_stored_in_its_component() {
+    let main =
+        main_with("local d = spawn(Mesh.cube(), 'red', { name = 'door' })\n  d:attach_script('src/s.luau', { speed = 5, quiet = true })");
+    let mut r = Run::new(&main, &[("src/s.luau", KEEPER)]);
+    r.frames(3);
+    let door = r.world.scene.find("door").unwrap();
+    let before = r.world.scene[door].script().unwrap().props.clone();
+    assert_eq!(
+        before,
+        vec![("quiet".to_string(), Prop::Bool(true)), ("speed".to_string(), Prop::Int(5))],
+        "nothing is copied back by itself"
+    );
+    let epoch = r.world.scene.script_epoch();
+    r.game.store_script_props(&mut r.world);
+    let props = r.world.scene[door].script().unwrap().props.clone();
+    let get = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_eq!(get("speed"), Some(Prop::Int(8)), "an overridden prop takes the current value: {props:?}");
+    assert_eq!(get("label"), Some(Prop::Str("open".into())), "a prop the script changed becomes an override");
+    assert_eq!(get("home"), Some(Prop::Vec3([1.0, 2.0, 3.0])));
+    assert_eq!(get("quiet"), Some(Prop::Bool(true)), "an override stays listed even at the default value");
+    assert_eq!(get("tint"), None, "a prop still at its default is not written");
+    assert_eq!(get("count"), None, "instance state that is not a declared prop is not a prop");
+    assert_eq!(props.len(), 4, "{props:?}");
+    // The script was not restarted and keeps running with its state.
+    assert_eq!(r.world.scene.script_epoch(), epoch);
+    r.frames(1);
+    r.game.store_script_props(&mut r.world);
+    let again = r.world.scene[door].script().unwrap().props.clone();
+    assert_eq!(again.iter().find(|(n, _)| n == "speed").map(|(_, v)| v.clone()), Some(Prop::Int(9)));
+    assert!(r.failures().is_empty(), "{:?}", r.failures());
+}
+
+#[test]
+fn scene_save_keeps_what_scripts_changed_and_a_load_starts_from_it() {
+    let main = "local n = 0\nfunction start()\n  local d = spawn(Mesh.cube(), 'red', { name = 'door' })\n  d:attach_script('src/s.luau', { speed = 5, tint = Color.rgb(0, 1, 0) })\nend\nfunction update(dt)\n  n = n + 1\n  if n == 3 then scene.save('out/level.scene') end\nend\n";
+    let mut r = Run::new(main, &[("src/s.luau", KEEPER)]);
+    r.frames(4);
+    assert!(r.game.error().is_none(), "{:?}", r.game.error());
+    let text = std::fs::read_to_string(r.dir.join("out/level.scene")).unwrap();
+    // The global update (which saves in frame 3) runs before the object scripts of that frame: two updates so far.
+    assert!(text.contains("speed = 7"), "{text}");
+    assert!(text.contains("label = \"open\"") && text.contains("home = [1, 2, 3]"), "{text}");
+    assert!(text.contains("tint = \"#00ff00\""), "a color prop is written as a color: {text}");
+    assert!(!text.contains("quiet") && !text.contains("count"), "{text}");
+
+    // A fresh game that loads the file: the script starts with the saved values (the color is a Color again).
+    let reader = "local S = {}\nS.props = { speed = 2, label = 'closed', home = vec3(0, 0, 0), quiet = true, tint = Color.rgb(1, 0.5, 0) }\nfunction S:start()\n  self.x = self.speed\n  self.y = self.tint.g * 10 + (self.label == 'open' and 1 or 0)\n  self.z = self.home.z\nend\nreturn S\n";
+    let loader = "function start() scene.load('out/level.scene', { replace = true }) end\n";
+    let mut r2 = Run::new(loader, &[("src/s.luau", reader), ("out/level.scene", &text)]);
+    r2.frames(2);
+    assert!(r2.game.error().is_none(), "{:?}", r2.game.error());
+    assert!(r2.failures().is_empty(), "{:?}", r2.failures());
+    let door = r2.world.scene.find("door").unwrap();
+    let p = r2.world.scene[door].transform.position;
+    assert_eq!((p.x, p.y, p.z), (7.0, 11.0, 3.0));
+}
+
+#[test]
+fn a_color_prop_accepts_a_color_string_and_rejects_other_text() {
+    let main = main_with("");
+    let script = "local S = {}\nS.props = { tint = Color.rgb(1, 1, 1) }\nfunction S:start() self.x = self.tint.r * 10 end\nreturn S\n";
+    let mut r = Run::new(&main, &[("src/s.luau", script)]);
+    let node = |id: &str, name: &str, tint: Prop| {
+        let mut n = FileNode::new(NodeId::new(id).unwrap());
+        n.name = name.into();
+        n.set_component("script", ScriptComponent { path: "src/s.luau".into(), props: vec![("tint".into(), tint)] }.to_value());
+        n
+    };
+    let mut f = SceneFile::new(FileKind::Scene);
+    f.nodes.push(node("a", "hex", Prop::Str("#804020".into())));
+    f.nodes.push(node("b", "named", Prop::Str("black".into())));
+    f.nodes.push(node("c", "list", Prop::Vec4([0.5, 0.0, 0.0, 1.0])));
+    f.nodes.push(node("d", "nonsense", Prop::Str("not a color".into())));
+    instantiate(&f, &mut r.world).unwrap();
+    r.frames(2);
+    assert!((r.x("hex") - 0x80 as f32 / 255.0 * 10.0).abs() < 1e-4, "{}", r.x("hex"));
+    assert_eq!(r.x("named"), 0.0);
+    assert_eq!(r.x("list"), 5.0);
+    let f = r.failures();
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0].contains("\"nonsense\"") && f[0].contains("must be a color") && f[0].contains("[SPK-1008]"), "{}", f[0]);
+}
