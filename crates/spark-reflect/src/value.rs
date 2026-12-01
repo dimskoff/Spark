@@ -10,7 +10,7 @@ pub enum Value {
     Vec2([f32; 2]),
     Vec3([f32; 3]),
     Vec4([f32; 4]),
-    /// Linear RGBA.
+    /// RGBA, each 0..1, in the space the field stores (engine colors are sRGB, like CSS colors).
     Color([f32; 4]),
     /// Enum value. Unit variants have no fields.
     Enum {

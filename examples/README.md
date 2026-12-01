@@ -1,4 +1,4 @@
-﻿# Examples
+# Examples
 
 Run one with `spark examples/<name>`, check it with `spark check examples/<name>`. CI checks all of them.
 Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png` are in `_golden/`.

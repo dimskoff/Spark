@@ -78,11 +78,12 @@ jobs:
             target/release/${{ matrix.exe }} check "$d" --frames 90 --json > /dev/null || { echo "example failed: $d"; target/release/${{ matrix.exe }} check "$d" --frames 90; exit 1; }
           done
 
-      # The golden images were made on a desktop GPU; software Vulkan (lavapipe) renders slightly differently, so this
-      # step only reports for now. Regenerate on CI hardware (spark golden <dir> --update) to make it blocking.
-      - name: Golden screenshots (tolerant, report only)
+      # The golden images were made on a desktop GPU. Software Vulkan (lavapipe, the Linux runner) matches them well
+      # inside the tolerance (measured: at most 0.09 % of the pixels differ, the limit is 15 %), so the step is
+      # blocking on Linux. Windows (WARP) and macOS (Metal) runners are not measured yet: they only report.
+      - name: Golden screenshots (tolerant; blocking on Linux)
         shell: bash
-        continue-on-error: true
+        continue-on-error: ${{ runner.os != 'Linux' }}
         run: |
           for d in examples/[0-9]*/ examples/showcase/*/; do
             target/release/${{ matrix.exe }} golden "$d" --golden "examples/_golden/$(basename $d).png" --frames 40 --size 480x270 --tolerance 0.05 --max-bad 0.15

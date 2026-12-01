@@ -1,4 +1,4 @@
-﻿# Releasing Spark
+# Releasing Spark
 
 1. Update `version` in `Cargo.toml` (`[workspace.package]`) and the `CHANGELOG.md` section; commit; tag `vX.Y.Z`; push the tag.
 2. On GitHub: Releases > Draft a new release for that tag > Publish. `.github/workflows/release.yml` builds the archives

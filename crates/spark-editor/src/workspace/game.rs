@@ -376,7 +376,7 @@ impl GameSession {
             let (color, text) = state_badge(state);
             ui.label(RichText::new(format!("{} {text}", icon::DOT)).color(color).strong());
             if let Some(h) = &self.hello {
-                ui.label(RichText::new(format!("pid {} В· {}", h.pid, h.engine)).small().color(theme::TEXT_DIM));
+                ui.label(RichText::new(format!("pid {} · {}", h.pid, h.engine)).small().color(theme::TEXT_DIM));
             }
         });
         if let Some(h) = &self.hello {
@@ -450,12 +450,12 @@ impl GameSession {
                 ui.end_row();
             };
             row(ui, t("stats.fps"), format!("{:.0}", s.fps));
-            row(ui, t("stats.frame"), format!("{:.2} ms  ({:.2} вЂ“ {:.2})", s.frame_ms, s.min_frame_ms, s.max_frame_ms));
+            row(ui, t("stats.frame"), format!("{:.2} ms  ({:.2} – {:.2})", s.frame_ms, s.min_frame_ms, s.max_frame_ms));
             row(ui, t("stats.objects"), s.objects.to_string());
             row(ui, t("stats.draw_calls"), format!("{}  ({} {})", s.draw_calls, s.culled, t("stats.culled")));
             row(ui, t("stats.triangles"), group_digits(s.triangles));
-            row(ui, t("stats.resolution"), format!("{} Г— {}", s.internal_size.0, s.internal_size.1));
-            row(ui, t("stats.time"), format!("{:.1} s В· #{}", s.time, s.frame));
+            row(ui, t("stats.resolution"), format!("{} × {}", s.internal_size.0, s.internal_size.1));
+            row(ui, t("stats.time"), format!("{:.1} s · #{}", s.time, s.frame));
         });
         ui.add_space(8.0);
         ui.label(RichText::new(t("stats.graph")).small().color(theme::TEXT_DIM));
@@ -480,7 +480,7 @@ impl GameSession {
         let c = &scene.camera;
         ui.label(
             RichText::new(format!(
-                "{} {} {}  в†’  {}  В· fov {:.0}В°",
+                "{} {} {}  →  {}  · fov {:.0}°",
                 icon::SCENE,
                 t("scene.camera"),
                 vec3(&c.position),
@@ -614,15 +614,15 @@ fn display_name(o: &ObjectInfo) -> String {
 
 fn object_row(ui: &mut egui::Ui, o: &ObjectInfo, selected: bool, has_children: bool) -> egui::Response {
     let kind = if o.light {
-        "рџ’Ў"
+        "💡"
     } else if o.body.is_some() {
-        "вљ™"
+        "⚙"
     } else if o.mesh.is_some() {
         icon::MODEL
     } else if has_children {
         icon::FOLDER
     } else {
-        "в—‹"
+        "○"
     };
     let mut text = RichText::new(format!("{kind} {}", display_name(o)));
     if !o.visible {
@@ -716,7 +716,7 @@ fn set_object(id: u32, edit: Edit) -> EditorCommand {
 /// Inspector of the selected object. Transform and visibility are editable while the game is linked: every edit is
 /// sent as `SetObject` (a runtime change, undone by Reload; no undo yet).
 fn inspector(ui: &mut egui::Ui, o: &mut ObjectInfo, link: Option<&Link<EditorCommand, GameMessage>>) {
-    ui.label(RichText::new(format!("{}  В·  id {}", display_name(o), o.id)).strong());
+    ui.label(RichText::new(format!("{}  ·  id {}", display_name(o), o.id)).strong());
     let live = link.is_some_and(Link::is_alive);
     let id = o.id;
     let mut cmd: Option<EditorCommand> = None;
@@ -747,10 +747,10 @@ fn inspector(ui: &mut egui::Ui, o: &mut ObjectInfo, link: Option<&Link<EditorCom
             row(ui, t("scene.mesh"), format!("#{m}"));
         }
         if let Some([min, max]) = &o.bounds {
-            row(ui, t("scene.bounds"), format!("{} вЂ¦ {}", vec3(min), vec3(max)));
+            row(ui, t("scene.bounds"), format!("{} … {}", vec3(min), vec3(max)));
         }
         if let Some(b) = &o.body {
-            row(ui, t("scene.body"), format!("{} В· v = {}", b.kind, vec3(&b.velocity)));
+            row(ui, t("scene.body"), format!("{} · v = {}", b.kind, vec3(&b.velocity)));
         }
         if let Some(p) = o.parent {
             row(ui, t("scene.parent"), format!("#{p}"));

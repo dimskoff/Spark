@@ -47,6 +47,7 @@ pub fn icns(img: &RgbaImage) -> Result<Vec<u8>, String> {
 }
 
 /// Sizes inside the Windows icon (PNG-compressed entries, Vista+).
+#[cfg(windows)]
 const ICO_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 
 /// Returns `exe` (a PE file without a pack) with the icon as its main icon resource.

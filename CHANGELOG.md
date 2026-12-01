@@ -1,4 +1,4 @@
-﻿# Changelog
+# Changelog
 
 Spark is in 0.x: every minor version may change the Luau API. After `spark update` run `spark docs .` in your game,
 read the entries below for your old version and the new one, fix the code, then raise `spark = "..."` in `game.toml`.
@@ -42,6 +42,8 @@ read the entries below for your old version and the new one, fix the code, then 
 - Devtools: lines over 8 MiB cut the connection; the incoming queue is bounded.
 - `spark check` accepts UTF-8 files with a BOM (it reported a syntax error on every file).
 - Spark Editor: untagged stderr lines (panics) are no longer shown as Info.
+- Spark Editor: the Debug and Scene panels showed garbled separators and icons (text that had been double-encoded).
+- Linux / macOS: `cargo clippy -D warnings` is clean again (a Windows-only constant was compiled everywhere).
 
 - Script error tracebacks no longer show engine-internal frames (`__mlua_*`, `[C]: in ?`).
 - **Security / robustness:**

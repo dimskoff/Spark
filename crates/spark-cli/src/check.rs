@@ -1,4 +1,4 @@
-﻿//! `spark check path/to/game [--frames N] [--json]`: finds script errors without a window or GPU.
+//! `spark check path/to/game [--frames N] [--json]`: finds script errors without a window or GPU.
 //!
 //! 1. Compiles every `.luau` file of the game (syntax errors in modules that are not required yet).
 //! 2. Runs `main.luau` headless (physics on, no audio, no renderer) for N frames (default 60):
