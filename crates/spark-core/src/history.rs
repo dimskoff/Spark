@@ -5,7 +5,12 @@
 //!
 //! Dragging a gizmo sends many `SetProperty` commands for the same node and path; they coalesce into one undo step
 //! (the first inverse, the last value). A step ends when something else is recorded, on undo / redo, or when the UI
-//! calls [`History::seal`] (mouse released). This is the explicit merge key of the ADR: `(node, path)`.
+//! calls [`History::seal`] (mouse released). This is the explicit merge key of the ADR: `(node, path)`. A drag of
+//! several selected nodes is a `Batch` of `SetProperty` commands; consecutive batches that set the same properties
+//! of the same nodes coalesce the same way.
+//!
+//! [`History::state_id`] names the document state the history is at, so an editor knows whether the document differs
+//! from what it saved (also after undoing back to the saved state).
 
 use crate::command::{Applied, Command, CommandError};
 use crate::node_id::NodeId;
@@ -20,8 +25,26 @@ pub struct Entry {
     pub forward: Command,
     /// Applied by undo.
     pub inverse: Command,
-    /// Consecutive `SetProperty` commands with the same key coalesce.
-    pub merge_key: Option<(NodeId, String)>,
+    /// Consecutive commands with the same key coalesce: the `(node, path)` of a `SetProperty`, or of every
+    /// `SetProperty` of a `Batch` made only of them (in order). `None` = never coalesces.
+    pub merge_key: Option<Vec<(NodeId, String)>>,
+    /// The document state after this step (see [`History::state_id`]).
+    state: u64,
+}
+
+/// The coalescing key of a command: see [`Entry::merge_key`].
+fn merge_key(cmd: &Command) -> Option<Vec<(NodeId, String)>> {
+    match cmd {
+        Command::SetProperty { node, path, .. } => Some(vec![(node.clone(), path.clone())]),
+        Command::Batch(cmds) if !cmds.is_empty() => cmds
+            .iter()
+            .map(|c| match c {
+                Command::SetProperty { node, path, .. } => Some((node.clone(), path.clone())),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
 }
 
 /// Undo / redo stacks of one document.
@@ -32,6 +55,10 @@ pub struct History {
     limit: usize,
     /// The next record starts a new step even if its merge key matches the last one.
     sealed: bool,
+    /// The state the document is in when every step is undone (see [`History::state_id`]).
+    base_state: u64,
+    /// Last state id handed out.
+    last_state: u64,
 }
 
 impl Default for History {
@@ -43,7 +70,31 @@ impl Default for History {
 impl History {
     /// A history that keeps at most `limit` undo steps (the oldest are dropped).
     pub fn new(limit: usize) -> Self {
-        Self { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1), sealed: true }
+        Self { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1), sealed: true, base_state: 0, last_state: 0 }
+    }
+
+    fn new_state(&mut self) -> u64 {
+        self.last_state += 1;
+        self.last_state
+    }
+
+    /// Identifies the document state the history is at. Every recorded command (also one that coalesces into the
+    /// current step) gives a new id; undo and redo move between the ids of the states they return to. An editor
+    /// remembers the id when it saves: the document has unsaved changes exactly while `state_id()` differs, so
+    /// undoing back to the saved state makes it clean again. A new history starts at 0; [`History::clear`] starts a
+    /// new state (what was saved before it is not this document any more).
+    pub fn state_id(&self) -> u64 {
+        self.undo.last().map_or(self.base_state, |e| e.state)
+    }
+
+    /// The undo steps, oldest first (for a history panel).
+    pub fn undo_steps(&self) -> &[Entry] {
+        &self.undo
+    }
+
+    /// The undone steps, the next one to redo last.
+    pub fn redo_steps(&self) -> &[Entry] {
+        &self.redo
     }
 
     /// Applies `cmd` to the world and records it. Nothing is recorded on error.
@@ -57,21 +108,21 @@ impl History {
     pub fn record(&mut self, cmd: Command, applied: Applied) {
         self.redo.clear();
         let forward = applied.resolved.unwrap_or(cmd);
-        let key = match &forward {
-            Command::SetProperty { node, path, .. } => Some((node.clone(), path.clone())),
-            _ => None,
-        };
+        let key = merge_key(&forward);
+        let state = self.new_state();
         if let (false, Some(k), Some(last)) = (self.sealed, &key, self.undo.last_mut()) {
             if last.merge_key.as_ref() == Some(k) {
                 last.forward = forward; // keeps the first inverse: undo goes back to before the drag
+                last.state = state;
                 return;
             }
         }
         self.sealed = false;
         let label = forward.label();
-        self.undo.push(Entry { label, forward, inverse: applied.inverse, merge_key: key });
+        self.undo.push(Entry { label, forward, inverse: applied.inverse, merge_key: key, state });
         if self.undo.len() > self.limit {
-            self.undo.remove(0);
+            // The oldest step can no longer be undone: the state after it is as far back as undo goes now.
+            self.base_state = self.undo.remove(0).state;
         }
     }
 
@@ -112,6 +163,7 @@ impl History {
         self.undo.clear();
         self.redo.clear();
         self.sealed = true;
+        self.base_state = self.new_state();
     }
 
     /// Reverts the last step. Returns the nodes that changed (empty when there was nothing to undo). On error the

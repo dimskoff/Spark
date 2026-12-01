@@ -402,6 +402,95 @@ fn history_limit_and_failed_commands() {
     assert_eq!(h.undo(&mut w).unwrap(), Vec::<NodeId>::new(), "nothing to undo is not an error");
 }
 
+#[test]
+fn a_drag_of_several_nodes_is_one_undo_step() {
+    let mut w = fixture();
+    let (_, a, b, _) = ids(&w);
+    let start = dump(&w);
+    let mut h = History::default();
+    let step = |i: f32| {
+        Command::Batch(vec![
+            set_n(&a, "transform.position", Value::Vec3([i, 0.0, 0.0])),
+            set_n(&b, "transform.position", Value::Vec3([0.0, i, 0.0])),
+        ])
+    };
+    for i in 1..=10 {
+        h.apply(&mut w, step(i as f32)).unwrap();
+    }
+    assert_eq!(h.len(), 1, "batches that set the same properties of the same nodes coalesce");
+    let end = dump(&w);
+    h.undo(&mut w).unwrap();
+    assert_eq!(start, dump(&w), "undo goes back to before the drag, for both nodes");
+    h.redo(&mut w).unwrap();
+    assert_eq!(end, dump(&w));
+    // Another set of nodes, another property, a batch with something else in it, or a seal: a new step.
+    h.apply(&mut w, Command::Batch(vec![set_n(&a, "transform.position", Value::Vec3([1.0; 3]))])).unwrap();
+    assert_eq!(h.len(), 2);
+    h.apply(&mut w, Command::Batch(vec![set_n(&a, "transform.scale", Value::Vec3([2.0; 3]))])).unwrap();
+    assert_eq!(h.len(), 3);
+    let mixed = || {
+        Command::Batch(vec![set_n(&a, "name", Value::Str("x".into())), Command::Reparent { node: a.clone(), parent: None, index: None }])
+    };
+    h.apply(&mut w, mixed()).unwrap();
+    h.apply(&mut w, mixed()).unwrap();
+    assert_eq!(h.len(), 5, "only batches made of SetProperty coalesce");
+    h.apply(&mut w, step(1.0)).unwrap();
+    h.seal();
+    h.apply(&mut w, step(2.0)).unwrap();
+    assert_eq!(h.len(), 7);
+    assert_eq!(h.undo_steps().len(), 7);
+    assert_eq!(h.undo_steps()[0].label, "2 changes");
+}
+
+#[test]
+fn state_id_tells_whether_the_document_is_as_saved() {
+    let mut w = fixture();
+    let (_, a, ..) = ids(&w);
+    let mut h = History::new(3);
+    assert_eq!(h.state_id(), 0);
+    let name = |h: &mut History, w: &mut World, n: &str| {
+        h.seal();
+        h.apply(w, set_n(&a, "name", Value::Str(n.into()))).unwrap();
+        h.state_id()
+    };
+    let s1 = name(&mut h, &mut w, "n1");
+    let s2 = name(&mut h, &mut w, "n2");
+    assert!(s1 != 0 && s2 != s1);
+    // "Saved" at s2: undo makes it differ, redo makes it equal again.
+    h.undo(&mut w).unwrap();
+    assert_eq!(h.state_id(), s1);
+    h.redo(&mut w).unwrap();
+    assert_eq!(h.state_id(), s2);
+    // A coalesced command changes the document, so the id changes although the number of steps does not.
+    let s3 = name(&mut h, &mut w, "n3");
+    h.apply(&mut w, set_n(&a, "name", Value::Str("n3b".into()))).unwrap();
+    assert_eq!(h.len(), 3, "coalesced into the n3 step");
+    assert_ne!(h.state_id(), s3);
+    // Undo to the saved state, then a different edit: the saved state is gone for good (redo is cleared).
+    h.undo(&mut w).unwrap();
+    assert_eq!(h.state_id(), s2);
+    let other = name(&mut h, &mut w, "other");
+    assert!(other != s1 && other != s2 && other != s3);
+    assert!(!h.can_redo());
+    // With the limit reached, undoing everything stops at the state after the last dropped step, not at 0.
+    let s4 = name(&mut h, &mut w, "n4");
+    let _ = name(&mut h, &mut w, "n5");
+    let _ = name(&mut h, &mut w, "n6");
+    assert_eq!(h.len(), 3);
+    while h.can_undo() {
+        h.undo(&mut w).unwrap();
+    }
+    assert_eq!(w.scene[w.find_node(&a).unwrap()].name, "other");
+    assert_eq!(h.state_id(), other, "the state after the last step that fell off the history");
+    assert_ne!(h.state_id(), s4);
+    assert_eq!(h.redo_steps().len(), 3);
+    // clear() starts a new document state.
+    let before = h.state_id();
+    h.clear();
+    assert_ne!(h.state_id(), before);
+    assert!(h.undo_steps().is_empty() && h.redo_steps().is_empty());
+}
+
 /// xorshift64*: a fixed seed gives the same sequence everywhere.
 struct Rng(u64);
 impl Rng {
