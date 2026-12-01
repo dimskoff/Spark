@@ -50,8 +50,8 @@ use crate::world::World;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     /// Creates a subtree. Ids inside are kept (ids that are `None` are generated and written back into
-    /// [`Applied::resolved`], so redo recreates the same ids). `index` is the position among the parent's children;
-    /// it is ignored for root nodes (their order is the slot order of the scene).
+    /// [`Applied::resolved`], so redo recreates the same ids). `index` is the position among the parent's children,
+    /// or among the roots of the scene ([`crate::Scene::roots`]) when there is no parent; `None` = the last one.
     Spawn { subtree: SceneDoc, parent: Option<NodeId>, index: Option<usize> },
     /// Deletes a node and its children.
     Delete { node: NodeId },
@@ -61,7 +61,8 @@ pub enum Command {
     /// rejects that address.
     SetProperty { node: NodeId, path: String, value: Value },
     /// Moves a node under another one (`None` = to the root), keeping its local transform. Cycles are rejected.
-    /// `index` is the position among the new parent's children once the node is removed from its old place.
+    /// `index` is the position among the new parent's children (or among the roots) once the node is removed from
+    /// its old place; `None` = the last one. The same parent with another `index` reorders.
     Reparent { node: NodeId, parent: Option<NodeId>, index: Option<usize> },
     /// Adds (or replaces) a component. `None` = defaults. For `mesh` the value is a [`MeshSource`] as a value.
     AddComponent { node: NodeId, component: String, value: Option<Value> },
@@ -441,8 +442,12 @@ impl World {
                 return Err(e);
             }
         };
-        if let (Some(p), Some(i)) = (parent_oid, index) {
-            self.place_child(p, root_oid, i);
+        match (parent_oid, index) {
+            (Some(p), Some(i)) => self.place_child(p, root_oid, i),
+            (None, Some(i)) => {
+                self.scene.place_root(root_oid, i);
+            }
+            _ => {}
         }
         let root_id = doc.root.id.clone().expect("ids were filled");
         let mut changed = Vec::new();
@@ -504,7 +509,7 @@ impl World {
         let oid = self.node_object(node)?;
         let parent = self.scene[oid].parent;
         let parent_id = parent.and_then(|p| self.node_id(p));
-        let index = parent.and_then(|p| self.scene[p].children.iter().position(|c| *c == oid));
+        let index = self.sibling_index(oid);
         let doc = self.capture(oid);
         let mut changed = Vec::new();
         collect_ids(&doc, &mut changed);
@@ -747,13 +752,25 @@ impl World {
         }
         let old_parent = self.scene[oid].parent;
         let old_parent_id = old_parent.and_then(|p| self.node_id(p));
-        let old_index = old_parent.and_then(|p| self.scene[p].children.iter().position(|c| *c == oid));
+        let old_index = self.sibling_index(oid);
         self.scene.set_parent(oid, new_parent).map_err(CommandError::Invalid)?;
-        if let (Some(p), Some(i)) = (new_parent, index) {
-            self.place_child(p, oid, i);
+        match (new_parent, index) {
+            (Some(p), Some(i)) => self.place_child(p, oid, i),
+            (None, Some(i)) => {
+                self.scene.place_root(oid, i);
+            }
+            _ => {}
         }
         let inverse = Command::Reparent { node: node.clone(), parent: old_parent_id, index: old_index };
         Ok(applied(inverse, vec![node.clone()]))
+    }
+
+    /// Position of an object among its siblings: the children of its parent, or the roots of the scene.
+    fn sibling_index(&self, oid: ObjectId) -> Option<usize> {
+        match self.scene.get(oid)?.parent {
+            Some(p) => self.scene[p].children.iter().position(|c| *c == oid),
+            None => self.scene.root_index(oid),
+        }
     }
 
     /// Moves `child` (already a child of `parent`) to `index` among the children (clamped).

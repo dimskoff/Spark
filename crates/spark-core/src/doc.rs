@@ -515,7 +515,7 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
 // ---------------------------------------------------------------------------------------------------------
 // World -> document
 
-/// The whole scene as a document: environment and every object (all roots, in slot order, depth-first), with the
+/// The whole scene as a document: environment and every object (all roots, in document order, depth-first), with the
 /// node id of each (assigned now for objects that had none). Runtime-only parts are kept as handles
 /// (`runtime:...` assets, [`MeshSource::RuntimeOnly`] meshes) so that a save can name them instead of dropping them.
 pub fn capture(world: &mut World) -> SceneFile {
@@ -532,7 +532,7 @@ pub fn capture(world: &mut World) -> SceneFile {
             }
         }
     }
-    let roots: Vec<ObjectId> = world.scene.iter().filter(|(_, o)| o.parent().is_none()).map(|(id, _)| id).collect();
+    let roots: Vec<ObjectId> = world.scene.roots();
     let mut stack: Vec<ObjectId> = roots.into_iter().rev().collect();
     while let Some(oid) = stack.pop() {
         let id = world.node_id(oid).expect("the object is alive");

@@ -12,8 +12,8 @@ fn nid(s: &str) -> NodeId {
     NodeId::new(s).unwrap()
 }
 
-/// Deterministic dump of everything a command can change: node ids, hierarchy (children in order, roots sorted by
-/// id: root order is the slot order of the scene and not part of the contract), exact component state.
+/// Deterministic dump of everything a command can change: node ids, hierarchy (roots and children in document
+/// order), exact component state.
 fn dump(w: &World) -> String {
     fn node(w: &World, oid: ObjectId, depth: usize, out: &mut String) {
         let o = &w.scene[oid];
@@ -38,8 +38,7 @@ fn dump(w: &World) -> String {
             node(w, *c, depth + 1, out);
         }
     }
-    let mut roots: Vec<ObjectId> = w.scene.iter().filter(|(_, o)| o.parent().is_none()).map(|(id, _)| id).collect();
-    roots.sort_by_key(|r| w.scene[*r].node_id().map(|n| n.to_string()));
+    let roots: Vec<ObjectId> = w.scene.roots();
     let mut out = String::new();
     for r in roots {
         node(w, r, 0, &mut out);
@@ -400,6 +399,40 @@ fn history_limit_and_failed_commands() {
     }
     assert_eq!(w.scene[w.find_node(&a).unwrap()].name, "n6");
     assert_eq!(h.undo(&mut w).unwrap(), Vec::<NodeId>::new(), "nothing to undo is not an error");
+}
+
+#[test]
+fn root_order_is_part_of_the_document() {
+    let mut w = World::new();
+    let mut ids = Vec::new();
+    for name in ["r0", "r1", "r2", "r3"] {
+        let mut n = NodeDoc::named(name);
+        n.children = vec![NodeDoc::named("kid"), NodeDoc::named("kid2")];
+        let a = w.apply(&Command::Spawn { subtree: SceneDoc::new(n), parent: None, index: None }).unwrap();
+        ids.push(a.changed[0].clone());
+    }
+    let order = |w: &World| w.scene.roots().iter().map(|r| w.scene[*r].name.clone()).collect::<Vec<_>>().join(" ");
+    assert_eq!(order(&w), "r0 r1 r2 r3");
+    // Deleting a root in the middle (its subtree frees several slots) and undoing puts it back where it was.
+    roundtrip(&mut w, &Command::Delete { node: ids[1].clone() });
+    assert_eq!(order(&w), "r0 r1 r2 r3");
+    // A spawn at an index, and reordering the roots with Reparent { parent: None, index }.
+    roundtrip(&mut w, &Command::Spawn { subtree: SceneDoc::new(NodeDoc::named("new")), parent: None, index: Some(1) });
+    let spawned = w.apply(&Command::Spawn { subtree: SceneDoc::new(NodeDoc::named("new")), parent: None, index: Some(1) }).unwrap();
+    assert_eq!(order(&w), "r0 new r1 r2 r3");
+    w.apply(&spawned.inverse).unwrap();
+    roundtrip(&mut w, &Command::Reparent { node: ids[3].clone(), parent: None, index: Some(0) });
+    w.apply(&Command::Reparent { node: ids[3].clone(), parent: None, index: Some(0) }).unwrap();
+    assert_eq!(order(&w), "r3 r0 r1 r2");
+    // A child moved to the root at an index, and back under its parent at its old place.
+    let kid = w.node_id(w.scene[w.find_node(&ids[0]).unwrap()].child_ids()[0]).unwrap();
+    roundtrip(&mut w, &Command::Reparent { node: kid.clone(), parent: None, index: Some(2) });
+    w.apply(&Command::Reparent { node: kid, parent: None, index: Some(2) }).unwrap();
+    assert_eq!(order(&w), "r3 r0 kid r1 r2");
+    // The captured document lists the roots in this order.
+    let doc = spark_core::doc::capture(&mut w);
+    let roots: Vec<&str> = doc.nodes.iter().filter(|n| n.parent.is_none()).map(|n| n.name.as_str()).collect();
+    assert_eq!(roots, ["r3", "r0", "kid", "r1", "r2"]);
 }
 
 #[test]

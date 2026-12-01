@@ -181,6 +181,9 @@ pub struct Object {
     pub(crate) parent: Option<ObjectId>,
     /// Direct children (kept in sync by `Scene::set_parent` / `destroy`).
     pub(crate) children: Vec<ObjectId>,
+    /// Place among the root objects: roots are ordered by this number (see [`Scene::roots`]). Set when the object
+    /// becomes a root; meaningless while it has a parent.
+    pub(crate) root_seq: u64,
     pub(crate) local_bounds: Aabb,
     /// Fixed-step interpolation state of simulated bodies (see [`Interp`]).
     pub(crate) interp: Option<Interp>,
@@ -215,6 +218,7 @@ impl Object {
             node_id: None,
             parent: None,
             children: Vec::new(),
+            root_seq: 0,
             local_bounds: Aabb::EMPTY,
             interp: None,
         }
@@ -536,6 +540,8 @@ pub struct Scene {
     /// Objects whose script props were changed by a command while the script may be running: the script host copies
     /// the new values into the live instance at its next sync ([`Scene::take_script_props_changed`]).
     script_props_changed: Vec<ObjectId>,
+    /// Last number given to a root object ([`Object::root_seq`]).
+    root_seq: u64,
 }
 
 impl Default for Scene {
@@ -561,7 +567,43 @@ impl Scene {
             script_epoch: 0,
             camera_nodes: Vec::new(),
             script_props_changed: Vec::new(),
+            root_seq: 0,
         }
+    }
+
+    fn next_root_seq(&mut self) -> u64 {
+        self.root_seq += 1;
+        self.root_seq
+    }
+
+    /// The objects without a parent, in document order: the order they were created or became roots in, unless
+    /// [`Scene::place_root`] moved them. This is the order of a scene file and of an editor's hierarchy; it does not
+    /// depend on which slots the objects occupy. O(n log n): for tools, not for per-frame code.
+    pub fn roots(&self) -> Vec<ObjectId> {
+        let mut roots: Vec<(u64, ObjectId)> = self.iter().filter(|(_, o)| o.parent.is_none()).map(|(id, o)| (o.root_seq, id)).collect();
+        roots.sort_unstable_by_key(|r| r.0);
+        roots.into_iter().map(|r| r.1).collect()
+    }
+
+    /// Position of a root object in [`Scene::roots`]; `None` for an object with a parent (or one that does not exist).
+    pub fn root_index(&self, id: ObjectId) -> Option<usize> {
+        let o = self.get(id).filter(|o| o.parent.is_none())?;
+        Some(self.iter().filter(|(_, x)| x.parent.is_none() && x.root_seq < o.root_seq).count())
+    }
+
+    /// Moves a root object to `index` among the roots (clamped). Returns false when the object is not a root.
+    pub fn place_root(&mut self, id: ObjectId, index: usize) -> bool {
+        if !self.get(id).is_some_and(|o| o.parent.is_none()) {
+            return false;
+        }
+        let mut roots = self.roots();
+        roots.retain(|r| *r != id);
+        roots.insert(index.min(roots.len()), id);
+        for r in roots {
+            let seq = self.next_root_seq();
+            self[r].root_seq = seq;
+        }
+        true
     }
 
     /// Objects with a `camera` component, in the order the components were added.
@@ -741,6 +783,9 @@ impl Scene {
         object.node_id = None; // ids are bound by `World` (a cloned object must not share one)
         let parent = object.parent.filter(|p| self.contains(*p));
         object.parent = parent;
+        if parent.is_none() {
+            object.root_seq = self.next_root_seq();
+        }
         let id = if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             slot.object = Some(object);
@@ -932,8 +977,13 @@ impl Scene {
         if let Some(o) = old.and_then(|o| self.get_mut(o)) {
             o.children.retain(|c| *c != child);
         }
-        if let Some(p) = parent {
-            self[p].children.push(child);
+        match parent {
+            Some(p) => self[p].children.push(child),
+            // Detached: the last of the roots.
+            None => {
+                let seq = self.next_root_seq();
+                self[child].root_seq = seq;
+            }
         }
         self[child].parent = parent;
         Ok(())
@@ -1073,8 +1123,8 @@ impl Scene {
             fmt_v(c.forward()),
             c.fov
         );
-        for (id, o) in self.iter().filter(|(_, o)| o.parent.is_none()) {
-            self.dump_object(&mut out, id, o, 0);
+        for id in self.roots() {
+            self.dump_object(&mut out, id, &self[id], 0);
         }
         out
     }
@@ -1197,6 +1247,40 @@ mod tests {
         assert!((half - 0.5).abs() < 1e-5);
         s[id].transform.position = Vec3::new(10.0, 0.0, 0.0); // teleport by game code: no smear
         assert_eq!(s[id].render_local_matrix(0.5).w_axis.x, 10.0);
+    }
+
+    #[test]
+    fn roots_keep_document_order_whatever_the_slots_are() {
+        let mut s = Scene::new();
+        let named = |s: &mut Scene, n: &str| {
+            let mut o = Object::empty();
+            o.name = n.into();
+            s.add(o)
+        };
+        let names = |s: &Scene| s.roots().iter().map(|r| s[*r].name.clone()).collect::<Vec<_>>().join(" ");
+        let (a, b, c) = (named(&mut s, "a"), named(&mut s, "b"), named(&mut s, "c"));
+        assert_eq!(names(&s), "a b c");
+        // A new root that reuses the slot of a destroyed one is still the last root.
+        s.destroy(a);
+        let d = named(&mut s, "d");
+        assert_eq!(d.index(), a.index());
+        assert_eq!(names(&s), "b c d");
+        assert_eq!((s.root_index(b), s.root_index(c), s.root_index(d)), (Some(0), Some(1), Some(2)));
+        // Moving roots around; the index is clamped.
+        assert!(s.place_root(d, 0));
+        assert_eq!(names(&s), "d b c");
+        assert!(s.place_root(d, 99));
+        assert_eq!(names(&s), "b c d");
+        assert!(s.place_root(c, 0));
+        assert_eq!(names(&s), "c b d");
+        // A child is not a root; detached it becomes the last one.
+        s.set_parent(b, Some(c)).unwrap();
+        assert_eq!(names(&s), "c d");
+        assert_eq!(s.root_index(b), None);
+        assert!(!s.place_root(b, 0));
+        s.set_parent(b, None).unwrap();
+        assert_eq!(names(&s), "c d b");
+        assert!(s.dump().find("\"c\"").unwrap() < s.dump().find("\"d\"").unwrap());
     }
 
     #[test]

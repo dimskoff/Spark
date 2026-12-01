@@ -237,7 +237,8 @@ pub enum FieldDecision {
     /// A plain list outside the reflection registry (`tags`, a key of the node in files): `FileNode::tags` and the
     /// path `"tags"` of [`Object::get_prop`] / `set_prop` and of commands.
     Free(&'static str),
-    /// The hierarchy (`parent`, `children`): changed with `Scene::set_parent`, later by the `Reparent` command.
+    /// The hierarchy (`parent`, `children`, the order of the roots): changed with `Scene::set_parent` /
+    /// `Scene::place_root` and by the `Reparent` command.
     Hierarchy,
     /// A cache derived from other fields (`local_bounds` from the mesh): never stored or edited.
     Derived,
@@ -263,6 +264,8 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("tags", FieldDecision::Free("tags")),
     ("parent", FieldDecision::Hierarchy),
     ("children", FieldDecision::Hierarchy),
+    // The order of the roots (`Scene::roots`, `Reparent { parent: None, index }`).
+    ("root_seq", FieldDecision::Hierarchy),
     ("local_bounds", FieldDecision::Derived),
     ("interp", FieldDecision::Runtime),
 ];
@@ -697,6 +700,7 @@ mod tests {
             node_id,
             parent,
             children,
+            root_seq,
             local_bounds,
             interp
         );
