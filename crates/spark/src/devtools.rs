@@ -26,6 +26,12 @@ pub(crate) struct Devtools {
     last_stats: Option<Instant>,
     last_error: Option<String>,
     commands: CommandHost,
+    /// Generation of the level last reported (see `World::level`).
+    level: Option<u64>,
+    /// Screenshots asked for and not drawn yet.
+    shots: Vec<u64>,
+    /// Encoded pictures from the worker thread.
+    encoded: (std::sync::mpsc::Sender<GameMessage>, std::sync::mpsc::Receiver<GameMessage>),
 }
 
 impl Devtools {
@@ -54,6 +60,9 @@ impl Devtools {
                     last_stats: None,
                     last_error: None,
                     commands: CommandHost::default(),
+                    level: None,
+                    shots: Vec::new(),
+                    encoded: std::sync::mpsc::channel(),
                 })
             }
             Err(e) => {
@@ -102,10 +111,14 @@ impl Devtools {
                 EditorCommand::SetObject { id, name, position, rotation_deg, scale, visible } => {
                     self.commands.set_object(world, id, name, position, rotation_deg, scale, visible);
                 }
-                EditorCommand::Command { request, json } => {
-                    let result = self.commands.run(world, request, &json);
-                    self.link.send(GameMessage::CommandResult(result));
+                EditorCommand::Command { request, json, scene } => {
+                    let result = match scene.as_deref().and_then(|s| other_scene(world, s)) {
+                        Some(e) => CommandResult::failure(request, e),
+                        None => self.commands.run(world, request, &json),
+                    };
+                    self.link.send_reliable(GameMessage::CommandResult(result));
                 }
+                EditorCommand::Screenshot { request } => self.shots.push(request),
                 EditorCommand::Quit => world.quit(),
             }
         }
@@ -119,15 +132,56 @@ impl Devtools {
         false
     }
 
+    /// Somebody asked for a picture of the next frame.
+    pub fn wants_screenshot(&self) -> bool {
+        !self.shots.is_empty()
+    }
+
+    /// The frame that was just drawn: answers every waiting request (encoded on a worker thread, sent by `end_frame`).
+    pub fn screenshot(&mut self, image: &spark_core::ImageData, frame: u64) {
+        let shots = std::mem::take(&mut self.shots);
+        if shots.is_empty() {
+            return;
+        }
+        let (image, tx) = (image.clone(), self.encoded.0.clone());
+        std::thread::spawn(move || {
+            let png = image.encode_png().map(|b| spark_devtools::base64_encode(&b));
+            let (png, error) = match png {
+                Ok(p) if p.len() < spark_devtools::MAX_LINE - 4096 => (p, None),
+                Ok(_) => (String::new(), Some("the picture is too large for the link".to_string())),
+                Err(e) => (String::new(), Some(e)),
+            };
+            for request in shots {
+                let msg = GameMessage::Screenshot {
+                    request,
+                    frame,
+                    width: image.width,
+                    height: image.height,
+                    png: png.clone(),
+                    error: error.clone(),
+                };
+                let _ = tx.send(msg);
+            }
+        });
+    }
+
     /// Sends what changed: script errors at once, stats ~10x per second, the scene when watched.
     pub fn end_frame(&mut self, world: &mut World, render: FrameStats, error: Option<&str>) {
         if error != self.last_error.as_deref() {
             self.last_error = error.map(str::to_owned);
-            self.link.send(GameMessage::ScriptError { message: self.last_error.clone(), node_id: None });
+            self.link.send_reliable(GameMessage::ScriptError { message: self.last_error.clone(), node_id: None });
+        }
+        for msg in self.encoded.1.try_iter() {
+            self.link.send_reliable(msg);
+        }
+        let level = world.level();
+        if self.level != Some(level.generation) {
+            self.level = Some(level.generation);
+            self.link.send_reliable(GameMessage::Level { scenes: level.files.clone(), generation: level.generation });
         }
         // Object scripts that failed: the game goes on, the editor learns which node (one message per failure).
         for f in world.take_script_failures() {
-            self.link.send(GameMessage::ScriptError { message: Some(f.message), node_id: f.node_id.map(|n| n.to_string()) });
+            self.link.send_reliable(GameMessage::ScriptError { message: Some(f.message), node_id: f.node_id.map(|n| n.to_string()) });
         }
         let now = Instant::now();
         let due = |last: Option<Instant>, every: Duration| last.is_none_or(|t| now - t >= every);
@@ -169,6 +223,18 @@ impl Devtools {
             std::thread::sleep(Duration::from_millis(30));
         }
     }
+}
+
+/// Why a command about nodes of `scene` must not be applied: the game has another level loaded, where the same ids may be
+/// other objects.
+fn other_scene(world: &World, scene: &str) -> Option<CommandErrorInfo> {
+    let files = &world.level().files;
+    if files.iter().any(|f| f == scene) {
+        return None;
+    }
+    let loaded = if files.is_empty() { "no scene file".to_string() } else { files.join(", ") };
+    let message = format!("the game has not loaded '{scene}' (loaded: {loaded})");
+    Some(CommandErrorInfo { code: "other_scene".into(), message, ..Default::default() })
 }
 
 /// Every object gets a stable node id (the editor addresses commands by it); ids stay for the session.
@@ -406,6 +472,16 @@ mod tests {
         assert_eq!(r.error.unwrap().code, "bad_command");
         let r = run(&mut host, &mut w, json!({"op":"restore","token":99}));
         assert_eq!(r.error.unwrap().code, "unknown_token");
+    }
+
+    #[test]
+    fn commands_for_another_level_are_rejected() {
+        let mut w = World::new();
+        assert_eq!(other_scene(&w, "levels/one.scene").unwrap().code, "other_scene");
+        w.note_scene_loaded("levels/one.scene", true);
+        assert!(other_scene(&w, "levels/one.scene").is_none());
+        w.note_scene_loaded("levels/two.scene", true);
+        assert!(other_scene(&w, "levels/one.scene").unwrap().message.contains("levels/two.scene"));
     }
 
     #[test]

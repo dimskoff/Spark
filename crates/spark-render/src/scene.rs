@@ -89,7 +89,7 @@ impl Renderer {
         let sky = scene.sky;
         let sky_cube = sky.and_then(|s| s.cubemap).map(|c| c.0 as usize).filter(|&c| c < self.cubemaps.len());
         let key = (self.shadow.as_ref().map(|m| m.size), sky_cube, self.light_shadow.as_ref().map(|m| m.size * 64 + m.layers.len() as u32));
-        if key != self.frame_group_key {
+        if key != self.frame_group_key || std::mem::take(&mut self.frame_group_stale) {
             let shadow_view = self.shadow.as_ref().map_or(&self.shadow_dummy.view, |m| &m.view);
             let sky_view = sky_cube.map_or(&self.sky_dummy.view, |c| &self.cubemaps[c].view);
             let light_shadow_view = self.light_shadow.as_ref().map_or(&self.light_shadow_dummy.view, |m| &m.view);

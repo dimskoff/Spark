@@ -68,6 +68,12 @@ pub fn tools() -> Vec<Value> {
             }),
             &["action"],
         ),
+        tool(
+            "game_screenshot",
+            "A picture (PNG) of the attached game's window as it is now, paused or running. Commands sent before it are visible.",
+            json!({}),
+            &[],
+        ),
         tool("detach", "Close the attached game (asks it to quit, then stops a launched process) and forget the session.", json!({}), &[]),
     ]
 }
@@ -81,6 +87,7 @@ pub fn call(name: &str, a: &Value) -> Option<Result<ToolOut, String>> {
         "scene_apply" => scene_apply(a),
         "attach" => attach(a),
         "game_control" => game_control(a),
+        "game_screenshot" => game_screenshot(),
         "detach" => detach(),
         _ => return None,
     };
@@ -119,6 +126,8 @@ struct Tokens {
 
 thread_local! {
     static TOKENS: RefCell<Tokens> = RefCell::new(Tokens::default());
+    /// Picture of the tool call that is being answered.
+    static IMAGE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
 }
 
@@ -295,7 +304,7 @@ impl Session {
                         self.link = Some(link);
                         self.hello = Some(hello);
                     }
-                    ServerEvent::Rejected(m) | ServerEvent::GaveUp(m) => eprintln!("spark mcp: {m}"),
+                    ServerEvent::Rejected(m) => eprintln!("spark mcp: {m}"),
                 }
             }
             if self.link.is_some() {
@@ -387,7 +396,7 @@ fn live_apply(batch: &Value) -> Result<Value, String> {
         }
         s.next_request += 1;
         let request = s.next_request;
-        s.link.as_ref().expect("connected").send(EditorCommand::Command { request, json: batch.clone() });
+        s.link.as_ref().expect("connected").send_reliable(EditorCommand::Command { request, json: batch.clone(), scene: None });
         let result = s.wait(Duration::from_secs(5), |m| match m {
             GameMessage::CommandResult(r) if r.request == request => Some(r.clone()),
             _ => None,
@@ -508,6 +517,39 @@ fn game_control(a: &Value) -> Result<Value, String> {
         let mut out = s.describe();
         out["ok"] = true.into();
         Ok(out)
+    })
+    .unwrap_or_else(|e| e))
+}
+
+/// The picture the last call made, if any.
+pub fn take_image() -> Option<Vec<u8>> {
+    IMAGE.with(|i| i.borrow_mut().take())
+}
+
+fn game_screenshot() -> Result<Value, String> {
+    Ok(with_live(|s| {
+        if s.hello.as_ref().is_some_and(|h| h.protocol < 5) {
+            return Err(fail("protocol_too_old", "the game speaks devtools protocol < 5 and cannot send screenshots"));
+        }
+        s.next_request += 1;
+        let request = s.next_request;
+        s.link.as_ref().expect("connected").send_reliable(EditorCommand::Screenshot { request });
+        let shot = s.wait(Duration::from_secs(5), |m| match m {
+            GameMessage::Screenshot { request: r, frame, width, height, png, error } if *r == request => {
+                Some((*frame, *width, *height, png.clone(), error.clone()))
+            }
+            _ => None,
+        });
+        let Some((frame, width, height, png, error)) = shot else {
+            return Err(fail("timeout", "the game drew no frame within 5 s (a minimized window draws nothing)"));
+        };
+        if let Some(e) = error {
+            return Err(fail("screenshot_failed", e));
+        }
+        let Some(bytes) = spark_devtools::base64_decode(&png) else { return Err(fail("screenshot_failed", "bad picture data")) };
+        IMAGE.with(|i| *i.borrow_mut() = Some(bytes));
+        let pid = s.hello.as_ref().map(|h| h.pid);
+        Ok(json!({ "ok": true, "mode": "live", "frame": frame, "width": width, "height": height, "pid": pid }))
     })
     .unwrap_or_else(|e| e))
 }
@@ -697,7 +739,7 @@ mod tests {
     #[test]
     fn tools_go_through_the_mcp_server() {
         let names: Vec<String> = tools().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["scene_read", "scene_apply", "attach", "game_control", "detach"]);
+        assert_eq!(names, ["scene_read", "scene_apply", "attach", "game_control", "game_screenshot", "detach"]);
         let dir = temp("rpc");
         let (path, text, id, _) = fixture(&dir);
         let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scene_apply","arguments":{
@@ -718,7 +760,7 @@ mod tests {
             while start.elapsed() < Duration::from_secs(20) && link.is_alive() {
                 for m in link.drain() {
                     match m {
-                        EditorCommand::Command { request, json } => {
+                        EditorCommand::Command { request, json, .. } => {
                             let r = if json["commands"][0]["op"] == "set" {
                                 CommandResult {
                                     request,

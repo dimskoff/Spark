@@ -107,6 +107,14 @@ pub struct Renderer {
     pub(crate) capture: Option<Capture>,
     pub(crate) meshes: Vec<Option<GpuMesh>>,
     pub(crate) textures: Vec<GpuTexture>,
+    /// `Assets::*_uid` of the entries above and of `cubemaps` (what a reload keeps).
+    pub(crate) mesh_uids: Vec<u64>,
+    pub(crate) texture_uids: Vec<u64>,
+    pub(crate) cubemap_uids: Vec<u64>,
+    /// Meshes, textures and cubemaps uploaded so far.
+    pub(crate) uploads: u64,
+    /// The frame bind group must be rebuilt even if its key is the same.
+    pub(crate) frame_group_stale: bool,
     pub(crate) white: GpuTexture,
     /// Flat tangent-space normal (bound as `normal_texture` when a material has no normal map).
     pub(crate) flat_normal: crate::resources::FlatMaps,
@@ -234,6 +242,11 @@ impl Renderer {
     /// Numbers about the last rendered frame.
     pub fn last_stats(&self) -> FrameStats {
         self.last_stats
+    }
+
+    /// Meshes, textures and cubemaps uploaded to the GPU since the renderer was made.
+    pub fn uploads(&self) -> u64 {
+        self.uploads
     }
 
     /// Whether the GPU device was lost (driver crash, TDR, etc.).

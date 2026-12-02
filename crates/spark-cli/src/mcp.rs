@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use crate::util::*;
 
-const PROTOCOL: &str = "2024-11-05";
+/// The protocol versions this server speaks, newest first (tools over newline-delimited JSON-RPC are the same in all).
+const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const GUIDE: &str = include_str!("../../../docs/SPARK_API.md");
 const REFERENCE: &str = include_str!("../../../docs/API_REFERENCE.md");
 const SHADERS: &str = include_str!("../../../docs/SPARK_SHADERS.md");
@@ -150,7 +151,7 @@ fn from_child(command: &[String]) -> Out {
 
 fn call(name: &str, a: &Value) -> Result<Out, String> {
     if let Some(r) = crate::mcp_scene::call(name, a) {
-        return r.map(|(text, error)| Out { text, image: None, error });
+        return r.map(|(text, error)| Out { text, image: crate::mcp_scene::take_image(), error });
     }
     let s = |v: &str| v.to_string();
     let path = |req| safe_path(a, req);
@@ -241,20 +242,6 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
     })
 }
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-pub fn base64(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        out.push(B64[(n >> 18) as usize & 63] as char);
-        out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { B64[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
-
 fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
@@ -266,9 +253,11 @@ pub fn handle(req: &Value) -> Option<Value> {
     let id = id?; // no id = a notification (e.g. notifications/initialized): no reply
     Some(match method {
         "initialize" => {
-            let asked = req.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL);
+            // A version we know is answered with itself, anything else with ours: the client decides whether it can go on.
+            let asked = req.pointer("/params/protocolVersion").and_then(Value::as_str);
+            let version = asked.and_then(|a| PROTOCOLS.iter().find(|p| **p == a)).unwrap_or(&PROTOCOLS[0]);
             json!({ "jsonrpc": "2.0", "id": id, "result": {
-                "protocolVersion": asked,
+                "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "spark", "version": engine::VERSION },
                 "instructions": "Spark game engine. Loop: spark_new -> edit main.luau / src/*.luau -> spark_check -> spark_test -> spark_screenshot (look at it) -> fix. Use spark_api_search / spark_guide instead of guessing names. Numbers must be finite; asset paths stay inside the game folder."
@@ -283,7 +272,7 @@ pub fn handle(req: &Value) -> Option<Value> {
                 Ok(o) => {
                     let mut content = vec![json!({ "type": "text", "text": o.text })];
                     if let Some(png) = o.image {
-                        content.push(json!({ "type": "image", "data": base64(&png), "mimeType": "image/png" }));
+                        content.push(json!({ "type": "image", "data": spark_devtools::base64_encode(&png), "mimeType": "image/png" }));
                     }
                     json!({ "jsonrpc": "2.0", "id": id, "result": { "content": content, "isError": o.error } })
                 }
@@ -332,11 +321,11 @@ mod tests {
 
     #[test]
     fn base64_matches_the_spec() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(spark_devtools::base64_encode(b""), "");
+        assert_eq!(spark_devtools::base64_encode(b"f"), "Zg==");
+        assert_eq!(spark_devtools::base64_encode(b"fo"), "Zm8=");
+        assert_eq!(spark_devtools::base64_encode(b"foo"), "Zm9v");
+        assert_eq!(spark_devtools::base64_encode(b"foobar"), "Zm9vYmFy");
     }
 
     #[test]
@@ -344,6 +333,8 @@ mod tests {
         let r = handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})).unwrap();
         assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(r["result"]["serverInfo"]["name"], "spark");
+        let r = handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1900-01-01"}})).unwrap();
+        assert_eq!(r["result"]["protocolVersion"], PROTOCOLS[0], "an unknown version is not claimed");
         assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let r = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();

@@ -43,6 +43,10 @@ pub enum SessionEvent {
     ObjectScriptFailed(String, String),
     /// The game (re)started its scripts: earlier object failures are history.
     GameConnected,
+    /// The game loaded a scene (or restarted): it has what is on disk.
+    LevelLoaded,
+    /// The game did not take a live edit (message): it is behind the scene document.
+    LiveRejected(String),
 }
 
 struct Hello {
@@ -72,6 +76,8 @@ pub struct GameSession {
     restart: Option<PathBuf>,
     selected: Option<u32>,
     scene_filter: String,
+    /// Scene files the game has loaded (`None` = a game before protocol 5, or nothing said yet).
+    level: Option<Vec<String>>,
     /// Number of the next `EditorCommand::Command` (answers carry it back).
     next_request: u64,
 }
@@ -97,6 +103,7 @@ impl GameSession {
             restart: None,
             selected: None,
             scene_filter: String::new(),
+            level: None,
             next_request: 0,
         }
     }
@@ -106,11 +113,18 @@ impl GameSession {
         self.link.as_ref().is_some_and(Link::is_alive) && self.protocol >= 4
     }
 
-    /// Sends one command (JSON form of `spark_devtools::command_json`) to the running game. A command the game
-    /// cannot apply (a node that only exists in the editor) is answered with an error, which is only logged.
-    pub fn send_command(&mut self, json: serde_json::Value) {
+    /// The running game has this scene file loaded (a game that does not say is assumed to).
+    pub fn plays(&self, scene: &str) -> bool {
+        self.level.as_ref().is_none_or(|l| l.iter().any(|s| s == scene))
+    }
+
+    /// Sends one command (JSON form of `spark_devtools::command_json`) about nodes of `scene` to the running game. The game
+    /// answers; a rejected command comes back as [`SessionEvent::LiveRejected`]. `false` = it could not be sent.
+    pub fn send_command(&mut self, json: serde_json::Value, scene: &str) -> bool {
         self.next_request += 1;
-        self.send(EditorCommand::Command { request: self.next_request, json });
+        let scene = (self.protocol >= 5).then(|| scene.to_string());
+        let cmd = EditorCommand::Command { request: self.next_request, json, scene };
+        self.link.as_ref().is_some_and(|l| l.send_reliable(cmd))
     }
 
     pub fn state(&self) -> GameState {
@@ -181,6 +195,7 @@ impl GameSession {
         self.stats = None;
         self.frame_ms.clear();
         self.scene = None;
+        self.level = None;
         self.paused = false;
         self.script_error = None;
         self.quit_sent = None;
@@ -279,14 +294,6 @@ impl GameSession {
                         break;
                     }
                     ServerEvent::Rejected(msg) => lines.push(editor_line(JobKind::Run, Level::Warn, format!("devtools: {msg}"), clock)),
-                    ServerEvent::GaveUp(msg) => {
-                        lines.push(editor_line(JobKind::Run, Level::Error, format!("devtools: {msg}; stopping the game"), clock));
-                        self.server = None;
-                        if let Some(job) = &mut self.run {
-                            job.kill();
-                        }
-                        break;
-                    }
                 }
             }
         }
@@ -318,11 +325,15 @@ impl GameSession {
                         }
                     }
                     // Answers to the live edits of the scene document. A rejected one is not a problem of the
-                    // document (the game may not have that node): it is only logged.
+                    // document (the game may have destroyed that node), but the game no longer shows it.
                     GameMessage::CommandResult(r) => {
                         if let Some(e) = r.error {
-                            log::debug!("live edit not applied by the game: {} ({})", e.message, e.code);
+                            events.push(SessionEvent::LiveRejected(format!("{} ({})", e.message, e.code)));
                         }
+                    }
+                    GameMessage::Level { scenes, .. } => {
+                        self.level = Some(scenes);
+                        events.push(SessionEvent::LevelLoaded);
                     }
                     GameMessage::Bye => {}
                     // Messages of newer protocols this editor does not use.

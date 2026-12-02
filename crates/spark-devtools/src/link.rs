@@ -4,8 +4,8 @@ use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::marker::PhantomData;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -17,6 +17,10 @@ use serde::de::DeserializeOwned;
 /// of growing memory (stats / scenes are snapshots: losing one is harmless).
 const OUTBOX: usize = 256;
 
+/// Like [`OUTBOX`] for messages somebody waits for ([`Link::send_reliable`]): a peer that does not read that many answers
+/// is gone.
+const OUTBOX_RELIABLE: usize = 16_384;
+
 /// Received messages waiting to be handled. When the owner stops polling, the reader thread blocks (and the TCP
 /// window fills, so the peer slows down) instead of memory growing.
 const INBOX: usize = 1024;
@@ -27,7 +31,9 @@ pub const MAX_LINE: usize = 8 << 20;
 
 /// One end of a devtools connection: sends `Out`, receives `In`. Never blocks the caller.
 pub struct Link<Out, In> {
-    outbox: SyncSender<Out>,
+    outbox: Sender<Out>,
+    /// Messages in the outbox.
+    queued: Arc<AtomicUsize>,
     inbox: Receiver<In>,
     alive: Arc<AtomicBool>,
     peer: SocketAddr,
@@ -56,16 +62,19 @@ where
         let peer = stream.peer_addr()?;
         let read_half = stream.try_clone()?;
         let alive = Arc::new(AtomicBool::new(true));
-        let (outbox, out_rx) = mpsc::sync_channel::<Out>(OUTBOX);
+        let (outbox, out_rx) = mpsc::channel::<Out>();
+        let queued = Arc::new(AtomicUsize::new(0));
         let (in_tx, inbox) = mpsc::sync_channel::<In>(INBOX);
 
         let writer_alive = alive.clone();
+        let writer_queued = queued.clone();
         std::thread::Builder::new().name("spark-devtools-write".into()).spawn(move || {
             let mut w = BufWriter::new(stream);
             while let Ok(first) = out_rx.recv() {
                 // Write everything queued, then flush once.
                 let mut next = Some(first);
                 while let Some(msg) = next.take() {
+                    writer_queued.fetch_sub(1, Ordering::SeqCst);
                     if write_line(&mut w, &msg).is_err() {
                         writer_alive.store(false, Ordering::SeqCst);
                         return;
@@ -103,22 +112,34 @@ where
             reader_alive.store(false, Ordering::SeqCst);
         })?;
 
-        Ok(Self { outbox, inbox, alive, peer, _types: PhantomData })
+        Ok(Self { outbox, queued, inbox, alive, peer, _types: PhantomData })
     }
 
     /// Queues a message. `false` when the link is closed or the outbox is full (message dropped).
     pub fn send(&self, msg: Out) -> bool {
-        if !self.is_alive() {
+        self.queue(msg, OUTBOX)
+    }
+
+    /// [`Link::send`] for answers and commands: not dropped just because the peer is slow. A peer that lets thousands of
+    /// them pile up is treated as gone.
+    pub fn send_reliable(&self, msg: Out) -> bool {
+        let sent = self.queue(msg, OUTBOX_RELIABLE);
+        if !sent {
+            self.alive.store(false, Ordering::SeqCst);
+        }
+        sent
+    }
+
+    fn queue(&self, msg: Out, limit: usize) -> bool {
+        if !self.is_alive() || self.queued.load(Ordering::SeqCst) >= limit {
             return false;
         }
-        match self.outbox.try_send(msg) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) => false,
-            Err(TrySendError::Disconnected(_)) => {
-                self.alive.store(false, Ordering::SeqCst);
-                false
-            }
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        if self.outbox.send(msg).is_err() {
+            self.alive.store(false, Ordering::SeqCst);
+            return false;
         }
+        true
     }
 
     /// Next received message, if any.
@@ -165,8 +186,12 @@ fn write_line<T: Serialize>(w: &mut impl Write, msg: &T) -> io::Result<()> {
     w.write_all(b"\n")
 }
 
-/// How many connections with a wrong / missing token or a bad peer the server tolerates before it gives up.
-pub const MAX_BAD_ATTEMPTS: u32 = 8;
+/// How many rejected connections are reported. Later ones are dropped silently: the server goes on listening, or any local
+/// program could keep the game out (a 128-bit token is not guessed).
+pub const MAX_REPORTED: u32 = 8;
+
+/// Connections that have not said Hello yet; the oldest is dropped for a newer one.
+const MAX_PENDING: usize = 16;
 
 /// A new connection must send `Hello` within this long.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -189,8 +214,6 @@ pub enum ServerEvent {
     Connected(GameLink, GameHello),
     /// A connection was dropped (wrong / missing token, not loopback, silent, ...). The text is for the console.
     Rejected(String),
-    /// Too many bad attempts: the server stopped listening.
-    GaveUp(String),
 }
 
 struct Pending {
@@ -273,9 +296,8 @@ impl Server {
         self.token.as_deref()
     }
 
-    /// Non-blocking, authenticated accept: call every frame. Connections that fail the checks are dropped and
-    /// reported; after [`MAX_BAD_ATTEMPTS`] of them the server gives up. A server without a token never
-    /// authenticates (everything is rejected).
+    /// Non-blocking, authenticated accept: call every frame. Connections that fail the checks are dropped; the first
+    /// [`MAX_REPORTED`] of them are reported. A server without a token never authenticates (everything is rejected).
     pub fn poll_game(&mut self) -> Vec<ServerEvent> {
         let mut events = Vec::new();
         if self.done {
@@ -285,17 +307,22 @@ impl Server {
             match self.listener.accept() {
                 Ok((stream, peer)) => {
                     if !peer.ip().is_loopback() {
-                        events.push(self.reject(format!("connection from non-loopback address {peer}")));
+                        events.extend(self.reject(format!("connection from non-loopback address {peer}")));
                     } else {
                         match GameLink::from_stream(stream) {
-                            Ok(link) => self.pending.push(Pending { link, since: Instant::now() }),
-                            Err(e) => events.push(self.reject(format!("cannot use connection from {peer}: {e}"))),
+                            Ok(link) => {
+                                if self.pending.len() >= MAX_PENDING {
+                                    self.pending.remove(0);
+                                }
+                                self.pending.push(Pending { link, since: Instant::now() });
+                            }
+                            Err(e) => events.extend(self.reject(format!("cannot use connection from {peer}: {e}"))),
                         }
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) => {
-                    events.push(self.reject(format!("accept failed: {e}")));
+                    events.extend(self.reject(format!("accept failed: {e}")));
                     break;
                 }
             }
@@ -333,23 +360,15 @@ impl Server {
                     events.push(ServerEvent::Connected(link, hello));
                     return events;
                 }
-                Err(msg) => events.push(self.reject(msg)),
+                Err(msg) => events.extend(self.reject(msg)),
             }
-        }
-        // `reject` marks the server finished when the limit is hit; report that once, last.
-        if self.done {
-            events.push(ServerEvent::GaveUp(format!("stopped listening after {MAX_BAD_ATTEMPTS} rejected connections")));
         }
         events
     }
 
-    fn reject(&mut self, msg: String) -> ServerEvent {
-        self.bad += 1;
-        if self.bad >= MAX_BAD_ATTEMPTS {
-            self.done = true;
-            self.pending.clear();
-        }
-        ServerEvent::Rejected(msg)
+    fn reject(&mut self, msg: String) -> Option<ServerEvent> {
+        self.bad = self.bad.saturating_add(1);
+        (self.bad <= MAX_REPORTED).then_some(ServerEvent::Rejected(msg))
     }
 
     /// The address to pass to the game: `--devtools <addr>`.
@@ -459,21 +478,42 @@ mod tests {
     }
 
     #[test]
-    fn server_gives_up_after_too_many_bad_attempts() {
+    fn bad_connections_cannot_keep_the_game_out() {
         let mut server = Server::bind_local_with_token("s3cret").unwrap();
         let mut keep = Vec::new();
-        for _ in 0..MAX_BAD_ATTEMPTS {
+        let mut reported = 0;
+        for _ in 0..3 * MAX_REPORTED {
             let g = connect(&server);
             g.send(hello("bad"));
             keep.push(g);
+            reported += server.poll_game().len();
         }
-        let events = poll_until(&mut server, |e| e.iter().any(|x| matches!(x, ServerEvent::GaveUp(_))));
-        assert!(events.iter().any(|e| matches!(e, ServerEvent::GaveUp(_))));
-        // the right token is too late now
         let good = connect(&server);
         good.send(hello("s3cret"));
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(server.poll_game().is_empty());
+        let events = poll_until(&mut server, |e| e.iter().any(|x| matches!(x, ServerEvent::Connected(..))));
+        assert!(reported + events.len() <= MAX_REPORTED as usize + 1);
+    }
+
+    #[test]
+    fn answers_are_not_dropped_when_the_peer_is_slow() {
+        let server = Server::bind_local().unwrap();
+        let game: Link<GameMessage, EditorCommand> = Link::connect(&server.addr().to_string(), Duration::from_secs(2)).unwrap();
+        let editor: Link<EditorCommand, GameMessage> = wait(|| server.accept()).unwrap();
+        // More than the inbox and the plain outbox hold, before anybody reads. Padded, so that socket buffers fill too.
+        let n = (INBOX + 4 * OUTBOX) as u64;
+        let big = "x".repeat(8192);
+        for request in 0..n {
+            let r = crate::CommandResult { request, ok: true, changed: vec![big.clone()], ..Default::default() };
+            assert!(game.send_reliable(GameMessage::CommandResult(r)), "{request}");
+        }
+        let start = Instant::now();
+        let mut got = Vec::new();
+        while got.len() < n as usize {
+            got.extend(editor.drain().filter_map(|m| if let GameMessage::CommandResult(r) = m { Some(r.request) } else { None }));
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out at {}", got.len());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(got, (0..n).collect::<Vec<_>>());
     }
 
     #[test]

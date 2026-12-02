@@ -24,8 +24,8 @@ use super::document::euler_degrees;
 /// exists only at run time, an empty batch).
 ///
 /// A `Restore` becomes one or several plain commands (see the module docs); several are wrapped in a `batch`, so the
-/// game applies them all or nothing like the editor did. A batch keeps the parts that can be converted: dropping one
-/// part is better than leaving the game behind on all of them.
+/// game applies them all or nothing like the editor did. A batch with a part that cannot be sent is not sent at all: half of
+/// an edit would leave the game in a state the editor never had.
 pub fn live_json(cmd: &Command) -> Option<Json> {
     let mut parts = convert(cmd)?;
     match parts.len() {
@@ -46,7 +46,10 @@ fn convert(cmd: &Command) -> Option<Vec<Json>> {
         Command::Batch(cmds) => {
             // Each part stays one command (a nested batch when a restore expanded), so the structure the editor
             // applied is still visible in the game's log.
-            let parts: Vec<Json> = cmds.iter().filter_map(live_json).collect();
+            let mut parts = Vec::new();
+            for c in cmds.iter().filter(|c| !matches!(c, Command::Batch(v) if v.is_empty())) {
+                parts.push(live_json(c)?);
+            }
             (!parts.is_empty()).then(|| vec![batch(parts)])
         }
         other => command_to_json(other).ok().map(|j| vec![j]),
@@ -330,13 +333,14 @@ mod tests {
     }
 
     #[test]
-    fn what_cannot_be_sent_is_dropped_from_a_batch() {
+    fn a_batch_that_cannot_be_sent_whole_is_not_sent() {
         let runtime = Command::Restore { node: nid("crate"), state: ComponentState::Mesh(mesh(MeshSource::RuntimeOnly)) };
         assert_eq!(live_json(&runtime), None);
         assert_eq!(live_json(&Command::Batch(vec![runtime.clone()])), None);
         assert_eq!(live_json(&Command::Batch(Vec::new())), None);
         let delete = Command::Delete { node: nid("pivot") };
-        let json = live_json(&Command::Batch(vec![runtime, delete.clone()])).unwrap();
+        assert_eq!(live_json(&Command::Batch(vec![runtime, delete.clone()])), None);
+        let json = live_json(&Command::Batch(vec![Command::Batch(Vec::new()), delete.clone()])).unwrap();
         assert_eq!(json, json!({ "op": "batch", "commands": [command_to_json(&delete).unwrap()] }));
         // A single command is sent as it is, a single-part restore too.
         assert_eq!(live_json(&delete), command_to_json(&delete).ok());

@@ -385,3 +385,6 @@ found = "The last session ended before these changes were saved."
 restore = "Restore them"
 discard = "Discard"
 scene_title = "Unsaved changes of {name}"
+
+[live]
+behind = "The running game no longer follows this scene. Save and reload it (Ctrl+R)."

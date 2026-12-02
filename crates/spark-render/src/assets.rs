@@ -1,5 +1,7 @@
 //! Uploads `Assets` (meshes, textures, cubemaps) to the GPU and keeps them in sync.
 
+use std::collections::HashMap;
+
 use spark_core::{Assets, Color, CubemapId, ImageData, MeshId, TextureId};
 use wgpu::util::DeviceExt;
 
@@ -11,17 +13,30 @@ use crate::resources::*;
 impl Renderer {
     /// Uploads meshes/textures added to `assets` since the last frame.
     pub(crate) fn sync_assets(&mut self, assets: &Assets) {
+        // After a reload the ids are new, but what was loaded from unchanged files is the same data: its GPU copy stays.
+        let (mut old_meshes, mut old_textures, mut old_cubemaps) = (HashMap::new(), HashMap::new(), HashMap::new());
         if assets.generation() != self.assets_generation {
-            self.meshes.clear();
-            self.textures.clear();
-            self.cubemaps.clear();
+            old_meshes = self.mesh_uids.drain(..).zip(self.meshes.drain(..)).collect();
+            old_textures = self.texture_uids.drain(..).zip(self.textures.drain(..)).collect();
+            old_cubemaps = self.cubemap_uids.drain(..).zip(self.cubemaps.drain(..)).collect();
+            // The shader bindings and the sky refer to the old numbers.
+            self.frame_group_key = (None, None, None);
+            self.frame_group_stale = true;
             self.normal_mapped_groups.clear();
             self.shaders.clear();
             self.assets_generation = assets.generation();
         }
         while self.meshes.len() < assets.mesh_count() {
             // loop condition guarantees mesh id < assets.mesh_count().
-            let data = assets.mesh(MeshId(self.meshes.len() as u32)).expect("mesh id in range");
+            let id = MeshId(self.meshes.len() as u32);
+            let data = assets.mesh(id).expect("mesh id in range");
+            let uid = assets.mesh_uid(id);
+            self.mesh_uids.push(uid);
+            if let Some(gpu) = old_meshes.remove(&uid) {
+                self.meshes.push(gpu);
+                continue;
+            }
+            self.uploads += 1;
             let gpu = (!data.vertices.is_empty() && !data.indices.is_empty()).then(|| GpuMesh {
                 vertices: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("spark vertices"),
@@ -57,7 +72,15 @@ impl Renderer {
         let max = self.device.limits().max_texture_dimension_2d;
         while self.textures.len() < assets.texture_count() {
             // loop condition guarantees texture id < assets.texture_count().
-            let image = assets.texture(TextureId(self.textures.len() as u32)).expect("texture id in range");
+            let id = TextureId(self.textures.len() as u32);
+            let image = assets.texture(id).expect("texture id in range");
+            let uid = assets.texture_uid(id);
+            self.texture_uids.push(uid);
+            if let Some(gpu) = old_textures.remove(&uid) {
+                self.textures.push(gpu);
+                continue;
+            }
+            self.uploads += 1;
             let invalid = image.validate().err();
             let gpu = if invalid.is_some() || image.width == 0 || image.height == 0 || image.width > max || image.height > max {
                 match &invalid {
@@ -91,7 +114,15 @@ impl Renderer {
         }
         while self.cubemaps.len() < assets.cubemap_count() {
             // loop condition guarantees cubemap id < assets.cubemap_count().
-            let faces = assets.cubemap(CubemapId(self.cubemaps.len() as u32)).expect("cubemap id in range");
+            let id = CubemapId(self.cubemaps.len() as u32);
+            let faces = assets.cubemap(id).expect("cubemap id in range");
+            let uid = assets.cubemap_uid(id);
+            self.cubemap_uids.push(uid);
+            if let Some(gpu) = old_cubemaps.remove(&uid) {
+                self.cubemaps.push(gpu);
+                continue;
+            }
+            self.uploads += 1;
             let invalid = faces.iter().find_map(|f| f.validate().err());
             let gpu = if invalid.is_some() || faces[0].width > max {
                 match &invalid {

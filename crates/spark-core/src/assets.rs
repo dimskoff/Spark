@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::color::Color;
 use crate::mesh::{Aabb, MeshData, Vertex};
@@ -121,6 +122,22 @@ impl ImageData {
         .map_err(|e| format!("cannot save '{}': {e}", path.display()))
     }
 
+    /// The image as a PNG file in memory.
+    pub fn encode_png(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::write_buffer_with_format(
+            &mut out,
+            &self.pixels,
+            self.width,
+            self.height,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(out.into_inner())
+    }
+
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
         [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2], self.pixels[i + 3]]
@@ -142,6 +159,13 @@ pub struct Assets {
     texture_paths: HashMap<PathBuf, TextureId>,
     cubemaps: Vec<[ImageData; 6]>,
     cubemap_paths: HashMap<PathBuf, CubemapId>,
+    /// Modification time of the files assets were loaded from (see [`Assets::reload`]).
+    stamps: HashMap<PathBuf, Option<SystemTime>>,
+    /// An identity per entry that survives [`Assets::reload`] (ids do not): the renderer keeps its GPU copy by it.
+    mesh_uids: Vec<u64>,
+    texture_uids: Vec<u64>,
+    cubemap_uids: Vec<u64>,
+    next_uid: u64,
     shaders: Vec<ShaderData>,
     shader_paths: HashMap<PathBuf, ShaderId>,
     generation: u64,
@@ -166,8 +190,37 @@ impl Assets {
         let bounds = mesh.bounds();
         self.meshes.push((mesh, bounds));
         self.mesh_versions.push(0);
+        let uid = self.uid();
+        self.mesh_uids.push(uid);
         self.mesh_sources.push(source);
         MeshId(self.meshes.len() as u32 - 1)
+    }
+
+    fn uid(&mut self) -> u64 {
+        self.next_uid += 1;
+        self.next_uid
+    }
+
+    /// Identity of a mesh / texture / cubemap across [`Assets::reload`] (0 for unknown ids).
+    pub fn mesh_uid(&self, id: MeshId) -> u64 {
+        self.mesh_uids.get(id.0 as usize).copied().unwrap_or(0)
+    }
+
+    pub fn texture_uid(&self, id: TextureId) -> u64 {
+        self.texture_uids.get(id.0 as usize).copied().unwrap_or(0)
+    }
+
+    pub fn cubemap_uid(&self, id: CubemapId) -> u64 {
+        self.cubemap_uids.get(id.0 as usize).copied().unwrap_or(0)
+    }
+
+    fn stamp(&mut self, path: &Path) {
+        self.stamps.insert(path.to_path_buf(), crate::vfs::modified(path));
+    }
+
+    /// The file an asset came from is the same as when it was loaded.
+    fn unchanged(&self, path: &Path) -> bool {
+        self.stamps.get(path).is_some_and(|s| *s == crate::vfs::modified(path))
     }
 
     /// How a mesh was made. Unknown ids read as [`MeshSource::RuntimeOnly`].
@@ -231,6 +284,7 @@ impl Assets {
         }
         self.models.push(model);
         let id = ModelId(self.models.len() as u32 - 1);
+        self.stamp(&full);
         self.model_paths.insert(full, id);
         Ok(id)
     }
@@ -245,6 +299,8 @@ impl Assets {
 
     pub fn add_texture(&mut self, image: ImageData) -> TextureId {
         self.textures.push(image);
+        let uid = self.uid();
+        self.texture_uids.push(uid);
         TextureId(self.textures.len() as u32 - 1)
     }
 
@@ -255,6 +311,7 @@ impl Assets {
             return Ok(id);
         }
         let id = self.add_texture(ImageData::load(&full)?);
+        self.stamp(&full);
         self.texture_paths.insert(full, id);
         Ok(id)
     }
@@ -281,6 +338,8 @@ impl Assets {
             }
         }
         self.cubemaps.push(faces);
+        let uid = self.uid();
+        self.cubemap_uids.push(uid);
         Ok(CubemapId(self.cubemaps.len() as u32 - 1))
     }
 
@@ -293,6 +352,7 @@ impl Assets {
         }
         let strip = ImageData::load(&full)?;
         let id = self.add_cubemap(split_strip(&strip).map_err(|e| format!("{path}: {e}"))?)?;
+        self.stamp(&full);
         self.cubemap_paths.insert(full, id);
         Ok(id)
     }
@@ -349,6 +409,72 @@ impl Assets {
         Ok(if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) })
     }
 
+    /// Starts over for a restarted game: everything made by code goes, textures, cubemaps and models loaded from files that
+    /// did not change stay (renumbered: old ids become invalid), so a restart does not decode and upload them again.
+    /// A model that may refer to other files (`.gltf`, `.fbx`) is loaded again.
+    pub fn reload(&mut self) {
+        let keep_texture: Vec<(PathBuf, TextureId)> = sorted(&self.texture_paths, |p| self.unchanged(p));
+        let keep_cube: Vec<(PathBuf, CubemapId)> = sorted(&self.cubemap_paths, |p| self.unchanged(p));
+        let keep_model: Vec<(PathBuf, ModelId)> =
+            sorted(&self.model_paths, |p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) && self.unchanged(p));
+        let mut old = std::mem::take(self);
+        self.root = std::mem::take(&mut old.root);
+        self.confine = old.confine;
+        self.generation = old.generation + 1;
+        self.next_uid = old.next_uid;
+        self.mesh_edits = old.mesh_edits;
+        let mut stamps = std::mem::take(&mut old.stamps);
+
+        let mut textures: Vec<Option<ImageData>> = std::mem::take(&mut old.textures).into_iter().map(Some).collect();
+        let mut moved: HashMap<TextureId, TextureId> = HashMap::new();
+        let mut take_texture = |me: &mut Self, id: TextureId| -> Option<TextureId> {
+            if let Some(new) = moved.get(&id) {
+                return Some(*new);
+            }
+            let image = textures.get_mut(id.0 as usize)?.take()?;
+            me.textures.push(image);
+            me.texture_uids.push(old.texture_uids[id.0 as usize]);
+            let new = TextureId(me.textures.len() as u32 - 1);
+            moved.insert(id, new);
+            Some(new)
+        };
+        for (path, id) in keep_texture {
+            if let Some(new) = take_texture(self, id) {
+                self.stamps.insert(path.clone(), stamps.remove(&path).flatten());
+                self.texture_paths.insert(path, new);
+            }
+        }
+        for (path, id) in keep_cube {
+            let i = id.0 as usize;
+            self.cubemaps.push(std::mem::replace(
+                &mut old.cubemaps[i],
+                std::array::from_fn(|_| ImageData { width: 0, height: 0, pixels: Vec::new() }),
+            ));
+            self.cubemap_uids.push(old.cubemap_uids[i]);
+            self.stamps.insert(path.clone(), stamps.remove(&path).flatten());
+            self.cubemap_paths.insert(path, CubemapId(self.cubemaps.len() as u32 - 1));
+        }
+        for (path, id) in keep_model {
+            let mut model = std::mem::take(&mut old.models[id.0 as usize]);
+            for p in model.meshes.iter_mut().flatten() {
+                let i = p.mesh.0 as usize;
+                let mesh = std::mem::take(&mut old.meshes[i]);
+                self.meshes.push(mesh);
+                self.mesh_versions.push(old.mesh_versions[i]);
+                self.mesh_uids.push(old.mesh_uids[i]);
+                self.mesh_sources.push(old.mesh_sources[i].clone());
+                p.mesh = MeshId(self.meshes.len() as u32 - 1);
+                let m = &mut p.material;
+                for slot in [&mut m.texture, &mut m.normal_map, &mut m.orm_map] {
+                    *slot = slot.and_then(|t| take_texture(self, t));
+                }
+            }
+            self.models.push(model);
+            self.stamps.insert(path.clone(), stamps.remove(&path).flatten());
+            self.model_paths.insert(path, ModelId(self.models.len() as u32 - 1));
+        }
+    }
+
     /// Removes everything. Old ids become invalid.
     pub fn clear(&mut self) {
         self.meshes.clear();
@@ -362,14 +488,26 @@ impl Assets {
         self.cubemap_paths.clear();
         self.shaders.clear();
         self.shader_paths.clear();
+        self.stamps.clear();
+        self.mesh_uids.clear();
+        self.texture_uids.clear();
+        self.cubemap_uids.clear();
         self.generation += 1;
     }
 
-    /// Changes every time [`Assets::clear`] is called (renderer uses it to drop GPU copies).
+    /// Changes every time [`Assets::clear`] or [`Assets::reload`] is called (ids are not valid any more).
     pub fn generation(&self) -> u64 {
         self.generation
     }
 }
+
+/// The entries whose path passes, in path order (a reload renumbers the same way every time).
+fn sorted<T: Copy>(paths: &HashMap<PathBuf, T>, keep: impl Fn(&Path) -> bool) -> Vec<(PathBuf, T)> {
+    let mut out: Vec<(PathBuf, T)> = paths.iter().filter(|(p, _)| keep(p)).map(|(p, id)| (p.clone(), *id)).collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 /// Cuts a 6:1 horizontal strip into its six square faces.
 fn split_strip(strip: &ImageData) -> Result<[ImageData; 6], String> {
     let size = strip.height;
@@ -389,6 +527,45 @@ fn split_strip(strip: &ImageData) -> Result<[ImageData; 6], String> {
         }
         ImageData::new(size, size, pixels)
     }))
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::*;
+
+    #[test]
+    fn a_reload_keeps_unchanged_files_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("spark-assets-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let red = ImageData::solid(Color::RED);
+        red.save_png(&dir.join("a.png")).unwrap();
+        red.save_png(&dir.join("b.png")).unwrap();
+        let mut a = Assets::new();
+        a.root = dir.clone();
+        let mut kept = None;
+        for round in 0..20 {
+            a.add_texture(ImageData::solid(Color::WHITE));
+            let ta = a.load_texture("a.png").unwrap();
+            let tb = a.load_texture("b.png").unwrap();
+            a.add_mesh(MeshData::cube(1.0));
+            let uids = (a.texture_uid(ta), a.texture_uid(tb));
+            if let Some(old) = kept {
+                assert_eq!(uids, old, "round {round}: not loaded again");
+            }
+            kept = Some(uids);
+            a.reload();
+            assert_eq!((a.texture_count(), a.mesh_count(), a.model_paths.len()), (2, 0, 0), "nothing made by code stays");
+        }
+        // A changed file is read again.
+        std::fs::write(dir.join("b.png"), std::fs::read(dir.join("a.png")).unwrap()).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options().write(true).open(dir.join("b.png")).unwrap().set_modified(later).unwrap();
+        a.reload();
+        assert_eq!(a.texture_count(), 1);
+        let tb = a.load_texture("b.png").unwrap();
+        assert_ne!(a.texture_uid(tb), kept.unwrap().1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

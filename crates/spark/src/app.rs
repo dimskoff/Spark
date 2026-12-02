@@ -104,15 +104,29 @@ impl RunArgs {
                 }
                 "--input" => out.input = Some(PathBuf::from(value("--input")?)),
                 "--timeout" => out.timeout = Some(value("--timeout")?.parse().map_err(|_| "--timeout: expected seconds".to_string())?),
-                "--max-fps" => out.max_fps = Some(value("--max-fps")?.parse().map_err(|_| "--max-fps: expected a number".to_string())?),
+                "--max-fps" => {
+                    let n: f32 = value("--max-fps")?.parse().map_err(|_| "--max-fps: expected a number".to_string())?;
+                    if !(n.is_finite() && (1.0..=10_000.0).contains(&n)) {
+                        return Err(format!("--max-fps: expected 1 to 10000, got {n}"));
+                    }
+                    out.max_fps = Some(n);
+                }
                 "--size" => {
                     let v = value("--size")?;
                     let bad = || format!("--size: expected WIDTHxHEIGHT like 1280x720, got '{v}'");
                     let (w, h) = v.split_once(['x', 'X']).ok_or_else(bad)?;
-                    out.size = Some((w.parse().map_err(|_| bad())?, h.parse().map_err(|_| bad())?));
+                    let (w, h): (u32, u32) = (w.parse().map_err(|_| bad())?, h.parse().map_err(|_| bad())?);
+                    if w == 0 || h == 0 || w > 16384 || h > 16384 {
+                        return Err(format!("--size: both sides must be 1 to 16384, got '{v}'"));
+                    }
+                    out.size = Some((w, h));
                 }
                 "--fixed-dt" => {
-                    out.fixed_dt = Some(value("--fixed-dt")?.parse().map_err(|_| "--fixed-dt: expected seconds, e.g. 0.016".to_string())?)
+                    let dt: f32 = value("--fixed-dt")?.parse().map_err(|_| "--fixed-dt: expected seconds, e.g. 0.016".to_string())?;
+                    if !(0.0001..=1.0).contains(&dt) {
+                        return Err(format!("--fixed-dt: expected 0.0001 to 1 seconds, got {dt}"));
+                    }
+                    out.fixed_dt = Some(dt);
                 }
                 "--no-vsync" => out.no_vsync = true,
                 "--mute" => out.mute = true,
@@ -641,6 +655,7 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         gamepads: spark_window::Gamepads::new(),
         devtools: None,
         result: Ok(()),
+        launched: now,
     };
     runner.gamepads.init(&mut runner.world.input);
     event_loop.run_app(&mut runner).map_err(|e| format!("window event loop failed: {e}"))?;
@@ -680,6 +695,7 @@ struct Runner<G: Game> {
     /// Live link to Spark Editor (`--devtools`).
     devtools: Option<Devtools>,
     result: Result<(), String>,
+    launched: Instant,
 }
 
 impl<G: Game> Runner<G> {
@@ -695,6 +711,10 @@ impl<G: Game> Runner<G> {
         self.world.debug.record_frame(dt);
         if self.devtools.as_mut().is_none_or(|d| d.begin_frame(&mut self.world)) {
             run_frame(&mut self.game, &mut self.world, dt);
+        }
+        // The editor still hears from a minimized game.
+        if let Some(d) = &mut self.devtools {
+            d.end_frame(&mut self.world, spark_render::FrameStats::default(), self.game.error());
         }
         if self.world.quit_requested() {
             event_loop.exit();
@@ -791,7 +811,8 @@ impl<G: Game> Runner<G> {
         self.apply_branding();
         self.apply_window();
         let Some(renderer) = self.renderer.as_mut() else { return };
-        let capture = std::mem::take(&mut self.screenshot_requested);
+        let to_file = std::mem::take(&mut self.screenshot_requested);
+        let capture = to_file || self.devtools.as_ref().is_some_and(Devtools::wants_screenshot);
         match renderer.render_and_capture_if(&self.world, capture) {
             // Driver reset / GPU removed: rebuild the device once instead of closing the game.
             Err(e) if renderer.is_device_lost() => match renderer.recover() {
@@ -806,13 +827,30 @@ impl<G: Game> Runner<G> {
                 return;
             }
             Ok(Some(image)) => {
-                // Encode + write off the main thread: no hitch when pressing F12.
-                let millis = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-                let path = PathBuf::from(format!("screenshots/shot-{millis}.png"));
-                std::thread::spawn(move || match image.save_png(&path) {
-                    Ok(()) => log::info!("screenshot saved: {}", path.display()),
-                    Err(e) => log::error!("{e}"),
-                });
+                if let Some(d) = &mut self.devtools {
+                    d.screenshot(&image, self.world.time.frame);
+                }
+                if to_file {
+                    // Encode + write off the main thread: no hitch when pressing F12.
+                    let millis = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                    let name = format!("screenshots/shot-{millis}.png");
+                    std::thread::spawn(move || {
+                        // A game started from a menu may have a working directory it must not write to.
+                        let temp = std::env::temp_dir().join("Spark");
+                        let mut result = Err(String::new());
+                        for dir in [PathBuf::new(), temp] {
+                            let path = dir.join(&name);
+                            result = image.save_png(&path).map(|()| path);
+                            if result.is_ok() {
+                                break;
+                            }
+                        }
+                        match result {
+                            Ok(path) => log::info!("screenshot saved: {}", path.display()),
+                            Err(e) => log::error!("{e}"),
+                        }
+                    });
+                }
             }
             Ok(None) => {}
         }
@@ -834,6 +872,12 @@ impl<G: Game> Runner<G> {
             self.fps_timer = now;
         }
 
+        if let Some(limit) = self.app.args.timeout
+            && self.launched.elapsed().as_secs_f32() > limit
+        {
+            self.fail(event_loop, format!("--timeout: the run took longer than {limit} s (frame {})", self.world.time.frame));
+            return;
+        }
         let done = self.app.args.frames.is_some_and(|n| self.frames >= n);
         if done || self.world.quit_requested() {
             if let Err(e) = finish(&self.world, renderer, &self.app.args, false) {

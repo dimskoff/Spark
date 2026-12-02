@@ -140,7 +140,9 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 // A level may load many models: like `Model.load`, that time is not charged to the script watchdog.
                 crate::untimed(|| {
                     let file = FsLoader::new(&files.root, true).read(&path).map_err(|e| rt(format!("scene.load: {e}")))?;
-                    load_scene(w, &file, files, replace).map_err(|e| rt(format!("scene.load(\"{path}\"): {e}")))
+                    let loaded = load_scene(w, &file, files, replace).map_err(|e| rt(format!("scene.load(\"{path}\"): {e}")))?;
+                    w.note_scene_loaded(&path, replace);
+                    Ok(loaded)
                 })
             })?;
             for m in &loaded.warnings {

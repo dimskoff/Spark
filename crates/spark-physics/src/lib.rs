@@ -8,7 +8,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc;
 
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
@@ -109,7 +109,8 @@ struct Entry {
 /// rapier3d-based physics backend.
 pub struct RapierBackend {
     world: PhysicsWorld,
-    entries: HashMap<ObjectId, Entry>,
+    /// In object order: what happens to bodies does not depend on a hash seed.
+    entries: BTreeMap<ObjectId, Entry>,
 }
 
 impl Default for RapierBackend {
@@ -120,7 +121,7 @@ impl Default for RapierBackend {
 
 impl RapierBackend {
     pub fn new() -> Self {
-        Self { world: PhysicsWorld::new(), entries: HashMap::new() }
+        Self { world: PhysicsWorld::new(), entries: BTreeMap::new() }
     }
 
     /// Number of simulated bodies.
@@ -220,7 +221,7 @@ impl RapierBackend {
                     rb.enable_ccd(config.ccd);
                     e.config = config;
                 }
-                let moved = pos.distance(e.pos) > EPS || rot.angle_between(e.rot) > EPS;
+                let moved = pos.distance(e.pos) > EPS || turned(rot, e.rot);
                 match body.kind {
                     BodyKind::Kinematic => rb.set_next_kinematic_position(pose(pos, rot)),
                     _ if moved => rb.set_position(pose(pos, rot), true),
@@ -390,6 +391,12 @@ impl PhysicsBackend for RapierBackend {
     }
 }
 
+/// A different rotation, beyond float noise. Compared by component: the angle between two (nearly) equal `f32`
+/// quaternions comes out of `acos` as up to 1e-3, which would wake sleeping bodies every step.
+fn turned(a: Quat, b: Quat) -> bool {
+    !(a.abs_diff_eq(b, EPS) || a.abs_diff_eq(-b, EPS))
+}
+
 /// Builds the collider for an object (shape scaled by the object's world scale).
 fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, scale: Vec3) -> ColliderBuilder {
     let s = scale.abs();
@@ -466,4 +473,21 @@ fn auto_collider(world: &World, o: &Object, kind: BodyKind, s: Vec3) -> Collider
         }
     };
     builder.translation(rv(center))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pose a body had is read back from its world matrix every step: it must not look like somebody moved it.
+    #[test]
+    fn a_resting_rotation_is_not_a_turn() {
+        for i in 0..2000 {
+            let f = i as f32;
+            let q = Quat::from_euler(spark_core::EulerRot::YXZ, f * 0.37, f * 0.11, f * 0.53);
+            let (_, r, _) = spark_core::Mat4::from_rotation_translation(q, Vec3::ONE).to_scale_rotation_translation();
+            assert!(!turned(r, r) && !turned(r, -r), "{r}");
+            assert!(turned(r, r * Quat::from_rotation_x(0.01)));
+        }
+    }
 }

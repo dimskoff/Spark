@@ -37,6 +37,15 @@ pub struct ScriptFailure {
 /// Failures kept for the next [`World::take_script_failures`]; more are dropped (the host logs every one).
 const MAX_PENDING_FAILURES: usize = 256;
 
+/// Which scene files the game has loaded: what an editor that mirrors its edits must match.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Level {
+    /// Game paths (`levels/arena.scene`), the replacing one first, then the ones added to it.
+    pub files: Vec<String>,
+    /// Bumped by every load and every restart.
+    pub generation: u64,
+}
+
 /// Everything the game can touch. Pure data: renderer, window and scripts read/write it.
 #[derive(Debug, Default)]
 pub struct World {
@@ -68,6 +77,7 @@ pub struct World {
     quit: bool,
     restart: bool,
     resets: u64,
+    level: Level,
 }
 
 impl World {
@@ -144,10 +154,38 @@ impl World {
         self.resets
     }
 
-    /// Clears scene, assets, render settings, bodies and sounds (keeps input, time, backends and asset root).
-    /// Used by hot reload.
+    /// The scene files that are loaded now.
+    pub fn level(&self) -> &Level {
+        &self.level
+    }
+
+    /// Remembers that the game loaded a scene file (`replace`: it took the place of what was there).
+    pub fn note_scene_loaded(&mut self, path: &str, replace: bool) {
+        let path = path.replace('\\', "/");
+        let path = path.trim_start_matches("./").to_string();
+        if replace {
+            self.level.files.clear();
+        }
+        if !self.level.files.contains(&path) {
+            self.level.files.push(path);
+        }
+        self.level.generation += 1;
+    }
+
+    /// The state a game starts from: clears scene, render settings, bodies, sounds and what scripts changed (time scale,
+    /// mouse lock, title). Keeps input, the clock, backends, the asset root and the assets loaded from files that did
+    /// not change. Used by hot reload and `restart()`.
     pub fn reset(&mut self) {
         self.resets += 1;
+        self.level.files.clear();
+        self.level.generation += 1;
+        let fresh = Time::default();
+        self.time.scale = fresh.scale;
+        self.time.fixed_dt = fresh.fixed_dt;
+        self.time.max_fixed_steps = fresh.max_fixed_steps;
+        self.time.fixed_accumulator = 0.0;
+        self.input.lock_mouse = false;
+        self.window.title = None;
         self.scene = Scene::new();
         self.nodes.clear();
         self.prefabs.clear();
@@ -157,11 +195,35 @@ impl World {
         self.physics.enabled = true;
         self.audio.stop_all(0.0);
         self.audio.clear_cache();
-        self.assets.clear();
+        self.assets.reload();
         self.animator.clear();
         self.render = RenderSettings::default();
         self.canvas.reset();
         self.debug = crate::debug::DebugOverlay::default();
         self.ui = crate::ui::Ui::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reset_starts_from_a_clean_state() {
+        let mut w = World::new();
+        w.time.scale = 0.0;
+        w.time.fixed_dt = 0.1;
+        w.input.lock_mouse = true;
+        w.window.title = Some("Boss".into());
+        w.window.fullscreen = true;
+        w.note_scene_loaded("./levels\\a.scene", true);
+        w.note_scene_loaded("levels/b.scene", false);
+        assert_eq!(w.level().files, ["levels/a.scene", "levels/b.scene"]);
+        let g = w.level().generation;
+        w.reset();
+        assert_eq!((w.time.scale, w.time.fixed_dt), (1.0, Time::default().fixed_dt));
+        assert!(!w.input.lock_mouse && w.window.title.is_none());
+        assert!(w.window.fullscreen, "the player's choice");
+        assert!(w.level().files.is_empty() && w.level().generation > g);
     }
 }

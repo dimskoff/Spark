@@ -374,3 +374,46 @@ fn hdr_scene_reaches_tonemapper() {
     let center = r.screenshot(&world).expect("screenshot").pixel(32, 32);
     assert!((200..=252).contains(&center[0]), "center = {center:?}");
 }
+
+/// Restarting a game again and again does not upload its unchanged files again, and leaves nothing behind.
+#[test]
+fn reloads_keep_unchanged_textures_on_the_gpu() {
+    let _gpu = gpu_guard();
+    let mut r = match Renderer::new_headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("spark-render-reload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    spark_core::ImageData::solid(Color::WHITE).save_png(&dir.join("white.png")).unwrap();
+    spark_core::ImageData::solid(Color::BLACK).save_png(&dir.join("black.png")).unwrap();
+    let mut world = World::default();
+    let mut uploads = Vec::new();
+    for round in 0..20 {
+        world.reset();
+        world.assets.root = dir.clone();
+        world.scene.background = Color::BLACK;
+        // Loaded in another order each time: the ids change, the pictures must not.
+        let names = if round % 2 == 0 { ["white.png", "black.png"] } else { ["black.png", "white.png"] };
+        for n in names {
+            world.assets.load_texture(n).unwrap();
+        }
+        let white = world.assets.load_texture("white.png").unwrap();
+        let cube = world.add_mesh(MeshData::cube(2.0));
+        let mut m = Material::unlit(Color::WHITE);
+        m.texture = Some(white);
+        world.spawn(cube, m);
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        let image = r.screenshot(&world).expect("screenshot");
+        assert!(image.pixel(32, 32)[0] > 200, "round {round}: {:?}", image.pixel(32, 32));
+        uploads.push(r.uploads());
+        assert_eq!((r.textures.len(), r.meshes.len()), (2, 1), "round {round}");
+    }
+    // Only the mesh made by code is uploaded again.
+    assert!(uploads.windows(2).all(|w| w[1] == w[0] + 1), "{uploads:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

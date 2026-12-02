@@ -46,6 +46,20 @@ read the entries below for your old version and the new one, fix the code, then 
   editor, the project, the tab and the scene open and does not start run / check / build; a scene or script that changed on
   disk is never replaced without asking, and a renamed scene file keeps saving to its new place.
 - **Data loss:** a `save.json` that cannot be read (locked, no permission) is left alone instead of being replaced by an empty one.
+- Scenes: nesting is limited to 256 levels with an error (a deep `.scene` overflowed the stack); two editors or agents adding
+  nodes to copies of a file no longer create the same ids; MCP `scene_apply` and `scene.save` keep the file's name and
+  leading comment, and `scene_apply` finds the game folder of a scene in a subfolder.
+- Spark Editor: changing one axis of several selected nodes keeps their other axes; a component that comes from a prefab
+  cannot be removed (it came back on reload); a new `.prefab` can be saved; "Save as prefab" in the hierarchy; unsaved work
+  is offered again after a crash.
+- `restart()` and hot reload start from a clean state (`time.scale`, `time.fixed_dt`, mouse lock, title) and keep unchanged
+  textures and `.glb` models on the GPU instead of loading them again.
+- Physics: sleeping bodies with a rotation are no longer woken every step; the order of bodies does not depend on a hash seed.
+- Live link (devtools protocol 5): edits of one level are never applied to another one, answers are not lost when the editor
+  is slow, huge scenes do not cut the connection, stray local connections cannot keep the game out; the editor says when the
+  running game no longer follows the scene. MCP: `game_screenshot`, and unknown protocol versions are not claimed.
+- `--!strict`, `--!native` and `--!optimize` at the top of a script take effect again.
+- `--max-fps`, `--size` and `--fixed-dt` reject impossible values; `--timeout` works with a window too.
 - Materials with alpha < 0.3 and blending (alpha / additive) are no longer cut out (the 0.3 cutout applies to opaque materials only).
 - `spark screenshot|inspect|diff|golden --help` print usage instead of running a game.
 - `save`: a failed write no longer loses the "unsaved" mark; the file is written with fsync + atomic rename, a failure while

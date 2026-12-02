@@ -655,8 +655,27 @@ pub(crate) fn chunk(lua: &Lua, source: &str) -> mlua::chunk::Chunk<'static> {
         }
     }
     prefix.push_str("end ");
-    lua.load(prefix + source)
+    // `--!strict`, `--!native` and `--!optimize 2` count only in front of any code: the prefix goes behind the comment
+    // lines at the top, at the start of the first other line.
+    let at = header_len(source);
+    lua.load(format!("{}{prefix}{}", &source[..at], &source[at..]))
 }
+
+/// Length of the blank lines and one-line comments a chunk starts with.
+fn header_len(source: &str) -> usize {
+    let mut at = 0;
+    for line in source.split_inclusive('\n') {
+        let text = line.trim();
+        let comment = text.starts_with("--") && !text.starts_with("--[");
+        // The last line (no newline) must not swallow the prefix into its comment.
+        if !(text.is_empty() || comment) || !line.ends_with('\n') {
+            break;
+        }
+        at += line.len();
+    }
+    at
+}
+
 fn call_global(lua: &Lua, name: &str, dt: f32) -> mlua::Result<()> {
     if let Some(f) = lua.globals().raw_get::<Option<Function>>(name)? {
         f.call::<()>(dt)?;
@@ -755,5 +774,17 @@ impl Game for ScriptGame {
 impl Drop for ScriptGame {
     fn drop(&mut self) {
         self.drop_lua();
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    #[test]
+    fn directives_stay_in_front() {
+        let src = "--!strict\n-- hi\n\nlocal x = 1\n";
+        assert_eq!(&src[super::header_len(src)..], "local x = 1\n");
+        assert_eq!(super::header_len("local x"), 0);
+        assert_eq!(super::header_len("--[[ a\n]] f()"), 0);
+        assert_eq!(super::header_len("-- only"), 0);
     }
 }

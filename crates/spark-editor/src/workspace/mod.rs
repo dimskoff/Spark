@@ -200,6 +200,9 @@ pub struct Workspace {
     failed_nodes: std::collections::HashSet<engine::NodeId>,
     /// A scene panel had the focus last: Ctrl+S / Ctrl+Z / Delete belong to the scene, not to a code tab.
     scene_focus: bool,
+    /// The running game does not show the scene document any more (unsaved edits it never got, a rejected one): nothing
+    /// more is sent until it loads the scene again.
+    live_behind: bool,
     drafts: Drafts,
     /// The scene revision the last draft was made of.
     drafted: u64,
@@ -267,6 +270,7 @@ impl Workspace {
             scene_view: SceneView::new(),
             failed_nodes: std::collections::HashSet::new(),
             scene_focus: false,
+            live_behind: false,
             drafts: Drafts::new(),
             drafted: 0,
             project,
@@ -488,7 +492,16 @@ impl Workspace {
                     self.problems.set_runtime(None);
                     self.failed_nodes.clear();
                 }
-                SessionEvent::GameConnected => self.failed_nodes.clear(),
+                SessionEvent::GameConnected => {
+                    self.failed_nodes.clear();
+                    self.live_behind = self.scene.as_ref().is_some_and(SceneDocument::is_dirty);
+                }
+                // What the game loaded is what is on disk.
+                SessionEvent::LevelLoaded => self.live_behind = self.scene.as_ref().is_some_and(SceneDocument::is_dirty),
+                SessionEvent::LiveRejected(message) => {
+                    self.console.push(editor_line(JobKind::Run, Level::Warn, message, &self.clock));
+                    self.fall_behind(toasts);
+                }
                 SessionEvent::ObjectScriptFailed(node, message) => {
                     self.console.push(editor_line(JobKind::Run, Level::Error, message, &self.clock));
                     if let Ok(id) = engine::NodeId::new(&node) {
@@ -507,11 +520,20 @@ impl Workspace {
 
         // Live link: the running game follows the edits of the scene document (its undo and redo too).
         if let Some(doc) = &mut self.scene {
-            if self.game.takes_commands() {
+            let path = doc.game_path();
+            if self.game.takes_commands() && self.game.plays(&path) && !self.live_behind {
+                let mut lost = false;
                 for cmd in doc.take_applied() {
-                    if let Some(json) = live::live_json(&cmd) {
-                        self.game.send_command(json);
+                    let empty = matches!(&cmd, engine::Command::Batch(v) if v.is_empty());
+                    let sent = live::live_json(&cmd).is_some_and(|json| self.game.send_command(json, &path));
+                    if !sent && !empty {
+                        // Nothing after a gap: later edits would meet a different state.
+                        lost = true;
+                        break;
                     }
+                }
+                if lost {
+                    self.fall_behind(toasts);
                 }
             } else {
                 doc.drop_applied();
@@ -551,6 +573,17 @@ impl Workspace {
                 }
             }
             self.scene_files_changed(&changes, toasts);
+        }
+    }
+
+    /// The game and the document went apart: say so once, and how to get back.
+    fn fall_behind(&mut self, toasts: &mut Toasts) {
+        if !self.live_behind {
+            self.live_behind = true;
+            toasts.warning(t("live.behind"));
+        }
+        if let Some(doc) = &mut self.scene {
+            doc.drop_applied();
         }
     }
 

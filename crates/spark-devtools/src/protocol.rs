@@ -32,6 +32,21 @@ pub enum GameMessage {
     },
     /// The answer to [`EditorCommand::Command`] (protocol 4).
     CommandResult(CommandResult),
+    /// Which scene files the game has loaded (protocol 5): sent when it changes. `generation` grows with every load and
+    /// restart.
+    Level { scenes: Vec<String>, generation: u64 },
+    /// The answer to [`EditorCommand::Screenshot`] (protocol 5).
+    Screenshot {
+        request: u64,
+        /// The frame that is shown.
+        frame: u64,
+        width: u32,
+        height: u32,
+        /// PNG file, base64.
+        png: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Sent right before the game exits.
     Bye,
 }
@@ -73,7 +88,13 @@ pub enum EditorCommand {
         #[serde(default)]
         request: u64,
         json: serde_json::Value,
+        /// The scene file the node ids belong to (protocol 5). Another level may use the same ids for other objects: a
+        /// game that has not loaded this file rejects the command (`other_scene`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scene: Option<String>,
     },
+    /// Send the next frame that is drawn (protocol 5). Works while paused.
+    Screenshot { request: u64 },
     /// Close the game gracefully.
     Quit,
 }
@@ -172,7 +193,17 @@ pub struct SceneSnapshot {
     pub frame: u64,
     pub camera: CameraInfo,
     pub objects: Vec<ObjectInfo>,
+    /// Objects in the scene when the list was cut short (0 = complete).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub total: usize,
 }
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Most objects one snapshot carries: far below [`crate::MAX_LINE`], so a huge scene cannot cut the connection.
+pub const MAX_SNAPSHOT_OBJECTS: usize = 20_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CameraInfo {
@@ -214,6 +245,10 @@ impl SceneSnapshot {
     pub fn from_engine_json(frame: u64, json: &str) -> Result<Self, String> {
         let mut s: Self = serde_json::from_str(json).map_err(|e| format!("bad scene json: {e}"))?;
         s.frame = frame;
+        if s.objects.len() > MAX_SNAPSHOT_OBJECTS {
+            s.total = s.objects.len();
+            s.objects.truncate(MAX_SNAPSHOT_OBJECTS);
+        }
         Ok(s)
     }
 }
@@ -263,7 +298,11 @@ mod tests {
 
     #[test]
     fn command_messages_round_trip() {
-        let c = EditorCommand::Command { request: 7, json: serde_json::json!({"op":"set","node":"a1","path":"body.mass","value":80.0}) };
+        let c = EditorCommand::Command {
+            request: 7,
+            json: serde_json::json!({"op":"set","node":"a1","path":"body.mass","value":80.0}),
+            scene: None,
+        };
         let line = serde_json::to_string(&c).unwrap();
         assert_eq!(line, r#"{"type":"command","request":7,"json":{"node":"a1","op":"set","path":"body.mass","value":80.0}}"#);
         assert_eq!(serde_json::from_str::<EditorCommand>(&line).unwrap(), c);
