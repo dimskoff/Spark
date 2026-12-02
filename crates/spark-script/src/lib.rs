@@ -290,6 +290,7 @@ impl ScriptGame {
         std::mem::swap(world, &mut self.shared.borrow_mut());
         self.deadline.set(Instant::now().checked_add(self.timeout));
         LOAD_TIME.with(|c| c.set(std::time::Duration::ZERO));
+        object_scripts::begin_stage(&self.objects);
         let result = f(&lua);
         self.deadline.set(None);
         std::mem::swap(world, &mut self.shared.borrow_mut());

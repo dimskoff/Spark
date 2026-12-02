@@ -69,6 +69,8 @@ pub enum JobState {
 pub struct Job {
     pub kind: JobKind,
     pub state: JobState,
+    /// [`Job::poll`] has told about the kill.
+    kill_reported: bool,
     child: Child,
     output: Receiver<Captured>,
     /// Whole stdout, for jobs that print a machine-readable result (`spark check --json`).
@@ -107,7 +109,15 @@ impl Job {
         if let Some(err) = child.stderr.take() {
             pipe(err, Stream::Stderr, tx);
         }
-        Ok(Self { kind, state: JobState::Running, child, output: rx, stdout: String::new(), keep_stdout: kind == JobKind::Check })
+        Ok(Self {
+            kind,
+            state: JobState::Running,
+            kill_reported: false,
+            child,
+            output: rx,
+            stdout: String::new(),
+            keep_stdout: kind == JobKind::Check,
+        })
     }
 
     pub fn pid(&self) -> u32 {
@@ -118,7 +128,7 @@ impl Job {
         self.state == JobState::Running
     }
 
-    /// New output lines + whether the process has just exited. Call every frame.
+    /// New output lines + whether the process has just exited (or was killed). Call every frame.
     pub fn poll(&mut self, clock: &Instant) -> (Vec<LogLine>, Option<JobState>) {
         let mut lines = Vec::new();
         for Captured::Line(stream, text) in self.output.try_iter() {
@@ -137,6 +147,9 @@ impl Job {
             && let Ok(Some(status)) = self.child.try_wait()
         {
             self.state = JobState::Exited(exit_code(status));
+            finished = Some(self.state.clone());
+        } else if self.state == JobState::Killed && !self.kill_reported {
+            self.kill_reported = true;
             finished = Some(self.state.clone());
         }
         (lines, finished)
@@ -342,5 +355,17 @@ mod tests {
         let r = CheckReport::parse(out).unwrap();
         assert!(!r.ok);
         assert_eq!(r.errors[0].line, Some(3));
+    }
+
+    #[test]
+    fn a_killed_job_is_reported_once() {
+        let (exe, args) = if cfg!(windows) { ("cmd", ["/c", "ping -n 30 127.0.0.1"]) } else { ("sh", ["-c", "sleep 30"]) };
+        let args = args.map(str::to_string);
+        let mut job = Job::spawn(JobKind::Run, Path::new(exe), &args, &std::env::temp_dir()).unwrap();
+        let clock = Instant::now();
+        assert_eq!(job.poll(&clock).1, None);
+        job.kill();
+        assert_eq!(job.poll(&clock).1, Some(JobState::Killed));
+        assert_eq!(job.poll(&clock).1, None);
     }
 }

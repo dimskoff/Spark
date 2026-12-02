@@ -7,8 +7,8 @@ One list, in order. "Done" means a test or a measurement that was run. Ids like 
 
 | Step | Done when |
 |---|---|
-| The high findings of AUDIT.md (NaN from zero scale, panics, character ignoring layers, leaks) | a test per finding that failed before |
-| `spawn` with props in the second place (A1), colors above 1 (A3), `on_collision` (A5), kinematic velocity (A7), layers (A9) | each is an error or works; a Luau contract test |
+| The findings under "Worst first" of AUDIT.md | a test per finding that failed before |
+| colors above 1 (A3), `on_collision` (A5), kinematic velocity (A7), layers (A9) | each is an error or works; a Luau contract test |
 | API tables with did-you-mean (B1), vectors (B2), `.` instead of `:` (B3), better suggestions (B4) | tests with the message texts |
 | Static name check in `spark check` (A2), all compile errors at once (B6), cause on the first line (B5) | a misspelled name behind `input.pressed` is found without luau-lsp |
 | Query before the first step (A6), paused waits (A12) | tests |

@@ -16,6 +16,20 @@ use crate::types::*;
 /// Primitive meshes are created once per unique parameter set.
 struct MeshCache(RefCell<HashMap<String, MeshId>>);
 
+/// The same for textures made of colors.
+struct TextureCache(RefCell<HashMap<String, spark_core::TextureId>>);
+
+fn cached_texture(lua: &Lua, key: String, make: impl FnOnce() -> ImageData) -> LuaResult<spark_core::TextureId> {
+    if let Some(id) = lua.app_data_ref::<TextureCache>().and_then(|c| c.0.borrow().get(&key).copied()) {
+        return Ok(id);
+    }
+    let id = with(lua, |w| Ok(w.assets.add_texture(make())))?;
+    if let Some(c) = lua.app_data_ref::<TextureCache>() {
+        c.0.borrow_mut().insert(key, id);
+    }
+    Ok(id)
+}
+
 /// `Mesh.custom(positions, indices, uvs?, normals?)`.
 type CustomMeshArgs = (Vec<Value>, Vec<u32>, Option<Vec<f32>>, Option<Vec<Value>>);
 
@@ -218,6 +232,21 @@ fn lerp_values(lua: &Lua, a: &Value, b: &Value, t: f32) -> LuaResult<Value> {
     }
 }
 
+/// A table of properties, not a color (`{ r = 1, g = 0, b = 0 }`, `{ 1, 0, 0 }`).
+fn is_props(t: &Table) -> LuaResult<bool> {
+    let mut any = false;
+    for pair in t.pairs::<Value, Value>() {
+        any = true;
+        let (k, _) = pair?;
+        if let Value::String(s) = &k
+            && !matches!(s.to_string_lossy().as_str(), "r" | "g" | "b" | "a")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(!any)
+}
+
 fn spawn_with(w: &mut World, id: spark_core::ObjectId, props: Option<Table>) -> LuaResult<Obj> {
     if let Err(e) = apply_props(w, id, props) {
         w.scene.destroy(id);
@@ -411,15 +440,15 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (a, b, cells, size): (Value, Value, Option<u32>, Option<u32>)| {
             let a = opt_color(&a, Color::WHITE, "Texture.checker")?;
             let b = opt_color(&b, Color::GRAY, "Texture.checker")?;
-            let img = ImageData::checker(size.unwrap_or(64).clamp(2, 4096), cells.unwrap_or(8).max(1), a, b);
-            with(lua, |w| Ok(LuaTexture(w.assets.add_texture(img))))
+            let (size, cells) = (size.unwrap_or(64).clamp(2, 4096), cells.unwrap_or(8).max(1));
+            cached_texture(lua, format!("checker {a:?} {b:?} {size} {cells}"), || ImageData::checker(size, cells, a, b)).map(LuaTexture)
         })?,
     )?;
     texture.set(
         "solid",
         lua.create_function(|lua, c: Value| {
-            let img = ImageData::solid(to_color(&c, "Texture.solid")?);
-            with(lua, |w| Ok(LuaTexture(w.assets.add_texture(img))))
+            let c = to_color(&c, "Texture.solid")?;
+            cached_texture(lua, format!("solid {c:?}"), || ImageData::solid(c)).map(LuaTexture)
         })?,
     )?;
     g.set("Texture", texture)?;
@@ -454,7 +483,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (a, b, ONum(cells)): (Value, Value, ONum)| {
             let a = opt_color(&a, Color::WHITE, "Material.checker")?;
             let b = opt_color(&b, Color::GRAY, "Material.checker")?;
-            let tex = with(lua, |w| Ok(w.assets.add_texture(ImageData::checker(64, 2, a, b))))?;
+            let tex = cached_texture(lua, format!("checker {a:?} {b:?} 64 2"), || ImageData::checker(64, 2, a, b))?;
             let n = cells.unwrap_or(1.0).max(0.01);
             Ok(LuaMaterial(Material::textured(tex).with_tiling(n, n)))
         })?,
@@ -503,6 +532,16 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
             let mesh = match &mesh {
                 Value::UserData(ud) => ud.borrow::<LuaMesh>().map_err(|_| bad())?.0,
                 _ => return Err(bad()),
+            };
+            // `spawn(mesh, { position = ... })`: a table with names that are not those of a color is the properties.
+            let (mat, props) = match (mat, props) {
+                (Value::Table(t), None) if is_props(&t)? => (Value::Nil, Some(t)),
+                (Value::Table(t), Some(_)) if is_props(&t)? => {
+                    return Err(rt(
+                        "spawn: the second argument is the material or color, the third the properties; got two property tables",
+                    ));
+                }
+                other => other,
             };
             let material = to_material(&mat, "spawn")?;
             with(lua, |w| {
@@ -736,6 +775,7 @@ impl mlua::UserData for LuaWindow {
 /// Registers every Spark global in `lua`. `lua` must already have [`Shared`] app data.
 pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     lua.set_app_data(MeshCache(RefCell::new(HashMap::new())));
+    lua.set_app_data(TextureCache(RefCell::default()));
     let g = lua.globals();
     install_math(lua, &g)?;
     install_assets(lua, &g)?;

@@ -122,6 +122,16 @@ impl Devtools {
                 EditorCommand::Quit => world.quit(),
             }
         }
+        // The editor is gone (closed, crashed): nobody is left to resume the game.
+        if !self.link.is_alive() {
+            if self.paused {
+                log::info!("devtools: the link is closed, the game goes on");
+            }
+            self.paused = false;
+            self.steps = 0;
+            self.scene_every = None;
+            self.shots.clear();
+        }
         if !self.paused {
             return true;
         }
@@ -511,5 +521,27 @@ mod tests {
         let resolved = r.resolved.unwrap();
         assert!(resolved["node"]["id"].is_string(), "{resolved}");
         assert_eq!(r.inverse.unwrap()["op"], "delete");
+    }
+
+    #[test]
+    fn a_paused_game_goes_on_when_the_editor_is_gone() {
+        use std::io::Write;
+        // A bare socket plays the editor: one JSON line per message.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut dev = Devtools::connect(&server.local_addr().unwrap().to_string(), "gpu").unwrap();
+        let (mut editor, _) = server.accept().unwrap();
+        let mut world = World::new();
+        let mut wait = |what: &str, dev: &mut Devtools, runs: bool| {
+            let t = Instant::now();
+            while dev.begin_frame(&mut world) != runs {
+                assert!(t.elapsed() < Duration::from_secs(5), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        writeln!(editor, "{}", serde_json::to_string(&EditorCommand::Pause { paused: true }).unwrap()).unwrap();
+        wait("pause", &mut dev, false);
+        drop((editor, server));
+        wait("the game goes on", &mut dev, true);
+        assert!(!dev.paused());
     }
 }

@@ -267,3 +267,72 @@ fn ten_thousand_bodies() {
     step("resting", 300);
     step("asleep", 120);
 }
+
+#[test]
+fn a_body_scaled_to_nothing_stays_finite() {
+    let mut world = setup();
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    let id = world.spawn(cube, Material::default());
+    world.scene[id].transform.position = Vec3::new(0.0, 2.0, 0.0);
+    world.scene[id].body = Some(Body::dynamic());
+    let parent = world.spawn_empty();
+    let child = world.spawn(cube, Material::default());
+    world.scene[child].transform.position = Vec3::new(3.0, 2.0, 0.0);
+    world.scene[child].body = Some(Body::dynamic());
+    world.scene.set_parent(child, Some(parent)).unwrap();
+    let ball = ball_at(&mut world, Vec3::new(-3.0, 2.0, 0.0), Body { shape: Shape::Sphere { radius: 0.5 }, ..Body::dynamic() });
+    // A hull and a triangle mesh are built from scaled points.
+    let corner = |x: f32, y: f32, z: f32| spark_core::Vertex { position: [x, y, z], ..Default::default() };
+    let points = vec![corner(0.0, 0.0, 0.0), corner(1.0, 0.0, 0.0), corner(0.0, 1.0, 0.0), corner(0.0, 0.0, 1.0)];
+    let tetra = world.add_mesh(MeshData::new(points, vec![0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]));
+    let hull = world.spawn(tetra, Material::default());
+    world.scene[hull].transform.position = Vec3::new(6.0, 2.0, 0.0);
+    world.scene[hull].body = Some(Body::dynamic());
+    let level = world.spawn(tetra, Material::default());
+    world.scene[level].transform.position = Vec3::new(-6.0, 2.0, 0.0);
+    world.scene[level].body = Some(Body::fixed());
+    run(&mut world, 0.1);
+    for scale in [Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0)] {
+        world.scene[id].transform.scale = scale;
+        for o in [ball, hull, level] {
+            world.scene[o].transform.scale = scale;
+        }
+        world.scene[parent].transform.scale = scale;
+        run(&mut world, 0.5);
+        for o in [id, child, ball, hull] {
+            let t = world.scene[o].transform;
+            assert!(t.position.is_finite() && t.rotation.is_finite(), "{scale}: {t:?}");
+        }
+    }
+    // And it is still simulated: lifted up it falls, on its own and below its parent.
+    for o in [id, child, ball, hull] {
+        world.scene[o].transform.scale = Vec3::ONE;
+    }
+    world.scene[parent].transform.scale = Vec3::ONE;
+    for o in [id, child, ball, hull] {
+        world.scene[o].transform.position.y = 8.0;
+        world.scene[o].body.as_mut().unwrap().velocity = Vec3::ZERO;
+    }
+    run(&mut world, 0.5);
+    for o in [id, child, ball, hull] {
+        let y = world.scene[o].transform.position.y;
+        assert!(y < 7.5 && y > 5.0, "falls, y = {y}");
+    }
+}
+
+#[test]
+fn a_character_passes_what_its_layer_does_not_collide_with() {
+    let mut world = setup();
+    world.physics.set_layers_collide("ghost", "default", false);
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    let wall = world.spawn(cube, Material::default());
+    world.scene[wall].transform.position = Vec3::new(2.0, 1.0, 0.0);
+    world.scene[wall].body = Some(Body { layer: "ghost".into(), ..Body::fixed() });
+    let hero = ball_at(&mut world, Vec3::new(0.0, 1.0, 0.0), Body { kind: spark_core::BodyKind::Kinematic, ..Body::dynamic() });
+    run(&mut world, 1.0 / 60.0);
+    let step = |w: &World| w.physics.move_character(hero, Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, Vec3::new(3.0, 0.0, 0.0), 1.0).unwrap();
+    assert!(step(&world).translation.x > 2.9);
+    world.physics.set_layers_collide("ghost", "default", true);
+    run(&mut world, 1.0 / 60.0);
+    assert!(step(&world).translation.x < 1.5, "and stops when they collide");
+}

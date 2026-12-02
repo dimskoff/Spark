@@ -194,6 +194,18 @@ fn an_infinite_loop_in_one_object_is_cut_without_stopping_the_others() {
 }
 
 #[test]
+fn many_stuck_objects_share_one_time_limit() {
+    let main = main_with("for i = 1, 30 do spawn(Mesh.cube(), 'red', { name = 'l' .. i }):attach_script('src/loop.luau') end");
+    let looping = "local L = {}\nfunction L:update(dt) while true do end end\nreturn L\n";
+    let mut r = Run::new(&main, &[("src/loop.luau", looping)]);
+    let t = std::time::Instant::now();
+    r.frames(2);
+    // The limit of the test is 0.3 s: 30 times that before, once and 29 small shares now.
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert_eq!(r.failures().len(), 30);
+}
+
+#[test]
 fn a_misspelled_callback_is_an_error_with_a_suggestion() {
     let main = main_with("local a = spawn(Mesh.cube(), 'red', { name = 'a' })\n  a:attach_script('src/s.luau')");
     let script = "local S = {}\nfunction S:Update(dt) end\nfunction S:on_colision(o) end\nfunction S:helper() end\nreturn S\n";

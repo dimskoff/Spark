@@ -240,6 +240,13 @@ impl Audio {
         }
     }
 
+    /// Where a 3D sound is now: what it keeps when its object is gone before the next update.
+    pub fn note_position(&mut self, id: SoundId, at: Vec3) {
+        if let Some(s) = self.spatial.iter_mut().find(|s| s.id == id) {
+            s.last_pos = at;
+        }
+    }
+
     /// Moves a 3D sound (no effect on normal sounds).
     pub fn set_source(&mut self, id: SoundId, source: SoundSource) {
         if let Some(s) = self.spatial.iter_mut().find(|s| s.id == id) {
@@ -475,6 +482,20 @@ mod tests {
         let free = gain(5.0, false);
         assert!((gain(5.0, true) - free * BEHIND_WALL).abs() < 1e-4);
         assert_eq!(gain(-5.0, true), gain(-5.0, false));
+    }
+
+    #[test]
+    fn a_sound_stays_where_its_object_was() {
+        let mut w = World::new();
+        w.scene.camera.position = Vec3::ZERO;
+        let o = w.spawn_empty();
+        w.scene[o].transform.position = Vec3::new(50.0, 0.0, 0.0);
+        let id = w.audio.play_at("a.wav", PlayParams::default(), SoundSource::Object(o), 10.0);
+        w.audio.note_position(id, w.scene.world_position(o));
+        w.scene.destroy(o);
+        w.audio.update_spatial(&w.scene);
+        let Some(AudioCommand::Play { params, .. }) = w.audio.pending().last() else { panic!("not queued") };
+        assert_eq!(params.volume, 0.0, "far away, not in the ear of the listener");
     }
 
     #[test]

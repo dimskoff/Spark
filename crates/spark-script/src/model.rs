@@ -364,7 +364,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
                     "move: the object needs a body, e.g. obj:add_body({ type = \"kinematic\", shape = \"capsule\", radius = 0.3, height = 1.8 })",
                 ));
             }
-            let (_, rot, pos) = w.scene.world_matrix(this.0).to_scale_rotation_translation();
+            let (_, rot, pos) = w.scene.world_parts(this.0);
             let dt = w.time.dt;
             let (t, grounded) = match w.physics.move_character(this.0, pos, rot, d, dt) {
                 Some(m) => (m.translation, m.grounded),

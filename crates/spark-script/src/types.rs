@@ -469,6 +469,14 @@ pub struct LuaMesh(pub MeshId);
 
 impl UserData for LuaMesh {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("free", |lua, this, ()| {
+            with(lua, |w| {
+                if w.assets.free_mesh(this.0) {
+                    return Ok(());
+                }
+                Err(rt("mesh:free: only meshes made with Mesh.custom can be freed (the others are shared)"))
+            })
+        });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Mesh(#{})", this.0.0)));
     }
 }

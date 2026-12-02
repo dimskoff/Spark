@@ -266,7 +266,7 @@ impl Joint {
             if o.body.is_none() {
                 return Err("joint: both objects need a body".into());
             }
-            let (_, rot, pos) = world.scene.world_matrix(id).to_scale_rotation_translation();
+            let (_, rot, pos) = world.scene.world_parts(id);
             let inv = rot.inverse();
             Ok((inv * (anchor - pos), (inv * turn).normalize()))
         };

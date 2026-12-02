@@ -619,7 +619,7 @@ fn ik_bones(ik: &Ik) -> Vec<usize> {
 /// Turns an object by a world-space rotation.
 fn turn(world: &mut World, id: ObjectId, q: Quat) {
     let parent = world.scene.get(id).and_then(|o| o.parent());
-    let parent_rot = parent.map_or(Quat::IDENTITY, |p| world.scene.world_matrix(p).to_scale_rotation_translation().1);
+    let parent_rot = parent.map_or(Quat::IDENTITY, |p| world.scene.world_parts(p).1);
     if let Some(o) = world.scene.get_mut(id) {
         o.transform.rotation = (parent_rot.inverse() * q * parent_rot * o.transform.rotation).normalize();
     }

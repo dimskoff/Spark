@@ -260,6 +260,19 @@ impl Assets {
         }
     }
 
+    /// Drops the data of a mesh made by code; objects that still use it draw nothing. The id stays taken. False for meshes
+    /// that others may share (from files, primitives).
+    pub fn free_mesh(&mut self, id: MeshId) -> bool {
+        if self.mesh_source(id) != &MeshSource::RuntimeOnly || self.mesh(id).is_none() {
+            return false;
+        }
+        let i = id.0 as usize;
+        self.meshes[i] = (MeshData::default(), Aabb::EMPTY);
+        self.mesh_versions[i] += 1;
+        self.mesh_edits += 1;
+        true
+    }
+
     /// Edit counter of one mesh (see [`Assets::update_mesh_vertices`]).
     pub fn mesh_version(&self, id: MeshId) -> u64 {
         self.mesh_versions.get(id.0 as usize).copied().unwrap_or(0)

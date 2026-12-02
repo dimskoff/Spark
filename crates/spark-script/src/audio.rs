@@ -190,7 +190,14 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 }
                 Ok(LuaSound(match s.at {
                     Some(src) => {
+                        // The object may be destroyed before the sound starts.
+                        let at = match src {
+                            SoundSource::Object(o) if !w.scene.contains(o) => return Err(dead()),
+                            SoundSource::Object(o) => w.scene.world_position(o),
+                            SoundSource::Point(p) => p,
+                        };
                         let id = w.audio.play_at(full, p, src, s.range);
+                        w.audio.note_position(id, at);
                         w.audio.set_occlusion(id, s.occlusion);
                         id
                     }

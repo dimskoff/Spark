@@ -660,7 +660,10 @@ color:with_alpha(a: number) -> Color
 ### `Mesh`
 
 ```luau
+mesh:free()
 ```
+
+- `free`: drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing
 
 ### `Texture`
 

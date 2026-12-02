@@ -11,7 +11,6 @@ name the right word. Runs are headless and repeatable, every command has `--json
 
 | # | Input | Result | Fix |
 |---|---|---|---|
-| A1 | `spawn(Mesh.cube(), { position = p })` | table read as a color: black cube at the origin. `spark.d.luau` even allows it | accept props there, or refuse tables with unknown keys in `to_color` |
 | A2 | misspelled name in a branch that did not run | `check` says ok | static name check in `check` (no luau-lsp needed): globals, API tables, locals |
 | A3 | color channels above 1 | clipped | error for tables / `Color.rgb` with a channel above a limit (HDR through `emissive`) |
 | A4 | degrees in `rotation` | taken as radians | note from `check` when an angle is beyond 2 pi in a literal |
@@ -53,4 +52,4 @@ name the right word. Runs are headless and repeatable, every command has `--json
 | C10 | `--types` needs luau-lsp, which is not shipped; `spark.d.luau` was never checked with it |
 | C11 | No profile by Luau function, no recording of a play session into a test, no list of widgets or sounds for tests |
 
-Fixed on the way: descriptions in `API_REFERENCE.md`, `api.json` and `spark api` were shifted by one entry inside tables.
+Fixed since: `spawn` takes props as the second argument and refuses tables that are no color (was A1); descriptions in `API_REFERENCE.md`, `api.json` and `spark api` were shifted by one entry inside tables.

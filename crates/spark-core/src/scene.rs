@@ -641,13 +641,30 @@ impl Scene {
         }
     }
 
+    /// World scale, rotation and position. A zero (or tiny) scale has no rotation in the matrix: it comes from the chain of
+    /// parents then, never NaN.
+    pub fn world_parts(&self, id: ObjectId) -> (Vec3, Quat, Vec3) {
+        let m = self.world_matrix(id);
+        let axes = [m.x_axis, m.y_axis, m.z_axis].map(|a| a.truncate().length());
+        if axes.iter().all(|l| *l > 1e-6) {
+            return m.to_scale_rotation_translation();
+        }
+        let mut rotation = Quat::IDENTITY;
+        let mut cur = Some(id);
+        while let Some(o) = cur.and_then(|c| self.get(c)) {
+            rotation = o.transform.rotation * rotation;
+            cur = o.parent;
+        }
+        (Vec3::from_array(axes), rotation.normalize(), m.w_axis.truncate())
+    }
+
     /// World position and rotation of an object (its scale is ignored).
     fn world_pose(&self, id: ObjectId) -> (Vec3, Quat) {
         let Some(o) = self.get(id) else { return (Vec3::ZERO, Quat::IDENTITY) };
         if o.parent.is_none() {
             return (o.transform.position, o.transform.rotation);
         }
-        let (_, rotation, position) = self.world_matrix(id).to_scale_rotation_translation();
+        let (_, rotation, position) = self.world_parts(id);
         (position, rotation)
     }
 
@@ -679,7 +696,7 @@ impl Scene {
             None => (cam.position, cam.rotation),
             Some(p) => {
                 let parent = self.world_matrix(p);
-                let (_, parent_rotation, _) = parent.to_scale_rotation_translation();
+                let (_, parent_rotation, _) = self.world_parts(p);
                 (parent.inverse().transform_point3(cam.position), (parent_rotation.inverse() * cam.rotation).normalize())
             }
         };

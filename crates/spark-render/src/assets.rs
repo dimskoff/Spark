@@ -63,6 +63,10 @@ impl Renderer {
                 if gpu.version == version {
                     continue;
                 }
+                if assets.mesh(MeshId(i as u32)).is_none_or(|d| d.vertices.is_empty()) {
+                    *slot = None; // freed
+                    continue;
+                }
                 gpu.version = version;
                 if let Some(data) = assets.mesh(MeshId(i as u32)).filter(|d| d.vertices.len() == gpu.vertex_count) {
                     self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));

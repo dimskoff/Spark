@@ -2,35 +2,30 @@
 
 Audit of 3 December 2026. Sources: reading of the code by one agent in two passes, checks by a second reader, and probes with the built
 `spark`. Marks: **run** = reproduced with `spark`; **read** = the code path was read, nothing was run; **suspicion** = not followed to the end.
-Counts: 9 high, 41 medium, 42 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
+Counts: 0 high, 42 medium, 42 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
 
 Not read: 15 editor files (gizmo, hierarchy, inspector, assets, documents, explorer and others), `spark-reflect`, `tools/`, several small
 core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by search; unit tests.
 
 ## Worst first
 
-1. CORE-01 zero scale makes a body NaN, for good
-2. CORE-02 an IK chain on a tiny object panics
-3. CORE-03 characters ignore collision layers
-4. CORE-04 meshes, textures and shaders made at run time are never freed
-5. RUN-01 editor gone while the game is paused: the game stays frozen
-6. EDITOR-01 killed job is never reported: restart does not restart, later restarts by itself
-7. SCRIPT-01 `spawn(mesh, { props })` is a black cube without an error
-8. SCRIPT-02 one slow object script can take 5 s per object and frame
-9. SCRIPT-03 saved tables with gaps or number keys come back with text keys
-10. CLI-01 `spark update` on Linux and macOS reports success when the download failed
-11. CI-01 a release is public before its files exist
-12. CI-02 tests run only with `--release`: overflow and debug assertions are never checked
+1. SCRIPT-03 saved tables with gaps or number keys come back with text keys
+2. CORE-10 `nav.bake` in `start()` finds nothing and says nothing
+3. CORE-07 presses made during a pause reach `fixed_update` after it
+4. CORE-06 `restart()` keeps bus volumes and effects
+5. CORE-04 nothing loaded from files is ever unloaded
+6. CLI-01 `spark update` on Linux and macOS reports success when the download failed
+7. CI-01 a release is public before its files exist
+8. CI-02 tests run only with `--release`: overflow and debug assertions are never checked
+
+Fixed since the audit, with tests that failed before: zero scale, IK panic, layers of characters, sound of a destroyed object, mesh growth,
+`spawn` with a table, time limit of object scripts, paused game without editor, killed jobs in the editor.
 
 ## Core and physics
 
 | Id | | Mark | Where | What | Fix |
 |---|---|---|---|---|---|
-| CORE-01 | H | run | `spark-physics/lib.rs` sync / write_back, also `nav.rs`, `model.rs` move | `obj.scale = vec3(0,0,0)` on a body: position becomes NaN and stays so | skip or clamp a zero scale before `to_scale_rotation_translation` |
-| CORE-02 | H | read | `anim_graph.rs:186` | `clamp` with min > max panics when a bone is shorter than 0.1 mm (model scaled down, IK on) or NaN | order the bounds, refuse non-finite input |
-| CORE-03 | H | run | `spark-physics/lib.rs:564` | `obj:move` stands on a body whose layer does not collide with it | pass the layer groups to the query filter |
-| CORE-04 | H | read | `assets.rs`, `animation.rs` attach, `particles.rs` growth | `Mesh.custom`, `Texture.solid`, `Material.checker`, growing or re-attached emitters and `attach` after every scene load add assets that live until a restart | reference counting or explicit free; reuse spare meshes |
-| CORE-05 | H | read | `audio.rs:202` | `sound.play(p, { at = obj })` and the object dies in the same frame: the sound is at the origin | take the position when queuing |
+| CORE-04 | M | read | `assets.rs` | textures, shaders and models loaded from files live until a restart, also when a level is left (`Mesh.custom` can be freed with `mesh:free()`) | reference counting or an unload per level |
 | CORE-06 | M | run | `world.rs:182` | `restart()` keeps bus volumes, effects, master volume; also fallback fonts and the emitter counter (other random numbers) | reset them |
 | CORE-07 | M | read | `input.rs:494` | while `time.scale = 0` presses pile up and reach `fixed_update` after the pause | drop the carried edges while no time passes |
 | CORE-08 | M | read | `text.rs:15` | more glyphs than the 1024 atlas holds: rebuilt every frame, flicker, only a debug log | grow the atlas, warn once |
@@ -50,8 +45,6 @@ core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by
 
 | Id | | Mark | Where | What | Fix |
 |---|---|---|---|---|---|
-| SCRIPT-01 | H | run | `convert.rs` to_color | a table with unknown keys is a color; `spark.d.luau` allows props as second argument | see [AI_EXPERIENCE.md](AI_EXPERIENCE.md) A1 |
-| SCRIPT-02 | H | read | `object_scripts.rs:567` | every callback of every instance gets a fresh 5 s budget | one budget per frame and stage |
 | SCRIPT-03 | M | run | `save.rs` table_to_json | `{[1]="a",[3]="b"}` is read back with keys `"1"`, `"3"`; a NaN vector becomes 0 | keep number keys; refuse NaN |
 | SCRIPT-04 | M | read | `save.rs:96` | fsync of the whole file on the frame thread in every frame with a change | write on a thread |
 | SCRIPT-05 | M | run | `physics.rs` joint | `limits`, `length`, `stiffness` of the wrong joint type and unknown keys in `motor` are ignored; negative motor force | check per type |
@@ -73,7 +66,6 @@ core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
-| RUN-01 | H | spark/src/devtools.rs:87,125 | `begin_frame` never checks `link.is_alive()`; editor crashes / is killed while the game is paused -> `paused` stays true and game logic is stopped for good (only the window lives), against the module doc. (read) | when the link is dead set paused=false, steps=0 and drop `Devtools`. |
 | RUN-02 | M | spark/src/app.rs:759 | `tick_minimized` never checks `--timeout` / `--frames`, does not count frames; a windowed CI run that is minimized never ends. (read) | share the end-of-frame checks with `frame()`. |
 | RUN-03 | M | spark/src/app.rs:384 | panic hook calls `report_fatal` (modal MessageBox "Spark stopped with an error", crash log) for a panic on ANY thread, also worker threads the game survives; the box blocks that thread. (read) | message box only for the main thread; others log. |
 | RUN-04 | M | spark/src/app.rs:840 / spark-devtools screenshot | while minimized `shots` are never drawn or answered; an editor/agent request waits until its own timeout and the list grows. (read) | answer with an error from `tick_minimized`. |
@@ -136,7 +128,6 @@ core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
-| EDITOR-01 | H | spark-editor/src/workspace/game.rs:174-176,349-373 + process.rs:151 | `Job::kill` sets state Killed, and `poll` only reports a finish for state Running: after a kill no GameExited event comes and `restart` is never taken. Restart while the game is Starting, or of a hung game (2 s grace) -> game is killed and NOT restarted; `restart` stays set (`run` and `reset_live_state` do not clear it), so after the next Run, closing the game window starts the game again by itself. (read) | report Killed as finished once; clear `restart` in `run`. |
 | EDITOR-02 | M | spark-editor/src/process.rs:122-143 + game.rs:376-380 | output is drained before `try_wait`, so when the child exits in between (or the pipe thread is late) the JSON line of `spark check` is still unread when CheckDone parses stdout -> random "check broken / no report". (read) | on exit, wait for both pipe threads to end and drain again. |
 | EDITOR-03 | M | spark-editor/src/workspace/viewport.rs:29 | GAME_FILES misses `scene`, `prefab` and `fbx` (and lists formats separately from the engine) -> the in-editor game view is not rebuilt when a scene / prefab / FBX is saved. (read) | add them; one shared list in the engine. |
 | EDITOR-04 | M | spark-editor/src/workspace/mod.rs:592 | the open SceneDocument reacts only to its own file and `.prefab`; a changed texture, model or shader keeps the old asset in the scene view (world.assets caches by path) until the scene is reopened. (read) | reload assets in doc.world on watcher events. |

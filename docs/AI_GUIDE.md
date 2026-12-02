@@ -22,7 +22,6 @@ may only say `in start()`.
 
 | You write | What happens | Write |
 |---|---|---|
-| `spawn(Mesh.cube(), { position = p })` | **No error.** The second argument is the material; the table becomes the color black, the cube sits at the origin | `spawn(Mesh.cube(), "white", { position = p })` |
 | `Color.rgb(255, 128, 0)`, `{255, 0, 0}` | **No error**, clipped to white-ish colors: channels are 0..1 | `"#ff8000"` or `Color.rgb(1, 0.5, 0)` |
 | `rotation = vec3(0, 90, 0)` | **No error**: angles are radians (only `camera.fov` is in degrees) | `vec3(0, math.rad(90), 0)` |
 | `function on_collision(a, b) end` in `main.luau` | **No error**, never called (it is a callback of object scripts) | `on("collision", function(a, b, info) end)` or `obj:on("collision", fn)` |

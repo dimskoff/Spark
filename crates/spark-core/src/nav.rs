@@ -334,7 +334,7 @@ fn feet(world: &World, id: ObjectId) -> Vec3 {
     let p = world.scene.world_position(id);
     let b = world.scene.world_bounds(id);
     let Some(o) = world.scene.get(id) else { return p };
-    let scale = world.scene.world_matrix(id).to_scale_rotation_translation().0.y.abs();
+    let scale = world.scene.world_parts(id).0.y.abs();
     let half = match o.body.as_ref().map(|b| b.shape) {
         Some(Shape::Capsule { height, .. } | Shape::Cylinder { height, .. }) => Some(height * 0.5 * scale),
         Some(Shape::Sphere { radius }) => Some(radius * scale),
@@ -389,7 +389,7 @@ pub fn update(world: &mut World, dt: f32) {
         let wish = dir.clamp_length_max(1.0) * a.speed * dt;
         let has_body = world.scene.get(*id).is_some_and(|o| o.body.is_some());
         let moved = if has_body {
-            let (_, rot, pos) = world.scene.world_matrix(*id).to_scale_rotation_translation();
+            let (_, rot, pos) = world.scene.world_parts(*id);
             // Down a little too: the controller snaps to the ground.
             let m = world.physics.move_character(*id, pos, rot, wish + Vec3::Y * -0.1, dt);
             m.map_or(wish, |m| m.translation)

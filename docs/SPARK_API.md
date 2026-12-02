@@ -313,6 +313,7 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `Mesh.cube(size=1)` | |
 | `Mesh.box(w=1, h=1, d=1)` | |
 | `Mesh.plane(w=10, d=w)` | flat on XZ, facing up |
+| `mesh:free()` | drops a `Mesh.custom` mesh that is not needed any more (games that make meshes all the time) |
 | `Mesh.quad(w=1, h=w)` | vertical on XY, facing +Z |
 | `Mesh.box/plane/quad(..., { tile = 2, cell = 1 })` | optional last arg: `tile` = meters per texture repeat (world-scale UVs, no stretching on long walls), `cell` = subdivide faces into cells of this size (better vertex lighting, less PS1 warping) |
 | `Mesh.sphere(radius=0.5, segments=24)` | |
@@ -354,8 +355,7 @@ local pivot = group({ name = "pivot" })     -- empty object to parent things to
 - `group(props?)` -> empty Object
 - props: `name, position, rotation (radians), scale (number or vector), visible, parent, body, light` and the material's `color, data,
   blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, shader, lod, normal_map, orm_map, emissive_map`
-- **Props are the third argument.** A table in the second place is read as a color: `spawn(Mesh.cube(), { position = ... })` gives a
-  black cube at the origin. Write `spawn(Mesh.cube(), "white", { position = ... })`.
+- Without a material the props may be the second argument: `spawn(Mesh.cube(), { position = ... })` (white).
 - `find(name)` -> first Object with that name or `nil`; `find_all(name)` -> list; `destroy(obj)` (also destroys children)
 - `find_all_tagged(tag)` -> list of the Objects that have the tag (see "Tags")
 

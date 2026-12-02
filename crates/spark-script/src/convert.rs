@@ -190,6 +190,24 @@ pub(crate) fn to_color(v: &Value, what: &str) -> LuaResult<Color> {
             Ok(Color::rgb(c.x, c.y, c.z))
         }
         Value::Table(t) => {
+            // Anything else in it is not a color: a table of properties in the wrong place would be black.
+            let mut any = false;
+            for pair in t.pairs::<Value, Value>() {
+                let (k, _) = pair?;
+                any = true;
+                let ok = match &k {
+                    Value::String(s) => matches!(s.to_string_lossy().as_str(), "r" | "g" | "b" | "a"),
+                    Value::Integer(i) => (1..=4).contains(i),
+                    Value::Number(n) => [1.0, 2.0, 3.0, 4.0].contains(n),
+                    _ => false,
+                };
+                if !ok {
+                    return Err(rt(format!("{what}: expected a color, got a table with the key '{}'", k.to_string()?)));
+                }
+            }
+            if !any {
+                return Err(rt(format!("{what}: expected a color, got an empty table")));
+            }
             let get = |a: &str, i: i64, d: f32| -> LuaResult<f32> {
                 let v: Value = t.get(a)?;
                 let v = if v.is_nil() { t.get(i)? } else { v };

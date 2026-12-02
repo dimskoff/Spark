@@ -65,6 +65,13 @@ read the entries below for your old version and the new one, fix the code, then 
 - **Cascaded sun shadows:** `graphics.shadow_cascades` (1..4, default 1).
 
 ### Fixes
+- `spawn(mesh, { position = ... })` takes the table as properties; a table that is no color is an error everywhere (was: black).
+- A body scaled to zero no longer turns into NaN; IK on tiny models no longer crashes; `obj:move` passes bodies whose layer does not
+  collide with it; a 3D sound stays where its object was destroyed.
+- Emitters use their meshes again; `Texture.solid` / `Texture.checker` / `Material.checker` make a texture once; `mesh:free()` drops a
+  `Mesh.custom` mesh.
+- Object scripts share one time limit per frame stage: many stuck scripts no longer stop the game for minutes.
+- A game paused by the editor goes on when the editor is gone; the editor restarts hung and starting games.
 - **Materials survive saving:** textures, normal / ORM / emissive maps, shaders and the sky cubemap loaded from files are
   written to `.scene` / `.prefab` as project paths (also textures inside a model: `"assets/robot.glb#2"`). The editor's
   inspector picks them, accepts files dropped from the explorer, and `set material.texture` works in commands and MCP.

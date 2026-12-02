@@ -298,7 +298,7 @@ impl RapierBackend {
             let (scale, rot, pos) = match self.entries.get(&id) {
                 // Nobody moved it: the numbers are the ones of the last step.
                 Some(e) if local.is_some() && e.local == local => (e.key.scale, e.rot, e.pos),
-                _ => world.scene.world_matrix(id).to_scale_rotation_translation(),
+                _ => world.scene.world_parts(id),
             };
             let layer = &o.body.as_ref().expect("filtered").layer;
             let bit = match self.layers.iter().position(|l| l == layer_name(layer)) {
@@ -416,12 +416,16 @@ impl RapierBackend {
                         (t, r.normalize())
                     }
                 };
-                if let Some(o) = world.scene.get_mut(id) {
+                // Below a parent scaled to nothing there is no local place to write.
+                if lpos.is_finite()
+                    && lrot.is_finite()
+                    && let Some(o) = world.scene.get_mut(id)
+                {
                     o.transform.position = lpos;
                     o.transform.rotation = lrot;
                 }
             }
-            let (_, rot, pos) = world.scene.world_matrix(id).to_scale_rotation_translation();
+            let (_, rot, pos) = world.scene.world_parts(id);
             e.local = world.scene.get(id).filter(|o| o.parent().is_none()).map(|o| o.transform);
             e.pos = pos;
             e.rot = rot;
@@ -568,7 +572,8 @@ impl PhysicsBackend for RapierBackend {
         if let Some(offset) = collider.position_wrt_parent() {
             at *= *offset;
         }
-        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(e.body);
+        // What the body does not collide with does not stop it either.
+        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(e.body).groups(collider.collision_groups());
         let queries = self.world.query_pipeline_with_filter(filter);
         let controller = KinematicCharacterController {
             autostep: Some(CharacterAutostep {

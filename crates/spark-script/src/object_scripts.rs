@@ -113,6 +113,9 @@ pub(crate) struct ObjectScripts {
     max_seq: u64,
     /// The host's watchdog: every callback gets its own full budget.
     deadline: Rc<Cell<Option<Instant>>>,
+    /// Time the callbacks of this frame stage have taken, and how deep callbacks are nested now.
+    spent: Rc<Cell<Duration>>,
+    depth: Rc<Cell<u32>>,
     timeout: Duration,
     strict: bool,
     failed: usize,
@@ -129,6 +132,8 @@ impl ObjectScripts {
             last_epoch: 0,
             max_seq: 0,
             deadline,
+            spent: Rc::default(),
+            depth: Rc::default(),
             timeout,
             strict,
             failed: 0,
@@ -564,19 +569,42 @@ fn fail_instance(lua: &Lua, st: &SharedObjects, n: usize, what: &str, raw: &str)
 }
 
 /// Calls one callback of instance `n` under the watchdog; a failure fails only this instance.
+///
+/// All callbacks of a stage share one time limit: once it is used up, every further one gets only a small share of it, so
+/// many slow objects do not stop the game for minutes.
 fn call_cb(lua: &Lua, st: &SharedObjects, n: usize, cb: &str, f: Function, args: impl IntoLuaMulti) {
-    let (deadline, timeout) = {
+    let (deadline, timeout, spent, depth) = {
         let s = st.borrow();
-        (s.deadline.clone(), s.timeout)
+        (s.deadline.clone(), s.timeout, s.spent.clone(), s.depth.clone())
     };
+    let (outer, outer_load) = (deadline.get(), crate::LOAD_TIME.with(Cell::get));
+    let nested = depth.get() > 0;
     crate::LOAD_TIME.with(|c| c.set(Duration::ZERO));
-    deadline.set(Instant::now().checked_add(timeout));
+    let left = timeout.saturating_sub(spent.get()).max(timeout / 50);
+    let start = Instant::now();
+    deadline.set(start.checked_add(left));
+    depth.set(depth.get() + 1);
     let result = f.call::<()>(args);
-    // A tripped watchdog leaves its deadline in the past: the rest of the frame needs a fresh one.
-    deadline.set(Instant::now().checked_add(timeout));
+    depth.set(depth.get() - 1);
+    let took = start.elapsed();
+    let load = crate::LOAD_TIME.with(Cell::get);
+    if nested {
+        // Inside of another callback (`on_destroy` of what it destroyed): that one goes on with what it had left.
+        deadline.set(outer.and_then(|d| d.checked_add(took)));
+        crate::LOAD_TIME.with(|c| c.set(outer_load));
+    } else {
+        spent.set(spent.get().saturating_add(took.saturating_sub(load)));
+        // A tripped watchdog leaves its deadline in the past: the rest of the frame needs a fresh one.
+        deadline.set(Instant::now().checked_add(timeout));
+    }
     if let Err(e) = result {
         fail_instance(lua, st, n, &format!("{cb}()"), &e.to_string());
     }
+}
+
+/// A new stage of the frame begins: the shared time limit starts again.
+pub(crate) fn begin_stage(st: &SharedObjects) {
+    st.borrow().spent.set(Duration::ZERO);
 }
 
 // ---------------------------------------------------------------- the frame

@@ -276,6 +276,8 @@ declare extern type Color with
 end
 
 declare extern type Mesh with
+    -- drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing
+    function free(self): ()
 end
 
 declare extern type Texture with
