@@ -52,6 +52,8 @@ pub struct TestState {
     pub snapshots: Vec<(String, String)>,
     /// Name given with `test.step(...)`, shown when the test fails.
     pub step: Option<String>,
+    /// Object script failures the test announced with `test.expect_script_error(text)` (parts of their messages).
+    pub expected_failures: Vec<String>,
 }
 
 pub(crate) type SharedTest = Rc<RefCell<TestState>>;
@@ -162,6 +164,16 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
         lua.create_function(|lua, name: String| {
             log::info!("test step: {name}");
             state(lua)?.borrow_mut().step = Some(name);
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "expect_script_error",
+        lua.create_function(|lua, text: String| {
+            if text.trim().is_empty() {
+                return Err(rt("test.expect_script_error: give a part of the error message, e.g. \"boom\""));
+            }
+            state(lua)?.borrow_mut().expected_failures.push(text);
             Ok(())
         })?,
     )?;

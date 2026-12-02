@@ -826,6 +826,7 @@ declare test: {
     texts: () -> { string },
     -- true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
     sees: (s: string) -> boolean,
+    expect_script_error: (text: string) -> (),
     expect_text: (s: string, msg: string?) -> (),
     wait_text: (s: string, timeout: number?) -> (),
 }

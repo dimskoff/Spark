@@ -203,7 +203,14 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
         Ok(b) => b,
         Err(e) => return Ok(e),
     };
-    let Some(path) = path_arg(a)? else { return live_apply(&batch) };
+    let dry = a.get("dry_run").and_then(Value::as_bool) == Some(true);
+    let Some(path) = path_arg(a)? else {
+        // Nothing can be tried out in a running game without doing it: never apply what was asked to be a rehearsal.
+        if dry {
+            return Ok(fail("dry_run_not_supported", "dry_run works on a .scene file (give `path`); a live game cannot rehearse commands"));
+        }
+        return live_apply(&batch);
+    };
     let root = scene_root(a, &path);
     let (_, loaded) = match read_scene(&path) {
         Ok(r) => r,
@@ -224,7 +231,6 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
         Ok(s) => s,
         Err(e) => return Ok(fail("save_failed", e.to_string())),
     };
-    let dry = a.get("dry_run").and_then(Value::as_bool) == Some(true);
     if !dry {
         let tmp = path.with_extension("scene.spark-tmp");
         if let Err(e) = std::fs::write(&tmp, &saved.text).and_then(|_| std::fs::rename(&tmp, &path)) {
@@ -509,6 +515,15 @@ fn detach() -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_dry_run_is_refused_before_anything_is_sent() {
+        // No game is attached: without the refusal the answer would be `not_attached` (the command was on its way).
+        let a = json!({ "dry_run": true, "commands": [{ "op": "delete", "node": "a" }] });
+        assert_eq!(scene_apply(&a).unwrap()["error"]["code"], "dry_run_not_supported");
+        let a = json!({ "commands": [{ "op": "delete", "node": "a" }] });
+        assert_eq!(scene_apply(&a).unwrap()["error"]["code"], "not_attached");
+    }
     use engine::MeshSource;
     use spark_devtools::{CommandResult, Link, PROTOCOL_VERSION};
 

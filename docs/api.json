@@ -4161,6 +4161,21 @@
         },
         {
           "Function": {
+            "name": "expect_script_error",
+            "generics": "",
+            "params": [
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
             "name": "expect_text",
             "generics": "",
             "params": [

@@ -193,6 +193,11 @@ impl ScriptGame {
         self.test.as_ref().map(|t| std::mem::take(&mut t.shared.borrow_mut().input)).unwrap_or_default()
     }
 
+    /// Object script failures the test announced (`test.expect_script_error`).
+    pub fn test_expected_failures(&self) -> Vec<String> {
+        self.test.as_ref().map(|t| t.shared.borrow().expected_failures.clone()).unwrap_or_default()
+    }
+
     /// Snapshots recorded with `test.snapshot(name)`, in order.
     pub fn test_snapshots(&self) -> Vec<(String, String)> {
         self.test.as_ref().map(|t| t.shared.borrow().snapshots.clone()).unwrap_or_default()

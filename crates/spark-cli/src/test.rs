@@ -15,7 +15,7 @@ use engine::script::testing::{self, FAIL_PREFIX};
 use engine::script::{ScriptGame, TaskStatus};
 use engine::{Game, World, run_frame};
 
-use crate::check::{Problem, parse_error};
+use crate::check::{Problem, object_failure, parse_error};
 
 const USAGE: &str =
     "usage: spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS] [--seed N]   (--seed: math.random seed, default 0)";
@@ -119,9 +119,10 @@ A test is a .luau file in tests/. It runs next to the game like a player would:
   test.wait_until(fn, 5, \"door open\") wait for a condition (fails after 5 s)
   test.find(\"door\")                   wait for an object and return it
   test.expect(cond, msg) test.eq(a, b, msg) test.near(a, b, eps, msg) test.fail(msg)
+  test.expect_script_error(\"boom\")   an object script is meant to fail with this text (otherwise a failure fails the test)
   test.snapshot(\"after_door\", { flags = my_flags })   compare the world with tests/snapshots/
   Game globals are visible: call your own checkpoint helpers (e.g. goto_chapter(3)).
-  Any script error of the game fails the test.";
+  Any script error of the game, or of a script on an object, fails the test.";
 
 fn rel(dir: &Path, f: &Path) -> String {
     f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/")
@@ -233,6 +234,31 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
     }
     if game.test_status() == Some(TaskStatus::Cancelled) {
         r.error = Some(Problem { node: None, file: name, line: None, code: "SPK-1000", message: "the test task was cancelled".into() });
+        return r;
+    }
+    // A failed object script does not stop the game (its object is skipped), but it is an error of the game all the same.
+    let mut expected = game.test_expected_failures();
+    for f in world.script_failures() {
+        match expected.iter().position(|e| f.message.contains(e.as_str())) {
+            Some(i) => {
+                expected.swap_remove(i);
+            }
+            None => {
+                let mut p = object_failure(f);
+                p.message = format!("object script failed: {}", short_trace(&p.message, false));
+                r.error = Some(p);
+                return r;
+            }
+        }
+    }
+    if let Some(e) = expected.first() {
+        r.error = Some(Problem {
+            node: None,
+            file: name,
+            line: None,
+            code: "SPK-1000",
+            message: format!("test.expect_script_error({}): no object script failed with that text", js(e)),
+        });
         return r;
     }
     // Snapshots.
@@ -357,10 +383,11 @@ fn to_json(results: &[TestResult]) -> String {
         .map(|r| {
             let error = r.error.as_ref().map_or("null".into(), |e| {
                 format!(
-                    "{{\"file\":{},\"line\":{},\"message\":{}}}",
+                    "{{\"file\":{},\"line\":{},\"message\":{},\"node\":{}}}",
                     js(&e.file),
                     e.line.map_or("null".into(), |l| l.to_string()),
-                    js(&e.message)
+                    js(&e.message),
+                    e.node.as_deref().map_or("null".into(), js)
                 )
             });
             let diffs: Vec<String> = r
@@ -474,6 +501,33 @@ end
         assert!(e.message.starts_with("game error:"), "{e:?}");
         assert_eq!((e.file.as_str(), e.line), ("main.luau", Some(1)), "{e:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn object_script_failure_fails_the_test() {
+        let main = "function start() spawn(Mesh.cube(), 'red', { name = 'box' }):attach_script('src/bad.luau') end\n";
+        let bad = "local B = {}\nfunction B:update(dt) error('boom') end\nreturn B\n";
+        let run = |script: &str, test: &str| {
+            let dir = game(&[("main.luau", main), ("src/bad.luau", script), ("tests/t.luau", test)]);
+            let r = run_test(&dir, &dir.join("tests/t.luau"), &opts());
+            let _ = std::fs::remove_dir_all(&dir);
+            r
+        };
+        let check = "test.wait(0.2)\ntest.expect(find('box') ~= nil)\n";
+        let r = run(bad, check);
+        assert!(!r.ok, "{r:?}");
+        let e = r.error.as_ref().unwrap();
+        assert!(e.file == "src/bad.luau" && e.line == Some(2) && e.node.is_some() && e.message.contains("boom"), "{e:?}");
+        assert!(to_json(&[r]).contains("\"node\":\""));
+        // Announced: the test of the isolation itself passes. Announced but not happening: it fails.
+        let r = run(bad, &format!("test.expect_script_error('boom')\n{check}"));
+        assert!(r.ok, "{r:?}");
+        let r = run(bad, &format!("test.expect_script_error('other')\n{check}"));
+        assert!(!r.ok && r.error.unwrap().message.contains("boom"));
+        let good = "local B = {}\nfunction B:update(dt) end\nreturn B\n";
+        assert!(run(good, check).ok);
+        let r = run(good, &format!("test.expect_script_error('boom')\n{check}"));
+        assert!(!r.ok && r.error.unwrap().message.contains("no object script failed"));
     }
 
     #[test]

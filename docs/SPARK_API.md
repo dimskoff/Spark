@@ -118,6 +118,7 @@ shared by `main.luau`, required modules and tasks, but a global can shadow a bui
 | `SPK-1008` | object script: a prop that is not declared, has the wrong type or is named like an Object member (see "Object scripts") |
 | `SPK-1100` | syntax error |
 | `SPK-1101` | type error from `--types` (luau-lsp) |
+| `SPK-1200` | a `.scene` / `.prefab` file that cannot be loaded (syntax, a missing prefab, model or script), used by the game or not |
 
 ## Conventions
 
@@ -900,6 +901,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.find(name, timeout?)` | wait for an object by name (default 5 s) |
 | `test.expect(cond, msg?)` / `test.eq(actual, expected, msg?)` / `test.near(a, b, eps?, msg?)` / `test.fail(msg)` | checks (`near` works on numbers and vectors, eps 0.01) |
 | `test.texts()` / `test.sees(s)` | strings the game drew last frame (`draw.text`, `ui.label`, ...) / whether one contains `s` |
+| `test.expect_script_error(text)` | a script on an object is meant to fail with this text; any other failure of an object script fails the test |
 | `test.expect_text(s, msg?)` / `test.wait_text(s, timeout?)` | check the screen shows `s` now / wait up to `timeout` s (default 5) for it |
 | `test.step(name)` | name of the current step, printed on failure |
 | `test.snapshot(name, state?)` | compare the world (+ `state` table) with `tests/snapshots/<test>.<name>.snap` |

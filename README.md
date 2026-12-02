@@ -121,7 +121,7 @@ system (or in CI). CI builds and tests every commit on all three systems.
 
 ### Build from source
 
-The engine and the `spark` command line need [Rust](https://rustup.rs) 1.85+ (Spark Editor needs 1.95+, see below).
+The engine and the `spark` command line need [Rust](https://rustup.rs) 1.89+ (Spark Editor needs 1.95+, see below).
 On Linux also the development packages for audio, gamepads and keyboard:
 
 ```sh

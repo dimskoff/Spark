@@ -492,6 +492,7 @@ test.step(name: string)
 test.snapshot(name: string, state: any?)
 test.texts() -> { string }
 test.sees(s: string) -> boolean
+test.expect_script_error(text: string)
 test.expect_text(s: string, msg: string?)
 test.wait_text(s: string, timeout: number?)
 ```

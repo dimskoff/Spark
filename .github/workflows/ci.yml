@@ -29,6 +29,28 @@ jobs:
         with:
           command: check licenses bans sources
 
+  # The compilers the manifests promise really build the code (with the locked dependencies).
+  msrv:
+    name: MSRV ${{ matrix.rust }} (${{ matrix.package }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rust: 1.89.0, package: spark-cli }
+          - { rust: 1.95.0, package: spark-editor }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config
+      - run: cargo +${{ matrix.rust }} check --locked -p ${{ matrix.package }}
+
   build:
     name: ${{ matrix.name }}
     strategy:

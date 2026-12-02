@@ -13,6 +13,15 @@ read the entries below for your old version and the new one, fix the code, then 
 - **File paths from game code stay inside the game folder.** `Texture.load`, `Model.load`, `Font.load`, `sound.play`, `Shader.load`,
   `sky { cubemap = ... }` and `require` reject absolute paths, drive letters (`C:`), UNC paths, `..` above the game folder and
   `:` (before: any file on the machine could be opened). glTF / FBX texture lookup rejects drive prefixes too.
+- **`spark test` fails when a script on an object fails** (before: PASS). `test.expect_script_error("text")` announces one
+  that is meant to happen.
+- **`spark check` loads every `.scene` / `.prefab`** of the game, used or not: syntax, prefabs, models and scripts that do
+  not exist are errors (`SPK-1200`).
+- `spark check --types` is an error when luau-lsp or `docs/spark.d.luau` is missing, or luau-lsp itself fails (before: a note).
+- `spark build` refuses to write over the game or over files it did not make; a failed archive is an error, and a failed
+  build leaves the previous one in place. `--json` lists the artifacts.
+- MCP `scene_apply` with `dry_run` and no `path` is refused (it used to change the running game).
+- Minimum Rust version of the engine and CLI: 1.89 (what the dependencies need).
 - Unknown `--flags` when running a game are an error with a "did you mean" hint (before: ignored, a window opened).
 - `obj:every(0, fn)` is an error like the global `every(0, fn)`.
 - **Reading an undefined global is an error** with a suggestion (`unknown global 'mth' (did you mean 'math'?)`). Writing new
@@ -33,6 +42,10 @@ read the entries below for your old version and the new one, fix the code, then 
   returned `nil`.
 
 ### Fixes
+- **Data loss:** Spark Editor's "Save all" (menu, Ctrl+Shift+S, close dialog) writes the scene too; a failed save keeps the
+  editor, the project, the tab and the scene open and does not start run / check / build; a scene or script that changed on
+  disk is never replaced without asking, and a renamed scene file keeps saving to its new place.
+- **Data loss:** a `save.json` that cannot be read (locked, no permission) is left alone instead of being replaced by an empty one.
 - Materials with alpha < 0.3 and blending (alpha / additive) are no longer cut out (the 0.3 cutout applies to opaque materials only).
 - `spark screenshot|inspect|diff|golden --help` print usage instead of running a game.
 - `save`: a failed write no longer loses the "unsaved" mark; the file is written with fsync + atomic rename, a failure while
