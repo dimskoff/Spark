@@ -16,6 +16,9 @@ pub enum SoundSource {
     Object(ObjectId),
 }
 
+/// How much of a sound comes through a wall.
+const BEHIND_WALL: f32 = 0.3;
+
 /// A sound whose volume and pan follow the camera (the listener).
 #[derive(Clone, Copy, Debug)]
 struct Spatial {
@@ -24,6 +27,10 @@ struct Spatial {
     last_pos: Vec3,
     volume: f32,
     range: f32,
+    /// Walls between the camera and the sound make it quieter.
+    occlusion: bool,
+    /// 1 = free, down to [`BEHIND_WALL`].
+    open: f32,
     fresh: bool,
     sent: (f32, f32),
 }
@@ -107,12 +114,36 @@ pub enum AudioCommand {
         paused: bool,
         fade: f32,
     },
+    /// Low-pass filter (Hz) and reverb (0..1) of a bus.
+    BusEffects {
+        bus: BusId,
+        effects: BusEffects,
+        fade: f32,
+    },
     /// Forget every decoded sound (game reload): frees memory, changed files are read again.
     ClearCache,
 }
 
+/// Effects of a mixer bus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BusEffects {
+    /// Frequencies above are damped (Hz; 20000 = off).
+    pub lowpass: f32,
+    /// Share of the reverb in the mix (0 = off).
+    pub reverb: f32,
+    /// Size of the room (0..1): how long the reverb rings.
+    pub room: f32,
+}
+
+impl Default for BusEffects {
+    fn default() -> Self {
+        Self { lowpass: 20_000.0, reverb: 0.0, room: 0.8 }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct BusState {
+    effects: BusEffects,
     name: String,
     volume: f32,
     paused: bool,
@@ -172,8 +203,41 @@ impl Audio {
             SoundSource::Point(p) => p,
             SoundSource::Object(_) => Vec3::ZERO,
         };
-        self.spatial.push(Spatial { id, source, last_pos, volume: params.volume, range: range.max(0.01), fresh: true, sent: (-1.0, 0.0) });
+        self.spatial.push(Spatial {
+            id,
+            source,
+            last_pos,
+            volume: params.volume,
+            range: range.max(0.01),
+            occlusion: false,
+            open: 1.0,
+            fresh: true,
+            sent: (-1.0, 0.0),
+        });
         id
+    }
+
+    /// Turns the damping by walls of a 3D sound on or off.
+    pub fn set_occlusion(&mut self, id: SoundId, on: bool) {
+        if let Some(s) = self.spatial.iter_mut().find(|s| s.id == id) {
+            s.occlusion = on;
+        }
+    }
+
+    /// Looks for walls between the camera and the sounds that ask for it.
+    fn update_occlusion(&mut self, scene: &Scene, physics: &crate::physics::Physics) {
+        let cam = scene.camera.position;
+        for s in self.spatial.iter_mut().filter(|s| s.occlusion) {
+            let (at, ignore) = match s.source {
+                SoundSource::Point(p) => (p, None),
+                SoundSource::Object(o) if scene.contains(o) => (scene.world_position(o), Some(o)),
+                SoundSource::Object(_) => (s.last_pos, None),
+            };
+            let d = at.distance(cam);
+            // The last bit is the thing that makes the sound.
+            let blocked = d > 0.2 && d < s.range && physics.raycast(cam, at - cam, d - 0.1, ignore).is_some();
+            s.open = if blocked { BEHIND_WALL } else { 1.0 };
+        }
     }
 
     /// Moves a 3D sound (no effect on normal sounds).
@@ -207,7 +271,7 @@ impl Audio {
             let to = s.last_pos - cam;
             let d = to.length();
             let near = (1.0 - d / s.range).clamp(0.0, 1.0);
-            let gain = near * near * s.volume;
+            let gain = near * near * s.volume * s.open;
             // Close sounds are centered; far ones are panned harder.
             let pan = if d > 0.001 { to.normalize().dot(right) * 0.85 * (d / 2.0).min(1.0) } else { 0.0 };
             if s.fresh {
@@ -239,13 +303,29 @@ impl Audio {
         if let Some(i) = self.buses.iter().position(|b| b.name == name) {
             return BusId(i as u32);
         }
-        self.buses.push(BusState { name: name.to_string(), volume: 1.0, paused: false });
+        self.buses.push(BusState { name: name.to_string(), effects: BusEffects::default(), volume: 1.0, paused: false });
         BusId(self.buses.len() as u32 - 1)
     }
 
     /// Names of all buses created so far.
     pub fn bus_names(&self) -> Vec<&str> {
         self.buses.iter().map(|b| b.name.as_str()).collect()
+    }
+
+    pub fn bus_effects(&self, bus: BusId) -> BusEffects {
+        self.buses.get(bus.0 as usize).map(|b| b.effects).unwrap_or_default()
+    }
+
+    pub fn set_bus_effects(&mut self, bus: BusId, effects: BusEffects, fade: f32) {
+        if let Some(b) = self.buses.get_mut(bus.0 as usize) {
+            let effects = BusEffects {
+                lowpass: effects.lowpass.clamp(20.0, 20_000.0),
+                reverb: effects.reverb.clamp(0.0, 1.0),
+                room: effects.room.clamp(0.0, 1.0),
+            };
+            b.effects = effects;
+            self.commands.push(AudioCommand::BusEffects { bus, effects, fade });
+        }
     }
 
     pub fn bus_volume(&self, bus: BusId) -> f32 {
@@ -347,6 +427,7 @@ impl Audio {
 
 /// Flushes the audio queue of `world`.
 pub fn flush(world: &mut World) {
+    world.audio.update_occlusion(&world.scene, &world.physics);
     world.audio.update_spatial(&world.scene);
     world.audio.flush();
 }
@@ -354,6 +435,56 @@ pub fn flush(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backend with a wall at x = 2, seen by every ray to the right.
+    struct Wall;
+    impl crate::physics::PhysicsBackend for Wall {
+        fn step(&mut self, _: &mut World, _: f32) {}
+        fn raycast(&self, o: Vec3, d: Vec3, max: f32, _: Option<ObjectId>) -> Option<crate::physics::RayHit> {
+            let t = (2.0 - o.x) / d.normalize().x;
+            (t > 0.0 && t < max).then(|| crate::physics::RayHit {
+                object: ObjectId::from_bits(1),
+                point: Vec3::ZERO,
+                normal: Vec3::X,
+                distance: t,
+            })
+        }
+        fn clear(&mut self) {}
+    }
+
+    #[test]
+    fn walls_damp_only_sounds_that_ask_for_it() {
+        let mut w = World::new();
+        w.physics.set_backend(Box::new(Wall));
+        w.scene.camera.position = Vec3::ZERO;
+        let mut gain = |x: f32, occlusion: bool| {
+            let id = w.audio.play_at("a.wav", PlayParams::default(), SoundSource::Point(Vec3::new(x, 0.0, 0.0)), 10.0);
+            w.audio.set_occlusion(id, occlusion);
+            w.audio.update_occlusion(&w.scene, &w.physics);
+            w.audio.update_spatial(&w.scene);
+            w.audio
+                .pending()
+                .iter()
+                .rev()
+                .find_map(|c| match c {
+                    AudioCommand::Play { params, .. } => Some(params.volume),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let free = gain(5.0, false);
+        assert!((gain(5.0, true) - free * BEHIND_WALL).abs() < 1e-4);
+        assert_eq!(gain(-5.0, true), gain(-5.0, false));
+    }
+
+    #[test]
+    fn bus_effects_are_kept_and_clamped() {
+        let mut a = Audio::default();
+        let b = a.bus("sfx");
+        assert_eq!(a.bus_effects(b), BusEffects::default());
+        a.set_bus_effects(b, BusEffects { lowpass: 1.0, reverb: 2.0, room: 0.5 }, 0.0);
+        assert_eq!(a.bus_effects(b), BusEffects { lowpass: 20.0, reverb: 1.0, room: 0.5 });
+    }
 
     #[test]
     fn buses_are_named_and_keep_state() {

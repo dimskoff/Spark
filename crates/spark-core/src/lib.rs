@@ -49,7 +49,7 @@ pub use glam::{self, EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec2, vec3, v
 
 pub use animation::{AnimParams, Animator};
 pub use assets::{Assets, CUBE_FACES, CubemapId, ImageData, MAX_IMAGE_SIDE, MeshId, TextureId};
-pub use audio::{Audio, AudioBackend, AudioCommand, BusId, PlayParams, SoundId, SoundSource};
+pub use audio::{Audio, AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, SoundId, SoundSource};
 pub use branding::{BadgeParams, BadgeState, Branding, SPARK_URL, Splash};
 pub use camera::{Camera, CameraNode};
 pub use canvas::{Align, Batch, Canvas, CanvasTexture, Layer, LayerData, SpriteParams, TextParams, Vertex2D};

@@ -54,6 +54,7 @@ read the entries below for your old version and the new one, fix the code, then 
 - **UI:** text fields, scroll areas, `ui.split` layout, keyboard and gamepad focus (`ui.navigation`).
 - **Animation:** state machines with blends (`obj:animate`), root motion, two-bone and look-at IK (`obj:ik`); models loaded from a
   `.scene` can be animated.
+- **Audio:** low-pass and reverb per bus (`bus:effects`), `occlusion` of 3D sounds.
 - **Localization:** `locale.load` (CSV, JSON), `tr(key, params)` with plural forms and fallback languages.
 - **Saved games:** `scene.snapshot()` / `scene.restore(text)` keep a whole scene in `save`.
 - **Cascaded sun shadows:** `graphics.shadow_cascades` (1..4, default 1).

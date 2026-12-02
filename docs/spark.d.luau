@@ -250,6 +250,8 @@ type TextOptions = {
     shadow: (boolean | ColorLike)?,
 }
 type SoundOptions = {
+    -- quieter behind walls (physics bodies); for sounds with `at`
+    occlusion: boolean?,
     volume: number?,
     pitch: number?,
     pan: number?,
@@ -377,6 +379,8 @@ declare extern type Bus with
     name: string
     volume: number
     paused: boolean
+    -- lowpass in Hz (false = off), reverb 0..1, room 0..1
+    function effects(self, effects: { lowpass: (number | boolean)?, reverb: number?, room: number? }, fade: number?): ()
     function set_volume(self, volume: number, fade: number?): ()
     function pause(self, fade: number?): ()
     function resume(self, fade: number?): ()

@@ -746,6 +746,7 @@ kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 
 - `sound.play(path, { volume=1, pitch=1, pan=0, loop=false, fade_in=0, bus })` -> Sound
 - 3D sound: `sound.play(path, { at = vec3(...) | object, range = 20, loop = true })` - volume falls to 0 at `range`, panned relative to the camera, follows the object every frame; `s:set_position(vec_or_obj)`
+  `occlusion = true`: quieter while a physics body is between the camera and the sound
 - `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
 - `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
 - Missing file or unknown option -> error with the looked-up path.
@@ -756,6 +757,7 @@ by name on first use; sounds without `bus` go straight to the master output (`so
 - `sound.bus(name)` -> Bus; `sound.play(path, { bus = "music" })` (name or Bus)
 - `b.volume` (read/write, instant), `b:set_volume(v, fade=0)`, `b.paused` (read/write), `b:pause(fade=0)`,
   `b:resume(fade=0)`, `b:stop(fade=0)` (stops every sound on the bus), `b.name`
+- `b:effects({ lowpass = 800, reverb = 0.4, room = 0.9 }, fade=0)`: under water, caves; `lowpass = false` / `reverb = 0` turn them off
 
 ```lua
 -- layered music: all layers loop in sync, the mix follows the action

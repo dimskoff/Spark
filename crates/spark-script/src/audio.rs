@@ -1,7 +1,7 @@
 //! Sound for scripts: `sound.play(path, opts)`, handles, mixer buses, master volume.
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::{BusId, PlayParams, SoundId, SoundSource};
+use spark_core::{BusEffects, BusId, PlayParams, SoundId, SoundSource};
 
 use crate::convert::*;
 
@@ -78,6 +78,24 @@ impl UserData for LuaBus {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("effects", |lua, this, (opts, ONum(fade)): (Table, ONum)| {
+            let mut e: BusEffects = with(lua, |w| Ok(w.audio.bus_effects(this.0)))?;
+            for pair in opts.pairs::<String, Value>() {
+                let (k, v) = pair?;
+                let what = format!("bus effect '{k}'");
+                match (k.as_str(), &v) {
+                    ("lowpass", Value::Boolean(false)) => e.lowpass = BusEffects::default().lowpass,
+                    ("lowpass", v) => e.lowpass = positive(to_num(v, &what)?, &what)?,
+                    ("reverb", v) => e.reverb = non_negative(to_num(v, &what)?, &what)?,
+                    ("room", v) => e.room = non_negative(to_num(v, &what)?, &what)?,
+                    _ => return Err(rt(format!("unknown {what} (allowed: lowpass, reverb, room)"))),
+                }
+            }
+            with(lua, |w| {
+                w.audio.set_bus_effects(this.0, e, fade.unwrap_or(0.0));
+                Ok(())
+            })
+        });
         m.add_method("set_volume", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
             with(lua, |w| {
                 w.audio.set_bus_volume(this.0, v, fade.unwrap_or(0.0));
@@ -121,7 +139,7 @@ fn bus_of(lua: &Lua, v: &Value, what: &str) -> LuaResult<BusId> {
     }
 }
 
-const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, bus";
+const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, occlusion, bus";
 
 fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
     match v {
@@ -133,11 +151,12 @@ fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
 struct Spatial {
     at: Option<SoundSource>,
     range: f32,
+    occlusion: bool,
 }
 
 fn params(lua: &Lua, opts: Option<Table>) -> LuaResult<(PlayParams, Spatial)> {
     let mut p = PlayParams::default();
-    let mut s = Spatial { at: None, range: 20.0 };
+    let mut s = Spatial { at: None, range: 20.0, occlusion: false };
     let Some(t) = opts else { return Ok((p, s)) };
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
@@ -150,6 +169,7 @@ fn params(lua: &Lua, opts: Option<Table>) -> LuaResult<(PlayParams, Spatial)> {
             "fade_in" => p.fade_in = to_num(&v, &what)?,
             "at" => s.at = Some(to_source(&v, &what)?),
             "range" => s.range = to_num(&v, &what)?.max(0.1),
+            "occlusion" => s.occlusion = to_bool(&v, &what)?,
             "bus" => p.bus = Some(bus_of(lua, &v, &what)?),
             _ => return Err(rt(format!("unknown {what} (allowed: {PLAY_KEYS})"))),
         }
@@ -169,7 +189,11 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                     return Err(rt(format!("sound.play: file not found: '{path}' (looked at {})", full.display())));
                 }
                 Ok(LuaSound(match s.at {
-                    Some(src) => w.audio.play_at(full, p, src, s.range),
+                    Some(src) => {
+                        let id = w.audio.play_at(full, p, src, s.range);
+                        w.audio.set_occlusion(id, s.occlusion);
+                        id
+                    }
                     None => w.audio.play(full, p),
                 }))
             })

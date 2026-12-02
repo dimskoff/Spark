@@ -755,11 +755,14 @@ sound:set_position(at: vector | Object)
 bus.name: string
 bus.volume: number
 bus.paused: boolean
+bus:effects(effects: { lowpass: (number | boolean)?, reverb: number?, room: number? }, fade: number?)
 bus:set_volume(volume: number, fade: number?)
 bus:pause(fade: number?)
 bus:resume(fade: number?)
 bus:stop(fade: number?)
 ```
+
+- `effects`: lowpass in Hz (false = off), reverb 0..1, room 0..1
 
 ### `LightRef`
 
@@ -1079,7 +1082,7 @@ type TextOptions = { size: number?, color: ColorLike?, align: Align?, font: Font
 ### `SoundOptions`
 
 ```luau
-type SoundOptions = { volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }
+type SoundOptions = { occlusion: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }
 ```
 
 ### `MeshOptions`

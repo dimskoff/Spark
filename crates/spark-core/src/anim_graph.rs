@@ -187,7 +187,7 @@ pub fn solve_two_bone(root: Vec3, mid: Vec3, end: Vec3, target: Vec3, pole: Opti
     let dir = reach.normalize();
     // The direction in which the joint sticks out, at a right angle to the line to the target.
     let out = |p: Vec3| p - dir * p.dot(dir);
-    let mut bend = out(pole.map_or(mid, |p| p) - root);
+    let mut bend = out(pole.unwrap_or(mid) - root);
     if bend.length_squared() < 1e-8 {
         bend = out(mid - root);
     }

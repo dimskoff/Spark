@@ -150,6 +150,11 @@ local function check_sound()
     s:set_volume(0.2, 0.5)
     s:stop(0.1)
     expect(s.playing == false, "muted sound is not playing")
+    local sfx = sound.bus("sfx")
+    sfx:effects({ lowpass = 800, reverb = 0.4, room = 0.9 }, 0.5)
+    sfx:effects({ lowpass = false })
+    expect(not pcall(function() sfx:effects({ echo = 1 } :: any) end), "unknown effect")
+    sound.play("physics.luau", { at = vec3(0, 0, 0), occlusion = true, bus = sfx })
     sound.stop_all()
 end
 
