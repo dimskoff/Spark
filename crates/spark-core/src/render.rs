@@ -70,6 +70,9 @@ pub struct RenderSettings {
     pub shadow_distance: f32,
     /// Shadow map resolution in pixels (square).
     pub shadow_size: u32,
+    /// How many shadow maps share the shadow distance, 1 to 4: near ones cover less ground and are sharper. Each one draws
+    /// its casters again. With more than one the distance can be far larger.
+    pub shadow_cascades: u32,
     /// How many point / spot lights with `shadows = true` get a shadow map (the ones closest to the camera), 0 = off.
     pub light_shadows: u32,
     /// Resolution of each face of a light's cube shadow map, pixels.
@@ -95,6 +98,7 @@ impl Default for RenderSettings {
             shadows: true,
             shadow_distance: 40.0,
             shadow_size: 2048,
+            shadow_cascades: 1,
             light_shadows: 8,
             light_shadow_size: 512,
             light_shadow_updates: 0,

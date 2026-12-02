@@ -33,7 +33,14 @@ pub(crate) struct FrameUniform {
     pub(crate) light_shadow_view_proj: [[[f32; 4]; 4]; SHADOW_FACES],
     /// enabled, 1 / face size, -, -
     pub(crate) light_shadow: [f32; 4],
+    pub(crate) shadow_cascades: [[[f32; 4]; 4]; MAX_CASCADES],
+    pub(crate) shadow_splits: [f32; 4],
+    pub(crate) shadow_offsets: [f32; 4],
+    pub(crate) shadow_count: [u32; 4],
 }
+
+/// Cascades of the sun shadow map. Must match `shadow_cascades` in `common.wgsl`.
+pub(crate) const MAX_CASCADES: usize = 4;
 
 pub(crate) const MAX_LIGHTS: usize = spark_core::Light::MAX_VISIBLE;
 /// Point / spot lights with a shadow cube: six faces each, layers of one depth texture array.

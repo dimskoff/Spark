@@ -96,7 +96,16 @@ impl Renderer {
             "spark frame",
             &[
                 uniform_entry(0, false, frame_size, vf),
-                depth_entry(1, false, vf),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: vf,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: vf,
@@ -180,7 +189,7 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let shadow_dummy = shadow_map(&device, 1);
+        let shadow_dummy = shadow_map(&device, 1, 1);
         let light_shadow_dummy = light_shadow_map(&device, 1, 1);
         let sky_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("spark sky sampler"),
@@ -215,18 +224,6 @@ impl Renderer {
         let object_capacity = 64 * 1024;
         let (object_buffer, object_bind_group) = object_buffer(&device, &object_layout, object_capacity);
 
-        let shadow_layout = bind_group_layout(&device, "spark shadow", &[uniform_entry(0, false, 64, wgpu::ShaderStages::VERTEX)]);
-        let shadow_buffer = uniform_buffer(&device, "spark shadow view", 64);
-        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("spark shadow"),
-            layout: &shadow_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: shadow_buffer.as_entire_binding() }],
-        });
-        let shadow_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("spark shadow"),
-            bind_group_layouts: &[Some(&shadow_layout), Some(&object_layout)],
-            immediate_size: 0,
-        });
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("spark shadow shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/shadow.wgsl").into()),
@@ -260,7 +257,6 @@ impl Renderer {
                 cache: None,
             })
         };
-        let shadow_pipeline = depth_only("spark shadow", &shadow_pipeline_layout);
         // Light cubes: every face's view-projection lives in one buffer, picked with a dynamic offset.
         let light_shadow_layout =
             bind_group_layout(&device, "spark light shadow", &[uniform_entry(0, true, 64, wgpu::ShaderStages::VERTEX)]);
@@ -273,6 +269,20 @@ impl Renderer {
                 binding: 0,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &light_shadow_buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(64),
+                }),
+            }],
+        });
+        // The cascades of the sun map, the same way.
+        let shadow_buffer = uniform_buffer(&device, "spark shadow views", light_shadow_stride * MAX_CASCADES as u64);
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("spark shadow"),
+            layout: &light_shadow_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &shadow_buffer,
                     offset: 0,
                     size: NonZeroU64::new(64),
                 }),
@@ -457,7 +467,6 @@ impl Renderer {
             sky_pipelines: HashMap::new(),
             shadow_buffer,
             shadow_bind_group,
-            shadow_pipeline,
             depth_resolve_layout,
             depth_resolve_layout_p,
             depth_resolve_shader,
@@ -503,6 +512,7 @@ impl Renderer {
             order: Vec::new(),
             batches: Vec::new(),
             shadow_batches: Vec::new(),
+            cascade_batches: Vec::new(),
             scratch: Vec::new(),
             world_matrices: Vec::new(),
             world_visible: Vec::new(),

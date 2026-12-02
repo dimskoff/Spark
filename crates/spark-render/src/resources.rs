@@ -72,7 +72,10 @@ pub(crate) struct SceneTarget {
 pub(crate) struct ShadowMap {
     pub(crate) size: u32,
     pub(crate) _texture: wgpu::Texture,
+    /// All cascades (sampled by surface shaders).
     pub(crate) view: wgpu::TextureView,
+    /// One view per cascade (render targets).
+    pub(crate) layers: Vec<wgpu::TextureView>,
 }
 
 /// Shadow cubes of point / spot lights: a depth array, six layers per slot.
@@ -117,7 +120,8 @@ pub(crate) struct Candidate {
     /// View-space distance (transparent sorting).
     pub(crate) depth: f32,
     pub(crate) in_view: bool,
-    pub(crate) caster: bool,
+    /// Cascades of the sun shadow map it casts into (bit per cascade).
+    pub(crate) caster: u8,
     /// Casts into the shadow cube of a light rendered this frame.
     pub(crate) light_caster: bool,
     /// World bounding sphere.

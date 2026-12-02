@@ -474,3 +474,80 @@ fn material_maps_are_sampled_as_they_are() {
     let glow = shot(None, Some([255, 0, 0, 255]));
     assert!(glow[0] > 200 && glow[1] < 60, "{glow:?}");
 }
+
+/// Every cascade contains its slice of the view, near slices are sharper, and turning the camera moves the maps by whole
+/// texels only.
+#[test]
+fn cascades_cover_the_view_and_do_not_crawl() {
+    use crate::lighting::sun_cascades;
+    let mut cam = spark_core::Camera::default();
+    cam.position = Vec3::new(3.0, 5.0, -2.0);
+    cam.look_at(Vec3::new(20.0, 0.0, 30.0));
+    let sun = Vec3::new(-0.4, -1.0, -0.3);
+    let c = sun_cascades(&cam, 16.0 / 9.0, sun, 150.0, 1024, 4);
+    assert_eq!(c.len(), 4);
+    assert!(c.windows(2).all(|w| w[0].1 < w[1].1 && w[0].2 < w[1].2), "{c:?}");
+    assert!((c[3].1 - 150.0).abs() < 0.01);
+    let single = sun_cascades(&cam, 16.0 / 9.0, sun, 150.0, 1024, 1);
+    assert!(c[0].2 < single[0].2 * 0.25, "the near map is at least 4 times sharper: {} {}", c[0].2, single[0].2);
+    let inv = (cam.render_projection(16.0 / 9.0) * cam.view()).inverse();
+    let mut start = cam.near.max(0.05);
+    for (vp, end, _) in &c {
+        for d in [start, (start + end) * 0.5, *end] {
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (0.0, 0.0)] {
+                // A ray through the screen corner, at view depth d.
+                let p = inv.project_point3(Vec3::new(x, y, 0.5));
+                let dir = (p - cam.position) / (p - cam.position).dot(cam.forward());
+                let clip = vp.project_point3(cam.position + dir * d);
+                assert!(clip.x.abs() <= 1.001 && clip.y.abs() <= 1.001 && (0.0..=1.0).contains(&clip.z), "depth {d}: {clip}");
+            }
+        }
+        start = *end;
+    }
+    // The same world point lands on the same place inside its texel after the camera turned a little.
+    let mut turned = cam;
+    turned.look_at(Vec3::new(21.0, 0.0, 29.0));
+    let t = sun_cascades(&turned, 16.0 / 9.0, sun, 150.0, 1024, 4);
+    for (a, b) in c.iter().zip(&t) {
+        let at = |vp: &spark_core::Mat4| vp.project_point3(Vec3::ZERO) * 512.0;
+        let d = at(&a.0) - at(&b.0);
+        assert!((d.x - d.x.round()).abs() < 0.02 && (d.y - d.y.round()).abs() < 0.02, "{d}");
+    }
+}
+
+/// A box on the ground throws its shadow with one map and with four, near and far.
+#[test]
+fn cascaded_shadows_fall_where_the_single_map_puts_them() {
+    let _gpu = gpu_guard();
+    let mut r = match Renderer::new_headless(128, 128) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let mut shot = |cascades: u32, distance: f32, box_z: f32| {
+        let mut world = World::default();
+        world.assets.clear_generation_for_tests();
+        world.scene.background = Color::BLACK;
+        world.scene.ambient = Color::BLACK;
+        world.scene.sun.direction = Vec3::new(0.0, -1.0, 0.0);
+        world.scene.sun.color = Color::WHITE;
+        world.scene.sun.intensity = 1.0;
+        world.render.shadow_cascades = cascades;
+        world.render.shadow_distance = distance;
+        let ground = world.add_mesh(MeshData::plane(400.0, 400.0));
+        world.spawn(ground, Material::color(Color::WHITE));
+        let cube = world.add_mesh(MeshData::cube(4.0));
+        let o = world.spawn(cube, Material::color(Color::WHITE));
+        world.scene[o].transform.position = Vec3::new(0.0, 8.0, box_z);
+        world.scene.camera.position = Vec3::new(0.0, 6.0, box_z + 12.0);
+        world.scene.camera.look_at(Vec3::new(0.0, 0.0, box_z));
+        let image = r.screenshot(&world).expect("screenshot");
+        (image.pixel(64, 64)[0], image.pixel(8, 100)[0])
+    };
+    for (cascades, distance, z) in [(1, 60.0, 0.0), (4, 200.0, 0.0), (3, 300.0, -50.0)] {
+        let (shadow, lit) = shot(cascades, distance, z);
+        assert!(lit > 150 && shadow < 40, "{cascades} cascades, {distance} m: shadow {shadow}, lit {lit}");
+    }
+}

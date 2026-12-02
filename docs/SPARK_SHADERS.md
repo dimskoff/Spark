@@ -55,6 +55,7 @@ frame.sun_dir.xyz, frame.sun_color.rgb, frame.ambient.rgb   // linear
 frame.fog_color.rgb, frame.fog                              // fog: near, far, enabled
 frame.light_count.x, frame.lights[i]                        // Light { position(xyz, w=range), color(rgb, w=1 spot), direction(xyz, w=cos outer), params(x=cos inner, y=shadow cube + 1, 0 = none) }
 frame.shadow_view_proj, frame.shadow                        // sun shadow map: world -> shadow clip; enabled, 1/size, normal offset, distance
+frame.shadow_cascades[i], frame.shadow_splits, frame.shadow_offsets, frame.shadow_count.x   // cascades of it (use sun_shadow())
 frame.light_shadow_view_proj[cube * 6 + face], frame.light_shadow  // light shadow cubes (faces +X -X +Y -Y +Z -Z); enabled, 1/size
 frame.prev_view_proj                                        // view_proj of the previous frame (motion vectors, reprojection)
 frame.sky_top.rgb, frame.sky_bottom.rgb, frame.sky          // sky gradient (linear); enabled, cubemap blend, lighting, cubemap mips

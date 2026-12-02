@@ -81,14 +81,20 @@ impl Renderer {
         let max_dim = self.device.limits().max_texture_dimension_2d;
         let shadow_size = rs.shadow_size.clamp(256, max_dim.min(8192));
         let shadows = rs.shadows && si > 0.0 && rs.shadow_distance > 0.0;
-        if shadows && self.shadow.as_ref().is_none_or(|m| m.size != shadow_size) {
-            self.shadow = Some(shadow_map(&self.device, shadow_size));
+        let cascade_count = if shadows { rs.shadow_cascades.clamp(1, MAX_CASCADES as u32) } else { 1 };
+        if shadows && self.shadow.as_ref().is_none_or(|m| m.size != shadow_size || m.layers.len() as u32 != cascade_count) {
+            self.shadow = Some(shadow_map(&self.device, shadow_size, cascade_count));
+            self.frame_group_stale = true;
         } else if !shadows {
             self.shadow = None;
         }
         let sky = scene.sky;
         let sky_cube = sky.and_then(|s| s.cubemap).map(|c| c.0 as usize).filter(|&c| c < self.cubemaps.len());
-        let key = (self.shadow.as_ref().map(|m| m.size), sky_cube, self.light_shadow.as_ref().map(|m| m.size * 64 + m.layers.len() as u32));
+        let key = (
+            self.shadow.as_ref().map(|m| m.size * 8 + m.layers.len() as u32),
+            sky_cube,
+            self.light_shadow.as_ref().map(|m| m.size * 64 + m.layers.len() as u32),
+        );
         if key != self.frame_group_key || std::mem::take(&mut self.frame_group_stale) {
             let shadow_view = self.shadow.as_ref().map_or(&self.shadow_dummy.view, |m| &m.view);
             let sky_view = sky_cube.map_or(&self.sky_dummy.view, |c| &self.cubemaps[c].view);
@@ -105,8 +111,14 @@ impl Renderer {
             );
             self.frame_group_key = key;
         }
-        let light_vp = if shadows { sun_view_proj(cam, scene.sun.direction, rs.shadow_distance, shadow_size) } else { Mat4::IDENTITY };
-        let texel_world = rs.shadow_distance / shadow_size as f32;
+        let cascades = if shadows {
+            sun_cascades(cam, aspect, scene.sun.direction, rs.shadow_distance, shadow_size, cascade_count as usize)
+        } else {
+            vec![(Mat4::IDENTITY, f32::MAX, 0.0)]
+        };
+        // (view-projection, end, texel) of cascade `i`; the last one stands for those that do not exist.
+        let cascade = |i: usize| cascades[i.min(cascades.len() - 1)];
+        let texel_world = cascades[0].2;
 
         let t = &world.time;
         // Only a new frame moves the history (a screenshot of the same frame keeps it).
@@ -130,7 +142,7 @@ impl Renderer {
             fog,
             light_count: [light_count as u32, 0, 0, 0],
             lights,
-            shadow_view_proj: light_vp.to_cols_array_2d(),
+            shadow_view_proj: cascades[0].0.to_cols_array_2d(),
             shadow: [flag(shadows), 1.0 / shadow_size as f32, texel_world * 1.5, rs.shadow_distance],
             prev_view_proj: self.prev_view_proj.to_cols_array_2d(),
             sky_top: sky.map_or([0.0; 4], |s| s.top.to_linear()),
@@ -146,6 +158,10 @@ impl Renderer {
             },
             light_shadow_view_proj: light_vps,
             light_shadow: [flag(self.light_shadow.is_some()), 1.0 / light_size as f32, flag(rs.light_shadow_soft), 0.0],
+            shadow_cascades: std::array::from_fn(|i| cascade(i).0.to_cols_array_2d()),
+            shadow_splits: std::array::from_fn(|i| cascade(i).1),
+            shadow_offsets: std::array::from_fn(|i| cascade(i).2 * 1.5),
+            shadow_count: [cascades.len() as u32, 0, 0, 0],
         };
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         if !light_render.is_empty() {
@@ -157,7 +173,12 @@ impl Renderer {
             self.queue.write_buffer(&self.light_shadow_buffer, 0, &views);
         }
         if shadows {
-            self.queue.write_buffer(&self.shadow_buffer, 0, bytemuck::bytes_of(&light_vp.to_cols_array_2d()));
+            let stride = self.light_shadow_stride as usize;
+            let mut views = vec![0u8; stride * MAX_CASCADES];
+            for (i, c) in cascades.iter().enumerate() {
+                views[i * stride..i * stride + 64].copy_from_slice(bytemuck::bytes_of(&c.0.to_cols_array_2d()));
+            }
+            self.queue.write_buffer(&self.shadow_buffer, 0, &views);
         }
 
         // Candidates: everything visible in the camera or casting into the shadow map.
@@ -183,7 +204,14 @@ impl Renderer {
             let Some(Some(gpu_mesh)) = self.meshes.get(mesh) else { continue };
             let in_view = !outside_frustum(&(view_proj * model), &bounds);
             let transparent = m.is_transparent();
-            let caster = shadows && m.cast_shadow && !transparent && !outside_frustum(&(light_vp * model), &bounds);
+            let mut caster = 0u8;
+            if shadows && m.cast_shadow && !transparent {
+                for (i, c) in cascades.iter().enumerate() {
+                    if !outside_frustum(&(c.0 * model), &bounds) {
+                        caster |= 1 << i;
+                    }
+                }
+            }
             let scale = model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
             let radius = if bounds.is_empty() { 0.0 } else { (bounds.max - bounds.min).length() * 0.5 * scale };
             let light_caster = m.cast_shadow
@@ -191,7 +219,7 @@ impl Renderer {
                 && light_render.iter().any(|&(_, p, r)| center.distance_squared(p) < (r + radius) * (r + radius));
             if !in_view {
                 stats.culled += 1;
-                if !caster && !light_caster {
+                if caster == 0 && !light_caster {
                     continue;
                 }
             }
@@ -281,8 +309,14 @@ impl Renderer {
             }
         });
         let scene_count = order.len();
-        order.extend((0..cands.len() as u32).filter(|&i| cands[i as usize].caster));
-        order[scene_count..].sort_by_key(|&i| cands[i as usize].mesh);
+        // One run of casters per cascade.
+        let mut cascade_ends = Vec::with_capacity(cascades.len());
+        for i in 0..cascades.len() {
+            let start = order.len();
+            order.extend((0..cands.len() as u32).filter(|&c| cands[c as usize].caster & (1 << i) != 0));
+            order[start..].sort_by_key(|&c| cands[c as usize].mesh);
+            cascade_ends.push(order.len());
+        }
         let sun_end = order.len();
         // One run of casters per light cube to render (objects whose bounding sphere reaches the light). The object
         // carrying the light (a bulb mesh around it) would black the whole cube out, so it never casts for its own.
@@ -312,12 +346,20 @@ impl Renderer {
         light_faces.clear();
         let align = self.object_align as usize;
         let mut owner = 0;
+        let mut cascade_batches = std::mem::take(&mut self.cascade_batches);
+        cascade_batches.clear();
+        cascade_batches.resize(cascades.len(), (0, 0));
+        let mut sun_owner = 0;
         for (slot, &ci) in order.iter().enumerate() {
             let c = &cands[ci as usize];
             let shadow_part = slot >= scene_count;
             let light_part = slot >= sun_end;
             while light_part && slot >= light_ends[owner] {
                 owner += 1;
+            }
+            let sun_part = shadow_part && !light_part;
+            while sun_part && slot >= cascade_ends[sun_owner] {
+                sun_owner += 1;
             }
             if !shadow_part {
                 stats.triangles += c.triangles;
@@ -330,7 +372,9 @@ impl Renderer {
                 &mut batches
             };
             let same = list.last().is_some_and(|b: &Batch3| {
-                (b.count as usize) < MAX_INSTANCES
+                // The first caster of a cascade starts a batch of its own.
+                !(sun_part && cascade_batches[sun_owner].1 == 0)
+                    && (b.count as usize) < MAX_INSTANCES
                     && b.mesh == c.mesh
                     && (!light_part || light_owner.last() == Some(&owner))
                     && (shadow_part
@@ -364,6 +408,11 @@ impl Renderer {
                     offset: scratch.len() as u32,
                     count: 1,
                 });
+                if sun_part {
+                    let n = list.len();
+                    let r = &mut cascade_batches[sun_owner];
+                    *r = if r.0 == r.1 { (n - 1, n) } else { (r.0, n) };
+                }
             }
             scratch.extend_from_slice(bytemuck::bytes_of(&c.uniform));
         }
@@ -384,7 +433,16 @@ impl Renderer {
         }
         self.scratch = scratch;
 
-        self.draw_shadow_passes(encoder, shadows, &shadow_batches, &light_render, &light_batches, &light_owner, &light_faces);
+        self.draw_shadow_passes(
+            encoder,
+            shadows,
+            &shadow_batches,
+            &cascade_batches,
+            &light_render,
+            &light_batches,
+            &light_owner,
+            &light_faces,
+        );
 
         let nearest = rs.filter == TextureFilter::Nearest;
         for b in &batches {
@@ -491,6 +549,7 @@ impl Renderer {
         }
         self.batches = batches;
         self.shadow_batches = shadow_batches;
+        self.cascade_batches = cascade_batches;
         self.light_batches = light_batches;
         self.light_batch_owner = light_owner;
         self.light_batch_faces = light_faces;

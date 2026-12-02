@@ -666,6 +666,7 @@ declare graphics: {
     shadows: boolean,
     shadow_distance: number,
     shadow_size: number,
+    shadow_cascades: number,
     light_shadows: number,
     light_shadow_size: number,
     light_shadow_updates: number,

@@ -45,7 +45,7 @@ pub struct Renderer {
     /// 1x1 white cube bound when the sky has no cubemap.
     pub(crate) sky_dummy: GpuCube,
     pub(crate) cubemaps: Vec<GpuCube>,
-    /// What `frame_bind_group` was built with: shadow map size (None = dummy), sky cubemap, light shadow face size.
+    /// What `frame_bind_group` was built with: shadow map size * 8 + cascades (None = dummy), sky cubemap, light shadow face size.
     pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>),
     /// One-layer map bound when no light casts shadows.
     pub(crate) light_shadow_dummy: LightShadowMap,
@@ -69,7 +69,6 @@ pub struct Renderer {
     pub(crate) sky_pipelines: HashMap<u32, wgpu::RenderPipeline>,
     pub(crate) shadow_buffer: wgpu::Buffer,
     pub(crate) shadow_bind_group: wgpu::BindGroup,
-    pub(crate) shadow_pipeline: wgpu::RenderPipeline,
     pub(crate) depth_resolve_layout: wgpu::BindGroupLayout,
     pub(crate) depth_resolve_layout_p: wgpu::PipelineLayout,
     pub(crate) depth_resolve_shader: wgpu::ShaderModule,
@@ -129,6 +128,8 @@ pub struct Renderer {
     pub(crate) order: Vec<u32>,
     pub(crate) batches: Vec<Batch3>,
     pub(crate) shadow_batches: Vec<Batch3>,
+    /// Which of `shadow_batches` belong to each cascade.
+    pub(crate) cascade_batches: Vec<(usize, usize)>,
     pub(crate) scratch: Vec<u8>,
     pub(crate) world_matrices: Vec<Mat4>,
     pub(crate) world_visible: Vec<bool>,

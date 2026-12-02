@@ -5,7 +5,6 @@ use spark_core::{Mat4, Vec3, Vec4};
 
 use crate::consts::*;
 use crate::culling::*;
-use crate::gpu_util::*;
 use crate::renderer::*;
 use crate::resources::*;
 use crate::uniforms::*;
@@ -177,10 +176,10 @@ pub(crate) fn light_face_view_proj(position: Vec3, range: f32, face: usize) -> M
     proj * spark_core::glam::camera::rh::view::look_to_mat4(position, dir, up)
 }
 
-pub(crate) fn shadow_map(device: &wgpu::Device, size: u32) -> ShadowMap {
+pub(crate) fn shadow_map(device: &wgpu::Device, size: u32, cascades: u32) -> ShadowMap {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("spark shadow map"),
-        size: extent((size, size)),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: cascades },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -188,7 +187,71 @@ pub(crate) fn shadow_map(device: &wgpu::Device, size: u32) -> ShadowMap {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    ShadowMap { size, view: texture.create_view(&Default::default()), _texture: texture }
+    let view =
+        texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    let layers = (0..cascades)
+        .map(|l| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: l,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
+    ShadowMap { size, view, layers, _texture: texture }
+}
+
+/// The cascades of the sun shadow map: (world -> clip, view depth where it ends, texel size in meters), near to far.
+pub(crate) fn sun_cascades(
+    cam: &spark_core::Camera,
+    aspect: f32,
+    sun_dir: Vec3,
+    distance: f32,
+    size: u32,
+    count: usize,
+) -> Vec<(Mat4, f32, f32)> {
+    let distance = distance.max(1.0);
+    if count <= 1 {
+        return vec![(sun_view_proj(cam, sun_dir, distance, size), f32::MAX, distance / size.max(1) as f32)];
+    }
+    let near = cam.near.clamp(0.05, distance * 0.5);
+    let mut start = near;
+    (0..count)
+        .map(|i| {
+            // Between equal and logarithmic slices: equal ones waste the near map, logarithmic ones the far map.
+            let t = (i + 1) as f32 / count as f32;
+            let end = 0.35 * (near + (distance - near) * t) + 0.65 * near * (distance / near).powf(t);
+            let (vp, texel) = cascade_view_proj(cam, aspect, sun_dir, start, end, size);
+            start = end;
+            (vp, end, texel)
+        })
+        .collect()
+}
+
+/// Orthographic sun view around one slice of the camera frustum. Fitted to a sphere and snapped to texels: turning and
+/// moving the camera does not make shadow edges crawl.
+fn cascade_view_proj(cam: &spark_core::Camera, aspect: f32, sun_dir: Vec3, near: f32, far: f32, size: u32) -> (Mat4, f32) {
+    // Half height of the frustum at a depth.
+    let half = |d: f32| match cam.ortho {
+        Some(h) => h * 0.5,
+        None => (cam.fov.clamp(1.0, 179.0).to_radians() * 0.5).tan() * d,
+    };
+    let corner = |d: f32| half(d) * (1.0 + aspect * aspect).sqrt();
+    // The center of the smallest sphere around both ends lies on the axis; past the far end it stays there.
+    let (a, b) = (corner(near), corner(far));
+    let mid = ((b * b - a * a) / (2.0 * (far - near).max(1e-3)) + (near + far) * 0.5).clamp(near, far);
+    let r = ((far - mid).hypot(b)).max((mid - near).hypot(a));
+    let r = (r * 16.0).ceil() / 16.0;
+    let center = cam.position + cam.forward() * mid;
+    let dir = sun_dir.normalize_or(Vec3::NEG_Y);
+    let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+    let view = spark_core::glam::camera::rh::view::look_to_mat4(Vec3::ZERO, dir, up);
+    let c = view.transform_point3(center);
+    let texel = 2.0 * r / size.max(1) as f32;
+    let (cx, cy) = ((c.x / texel).floor() * texel, (c.y / texel).floor() * texel);
+    let proj = spark_core::glam::camera::rh::proj::directx::orthographic(cx - r, cx + r, cy - r, cy + r, -c.z - r - 100.0, -c.z + r);
+    (proj * view, texel)
 }
 
 /// Orthographic sun view around the camera, snapped to shadow texels so edges don't shimmer.
@@ -214,18 +277,20 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         shadows: bool,
         shadow_batches: &[Batch3],
+        cascade_batches: &[(usize, usize)],
         light_render: &[(usize, Vec3, f32)],
         light_batches: &[Batch3],
         light_owner: &[usize],
         light_faces: &[u8],
     ) {
-        // Shadow pass.
-        if let Some(map) = self.shadow.as_ref().filter(|_| shadows) {
+        // Sun shadow passes, one per cascade.
+        for (cascade, &(start, end)) in cascade_batches.iter().enumerate() {
+            let Some(map) = self.shadow.as_ref().filter(|_| shadows) else { break };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("spark shadow"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &map.view,
+                    view: &map.layers[cascade],
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
@@ -233,9 +298,9 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.shadow_pipeline);
-            pass.set_bind_group(0, &self.shadow_bind_group, &[]);
-            for b in shadow_batches {
+            pass.set_pipeline(&self.light_shadow_pipeline);
+            pass.set_bind_group(0, &self.shadow_bind_group, &[(cascade as u64 * self.light_shadow_stride) as u32]);
+            for b in &shadow_batches[start..end] {
                 pass.set_bind_group(1, &self.object_bind_group, &[b.offset]);
                 let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));

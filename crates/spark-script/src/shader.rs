@@ -278,6 +278,13 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("shadow_cascades", |lua, _| with(lua, |w| Ok(w.render.shadow_cascades)));
+        f.add_field_method_set("shadow_cascades", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.shadow_cascades = v.clamp(1.0, 4.0) as u32;
+                Ok(())
+            })
+        });
         f.add_field_method_get("shadow_size", |lua, _| with(lua, |w| Ok(w.render.shadow_size)));
         f.add_field_method_set("shadow_size", |lua, _, Num(v): Num| {
             with(lua, |w| {

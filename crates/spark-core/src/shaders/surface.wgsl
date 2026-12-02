@@ -13,7 +13,7 @@ struct Object {
 @group(1) @binding(0) var<uniform> spark_objects: array<Object, 64>;
 var<private> object: Object;
 // Sun shadow map (see `sun_shadow`).
-@group(0) @binding(1) var spark_shadow_map: texture_depth_2d;
+@group(0) @binding(1) var spark_shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var spark_shadow_sampler: sampler_comparison;
 // Shadow cubes of point / spot lights with `shadows = true`, six layers per light (see `light_shadow`).
 @group(0) @binding(5) var spark_light_shadow_map: texture_depth_2d_array;
@@ -69,7 +69,16 @@ fn sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
         return 1.0;
     }
     let n = normalize(normal);
-    let p = frame.shadow_view_proj * vec4<f32>(world_pos + n * frame.shadow.z, 1.0);
+    var layer = 0u;
+    if (frame.shadow_count.x > 1u) {
+        let depth = -(frame.view * vec4<f32>(world_pos, 1.0)).z;
+        for (var i = 0u; i + 1u < frame.shadow_count.x; i = i + 1u) {
+            if (depth > frame.shadow_splits[i]) {
+                layer = i + 1u;
+            }
+        }
+    }
+    let p = frame.shadow_cascades[layer] * vec4<f32>(world_pos + n * frame.shadow_offsets[layer], 1.0);
     let c = p.xyz / p.w;
     let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
     if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0 || c.z >= 1.0) {
@@ -79,7 +88,7 @@ fn sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     for (var y = -1; y <= 1; y = y + 1) {
         for (var x = -1; x <= 1; x = x + 1) {
             let o = vec2<f32>(f32(x), f32(y)) * frame.shadow.y;
-            sum = sum + textureSampleCompareLevel(spark_shadow_map, spark_shadow_sampler, uv + o, c.z - 0.0003);
+            sum = sum + textureSampleCompareLevel(spark_shadow_map, spark_shadow_sampler, uv + o, layer, c.z - 0.0003);
         }
     }
     let fade = smoothstep(frame.shadow.w * 0.8, frame.shadow.w, distance(world_pos, frame.camera_pos.xyz));

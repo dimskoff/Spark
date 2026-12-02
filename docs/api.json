@@ -2529,6 +2529,13 @@
         },
         {
           "Field": {
+            "name": "shadow_cascades",
+            "ty": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
             "name": "light_shadows",
             "ty": "number",
             "doc": ""

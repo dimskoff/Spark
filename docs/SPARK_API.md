@@ -605,7 +605,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.height` (nil or pixels), `graphics.scale` (0.05..2, multiplies the internal resolution), `graphics.upscale`, `graphics.filter`
 - `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)
 - `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
-  `graphics.shadow_size` (shadow map pixels, default 2048) - sun shadows; `obj.cast_shadow = false` per object
+  `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
+  ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
 - `graphics.light_shadows` (0..8, default 8: how many `shadows = true` lights get a shadow cube, the nearest first; 0 = off),
   `graphics.light_shadow_size` (pixels per cube face, 64..2048, default 512), `graphics.light_shadow_updates` (how many cubes of
   lights that did not move are re-drawn per frame, round robin; 0 = all, default). A new or moved light is always re-drawn

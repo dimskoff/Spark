@@ -337,6 +337,7 @@ graphics.msaa: number
 graphics.shadows: boolean
 graphics.shadow_distance: number
 graphics.shadow_size: number
+graphics.shadow_cascades: number
 graphics.light_shadows: number
 graphics.light_shadow_size: number
 graphics.light_shadow_updates: number
