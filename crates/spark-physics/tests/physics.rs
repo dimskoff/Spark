@@ -240,3 +240,30 @@ fn a_mirrored_mesh_collides_where_it_is_drawn() {
     let down = |x: f32| world.physics.raycast(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 100.0, None);
     assert!(down(-3.0).is_some() && down(3.0).is_none());
 }
+
+/// Measured, not asserted: `cargo test -p spark-physics --release -- --ignored --nocapture ten_thousand`.
+#[test]
+#[ignore = "a measurement"]
+fn ten_thousand_bodies() {
+    let mut world = setup();
+    let plane = world.add_mesh(MeshData::plane(200.0, 200.0));
+    let ground = world.spawn(plane, Material::default());
+    world.scene[ground].body = Some(Body::fixed());
+    let cube = world.add_mesh(MeshData::cube(0.5));
+    for i in 0..10_000u32 {
+        let id = world.spawn(cube, Material::default());
+        world.scene[id].transform.position = Vec3::new((i % 100) as f32 - 50.0, 0.3, (i / 100) as f32 - 50.0);
+        world.scene[id].body = Some(Body::dynamic());
+    }
+    let mut step = |label: &str, frames: u32| {
+        let start = std::time::Instant::now();
+        for _ in 0..frames {
+            run_frame(&mut Nothing, &mut world, 1.0 / 60.0);
+        }
+        println!("{label}: {:.2} ms per frame", start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames));
+    };
+    step("first frame", 1);
+    step("settling", 60);
+    step("resting", 300);
+    step("asleep", 120);
+}
