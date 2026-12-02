@@ -18,7 +18,7 @@ use glam::{Affine2, Vec2};
 use crate::assets::TextureId;
 use crate::canvas::{Align, Canvas, Layer, SpriteParams, TextParams};
 use crate::color::Color;
-use crate::input::{Input, MouseButton};
+use crate::input::{Input, Key, MouseButton, PadAxis, PadButton};
 
 /// Rectangle in virtual pixels (origin top-left, Y down).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -65,6 +65,8 @@ pub struct UiStyle {
     pub fill_hover: Color,
     pub check: Color,
     pub text: Color,
+    /// Frame around the focused widget (keyboard / gamepad) and the text cursor.
+    pub focus: Color,
     /// Largest text size of button labels (smaller buttons get smaller text).
     pub button_text_size: f32,
 }
@@ -82,6 +84,7 @@ impl Default for UiStyle {
             fill_hover: Color::rgb(0.35, 0.55, 0.95),
             check: Color::rgb(0.35, 0.8, 0.45),
             text: Color::WHITE,
+            focus: Color::rgb(1.0, 0.85, 0.35),
             button_text_size: 18.0,
         }
     }
@@ -104,9 +107,69 @@ pub struct Ui {
     pub mouse_pressed: bool,
     /// Canvas size in virtual pixels.
     pub screen_size: Vec2,
+    /// Widget that gets the keyboard: the text field being edited, or the one picked with arrows / d-pad.
+    pub focus: Option<u64>,
+    /// Arrows, Tab and the d-pad / left stick move the focus between widgets; Enter or pad A presses the focused one.
+    pub navigation: bool,
+    /// What the keyboard and pads did this frame.
+    keys: Keys,
+    /// Focusable widgets drawn this frame, in order, and those of the previous frame.
+    focusable: Vec<(u64, Rect)>,
+    focusable_prev: Vec<(u64, Rect)>,
+    /// The focus moved by itself this frame (a scroll area brings it into view).
+    focus_moved: bool,
+    /// The text field that had the focus when it was last drawn.
+    editing: Option<u64>,
+    /// Text cursor (characters) of the focused field.
+    caret: usize,
+    /// Scroll areas: offset by id; the ones being drawn now.
+    scroll: std::collections::HashMap<u64, f32>,
+    scrolling: Vec<ScrollArea>,
+    /// The stick was pushed last frame (a push moves the focus once).
+    stick: Vec2,
+    wheel: f32,
     /// The cursor is over a widget or panel drawn this frame / the previous frame.
     over: bool,
     over_prev: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Keys {
+    text: String,
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+    home: bool,
+    end: bool,
+    backspace: bool,
+    delete: bool,
+    tab: bool,
+    shift: bool,
+    /// Enter or pad A.
+    accept: bool,
+    /// Escape or pad B.
+    cancel: bool,
+}
+
+/// A scroll area between `begin_scroll` and `end_scroll`.
+#[derive(Clone, Debug)]
+struct ScrollArea {
+    id: u64,
+    rect: Rect,
+    content: f32,
+    clip: Option<[f32; 4]>,
+    /// Widgets drawn before it.
+    first: usize,
+}
+
+/// Result of [`Ui::text_field`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextEdit {
+    /// The text after this frame's typing, if it changed.
+    pub changed: Option<String>,
+    /// Enter was pressed in it.
+    pub submitted: bool,
 }
 
 /// Puts the canvas on the UI layer without a transform for the widget and restores it afterwards,
@@ -132,6 +195,32 @@ impl Ui {
         self.mouse_pos = canvas.to_virtual(input.mouse_position);
         self.mouse_down = input.mouse_down(MouseButton::Left);
         self.mouse_pressed = input.mouse_pressed(MouseButton::Left);
+        self.keys = Keys::read(input);
+        let stick = input.pads.iter().map(|p| Vec2::new(p.axis(PadAxis::LeftX), p.axis(PadAxis::LeftY))).find(|s| s.length() > 0.6);
+        let stick = stick.unwrap_or(Vec2::ZERO);
+        if stick != Vec2::ZERO && self.stick == Vec2::ZERO {
+            if stick.x.abs() > stick.y.abs() {
+                (self.keys.left, self.keys.right) = (stick.x < 0.0, stick.x > 0.0);
+            } else {
+                (self.keys.down, self.keys.up) = (stick.y < 0.0, stick.y > 0.0);
+            }
+        }
+        self.stick = stick;
+        self.wheel = input.wheel;
+        self.focusable_prev = std::mem::take(&mut self.focusable);
+        self.focus_moved = false;
+        self.scrolling.clear();
+        if self.focus.is_some_and(|f| !self.focusable_prev.iter().any(|(id, _)| *id == f)) {
+            // The focused widget is gone.
+            self.focus = None;
+        }
+        if self.mouse_pressed {
+            // A click elsewhere takes the focus away; the widget under the cursor takes it when it is drawn.
+            self.focus = None;
+        }
+        if self.navigation {
+            self.move_focus();
+        }
         self.hot = None;
         self.over_prev = self.over;
         self.over = false;
@@ -152,8 +241,54 @@ impl Ui {
         self.over || self.over_prev
     }
 
+    /// Picks the next focused widget from the arrows / d-pad / Tab.
+    fn move_focus(&mut self) {
+        let k = &self.keys;
+        let list = &self.focusable_prev;
+        // Left / right belong to the text field, arrows with Shift to a slider.
+        let side = if self.focus.is_some() && self.editing == self.focus { 0.0 } else { f32::from(k.right) - f32::from(k.left) };
+        let dir = if k.shift { Vec2::ZERO } else { Vec2::new(side, f32::from(k.down) - f32::from(k.up)) };
+        if list.is_empty() || (dir == Vec2::ZERO && !k.tab) {
+            return;
+        }
+        let at = self.focus.and_then(|f| list.iter().position(|(id, _)| *id == f));
+        let next = match at {
+            None => Some(0),
+            Some(i) if k.tab => Some(if k.shift { (i + list.len() - 1) % list.len() } else { (i + 1) % list.len() }),
+            Some(i) => {
+                let from = list[i].1.center();
+                let score = |r: &Rect| {
+                    let to = r.center() - from;
+                    let along = to.dot(dir);
+                    // Sideways distance counts more, so rows and columns are followed.
+                    (along > 0.5).then(|| along + to.perp_dot(dir).abs() * 3.0)
+                };
+                let scored = list.iter().enumerate().filter_map(|(j, (_, r))| score(r).map(|s| (j, s)));
+                scored.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(j, _)| j)
+            }
+        };
+        if let Some(j) = next {
+            self.focus = Some(list[j].0);
+            self.focus_moved = true;
+            self.caret = usize::MAX;
+        }
+    }
+
+    /// Registers a focusable widget. Returns (focused, accepted by Enter / pad A).
+    fn focusable(&mut self, canvas: &mut Canvas, id: u64, rect: Rect) -> (bool, bool) {
+        self.focusable.push((id, rect));
+        let focused = self.focus == Some(id);
+        if focused && self.navigation {
+            let color = self.style.focus;
+            let grow = Vec2::splat(3.0);
+            on_ui_layer(canvas, |c| c.rect_line(rect.pos() - grow, rect.size() + grow * 2.0, 2.0, color, Align::TOP_LEFT));
+        }
+        (focused, focused && self.navigation && self.keys.accept)
+    }
+
     fn hover(&mut self, id: Option<u64>, rect: Rect) -> bool {
-        let hovered = rect.contains(self.mouse_pos);
+        let in_areas = self.scrolling.iter().all(|a| a.rect.contains(self.mouse_pos));
+        let hovered = in_areas && rect.contains(self.mouse_pos);
         if hovered {
             self.over = true;
             if id.is_some() {
@@ -193,7 +328,8 @@ impl Ui {
     /// Button with a centered label. Returns true when clicked (pressed and released over it).
     pub fn button(&mut self, canvas: &mut Canvas, id: u64, rect: Rect, text: &str) -> bool {
         let hovered = self.hover(Some(id), rect);
-        let clicked = self.click(id, hovered);
+        let (_, accepted) = self.focusable(canvas, id, rect);
+        let clicked = self.click(id, hovered) || accepted;
         let s = &self.style;
         let color = if self.active == Some(id) {
             s.widget_pressed
@@ -236,9 +372,19 @@ impl Ui {
             self.active = Some(id);
         }
         let dragging = self.active == Some(id) && self.mouse_down;
+        let (focused, _) = self.focusable(canvas, id, rect);
         let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
         let mut shown = value.clamp(lo, hi);
         let mut changed = None;
+        if focused && self.navigation && self.keys.shift && (self.keys.left || self.keys.right) {
+            // Shift + arrows: a twentieth of the range.
+            let step = (max - min) / 20.0 * if self.keys.right { 1.0 } else { -1.0 };
+            let v = (shown + step).clamp(lo, hi);
+            if v != value {
+                changed = Some(v);
+            }
+            shown = v;
+        }
         if dragging {
             let t = if rect.w > 0.0 { ((self.mouse_pos.x - rect.x) / rect.w).clamp(0.0, 1.0) } else { 0.0 };
             let v = min + t * (max - min);
@@ -268,7 +414,8 @@ impl Ui {
     /// Checkbox. Returns `Some(new state)` when clicked, `None` otherwise.
     pub fn checkbox(&mut self, canvas: &mut Canvas, id: u64, rect: Rect, checked: bool) -> Option<bool> {
         let hovered = self.hover(Some(id), rect);
-        let toggled = self.click(id, hovered);
+        let (_, accepted) = self.focusable(canvas, id, rect);
+        let toggled = self.click(id, hovered) || accepted;
         let shown = checked != toggled;
         let s = &self.style;
         let (bg, border, check) = (if hovered { s.widget_hover } else { s.widget }, s.border, s.check);
@@ -284,6 +431,145 @@ impl Ui {
         toggled.then_some(shown)
     }
 
+    /// One-line text field. Click it (or move the focus to it) and type; `max` characters at most.
+    pub fn text_field(&mut self, canvas: &mut Canvas, id: u64, rect: Rect, text: &str, hint: &str, max: usize) -> TextEdit {
+        let hovered = self.hover(Some(id), rect);
+        if self.mouse_pressed && hovered && self.active.is_none() {
+            self.active = Some(id);
+            self.focus = Some(id);
+        }
+        let (focused, _) = self.focusable(canvas, id, rect);
+        let size = (rect.h * 0.5).clamp(8.0, 28.0);
+        let params = TextParams { size, color: self.style.text, align: Align { x: 0.0, y: 0.5 }, ..Default::default() };
+        let pad = size * 0.4;
+        let mut out = TextEdit::default();
+        let mut chars: Vec<char> = text.chars().collect();
+        if focused {
+            self.editing = Some(id);
+            let k = std::mem::take(&mut self.keys);
+            if self.mouse_pressed && hovered {
+                // The gap nearest to the cursor.
+                let x = self.mouse_pos.x - rect.x - pad;
+                let width = |canvas: &mut Canvas, n: usize| canvas.measure_text(&chars[..n].iter().collect::<String>(), &params).x;
+                self.caret =
+                    (0..=chars.len()).map(|n| (n, (width(canvas, n) - x).abs())).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(n, _)| n);
+            }
+            self.caret = self.caret.min(chars.len());
+            let before = chars.len();
+            let mut edited = false;
+            if k.backspace && self.caret > 0 {
+                self.caret -= 1;
+                chars.remove(self.caret);
+                edited = true;
+            }
+            if k.delete && self.caret < chars.len() {
+                chars.remove(self.caret);
+                edited = true;
+            }
+            for ch in k.text.chars() {
+                if chars.len() < max {
+                    chars.insert(self.caret, ch);
+                    self.caret += 1;
+                    edited = true;
+                }
+            }
+            if !self.focus_moved {
+                self.caret = match () {
+                    _ if k.home => 0,
+                    _ if k.end => chars.len(),
+                    _ if k.left => self.caret.saturating_sub(1),
+                    _ if k.right => (self.caret + 1).min(chars.len()),
+                    _ => self.caret,
+                };
+            }
+            if edited || chars.len() != before {
+                out.changed = Some(chars.iter().collect());
+            }
+            out.submitted = k.accept;
+            if k.cancel {
+                self.focus = None;
+            }
+        }
+        let shown: String = chars.iter().collect();
+        let caret = focused.then(|| {
+            let before: String = chars[..self.caret.min(chars.len())].iter().collect();
+            canvas.measure_text(&before, &params).x
+        });
+        // A long text scrolls so that the cursor stays visible.
+        let shift = caret.map_or(0.0, |x| (x - (rect.w - pad * 2.0)).max(0.0));
+        let s = &self.style;
+        let (bg, border, focus) = (s.track, if focused { s.focus } else { s.border }, s.focus);
+        let hint_color = Color::rgba(s.text.r, s.text.g, s.text.b, 0.4);
+        on_ui_layer(canvas, |c| {
+            c.rect(rect.pos(), rect.size(), bg, Align::TOP_LEFT);
+            c.rect_line(rect.pos(), rect.size(), 1.0, border, Align::TOP_LEFT);
+            let old = c.clip();
+            c.set_clip(Some(intersect(old, rect)));
+            let at = Vec2::new(rect.x + pad - shift, rect.center().y);
+            if shown.is_empty() && !focused {
+                c.text(hint, at, &TextParams { color: hint_color, ..params });
+            } else {
+                c.text(&shown, at, &params);
+            }
+            if let Some(x) = caret {
+                c.rect(Vec2::new(at.x + x, at.y), Vec2::new(1.5, size * 1.2), focus, Align::CENTER);
+            }
+            c.set_clip(old);
+        });
+        out
+    }
+
+    /// Starts an area of `rect` that shows a part of `content` pixels of height. Draw its widgets at
+    /// `y - offset` (the returned number) and call [`Ui::end_scroll`]. The wheel scrolls it.
+    pub fn begin_scroll(&mut self, canvas: &mut Canvas, id: u64, rect: Rect, content: f32) -> f32 {
+        let hovered = self.hover(None, rect);
+        let max = (content - rect.h).max(0.0);
+        let mut offset = self.scroll.get(&id).copied().unwrap_or(0.0);
+        if hovered && self.wheel != 0.0 {
+            offset -= self.wheel * 40.0;
+            self.wheel = 0.0;
+        }
+        offset = offset.clamp(0.0, max);
+        self.scroll.insert(id, offset);
+        let clip = canvas.clip();
+        canvas.set_clip(Some(intersect(clip, rect)));
+        self.scrolling.push(ScrollArea { id, rect, content, clip, first: self.focusable.len() });
+        offset
+    }
+
+    /// Ends the innermost scroll area. False if there is none.
+    pub fn end_scroll(&mut self, canvas: &mut Canvas) -> bool {
+        let Some(a) = self.scrolling.pop() else { return false };
+        canvas.set_clip(a.clip);
+        let max = (a.content - a.rect.h).max(0.0);
+        let mut offset = self.scroll.get(&a.id).copied().unwrap_or(0.0);
+        // A focus moved by keys or pad is scrolled into view.
+        let focused = self.focusable[a.first.min(self.focusable.len())..].iter().find(|(id, _)| Some(*id) == self.focus);
+        if self.focus_moved
+            && let Some((_, r)) = focused
+        {
+            let (top, bottom) = (a.rect.y, a.rect.y + a.rect.h);
+            if r.y < top {
+                offset -= top - r.y;
+            } else if r.y + r.h > bottom {
+                offset += r.y + r.h - bottom;
+            }
+            offset = offset.clamp(0.0, max);
+            self.scroll.insert(a.id, offset);
+        }
+        if max > 0.0 {
+            let h = (a.rect.h * a.rect.h / a.content).max(12.0).min(a.rect.h);
+            let y = a.rect.y + (a.rect.h - h) * offset / max;
+            let (track, knob) = (self.style.track, self.style.widget_hover);
+            on_ui_layer(canvas, |c| {
+                let x = a.rect.x + a.rect.w - 6.0;
+                c.rect(Vec2::new(x, a.rect.y), Vec2::new(6.0, a.rect.h), track, Align::TOP_LEFT);
+                c.rect(Vec2::new(x, y), Vec2::new(6.0, h), knob, Align::TOP_LEFT);
+            });
+        }
+        true
+    }
+
     /// Progress bar, `progress` 0..1 (clamped).
     pub fn progress(&mut self, canvas: &mut Canvas, rect: Rect, progress: f32, color: Color) {
         let fill = rect.w * progress.clamp(0.0, 1.0);
@@ -296,9 +582,207 @@ impl Ui {
     }
 }
 
+impl Keys {
+    fn read(input: &Input) -> Self {
+        let pad = |b: PadButton| input.pads.iter().any(|p| p.pressed(b));
+        let key = |k: Key| input.repeated(k);
+        Self {
+            text: input.text().to_string(),
+            left: key(Key::Left) || pad(PadButton::Left),
+            right: key(Key::Right) || pad(PadButton::Right),
+            up: key(Key::Up) || pad(PadButton::Up),
+            down: key(Key::Down) || pad(PadButton::Down),
+            home: key(Key::Home),
+            end: key(Key::End),
+            backspace: key(Key::Backspace),
+            delete: key(Key::Delete),
+            tab: key(Key::Tab),
+            shift: input.down(Key::LShift) || input.down(Key::RShift),
+            accept: input.pressed(Key::Enter) || pad(PadButton::A),
+            cancel: input.pressed(Key::Escape) || pad(PadButton::B),
+        }
+    }
+}
+
+fn intersect(clip: Option<[f32; 4]>, r: Rect) -> [f32; 4] {
+    let [l, t, right, b] = clip.unwrap_or([f32::MIN, f32::MIN, f32::MAX, f32::MAX]);
+    [l.max(r.x), t.max(r.y), right.min(r.x + r.w), b.min(r.y + r.h)]
+}
+
+/// Splits `rect` into cells along one axis: `sizes` in pixels, or negative for a share of what is left
+/// (`-1.0`, `-2.0` = twice as much). `gap` is the space between cells.
+pub fn split(rect: Rect, vertical: bool, sizes: &[f32], gap: f32) -> Vec<Rect> {
+    let total = if vertical { rect.h } else { rect.w };
+    let fixed: f32 = sizes.iter().filter(|s| **s >= 0.0).sum::<f32>() + gap * sizes.len().saturating_sub(1) as f32;
+    let shares: f32 = sizes.iter().filter(|s| **s < 0.0).map(|s| -s).sum();
+    let unit = if shares > 0.0 { (total - fixed).max(0.0) / shares } else { 0.0 };
+    let mut at = 0.0;
+    sizes
+        .iter()
+        .map(|s| {
+            let size = if *s >= 0.0 { *s } else { -s * unit };
+            let cell = if vertical { Rect::new(rect.x, rect.y + at, rect.w, size) } else { Rect::new(rect.x + at, rect.y, size, rect.h) };
+            at += size + gap;
+            cell
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One frame with keys going down (released at once).
+    fn key_frame(ui: &mut Ui, c: &Canvas, input: &mut Input, keys: &[Key], text: &str) {
+        ui.end();
+        input.end_frame();
+        for k in keys {
+            input.key_event(*k, true);
+        }
+        input.text_event(text);
+        ui.begin(c, input);
+        for k in keys {
+            input.key_event(*k, false);
+        }
+    }
+
+    #[test]
+    fn text_field_edits_at_the_caret() {
+        let mut c = canvas();
+        let (mut ui, mut input) = (Ui::new(), Input::default());
+        let r = Rect::new(100.0, 100.0, 200.0, 30.0);
+        let mut text = String::from("ab");
+        let mut step = |ui: &mut Ui, text: &mut String| {
+            let e = ui.text_field(&mut c, 1, r, text, "name", 4);
+            if let Some(t) = e.changed {
+                *text = t;
+            }
+            e.submitted
+        };
+        let at = canvas();
+        // Not focused: typing goes elsewhere.
+        key_frame(&mut ui, &at, &mut input, &[], "x");
+        step(&mut ui, &mut text);
+        assert_eq!(text, "ab");
+        // A click on the right end puts the caret behind the text.
+        frame(&mut ui, &at, &mut input, Vec2::new(290.0, 115.0), true);
+        step(&mut ui, &mut text);
+        assert_eq!(ui.focus, Some(1));
+        frame(&mut ui, &at, &mut input, Vec2::new(290.0, 115.0), false);
+        step(&mut ui, &mut text);
+        for (keys, typed, want) in [
+            (&[][..], "c", "abc"),
+            (&[Key::Left][..], "", "abc"),
+            (&[][..], "й", "abйc"),
+            (&[][..], "z", "abйc"), // 4 characters at most
+            (&[Key::Backspace][..], "", "abc"),
+            (&[Key::Home][..], "", "abc"),
+            (&[Key::Delete][..], "", "bc"),
+            (&[Key::End][..], "", "bc"),
+            (&[Key::Backspace][..], "", "b"),
+        ] {
+            key_frame(&mut ui, &at, &mut input, keys, typed);
+            step(&mut ui, &mut text);
+            assert_eq!(text, want);
+        }
+        key_frame(&mut ui, &at, &mut input, &[Key::Enter], "");
+        assert!(step(&mut ui, &mut text));
+        key_frame(&mut ui, &at, &mut input, &[Key::Escape], "");
+        step(&mut ui, &mut text);
+        assert_eq!(ui.focus, None);
+    }
+
+    #[test]
+    fn arrows_tab_and_accept_drive_the_focus() {
+        let mut c = canvas();
+        let (mut ui, mut input) = (Ui { navigation: true, ..Ui::new() }, Input::default());
+        // 1 2
+        // 3
+        let rects = [Rect::new(0.0, 0.0, 50.0, 20.0), Rect::new(100.0, 0.0, 50.0, 20.0), Rect::new(0.0, 50.0, 50.0, 20.0)];
+        let at = canvas();
+        let mut draw = |ui: &mut Ui| rects.iter().enumerate().map(|(i, r)| ui.button(&mut c, i as u64 + 1, *r, "x")).collect::<Vec<_>>();
+        input.mouse_moved(Vec2::new(900.0, 900.0));
+        ui.begin(&at, &input);
+        draw(&mut ui);
+        for (key, want) in [(Key::Down, 1), (Key::Right, 2), (Key::Right, 2), (Key::Left, 1), (Key::Down, 3), (Key::Up, 1), (Key::Tab, 2)] {
+            key_frame(&mut ui, &at, &mut input, &[key], "");
+            draw(&mut ui);
+            assert_eq!(ui.focus, Some(want), "{key:?}");
+        }
+        key_frame(&mut ui, &at, &mut input, &[Key::Enter], "");
+        assert_eq!(draw(&mut ui), [false, true, false]);
+        // A gamepad does the same.
+        input.pad_connected(1, "pad");
+        key_frame(&mut ui, &at, &mut input, &[], "");
+        draw(&mut ui);
+        input.end_frame();
+        ui.end();
+        input.pad_axis_event(1, PadAxis::LeftX, -1.0);
+        ui.begin(&at, &input);
+        draw(&mut ui);
+        assert_eq!(ui.focus, Some(1));
+        ui.end();
+        input.end_frame();
+        ui.begin(&at, &input);
+        draw(&mut ui);
+        assert_eq!(ui.focus, Some(1), "a held stick moves once");
+        input.pad_button_event(1, PadButton::A, true);
+        ui.end();
+        ui.begin(&at, &input);
+        assert!(draw(&mut ui)[0]);
+        // Without navigation, keys stay the game's.
+        ui.navigation = false;
+        key_frame(&mut ui, &at, &mut input, &[Key::Enter], "");
+        assert_eq!(draw(&mut ui), [false; 3]);
+    }
+
+    #[test]
+    fn scroll_area_moves_clips_and_follows_the_focus() {
+        let mut c = canvas();
+        let (mut ui, mut input) = (Ui { navigation: true, ..Ui::new() }, Input::default());
+        let area = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let at = canvas();
+        let mut draw = |ui: &mut Ui| {
+            let offset = ui.begin_scroll(&mut c, 9, area, 200.0);
+            let mut hit = None;
+            for i in 0..4 {
+                let r = Rect::new(0.0, i as f32 * 50.0 - offset, 90.0, 40.0);
+                if ui.button(&mut c, i + 1, r, "b") {
+                    hit = Some(i);
+                }
+            }
+            assert!(ui.end_scroll(&mut c));
+            assert_eq!(c.clip(), None);
+            (offset, hit)
+        };
+        input.mouse_moved(Vec2::new(10.0, 10.0));
+        input.wheel_event(-1.0);
+        ui.begin(&at, &input);
+        assert_eq!(draw(&mut ui).0, 40.0);
+        input.wheel_event(-100.0);
+        ui.end();
+        ui.begin(&at, &input);
+        assert_eq!(draw(&mut ui).0, 150.0, "no further than the content");
+        // A button outside of the area is not hovered although its rectangle is under the mouse.
+        frame(&mut ui, &at, &mut input, Vec2::new(10.0, 70.0), false);
+        draw(&mut ui);
+        assert_eq!(ui.hot, None);
+        // The focus goes to the first button: scrolled back to the top.
+        key_frame(&mut ui, &at, &mut input, &[Key::Down], "");
+        draw(&mut ui);
+        key_frame(&mut ui, &at, &mut input, &[], "");
+        assert_eq!((ui.focus, draw(&mut ui).0), (Some(1), 0.0));
+        let mut c = canvas();
+        assert!(!ui.end_scroll(&mut c), "nothing to end");
+    }
+
+    #[test]
+    fn split_fills_the_rest() {
+        let cells = split(Rect::new(10.0, 10.0, 100.0, 220.0), true, &[40.0, -1.0, -3.0], 10.0);
+        let ys: Vec<(f32, f32)> = cells.iter().map(|c| (c.y, c.h)).collect();
+        assert_eq!(ys, [(10.0, 40.0), (60.0, 40.0), (110.0, 120.0)]);
+        assert_eq!(split(Rect::new(0.0, 0.0, 10.0, 5.0), false, &[20.0, -1.0], 0.0)[1].w, 0.0);
+    }
 
     /// 1920x1080 window: scale 1.5, virtual 1280x720.
     fn canvas() -> Canvas {

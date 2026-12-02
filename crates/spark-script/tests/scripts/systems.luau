@@ -50,7 +50,26 @@ local function check_snapshot()
     expect(find("box") ~= nil, "and leaves the scene")
 end
 
+local function check_ui()
+    local text, done = ui.text_field("name", 10, 10, 100, 20, "abc", { hint = "Name", max = 5 })
+    expect(text == "abc" and not done, "text field returns its text")
+    expect(not ui.focused(), "nothing focused")
+    local top
+    ui.scroll("list", 0, 0, 100, 50, 300, function(t)
+        top = t
+        ui.button("in", 0, t, 50, 20, "x")
+    end)
+    expect(top == 0, "scroll starts at the top")
+    expect(not pcall(ui.scroll, "list", 0, 0, 100, 50, 300, function() error("boom") end), "errors come out")
+    local cells = ui.split(0, 0, 100, 30, "row", { 20, "*", "3*" }, 0)
+    expect(#cells == 3 and cells[2].x == 20 and cells[2].w == 20 and cells[3].w == 60, "split")
+    expect(not pcall(ui.split, 0, 0, 1, 1, "row", { "x" }), "bad size")
+    expect(ui.navigation() == false and ui.navigation(true) == true, "navigation")
+    ui.navigation(false)
+end
+
 function start()
+    check_ui()
     check_actions()
     check_locale()
     check_snapshot()

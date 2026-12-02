@@ -51,6 +51,7 @@ read the entries below for your old version and the new one, fix the code, then 
   (`layers`, `sensors`). Scenes with many resting bodies cost less per step.
 - **Input actions:** `input.bind`, `input.action` / `action_pressed` / `action_released` / `strength` / `axis`, `input.bindings` and
   `input.captured` for controls menus.
+- **UI:** text fields, scroll areas, `ui.split` layout, keyboard and gamepad focus (`ui.navigation`).
 - **Localization:** `locale.load` (CSV, JSON), `tr(key, params)` with plural forms and fallback languages.
 - **Saved games:** `scene.snapshot()` / `scene.restore(text)` keep a whole scene in `save`.
 - **Cascaded sun shadows:** `graphics.shadow_cascades` (1..4, default 1).

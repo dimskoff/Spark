@@ -799,6 +799,16 @@ declare ui: {
     label: (x: number, y: number, text: string, size: number?, color: ColorLike?) -> (),
     image: (x: number, y: number, w: number, h: number, texture: Texture | string) -> (),
     progress: (x: number, y: number, w: number, h: number, t: number, color: ColorLike?) -> (),
+    -- the text (changed by typing), and true on the frame Enter was pressed in it
+    text_field: (id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean),
+    -- calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
+    scroll: (id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ()) -> (),
+    -- cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
+    split: (x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { { x: number, y: number, w: number, h: number } },
+    -- arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
+    navigation: (on: boolean?) -> boolean,
+    focus: (id: WidgetId?) -> (),
+    focused: (id: WidgetId?) -> boolean,
     hovered: () -> boolean,
 }
 

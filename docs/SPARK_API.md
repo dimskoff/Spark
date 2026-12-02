@@ -804,6 +804,13 @@ end
 - `ui.label(x, y, text, size = 16, color = white)` - text, top-left at x, y
 - `ui.image(x, y, w, h, texture)` - Texture or image path, stretched over the rect
 - `ui.progress(x, y, w, h, t, color?)` - bar filled to t (0..1)
+- `name, done = ui.text_field(id, x, y, w, h, name, { hint = "Name", max = 20 })` - one line of text; click to type,
+  `done` is true on the frame Enter is pressed. Escape leaves it. While `ui.focused()` the game should ignore its own keys.
+- `ui.scroll(id, x, y, w, h, content_height, function(top) ... end)` - draws what the function draws, cut to the rectangle;
+  place things from `top` down, the wheel scrolls
+- `ui.split(x, y, w, h, "column" | "row", { 40, "*", "2*" }, gap = 0)` -> cells `{ x, y, w, h }`: pixels, or shares of the rest
+- `ui.navigation(true)`: arrows, Tab, d-pad and left stick move the focus between buttons, checkboxes, sliders and text
+  fields; Enter / pad A presses it, Shift + left / right moves a slider. `ui.focus(id)` sets it, `ui.focused(id?)` asks. Off by default.
 - `ui.hovered()` -> true when the mouse is over UI drawn this or the previous frame
 - Widgets never change `draw.layer` or the draw transform. Only the left mouse button interacts.
 
