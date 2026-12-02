@@ -178,6 +178,33 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             Ok(saved.warnings)
         })?,
     )?;
+    scene.set(
+        "snapshot",
+        lua.create_function(|lua, ()| {
+            crate::object_scripts::store_props(lua)?;
+            let saved =
+                with_files(lua, |w, files| save_scene_as(w, files, "snapshot", &[]).map_err(|e| rt(format!("scene.snapshot: {e}"))))?;
+            for m in &saved.warnings {
+                log::warn!("scene.snapshot: {m}");
+            }
+            Ok(saved.text)
+        })?,
+    )?;
+    scene.set(
+        "restore",
+        lua.create_function(|lua, text: String| {
+            let loaded = with_files(lua, |w, files| {
+                crate::untimed(|| {
+                    let file = spark_scene::parse(&text).map_err(|e| rt(format!("scene.restore: {e}")))?;
+                    load_scene(w, &file.file, files, true).map_err(|e| rt(format!("scene.restore: {e}")))
+                })
+            })?;
+            for m in &loaded.warnings {
+                log::warn!("scene.restore: {m}");
+            }
+            Ok(loaded.roots.into_iter().map(Obj).collect::<Vec<_>>())
+        })?,
+    )?;
     g.set("scene", scene)?;
     Ok(())
 }

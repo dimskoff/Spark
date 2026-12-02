@@ -233,6 +233,8 @@ impl Gamepad {
 /// Keyboard and mouse state for the current frame.
 #[derive(Clone, Debug, Default)]
 pub struct Input {
+    /// Named actions and what they are bound to.
+    pub actions: crate::actions::Actions,
     /// Connected gamepads in connection order (pad 1 = `pads[0]`).
     pub pads: Vec<Gamepad>,
     down: HashSet<Key>,
@@ -446,6 +448,10 @@ impl Input {
     /// ran no fixed step at all, e.g. at 144 Hz), later steps of the same frame see none — so a
     /// key press is reported to `fixed_update` exactly once and never lost.
     pub fn begin_fixed_step(&mut self, first: bool) {
+        if !first {
+            self.note_action_axes(true);
+        }
+        self.actions.fixed = true;
         if first {
             let frame = self.take_edges();
             let mut view = std::mem::take(&mut self.carry);
@@ -479,11 +485,14 @@ impl Input {
     pub fn end_fixed_steps(&mut self) {
         if let Some(frame) = self.stash.take() {
             self.put_edges(frame);
+            self.note_action_axes(true);
         }
+        self.actions.fixed = false;
     }
 
     /// Call after each update: clears per-frame state.
     pub fn end_frame(&mut self) {
+        self.note_action_axes(false);
         if !self.fixed_seen {
             let e = self.take_edges();
             self.carry.merge(&e);

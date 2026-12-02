@@ -1,0 +1,58 @@
+-- Input actions, localization and scene snapshots (runs headless from a temp folder with locales/).
+
+local function expect(cond, msg)
+    if not cond then
+        error("FAIL: " .. msg, 2)
+    end
+end
+
+local function check_actions()
+    expect(not pcall(input.action, "jump"), "unknown action is an error")
+    input.bind({ jump = { "space", "pad:a" }, fire = "mouse:left" })
+    input.bind("left", "a")
+    expect(not input.action("jump") and input.strength("jump") == 0, "up")
+    expect(input.axis("left", "jump") == 0, "axis")
+    expect(input.bindings("jump")[2] == "pad:a", "bindings of one")
+    expect(input.bindings().fire[1] == "mouse:left", "all bindings")
+    input.bind(input.bindings())
+    expect(not pcall(input.bind, "x", "spacebar"), "unknown key")
+    local ok, err = pcall(input.action, "jmup")
+    expect(not ok and string.find(tostring(err), "did you mean 'jump'", 1, true) ~= nil, "did you mean: " .. tostring(err))
+    expect(input.captured() == nil, "nothing captured")
+end
+
+local function check_locale()
+    locale.load("locales/texts.csv")
+    locale.load("locales/de.json")
+    expect(tr("play") == "Play", "default language")
+    locale.language = "ru"
+    expect(tr("play") == "Играть", "ru")
+    expect(tr("coins", { count = 3 }) == "3 монеты", "plural")
+    locale.language = "de"
+    expect(tr("menu.quit") == "Ende" and tr("play") == "Play", "json and fallback")
+    expect(tr("nothing") == "nothing" and not locale.has("nothing"), "missing key")
+    expect(#locale.languages() == 3, "languages")
+    expect(not pcall(locale.load, "locales/none.json"), "missing file")
+    expect(not pcall(function() return (locale :: any).langauge end), "unknown member")
+end
+
+local function check_snapshot()
+    local box = spawn(Mesh.cube(), "red", { name = "box", position = vec3(1, 2, 3), body = { type = "dynamic", gravity_scale = 0 } })
+    local text = scene.snapshot()
+    box.x = 9
+    spawn(Mesh.cube(), "blue", { name = "other" })
+    save.set("slot", { scene = text })
+    scene.restore(save.get("slot").scene)
+    expect(find("other") == nil, "what came later is gone")
+    local back = find("box")
+    expect(back ~= nil and back.x == 1 and back.body == "dynamic", "restored")
+    expect(not pcall(scene.restore, "nonsense ["), "broken text is an error")
+    expect(find("box") ~= nil, "and leaves the scene")
+end
+
+function start()
+    check_actions()
+    check_locale()
+    check_snapshot()
+    quit()
+end

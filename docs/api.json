@@ -2525,6 +2525,30 @@
               }
             ],
             "ret": "{ string }",
+            "doc": "The current scene as text, e.g. for `save.set(\"slot1\", scene.snapshot())`; `restore` replaces the scene with it."
+          }
+        },
+        {
+          "Function": {
+            "name": "snapshot",
+            "generics": "",
+            "params": [],
+            "ret": "string",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "restore",
+            "generics": "",
+            "params": [
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "{ Object }",
             "doc": ""
           }
         }
@@ -3958,6 +3982,109 @@
             "generics": "",
             "params": [],
             "ret": "boolean",
+            "doc": "Actions: names bound to keys (\"space\"), \"mouse:left\", \"pad:a\", \"pad:left_x+\". Replaces the old bindings."
+          }
+        },
+        {
+          "Field": {
+            "name": "bind",
+            "ty": "((action: string, bindings: string | { string }) -> ()) & ((all: { [string]: string | { string } }) -> ())",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "bindings",
+            "ty": "((action: string) -> { string }) & (() -> { [string]: { string } })",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "action",
+            "generics": "",
+            "params": [
+              {
+                "name": "action",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "action_pressed",
+            "generics": "",
+            "params": [
+              {
+                "name": "action",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "action_released",
+            "generics": "",
+            "params": [
+              {
+                "name": "action",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "0..1 (how far a stick or trigger is pressed)"
+          }
+        },
+        {
+          "Function": {
+            "name": "strength",
+            "generics": "",
+            "params": [
+              {
+                "name": "action",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "strength(plus) - strength(minus): -1..1"
+          }
+        },
+        {
+          "Function": {
+            "name": "axis",
+            "generics": "",
+            "params": [
+              {
+                "name": "minus",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "plus",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "what was pressed this frame, as a binding (a \"press a key\" menu); nil if nothing"
+          }
+        },
+        {
+          "Function": {
+            "name": "captured",
+            "generics": "",
+            "params": [],
+            "ret": "string?",
             "doc": ""
           }
         }
@@ -4602,6 +4729,70 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "locale",
+      "members": [
+        {
+          "Field": {
+            "name": "language",
+            "ty": "string",
+            "doc": "\"en\" until changed; \"pt-BR\" falls back to \"pt\", then to `fallback`"
+          }
+        },
+        {
+          "Field": {
+            "name": "fallback",
+            "ty": "string",
+            "doc": "A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`)."
+          }
+        },
+        {
+          "Function": {
+            "name": "load",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "language",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "languages",
+            "generics": "",
+            "params": [],
+            "ret": "{ string }",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "has",
+            "generics": "",
+            "params": [
+              {
+                "name": "key",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "Texts of the game in several languages."
     },
     {
       "name": "discord",
@@ -5510,6 +5701,24 @@
       ],
       "ret": "Hit?",
       "doc": ""
+    },
+    {
+      "name": "tr",
+      "generics": "",
+      "params": [
+        {
+          "name": "key",
+          "ty": "string",
+          "optional": false
+        },
+        {
+          "name": "params",
+          "ty": "{ [string]: any }?",
+          "optional": true
+        }
+      ],
+      "ret": "string",
+      "doc": "The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form."
     },
     {
       "name": "quit",

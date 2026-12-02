@@ -23,6 +23,7 @@ mod draw;
 pub mod error_screen;
 mod flow;
 mod light;
+mod locale;
 mod model;
 mod modules;
 mod names;

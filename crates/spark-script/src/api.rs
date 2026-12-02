@@ -4,8 +4,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use mlua::{Lua, Table, UserDataRef, Value, Variadic, Vector};
+use spark_core::actions::Binding;
 use spark_core::{
-    Color, Fog, Gamepad, ImageData, Key, Material, MeshData, MeshId, MeshSource, MouseButton, PadAxis, PadButton, SurfaceOpts, Vec3,
+    Color, Fog, Gamepad, ImageData, Input, Key, Material, MeshData, MeshId, MeshSource, MouseButton, PadAxis, PadButton, SurfaceOpts, Vec3,
     Vertex, World,
 };
 
@@ -117,6 +118,85 @@ fn install_gamepad(lua: &Lua, input: &Table) -> LuaResult<()> {
         lua.create_function(|lua, n: Option<usize>| with(lua, |w| Ok(w.input.pad(n.unwrap_or(1)).map(|p| p.name.clone()))))?,
     )?;
     input.set("any_pressed", lua.create_function(|lua, ()| with(lua, |w| Ok(w.input.any_pressed())))?)?;
+    Ok(())
+}
+
+/// `input.action("jump")` and friends.
+fn install_actions(lua: &Lua, input: &Table) -> LuaResult<()> {
+    fn known<T>(w: &World, what: &str, action: &str, v: Option<T>) -> LuaResult<T> {
+        v.ok_or_else(|| {
+            let names: Vec<&str> = w.input.actions.names().collect();
+            let hint = crate::names::suggest(action, names.iter().copied()).map(|s| format!(" (did you mean '{s}'?)")).unwrap_or_default();
+            let names = if names.is_empty() { "none; bind it first with input.bind".to_string() } else { names.join(", ") };
+            rt(format!("input.{what}: unknown action '{action}'{hint}. Actions: {names}"))
+        })
+    }
+    fn parse(action: &str, v: &Value) -> LuaResult<Vec<Binding>> {
+        let what = format!("input.bind(\"{action}\")");
+        let one = |v: &Value| Binding::parse(&to_str(v, &what)?).map_err(|e| rt(format!("{what}: {e}")));
+        match v {
+            Value::Table(list) => list.clone().sequence_values::<Value>().map(|v| one(&v?)).collect(),
+            _ => Ok(vec![one(v)?]),
+        }
+    }
+    type State = fn(&Input, &str) -> Option<bool>;
+    let states: [(&'static str, State); 3] =
+        [("action", Input::action_down), ("action_pressed", Input::action_pressed), ("action_released", Input::action_released)];
+    for (name, f) in states {
+        let get = move |lua: &Lua, action: String| with(lua, |w| known(w, name, &action, f(&w.input, &action)));
+        input.set(name, lua.create_function(get)?)?;
+    }
+    input.set(
+        "strength",
+        lua.create_function(|lua, action: String| with(lua, |w| known(w, "strength", &action, w.input.action_strength(&action))))?,
+    )?;
+    input.set(
+        "axis",
+        lua.create_function(|lua, (minus, plus): (String, String)| {
+            with(lua, |w| {
+                let of = |a: &str| known(w, "axis", a, w.input.action_strength(a));
+                Ok(of(&plus)? - of(&minus)?)
+            })
+        })?,
+    )?;
+    input.set(
+        "bind",
+        lua.create_function(|lua, (action, bindings): (Value, Value)| {
+            let mut list = Vec::new();
+            match (&action, &bindings) {
+                // `input.bind({ jump = { "space" }, fire = "mouse:left" })`
+                (Value::Table(t), Value::Nil) => {
+                    for pair in t.pairs::<String, Value>() {
+                        let (name, v) = pair?;
+                        list.push((name.clone(), parse(&name, &v)?));
+                    }
+                }
+                _ => {
+                    let name = to_str(&action, "input.bind")?;
+                    list.push((name.clone(), parse(&name, &bindings)?));
+                }
+            }
+            with(lua, |w| {
+                for (name, b) in list {
+                    w.input.actions.bind(&name, b);
+                }
+                Ok(())
+            })
+        })?,
+    )?;
+    input.set(
+        "bindings",
+        lua.create_function(|lua, action: Option<String>| {
+            with(lua, |w| {
+                let list = |a: &str| w.input.actions.bindings(a).map(|b| b.iter().map(Binding::name).collect::<Vec<_>>());
+                match action {
+                    Some(a) => lua.create_sequence_from(known(w, "bindings", &a, list(&a))?),
+                    None => lua.create_table_from(w.input.actions.names().map(|n| (n.to_string(), list(n)))),
+                }
+            })
+        })?,
+    )?;
+    input.set("captured", lua.create_function(|lua, ()| with(lua, |w| Ok(w.input.captured().map(|b| b.name()))))?)?;
     Ok(())
 }
 
@@ -615,6 +695,7 @@ fn install_input(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     input.set("mouse_locked", lua.create_function(|lua, ()| with(lua, |w| Ok(w.input.lock_mouse)))?)?;
     install_gamepad(lua, &input)?;
+    install_actions(lua, &input)?;
     g.set("input", input)?;
 
     g.set(
@@ -667,6 +748,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::light::install(lua, &g)?;
     crate::model::install(lua, &g)?;
     crate::save::install(lua, &g)?;
+    crate::locale::install(lua, &g)?;
     crate::scene_api::install(lua, &g)?;
     crate::discord::install(lua, &g)?;
     crate::shader::install(lua, &g)?;

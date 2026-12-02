@@ -660,6 +660,9 @@ declare scene: {
     -- Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to
     -- prefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error.
     save: (path: string) -> { string },
+    -- The current scene as text, e.g. for `save.set("slot1", scene.snapshot())`; `restore` replaces the scene with it.
+    snapshot: () -> string,
+    restore: (text: string) -> { Object },
 }
 
 -- The scene's camera. A loaded scene can contain an object with a `camera` component (`[node.camera]`); then this camera
@@ -835,6 +838,18 @@ declare input: {
     pads: () -> number,
     pad_name: (pad: number?) -> string?,
     any_pressed: () -> boolean,
+    -- Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
+    bind: ((action: string, bindings: string | { string }) -> ()) & ((all: { [string]: string | { string } }) -> ()),
+    bindings: ((action: string) -> { string }) & (() -> { [string]: { string } }),
+    action: (action: string) -> boolean,
+    action_pressed: (action: string) -> boolean,
+    action_released: (action: string) -> boolean,
+    -- 0..1 (how far a stick or trigger is pressed)
+    strength: (action: string) -> number,
+    -- strength(plus) - strength(minus): -1..1
+    axis: (minus: string, plus: string) -> number,
+    -- what was pressed this frame, as a binding (a "press a key" menu); nil if nothing
+    captured: () -> string?,
 }
 
 declare time: {
@@ -893,6 +908,19 @@ declare save: {
     flush: () -> (),
     path: () -> string?,
 }
+
+-- Texts of the game in several languages.
+declare locale: {
+    -- "en" until changed; "pt-BR" falls back to "pt", then to `fallback`
+    language: string,
+    fallback: string,
+    -- A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
+    load: (path: string, language: string?) -> (),
+    languages: () -> { string },
+    has: (key: string) -> boolean,
+}
+-- The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
+declare function tr(key: string, params: { [string]: any }?): string
 
 declare discord: {
     connect: (app_id: string) -> (),

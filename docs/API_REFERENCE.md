@@ -227,6 +227,14 @@ raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?) -> Hit?
 pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?) -> Hit?
 ```
 
+### `tr`
+
+```luau
+tr(key: string, params: { [string]: any }?) -> string
+```
+
+The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
+
 ### `quit`
 
 ```luau
@@ -322,9 +330,12 @@ Font.load(path: string) -> Font
 ```luau
 scene.load(path: string, opts: SceneLoadOptions?) -> { Object }
 scene.save(path: string) -> { string }
+scene.snapshot() -> string
+scene.restore(text: string) -> { Object }
 ```
 
 - `load`: Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first and applies the file's sun / ambient / background / fog / sky; the default adds to the scene. Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to prefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error.
+- `save`: The current scene as text, e.g. for `save.set("slot1", scene.snapshot())`; `restore` replaces the scene with it.
 
 ### `graphics`
 
@@ -453,10 +464,22 @@ input.pad_stick(stick: "left" | "right", pad: number?) -> (number, number)
 input.pads() -> number
 input.pad_name(pad: number?) -> string?
 input.any_pressed() -> boolean
+input.bind: ((action: string, bindings: string | { string }) -> ()) & ((all: { [string]: string | { string } }) -> ())
+input.bindings: ((action: string) -> { string }) & (() -> { [string]: { string } })
+input.action(action: string) -> boolean
+input.action_pressed(action: string) -> boolean
+input.action_released(action: string) -> boolean
+input.strength(action: string) -> number
+input.axis(minus: string, plus: string) -> number
+input.captured() -> string?
 ```
 
 - `released`: went down or auto-repeated this frame (key held): menus, text fields
 - `repeated`: text typed this frame (keyboard layout and IME aware, no control characters); "" if none
+- `any_pressed`: Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
+- `action_released`: 0..1 (how far a stick or trigger is pressed)
+- `strength`: strength(plus) - strength(minus): -1..1
+- `axis`: what was pressed this frame, as a binding (a "press a key" menu); nil if nothing
 
 ### `time`
 
@@ -518,6 +541,21 @@ save.keys() -> { string }
 save.flush()
 save.path() -> string?
 ```
+
+### `locale`
+
+Texts of the game in several languages.
+
+```luau
+locale.language: string
+locale.fallback: string
+locale.load(path: string, language: string?)
+locale.languages() -> { string }
+locale.has(key: string) -> boolean
+```
+
+- `language`: "en" until changed; "pt-BR" falls back to "pt", then to `fallback`
+- `fallback`: A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
 
 ### `discord`
 

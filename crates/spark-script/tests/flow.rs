@@ -47,6 +47,20 @@ fn pbr_contract() {
     run_script("pbr.luau", 10);
 }
 
+/// Actions, localization, scene snapshots: from a temp folder with text files.
+#[test]
+fn systems_contract() {
+    let dir = std::env::temp_dir().join(format!("spark-systems-contract-{}", std::process::id()));
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/systems.luau");
+    std::fs::create_dir_all(dir.join("locales")).unwrap();
+    std::fs::copy(src, dir.join("systems.luau")).unwrap();
+    let csv = "key,en,ru\nplay,Play,Играть\ncoins#one,{count} coin,{count} монета\ncoins#few,,{count} монеты\ncoins#other,{count} coins,{count} монет\n";
+    std::fs::write(dir.join("locales/texts.csv"), csv).unwrap();
+    std::fs::write(dir.join("locales/de.json"), r#"{ "menu": { "quit": "Ende" } }"#).unwrap();
+    run_script_at(&dir.join("systems.luau"), 100);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Runs from a temp folder next to generated images (a valid 6:1 cubemap strip and a square one).
 #[test]
 fn sky_contract() {

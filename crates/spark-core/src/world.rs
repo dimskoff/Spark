@@ -185,6 +185,7 @@ impl World {
         self.time.max_fixed_steps = fresh.max_fixed_steps;
         self.time.fixed_accumulator = 0.0;
         self.input.lock_mouse = false;
+        self.input.actions.clear();
         self.window.title = None;
         self.scene = Scene::new();
         self.nodes.clear();

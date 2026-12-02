@@ -49,6 +49,10 @@ read the entries below for your old version and the new one, fix the code, then 
 - **Physics:** collision layers (`body = { layer = ... }`, `physics.layers_collide`), joints (`physics.joint`: fixed, hinge,
   slider, ball, rope, spring; limits and motors), `physics.raycast_all` / `overlap` / `sweep`, query options
   (`layers`, `sensors`). Scenes with many resting bodies cost less per step.
+- **Input actions:** `input.bind`, `input.action` / `action_pressed` / `action_released` / `strength` / `axis`, `input.bindings` and
+  `input.captured` for controls menus.
+- **Localization:** `locale.load` (CSV, JSON), `tr(key, params)` with plural forms and fallback languages.
+- **Saved games:** `scene.snapshot()` / `scene.restore(text)` keep a whole scene in `save`.
 - **Cascaded sun shadows:** `graphics.shadow_cascades` (1..4, default 1).
 
 ### Fixes

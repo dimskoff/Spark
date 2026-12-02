@@ -844,6 +844,26 @@ end
 - `time.dt`, `time.elapsed` (seconds), `time.frame`, `time.fps`, `time.unscaled_dt`, `time.unscaled_elapsed`
 - `time.scale` (read/write: 1 normal, 0.5 slow motion, 0 pause), `time.fixed_dt` (read/write, default 1/60)
 
+### Actions (rebindable input)
+
+Name what the player does and ask for the action, not for the key:
+
+```lua
+input.bind({ jump = { "space", "pad:a" }, fire = "mouse:left", left = { "a", "pad:left_x-" }, right = { "d", "pad:left_x+" } })
+function update(dt)
+    hero.x += input.axis("left", "right") * 5 * dt
+    if input.action_pressed("jump") then jump() end
+end
+```
+
+- Bindings: a key name, `mouse:left`, `pad:a` (any pad), `pad:left_x+` / `pad:left_x-` (half of an axis; down from 0.5 on)
+- `input.bind(action, binding_or_list)` / `input.bind({ action = bindings, ... })` replace the bindings; `input.bindings(action?)` reads them
+- `input.action(a)`, `input.action_pressed(a)`, `input.action_released(a)` (also correct in `fixed_update`), `input.strength(a)` 0..1,
+  `input.axis(minus, plus)` -1..1. An unknown action is an error.
+- Controls menu: `local b = input.captured()` is what was pressed this frame (`"k"`, `"pad:x"`, nil), bind it and keep it:
+  `save.set("controls", input.bindings())`; at start `local c = save.get("controls") if c then input.bind(c) end`.
+- `restart()` and hot reload forget the actions: bind them in `start()`.
+
 ## Type checking
 
 Every game gets `docs/spark.d.luau`: type definitions of this whole API for [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp)
@@ -948,6 +968,27 @@ never leaves a half-written file) and on exit; `save.flush()` writes immediately
 local best = save.get("best_time", 0)
 save.set("settings", { volume = 0.8, fov = 75 })
 ```
+
+Whole scenes: `scene.snapshot()` is the current scene as text (objects, materials, bodies with their velocity, object script
+props, environment), `scene.restore(text)` replaces the scene with it. Unlike `scene.save` this works in a packed game:
+
+```lua
+save.set("slot1", { scene = scene.snapshot(), gold = gold })
+local slot = save.get("slot1")
+if slot then scene.restore(slot.scene) gold = slot.gold end
+```
+
+The same limits as `scene.save` apply (meshes and textures made by code are errors); objects found before are gone, look them up again.
+
+## Localization
+
+- `locale.load("locales/texts.csv")`: first line `key,en,ru`, one text per row; plural forms are rows `coins#one`, `coins#few`, `coins#other`
+- `locale.load("locales/ru.json")`: one language (the file name); groups nest (`{ "menu": { "play": "..." } }` = `menu.play`), an object
+  with `other` holds plural forms
+- `locale.language = "ru"`; a missing text comes from the base language (`pt` for `pt-BR`), then `locale.fallback` (`"en"`), then the key itself
+  (logged once)
+- `tr("coins", { count = 3 })`: `{count}` in the text is replaced, `count` picks the plural form; `{{` is a brace
+- `locale.languages()`, `locale.has(key)`
 
 ## Discord Rich Presence
 

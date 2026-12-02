@@ -7,6 +7,7 @@
 //! - Colors are sRGB 0..1, like CSS / three.js.
 #![forbid(unsafe_code)]
 
+pub mod actions;
 pub mod animation;
 pub mod assets;
 pub mod audio;
