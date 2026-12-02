@@ -168,6 +168,11 @@ impl EditorApp {
             {
                 return; // not written: the dialog stays, nothing is lost
             }
+            if let Screen::Workspace(ws) = &self.screen
+                && !save
+            {
+                ws.discard_drafts();
+            }
             self.confirm_quit = false;
             self.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

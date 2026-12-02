@@ -379,3 +379,9 @@ frame = "Frame"
 nothing_selected = "Nothing is selected"
 drop_prefab_only = "Drop a .prefab file here to place it in the scene"
 help = "Click: select (Ctrl: add). Drag a gizmo handle: move / rotate / scale. RMB + WASD/QE: fly, wheel: speed. MMB: pan. W E R Q: tools, F: frame, Del: delete, Ctrl+D: duplicate, Ctrl+Z: undo."
+
+[draft]
+found = "The last session ended before these changes were saved."
+restore = "Restore them"
+discard = "Discard"
+scene_title = "Unsaved changes of {name}"

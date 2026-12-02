@@ -25,6 +25,8 @@ pub struct Document {
     disk_mtime: Option<SystemTime>,
     /// Changed on disk while it had unsaved edits: ask what to keep.
     pub conflict: bool,
+    /// Unsaved text of an earlier session that ended without saving: offered above the editor.
+    pub draft: Option<String>,
     /// Scroll to / put the cursor on this line (1-based) on the next frame.
     pub goto: Option<u32>,
     /// 1-based cursor line / column (status bar).
@@ -50,6 +52,7 @@ impl Document {
             crlf,
             disk_mtime: meta.modified().ok(),
             conflict: false,
+            draft: None,
             goto: None,
             cursor: (1, 1),
             highlight: None,
@@ -178,6 +181,22 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, font_size: f32) -> Edito
                 }
                 if ui.button(t("editor.keep_mine")).clicked() {
                     doc.conflict = false;
+                }
+            });
+        });
+    }
+
+    if doc.draft.is_some() {
+        egui::Frame::new().fill(Color32::from_rgb(0x1e, 0x33, 0x4a)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("draft.found")).color(theme::TEXT));
+                if ui.button(t("draft.restore")).clicked()
+                    && let Some(text) = doc.draft.take()
+                {
+                    doc.text = text;
+                }
+                if ui.button(t("draft.discard")).clicked() {
+                    doc.draft = None;
                 }
             });
         });

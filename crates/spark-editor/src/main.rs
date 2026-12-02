@@ -22,6 +22,7 @@
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
 mod app;
+mod drafts;
 mod i18n;
 mod logcap;
 #[allow(unsafe_code)] // Win32 cursor calls, see the SAFETY comments

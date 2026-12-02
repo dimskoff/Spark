@@ -209,6 +209,11 @@ impl SceneDocument {
         std::fs::read_to_string(&self.path).ok() != self.disk
     }
 
+    /// The text of this draft is what is on disk (nothing to restore).
+    pub fn same_text(&self, text: &str) -> bool {
+        self.disk.as_deref() == Some(text)
+    }
+
     /// Reads the file again, dropping the edits. On an error the document stays as it is.
     pub fn reload(&mut self) -> Result<(), String> {
         let mut fresh = Self::open(&self.root, &self.path)?;
@@ -222,6 +227,17 @@ impl SceneDocument {
     pub fn keep_mine(&mut self) {
         self.disk = std::fs::read_to_string(&self.path).ok();
         self.conflict = false;
+    }
+
+    /// The edits of a draft (see [`crate::drafts`]) on top of the file as it is on disk: unsaved, and a file that does
+    /// not match the disk any more is still noticed by the next save.
+    pub fn restore_draft(&mut self, text: &str) -> Result<(), String> {
+        let mut doc = Self::from_text(&self.root, &self.path, text)?;
+        doc.disk = self.disk.take();
+        doc.saved_state = u64::MAX;
+        doc.revision = self.revision + 1;
+        *self = doc;
+        Ok(())
     }
 
     /// The file was renamed or moved (with its folder).

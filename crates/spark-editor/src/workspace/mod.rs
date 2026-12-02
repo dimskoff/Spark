@@ -24,6 +24,7 @@ use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use spark_project::Project;
 
 use crate::app::AppAction;
+use crate::drafts::Drafts;
 use crate::i18n::{self, Lang, t, tf};
 use crate::process::{self, JobKind, Level, editor_line};
 use crate::scene::document::{NewNode, SceneDocument, is_scene_file};
@@ -59,6 +60,7 @@ pub enum Action {
     SaveAll,
     /// Save everything, then leave the project; a failed save keeps it open.
     SaveAllAndCloseProject,
+    DiscardAndCloseProject,
     CloseActive,
     /// Close without asking (after "discard" in the unsaved dialog).
     ForceClose(PathBuf),
@@ -97,6 +99,9 @@ pub enum Action {
     SceneReload,
     /// The open scene changed on disk: the next save replaces the disk version.
     SceneKeepMine,
+    /// Continue with the unsaved edits of the last session, or drop them.
+    RestoreSceneDraft(String),
+    DiscardSceneDraft,
     ResetLayout,
     Settings,
     CloseProject,
@@ -163,6 +168,10 @@ enum Dialog {
     },
     /// The open scene changed on disk while it had unsaved edits.
     SceneConflict,
+    /// The last session ended with unsaved edits of the scene.
+    SceneDraft {
+        text: String,
+    },
 }
 
 pub struct Workspace {
@@ -191,6 +200,9 @@ pub struct Workspace {
     failed_nodes: std::collections::HashSet<engine::NodeId>,
     /// A scene panel had the focus last: Ctrl+S / Ctrl+Z / Delete belong to the scene, not to a code tab.
     scene_focus: bool,
+    drafts: Drafts,
+    /// The scene revision the last draft was made of.
+    drafted: u64,
 }
 
 /// The layout of scene editors: hierarchy (and files) on the left, the scene / game / code in the middle, the
@@ -255,6 +267,8 @@ impl Workspace {
             scene_view: SceneView::new(),
             failed_nodes: std::collections::HashSet::new(),
             scene_focus: false,
+            drafts: Drafts::new(),
+            drafted: 0,
             project,
         };
         // Files of the last session, else the entry script.
@@ -297,6 +311,7 @@ impl Workspace {
                 for w in doc.warnings.clone() {
                     toasts.warning(w);
                 }
+                self.drafts.remove(doc.path());
                 true
             }
             Err(e) => {
@@ -317,7 +332,12 @@ impl Workspace {
                 for w in &doc.warnings {
                     toasts.warning(w.clone());
                 }
+                let draft = self.drafts.read(path).filter(|d| !doc.same_text(d));
+                self.drafted = doc.revision();
                 self.scene = Some(doc);
+                if let Some(text) = draft {
+                    self.open_dialog(Dialog::SceneDraft { text });
+                }
                 self.hierarchy = HierarchyPanel::default();
                 self.inspector = InspectorPanel::default();
                 self.failed_nodes.clear();
@@ -332,12 +352,38 @@ impl Workspace {
     pub fn save_all(&mut self, toasts: &mut Toasts) -> bool {
         let mut ok = self.scene.as_ref().is_none_or(|d| !d.is_dirty()) || self.save_scene(toasts);
         for doc in self.docs.iter_mut().filter(|d| d.is_dirty()) {
-            if let Err(e) = doc.save() {
-                toasts.error(e);
-                ok = false;
+            match doc.save() {
+                Ok(()) => self.drafts.remove(&doc.path),
+                Err(e) => {
+                    toasts.error(e);
+                    ok = false;
+                }
             }
         }
         ok
+    }
+
+    /// Writes what is unsaved as drafts (for the case that the editor does not get to ask).
+    fn write_drafts(&mut self) {
+        for doc in self.docs.iter().filter(|d| d.is_dirty()) {
+            self.drafts.write(&doc.path, &doc.text);
+        }
+        if let Some(doc) = self.scene.as_mut().filter(|d| d.is_dirty() && d.revision() != self.drafted) {
+            self.drafted = doc.revision();
+            if let Ok((text, _)) = doc.file_text() {
+                self.drafts.write(doc.path(), &text);
+            }
+        }
+    }
+
+    /// The user chose not to save: nothing is offered next time.
+    pub fn discard_drafts(&self) {
+        for doc in self.docs.iter() {
+            self.drafts.remove(&doc.path);
+        }
+        if let Some(doc) = &self.scene {
+            self.drafts.remove(doc.path());
+        }
     }
 
     /// Stores the open files (relative to the project) for the next session.
@@ -488,6 +534,10 @@ impl Workspace {
                     self.show_tab(Tab::Console);
                 }
             }
+        }
+
+        if self.drafts.due() {
+            self.write_drafts();
         }
 
         let changes = self.watcher.as_ref().map(Watcher::changes).unwrap_or_default();
@@ -1091,7 +1141,7 @@ impl Workspace {
                             close = true;
                         }
                         if ui.button(t("dialog.discard")).clicked() {
-                            result = Some(AppAction::CloseProject);
+                            actions.push(Action::DiscardAndCloseProject);
                             close = true;
                         }
                         if ui.button(t("common.cancel")).clicked() {
@@ -1155,6 +1205,21 @@ impl Workspace {
                             close = true;
                         }
                         if ui.button(t("common.cancel")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::SceneDraft { text } => {
+                    ui.heading(tf("draft.scene_title", &[("name", &scene_name)]));
+                    ui.label(t("draft.found"));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(theme::primary_button(t("draft.restore"))).clicked() {
+                            actions.push(Action::RestoreSceneDraft(text.clone()));
+                            close = true;
+                        }
+                        if ui.button(t("draft.discard")).clicked() {
+                            actions.push(Action::DiscardSceneDraft);
                             close = true;
                         }
                     });
@@ -1229,6 +1294,10 @@ impl Workspace {
                     self.open_dialog(Dialog::CloseProject);
                 }
             }
+            Action::DiscardAndCloseProject => {
+                self.discard_drafts();
+                return Some(AppAction::CloseProject);
+            }
             Action::SaveActive => {
                 // Ctrl+S saves what the user works on: the scene after a click in a scene panel, or when the open code
                 // file has nothing to save; the code file otherwise.
@@ -1260,7 +1329,10 @@ impl Workspace {
                     }
                 }
             }
-            Action::ForceClose(path) => self.close_doc(&path),
+            Action::ForceClose(path) => {
+                self.drafts.remove(&path);
+                self.close_doc(&path);
+            }
             Action::NewFile(dir) => self.open_dialog(Dialog::NewFile { dir, name: "new.luau".into(), error: None }),
             Action::NewFolder(dir) => self.open_dialog(Dialog::NewFolder { dir, name: String::new(), error: None }),
             Action::Rename(path) => {
@@ -1345,6 +1417,16 @@ impl Workspace {
                     toasts.error(e);
                 }
             }
+            Action::RestoreSceneDraft(text) => {
+                if let Some(Err(e)) = self.scene.as_mut().map(|d| d.restore_draft(&text)) {
+                    toasts.error(e);
+                }
+            }
+            Action::DiscardSceneDraft => {
+                if let Some(doc) = &self.scene {
+                    self.drafts.remove(doc.path());
+                }
+            }
             Action::SceneKeepMine => {
                 if let Some(doc) = &mut self.scene {
                     doc.keep_mine();
@@ -1415,6 +1497,9 @@ impl Workspace {
             Ok(doc) => {
                 if line.is_some() {
                     doc.goto = line;
+                }
+                if !doc.is_dirty() && doc.draft.is_none() {
+                    doc.draft = self.drafts.read(path).filter(|d| *d != doc.text);
                 }
             }
             Err(e) => {
@@ -1497,6 +1582,7 @@ impl Workspace {
         let Some(doc) = self.docs.get_mut(path) else { return true };
         match doc.save() {
             Ok(()) => {
+                self.drafts.remove(path);
                 let script = matches!(doc.lang, crate::syntax::Lang::Luau);
                 if script && settings.check_on_save && !self.game.is_running() {
                     self.check(settings, toasts, false);
@@ -1860,7 +1946,8 @@ mod tests {
         let (mut settings, mut toasts) = (Settings::default(), Toasts::default());
         // Any existing file: a job must never be started with it in these tests.
         settings.spark_path = Some(root.join("main.luau"));
-        let ws = Workspace::open(project, &settings, &mut toasts);
+        let mut ws = Workspace::open(project, &settings, &mut toasts);
+        ws.drafts = Drafts::at(Some(root.join("drafts-of-the-test")));
         (root, ws, settings, toasts)
     }
 
@@ -1943,6 +2030,32 @@ mod tests {
         ws.handle(Action::SaveAndOpenScene(second.clone()), &mut settings, &mut toasts);
         let doc = ws.scene.as_ref().unwrap();
         assert!(doc.path() == path && doc.is_dirty() && doc.can_undo());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unsaved_work_survives_a_crash() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("crash");
+        edit_both(&mut ws, &root);
+        ws.write_drafts();
+        let (code, scene) = (root.join("main.luau"), root.join("scenes/main.scene"));
+        let before = on_disk(&root);
+        // The process dies: a new workspace finds the files untouched and the drafts next to them in the data folder.
+        let drafts = || Drafts::at(Some(root.join("drafts-of-the-test")));
+        let mut again = Workspace::open(spark_project::detect(&root).unwrap(), &settings, &mut toasts);
+        again.drafts = drafts();
+        again.docs.close(&code);
+        again.open_file(&code, None, &mut toasts);
+        again.open_scene(&scene, &mut toasts);
+        assert_eq!(on_disk(&root), before);
+        assert_eq!(again.docs.get(&code).unwrap().draft.as_deref(), Some("-- two\n"));
+        let Some(Dialog::SceneDraft { text }) = &again.dialog else { panic!("the scene draft is offered") };
+        let text = text.clone();
+        again.handle(Action::RestoreSceneDraft(text), &mut settings, &mut toasts);
+        assert!(again.scene.as_ref().unwrap().is_dirty() && again.scene.as_ref().unwrap().node_count() == 2);
+        again.handle(Action::SaveScene, &mut settings, &mut toasts);
+        assert!(on_disk(&root).0.contains("Cube"));
+        assert!(drafts().read(&scene).is_none() && drafts().read(&code).is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 
