@@ -459,7 +459,7 @@ impl SceneDocument {
         Ok(Some(label))
     }
 
-    /// The commands applied since the last call (see the `applied` field). The list is bounded: with nobody
+    /// The commands applied since the last call (see the `applied` field). The list does not grow without limit: with nobody
     /// listening only the most recent ones are kept.
     pub fn take_applied(&mut self) -> Vec<Command> {
         std::mem::take(&mut self.applied)

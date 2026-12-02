@@ -1,5 +1,7 @@
 # Spark roadmap
 
+> Written at the start of the overhaul. What is done since is in `analysis/PROGRESS.md`; the checklist below is not kept up to date.
+
 Order follows risk and dependency: trust and tooling first (every later phase is tested through them), then the agent
 experience (the product's reason to exist), then engine capability, then graphics and editor which both need scene
 serialization and a reflection layer. Findings are in [audit/AUDIT.md](audit/AUDIT.md). "Done" always means: a test or measurement

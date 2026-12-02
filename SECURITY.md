@@ -11,10 +11,10 @@ reproduces it. You can expect an acknowledgement within a week.
 - Tampering risks in `spark update`, the installers and release archives
 
 ## Trust model today
-- Game scripts are trusted code (they run Luau with the full Spark API). Asset and `require` paths are confined to the game
-  folder; the Luau VM is not yet sandboxed against memory exhaustion (planned: Phase 7 in `docs/dev/ROADMAP.md`).
-- Devtools listens on `127.0.0.1` only and has no authentication yet (planned: token handshake).
-- Release archives carry a `.sha256` published next to them; signatures are not available yet. `spark update` runs the installer
-  from the `main` branch (planned: pinned to the release tag and signature-verified).
+- Game scripts are trusted code (they run Luau with the full Spark API), in a sandboxed VM (read-only built-in tables) with a
+  memory limit. Asset and `require` paths are confined to the game folder.
+- Devtools listens on `127.0.0.1` only; commands need the token the editor gives the game it starts.
+- Release archives carry a `.sha256` published next to them, which the installers check. Signatures (minisign) need a key of
+  the owner and are not published yet.
 
 Known open issues are listed in `docs/dev/audit/AUDIT.md`.
