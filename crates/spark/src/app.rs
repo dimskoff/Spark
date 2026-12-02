@@ -25,6 +25,7 @@ Spark Engine flags:
   --screenshot-every N  also save a PNG every N frames (PATH-00042.png next to --screenshot)
   --input FILE          scripted input for headless runs, one event per line:
                         `FRAME key|mouse_button DOWN|UP NAME`, `FRAME mouse X Y`, `FRAME wheel AMOUNT`, `FRAME text STRING`
+  --bench               headless: draw every frame and print frame times as JSON at exit (see `spark bench`)
   --timeout SECONDS     fail if the run takes longer than this (real time)
   --max-fps N           frame limiter (also when vsync is off; minimized windows sleep anyway)
   --size WxH            output size in pixels, e.g. 1280x720
@@ -56,6 +57,8 @@ pub struct RunArgs {
     pub dump_scene_json: Option<PathBuf>,
     pub screenshot_every: Option<u64>,
     pub input: Option<PathBuf>,
+    /// Headless: time every frame.
+    pub bench: bool,
     pub timeout: Option<f32>,
     pub max_fps: Option<f32>,
     pub size: Option<(u32, u32)>,
@@ -93,6 +96,7 @@ impl RunArgs {
             let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
             match arg.as_str() {
                 "--headless" => out.headless = true,
+                "--bench" => out.bench = true,
                 "--frames" => out.frames = Some(value("--frames")?.parse().map_err(|_| "--frames: expected a whole number".to_string())?),
                 "--screenshot" => out.screenshot = Some(PathBuf::from(value("--screenshot")?)),
                 "--dump-scene" => out.dump_scene = true,
@@ -167,6 +171,7 @@ fn check_loopback_addr(addr: &str) -> Result<(), String> {
 
 const FLAGS: &[&str] = &[
     "--headless",
+    "--bench",
     "--frames",
     "--screenshot",
     "--dump-scene",
@@ -566,6 +571,47 @@ fn draw_debug_overlay(world: &mut World, gpu_name: &str, stats: spark_render::Fr
     world.debug.clear_lines();
 }
 
+/// Frame times of a `--bench` run (milliseconds).
+#[derive(Default)]
+struct Bench {
+    update: Vec<f64>,
+    record: Vec<f64>,
+    gpu: Vec<f64>,
+}
+
+impl Bench {
+    fn add(&mut self, update: std::time::Duration, record: std::time::Duration, gpu: std::time::Duration) {
+        for (list, d) in [(&mut self.update, update), (&mut self.record, record), (&mut self.gpu, gpu)] {
+            list.push(d.as_secs_f64() * 1000.0);
+        }
+    }
+
+    /// The first frames (a tenth, at least five) load things and are not counted.
+    fn json(&self, gpu: &spark_render::GpuInfo, stats: spark_render::FrameStats, size: (u32, u32), objects: usize) -> String {
+        let skip = (self.update.len() / 10).max(5).min(self.update.len().saturating_sub(1));
+        let part = |list: &[f64]| {
+            let mut v = list[skip.min(list.len())..].to_vec();
+            v.sort_by(f64::total_cmp);
+            let at = |q: f64| v.get(((v.len().saturating_sub(1)) as f64 * q).round() as usize).copied().unwrap_or(0.0);
+            format!(r#"{{"p50":{:.3},"p95":{:.3},"max":{:.3}}}"#, at(0.5), at(0.95), at(1.0))
+        };
+        let total: Vec<f64> = (0..self.update.len()).map(|i| self.update[i] + self.record[i] + self.gpu[i]).collect();
+        let name: String = gpu.to_string().chars().filter(|c| !matches!(c, '"' | '\\') && !c.is_control()).collect();
+        format!(
+            r#"{{"frames":{},"width":{},"height":{},"objects":{objects},"draw_calls":{},"triangles":{},"update_ms":{},"record_ms":{},"gpu_ms":{},"frame_ms":{},"gpu":"{name}"}}"#,
+            self.update.len() - skip,
+            size.0,
+            size.1,
+            stats.draw_calls,
+            stats.triangles,
+            part(&self.update),
+            part(&self.record),
+            part(&self.gpu),
+            part(&total),
+        )
+    }
+}
+
 fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
     let (w, h) = output_size(&app);
     let mut renderer = Renderer::new_headless(w, h)?;
@@ -584,6 +630,7 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
     };
     let mut next_event = 0;
     let started = Instant::now();
+    let mut bench = Bench::default();
     let shots_base = app.args.screenshot.clone().unwrap_or_else(|| PathBuf::from("frame.png"));
     for _ in 0..app.args.frames.unwrap_or(1) {
         if let Some(limit) = app.args.timeout
@@ -604,7 +651,13 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
             splash = None;
             game.start(&mut world);
         }
+        let frame_start = Instant::now();
         run_frame(&mut game, &mut world, dt);
+        let update = frame_start.elapsed();
+        if app.args.bench {
+            let (record, gpu) = renderer.draw_timed(&world)?;
+            bench.add(update, record, gpu);
+        }
         world.debug.record_frame(dt);
         let gpu_name = renderer.info().name.clone();
         draw_debug_overlay(&mut world, &gpu_name, renderer.last_stats());
@@ -621,6 +674,9 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
     }
     // Always render once so shader / GPU errors show up even without --screenshot.
     finish(&world, &mut renderer, &app.args, true)?;
+    if app.args.bench {
+        println!("{}", bench.json(renderer.info(), renderer.last_stats(), (w, h), world.scene.len()));
+    }
     log::info!("headless run done: {} frames, {} objects", world.time.frame, world.scene.len());
     Ok(())
 }
@@ -1018,6 +1074,7 @@ mod input_script_tests {
     fn mistyped_flags_are_errors_with_a_suggestion() {
         let args = |a: &[&str]| RunArgs::parse(a.iter().map(|s| s.to_string()));
         assert!(args(&["game", "--headless", "--frames", "5"]).unwrap().headless);
+        assert!(args(&["game", "--headless", "--bench"]).unwrap().bench);
         assert_eq!(args(&["game"]).unwrap().rest, vec!["game".to_string()]);
         let e = args(&["game", "--headles"]).unwrap_err();
         assert!(e.contains("did you mean '--headless'"), "{e}");
@@ -1086,5 +1143,18 @@ mod input_script_tests {
         assert!(parse_input_script("x key down space").is_err());
         assert!(parse_input_script("1 key down nokey").is_err());
         assert_eq!(numbered(std::path::Path::new("out/shot.png"), 42), PathBuf::from("out/shot-00042.png"));
+    }
+
+    #[test]
+    fn bench_skips_the_first_frames_and_prints_json() {
+        let mut b = Bench::default();
+        for i in 0..20 {
+            let ms = std::time::Duration::from_millis(if i < 5 { 1000 } else { 2 });
+            b.add(ms, ms, ms);
+        }
+        let info = spark_render::GpuInfo { name: "a\"b".into(), backend: "x".into(), device_type: "y".into(), driver: "z".into() };
+        let json: serde_json::Value = serde_json::from_str(&b.json(&info, Default::default(), (640, 360), 7)).unwrap();
+        assert_eq!((json["frames"].as_u64(), json["objects"].as_u64()), (Some(15), Some(7)));
+        assert_eq!((json["update_ms"]["max"].as_f64(), json["frame_ms"]["p50"].as_f64()), (Some(2.0), Some(6.0)));
     }
 }

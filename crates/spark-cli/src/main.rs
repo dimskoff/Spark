@@ -59,6 +59,7 @@ const USAGE: &str = "Usage:
   spark doctor [path/to/game]             check this machine (GPU, editor, luau-lsp) and the game's docs [--json]
   spark screenshot path/to/game           render a PNG headless [--frames N] [--size WxH] [--out FILE] [--json]
   spark inspect path/to/game              dump the scene (objects, positions, bounds) [--frames N] [--json]
+  spark bench path/to/game                frame times over many frames, p50 / p95 / max [--frames N] [--size WxH] [--json]
   spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
@@ -115,6 +116,7 @@ fn main() {
         Some("screenshot") => std::process::exit(visual::screenshot(rest)),
         Some("inspect") => std::process::exit(visual::inspect(rest)),
         Some("diff") => std::process::exit(visual::diff(rest)),
+        Some("bench") => std::process::exit(visual::bench(rest)),
         Some("golden") => std::process::exit(visual::golden(rest)),
         Some("--version" | "-V") => {
             println!("spark {}", engine::VERSION);

@@ -143,6 +143,62 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
     }
 }
 
+const BENCH_USAGE: &str = "usage: spark bench path/to/game [--frames N] [--size WxH] [--json]";
+
+/// `spark bench`: runs the game headless, draws every frame and reports how long frames take.
+pub fn bench(mut args: Vec<String>) -> i32 {
+    if let Some(code) = help(&args, BENCH_USAGE) {
+        return code;
+    }
+    let json = take_flag(&mut args, "--json");
+    let parse = |args: &mut Vec<String>| -> Result<(u32, String), String> {
+        let frames = match take_value(args, "--frames")? {
+            Some(v) => v.parse::<u32>().ok().filter(|n| *n > 0).ok_or("--frames: expected a whole number above 0")?,
+            None => 300,
+        };
+        Ok((frames, take_value(args, "--size")?.unwrap_or_else(|| "1280x720".into())))
+    };
+    let (frames, size) = match parse(&mut args) {
+        Ok(v) => v,
+        Err(e) => return fail("bench", json, EXIT_USAGE, &e),
+    };
+    let dir = game_dir(args.first()).display().to_string();
+    let child: Vec<String> =
+        [&dir, "--headless", "--mute", "--bench", "--frames", &frames.to_string(), "--size", &size].iter().map(|s| s.to_string()).collect();
+    let c = match run_self(&child, None) {
+        Ok(c) => c,
+        Err(e) => return fail("bench", json, EXIT_USAGE, &e),
+    };
+    let report: Option<Value> = c.stdout.lines().rev().find(|l| l.starts_with("{\"frames\"")).and_then(|l| serde_json::from_str(l).ok());
+    let (0, Some(r)) = (c.code, report) else {
+        return fail(
+            "bench",
+            json,
+            if c.code == 0 { EXIT_FAILED } else { c.code },
+            &format!("the game did not run:\n{}", tail(&c.stderr, 20)),
+        );
+    };
+    if json {
+        print_json(&json!({ "command": "bench", "ok": true, "bench": r }));
+    } else {
+        println!(
+            "spark bench: {} frames at {size}, {} objects, {} draw calls, {} triangles",
+            r["frames"], r["objects"], r["draw_calls"], r["triangles"]
+        );
+        println!("{}", r["gpu"].as_str().unwrap_or_default());
+        for (label, key) in [("update", "update_ms"), ("record", "record_ms"), ("gpu", "gpu_ms"), ("frame", "frame_ms")] {
+            println!(
+                "  {label:<7} p50 {:>8.3} ms   p95 {:>8.3} ms   max {:>8.3} ms",
+                r[key]["p50"].as_f64().unwrap_or(0.0),
+                r[key]["p95"].as_f64().unwrap_or(0.0),
+                r[key]["max"].as_f64().unwrap_or(0.0)
+            );
+        }
+        println!("update = scripts, physics, animation; record = preparing the frame; gpu = until the GPU is done with it");
+    }
+    EXIT_OK
+}
+
 /// Differences between two images.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Diff {
