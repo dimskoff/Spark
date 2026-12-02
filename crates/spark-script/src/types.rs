@@ -490,6 +490,15 @@ impl UserData for LuaTexture {
         f.add_field_method_get("height", |lua, this| with(lua, |w| Ok(w.assets.texture(this.0).map(|t| t.height).unwrap_or(0))));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("free", |lua, this, ()| {
+            crate::api::forget_texture(lua, this.0);
+            with(lua, |w| {
+                if w.assets.free_texture(this.0) {
+                    return Ok(());
+                }
+                Err(rt("texture:free: this texture is part of a model; free the model (model:free())"))
+            })
+        });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Texture(#{})", this.0.0)));
     }
 }

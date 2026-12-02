@@ -283,7 +283,15 @@
     {
       "name": "Texture",
       "fields": [],
-      "methods": [],
+      "methods": [
+        {
+          "name": "free",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again"
+        }
+      ],
       "doc": ""
     },
     {
@@ -601,6 +609,13 @@
           ],
           "ret": "number",
           "doc": ""
+        },
+        {
+          "name": "free",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "drops the model with its meshes and textures (a level is left); an error while objects of the scene use it"
         }
       ],
       "doc": ""

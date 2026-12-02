@@ -323,6 +323,7 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `Texture.load("img.png")` | PNG/JPEG, path relative to the game folder, cached |
 | `Texture.checker(a="white", b="gray", cells=8, size=64)` | |
 | `Texture.solid(color)` | |
+| `texture:free()` | drops the pixels when a level is left; what still uses it is drawn without a texture, `Texture.load` reads the file again |
 | `Material.color(c)` | lit solid color |
 | `Material.unlit(c)` | ignores lighting |
 | `Material.texture(tex_or_path, tint="white")` | |
@@ -515,7 +516,8 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
   skins (up to 4 bones per vertex, CPU skinning), animations of translation / rotation / scale (step, linear, cubic).
   Not (yet): morph targets, vertex colors, a second UV set (a warning names what was ignored), cameras / lights in the file.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
-  (bind-pose size vector), `model:duration(name)`.
+  (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
+  error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.
 - `spawn(model_or_path, material?, props?)` -> root Object (empty, named after the file); every glTF node becomes a
   child object with the node's name, so bones can be found, moved and used as parents. `spawn("models/x.glb", props)`
   loads and spawns in one go. A `material` replaces every part's material.
@@ -771,8 +773,8 @@ nav.go(enemy, player, { speed = 3 })
 
 - `nav.bake(opts)` -> number of walkable places: rays and the agent's capsule are tested against the physics bodies inside
   `min`..`max` (defaults: 20 m around the origin), several floors included. `cell` 0.5 m, `step` 0.4 m, `slope` 50 degrees (in radians).
-  `layers` / `ignore` as in physics queries: leave characters and things that move out. Bodies spawned in the same frame are not
-  there yet: `wait_frames(1)` first. Bake again when the level changes.
+  `layers` / `ignore` as in physics queries: leave characters and things that move out. Bodies spawned, moved or
+  destroyed in the same frame count. Bake again when the level changes.
 - `nav.path(from, to)` -> corners (points) or nil; `nav.nearest(point, reach=5)` -> walkable point or nil
 - `nav.go(obj, target, { speed = 3, radius = 0.4, stop = 0.1, turn = true })` -> false when there is no way. The object walks in
   `fixed_update`, keeps away from other walkers; with a (kinematic) body it moves like `obj:move`. `nav.walking(obj)`,
@@ -926,7 +928,8 @@ end
   - `input.pads()` -> number connected, `input.pad_name(pad=1)` -> string or nil
 - `input.any_pressed()` -> any key, mouse button or pad button this frame ("press any key")
 - `time.dt`, `time.elapsed` (seconds), `time.frame`, `time.fps`, `time.unscaled_dt`, `time.unscaled_elapsed`
-- `time.scale` (read/write: 1 normal, 0.5 slow motion, 0 pause), `time.fixed_dt` (read/write, default 1/60)
+- `time.scale` (read/write: 1 normal, 0.5 slow motion, 0 pause), `time.fixed_dt` (read/write, default 1/60). Presses made during a
+  pause are seen by `update`, never by `fixed_update` after it
 
 ### Actions (rebindable input)
 
@@ -1046,7 +1049,8 @@ Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (
 Headless runs keep it in memory only. Changes are written once at the end of the frame (atomically, so a crash
 never leaves a half-written file) and on exit; `save.flush()` writes immediately. A damaged file is kept as `save.json.bak`.
 
-- `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes
+- `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
+  numbers (also with gaps) and come back as what they were; NaN and infinity are errors
 - `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`
 
 ```lua
@@ -1136,7 +1140,8 @@ Unknown fields and writes to read-only ones are errors.
 - `print(...)` -> engine log `[script] ...`
 - `dump_scene()` -> text with every object, position, rotation, bounds (same as `--dump-scene`)
 - `quit()`
-- `restart()` - clears the scene and runs `start()` again at the next frame (like a hot reload; works in shipped builds)
+- `restart()` - clears the scene and runs `start()` again at the next frame (like a hot reload; works in shipped builds). Bus and
+  master volumes, effects, pauses and `Font.fallbacks` are as at the first start: apply saved settings in `start()`
 
 ## Example
 

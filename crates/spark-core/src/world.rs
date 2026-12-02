@@ -199,6 +199,7 @@ impl World {
         self.physics.gravity = Physics::default().gravity;
         self.physics.enabled = true;
         self.audio.stop_all(0.0);
+        self.audio.reset_mixer();
         self.audio.clear_cache();
         self.assets.reload();
         self.animator.clear();
@@ -223,6 +224,13 @@ mod tests {
         w.input.lock_mouse = true;
         w.window.title = Some("Boss".into());
         w.window.fullscreen = true;
+        let music = w.audio.bus("music");
+        w.audio.set_bus_volume(music, 0.2, 0.0);
+        w.audio.pause_bus(music, true, 0.0);
+        let muffled = crate::audio::BusEffects { lowpass: 400.0, ..Default::default() };
+        w.audio.set_bus_effects(music, muffled, 0.0);
+        w.audio.set_master_volume(0.5);
+        w.canvas.fonts.set_fallbacks(vec![crate::text::FontId(0)]);
         w.note_scene_loaded("./levels\\a.scene", true);
         w.note_scene_loaded("levels/b.scene", false);
         assert_eq!(w.level().files, ["levels/a.scene", "levels/b.scene"]);
@@ -232,5 +240,13 @@ mod tests {
         assert!(!w.input.lock_mouse && w.window.title.is_none());
         assert!(w.window.fullscreen, "the player's choice");
         assert!(w.level().files.is_empty() && w.level().generation > g);
+        assert_eq!((w.audio.bus_volume(music), w.audio.master_volume()), (1.0, 1.0));
+        assert!(!w.audio.bus_paused(music) && w.audio.bus_effects(music) == Default::default());
+        assert_eq!(w.audio.bus("music"), music, "the number stays");
+        use crate::audio::AudioCommand as C;
+        let sent = w.audio.pending();
+        assert!(sent.iter().rev().any(|c| matches!(c, C::BusVolume { volume, .. } if *volume == 1.0)), "the backend is told");
+        assert!(sent.iter().any(|c| matches!(c, C::MasterVolume { volume } if *volume == 1.0)));
+        assert!(w.canvas.fonts.fallbacks().is_empty());
     }
 }

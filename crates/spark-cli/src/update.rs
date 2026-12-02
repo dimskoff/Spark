@@ -13,6 +13,19 @@ fn installer_url(version: Option<&str>, file: &str) -> String {
 }
 const FROM_SOURCE: &str = "  git clone https://github.com/AcelateOrg/Spark.git && cd Spark && cargo build --release -p spark-cli";
 
+/// Downloads the installer (curl or wget, whichever exists; the installer needs one of them too), then runs it. Not piped into
+/// `sh`: a failed download would feed it nothing, which is a success.
+fn unix_script(url: &str) -> String {
+    format!(
+        "set -eu; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; \
+         if command -v curl >/dev/null 2>&1; then curl -fsSL '{url}' -o \"$f\"; \
+         elif command -v wget >/dev/null 2>&1; then wget -qO \"$f\" '{url}'; \
+         else echo 'spark update: needs curl or wget' >&2; exit 1; fi; \
+         if [ ! -s \"$f\" ]; then echo 'spark update: the installer is empty' >&2; exit 1; fi; \
+         sh \"$f\""
+    )
+}
+
 /// Parses `[version]` -> `Some("v0.2.0")`, `None` = latest. `Err` = usage error.
 fn parse_version(args: &[String]) -> Result<Option<String>, ()> {
     match args {
@@ -68,14 +81,8 @@ pub fn run(args: &[String]) -> i32 {
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &format!("irm {install_ps1} | iex")]);
         c
     } else {
-        // curl or wget, whichever exists; the script itself also needs one of them.
-        let script = format!(
-            "set -e; if command -v curl >/dev/null 2>&1; then curl -fsSL {install_sh} | sh; \
-             elif command -v wget >/dev/null 2>&1; then wget -qO- {install_sh} | sh; \
-             else echo 'spark update: needs curl or wget' >&2; exit 1; fi"
-        );
         let mut c = std::process::Command::new("sh");
-        c.args(["-c", &script]);
+        c.args(["-c", &unix_script(&install_sh)]);
         c
     };
     // The folder is already on PATH (or the user runs spark by full path): leave PATH alone.
@@ -109,6 +116,31 @@ mod tests {
         assert_eq!(parse_version(&s(&["v0.2.0"])), Ok(Some("v0.2.0".into())));
         assert!(parse_version(&s(&["--help"])).is_err());
         assert!(parse_version(&s(&["a", "b"])).is_err());
+    }
+
+    /// With the real shell, from local files (no network). On Windows only where `sh` is found (Git).
+    #[test]
+    fn a_failed_download_is_a_failed_update() {
+        let dir = std::env::temp_dir().join(format!("spark-update-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in [("good.sh", "exit 0\n"), ("bad.sh", "exit 3\n"), ("empty.sh", "")] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let base = dir.to_string_lossy().replace('\\', "/");
+        let run = |name: &str| {
+            let url = format!("file:///{}/{name}", base.trim_start_matches('/'));
+            std::process::Command::new("sh").args(["-c", &unix_script(&url)]).stderr(std::process::Stdio::null()).status()
+        };
+        let curl = std::process::Command::new("sh").args(["-c", "command -v curl >/dev/null"]).status();
+        if !curl.is_ok_and(|s| s.success()) {
+            eprintln!("skipping: no sh with curl");
+            return;
+        }
+        assert!(run("good.sh").unwrap().success());
+        for bad in ["bad.sh", "empty.sh", "missing.sh"] {
+            assert!(!run(bad).unwrap().success(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

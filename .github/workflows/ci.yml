@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # A release runs it before anything is published (release.yml).
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
@@ -50,6 +52,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config
       - run: cargo +${{ matrix.rust }} check --locked -p ${{ matrix.package }}
+
+  # The other test runs are optimized: only here integer overflow and debug assertions are checked.
+  debug:
+    name: Tests with debug checks
+    runs-on: ubuntu-latest
+    env:
+      # Smaller and faster to build; the checks do not need it.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config mesa-vulkan-drivers
+      - run: cargo test --locked --workspace
 
   build:
     name: ${{ matrix.name }}

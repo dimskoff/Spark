@@ -15,7 +15,7 @@ name the right word. Runs are headless and repeatable, every command has `--json
 | A3 | color channels above 1 | clipped | error for tables / `Color.rgb` with a channel above a limit (HDR through `emissive`) |
 | A4 | degrees in `rotation` | taken as radians | note from `check` when an angle is beyond 2 pi in a literal |
 | A5 | global `on_collision` | never called | treat object-script callbacks as misspelled global callbacks |
-| A6 | queries and `nav.bake` in the frame of the spawn | nothing found | sync bodies before the first query, or an error that says so |
+| A6 | queries in the frame of the spawn (`nav.bake` is right) | nothing found | sync bodies before the first query, or an error that says so |
 | A7 | `velocity` on a kinematic body | ignored | error, or move by it |
 | A8 | position writes on a dynamic body every frame | teleports through walls | one-time warning |
 | A9 | unknown layer name in a query | nothing found | error or warning for a layer no body uses |

@@ -213,7 +213,7 @@ local function check_nav_and_particles()
     local floor = spawn(Mesh.box(20, 1, 20), "gray", { position = vec3(100, -0.5, 0), body = "static" })
     local wall = spawn(Mesh.box(1, 3, 12), "gray", { position = vec3(100, 1.5, -4), body = "static" })
     local roof = spawn(Mesh.box(4, 0.5, 4), "gray", { position = vec3(106, 3.5, 6), body = "static" })
-    wait_frames(2)
+    -- in the same frame: bodies are there for the grid
     local n = nav.bake({ min = vec3(90, -1, -10), max = vec3(110, 8, 10), cell = 0.5, radius = 0.4 })
     expect(n > 1200 and n < 1700, "walkable places: " .. n)
     local path = nav.path(vec3(95, 0, -5), vec3(105, 0, -5))

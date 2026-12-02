@@ -30,6 +30,13 @@ fn cached_texture(lua: &Lua, key: String, make: impl FnOnce() -> ImageData) -> L
     Ok(id)
 }
 
+/// A freed texture is made again by the next call with its colors.
+pub(crate) fn forget_texture(lua: &Lua, id: spark_core::TextureId) {
+    if let Some(c) = lua.app_data_ref::<TextureCache>() {
+        c.0.borrow_mut().retain(|_, t| *t != id);
+    }
+}
+
 /// `Mesh.custom(positions, indices, uvs?, normals?)`.
 type CustomMeshArgs = (Vec<Value>, Vec<u32>, Option<Vec<f32>>, Option<Vec<Value>>);
 

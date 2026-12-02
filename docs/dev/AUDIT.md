@@ -2,35 +2,34 @@
 
 Audit of 3 December 2026. Sources: reading of the code by one agent in two passes, checks by a second reader, and probes with the built
 `spark`. Marks: **run** = reproduced with `spark`; **read** = the code path was read, nothing was run; **suspicion** = not followed to the end.
-Counts: 0 high, 42 medium, 42 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
+Counts: 0 high, 34 medium, 43 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
 
 Not read: 15 editor files (gizmo, hierarchy, inspector, assets, documents, explorer and others), `spark-reflect`, `tools/`, several small
 core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by search; unit tests.
 
 ## Worst first
 
-1. SCRIPT-03 saved tables with gaps or number keys come back with text keys
-2. CORE-10 `nav.bake` in `start()` finds nothing and says nothing
-3. CORE-07 presses made during a pause reach `fixed_update` after it
-4. CORE-06 `restart()` keeps bus volumes and effects
-5. CORE-04 nothing loaded from files is ever unloaded
-6. CLI-01 `spark update` on Linux and macOS reports success when the download failed
-7. CI-01 a release is public before its files exist
-8. CI-02 tests run only with `--release`: overflow and debug assertions are never checked
+1. CORE-20, RUN-03 a broken model or a panic of a worker thread shows the "Spark stopped" box over a running game
+2. CORE-21, SCENE-01 a level with deep hierarchies cannot be left; a failed load rebuilds the old objects with new handles
+3. CLI-05 a missing snapshot passes in CI
+4. CLI-03 one hung run blocks the MCP server for ever; CLI-02 the attached game outlives it
+5. RUN-02 a minimized window ignores `--timeout` and `--frames`
+6. EDITOR-06 a draft can be lost by closing the question about it
+7. CORE-13 a huge `fade` panics
+8. SCRIPT-05 to SCRIPT-07 options that are ignored silently
 
-Fixed since the audit, with tests that failed before: zero scale, IK panic, layers of characters, sound of a destroyed object, mesh growth,
-`spawn` with a table, time limit of object scripts, paused game without editor, killed jobs in the editor.
+Fixed since the audit, with tests that failed before (the two CI rows cannot be tested here: the workflows have not run): zero scale,
+IK panic, layers of characters, sound of a destroyed object, mesh growth, `spawn` with a table, time limit of object scripts, paused
+game without editor, killed jobs in the editor, number keys in `save`, `nav.bake` in the frame of the spawn, presses of a pause, mixer after
+`restart()`, freeing of textures and models, `spark update` without network, releases without files, tests with debug checks.
 
 ## Core and physics
 
 | Id | | Mark | Where | What | Fix |
 |---|---|---|---|---|---|
-| CORE-04 | M | read | `assets.rs` | textures, shaders and models loaded from files live until a restart, also when a level is left (`Mesh.custom` can be freed with `mesh:free()`) | reference counting or an unload per level |
-| CORE-06 | M | run | `world.rs:182` | `restart()` keeps bus volumes, effects, master volume; also fallback fonts and the emitter counter (other random numbers) | reset them |
-| CORE-07 | M | read | `input.rs:494` | while `time.scale = 0` presses pile up and reach `fixed_update` after the pause | drop the carried edges while no time passes |
+| CORE-04 | L | read | `assets.rs` | textures and models leave memory only by `texture:free()` / `model:free()`; sky cubemaps and shaders from files live until a restart | unload per level on its own, with the import step |
 | CORE-08 | M | read | `text.rs:15` | more glyphs than the 1024 atlas holds: rebuilt every frame, flicker, only a debug log | grow the atlas, warn once |
 | CORE-09 | M | run | `particles.rs`, `pick.rs:78` | the helper object `(particles)` is found by `find`, picked, listed by `inspect` and in test snapshots | skip transient objects everywhere |
-| CORE-10 | M | run | `nav.rs` | `nav.bake` in `start()` before the first physics step: 0 places, no error | sync bodies first or refuse |
 | CORE-11 | M | read | `nav.rs` | unreachable target: the whole grid is searched, every second again while stuck; agents compare with all agents | limit the search, remember failures, use a grid for neighbours |
 | CORE-12 | M | read | `animation.rs:327` | instances are updated in HashMap order: state machines of different objects are not in a fixed order | BTreeMap |
 | CORE-13 | M | read | `spark-audio/lib.rs:33` | a huge `fade` panics in `Duration::from_secs_f32`; sounds are decoded whole on the frame thread, no streaming | clamp; decode on a thread, stream long files |
@@ -45,7 +44,6 @@ Fixed since the audit, with tests that failed before: zero scale, IK panic, laye
 
 | Id | | Mark | Where | What | Fix |
 |---|---|---|---|---|---|
-| SCRIPT-03 | M | run | `save.rs` table_to_json | `{[1]="a",[3]="b"}` is read back with keys `"1"`, `"3"`; a NaN vector becomes 0 | keep number keys; refuse NaN |
 | SCRIPT-04 | M | read | `save.rs:96` | fsync of the whole file on the frame thread in every frame with a change | write on a thread |
 | SCRIPT-05 | M | run | `physics.rs` joint | `limits`, `length`, `stiffness` of the wrong joint type and unknown keys in `motor` are ignored; negative motor force | check per type |
 | SCRIPT-06 | M | run | `physics.rs` raycast, pick, sweep | `max` is `Option<f32>`: NaN passes; unknown options of `pick` are ignored | `ONum`, one options parser |
@@ -111,7 +109,6 @@ Fixed since the audit, with tests that failed before: zero scale, IK panic, laye
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
-| CLI-01 | M | spark-cli/src/update.rs:73 | `curl -fsSL URL \| sh` without pipefail; a 404 / no network feeds sh an empty script that exits 0 -> `spark update v9.9.9` on Linux/macOS reports success and installs nothing. (read) | download to a temp file, then run it. |
 | CLI-02 | M | spark-cli/src/mcp_scene.rs:284 + mcp.rs:317 | the game started by `attach` is not stopped when the MCP server ends (stdin EOF, agent closed); `Child` has no kill on drop -> orphan game window (frozen for good if it was paused, see first item). (read) | call `detach()` at the end of `run`, Drop for Session. |
 | CLI-03 | M | spark-cli/src/util.rs:60 | `run_self` waits without a timeout and MCP `spark_screenshot` / `spark_inspect` frames have no maximum (check has 3600) -> one hung or huge run blocks the whole single-threaded MCP server for ever. (read) | kill after a limit, clamp frames, pass `--timeout`. |
 | CLI-04 | M | spark-cli/src/check.rs:244,435, test.rs:133, migrate.rs:155 | folder walks use `path.is_dir()`, which follows links / junctions, without depth or visited set (dist.rs `collect` does it right) -> a junction to a parent makes `spark check` / `test` / `migrate` recurse until the path limit, multiplying work, and migrate rewrites files outside the folder. (read) | one shared walker using `DirEntry::file_type`. |
@@ -146,8 +143,6 @@ Fixed since the audit, with tests that failed before: zero scale, IK panic, laye
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
-| CI-01 | M | .github/workflows/release.yml:11 | builds start on `release: published`; until they finish (or for ever if a leg fails) `latest` has no archives, and `publish-metadata needs: build` uploads install.sh / install.ps1 only if ALL legs pass -> `spark update` and the one-line installers are broken for everybody meanwhile. (read) | build on tag into a draft, publish last. |
-| CI-02 | M | .github/workflows/ci.yml | tests run only with `--release`: debug_assert and integer overflow checks are never exercised; release.yml runs no tests and no e2e on Linux. (read) | add a debug test leg (or overflow-checks in a test profile), gate the release on CI. |
 | CI-03 | L | .github/workflows/release.yml + install.* | SHA256SUMS is signed with minisign, but neither installer nor `spark update` verifies the signature. (read) | verify, or document it as manual only. |
 
 ## Hard-coded limits

@@ -282,6 +282,9 @@ pub trait PhysicsBackend {
     /// Syncs bodies from the scene, simulates `dt` seconds, writes transforms/velocities back and
     /// pushes collision events into `world.physics.events`.
     fn step(&mut self, world: &mut World, dt: f32);
+    /// Brings bodies and colliders in line with the scene for queries, without simulating (nothing moves, no events, forces
+    /// and impulses stay for the next step).
+    fn sync(&mut self, _world: &mut World) {}
     /// Casts a ray against the state of the last step. `dir` doesn't need to be normalized.
     fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32, ignore: Option<ObjectId>) -> Option<RayHit>;
     /// [`PhysicsBackend::raycast`] with options.
@@ -458,6 +461,14 @@ pub fn layer_name(layer: &str) -> &str {
 fn layer_pair(a: &str, b: &str) -> (String, String) {
     let (a, b) = (layer_name(a).to_string(), layer_name(b).to_string());
     if a <= b { (a, b) } else { (b, a) }
+}
+
+/// Lets queries see what was spawned, moved or destroyed since the last step.
+pub fn sync(world: &mut World) {
+    if let Some(mut backend) = world.physics.backend.take() {
+        backend.sync(world);
+        world.physics.backend = Some(backend);
+    }
 }
 
 /// Runs one physics step of `dt` seconds (no-op without a backend or when disabled).

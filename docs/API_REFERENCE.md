@@ -668,7 +668,10 @@ mesh:free()
 ### `Texture`
 
 ```luau
+texture:free()
 ```
+
+- `free`: drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again
 
 ### `Material`
 
@@ -709,7 +712,10 @@ model.name: string
 model.animations: { string }
 model.size: vector
 model:duration(clip: string) -> number
+model:free()
 ```
+
+- `free`: drops the model with its meshes and textures (a level is left); an error while objects of the scene use it
 
 ### `Shader`
 

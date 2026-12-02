@@ -509,6 +509,7 @@ impl Renderer {
             data_textures: HashMap::new(),
             assets_generation: u64::MAX,
             mesh_edits: 0,
+            texture_edits: 0,
             candidates: Vec::new(),
             order: Vec::new(),
             batches: Vec::new(),

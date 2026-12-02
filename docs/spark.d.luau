@@ -281,6 +281,8 @@ declare extern type Mesh with
 end
 
 declare extern type Texture with
+    -- drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again
+    function free(self): ()
 end
 
 declare extern type Material with
@@ -318,6 +320,8 @@ declare extern type Model with
     animations: { string }
     size: vector
     function duration(self, clip: string): number
+    -- drops the model with its meshes and textures (a level is left); an error while objects of the scene use it
+    function free(self): ()
 end
 
 declare extern type Shader with

@@ -386,6 +386,25 @@ impl Audio {
         self.commands.push(AudioCommand::ClearCache);
     }
 
+    /// The mixer as a game finds it at its start: full volume, no effects, nothing paused. Bus numbers stay valid.
+    pub fn reset_mixer(&mut self) {
+        for i in 0..self.buses.len() {
+            let bus = BusId(i as u32);
+            if self.buses[i].volume != 1.0 {
+                self.set_bus_volume(bus, 1.0, 0.0);
+            }
+            if self.buses[i].paused {
+                self.pause_bus(bus, false, 0.0);
+            }
+            if self.buses[i].effects != BusEffects::default() {
+                self.set_bus_effects(bus, BusEffects::default(), 0.0);
+            }
+        }
+        if self.master_volume() != 1.0 {
+            self.set_master_volume(1.0);
+        }
+    }
+
     pub fn stop_all(&mut self, fade: f32) {
         self.spatial.clear();
         self.commands.push(AudioCommand::StopAll { fade });

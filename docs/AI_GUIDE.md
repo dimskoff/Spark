@@ -25,7 +25,7 @@ may only say `in start()`.
 | `Color.rgb(255, 128, 0)`, `{255, 0, 0}` | **No error**, clipped to white-ish colors: channels are 0..1 | `"#ff8000"` or `Color.rgb(1, 0.5, 0)` |
 | `rotation = vec3(0, 90, 0)` | **No error**: angles are radians (only `camera.fov` is in degrees) | `vec3(0, math.rad(90), 0)` |
 | `function on_collision(a, b) end` in `main.luau` | **No error**, never called (it is a callback of object scripts) | `on("collision", function(a, b, info) end)` or `obj:on("collision", fn)` |
-| `raycast`, `physics.overlap`, `nav.bake` right after `spawn` | **No error**, finds nothing: bodies exist from the next physics step on | `wait_frames(2)` first (in `start()` or a task) |
+| `raycast`, `physics.overlap` right after `spawn` | **No error**, finds nothing: bodies exist from the next physics step on | `wait_frames(2)` first (in `start()` or a task) |
 | `velocity` of a `kinematic` body | **No error**, does not move | `obj:move(v * dt)` (stops at walls) or `obj.position += v * dt` |
 | `o.x += speed * dt` on a `dynamic` body | **No error**, teleports through walls | `o.velocity = ...`, `o:impulse(...)`, or a kinematic body with `o:move` |
 | A misspelled layer (`layers = "enmy"`) | **No error**, nothing is found | Keep layer names in one table |

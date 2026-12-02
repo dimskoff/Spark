@@ -419,6 +419,45 @@ fn reloads_keep_unchanged_textures_on_the_gpu() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A freed texture is replaced on the GPU (also where a material map or a shader is bound to it); the file can be loaded again.
+#[test]
+fn freed_textures_leave_the_gpu() {
+    let mut r = match Renderer::new_headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("spark-render-free-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    spark_core::ImageData::new(64, 64, [0, 0, 0, 255].repeat(64 * 64)).save_png(&dir.join("black.png")).unwrap();
+    let mut world = World::default();
+    world.assets.root = dir.clone();
+    world.scene.background = Color::BLACK;
+    let black = world.assets.load_texture("black.png").unwrap();
+    let cube = world.add_mesh(MeshData::cube(2.0));
+    let mut m = Material::unlit(Color::WHITE);
+    m.texture = Some(black);
+    m.orm_map = Some(black);
+    world.spawn(cube, m);
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    assert!(r.screenshot(&world).expect("screenshot").pixel(32, 32)[0] < 20);
+    assert_eq!(r.textures[0].texture.width(), 64);
+
+    assert!(world.assets.free_texture(black));
+    assert!(r.screenshot(&world).expect("screenshot").pixel(32, 32)[0] > 200, "drawn without the texture");
+    assert_eq!(r.textures[0].texture.width(), 1);
+    assert!(r.data_textures.values().all(|v| v.texture().width() == 1));
+    let again = world.assets.load_texture("black.png").unwrap();
+    assert_ne!(again, black);
+    let uploads = r.uploads();
+    r.screenshot(&world).expect("screenshot");
+    assert_eq!(r.uploads(), uploads + 1, "only the new one");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Normal and ORM maps are numbers: their mips are plain averages (normals renormalized), not sRGB blends.
 #[test]
 fn data_mips_are_linear() {

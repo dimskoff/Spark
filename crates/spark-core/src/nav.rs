@@ -218,8 +218,8 @@ impl NavGrid {
     }
 }
 
-/// Makes the grid of a level.
-pub fn bake(world: &World, spec: &NavSpec) -> Result<NavGrid, String> {
+/// Makes the grid of a level as it is now (also of objects spawned in this very frame).
+pub fn bake(world: &mut World, spec: &NavSpec) -> Result<NavGrid, String> {
     if spec.cell < 0.05 || spec.radius <= 0.0 || spec.height <= spec.radius * 2.0 || !(spec.max - spec.min).cmpgt(Vec3::ZERO).all() {
         return Err("nav: needs min < max, cell >= 0.05, radius > 0 and height > 2 * radius".into());
     }
@@ -227,10 +227,11 @@ pub fn bake(world: &World, spec: &NavSpec) -> Result<NavGrid, String> {
     if size.0.saturating_mul(size.1) > MAX_CELLS {
         return Err(format!("nav: {} x {} cells are too many (at most {MAX_CELLS}); use larger cells or a smaller area", size.0, size.1));
     }
-    let physics = &world.physics;
-    if !physics.has_backend() {
+    if !world.physics.has_backend() {
         return Err("nav: there is no physics".into());
     }
+    crate::physics::sync(world);
+    let physics = &world.physics;
     let flat = spec.slope.clamp(0.0, 1.57).cos();
     // The capsule stands a step above the ground, so that the next stair is not an obstacle.
     let body = Shape::Capsule { radius: spec.radius, height: (spec.height - spec.step).max(spec.radius * 2.0) };

@@ -183,6 +183,9 @@ fn to_json_inner(v: &Value, what: &str, path: &mut Vec<*const std::ffi::c_void>,
         }
         Value::String(s) => Json::String(s.to_string_lossy()),
         Value::Vector(v) => {
+            if !(v.x().is_finite() && v.y().is_finite() && v.z().is_finite()) {
+                return Err(rt(format!("{what}: cannot save NaN / infinity (in a vector)")));
+            }
             let mut m = Map::new();
             m.insert("$vec".into(), Json::Array(vec![v.x().into(), v.y().into(), v.z().into()]));
             Json::Object(m)
@@ -206,6 +209,9 @@ fn to_json_inner(v: &Value, what: &str, path: &mut Vec<*const std::ffi::c_void>,
     })
 }
 
+/// Key of a table stored as `[[key, value], ...]`.
+const PAIRS: &str = "$pairs";
+
 fn table_to_json(t: &Table, what: &str, path: &mut Vec<*const std::ffi::c_void>, budget: &mut usize) -> LuaResult<Json> {
     let len = t.raw_len();
     let mut count = 0usize;
@@ -221,15 +227,29 @@ fn table_to_json(t: &Table, what: &str, path: &mut Vec<*const std::ffi::c_void>,
         return Ok(Json::Array(a));
     }
     let mut m = Map::new();
+    let mut pairs = Vec::new();
+    let mut numbers = false;
     for pair in t.clone().pairs::<Value, Value>() {
         let (k, val) = pair?;
-        let key = match &k {
-            Value::String(s) => s.to_string_lossy(),
-            Value::Integer(i) => i.to_string(),
-            Value::Number(n) => n.to_string(),
+        let val = to_json_inner(&val, what, path, budget)?;
+        match &k {
+            Value::String(s) => {
+                let key = s.to_string_lossy();
+                pairs.push((Json::String(key.clone()), val.clone()));
+                m.insert(key, val);
+            }
+            Value::Integer(_) | Value::Number(_) => {
+                numbers = true;
+                pairs.push((to_json_inner(&k, what, path, budget)?, val));
+            }
             _ => return Err(rt(format!("{what}: table keys must be strings or numbers, got {}", k.type_name()))),
-        };
-        m.insert(key, to_json_inner(&val, what, path, budget)?);
+        }
+    }
+    // JSON has text keys only: a table with numbers as keys (or one that looks like our own marks) is a list of pairs.
+    let marked = m.len() == 1 && (m.contains_key("$vec") || m.contains_key(PAIRS));
+    if numbers || marked {
+        let list = pairs.into_iter().map(|(k, v)| Json::Array(vec![k, v])).collect();
+        return Ok(Json::Object(Map::from_iter([(PAIRS.to_string(), Json::Array(list))])));
     }
     Ok(Json::Object(m))
 }
@@ -256,6 +276,16 @@ fn to_lua(lua: &Lua, j: &Json) -> LuaResult<Value> {
                 return Ok(Value::Vector(mlua::Vector::new(c(0), c(1), c(2))));
             }
             let t = lua.create_table()?;
+            if let (1, Some(Json::Array(list))) = (m.len(), m.get(PAIRS)) {
+                for pair in list {
+                    if let Some([k, v]) = pair.as_array().map(Vec::as_slice)
+                        && !k.is_null()
+                    {
+                        t.raw_set(to_lua(lua, k)?, to_lua(lua, v)?)?;
+                    }
+                }
+                return Ok(Value::Table(t));
+            }
             for (k, v) in m {
                 t.raw_set(k.as_str(), to_lua(lua, v)?)?;
             }

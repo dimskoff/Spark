@@ -41,6 +41,12 @@ read the entries below for your old version and the new one, fix the code, then 
 - **Unknown object fields are errors for reads too** (`cube.postion` -> "did you mean 'position'?"); before, reading one
   returned `nil`.
 
+- **`save` keeps number keys:** `{ [1] = "a", [3] = "b" }` comes back with numbers as keys (before: the texts `"1"`, `"3"`). Values
+  saved by older versions still have text keys. A NaN in a vector is an error.
+- `restart()` and hot reload reset bus and master volumes, bus effects and pauses, and `Font.fallbacks`: apply saved
+  settings in `start()`.
+- Presses made while `time.scale = 0` no longer reach `fixed_update` after the pause.
+
 - Normal and ORM maps are read as plain numbers with mips of their own kind (before: through the sRGB curve, with color mips):
   distant PBR surfaces look rougher and less noisy than before.
 - glTF models: opaque materials ignore the alpha of their texture (as the format says); masked ones use their own cutoff.
@@ -71,6 +77,10 @@ read the entries below for your old version and the new one, fix the code, then 
 - Emitters use their meshes again; `Texture.solid` / `Texture.checker` / `Material.checker` make a texture once; `mesh:free()` drops a
   `Mesh.custom` mesh.
 - Object scripts share one time limit per frame stage: many stuck scripts no longer stop the game for minutes.
+- `nav.bake` sees bodies spawned, moved or destroyed in the same frame (before: it found nothing in `start()`).
+- `texture:free()` and `model:free()` drop what a level loaded from files.
+- `spark update` on Linux and macOS fails when the download fails (before: success, nothing installed).
+- A release is published after all its files are there and the tests passed; CI also tests with overflow checks.
 - A game paused by the editor goes on when the editor is gone; the editor restarts hung and starting games.
 - **Materials survive saving:** textures, normal / ORM / emissive maps, shaders and the sky cubemap loaded from files are
   written to `.scene` / `.prefab` as project paths (also textures inside a model: `"assets/robot.glb#2"`). The editor's

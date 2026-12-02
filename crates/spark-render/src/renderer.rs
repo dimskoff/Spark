@@ -125,6 +125,8 @@ pub struct Renderer {
     pub(crate) assets_generation: u64,
     /// `Assets::mesh_edits` already applied.
     pub(crate) mesh_edits: u64,
+    /// `Assets::texture_edits` already applied.
+    pub(crate) texture_edits: u64,
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) order: Vec<u32>,
     pub(crate) batches: Vec<Batch3>,

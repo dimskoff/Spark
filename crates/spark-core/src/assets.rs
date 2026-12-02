@@ -155,9 +155,11 @@ pub struct Assets {
     /// Bumped when a mesh is edited in place (renderer re-uploads it).
     mesh_versions: Vec<u64>,
     mesh_edits: u64,
+    texture_edits: u64,
     /// One recipe per mesh (see [`MeshSource`]).
     mesh_sources: Vec<MeshSource>,
-    models: Vec<ModelData>,
+    /// `None`: freed.
+    models: Vec<Option<ModelData>>,
     model_paths: HashMap<PathBuf, ModelId>,
     textures: Vec<ImageData>,
     texture_paths: HashMap<PathBuf, TextureId>,
@@ -266,11 +268,78 @@ impl Assets {
         if self.mesh_source(id) != &MeshSource::RuntimeOnly || self.mesh(id).is_none() {
             return false;
         }
-        let i = id.0 as usize;
-        self.meshes[i] = (MeshData::default(), Aabb::EMPTY);
-        self.mesh_versions[i] += 1;
-        self.mesh_edits += 1;
+        self.drop_mesh(id);
         true
+    }
+
+    fn drop_mesh(&mut self, id: MeshId) {
+        let i = id.0 as usize;
+        if i < self.meshes.len() {
+            self.meshes[i] = (MeshData::default(), Aabb::EMPTY);
+            // Nobody finds the empty mesh by its recipe.
+            self.mesh_sources[i] = MeshSource::RuntimeOnly;
+            self.mesh_versions[i] += 1;
+            self.mesh_edits += 1;
+        }
+    }
+
+    /// Drops the pixels of a texture: what still uses it is drawn without one (white). The id stays taken; loading the file
+    /// again gives a new id. False for textures inside a model (free the model) and unknown ids.
+    pub fn free_texture(&mut self, id: TextureId) -> bool {
+        if self.texture(id).is_none() || self.embedded.values().any(|t| *t == id) {
+            return false;
+        }
+        self.drop_texture(id);
+        true
+    }
+
+    fn drop_texture(&mut self, id: TextureId) {
+        let i = id.0 as usize;
+        self.textures[i] = ImageData::solid(Color::WHITE);
+        self.texture_uids[i] = self.uid();
+        self.texture_edits += 1;
+        let stamps = &mut self.stamps;
+        self.texture_paths.retain(|p, t| {
+            if *t == id {
+                stamps.remove(p);
+            }
+            *t != id
+        });
+    }
+
+    /// Number of textures freed so far (the renderer looks for changed [`Assets::texture_uid`]s).
+    pub fn texture_edits(&self) -> u64 {
+        self.texture_edits
+    }
+
+    /// Drops a model with its meshes and the textures inside it (see [`crate::animation::free_model`], which looks for users).
+    pub(crate) fn free_model(&mut self, id: ModelId) {
+        let Some(model) = self.models.get_mut(id.0 as usize).and_then(Option::take) else { return };
+        for p in model.meshes.iter().flatten() {
+            self.drop_mesh(p.mesh);
+        }
+        let paths: Vec<PathBuf> = self.model_paths.iter().filter(|(_, m)| **m == id).map(|(p, _)| p.clone()).collect();
+        for path in paths {
+            let prefix = format!("{}#", self.relative(&path));
+            let inside: Vec<(String, TextureId)> =
+                self.embedded.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(k, t)| (k.clone(), *t)).collect();
+            for (key, t) in inside {
+                self.embedded.remove(&key);
+                // A file the game may have loaded on its own stays.
+                if !self.texture_paths.values().any(|x| *x == t) {
+                    self.drop_texture(t);
+                }
+            }
+            self.model_paths.remove(&path);
+            self.stamps.remove(&path);
+        }
+    }
+
+    /// Drops meshes made for a freed model.
+    pub(crate) fn free_copies(&mut self, meshes: impl IntoIterator<Item = MeshId>) {
+        for m in meshes {
+            self.drop_mesh(m);
+        }
     }
 
     /// Edit counter of one mesh (see [`Assets::update_mesh_vertices`]).
@@ -305,7 +374,7 @@ impl Assets {
                 }
             }
         }
-        self.models.push(model);
+        self.models.push(Some(model));
         let id = ModelId(self.models.len() as u32 - 1);
         self.stamp(&full);
         self.model_paths.insert(full, id);
@@ -313,7 +382,7 @@ impl Assets {
     }
 
     pub fn model(&self, id: ModelId) -> Option<&ModelData> {
-        self.models.get(id.0 as usize)
+        self.models.get(id.0 as usize)?.as_ref()
     }
 
     pub fn mesh_count(&self) -> usize {
@@ -478,6 +547,7 @@ impl Assets {
         self.generation = old.generation + 1;
         self.next_uid = old.next_uid;
         self.mesh_edits = old.mesh_edits;
+        self.texture_edits = old.texture_edits;
         let mut stamps = std::mem::take(&mut old.stamps);
 
         let mut textures: Vec<Option<ImageData>> = std::mem::take(&mut old.textures).into_iter().map(Some).collect();
@@ -510,7 +580,7 @@ impl Assets {
             self.cubemap_paths.insert(path, CubemapId(self.cubemaps.len() as u32 - 1));
         }
         for (path, id) in keep_model {
-            let mut model = std::mem::take(&mut old.models[id.0 as usize]);
+            let Some(mut model) = old.models[id.0 as usize].take() else { continue };
             for p in model.meshes.iter_mut().flatten() {
                 let i = p.mesh.0 as usize;
                 let mesh = std::mem::take(&mut old.meshes[i]);
@@ -533,7 +603,7 @@ impl Assets {
                     self.embedded.insert(key, new);
                 }
             }
-            self.models.push(model);
+            self.models.push(Some(model));
             self.stamps.insert(path.clone(), stamps.remove(&path).flatten());
             self.model_paths.insert(path, ModelId(self.models.len() as u32 - 1));
         }

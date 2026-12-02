@@ -254,6 +254,7 @@ impl Canvas {
     pub fn reset(&mut self) {
         self.virtual_height = DEFAULT_VIRTUAL_HEIGHT;
         self.nearest = false;
+        self.fonts.set_fallbacks(Vec::new());
         let internal = self.internal;
         self.begin_frame(internal);
     }

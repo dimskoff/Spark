@@ -490,6 +490,12 @@ impl Input {
         self.actions.fixed = false;
     }
 
+    /// Forgets edges no fixed step has seen (a paused game: presses in a pause menu are not for `fixed_update`).
+    pub fn drop_carried(&mut self) {
+        self.carry = Edges::default();
+        self.note_action_axes(true);
+    }
+
     /// Call after each update: clears per-frame state.
     pub fn end_frame(&mut self) {
         self.note_action_axes(false);

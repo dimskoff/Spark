@@ -41,6 +41,7 @@ impl UserData for LuaModel {
                 Ok(model.clips[c].duration)
             })
         });
+        m.add_method("free", |lua, this, ()| with(lua, |w| animation::free_model(w, this.0).map_err(|e| rt(format!("model:free: {e}")))));
         m.add_meta_method(MetaMethod::ToString, |lua, this, ()| {
             with(lua, |w| Ok(format!("Model(\"{}\")", w.assets.model(this.0).map(|m| m.name.as_str()).unwrap_or("?"))))
         });

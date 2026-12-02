@@ -84,37 +84,12 @@ impl Renderer {
                 self.textures.push(gpu);
                 continue;
             }
-            self.uploads += 1;
-            let invalid = image.validate().err();
-            let gpu = if invalid.is_some() || image.width == 0 || image.height == 0 || image.width > max || image.height > max {
-                match &invalid {
-                    Some(e) => log::error!("texture is invalid ({e}); using magenta"),
-                    None => log::error!("texture {}x{} is not supported (max {max}x{max}); using magenta", image.width, image.height),
-                }
-                let magenta = ImageData::solid(Color::hex(0xff00ff));
-                upload_texture(
-                    &self.device,
-                    &self.queue,
-                    &self.texture_layout,
-                    &self.texture_samplers,
-                    &self.flat_normal,
-                    &magenta,
-                    COLOR_FORMAT,
-                    false,
-                )
-            } else {
-                upload_texture(
-                    &self.device,
-                    &self.queue,
-                    &self.texture_layout,
-                    &self.texture_samplers,
-                    &self.flat_normal,
-                    image,
-                    COLOR_FORMAT,
-                    true,
-                )
-            };
+            let gpu = self.upload_image(image);
             self.textures.push(gpu);
+        }
+        if assets.texture_edits() != self.texture_edits {
+            self.texture_edits = assets.texture_edits();
+            self.replace_textures(assets);
         }
         if !old_textures.is_empty() {
             let alive: std::collections::HashSet<u64> = self.texture_uids.iter().copied().collect();
@@ -142,6 +117,63 @@ impl Renderer {
                 upload_cube(&self.device, &self.queue, faces)
             };
             self.cubemaps.push(gpu);
+        }
+    }
+}
+
+impl Renderer {
+    fn upload_image(&mut self, image: &ImageData) -> GpuTexture {
+        self.uploads += 1;
+        let max = self.device.limits().max_texture_dimension_2d;
+        let invalid = image.validate().err();
+        if invalid.is_some() || image.width == 0 || image.height == 0 || image.width > max || image.height > max {
+            match &invalid {
+                Some(e) => log::error!("texture is invalid ({e}); using magenta"),
+                None => log::error!("texture {}x{} is not supported (max {max}x{max}); using magenta", image.width, image.height),
+            }
+            let magenta = ImageData::solid(Color::hex(0xff00ff));
+            upload_texture(
+                &self.device,
+                &self.queue,
+                &self.texture_layout,
+                &self.texture_samplers,
+                &self.flat_normal,
+                &magenta,
+                COLOR_FORMAT,
+                false,
+            )
+        } else {
+            upload_texture(
+                &self.device,
+                &self.queue,
+                &self.texture_layout,
+                &self.texture_samplers,
+                &self.flat_normal,
+                image,
+                COLOR_FORMAT,
+                true,
+            )
+        }
+    }
+
+    /// Textures that were freed: their GPU copy goes, with everything that holds on to it.
+    fn replace_textures(&mut self, assets: &Assets) {
+        for i in 0..self.textures.len() {
+            let id = TextureId(i as u32);
+            let uid = assets.texture_uid(id);
+            if self.texture_uids[i] == uid {
+                continue;
+            }
+            let Some(image) = assets.texture(id) else { continue };
+            let gpu = self.upload_image(image);
+            self.textures[i] = gpu;
+            let old = std::mem::replace(&mut self.texture_uids[i], uid);
+            self.data_textures.retain(|(u, _), _| *u != old);
+            self.normal_mapped_groups.clear();
+            for s in self.shaders.iter_mut().filter(|s| s.textures.contains(&Some(id))) {
+                // Bound again by `sync_shaders`.
+                s.textures = [Some(TextureId(u32::MAX)); 2];
+            }
         }
     }
 }

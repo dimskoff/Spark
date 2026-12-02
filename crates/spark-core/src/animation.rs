@@ -222,6 +222,36 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
     Some(root)
 }
 
+/// Drops a model that is not needed any more: its meshes, the textures inside it and the copies made for its objects. Refused
+/// while objects of the scene use it. Loading the file again gives a new model.
+pub fn free_model(world: &mut World, id: ModelId) -> Result<(), String> {
+    let model = world.assets.model(id).ok_or("the model was freed already")?;
+    let mut own: std::collections::HashSet<MeshId> = model.meshes.iter().flatten().map(|p| p.mesh).collect();
+    let copies: Vec<MeshId> = {
+        let a = &world.animator;
+        let made = a.instances.values().filter(|i| i.model == id).flat_map(|i| i.parts.iter().map(|p| p.mesh));
+        made.chain(a.spare.iter().filter(|(k, _)| k.0 == id).flat_map(|(_, v)| v.iter().copied())).collect()
+    };
+    own.extend(&copies);
+    let users = world
+        .scene
+        .iter()
+        .filter(|(o, obj)| {
+            obj.mesh.is_some_and(|m| own.contains(&m))
+                || obj.lod.iter().any(|l| own.contains(&l.1))
+                || world.animator.instances.get(o).is_some_and(|i| i.model == id)
+        })
+        .count();
+    if users > 0 {
+        return Err(format!("{users} objects of the scene still use it; destroy them first"));
+    }
+    world.animator.instances.retain(|_, i| i.model != id);
+    world.animator.spare.retain(|k, _| k.0 != id);
+    world.assets.free_copies(copies);
+    world.assets.free_model(id);
+    Ok(())
+}
+
 /// Starts (or cross-fades to) a clip on a model instance.
 pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Result<(), String> {
     attach(world, root);

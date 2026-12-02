@@ -336,3 +336,35 @@ fn a_character_passes_what_its_layer_does_not_collide_with() {
     run(&mut world, 1.0 / 60.0);
     assert!(step(&world).translation.x < 1.5, "and stops when they collide");
 }
+
+#[test]
+fn baking_sees_the_present_and_changes_nothing() {
+    use spark_core::nav::{NavSpec, bake};
+    let spec = NavSpec { min: Vec3::new(-4.0, -1.0, -4.0), max: Vec3::new(4.0, 6.0, 4.0), ..Default::default() };
+    let mut world = setup();
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    let id = world.spawn(cube, Material::default());
+    world.scene[id].transform.position = Vec3::new(0.0, 3.0, 0.0);
+    world.scene[id].body = Some(Body { impulse: Vec3::new(2.0, 0.0, 0.0), ..Body::dynamic() });
+    let block = world.spawn(cube, Material::default());
+    world.scene[block].transform.scale = Vec3::new(4.0, 4.0, 4.0);
+    world.scene[block].transform.position = Vec3::new(100.0, 2.0, 0.0);
+    world.scene[block].body = Some(Body::fixed());
+    let free = bake(&mut world, &spec).unwrap().len();
+    assert!(free > 100, "before the first step: {free}");
+    assert_eq!(world.scene[id].body.as_ref().unwrap().impulse.x, 2.0, "left for the step");
+    assert_eq!(world.scene[id].transform.position, Vec3::new(0.0, 3.0, 0.0));
+    assert!(world.physics.events.is_empty());
+
+    // Moved and destroyed things count too; the block stands on the grid now.
+    world.scene[block].transform.position.x = 0.0;
+    let blocked = bake(&mut world, &spec).unwrap().len();
+    assert!(blocked < free, "{blocked} of {free}");
+    world.scene.destroy(block);
+    assert_eq!(bake(&mut world, &spec).unwrap().len(), free);
+
+    // The simulation goes on as if nothing had been asked.
+    run(&mut world, 3.0);
+    let p = world.scene[id].transform.position;
+    assert!((p.y - 0.5).abs() < 0.05 && p.x > 0.3, "pushed and landed: {p}");
+}

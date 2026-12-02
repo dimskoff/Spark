@@ -81,7 +81,7 @@ needs: the registry attribute, an accessor, the hand-written lists, two snapshot
 2. **Hand-written `spark.d.luau`** instead of types derived from the bindings.
 3. **API tables are plain Luau tables**: a wrong function name is `attempt to call a nil value`, unlike objects and globals.
 4. **`World` is a bag of public fields.** Systems (animation, particles, nav, audio) keep side tables by `ObjectId` and clean up by scanning.
-5. **Asset loading blocks the frame**, nothing is unloaded, there is no import step, cache or GUID.
+5. **Asset loading blocks the frame**, files are unloaded only by hand (`texture:free()`, `model:free()`), there is no import step, cache or GUID.
 6. **Importers live in the core** (`fbx.rs`, `model.rs`).
 7. **The renderer has no pass graph**: each effect is wired by hand into `scene.rs` / `post.rs`; 64 objects per uniform window, three vertex
    attributes (no tangents, colors, second UV), CPU skinning.
