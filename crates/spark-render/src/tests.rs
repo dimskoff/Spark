@@ -550,3 +550,26 @@ fn cascaded_shadows_fall_where_the_single_map_puts_them() {
         assert!(lit > 150 && shadow < 40, "{cascades} cascades, {distance} m: shadow {shadow}, lit {lit}");
     }
 }
+
+#[test]
+fn particles_are_drawn_in_their_color() {
+    use spark_core::particles::{ParticleSpec, attach, burst, update};
+    let _gpu = gpu_guard();
+    let Ok(mut r) = Renderer::new_headless(64, 64) else {
+        eprintln!("skipping GPU test");
+        return;
+    };
+    let mut world = World::new();
+    world.scene.background = Color::BLACK;
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 3.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    let id = world.spawn_empty();
+    let spec = ParticleSpec { speed: [0.0, 0.0], size: [1.0, 1.0], color: [Color::RED, Color::RED], ..Default::default() };
+    attach(&mut world, id, spec);
+    burst(&mut world, id, 1);
+    update(&mut world, 0.001);
+    let image = r.screenshot(&world).unwrap();
+    let [red, green, blue, _] = image.pixel(32, 32);
+    assert!(red > 200 && green < 70 && blue < 70, "{red} {green} {blue}");
+    assert_eq!(image.pixel(2, 2)[0], 0, "nothing beside it");
+}

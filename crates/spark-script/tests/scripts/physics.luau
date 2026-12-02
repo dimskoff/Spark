@@ -209,6 +209,44 @@ local function check_layers_queries_and_joints()
     expect(not pcall(function() raycast(from, down, 1, { layer = "a" } :: any) end), "unknown query option")
 end
 
+local function check_nav_and_particles()
+    local floor = spawn(Mesh.box(20, 1, 20), "gray", { position = vec3(100, -0.5, 0), body = "static" })
+    local wall = spawn(Mesh.box(1, 3, 12), "gray", { position = vec3(100, 1.5, -4), body = "static" })
+    local roof = spawn(Mesh.box(4, 0.5, 4), "gray", { position = vec3(106, 3.5, 6), body = "static" })
+    wait_frames(2)
+    local n = nav.bake({ min = vec3(90, -1, -10), max = vec3(110, 8, 10), cell = 0.5, radius = 0.4 })
+    expect(n > 1200 and n < 1700, "walkable places: " .. n)
+    local path = nav.path(vec3(95, 0, -5), vec3(105, 0, -5))
+    expect(path ~= nil and #path >= 2, "around the wall")
+    for _, p in path do
+        expect(math.abs(p.x - 100) > 0.9 or p.z > 2.3, "no corner inside of the wall")
+    end
+    expect(near(nav.nearest(vec3(106, 4, 6)).y, 3.75), "on the roof")
+    expect(near(nav.nearest(vec3(106, 0.2, 6)).y, 0), "and below it")
+    expect(nav.path(vec3(95, 0, 0), vec3(106, 3.75, 6)) == nil, "no stairs to the roof")
+
+    local guard = spawn(Mesh.cylinder(0.3, 1.8), "blue", { position = vec3(95, 0.95, -5),
+        body = { type = "kinematic", shape = "capsule", radius = 0.3, height = 1.8 } })
+    expect(nav.go(guard, vec3(105, 0, -5), { speed = 8 }), "there is a way")
+    expect(nav.walking(guard) and not nav.arrived(guard), "walking")
+    wait_until(function() return nav.arrived(guard) end, 8)
+    expect(nav.arrived(guard) and near(guard.x, 105, 0.4) and near(guard.z, -5, 0.4), "arrived")
+    expect(near(guard.y, 0.9, 0.15), "on the ground, y = " .. guard.y)
+    expect(not nav.go(guard, vec3(500, 0, 0)), "no way")
+    expect(not pcall(nav.bake, { size = 3 } :: any), "unknown option")
+    for _, o in { floor, wall, roof, guard } do o:destroy() end
+
+    local p = spawn(Mesh.cube(), "red", {}):particles({ rate = 60, life = { 0.5, 1 }, color = { "red", "#00000000" }, size = { 0.1, 1 }, shape = 2 })
+    wait(0.5)
+    expect(p.count > 10 and p.emitting, "particles: " .. p.count)
+    p.emitting = false
+    p:burst(5)
+    wait(1.2)
+    expect(p.count == 0, "all gone")
+    expect(p:remove() and not p:remove(), "removed")
+    expect(not pcall(function() spawn(Mesh.cube(), "red"):particles({ sparkle = 1 } :: any) end), "unknown key")
+end
+
 function start()
     check_landing()
     check_velocity_and_impulse()
@@ -216,6 +254,7 @@ function start()
     check_kinematic_and_gravity()
     check_errors()
     check_layers_queries_and_joints()
+    check_nav_and_particles()
     check_sound()
     print("physics contract ok")
     quit()

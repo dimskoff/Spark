@@ -419,6 +419,20 @@ type IkSpec = {
     upper: string?, lower: string?, tip: string?, pole: (vector | Object)?,
     bone: string?, axis: vector?, limit: number?,
 }
+type ParticleSpec = {
+    rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?,
+    shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?,
+    spin: (number | { number })?, blend: ("alpha" | "additive")?, texture: (Texture | string)?, grid: { number }?,
+    local: boolean?, max: number?, duration: number?,
+}
+declare extern type Particles with
+    emitting: boolean
+    rate: number
+    count: number
+    function burst(self, count: number): ()
+    function remove(self): boolean
+end
+
 declare extern type Object with
     id: number
     -- shortcuts for position.x / .y / .z
@@ -562,6 +576,7 @@ declare extern type Object with
     function animation(self): string?
     function animation_time(self): number
     function set_animation_speed(self, speed: number): ()
+    function particles(self, spec: ParticleSpec): Particles
     function animate(self, spec: AnimSpec): ()
     function set_param(self, name: string, value: number | boolean): ()
     function trigger(self, name: string): ()
@@ -936,6 +951,20 @@ declare save: {
     keys: () -> { string },
     flush: () -> (),
     path: () -> string?,
+}
+
+-- Walkable places of the level (made from its physics bodies), paths and walking objects.
+declare nav: {
+    bake: (opts: {
+        min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
+        ignore: Object?, layers: (string | { string })?,
+    }) -> number,
+    path: (from: vector | Object, to: vector | Object) -> { vector }?,
+    nearest: (point: vector | Object, reach: number?) -> vector?,
+    go: (object: Object, target: vector | Object, opts: { speed: number?, radius: number?, stop: number?, turn: boolean? }?) -> boolean,
+    stop: (object: Object) -> boolean,
+    arrived: (object: Object) -> boolean,
+    walking: (object: Object) -> boolean,
 }
 
 -- Texts of the game in several languages.

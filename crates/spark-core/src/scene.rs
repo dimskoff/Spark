@@ -187,6 +187,8 @@ pub struct Object {
     pub(crate) local_bounds: Aabb,
     /// Fixed-step interpolation state of simulated bodies (see [`Interp`]).
     pub(crate) interp: Option<Interp>,
+    /// Made by the engine for this run (drawn particles): not part of scene files.
+    pub(crate) transient: bool,
 }
 
 /// Local pose before and after the last fixed (physics) step. The renderer draws the object
@@ -221,6 +223,7 @@ impl Object {
             root_seq: 0,
             local_bounds: Aabb::EMPTY,
             interp: None,
+            transient: false,
         }
     }
 

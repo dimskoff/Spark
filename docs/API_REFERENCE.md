@@ -553,6 +553,20 @@ save.flush()
 save.path() -> string?
 ```
 
+### `nav`
+
+Walkable places of the level (made from its physics bodies), paths and walking objects.
+
+```luau
+nav.bake(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, }) -> number
+nav.path(from: vector | Object, to: vector | Object) -> { vector }?
+nav.nearest(point: vector | Object, reach: number?) -> vector?
+nav.go(object: Object, target: vector | Object, opts: { speed: number?, radius: number?, stop: number?, turn: boolean? }?) -> boolean
+nav.stop(object: Object) -> boolean
+nav.arrived(object: Object) -> boolean
+nav.walking(object: Object) -> boolean
+```
+
 ### `locale`
 
 Texts of the game in several languages.
@@ -784,6 +798,16 @@ lightRef.softness: number
 - `angle`: Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
 - `softness`: 0..1 = blurry edge. Range 0 to 1. Used by "spot".
 
+### `Particles`
+
+```luau
+particles.emitting: boolean
+particles.rate: number
+particles.count: number
+particles:burst(count: number)
+particles:remove() -> boolean
+```
+
 ### `Object`
 
 ```luau
@@ -860,6 +884,7 @@ object:is_playing(clip: string?) -> boolean
 object:animation() -> string?
 object:animation_time() -> number
 object:set_animation_speed(speed: number)
+object:particles(spec: ParticleSpec) -> Particles
 object:animate(spec: AnimSpec)
 object:set_param(name: string, value: number | boolean)
 object:trigger(name: string)
@@ -1119,6 +1144,12 @@ type AnimSpec = { initial: string, states: AnimStates, transitions: { AnimTransi
 
 ```luau
 type IkSpec = { target: vector | Object, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, }
+```
+
+### `ParticleSpec`
+
+```luau
+type ParticleSpec = { rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: ("alpha" | "additive")?, texture: (Texture | string)?, grid: { number }?, local: boolean?, max: number?, duration: number?, }
 ```
 
 ### `SceneLoadOptions`

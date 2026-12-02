@@ -146,6 +146,11 @@
       "doc": ""
     },
     {
+      "name": "ParticleSpec",
+      "def": "{ rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: (\"alpha\" | \"additive\")?, texture: (Texture | string)?, grid: { number }?, local: boolean?, max: number?, duration: number?, }",
+      "doc": ""
+    },
+    {
       "name": "SceneLoadOptions",
       "def": "{ replace: boolean? }",
       "doc": "Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn(\"prefabs/door.prefab\", props)` makes\nan instance of a prefab: the second argument is the props table."
@@ -1035,6 +1040,49 @@
       "doc": ""
     },
     {
+      "name": "Particles",
+      "fields": [
+        {
+          "name": "emitting",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "rate",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "count",
+          "ty": "number",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "burst",
+          "generics": "",
+          "params": [
+            {
+              "name": "count",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": ""
+        }
+      ],
+      "doc": ""
+    },
+    {
       "name": "Object",
       "fields": [
         {
@@ -1673,6 +1721,19 @@
             }
           ],
           "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "particles",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "ParticleSpec",
+              "optional": false
+            }
+          ],
+          "ret": "Particles",
           "doc": ""
         },
         {
@@ -5041,6 +5102,137 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "nav",
+      "members": [
+        {
+          "Function": {
+            "name": "bake",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "{ min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, }",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "path",
+            "generics": "",
+            "params": [
+              {
+                "name": "from",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "to",
+                "ty": "vector | Object",
+                "optional": false
+              }
+            ],
+            "ret": "{ vector }?",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "nearest",
+            "generics": "",
+            "params": [
+              {
+                "name": "point",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "reach",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "vector?",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "go",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "target",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ speed: number?, radius: number?, stop: number?, turn: boolean? }?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "stop",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "arrived",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "walking",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "Walkable places of the level (made from its physics bodies), paths and walking objects."
     },
     {
       "name": "locale",

@@ -268,6 +268,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("root_seq", FieldDecision::Hierarchy),
     ("local_bounds", FieldDecision::Derived),
     ("interp", FieldDecision::Runtime),
+    ("transient", FieldDecision::Runtime),
 ];
 
 // ---------------------------------------------------------------------------------------------------------
@@ -702,7 +703,8 @@ mod tests {
             children,
             root_seq,
             local_bounds,
-            interp
+            interp,
+            transient
         );
         let mut listed: Vec<&str> = OBJECT_FIELDS.iter().map(|(n, _)| *n).collect();
         destructured.sort_unstable();

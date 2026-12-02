@@ -63,6 +63,10 @@ pub struct World {
     pub branding: Branding,
     /// Spawned glTF models and their animations (see [`crate::animation`]).
     pub animator: Animator,
+    /// Particle emitters (see [`crate::particles`]).
+    pub particles: crate::particles::Particles,
+    /// Walkable grid and walking objects (see [`crate::nav`]).
+    pub nav: crate::nav::Nav,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
     /// Debug overlay (FPS, GPU, scene stats). Toggle with F1 in the runner.
@@ -198,6 +202,8 @@ impl World {
         self.audio.clear_cache();
         self.assets.reload();
         self.animator.clear();
+        crate::particles::clear(self);
+        self.nav.clear();
         self.render = RenderSettings::default();
         self.canvas.reset();
         self.debug = crate::debug::DebugOverlay::default();

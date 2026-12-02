@@ -749,6 +749,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::model::install(lua, &g)?;
     crate::save::install(lua, &g)?;
     crate::locale::install(lua, &g)?;
+    crate::nav::install(lua, &g)?;
     crate::scene_api::install(lua, &g)?;
     crate::discord::install(lua, &g)?;
     crate::shader::install(lua, &g)?;

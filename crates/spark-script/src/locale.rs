@@ -234,8 +234,8 @@ impl UserData for LocaleRef {
         m.add_function("load", |lua, (path, language): (String, Option<String>)| {
             let full = with(lua, |w| w.assets.resolve(&path).map_err(|e| rt(format!("locale.load: {e}"))))?;
             let text = crate::untimed(|| spark_core::vfs::read_string(&full)).map_err(|e| rt(format!("locale.load: {e}")))?;
-            let mut l = locale(lua)?;
-            let l: &mut Locale = &mut RefCell::borrow_mut(&mut l);
+            let l = locale(lua)?;
+            let l: &mut Locale = &mut RefCell::borrow_mut(&l);
             if path.to_ascii_lowercase().ends_with(".csv") {
                 if language.is_some() {
                     return Err(rt("locale.load: a .csv file names its languages in the first line"));

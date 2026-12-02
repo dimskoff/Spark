@@ -644,7 +644,7 @@ pub fn capture(world: &mut World) -> SceneFile {
         }
     }
     let roots: Vec<ObjectId> = world.scene.roots();
-    let mut stack: Vec<ObjectId> = roots.into_iter().rev().collect();
+    let mut stack: Vec<ObjectId> = roots.into_iter().rev().filter(|r| !world.scene[*r].transient).collect();
     while let Some(oid) = stack.pop() {
         let id = world.node_id(oid).expect("the object is alive");
         let obj = world.scene[oid].clone();

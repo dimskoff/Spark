@@ -51,6 +51,7 @@ pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32
         world.input.begin_fixed_step(i == 0);
         world.scene.begin_interp_step();
         game.fixed_update(world, fixed);
+        crate::nav::update(world, fixed);
         crate::physics::step(world, fixed);
         world.scene.end_interp_step();
     }
@@ -65,6 +66,7 @@ pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32
     crate::animation::update(world, dt);
     game.late_update(world, dt);
     world.scene.sync_camera_from_node();
+    crate::particles::update(world, dt);
     game.draw(world);
     world.ui.end();
     world.input.end_frame();

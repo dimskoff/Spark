@@ -566,6 +566,23 @@ next to `Oak_bark_Basecolor.png` the loader uses `_Normal`, `_AO`, `_Roughness`,
 (opacity is merged into the color alpha, AO / roughness / metallic into one ORM map). FBX materials are PBR (`mat.pbr`) by default.
 `SPARK_FBX_DEBUG=1` logs axes, skin bind-pose deviation and every mesh / material found.
 
+## Particles
+
+```lua
+local smoke = fire:particles({ rate = 30, life = { 1, 2 }, speed = { 0.5, 1 }, size = { 0.2, 1 },
+    color = { "#ffaa33ff", "#33333300" }, gravity = vec3(0, 1, 0), texture = "assets/puff.png" })
+smoke.emitting = false
+spark:particles({ rate = 0, life = 0.4, speed = { 2, 6 }, spread = math.pi, blend = "additive", size = { 0.08, 0 } }):burst(40)
+```
+
+- `obj:particles(spec)` gives the object an emitter (one per object; the old one is replaced). Ranges are `{ a, b }` or one number:
+  `life` (s), `speed` (m/s), `spin` (rad/s) are picked per particle; `size` and `color` go from birth to death.
+- `direction` (object space, up) and `spread` (half angle, radians), `shape` (a radius or a box size), `gravity`, `drag`,
+  `texture` + `grid = { columns, rows }` (cells play over the life), `blend` = `alpha` / `additive`, `local = true` (move with the
+  object), `max` 1000 (20000 at most), `duration` (s)
+- `p.emitting`, `p.rate`, `p.count`, `p:burst(n)`, `p:remove()`. When the object is destroyed its particles finish.
+- Simulated on the CPU, the same in every run; not part of saved scenes (set them up in an object script).
+
 ## Tweens
 
 ```lua
@@ -739,6 +756,22 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
   children. `hit.object` is the exact mesh hit - walk `obj.parent` up to find your interactive root.
 - `physics.gravity` (vector, read/write), `physics.enabled` (pause simulation)
 - Errors on unknown body types, shapes or keys, and on `impulse`/`velocity` for objects without a body.
+
+## Navigation (nav)
+
+```lua
+nav.bake({ min = vec3(-30, -1, -30), max = vec3(30, 10, 30), cell = 0.5, radius = 0.4, height = 1.8 })   -- after the level is built
+nav.go(enemy, player, { speed = 3 })
+```
+
+- `nav.bake(opts)` -> number of walkable places: rays and the agent's capsule are tested against the physics bodies inside
+  `min`..`max` (defaults: 20 m around the origin), several floors included. `cell` 0.5 m, `step` 0.4 m, `slope` 50 degrees (in radians).
+  `layers` / `ignore` as in physics queries: leave characters and things that move out. Bodies spawned in the same frame are not
+  there yet: `wait_frames(1)` first. Bake again when the level changes.
+- `nav.path(from, to)` -> corners (points) or nil; `nav.nearest(point, reach=5)` -> walkable point or nil
+- `nav.go(obj, target, { speed = 3, radius = 0.4, stop = 0.1, turn = true })` -> false when there is no way. The object walks in
+  `fixed_update`, keeps away from other walkers; with a (kinematic) body it moves like `obj:move`. `nav.walking(obj)`,
+  `nav.arrived(obj)`, `nav.stop(obj)`. Call `nav.go` again for a target that moves (a few times per second).
 
 ## Sound
 
