@@ -12,6 +12,8 @@
 //! keeps the widget code independent of the target (a node, the environment, the pending mesh recipe) and all the
 //! value logic in free functions that are tested without a window.
 
+use std::collections::HashSet;
+
 use eframe::egui::{self, Align, Layout, RichText};
 use engine::doc::Environment;
 use engine::registry::{ComponentInfo, registry};
@@ -261,6 +263,8 @@ struct Edit {
     value: Value,
     /// Part of a drag / of typing: stays in the open undo step.
     continuous: bool,
+    /// Only this axis of a vector changed (`value` is the primary node's whole vector).
+    axis: Option<(usize, f32)>,
 }
 
 /// A text field being typed into: `(key, text)`. Text fields commit when they lose focus, so the text lives here
@@ -276,19 +280,56 @@ struct Cx<'a> {
     /// A color button changed a value: the step ends when the mouse button is released (the picker popup gives no
     /// "drag stopped" of its own).
     color_dirty: &'a mut bool,
+    /// Numbers that differ between the selected nodes: the path, or `path#axis`. Shown as a dash.
+    mixed: HashSet<String>,
 }
 
 impl<'a> Cx<'a> {
     fn new(text: &'a mut TextBuffer, color_dirty: &'a mut bool) -> Self {
-        Self { edits: Vec::new(), end: false, text, color_dirty }
+        Self { edits: Vec::new(), end: false, text, color_dirty, mixed: HashSet::new() }
     }
 
     fn push(&mut self, path: &str, value: Value, continuous: bool) {
-        self.edits.push(Edit { path: path.to_string(), value, continuous });
+        self.edits.push(Edit { path: path.to_string(), value, continuous, axis: None });
     }
 
     fn finish(self) -> (Vec<Edit>, bool) {
         (self.edits, self.end)
+    }
+}
+
+/// Adds the paths of the numbers that differ between two values of the same type (`path`, `path#axis`).
+fn mixed_numbers(path: &str, a: &Value, b: &Value, out: &mut HashSet<String>) {
+    let axes = |x: &[f32], y: &[f32], out: &mut HashSet<String>| {
+        for i in 0..x.len().min(y.len()) {
+            // What the inspector shows has 4 decimals; a rotation read back as angles carries float noise.
+            if (x[i] - y[i]).abs() > 5e-5 {
+                out.insert(format!("{path}#{i}"));
+            }
+        }
+    };
+    match (a, b) {
+        (Value::Vec2(x), Value::Vec2(y)) => axes(x, y, out),
+        (Value::Vec3(x), Value::Vec3(y)) => axes(x, y, out),
+        (Value::Vec4(x), Value::Vec4(y)) => axes(x, y, out),
+        (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) if as_f64(a) != as_f64(b) => {
+            out.insert(path.to_string());
+        }
+        (Value::Map(x), Value::Map(_)) => {
+            for (k, v) in x {
+                if let Some(w) = b.field(k) {
+                    mixed_numbers(&join_path(path, k), v, w, out);
+                }
+            }
+        }
+        (Value::Enum { variant, fields }, Value::Enum { variant: other, .. }) if variant == other => {
+            for (k, v) in fields {
+                if let Some(w) = b.field(k) {
+                    mixed_numbers(&join_path(path, k), v, w, out);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -323,10 +364,23 @@ fn text_field(ui: &mut egui::Ui, buffer: &mut TextBuffer, key: &str, current: &s
 }
 
 /// A drag value in shown units. Returns the new stored value and whether the change is part of a drag / typing.
-fn number(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, is_int: bool, x: f64, prefix: &'static str, suffix: bool) -> Option<(f64, bool)> {
+#[allow(clippy::too_many_arguments)] // one widget, every argument is a property of it
+fn number(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    meta: &Meta,
+    key: &str,
+    is_int: bool,
+    x: f64,
+    prefix: &'static str,
+    suffix: bool,
+) -> Option<(f64, bool)> {
     let mut shown = to_shown(meta, x);
     let (min, max) = shown_range(meta);
     let mut drag = egui::DragValue::new(&mut shown).speed(drag_speed(is_int, meta)).range(min..=max);
+    if cx.mixed.contains(key) {
+        drag = drag.custom_formatter(|_, _| "\u{2014}".into());
+    }
     drag = if is_int { drag.fixed_decimals(0) } else { drag.max_decimals(4) };
     if !prefix.is_empty() {
         drag = drag.prefix(prefix);
@@ -341,14 +395,14 @@ fn number(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, is_int: bool, x: f64, pre
     response.changed().then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))
 }
 
-/// A row of drag values for a vector; the whole vector is written when one component changes.
+/// A row of drag values for a vector; only the changed axis is written to the selected nodes.
 fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &str, a: [f32; N], wrap: fn([f32; N]) -> Value) {
     const AXES: [&str; 4] = ["x ", "y ", "z ", "w "];
     for i in 0..N {
-        if let Some((x, continuous)) = number(ui, cx, meta, false, f64::from(a[i]), AXES[i], false) {
+        if let Some((x, continuous)) = number(ui, cx, meta, &format!("{path}#{i}"), false, f64::from(a[i]), AXES[i], false) {
             let mut out = a;
             out[i] = x as f32;
-            cx.push(path, wrap(out), continuous);
+            cx.edits.push(Edit { path: path.to_string(), value: wrap(out), continuous, axis: Some((i, x as f32)) });
         }
     }
 }
@@ -385,12 +439,12 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
             }
         }
         (FieldType::Int, v) if as_f64(v).is_some() => {
-            if let Some((x, continuous)) = number(ui, cx, meta, true, as_f64(v).unwrap_or_default(), "", true) {
+            if let Some((x, continuous)) = number(ui, cx, meta, path, true, as_f64(v).unwrap_or_default(), "", true) {
                 cx.push(path, Value::Int(x.round() as i64), continuous);
             }
         }
         (FieldType::Float, v) if as_f64(v).is_some() => {
-            if let Some((x, continuous)) = number(ui, cx, meta, false, as_f64(v).unwrap_or_default(), "", true) {
+            if let Some((x, continuous)) = number(ui, cx, meta, path, false, as_f64(v).unwrap_or_default(), "", true) {
                 cx.push(path, Value::Float(x), continuous);
             }
         }
@@ -630,6 +684,11 @@ impl InspectorPanel {
         events: &mut Vec<SceneEvent>,
     ) {
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
+        for id in selection {
+            if let Some(other) = doc.object(id).and_then(|o| (component.get)(&doc.world.scene[o])) {
+                mixed_numbers(component.name, value, &other, &mut cx.mixed);
+            }
+        }
         struct_fields(ui, &mut cx, component.info(), component.name, value, false);
         let (edits, end) = cx.finish();
         self.apply(ui, doc, selection, edits, end, events);
@@ -645,7 +704,11 @@ impl InspectorPanel {
         events: &mut Vec<SceneEvent>,
     ) {
         for e in edits {
-            if let Err(error) = doc.set_property(selection, &e.path, e.value, e.continuous) {
+            let result = match e.axis {
+                Some((axis, x)) => doc.set_axis(selection, &e.path, axis, x, e.continuous),
+                None => doc.set_property(selection, &e.path, e.value, e.continuous),
+            };
+            if let Err(error) = result {
                 events.push(SceneEvent::Error(error));
             }
         }

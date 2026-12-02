@@ -162,8 +162,17 @@ enum Action {
     Rename(NodeId, String),
     Delete,
     MoveToRoot,
-    Move { ids: Vec<NodeId>, parent: Option<NodeId>, index: Option<usize> },
-    Prefab { path: String, parent: Option<NodeId> },
+    Move {
+        ids: Vec<NodeId>,
+        parent: Option<NodeId>,
+        index: Option<usize>,
+    },
+    Prefab {
+        path: String,
+        parent: Option<NodeId>,
+    },
+    /// Save the node as a prefab file and make it an instance of it.
+    MakePrefab(NodeId),
 }
 
 /// The Hierarchy panel of the scene editor.
@@ -354,6 +363,11 @@ impl HierarchyPanel {
                 if let Some(p) = &parent {
                     self.open(p);
                 }
+            }
+            Action::MakePrefab(id) => {
+                let path = free_prefab_path(doc, &doc.display_name(&id));
+                doc.make_prefab(&id, &path)?;
+                events.push(SceneEvent::Info(crate::i18n::tf("hierarchy.prefab_made", &[("path", &path)])));
             }
             Action::Prefab { path, parent } => {
                 doc.instantiate_prefab(&path, parent.as_ref(), Vec3::ZERO)?;
@@ -566,6 +580,19 @@ fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, ac
     if ui.add_enabled(any, egui::Button::new(t("hierarchy.move_to_root"))).clicked() {
         actions.push(Action::MoveToRoot);
     }
+    if let (true, Some(id)) = (ui.add_enabled(rename.is_some(), egui::Button::new(t("hierarchy.make_prefab"))).clicked(), rename) {
+        actions.push(Action::MakePrefab(id.clone()));
+    }
+}
+
+/// `prefabs/<name>.prefab`, or with a number when that exists.
+fn free_prefab_path(doc: &SceneDocument, name: &str) -> String {
+    let stem: String =
+        name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c.to_ascii_lowercase() } else { '_' }).collect();
+    (1..)
+        .map(|n| if n == 1 { format!("prefabs/{stem}.prefab") } else { format!("prefabs/{stem}_{n}.prefab") })
+        .find(|p| !doc.root().join(p).exists())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

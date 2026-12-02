@@ -160,7 +160,14 @@ pub struct SavedScene {
 /// with only what differs from their prefab. Fails when something cannot be saved (a mesh made by `Mesh.custom`, texture
 /// handles), naming the node.
 pub fn save_scene(world: &mut World, source: &mut dyn PrefabSource) -> Result<SavedScene, WorldError> {
-    let captured = capture(world);
+    save_scene_as(world, source, "", &[])
+}
+
+/// [`save_scene`] of a file that already has a header: its `name` and leading comment block, which no world holds.
+pub fn save_scene_as(world: &mut World, source: &mut dyn PrefabSource, name: &str, comment: &[String]) -> Result<SavedScene, WorldError> {
+    let mut captured = capture(world);
+    captured.name = name.to_string();
+    captured.comment = comment.to_vec();
     let collapsed = collapse(&captured, source)?;
     let text = to_string(&collapsed.file).map_err(WorldError::Save)?;
     Ok(SavedScene { text, warnings: collapsed.warnings })

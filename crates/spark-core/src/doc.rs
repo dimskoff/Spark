@@ -102,6 +102,10 @@ impl Environment {
     }
 }
 
+/// How deep nodes may be nested in a document (a root has depth 1). Documents are trees that are walked recursively; far
+/// below any stack limit, far above any real scene.
+pub const MAX_DEPTH: usize = 256;
+
 /// One `[[node]]` of a file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileNode {
@@ -254,7 +258,8 @@ impl SceneFile {
         self.nodes.iter().find(|n| &n.id == id)
     }
 
-    /// Duplicate ids, parents that do not exist and parent cycles. Empty = a well-formed tree.
+    /// Duplicate ids, parents that do not exist, parent cycles and nesting beyond [`MAX_DEPTH`]. Empty = a well-formed
+    /// tree.
     pub fn check_structure(&self) -> Vec<StructureIssue> {
         let mut issues = Vec::new();
         // Each id maps to its earliest node; later nodes with the same id are the duplicates.
@@ -279,6 +284,25 @@ impl SceneFile {
             let mut least = i;
             let mut steps = 0;
             while let Some(c) = cur {
+                if steps + 1 == MAX_DEPTH && c != i {
+                    // A cycle further up is reported on its own nodes.
+                    let cyclic = {
+                        let mut seen = std::collections::HashSet::new();
+                        let mut at = Some(c);
+                        loop {
+                            match at {
+                                Some(a) if seen.insert(a) => at = self.nodes[a].parent.as_ref().and_then(|p| earliest.get(p).copied()),
+                                Some(_) => break true,
+                                None => break false,
+                            }
+                        }
+                    };
+                    if !cyclic {
+                        issues.push(StructureIssue { index: i, error: StructureError::TooDeep(n.id.clone()) });
+                        issues.sort_by_key(|i| i.index);
+                        return issues;
+                    }
+                }
                 if c == i {
                     if least == i {
                         issues.push(StructureIssue { index: i, error: StructureError::Cycle(n.id.clone()) });
@@ -315,6 +339,8 @@ pub enum StructureError {
     },
     /// The node is its own ancestor.
     Cycle(NodeId),
+    /// More than [`MAX_DEPTH`] nodes are nested in each other.
+    TooDeep(NodeId),
 }
 
 impl fmt::Display for StructureError {
@@ -322,6 +348,7 @@ impl fmt::Display for StructureError {
         match self {
             StructureError::DuplicateId(id) => write!(f, "duplicate node id '{id}': ids must be unique in a file"),
             StructureError::DanglingParent { node, parent } => write!(f, "node '{node}' has parent '{parent}', but no node has that id"),
+            StructureError::TooDeep(id) => write!(f, "node '{id}' is nested more than {MAX_DEPTH} levels deep"),
             StructureError::Cycle(id) => write!(f, "node '{id}' is its own ancestor (the parent links form a cycle)"),
         }
     }
@@ -804,6 +831,50 @@ mod tests {
         let mut w = World::new();
         assert!(matches!(instantiate(&f, &mut w), Err(InstantiateError::Structure(_))));
         assert!(w.scene.is_empty());
+    }
+
+    #[test]
+    fn deep_hierarchies_are_an_error_not_a_crash() {
+        let chain = |n: usize| {
+            let mut f = SceneFile::new(FileKind::Scene);
+            for i in 0..n {
+                let mut node = FileNode::new(nid(&format!("n{i}")));
+                node.parent = (i > 0).then(|| nid(&format!("n{}", i - 1)));
+                f.nodes.push(node);
+            }
+            f
+        };
+        let mut w = World::new();
+        instantiate(&chain(MAX_DEPTH), &mut w).unwrap();
+        // One more level through a command, by spawning or by moving.
+        let leaf = nid(&format!("n{}", MAX_DEPTH - 1));
+        let spawn = Command::Spawn { subtree: SceneDoc::new(NodeDoc::named("x")), parent: Some(leaf.clone()), index: None };
+        assert!(w.apply(&spawn).unwrap_err().to_string().contains("levels deep"));
+        let free =
+            w.apply(&Command::Spawn { subtree: SceneDoc::new(NodeDoc::named("y")), parent: None, index: None }).unwrap().changed[0].clone();
+        let mv = Command::Reparent { node: free, parent: Some(leaf), index: None };
+        assert!(w.apply(&mv).unwrap_err().to_string().contains("levels deep"));
+        for n in [MAX_DEPTH + 1, 5000] {
+            let e = instantiate(&chain(n), &mut World::new()).unwrap_err().to_string();
+            assert!(e.contains("levels deep"), "{e}");
+        }
+        // Made by code (no document limit there): what would walk it recursively refuses.
+        let mut w = World::new();
+        let mut parent = None;
+        let mut first = None;
+        for _ in 0..20_000 {
+            let o = w.spawn_empty();
+            if let Some(p) = parent {
+                w.scene[o].parent = parent;
+                w.scene[p].children.push(o);
+            }
+            first.get_or_insert(o);
+            parent = Some(o);
+        }
+        let root = w.node_id(first.unwrap()).unwrap();
+        assert!(w.apply(&Command::Delete { node: root }).unwrap_err().to_string().contains("levels deep"));
+        assert!(w.scene.dump().lines().count() > 20_000);
+        assert_eq!(capture(&mut w).nodes.len(), 20_000);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use std::time::SystemTime;
 
 use mlua::{Lua, Table, Value};
 use spark_core::doc::SceneFile;
-use spark_scene::{FsLoader, PrefabSource, load_scene, save_scene, spawn_prefab};
+use spark_scene::{FsLoader, PrefabSource, load_scene, save_scene_as, spawn_prefab};
 
 use crate::convert::*;
 use crate::types::{Obj, apply_props};
@@ -162,7 +162,10 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             crate::object_scripts::store_props(lua)?;
             let saved = with_files(lua, |w, files| {
                 let full = w.assets.resolve(&path).map_err(|e| rt(format!("scene.save: {e}")))?;
-                let saved = save_scene(w, files).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
+                // The name and comment of the file that is being replaced stay.
+                let old = FsLoader::new(&files.root, true).read(&path).ok();
+                let (name, comment) = old.map(|f| (f.name, f.comment)).unwrap_or_default();
+                let saved = save_scene_as(w, files, &name, &comment).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
                 // The durable write (fsync) can take long on a busy disk; it is not a script that hangs.
                 crate::untimed(|| write_atomic(&full, &saved.text)).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
                 Ok(saved)

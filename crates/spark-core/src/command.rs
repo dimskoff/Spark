@@ -34,7 +34,7 @@ use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value, did_you_mean, spl
 
 use crate::assets::MeshId;
 use crate::camera::CameraNode;
-use crate::doc::Environment;
+use crate::doc::{Environment, MAX_DEPTH};
 use crate::material::Material;
 use crate::mesh::Aabb;
 use crate::mesh_source::MeshSource;
@@ -391,13 +391,14 @@ impl World {
     fn apply_batch(&mut self, cmds: &[Command]) -> Result<Applied, CommandError> {
         let mut inverses = Vec::with_capacity(cmds.len());
         let mut changed: Vec<NodeId> = Vec::new();
+        let mut seen: HashSet<NodeId> = HashSet::new();
         let mut resolved: Vec<Option<Command>> = Vec::with_capacity(cmds.len());
         for c in cmds {
             match self.apply(c) {
                 Ok(a) => {
                     inverses.push(a.inverse);
                     for n in a.changed {
-                        if !changed.contains(&n) {
+                        if seen.insert(n.clone()) {
                             changed.push(n);
                         }
                     }
@@ -405,8 +406,10 @@ impl World {
                 }
                 Err(e) => {
                     for inv in inverses.iter().rev() {
-                        let rolled_back = self.apply(inv);
-                        debug_assert!(rolled_back.is_ok(), "an inverse command failed during a batch rollback");
+                        if let Err(e) = self.apply(inv) {
+                            debug_assert!(false, "an inverse command failed during a batch rollback: {e}");
+                            log::error!("a failed batch could not be rolled back completely: {e}");
+                        }
                     }
                     return Err(e);
                 }
@@ -424,6 +427,10 @@ impl World {
 
     fn apply_spawn(&mut self, subtree: &SceneDoc, parent: Option<&NodeId>, index: Option<usize>) -> Result<Applied, CommandError> {
         let parent_oid = parent.map(|p| self.node_object(p)).transpose()?;
+        let above = parent_oid.map_or(0, |p| self.depth(p));
+        if above + height(&subtree.root, MAX_DEPTH) > MAX_DEPTH {
+            return Err(too_deep());
+        }
         // Ids: explicit ones must be unique and free, missing ones are generated.
         let mut doc = subtree.clone();
         let mut used = HashSet::new();
@@ -507,6 +514,10 @@ impl World {
 
     fn apply_delete(&mut self, node: &NodeId) -> Result<Applied, CommandError> {
         let oid = self.node_object(node)?;
+        // The captured subtree is a tree of documents, walked recursively.
+        if self.scene_height(oid) > MAX_DEPTH {
+            return Err(too_deep());
+        }
         let parent = self.scene[oid].parent;
         let parent_id = parent.and_then(|p| self.node_id(p));
         let index = self.sibling_index(oid);
@@ -750,6 +761,9 @@ impl World {
                 }
                 cur = self.scene.get(c).and_then(|o| o.parent);
             }
+            if self.depth(p) + self.scene_height(oid) > MAX_DEPTH {
+                return Err(too_deep());
+            }
         }
         let old_parent = self.scene[oid].parent;
         let old_parent_id = old_parent.and_then(|p| self.node_id(p));
@@ -764,6 +778,29 @@ impl World {
         }
         let inverse = Command::Reparent { node: node.clone(), parent: old_parent_id, index: old_index };
         Ok(applied(inverse, vec![node.clone()]))
+    }
+
+    /// Nodes from the root down to this one (a root: 1).
+    fn depth(&self, oid: ObjectId) -> usize {
+        let (mut n, mut cur) = (0, Some(oid));
+        while let Some(o) = cur.and_then(|c| self.scene.get(c)) {
+            n += 1;
+            cur = o.parent;
+        }
+        n
+    }
+
+    /// Levels of the subtree (1 = no children).
+    fn scene_height(&self, oid: ObjectId) -> usize {
+        let mut max = 0;
+        let mut stack = vec![(oid, 1)];
+        while let Some((o, d)) = stack.pop() {
+            max = max.max(d);
+            if let Some(o) = self.scene.get(o) {
+                stack.extend(o.children.iter().map(|c| (*c, d + 1)));
+            }
+        }
+        max
     }
 
     /// Position of an object among its siblings: the children of its parent, or the roots of the scene.
@@ -783,6 +820,23 @@ impl World {
             kids.insert(at, child);
         }
     }
+}
+
+fn too_deep() -> CommandError {
+    CommandError::Invalid(format!("the nodes would be nested more than {MAX_DEPTH} levels deep"))
+}
+
+/// Levels of a document subtree, counted no further than `limit + 1`.
+fn height(n: &NodeDoc, limit: usize) -> usize {
+    let mut max = 0;
+    let mut stack = vec![(n, 1)];
+    while let Some((n, d)) = stack.pop() {
+        max = max.max(d);
+        if d <= limit {
+            stack.extend(n.children.iter().map(|c| (c, d + 1)));
+        }
+    }
+    max
 }
 
 fn reserved(node: &NodeId, command: &str) -> CommandError {

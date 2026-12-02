@@ -161,6 +161,7 @@ impl SceneDocument {
         let mut world = World::new();
         world.assets.root = root.to_path_buf();
         world.assets.confine = true;
+        world.randomize_node_ids();
         Self {
             path: path.to_path_buf(),
             root: root.to_path_buf(),
@@ -183,6 +184,13 @@ impl SceneDocument {
     /// A new, empty scene that will be saved to `path` (nothing is written yet: the document starts unsaved).
     pub fn new_scene(root: &Path, path: &Path) -> Self {
         let mut doc = Self::empty(root, path, kind_of(path));
+        // A prefab has exactly one root node; without it the file could not even be opened again.
+        if doc.kind == FileKind::Prefab {
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Prefab".into());
+            let root = doc.world.spawn_empty();
+            doc.world.scene[root].name = name;
+            doc.world.node_id(root);
+        }
         // A state no history returns to: the file does not exist yet.
         doc.saved_state = u64::MAX;
         doc
@@ -370,6 +378,16 @@ impl SceneDocument {
         }
         let world = &self.world;
         self.selection.retain(|id| world.find_node(id).is_some());
+        // What no undo or redo can bring back is forgotten (a long session of placing and deleting prefabs).
+        if self.instances.len() > 64 + 2 * self.world.prefab_instances().len() {
+            let mut reachable = HashSet::new();
+            for step in self.history.undo_steps().iter().chain(self.history.redo_steps()) {
+                spawned_ids(&step.forward, &mut reachable);
+                spawned_ids(&step.inverse, &mut reachable);
+            }
+            let world = &self.world;
+            self.instances.retain(|root, _| world.find_node(root).is_some() || reachable.contains(root));
+        }
     }
 
     fn run(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
@@ -790,6 +808,31 @@ impl SceneDocument {
         if continuous { self.apply_continuous(cmd) } else { self.apply(cmd) }.map(|_| ())
     }
 
+    /// Sets one axis of a vector property on several nodes; the other axes of each node stay (one command, one undo
+    /// step, like [`SceneDocument::set_property`]).
+    pub fn set_axis(&mut self, ids: &[NodeId], path: &str, axis: usize, x: f32, continuous: bool) -> Result<(), String> {
+        let mut cmds = Vec::new();
+        for id in ids {
+            let Some(o) = self.object(id) else { continue };
+            let Ok(mut value) = engine::registry::registry().get_prop(&self.world.scene[o], path) else { continue };
+            let slot = match &mut value {
+                Value::Vec2(a) => a.get_mut(axis),
+                Value::Vec3(a) => a.get_mut(axis),
+                Value::Vec4(a) => a.get_mut(axis),
+                _ => None,
+            };
+            let Some(slot) = slot else { continue };
+            *slot = x;
+            cmds.push(Command::SetProperty { node: id.clone(), path: path.to_string(), value });
+        }
+        let cmd = match cmds.len() {
+            0 => return Ok(()),
+            1 => cmds.remove(0),
+            _ => Command::Batch(cmds),
+        };
+        if continuous { self.apply_continuous(cmd) } else { self.apply(cmd) }.map(|_| ())
+    }
+
     /// Sets a property of the scene environment (`sun.intensity`, `ambient`, `fog`, ...).
     pub fn set_environment(&mut self, path: &str, value: Value, continuous: bool) -> Result<(), String> {
         let cmd = Command::SetProperty { node: NodeId::environment(), path: path.to_string(), value };
@@ -812,6 +855,13 @@ impl SceneDocument {
 
     pub fn remove_component(&mut self, ids: &[NodeId], component: &str) -> Result<(), String> {
         let info = engine::registry::registry().component(component).ok_or_else(|| format!("unknown component '{component}'"))?;
+        if let Some(id) = ids.iter().find(|id| self.inherits(id, component)) {
+            return Err(format!(
+                "'{}' has its '{component}' from a prefab: a scene file cannot remove a prefab's component (prefab format v1). \
+                 Change its properties instead, or edit the prefab file",
+                self.display_name(id)
+            ));
+        }
         let cmds: Vec<Command> = ids
             .iter()
             .filter(|id| self.object(id).is_some_and(|o| (info.get)(&self.world.scene[o]).is_some()))
@@ -821,6 +871,57 @@ impl SceneDocument {
             return Ok(());
         }
         self.apply(Command::Batch(cmds)).map(|_| ())
+    }
+
+    /// Whether the node is part of a prefab instance and the prefab gives it this component.
+    fn inherits(&self, id: &NodeId, component: &str) -> bool {
+        self.world.prefab_instances().into_iter().any(|(_, inst)| {
+            let Some((node, _)) = inst.members.iter().find(|(_, world_id)| world_id == id) else { return false };
+            let file = FsLoader::new(&self.root, true).read(&inst.path);
+            file.is_ok_and(|f| f.node(node).is_some_and(|n| n.component(component).is_some()))
+        })
+    }
+
+    /// Writes the node and its children as the prefab file `prefab` (game path, `prefabs/door.prefab`; it must not exist)
+    /// and makes the node an instance of it. The scene itself is saved as usual.
+    pub fn make_prefab(&mut self, id: &NodeId, prefab: &str) -> Result<(), String> {
+        if self.kind == FileKind::Prefab {
+            return Err("a prefab cannot contain other prefabs yet (prefab format v1)".into());
+        }
+        let oid = self.object(id).ok_or_else(|| format!("no node '{id}'"))?;
+        let subtree = self.world.capture(oid);
+        let mut ids = Vec::new();
+        collect_ids(&subtree, &mut ids);
+        if let Some(inner) = ids.iter().find(|i| self.prefab_role(i).is_some()) {
+            return Err(format!(
+                "'{}' belongs to a prefab instance: a prefab cannot contain other prefabs yet (prefab format v1)",
+                self.display_name(inner)
+            ));
+        }
+        let path = FsLoader::new(&self.root, true).resolve(prefab)?;
+        if path.exists() {
+            return Err(format!("'{prefab}' already exists"));
+        }
+        // The prefab's own place in the world is not part of it: instances say where they are.
+        let mut alone = World::new();
+        alone.assets.root = self.root.clone();
+        alone.assets.confine = true;
+        let mut root = subtree;
+        root.transform = engine::Transform::default();
+        alone.apply(&Command::Spawn { subtree: SceneDoc::new(root), parent: None, index: None }).map_err(|e| e.to_string())?;
+        let mut file = capture(&mut alone);
+        file.kind = FileKind::Prefab;
+        file.environment = Environment::default();
+        let text = to_string(&file).map_err(|e| e.to_string())?;
+        write_atomic(&path, &text)?;
+        let members = ids.iter().map(|i| (i.clone(), i.clone())).collect();
+        let inst = PrefabInstance { path: prefab.to_string(), members };
+        self.world.register_prefab_instance(id.clone(), inst.clone());
+        self.instances.insert(id.clone(), inst);
+        // No command describes it (the world did not change, the file does): the scene counts as unsaved.
+        self.saved_state = u64::MAX;
+        self.revision += 1;
+        Ok(())
     }
 
     /// Gives the nodes a mesh made from a recipe (replacing the one they have).
@@ -926,6 +1027,19 @@ fn strip_ids(n: &mut NodeDoc, out: &mut Vec<NodeId>) {
     out.extend(n.id.take());
     for c in &mut n.children {
         strip_ids(c, out);
+    }
+}
+
+/// The ids of the nodes a command creates.
+fn spawned_ids(cmd: &Command, out: &mut HashSet<NodeId>) {
+    match cmd {
+        Command::Spawn { subtree, .. } => {
+            let mut ids = Vec::new();
+            collect_ids(&subtree.root, &mut ids);
+            out.extend(ids);
+        }
+        Command::Batch(cmds) => cmds.iter().for_each(|c| spawned_ids(c, out)),
+        _ => {}
     }
 }
 
@@ -1290,5 +1404,70 @@ mod tests {
         assert!(matches!(&applied[1], Command::SetProperty { value: Value::Str(s), .. } if s == "X"));
         assert!(matches!(&applied[2], Command::SetProperty { value: Value::Str(s), .. } if s == "Cube"), "an undo is its inverse");
         assert!(doc.take_applied().is_empty());
+    }
+
+    #[test]
+    fn one_axis_of_a_group_is_one_undo_step() {
+        let root = temp("axis");
+        let mut doc = SceneDocument::new_scene(&root, &root.join("a.scene"));
+        let a = doc.create(&NewNode::Empty, None, Vec3::new(0.0, 1.0, 2.0)).unwrap();
+        let b = doc.create(&NewNode::Empty, None, Vec3::new(3.0, 4.0, 5.0)).unwrap();
+        let at = |doc: &SceneDocument, id: &NodeId| doc.world.scene[doc.object(id).unwrap()].transform.position;
+        let both = [a.clone(), b.clone()];
+        doc.set_axis(&both, "transform.position", 0, 5.0, true).unwrap();
+        doc.set_axis(&both, "transform.position", 0, 10.0, true).unwrap();
+        doc.end_interaction();
+        assert_eq!((at(&doc, &a), at(&doc, &b)), (Vec3::new(10.0, 1.0, 2.0), Vec3::new(10.0, 4.0, 5.0)));
+        doc.undo().unwrap();
+        assert_eq!((at(&doc, &a), at(&doc, &b)), (Vec3::new(0.0, 1.0, 2.0), Vec3::new(3.0, 4.0, 5.0)));
+        doc.redo().unwrap();
+        assert_eq!(at(&doc, &b), Vec3::new(10.0, 4.0, 5.0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prefabs_from_the_selection_and_inherited_components() {
+        let root = temp("make-prefab");
+        let path = root.join("a.scene");
+        let mut doc = SceneDocument::new_scene(&root, &path);
+        let cube = doc.create(&NewNode::cube(), None, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        let light = doc.create(&NewNode::PointLight, Some(&cube), Vec3::Y).unwrap();
+        doc.make_prefab(&cube, "prefabs/lamp.prefab").unwrap();
+        assert!(doc.make_prefab(&cube, "prefabs/other.prefab").is_err(), "an instance is not nested into another prefab");
+        assert!(doc.is_dirty());
+        doc.save().unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("prefab = \"prefabs/lamp.prefab\"") && !text.contains("Point Light"), "{text}");
+        // Reopened: the same scene, and the prefab itself opens too.
+        let mut again = SceneDocument::open(&root, &path).unwrap();
+        assert_eq!(again.node_count(), 2);
+        assert_eq!(again.world.scene[again.object(&cube).unwrap()].transform.position, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(SceneDocument::open(&root, &root.join("prefabs/lamp.prefab")).unwrap().node_count(), 2);
+        // What the file cannot hold is refused before it happens.
+        let child = again.children(&cube)[0].clone();
+        let e = again.remove_component(std::slice::from_ref(&child), "light").unwrap_err();
+        assert!(e.contains("from a prefab") && !again.is_dirty(), "{e}");
+        again.add_component(std::slice::from_ref(&child), "body", None).unwrap();
+        again.remove_component(&[child], "body").unwrap();
+        let _ = (light, std::fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn a_new_prefab_can_be_saved_and_opened() {
+        let root = temp("new-prefab");
+        let path = root.join("door.prefab");
+        let mut doc = SceneDocument::new_scene(&root, &path);
+        doc.save().unwrap();
+        let again = SceneDocument::open(&root, &path).unwrap();
+        assert_eq!((again.node_count(), again.name(&again.roots()[0])), (1, "door".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spark-editor-doc-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }

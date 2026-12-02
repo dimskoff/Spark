@@ -19,7 +19,7 @@ use engine::{Command, World};
 use serde_json::{Value, json};
 use spark_devtools::command_json::{command_from_json, command_to_json, widen_ints};
 use spark_devtools::{CommandErrorInfo, EditorCommand, GameHello, GameLink, GameMessage, Server, ServerEvent, Stats};
-use spark_scene::{FsLoader, load_scene, save_scene};
+use spark_scene::{FsLoader, load_scene, save_scene_as};
 
 pub fn tools() -> Vec<Value> {
     let tool = |name: &str, description: &str, props: Value, required: &[&str]| json!({ "name": name, "description": description, "inputSchema": { "type": "object", "properties": props, "required": required } });
@@ -39,7 +39,7 @@ pub fn tools() -> Vec<Value> {
              command to undo. Failure: {ok:false, error:{code,message,path,suggestions}}.",
             json!({
                 "path": { "type": "string", "description": ".scene file; omit to edit the attached game" },
-                "root": { "type": "string", "description": "game folder for prefabs and assets (default: the scene's folder)" },
+                "root": { "type": "string", "description": "game folder for prefabs and assets (default: the game the scene lies in)" },
                 "commands": { "type": "array", "items": { "type": "object" }, "minItems": 1 },
                 "dry_run": { "type": "boolean", "description": "offline only: check and return the inverse, do not write the file" }
             }),
@@ -182,7 +182,18 @@ fn read_scene(path: &Path) -> Result<(String, spark_scene::Loaded), Value> {
 fn scene_root(a: &Value, scene: &Path) -> PathBuf {
     match a.get("root").and_then(Value::as_str) {
         Some(r) if !r.is_empty() && !r.starts_with('-') => PathBuf::from(r),
-        _ => scene.parent().map(Path::to_path_buf).filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| PathBuf::from(".")),
+        // The game the scene lies in (the folder with main.luau), like the engine and the editor; a scene outside of any
+        // game uses its own folder.
+        _ => {
+            let folder = scene.parent().map(Path::to_path_buf).filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| PathBuf::from("."));
+            let root = spark_project::find_root(&folder);
+            if root.join("main.luau").is_file() {
+                return root;
+            }
+            // A game without game.toml: main.luau a few folders up.
+            let full = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+            full.ancestors().take(5).find(|d| d.join("main.luau").is_file()).map(Path::to_path_buf).unwrap_or(folder)
+        }
     }
 }
 
@@ -212,13 +223,14 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
         return live_apply(&batch);
     };
     let root = scene_root(a, &path);
-    let (_, loaded) = match read_scene(&path) {
+    let (before, loaded) = match read_scene(&path) {
         Ok(r) => r,
         Err(e) => return Ok(e),
     };
     let mut world = World::new();
     world.assets.root = root.clone();
     world.assets.confine = true;
+    world.randomize_node_ids();
     let mut loader = FsLoader::new(&root, true);
     if let Err(e) = load_scene(&mut world, &loaded.file, &mut loader, true) {
         return Ok(fail("load_failed", format!("{}: {e}", path.display())));
@@ -227,13 +239,25 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
         Ok(v) => v,
         Err(e) => return Ok(e),
     };
-    let saved = match save_scene(&mut world, &mut loader) {
+    let saved = match save_scene_as(&mut world, &mut loader, &loaded.file.name, &loaded.file.comment) {
         Ok(s) => s,
         Err(e) => return Ok(fail("save_failed", e.to_string())),
     };
     if !dry {
-        let tmp = path.with_extension("scene.spark-tmp");
-        if let Err(e) = std::fs::write(&tmp, &saved.text).and_then(|_| std::fs::rename(&tmp, &path)) {
+        // Someone else (the editor) saved meanwhile: their work is not replaced.
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(before.as_str()) {
+            return Ok(fail(
+                "changed_on_disk",
+                format!("{}: the file changed while the commands were applied; read it again", path.display()),
+            ));
+        }
+        let tmp = path.with_extension(format!("scene.{}.spark-tmp", std::process::id()));
+        let written = std::fs::File::create(&tmp).and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(saved.text.as_bytes())?;
+            f.sync_all()
+        });
+        if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
             let _ = std::fs::remove_file(&tmp);
             return Ok(fail("cannot_write", format!("{}: {e}", path.display())));
         }
@@ -517,6 +541,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_header_the_root_and_new_ids() {
+        let dir = std::env::temp_dir().join(format!("spark-mcp-header-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("levels")).unwrap();
+        std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+        std::fs::write(dir.join("main.luau"), "").unwrap();
+        std::fs::write(dir.join("prefabs/door.prefab"), "[prefab]\nformat_version = 1\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n")
+            .unwrap();
+        let text = "# keep me\n# and me\n\n[scene]\nformat_version = 1\nname = \"Arena\"\n\n[[node]]\nid = \"d1\"\nprefab = \"prefabs/door.prefab\"\n";
+        let mut made = Vec::new();
+        for file in ["levels/one.scene", "levels/two.scene"] {
+            let path = dir.join(file);
+            std::fs::write(&path, text).unwrap();
+            let canonical = {
+                let a = json!({ "path": path.display().to_string(), "commands": [{ "op": "set", "node": "d1", "path": "name", "value": "Door" }] });
+                let r = scene_apply(&a).unwrap();
+                assert_eq!(r["ok"], true, "{r}");
+                std::fs::read_to_string(&path).unwrap()
+            };
+            assert!(canonical.starts_with("# keep me\n# and me\n") && canonical.contains("name = \"Arena\""), "{canonical}");
+            let a = json!({ "path": path.display().to_string(), "commands": [{ "op": "spawn", "node": { "name": "New" } }] });
+            let r = scene_apply(&a).unwrap();
+            assert_eq!(r["ok"], true, "{r}");
+            made.push(r["changed"][0].as_str().unwrap().to_string());
+            // Undone: byte for byte what it was.
+            let undo = json!({ "path": path.display().to_string(), "commands": [r["inverse"]] });
+            assert_eq!(scene_apply(&undo).unwrap()["ok"], true);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), canonical);
+        }
+        assert_ne!(made[0], made[1]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn live_dry_run_is_refused_before_anything_is_sent() {
         // No game is attached: without the refusal the answer would be `not_attached` (the command was on its way).
         let a = json!({ "dry_run": true, "commands": [{ "op": "delete", "node": "a" }] });
@@ -545,7 +603,7 @@ mod tests {
         w.scene[b].name = "Box".into();
         let id = w.node_id(a).unwrap().to_string();
         let last = w.node_id(b).unwrap().to_string();
-        let text = save_scene(&mut w, &mut FsLoader::new(dir, true)).unwrap().text;
+        let text = spark_scene::save_scene(&mut w, &mut FsLoader::new(dir, true)).unwrap().text;
         let path = dir.join("level.scene");
         std::fs::write(&path, &text).unwrap();
         (path, text, id, last)

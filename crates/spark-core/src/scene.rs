@@ -1124,21 +1124,28 @@ impl Scene {
             fmt_v(c.forward()),
             c.fov
         );
-        for id in self.roots() {
-            self.dump_object(&mut out, id, &self[id], 0);
+        let (mut mats, mut vis) = (Vec::new(), Vec::new());
+        self.compute_world_transforms(1.0, &mut mats, &mut vis);
+        // An explicit stack: deep hierarchies cannot overflow the real one.
+        let mut stack: Vec<(ObjectId, usize)> = self.roots().into_iter().rev().map(|r| (r, 0)).collect();
+        while let Some((id, depth)) = stack.pop() {
+            let Some(o) = self.get(id) else { continue };
+            self.dump_object(&mut out, id, o, depth, &mats[id.index as usize]);
+            stack.extend(o.children.iter().rev().map(|c| (*c, depth + 1)));
         }
         out
     }
 
-    fn dump_object(&self, out: &mut String, id: ObjectId, o: &Object, depth: usize) {
+    fn dump_object(&self, out: &mut String, id: ObjectId, o: &Object, depth: usize, world: &Mat4) {
         let name = if o.name.is_empty() { format!("#{}", id.index) } else { format!("\"{}\" #{}", o.name, id.index) };
         let e = o.euler();
-        let b = self.world_bounds(id);
+        let b = o.local_bounds.transform(world);
+        let indent = "  ".repeat(depth.min(64));
         let bounds = if b.is_empty() { "none".to_string() } else { format!("{}..{}", fmt_v(b.min), fmt_v(b.max)) };
         let _ = writeln!(
             out,
             "{}- {} mesh={} pos {} rot(deg) {} scale {} world-bounds {}{}",
-            "  ".repeat(depth),
+            indent,
             name,
             o.mesh.map(|m| m.0.to_string()).unwrap_or_else(|| "-".into()),
             fmt_v(o.transform.position),
@@ -1152,12 +1159,7 @@ impl Scene {
                 LightKind::Point => "point".to_string(),
                 LightKind::Spot { angle, .. } => format!("spot {:.0}deg", angle.to_degrees()),
             };
-            let _ = writeln!(out, "{}  light: {kind} range {:.1} intensity {:.2}", "  ".repeat(depth), l.range, l.intensity);
-        }
-        for child in self.children(id) {
-            if let Some(co) = self.get(child) {
-                self.dump_object(out, child, co, depth + 1);
-            }
+            let _ = writeln!(out, "{indent}  light: {kind} range {:.1} intensity {:.2}", l.range, l.intensity);
         }
     }
 }

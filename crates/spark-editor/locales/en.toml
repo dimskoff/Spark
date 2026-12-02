@@ -339,6 +339,8 @@ camera = "Camera"
 duplicate = "Duplicate"
 rename = "Rename"
 delete = "Delete"
+make_prefab = "Save as prefab"
+prefab_made = "Saved as {path}"
 move_to_root = "Move to root"
 script_failed = "The script of this object failed in the running game"
 

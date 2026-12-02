@@ -139,6 +139,16 @@ impl World {
         }
     }
 
+    /// Starts the id generator somewhere else. Two people (or an editor and an agent) who open the same file and add
+    /// nodes must not create the same ids, or merging their work gives duplicates. Games keep the fixed start: their
+    /// runs are reproducible.
+    pub fn randomize_node_ids(&mut self) {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        self.nodes.state = h.finish();
+    }
+
     /// Gives `oid` the id (the caller checked it is free).
     pub(crate) fn bind_node(&mut self, oid: ObjectId, id: NodeId) {
         let len = self.nodes.map.len();
@@ -167,6 +177,19 @@ mod tests {
         }
         assert!(NodeId::address("@environment").unwrap().is_environment());
         assert!(NodeId::address("@a").is_err());
+    }
+
+    #[test]
+    fn two_edits_of_the_same_file_do_not_share_new_ids() {
+        let ids = |randomize: bool| {
+            let mut w = World::new();
+            if randomize {
+                w.randomize_node_ids();
+            }
+            (0..4).map(|_| w.fresh_node_id(&|_| false)).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(false), ids(false), "a game is reproducible");
+        assert_ne!(ids(true), ids(true));
     }
 
     #[test]
