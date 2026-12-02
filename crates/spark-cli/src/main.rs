@@ -69,7 +69,7 @@ const USAGE: &str = "Usage:
   spark --version
   spark build path/to/game [--out DIR]    make a player build: one executable with everything inside (+ .zip / .tar.gz)
                            [--loose]      exe + game files in a folder instead
-                           [--no-zip]
+                           [--no-zip]     [--json] (the artifacts that were made)
                            [--app]        macOS: also wrap it in a <Name>.app bundle";
 
 fn main() {
@@ -85,7 +85,12 @@ fn main() {
             println!("{USAGE}\n\n{HELP}");
             return;
         }
-        Some(cmd @ ("build" | "new" | "docs" | "update")) if rest.iter().any(|a| a == "--json") => {
+        Some("build") if rest.iter().any(|a| a == "--json") => {
+            let mut args = rest.clone();
+            util::take_flag(&mut args, "--json");
+            std::process::exit(dist::run_json(&args));
+        }
+        Some(cmd @ ("new" | "docs" | "update")) if rest.iter().any(|a| a == "--json") => {
             // These print human text; with --json the text is wrapped in one JSON object.
             let mut args = rest.clone();
             util::take_flag(&mut args, "--json");

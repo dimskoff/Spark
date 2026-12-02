@@ -62,7 +62,7 @@ engine: `spark docs .` (new reference), adapt the code, then raise `spark` in ga
 ### Sharing a game: spark build
 
 ```
-spark build path/to/game [--out dist] [--loose] [--no-zip]
+spark build path/to/game [--out dist] [--loose] [--no-zip] [--json]
 ```
 
 Default: **one executable**, `dist/<Name>.exe` (+ `dist/<Name>.zip`). It is spark without a console window
@@ -70,6 +70,9 @@ with every game file (scripts and modules, textures, sounds, models, shaders, fo
 Nothing has to lie next to it; players just double-click it. Packed games don't hot-reload (the files can't change).
 Files next to the exe are still found when the pack doesn't have them (e.g. mods).
 `--loose`: the old layout - the exe plus the game files in a folder.
+A build is put together next to its target and swapped in at the end: when anything fails (a file cannot be written, `tar`
+is missing) the previous build stays. Only what an earlier `spark build` made is replaced; the game's own folder and other
+files under the same name are refused. `--json` lists the `artifacts` (`kind`, `path`, `bytes`) that were made.
 
 Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
 `exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:

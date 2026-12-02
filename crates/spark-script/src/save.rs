@@ -20,6 +20,8 @@ pub(crate) struct SavePath(pub Option<PathBuf>);
 struct Store {
     path: Option<PathBuf>,
     data: RefCell<Map<String, Json>>,
+    /// The save file exists but could not be read: nothing is written over it (the error of every attempt).
+    unreadable: Option<String>,
     /// Changed since the last write. `save.set` in a loop costs one write per frame, not per call.
     dirty: std::cell::Cell<bool>,
     /// After a failed end-of-frame write: do not try again before this time.
@@ -40,16 +42,43 @@ pub fn default_save_path(game: &str) -> Option<PathBuf> {
     spark_core::paths::game_dir(game).map(|d| d.join("save.json"))
 }
 
-fn load(path: &Path) -> Map<String, Json> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Map::new() };
-    match serde_json::from_str::<Json>(&text) {
-        Ok(Json::Object(m)) => m,
+/// The stored values. `Err` when the file is there but cannot be read (no permission, locked by another program): the
+/// game runs with an empty store that is never written, so the player's progress stays on disk.
+fn load(path: &Path) -> Result<Map<String, Json>, String> {
+    let mut bytes = std::fs::read(path);
+    // An antivirus or a cloud client holds the file for a moment.
+    for _ in 0..10 {
+        match &bytes {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => break,
+        }
+        bytes = std::fs::read(path);
+    }
+    let bytes = match bytes {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(format!("save: cannot read '{}': {e}; it is kept as it is and nothing is saved in this run", path.display())),
+    };
+    match serde_json::from_slice::<Json>(&bytes) {
+        Ok(Json::Object(m)) => Ok(m),
         _ => {
             // Keep the damaged file for recovery instead of overwriting it with the next save.
-            let bak = path.with_extension("json.bak");
-            let _ = std::fs::rename(path, &bak);
+            let mut bak = path.with_extension("json.bak");
+            for n in 2..100 {
+                if !bak.exists() {
+                    break;
+                }
+                bak = path.with_extension(format!("json.bak{n}"));
+            }
+            std::fs::rename(path, &bak).map_err(|e| {
+                format!(
+                    "save: '{}' is damaged and cannot be moved to '{}': {e}; nothing is saved in this run",
+                    path.display(),
+                    bak.display()
+                )
+            })?;
             log::warn!("save file '{}' is damaged; moved to '{}', starting fresh", path.display(), bak.display());
-            Map::new()
+            Ok(Map::new())
         }
     }
 }
@@ -96,6 +125,9 @@ fn write_file(store: &Store) -> Result<(), String> {
         store.dirty.set(false);
         return Ok(());
     };
+    if let Some(e) = &store.unreadable {
+        return Err(e.clone());
+    }
     let text = serde_json::to_string_pretty(&*store.data.borrow()).map_err(|e| e.to_string())?;
     write_atomic(path, text.as_bytes())?;
     store.dirty.set(false);
@@ -238,8 +270,15 @@ fn store(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, Store>> {
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let path = lua.app_data_ref::<SavePath>().map(|p| p.0.clone()).unwrap_or_default();
-    let data = path.as_deref().map(load).unwrap_or_default();
-    lua.set_app_data(Store { path, data: RefCell::new(data), dirty: Default::default(), retry_at: Default::default() });
+    let (data, unreadable) = match path.as_deref().map(load) {
+        Some(Err(e)) => {
+            log::error!("{e}");
+            (Map::new(), Some(e))
+        }
+        Some(Ok(m)) => (m, None),
+        None => (Map::new(), None),
+    };
+    lua.set_app_data(Store { path, data: RefCell::new(data), unreadable, dirty: Default::default(), retry_at: Default::default() });
 
     let save = lua.create_table()?;
     save.set(
@@ -289,4 +328,50 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     save.set("path", lua.create_function(|lua, ()| Ok(store(lua)?.path.as_ref().map(|p| p.display().to_string())))?)?;
     g.set("save", save)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spark-save-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn damaged_files_are_kept_aside_every_time() {
+        let dir = temp("damaged");
+        let path = dir.join("save.json");
+        // Not JSON, and not even UTF-8.
+        for (bytes, bak) in [(&b"{broken"[..], "save.json.bak"), (&b"{\"a\":\"\xff\xfe\"}"[..], "save.json.bak2")] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(load(&path).unwrap().is_empty());
+            assert_eq!(std::fs::read(dir.join(bak)).unwrap(), bytes);
+        }
+        assert!(load(&dir.join("none.json")).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_never_overwritten() {
+        let dir = temp("unreadable");
+        // A folder under that name: reading fails and it is not "not found".
+        let path = dir.join("save.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let e = load(&path).unwrap_err();
+        assert!(e.contains("cannot read"), "{e}");
+        let store = Store {
+            path: Some(path.clone()),
+            data: RefCell::new(Map::new()),
+            unreadable: Some(e),
+            dirty: std::cell::Cell::new(true),
+            retry_at: Default::default(),
+        };
+        assert!(write_file(&store).is_err() && path.is_dir() && !dir.join("save.json.tmp").exists());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
