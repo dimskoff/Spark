@@ -87,6 +87,25 @@ mod tests {
     use super::*;
     use spark_project::template::write_template;
 
+    /// Every recipe of the guide for agents is a game that runs.
+    #[test]
+    fn the_recipes_of_the_ai_guide_run() {
+        let guide = include_str!("../../../docs/AI_GUIDE.md").replace("\r\n", "\n");
+        let dir = std::env::temp_dir().join(format!("spark-recipes-{}", std::process::id()));
+        let mut count = 0;
+        for block in guide.split("```lua\n").skip(1).filter_map(|b| b.split("```").next()) {
+            let Some(name) = block.lines().next().and_then(|l| l.strip_prefix("-- recipe: ")) else { continue };
+            let game = dir.join(name);
+            std::fs::create_dir_all(&game).unwrap();
+            std::fs::write(game.join("main.luau"), block).unwrap();
+            let report = crate::check::check(&game, 120);
+            assert!(report.ok(), "recipe {name}: {:?}", report.errors);
+            count += 1;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(count >= 4, "{count} recipes");
+    }
+
     #[test]
     fn template_is_complete() {
         let dir = std::env::temp_dir().join(format!("spark-new-{}", std::process::id()));
@@ -100,6 +119,7 @@ mod tests {
             "src/hud.luau",
             "assets/textures/.gitkeep",
             "AGENTS.md",
+            "docs/AI_GUIDE.md",
             "docs/SPARK_API.md",
             "docs/SPARK_SHADERS.md",
             "docs/spark.d.luau",

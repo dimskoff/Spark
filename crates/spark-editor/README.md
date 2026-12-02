@@ -3,7 +3,7 @@
 Scene editor, project manager, code editor, game runner and live debugger for Spark games (egui / eframe).
 A game can be all code, or keep its levels in `.scene` / `.prefab` files that you build here with the mouse.
 
-![Scene editor](../../docs/editor/scene-editor.png)
+![Scene editor](../../docs/assets/scene-editor.png)
 
 ## Scene editor
 

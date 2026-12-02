@@ -15,6 +15,7 @@ use crate::util::*;
 
 /// The protocol versions this server speaks, newest first (tools over newline-delimited JSON-RPC are the same in all).
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+const AGENTS: &str = include_str!("../../../docs/AI_GUIDE.md");
 const GUIDE: &str = include_str!("../../../docs/SPARK_API.md");
 const REFERENCE: &str = include_str!("../../../docs/API_REFERENCE.md");
 const SHADERS: &str = include_str!("../../../docs/SPARK_SHADERS.md");
@@ -103,8 +104,8 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_guide",
-            "Read the engine documentation: guide (concepts, units, frame order), reference (all signatures) or shaders.",
-            json!({ "topic": { "type": "string", "enum": ["guide", "reference", "shaders"] } }),
+            "Read the engine documentation: agents (short: the loop, what is easy to get wrong, recipes; read it first), guide (concepts, units, frame order), reference (all signatures) or shaders.",
+            json!({ "topic": { "type": "string", "enum": ["agents", "guide", "reference", "shaders"] } }),
             &["topic"],
         ),
     ]
@@ -233,10 +234,11 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&[s("api"), s("show"), n.to_string(), s("--json")])
         }
         "spark_guide" => match str_arg(a, "topic") {
+            Some("agents") => text(AGENTS.to_string()),
             Some("guide") => text(GUIDE.to_string()),
             Some("reference") => text(REFERENCE.to_string()),
             Some("shaders") => text(SHADERS.to_string()),
-            _ => return Err("topic must be guide, reference or shaders".into()),
+            _ => return Err("topic must be agents, guide, reference or shaders".into()),
         },
         other => return Err(format!("unknown tool '{other}'")),
     })
@@ -260,7 +262,7 @@ pub fn handle(req: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "spark", "version": engine::VERSION },
-                "instructions": "Spark game engine. Loop: spark_new -> edit main.luau / src/*.luau -> spark_check -> spark_test -> spark_screenshot (look at it) -> fix. Use spark_api_search / spark_guide instead of guessing names. Numbers must be finite; asset paths stay inside the game folder."
+                "instructions": "Spark game engine. Loop: spark_new -> edit main.luau / src/*.luau -> spark_check -> spark_test -> spark_screenshot (look at it) -> fix. Read spark_guide agents first. Use spark_api_search / spark_guide instead of guessing names. Numbers must be finite; asset paths stay inside the game folder."
             } })
         }
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),

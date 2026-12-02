@@ -337,8 +337,9 @@ scene.snapshot() -> string
 scene.restore(text: string) -> { Object }
 ```
 
-- `load`: Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first and applies the file's sun / ambient / background / fog / sky; the default adds to the scene. Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to prefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error.
-- `save`: The current scene as text, e.g. for `save.set("slot1", scene.snapshot())`; `restore` replaces the scene with it.
+- `load`: Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first and applies the file's sun / ambient / background / fog / sky; the default adds to the scene.
+- `save`: Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to prefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error.
+- `snapshot`: The current scene as text, e.g. for `save.set("slot1", scene.snapshot())`; `restore` replaces the scene with it.
 
 ### `graphics`
 
@@ -373,9 +374,9 @@ graphics.film_grain: FilmGrainSettings?
 graphics.vignette: VignetteSettings?
 ```
 
-- `shader`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
-- `post`: built-in post effects: nil / false = off, true = defaults, table = settings
-- `fxaa`: temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
+- `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
+- `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
+- `taa`: temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
 
 ### `physics`
 
@@ -422,7 +423,7 @@ draw.camera(x: number, y: number, zoom: number?, rotation: number?)
 draw.spark_badge(opts: { align: Align?, margin: number?, width: number?, alpha: number?, x: number?, y: number? }?) -> (boolean, boolean)
 ```
 
-- `tilemap`: what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
+- `camera`: what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
 
 ### `ui`
 
@@ -443,10 +444,10 @@ ui.focused(id: WidgetId?) -> boolean
 ui.hovered() -> boolean
 ```
 
-- `progress`: the text (changed by typing), and true on the frame Enter was pressed in it
-- `text_field`: calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
-- `scroll`: cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
-- `split`: arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
+- `text_field`: the text (changed by typing), and true on the frame Enter was pressed in it
+- `scroll`: calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
+- `split`: cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
+- `navigation`: arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
 
 ### `Tilemap`
 
@@ -455,7 +456,7 @@ Tilemap.new(opts: { texture: Texture | string, tile: number?, columns: number, s
 Tilemap.load(path: string) -> Tilemap
 ```
 
-- `new`: a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)
+- `load`: a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)
 
 ### `screen`
 
@@ -503,12 +504,12 @@ input.axis(minus: string, plus: string) -> number
 input.captured() -> string?
 ```
 
-- `released`: went down or auto-repeated this frame (key held): menus, text fields
-- `repeated`: text typed this frame (keyboard layout and IME aware, no control characters); "" if none
-- `any_pressed`: Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
-- `action_released`: 0..1 (how far a stick or trigger is pressed)
-- `strength`: strength(plus) - strength(minus): -1..1
-- `axis`: what was pressed this frame, as a binding (a "press a key" menu); nil if nothing
+- `repeated`: went down or auto-repeated this frame (key held): menus, text fields
+- `text`: text typed this frame (keyboard layout and IME aware, no control characters); "" if none
+- `bind`: Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
+- `strength`: 0..1 (how far a stick or trigger is pressed)
+- `axis`: strength(plus) - strength(minus): -1..1
+- `captured`: what was pressed this frame, as a binding (a "press a key" menu); nil if nothing
 
 ### `time`
 
@@ -555,8 +556,8 @@ test.expect_text(s: string, msg: string?)
 test.wait_text(s: string, timeout: number?)
 ```
 
-- `snapshot`: every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
-- `texts`: true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
+- `texts`: every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
+- `sees`: true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
 
 ### `save`
 
@@ -598,7 +599,7 @@ locale.has(key: string) -> boolean
 ```
 
 - `language`: "en" until changed; "pt-BR" falls back to "pt", then to `fallback`
-- `fallback`: A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
+- `load`: A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
 
 ### `discord`
 

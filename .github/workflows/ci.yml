@@ -96,7 +96,7 @@ jobs:
       - name: Examples (spark check every example, run the scenario test)
         shell: bash
         run: |
-          for d in examples/[0-9]*/ examples/showcase/*/ examples/demo; do
+          for d in examples/[0-9]*/ examples/showcase/*/; do
             target/release/${{ matrix.exe }} check "$d" --frames 90 --json > /dev/null || { echo "example failed: $d"; target/release/${{ matrix.exe }} check "$d" --frames 90; exit 1; }
           done
 

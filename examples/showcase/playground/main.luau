@@ -1,4 +1,4 @@
--- Spark demo: run with  spark examples/demo   (or cargo run -p spark-cli -- examples/demo)
+-- Spark demo: run with  spark examples/showcase/playground   (or cargo run -p spark-cli -- examples/showcase/playground)
 -- WASD + mouse drag (right button) = fly camera, Q/E = down/up, 1-4 = look (our own shaders in shaders/), Space = slow motion,
 -- left click = shoot a ball, F = drop crates.
 -- Save this file while the game runs: it reloads instantly.

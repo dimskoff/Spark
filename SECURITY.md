@@ -17,4 +17,4 @@ reproduces it. You can expect an acknowledgement within a week.
 - Release archives carry a `.sha256` published next to them, which the installers check. Signatures (minisign) need a key of
   the owner and are not published yet.
 
-Known open issues are listed in `docs/dev/audit/AUDIT.md`.
+Known open issues are listed in `docs/dev/AUDIT.md`.

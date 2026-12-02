@@ -6,6 +6,7 @@ Conventions: Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, angles
 
 ## Docs
 
+- [For AI agents](docs/AI_GUIDE.md): the loop, what is easy to get wrong, coming from other engines, recipes
 - [Guide and concepts](docs/SPARK_API.md): game structure, frame order, objects, physics, UI, audio, saving, testing
 - [API reference](docs/API_REFERENCE.md): every function, table and class with its signature
 - [Type definitions](docs/spark.d.luau): luau-lsp definitions (`spark check --types`)
@@ -14,7 +15,7 @@ Conventions: Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, angles
 
 ## Working loop
 
-1. `spark new mygame` (templates: 3d, 2d, empty)
+1. `spark new mygame` (templates: 3d, 2d, empty, scene)
 2. Write `main.luau` and `src/*.luau`
 3. `spark check mygame --json` finds script errors without a window
 4. `spark test mygame --json` runs scenario tests in `tests/*.luau`

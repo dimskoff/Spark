@@ -109,13 +109,14 @@ errors carry `file:line` and a fix hint, and runs are headless and deterministic
 Conventions: Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, angles in radians (camera.fov in degrees), colors sRGB, \
 paths relative to the game folder. Numbers must be finite; asset paths cannot leave the game folder.\n\n\
 ## Docs\n\n\
+- [For AI agents](docs/AI_GUIDE.md): the loop, what is easy to get wrong, coming from other engines, recipes\n\
 - [Guide and concepts](docs/SPARK_API.md): game structure, frame order, objects, physics, UI, audio, saving, testing\n\
 - [API reference](docs/API_REFERENCE.md): every function, table and class with its signature\n\
 - [Type definitions](docs/spark.d.luau): luau-lsp definitions (`spark check --types`)\n\
 - [Shaders](docs/SPARK_SHADERS.md): WGSL surface and post shaders\n\
 - [Machine-readable API](docs/api.json): the registry as JSON\n\n\
 ## Working loop\n\n\
-1. `spark new mygame` (templates: 3d, 2d, empty)\n\
+1. `spark new mygame` (templates: 3d, 2d, empty, scene)\n\
 2. Write `main.luau` and `src/*.luau`\n\
 3. `spark check mygame --json` finds script errors without a window\n\
 4. `spark test mygame --json` runs scenario tests in `tests/*.luau`\n\

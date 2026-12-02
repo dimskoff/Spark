@@ -141,7 +141,7 @@ test.expect(camera.position.x > start_x + 3, "the camera should follow the playe
 "##;
 
 /// Claude Code reads CLAUDE.md; the rules live in AGENTS.md.
-const CLAUDE: &str = "# CLAUDE.md\n\nRead `AGENTS.md` first: it has the layout, the check / test loop and the conventions for this game.\nThe API is in `docs/API_REFERENCE.md` (signatures) and `docs/SPARK_API.md` (guide); `spark api search <word>` finds a name.\nWorking loop: write, `spark check . --json`, `spark test . --json`, look at `spark screenshot .`, fix.\n";
+const CLAUDE: &str = "# CLAUDE.md\n\nRead `AGENTS.md` and `docs/AI_GUIDE.md` first: the layout, the check / test loop, the conventions and what is easy to get wrong.\nThe API is in `docs/API_REFERENCE.md` (signatures) and `docs/SPARK_API.md` (guide); `spark api search <word>` finds a name.\nWorking loop: write, `spark check . --json`, `spark test . --json`, look at `spark screenshot .`, fix.\n";
 
 const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n";
 
@@ -153,6 +153,8 @@ prefabs" in `docs/SPARK_API.md`) that both you and Spark Editor edit; `scene.loa
 
 ## Read first
 
+- `docs/AI_GUIDE.md` - start here: the loop, what is easy to get wrong (some mistakes give **no error**), how things are called
+  compared to Roblox / Unity / LÖVE, recipes that run.
 - `docs/SPARK_API.md` - the complete Luau API of the engine version this game was made with.
   Use only what is listed there: unknown functions, options and keys raise errors that name the allowed ones.
 - `docs/API_REFERENCE.md` - every function, table and class with its signature (generated from `docs/spark.d.luau`).
@@ -181,6 +183,7 @@ spark . --headless --frames 60 --dump-scene            # every object: position,
 ```
 
 `spark check` and a headless run exit with code 1 on the first script error and print `file:line`, the message and a hint.
+Only code that ran is checked: what waits for a key, a collision or a later moment needs a test (or more `--frames`).
 Fix every error before moving on. `print(...)` goes to the log.
 
 Every command has `--json` (stable fields, exit codes: 0 ok, 1 the game or a test failed, 2 bad usage or environment).
@@ -221,6 +224,7 @@ colors as `"#rrggbb"` strings or `Color`.
 
 /// Engine docs shipped into every game, so the AI agent always has the API of this exact version.
 const DOCS: &[(&str, &str)] = &[
+    ("docs/AI_GUIDE.md", include_str!("../../../docs/AI_GUIDE.md")),
     ("docs/SPARK_API.md", include_str!("../../../docs/SPARK_API.md")),
     ("docs/SPARK_SHADERS.md", include_str!("../../../docs/SPARK_SHADERS.md")),
     ("docs/spark.d.luau", include_str!("../../../docs/spark.d.luau")),

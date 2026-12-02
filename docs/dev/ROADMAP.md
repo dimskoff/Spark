@@ -1,53 +1,84 @@
-# Spark roadmap
+# Roadmap
 
-> Written at the start of the overhaul. What is done since is in `analysis/PROGRESS.md`; the checklist below is not kept up to date.
+One list, in order. "Done" means a test or a measurement that was run. Ids like A1, B1, C1 are in [AI_EXPERIENCE.md](AI_EXPERIENCE.md), others in
+[AUDIT.md](AUDIT.md). What is finished moves to [STATUS.md](STATUS.md) and disappears here.
 
-Order follows risk and dependency: trust and tooling first (every later phase is tested through them), then the agent
-experience (the product's reason to exist), then engine capability, then graphics and editor which both need scene
-serialization and a reflection layer. Findings are in [audit/AUDIT.md](audit/AUDIT.md). "Done" always means: a test or measurement
-exists and was run.
+## 1. No silent mistakes (first: cheapest, most useful)
 
-| Phase | Goal | Depends on | Done when (measurable) |
-|---|---|---|---|
-| 0 Audit | Facts, not assumptions | - | AUDIT.md written; baseline numbers recorded |
-| 1a Hygiene | Strict CI, known bugs closed | 0 | fmt + `clippy -D warnings` (no global `-A`) green; every fixed finding has a test that failed before |
-| 1b Repo and examples | Small, true repository | 1a | 8-12 one-feature examples + 3-4 showcases, each run by `spark check` in CI; every deletion in `audit/CLEANUP.md` |
-| 2 Agent experience | An agent verifies instead of guessing | 1a | API registry generates `SPARK_API.md`, `spark.d.luau`, `llms.txt` and a drift test fails CI; `--json` on every command with stable exit codes; `SPK-xxxx` error codes; `spark mcp`; benchmark of 15-20 tasks, >= 80% pass within 3 iterations |
-| 3 Engine core | Scenes, assets, animation, UI | 2 | scene/prefab file format with migrations; asset GUIDs + import cache; async loading; animation state machine; retained UI |
-| 4 Renderer 2.0 | Modern PBR image, stable on llvmpipe | 1a, 3 (assets) | CSM, GPU skinning, linear data textures, alpha fix, IBL, tonemapping default, TAA; golden screenshots with tolerance; GPU pass timings; perf table per quality profile |
-| 5 Editor | Human and agent driven | 3 | create scene, assign materials, animate, run, debug, export without editing files; undo/redo for every action |
-| 6 Docs | Generated, executable, checked | 2 | docs site builds in CI; all doc examples executed; link check green |
-| 7 Security and release | Verifiable supply chain | 1a | signed releases + `SHA256SUMS`; installers verify signature; fuzz targets (glTF, FBX, pack, devtools, JSON, images, audio) run on a schedule; Luau sandbox + mod policy; SBOM; performance budgets in CI |
+| Step | Done when |
+|---|---|
+| The high findings of AUDIT.md (NaN from zero scale, panics, character ignoring layers, leaks) | a test per finding that failed before |
+| `spawn` with props in the second place (A1), colors above 1 (A3), `on_collision` (A5), kinematic velocity (A7), layers (A9) | each is an error or works; a Luau contract test |
+| API tables with did-you-mean (B1), vectors (B2), `.` instead of `:` (B3), better suggestions (B4) | tests with the message texts |
+| Static name check in `spark check` (A2), all compile errors at once (B6), cause on the first line (B5) | a misspelled name behind `input.pressed` is found without luau-lsp |
+| Query before the first step (A6), paused waits (A12) | tests |
+| Option keys and NaN checked the same way in every binding | one helper, used everywhere; the drift test compares option keys with `spark.d.luau` |
 
-## Risks
-- **Scope.** Phases 3-5 are each months of work for a team; this plan is ordered so that stopping after any phase leaves a coherent
-  product. Phase 4 and 5 items are individually shippable.
-- **Compatibility.** Public Luau API and `game.toml` only change through deprecation + CHANGELOG + `docs/MIGRATION.md`.
-  Validation tightening (NaN, paths, unknown flags) is a deliberate behavior change recorded in the CHANGELOG.
-- **Renderer without a GPU in CI.** Golden images run on llvmpipe (Linux) and are compared with a tolerance; real-GPU
-  differences are tracked, not blocked.
-- **Reflection.** An inspector, serialization, docs generation and MCP all need one registry of the Luau API / components.
-  Phase 2 builds the API registry first; scene reflection follows in Phase 3.
-- **Tooling gaps in this environment.** `cargo-deny`, `cargo-audit`, `cargo-fuzz`, `luau-lsp` are not installed here;
-  they are wired into CI but could not be run locally.
+## 2. Documentation an agent can rely on
 
-## Phase 1a checklist (status on branch `overhaul/phase-0-1`)
-- [x] NaN / infinity / overflow rejected at every numeric API argument; vectors and colors checked
-- [x] Asset path jail (textures, models, cubemaps, shaders, sounds, fonts), `require` drive prefixes, glTF/FBX drive prefixes
-- [x] `save`: durable atomic write, retry, cycle detection, size budget
-- [x] Pack index validation, per-file size cap; devtools line cap and bounded inbox
-- [x] Unknown run flags are errors with a suggestion; `spark check` accepts BOM files; editor log level for panics
-- [x] `cargo fmt` applied (`rustfmt.toml`, width 140); `clippy -D warnings` clean without `-A`
-- [x] CI: fmt + clippy strict
-- [ ] CI: `cargo deny` / `audit`, MSRV job, golden screenshots, fuzz smoke, API drift test
-- [ ] Range validation (fov, sizes, near/far), FBX hardening, `ImageData` invariants
-- [ ] Crash handler report file, `forbid(unsafe_code)` where possible, remove `env::remove_var` unsafe
-- [ ] Examples replacement (1b)
-- [ ] `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `ARCHITECTURE.md`, version policy
+| Step | Done when |
+|---|---|
+| Descriptions for every API entry (C5) | a test fails on an empty one |
+| `spark_guide` by section, search with synonyms and several words (C3, C4) | the 16 searches of AI_EXPERIENCE.md give a useful hit |
+| Examples for every system with a scenario test (C9): character, navigation, animation, particles, joints, tile map, localization, saving | run by CI |
+| Genre templates: fps, platformer-2d, top-down, puzzle | `spark new --template`, each with tests |
+| luau-lsp run once over `spark.d.luau` (C10) | no errors |
 
-## Next steps in order
-1. Range validation + FBX/ImageData hardening with fuzz-style tests.
-2. API registry (`spark-api` data in Rust) -> generated docs, `.d.luau`, `llms.txt`, drift test.
-3. Strict globals / did-you-mean, `SPK-` error codes, `--json` everywhere, `spark doctor`, `spark inspect`.
-4. Replace examples; golden screenshots in CI.
-5. `spark mcp` over the existing devtools protocol (versioned, token-authenticated).
+## 3. Tools for agents
+
+| Step | Done when |
+|---|---|
+| Input into an attached game, screenshot after a scenario, `bench` over MCP (C1, C2, C6) | MCP tests |
+| `test.screenshot`, `test.ui()` (widgets), `test.sounds()` | scenario tests |
+| **The benchmark of 20 tasks** | a script and a results file; run on every change of the API or the guide |
+| Profile by Luau function and GPU pass (C11) | `spark profile --json` |
+| `--help` the same for every command (C7) | a test over all commands |
+
+## 4. Health of the repository
+
+| Step | Done when |
+|---|---|
+| CI runs again (owner), then Linux and macOS | green on three systems |
+| Tests for what has none (list in AUDIT.md) | |
+| `spark.d.luau` from the bindings; hand-written lists gone | one place per API entry |
+| Split `workspace/mod.rs`, `document.rs`, `inspector.rs`; importers out of the core (`spark-import`) | |
+| Errors as values with a code | no matching on text in `names.rs` |
+
+## 5. Everything in scenes
+
+Particles, audio sources, joints, animation machines, nav settings, render settings and post effects as components: saved, undoable,
+in the inspector, in the live link. Editor: model and asset pickers, animation and particle preview, project settings form, command
+palette, Luau completion from `api.json`. Done when the scenario in `crates/spark-editor/README.md` covers them.
+
+## 6. Assets
+
+Import step with cache (mips, tangents, compression), GUIDs, asynchronous loading, unloading, KTX2. Done when a game with 50 models starts without
+a stall longer than a frame and memory falls when a level is left.
+
+## 7. Rendering
+
+1. Vertex format (tangents, colors, second UV); GPU skinning, morph targets: 100 characters at 60 FPS
+2. Pass graph, storage-buffer instancing, GPU timings per pass: 10k objects at 60 FPS
+3. HDR environment maps with prefiltering, probes; tone mapping and quality presets
+4. Clustered lights: 256 lights at 60 FPS
+5. GPU particles, decals, terrain, water, volumetric fog
+
+## 8. Systems
+
+Navigation mesh, 2D physics, UI layout with anchors, editor for animation machines, timeline, streaming music, recording of play sessions.
+
+## 9. Platforms
+
+Web (WebGPU), Android and iOS, client-server networking over the registry, plugins and packages, documentation site. Each starts with an ADR.
+
+## Versions
+
+| Version | Contains |
+|---|---|
+| 0.2 | 1, 2 and the CI part of 4 |
+| 0.3 | 3, the rest of 4; benchmark at 80 % |
+| 0.4 | 5 |
+| 0.5 | 6, first half of 7 |
+| 0.6 to 0.8 | 7, 8 |
+| 0.9 | 9: Web |
+| 1.0 | stable API and scene format; the goals of [POSITIONING.md](POSITIONING.md) |

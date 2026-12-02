@@ -1,6 +1,6 @@
 # ADR 0005: `Object` becomes node + typed components; every change is a `Command`; scripts attach to objects
 
-Status: proposed (Stage C). Depends on ADR 0003 (files) and ADR 0004 (registry). Roadmap: Stage C; design: `analysis/10-target-architecture.md` 10.2, 10.3, 10.5; `analysis/06-editor-and-human-workflow.md` 6.4.
+Status: accepted, implemented (Stage C). Depends on ADR 0003 (files) and ADR 0004 (registry). Roadmap: Stage C (done).
 
 ## Context
 
@@ -138,7 +138,7 @@ return Door
 
 ## Migration plan
 
-Small independent steps, one PR each; after every step all existing tests and examples pass unchanged (`cargo test --workspace`, `spark check` on examples, goldens). The checklist with files and proving tests is `analysis/stage-c-plan.md` (steps C-1 ... C-18).
+Small independent steps, one PR each; after every step all existing tests and examples pass unchanged (`cargo test --workspace`, `spark check` on examples, goldens). All steps are done; the checklist is in the git history (`analysis/stage-c-plan.md` at `3579482`).
 
 | Step | Summary |
 |---|---|

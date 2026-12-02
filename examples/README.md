@@ -14,5 +14,5 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `07-timers-tweens` | `every`, tasks, tweens |
 | `08-scenes` | `.scene` level, `.prefab` instances, `scene.load` / `scene.save` |
 | `showcase/pbr-gallery`, `showcase/night-lights` | graphics showcases |
-| `demo` | bigger playground: physics, custom shaders, sound |
-| `hello` | the same idea in pure Rust |
+| `showcase/playground` | physics playground with the game's own WGSL shaders (toon, outline, pixel) |
+| `rust-hello` | the same idea in pure Rust (a workspace crate) |

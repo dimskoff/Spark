@@ -1,6 +1,6 @@
 # ADR 0003: scene and prefab files are TOML (`.scene`, `.prefab`)
 
-Status: proposed (Stage C). Roadmap: `analysis/11-roadmap.md` Stage C; design: `analysis/10-target-architecture.md` 10.2.
+Status: accepted, implemented (Stage C). Roadmap: Stage C (done).
 
 ## Context
 

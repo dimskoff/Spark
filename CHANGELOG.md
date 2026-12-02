@@ -125,6 +125,10 @@ read the entries below for your old version and the new one, fix the code, then 
 - The infinite-loop message points to `task(function() ... end)` instead of the non-existent `task.spawn`.
 
 ### Tooling
+- `docs/AI_GUIDE.md`: the short start for AI agents (what is easy to get wrong, coming from other engines, recipes run by a test). It is
+  copied into games and readable over MCP (`spark_guide` topic `agents`).
+- Descriptions in `API_REFERENCE.md`, `api.json` and `spark api` belong to the right entry (they were shifted by one inside tables).
+- Examples: `demo` is now `showcase/playground`, `hello` is `rust-hello`. Developer documents moved to `docs/dev`.
 - `spark bench path/to/game`: p50 / p95 / max of update, recording and GPU time per frame (`--json`).
 - Devtools / MCP `scene_apply`: `spawn` nodes carry the `camera` and `tags` components, and `set` works on `camera.fov` and `tags`.
 - The `script` component is in the component registry: commands `add_component`/`remove_component` and `set` on `script.path` and `script.props.<name>` (also in devtools / MCP JSON, undoable); a prop change reaches a running script's `self.<prop>` on the next frame.

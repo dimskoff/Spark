@@ -211,14 +211,14 @@ see "2D drawing"; the name `draw` is reserved for the drawing table).
 ### Frame order (always exactly this)
 
 1. input events: `key_pressed`, `key_released`, `mouse_pressed`, `mouse_released`, `wheel`
-2. `fixed_update(dt)` 0..N times (N depends on frame time; max 8). `input.pressed/released` inside
+2. `fixed_update(dt)` 0..N times, each followed by `nav` walkers and a physics step (N depends on frame time; max 8). `input.pressed/released` inside
    `fixed_update` report every press exactly once (the first step after it), even at 144 Hz where many
    frames run no fixed step. Physics bodies are drawn interpolated between steps: smooth on any refresh rate.
 3. `update(dt)`
 4. timers and tasks that are due (`after`, `every`, `wait`, `tween`, ...)
 5. events sent with `emit_later`
 6. model animations advance (bones posed, skinned meshes deformed)
-7. `late_update(dt)` (bone objects already have this frame's pose: attach cameras / props here)
+7. `late_update(dt)`, then particles (bone objects already have this frame's pose: attach cameras / props here)
 8. `render()` (2D draw calls; nothing is kept between frames)
 9. GPU render: 3D scene -> 2D `scene` layer -> post effects -> 2D `ui` layer
 
@@ -352,7 +352,10 @@ local pivot = group({ name = "pivot" })     -- empty object to parent things to
 
 - `spawn(mesh, material_or_color_or_texture = white, props?)` -> Object
 - `group(props?)` -> empty Object
-- props: `name, position, rotation, scale (number or vector), visible, parent, color, body` (see Physics)
+- props: `name, position, rotation (radians), scale (number or vector), visible, parent, body, light` and the material's `color, data,
+  blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, shader, lod, normal_map, orm_map, emissive_map`
+- **Props are the third argument.** A table in the second place is read as a color: `spawn(Mesh.cube(), { position = ... })` gives a
+  black cube at the origin. Write `spawn(Mesh.cube(), "white", { position = ... })`.
 - `find(name)` -> first Object with that name or `nil`; `find_all(name)` -> list; `destroy(obj)` (also destroys children)
 - `find_all_tagged(tag)` -> list of the Objects that have the tag (see "Tags")
 
@@ -761,7 +764,8 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
 ## Navigation (nav)
 
 ```lua
-nav.bake({ min = vec3(-30, -1, -30), max = vec3(30, 10, 30), cell = 0.5, radius = 0.4, height = 1.8 })   -- after the level is built
+wait_frames(2)      -- bodies spawned this frame exist in physics only after the next step
+nav.bake({ min = vec3(-30, -1, -30), max = vec3(30, 10, 30), cell = 0.5, radius = 0.4, height = 1.8, layers = "level" })
 nav.go(enemy, player, { speed = 3 })
 ```
 
@@ -1024,7 +1028,8 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.step(name)` | name of the current step, printed on failure |
 | `test.snapshot(name, state?)` | compare the world (+ `state` table) with `tests/snapshots/<test>.<name>.snap` |
 
-Tests need no GPU, so they cannot see pixels, shaders or post effects: for looks use `spark . --headless --frames N --screenshot shot.png`\n(that one needs a GPU or software Vulkan). 2D games and UI are testable through what they draw: `test.sees("Score: 3")`.
+Tests need no GPU, so they cannot see pixels, shaders or post effects: for looks use `spark . --headless --frames N --screenshot shot.png`
+(that one needs a GPU or software Vulkan). 2D games and UI are testable through what they draw: `test.sees("Score: 3")`.
 
 Snapshots list every **named** object (position, rotation, scale, parent, body, hidden; rounded to 0.01), the camera,
 the number of unnamed objects and the `state` table flattened to `state.key = value` lines. The first run writes the

@@ -111,7 +111,11 @@ fn infinite_loop_is_stopped() {
 }
 
 fn stopped(script: &str) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts").join(script);
+    // From a temp folder: the error is also written to `error.log` next to the script.
+    let dir = std::env::temp_dir().join(format!("spark-loop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(script);
+    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts").join(script), &path).unwrap();
     let mut game = ScriptGame::new(path).hot_reload(false).timeout(Some(std::time::Duration::from_millis(200)));
     let mut world = World::new();
     game.start(&mut world);

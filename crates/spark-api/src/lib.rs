@@ -189,6 +189,10 @@ mod tests {
         assert_eq!(a.function("add").unwrap().doc, "Adds.\nTwo lines.");
         let y = &a.namespace("x").unwrap().members[0];
         assert_eq!(y.doc(), "the y\ntrailing");
+        // A comment after an entry describes the next one, not the one before.
+        let a = parse("declare x: {\n    a: number,\n    -- the b\n    b: () -> (),\n    c: number,\n}\n").unwrap();
+        let docs: Vec<&str> = a.namespace("x").unwrap().members.iter().map(|m| m.doc()).collect();
+        assert_eq!(docs, ["", "the b", ""]);
     }
 
     #[test]

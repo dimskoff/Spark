@@ -2894,7 +2894,7 @@
               }
             ],
             "ret": "{ Object }",
-            "doc": "Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first\nand applies the file's sun / ambient / background / fog / sky; the default adds to the scene.\nWrites every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to\nprefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error."
+            "doc": "Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first\nand applies the file's sun / ambient / background / fog / sky; the default adds to the scene."
           }
         },
         {
@@ -2909,7 +2909,7 @@
               }
             ],
             "ret": "{ string }",
-            "doc": "The current scene as text, e.g. for `save.set(\"slot1\", scene.snapshot())`; `restore` replaces the scene with it."
+            "doc": "Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to\nprefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error."
           }
         },
         {
@@ -2918,7 +2918,7 @@
             "generics": "",
             "params": [],
             "ret": "string",
-            "doc": ""
+            "doc": "The current scene as text, e.g. for `save.set(\"slot1\", scene.snapshot())`; `restore` replaces the scene with it."
           }
         },
         {
@@ -3051,35 +3051,35 @@
           "Field": {
             "name": "shader",
             "ty": "Shader?",
-            "doc": "Shader, list of Shaders / { shader = s, size = \"screen\" | \"scene\" }, or nil"
+            "doc": ""
           }
         },
         {
           "Field": {
             "name": "post",
             "ty": "any",
-            "doc": "built-in post effects: nil / false = off, true = defaults, table = settings"
+            "doc": "Shader, list of Shaders / { shader = s, size = \"screen\" | \"scene\" }, or nil"
           }
         },
         {
           "Field": {
             "name": "tonemap",
             "ty": "\"off\" | \"aces\" | \"reinhard\" | \"hejl\"",
-            "doc": ""
+            "doc": "built-in post effects: nil / false = off, true = defaults, table = settings"
           }
         },
         {
           "Field": {
             "name": "fxaa",
             "ty": "boolean",
-            "doc": "temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)"
+            "doc": ""
           }
         },
         {
           "Field": {
             "name": "taa",
             "ty": "boolean",
-            "doc": ""
+            "doc": "temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)"
           }
         },
         {
@@ -3735,7 +3735,7 @@
               }
             ],
             "ret": "()",
-            "doc": "what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)"
+            "doc": ""
           }
         },
         {
@@ -3765,7 +3765,7 @@
               }
             ],
             "ret": "()",
-            "doc": ""
+            "doc": "what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)"
           }
         },
         {
@@ -4061,7 +4061,7 @@
               }
             ],
             "ret": "()",
-            "doc": "the text (changed by typing), and true on the frame Enter was pressed in it"
+            "doc": ""
           }
         },
         {
@@ -4106,7 +4106,7 @@
               }
             ],
             "ret": "(string, boolean)",
-            "doc": "calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls"
+            "doc": "the text (changed by typing), and true on the frame Enter was pressed in it"
           }
         },
         {
@@ -4151,7 +4151,7 @@
               }
             ],
             "ret": "()",
-            "doc": "cells of a rectangle: pixels, or \"*\" / \"2*\" for shares of the rest"
+            "doc": "calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls"
           }
         },
         {
@@ -4196,7 +4196,7 @@
               }
             ],
             "ret": "{ { x: number, y: number, w: number, h: number } }",
-            "doc": "arrows, Tab and gamepad move the focus; Enter / A presses the focused widget"
+            "doc": "cells of a rectangle: pixels, or \"*\" / \"2*\" for shares of the rest"
           }
         },
         {
@@ -4211,7 +4211,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": ""
+            "doc": "arrows, Tab and gamepad move the focus; Enter / A presses the focused widget"
           }
         },
         {
@@ -4271,7 +4271,7 @@
               }
             ],
             "ret": "Tilemap",
-            "doc": "a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)"
+            "doc": ""
           }
         },
         {
@@ -4286,7 +4286,7 @@
               }
             ],
             "ret": "Tilemap",
-            "doc": ""
+            "doc": "a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)"
           }
         }
       ],
@@ -4396,7 +4396,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": "went down or auto-repeated this frame (key held): menus, text fields"
+            "doc": ""
           }
         },
         {
@@ -4411,7 +4411,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": "text typed this frame (keyboard layout and IME aware, no control characters); \"\" if none"
+            "doc": "went down or auto-repeated this frame (key held): menus, text fields"
           }
         },
         {
@@ -4420,7 +4420,7 @@
             "generics": "",
             "params": [],
             "ret": "string",
-            "doc": ""
+            "doc": "text typed this frame (keyboard layout and IME aware, no control characters); \"\" if none"
           }
         },
         {
@@ -4649,14 +4649,14 @@
             "generics": "",
             "params": [],
             "ret": "boolean",
-            "doc": "Actions: names bound to keys (\"space\"), \"mouse:left\", \"pad:a\", \"pad:left_x+\". Replaces the old bindings."
+            "doc": ""
           }
         },
         {
           "Field": {
             "name": "bind",
             "ty": "((action: string, bindings: string | { string }) -> ()) & ((all: { [string]: string | { string } }) -> ())",
-            "doc": ""
+            "doc": "Actions: names bound to keys (\"space\"), \"mouse:left\", \"pad:a\", \"pad:left_x+\". Replaces the old bindings."
           }
         },
         {
@@ -4708,7 +4708,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": "0..1 (how far a stick or trigger is pressed)"
+            "doc": ""
           }
         },
         {
@@ -4723,7 +4723,7 @@
               }
             ],
             "ret": "number",
-            "doc": "strength(plus) - strength(minus): -1..1"
+            "doc": "0..1 (how far a stick or trigger is pressed)"
           }
         },
         {
@@ -4743,7 +4743,7 @@
               }
             ],
             "ret": "number",
-            "doc": "what was pressed this frame, as a binding (a \"press a key\" menu); nil if nothing"
+            "doc": "strength(plus) - strength(minus): -1..1"
           }
         },
         {
@@ -4752,7 +4752,7 @@
             "generics": "",
             "params": [],
             "ret": "string?",
-            "doc": ""
+            "doc": "what was pressed this frame, as a binding (a \"press a key\" menu); nil if nothing"
           }
         }
       ],
@@ -5200,7 +5200,7 @@
               }
             ],
             "ret": "()",
-            "doc": "every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once"
+            "doc": ""
           }
         },
         {
@@ -5209,7 +5209,7 @@
             "generics": "",
             "params": [],
             "ret": "{ string }",
-            "doc": "true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)"
+            "doc": "every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once"
           }
         },
         {
@@ -5224,7 +5224,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": ""
+            "doc": "true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)"
           }
         },
         {
@@ -5542,7 +5542,7 @@
           "Field": {
             "name": "fallback",
             "ty": "string",
-            "doc": "A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`)."
+            "doc": ""
           }
         },
         {
@@ -5562,7 +5562,7 @@
               }
             ],
             "ret": "()",
-            "doc": ""
+            "doc": "A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`)."
           }
         },
         {
