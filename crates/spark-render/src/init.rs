@@ -484,6 +484,7 @@ impl Renderer {
             shaders: Vec::new(),
             post_targets: Vec::new(),
             pass_buffers: Vec::new(),
+            taa: None,
             canvas_buffer,
             canvas_bind_group,
             canvas_pipeline_layout,

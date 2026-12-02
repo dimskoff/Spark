@@ -409,8 +409,11 @@ pub const FILM_GRAIN_POST: &str = include_str!("shaders/postfx/film_grain.wgsl")
 /// Vignette (corner darkening).
 pub const VIGNETTE_POST: &str = include_str!("shaders/postfx/vignette.wgsl");
 
+/// Temporal antialiasing (needs the renderer's history image as `texture1`).
+pub const TAA_POST: &str = include_str!("shaders/postfx/taa.wgsl");
+
 /// All built-in post effect shader sources, indexed by [`PostFxKind`].
-pub const ALL_POSTFX: [(&str, &str); 10] = [
+pub const ALL_POSTFX: [(&str, &str); 11] = [
     ("spark tonemap", TONEMAP_POST),
     ("spark bloom", BLOOM_POST),
     ("spark ssao", SSAO_POST),
@@ -421,6 +424,7 @@ pub const ALL_POSTFX: [(&str, &str); 10] = [
     ("spark chromatic aberration", CHROMATIC_ABERRATION_POST),
     ("spark film grain", FILM_GRAIN_POST),
     ("spark vignette", VIGNETTE_POST),
+    ("spark taa", TAA_POST),
 ];
 
 /// Identifies a built-in post-processing effect.
@@ -436,11 +440,12 @@ pub enum PostFxKind {
     ChromaticAberration = 7,
     FilmGrain = 8,
     Vignette = 9,
+    Taa = 10,
 }
 
 impl PostFxKind {
-    pub const COUNT: usize = 10;
-    pub const ALL: [Self; 10] = [
+    pub const COUNT: usize = 11;
+    pub const ALL: [Self; 11] = [
         Self::Tonemap,
         Self::Bloom,
         Self::Ssao,
@@ -451,6 +456,7 @@ impl PostFxKind {
         Self::ChromaticAberration,
         Self::FilmGrain,
         Self::Vignette,
+        Self::Taa,
     ];
 
     pub fn shader_source(self) -> &'static str {

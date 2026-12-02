@@ -60,6 +60,8 @@ read the entries below for your old version and the new one, fix the code, then 
 - **2D:** tile maps (`Tilemap`, `draw.tilemap`, Tiled files, `map:move` collisions), `draw.camera`, sprite animation (`fps`, `frames`).
 - **Localization:** `locale.load` (CSV, JSON), `tr(key, params)` with plural forms and fallback languages.
 - **Saved games:** `scene.snapshot()` / `scene.restore(text)` keep a whole scene in `save`.
+- **Fonts:** `Font.fallbacks` for characters a font does not have.
+- **Temporal antialiasing:** `graphics.taa`.
 - **Cascaded sun shadows:** `graphics.shadow_cascades` (1..4, default 1).
 
 ### Fixes

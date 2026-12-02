@@ -178,6 +178,7 @@ fn builtin_effects_render() {
         dof: Some(DepthOfField::default()),
         color_grading: Some(ColorGrading::default()),
         fxaa: true,
+        taa: true,
         chromatic_aberration: Some(ChromaticAberration::default()),
         film_grain: Some(FilmGrain::default()),
         vignette: Some(Vignette::default()),
@@ -190,7 +191,7 @@ fn builtin_effects_render() {
     }
     let error = pollster::block_on(scope.pop());
     assert!(error.is_none(), "GPU validation error: {error:?}");
-    assert_eq!(r.last_stats().post_passes, 10);
+    assert_eq!(r.last_stats().post_passes, 11);
 }
 
 /// PBR (metal + rough dielectric), normal maps, emissive and mesh LOD render without GPU
@@ -572,4 +573,33 @@ fn particles_are_drawn_in_their_color() {
     let [red, green, blue, _] = image.pixel(32, 32);
     assert!(red > 200 && green < 70 && blue < 70, "{red} {green} {blue}");
     assert_eq!(image.pixel(2, 2)[0], 0, "nothing beside it");
+}
+
+/// A slanted edge over many frames: temporal antialiasing gives in-between values where one frame has none, and a
+/// still picture stays where it is.
+#[test]
+fn taa_smooths_edges_over_frames() {
+    let _gpu = gpu_guard();
+    let Ok(mut r) = Renderer::new_headless(64, 64) else {
+        eprintln!("skipping GPU test");
+        return;
+    };
+    let mut world = test_world();
+    world.render.msaa = 1;
+    let id = world.scene.iter().next().unwrap().0;
+    world.scene[id].material = Material::unlit(Color::WHITE);
+    world.scene[id].transform.rotation = spark_core::Quat::from_rotation_z(0.2);
+    let between = |i: &spark_core::ImageData| i.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 20 && p[0] < 235).count();
+    let hard = r.screenshot(&world).unwrap();
+    world.render.postfx.taa = true;
+    let mut image = hard.clone();
+    for _ in 0..40 {
+        world.time.advance(1.0 / 60.0);
+        image = r.screenshot(&world).unwrap();
+    }
+    assert!(between(&image) > between(&hard) + 40, "{} before, {} after", between(&hard), between(&image));
+    assert!(image.pixel(32, 32)[0] > 240 && image.pixel(1, 1)[0] < 10);
+    // The edge did not move: the mean brightness is the same.
+    let mean = |i: &spark_core::ImageData| i.pixels.as_chunks::<4>().0.iter().map(|p| f64::from(p[0])).sum::<f64>() / 4096.0;
+    assert!((mean(&image) - mean(&hard)).abs() < 6.0, "{} {}", mean(&image), mean(&hard));
 }

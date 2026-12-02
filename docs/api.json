@@ -2843,6 +2843,21 @@
       "members": [
         {
           "Function": {
+            "name": "fallbacks",
+            "generics": "",
+            "params": [
+              {
+                "name": "",
+                "ty": "...Font",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "fonts asked for characters that a font does not have, in this order"
+          }
+        },
+        {
+          "Function": {
             "name": "load",
             "generics": "",
             "params": [
@@ -3056,6 +3071,13 @@
         {
           "Field": {
             "name": "fxaa",
+            "ty": "boolean",
+            "doc": "temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)"
+          }
+        },
+        {
+          "Field": {
+            "name": "taa",
             "ty": "boolean",
             "doc": ""
           }

@@ -322,8 +322,11 @@ Shader.new(code: string, name: string?) -> Shader
 ### `Font`
 
 ```luau
+Font.fallbacks(...Font)
 Font.load(path: string) -> Font
 ```
+
+- `fallbacks`: fonts asked for characters that a font does not have, in this order
 
 ### `scene`
 
@@ -359,6 +362,7 @@ graphics.shader: Shader?
 graphics.post: any
 graphics.tonemap: "off" | "aces" | "reinhard" | "hejl"
 graphics.fxaa: boolean
+graphics.taa: boolean
 graphics.bloom: BloomSettings?
 graphics.ssao: SsaoSettings?
 graphics.motion_blur: MotionBlurSettings?
@@ -371,6 +375,7 @@ graphics.vignette: VignetteSettings?
 
 - `shader`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `post`: built-in post effects: nil / false = off, true = defaults, table = settings
+- `fxaa`: temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
 
 ### `physics`
 

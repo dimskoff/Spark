@@ -684,6 +684,8 @@ declare Shader: {
 }
 
 declare Font: {
+    -- fonts asked for characters that a font does not have, in this order
+    fallbacks: (...Font) -> (),
     load: (path: string) -> Font,
 }
 
@@ -758,6 +760,8 @@ declare graphics: {
     -- built-in post effects: nil / false = off, true = defaults, table = settings
     tonemap: "off" | "aces" | "reinhard" | "hejl",
     fxaa: boolean,
+    -- temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
+    taa: boolean,
     bloom: BloomSettings?,
     ssao: SsaoSettings?,
     motion_blur: MotionBlurSettings?,

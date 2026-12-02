@@ -151,6 +151,16 @@ pub(crate) struct PostTarget {
     pub(crate) view: wgpu::TextureView,
 }
 
+/// Image of the last frames for temporal antialiasing.
+pub(crate) struct TaaHistory {
+    pub(crate) size: (u32, u32),
+    pub(crate) texture: wgpu::Texture,
+    /// Resources of the pass: its parameters and the history.
+    pub(crate) resources: wgpu::BindGroup,
+    /// Frame the image is from; `None` = nothing in it yet.
+    pub(crate) frame: Option<u64>,
+}
+
 pub(crate) struct Capture {
     pub(crate) size: (u32, u32),
     pub(crate) texture: wgpu::Texture,

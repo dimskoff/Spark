@@ -397,6 +397,14 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("taa", |lua, _| with(lua, |w| Ok(w.render.postfx.taa)));
+        f.add_field_method_set("taa", |lua, _, v: Value| {
+            let on = to_bool(&v, "graphics.taa")?;
+            with(lua, |w| {
+                w.render.postfx.taa = on;
+                Ok(())
+            })
+        });
         f.add_field_method_get("fxaa", |lua, _| with(lua, |w| Ok(w.render.postfx.fxaa)));
         f.add_field_method_set("fxaa", |lua, _, v: Value| {
             let on = to_bool(&v, "graphics.fxaa")?;

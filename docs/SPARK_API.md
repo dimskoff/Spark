@@ -678,7 +678,7 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 Each effect is `nil` / `false` (off, default), `true` (default settings) or a table: missing keys keep their defaults,
 unknown keys and wrong types are errors. Reading an effect gives its current settings table (or `nil`).
 They run before your `graphics.post` passes, in this fixed order:
-SSAO -> motion blur -> depth of field -> bloom -> color grading -> tonemap -> FXAA -> chromatic aberration -> film grain -> vignette.
+TAA -> SSAO -> motion blur -> depth of field -> bloom -> color grading -> tonemap -> FXAA -> chromatic aberration -> film grain -> vignette.
 
 ```lua
 graphics.tonemap = "aces"                          -- "off" (default) | "aces" | "reinhard" | "hejl"
@@ -697,6 +697,7 @@ graphics.bloom = nil                               -- off again
 | `motion_blur` | `strength` 1 (fraction of the frame the shutter is open), `samples` 8 (1-32); camera motion only |
 | `dof` | `focus` 10 (meters), `aperture` 2, `focal_range` 3 (meters in focus around `focus`), `samples` 16 |
 | `color_grading` | `exposure` 1, `contrast` 1, `saturation` 1, `temperature` 0 (-1 warm .. 1 cool), `tint` 0 (-1 green .. 1 magenta), `lift` vec3(0) / `gamma` vec3(1) / `gain` vec3(1) (per channel, vec3 or `{r, g, b}`) |
+| `taa` | `true` / `false` - temporal antialiasing: mixes the last frames, calms thin lines and shader noise; with or without `msaa` |
 | `fxaa` | `true` / `false` - smooths edges MSAA misses (shader / alpha edges) |
 | `chromatic_aberration` | `amount` 2 (pixels at the screen edge), `radial` true (false = horizontal split) |
 | `film_grain` | `strength` 0.05, `size` 2 (pixels) |
@@ -834,6 +835,7 @@ Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
 - `local x, y, hit = map:move(x, y, w, h, dx, dy)`: moves a box in map pixels and stops at solid tiles (`hit.down` = on the ground):
   2D collisions without a physics engine
 - `Font.load(path)` -> font for `{ font = f }` (ttf/otf). Built-in font: Noto Sans (Latin, Cyrillic, Greek).
+  `Font.fallbacks(japanese, symbols)`: fonts asked for characters that a font does not have (the built-in one comes last).
 - `screen.width`, `screen.height` (read/write), `screen.scale` (real px per virtual px),
   `screen.pixel_width`, `screen.pixel_height`, `screen.mouse()` -> x, y in virtual pixels, `screen.center()` -> x, y
 

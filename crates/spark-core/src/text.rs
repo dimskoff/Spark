@@ -47,6 +47,8 @@ pub struct LineMetrics {
 pub struct Fonts {
     fonts: Vec<fontdue::Font>,
     paths: HashMap<PathBuf, FontId>,
+    /// Asked, in order, for characters the wanted font does not have (then the built-in font).
+    fallbacks: Vec<FontId>,
     cache: HashMap<(u32, char, u16), Glyph>,
     atlas: ImageData,
     version: u64,
@@ -73,6 +75,7 @@ impl Fonts {
         Self {
             fonts: vec![default],
             paths: HashMap::new(),
+            fallbacks: Vec::new(),
             cache: HashMap::new(),
             atlas: ImageData::new(ATLAS_SIZE, ATLAS_SIZE, vec![0; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize]),
             version: 1,
@@ -94,6 +97,23 @@ impl Fonts {
         let id = FontId(self.fonts.len() as u32 - 1);
         self.paths.insert(path.to_path_buf(), id);
         Ok(id)
+    }
+
+    /// Fonts for characters that a font does not have (Japanese, emoji outlines, ...).
+    pub fn set_fallbacks(&mut self, fonts: Vec<FontId>) {
+        self.fallbacks = fonts;
+        // Glyphs that were missing may exist now.
+        self.full = true;
+    }
+
+    pub fn fallbacks(&self) -> &[FontId] {
+        &self.fallbacks
+    }
+
+    /// The font that has `ch`: the wanted one, a fallback, the built-in one, or the wanted one again (its "missing" box).
+    fn font_with(&self, font: FontId, ch: char) -> FontId {
+        let has = |f: &FontId| self.fonts.get(f.0 as usize).is_some_and(|f| f.lookup_glyph_index(ch) != 0);
+        std::iter::once(font).chain(self.fallbacks.iter().copied()).chain([FontId::DEFAULT]).find(has).unwrap_or(font)
     }
 
     pub fn contains(&self, font: FontId) -> bool {
@@ -123,7 +143,7 @@ impl Fonts {
         if let Some(g) = self.cache.get(&key) {
             return *g;
         }
-        let (m, bitmap) = self.font(font).rasterize(ch, px as f32);
+        let (m, bitmap) = self.font(self.font_with(font, ch)).rasterize(ch, px as f32);
         let mut glyph = Glyph {
             offset: Vec2::new(m.xmin as f32, -(m.ymin as f32 + m.height as f32)),
             size: Vec2::new(m.width as f32, m.height as f32),
@@ -264,5 +284,18 @@ mod tests {
         assert_eq!(wrap_lines("a b\nc", None, w), vec!["a b", "c"]);
         assert_eq!(wrap_lines("one two three", Some(7.0), w), vec!["one two", "three"]);
         assert_eq!(wrap_lines("abcdefgh", Some(3.0), w), vec!["abc", "def", "gh"]);
+    }
+
+    #[test]
+    fn missing_characters_come_from_the_fallbacks() {
+        let mut f = Fonts::new();
+        assert_eq!(f.font_with(FontId::DEFAULT, 'Я'), FontId::DEFAULT);
+        // Nobody has it: the wanted font draws its box.
+        assert_eq!(f.font_with(FontId::DEFAULT, '\u{10FFFD}'), FontId::DEFAULT);
+        f.fonts.push(fontdue::Font::from_bytes(DEFAULT_FONT, fontdue::FontSettings::default()).unwrap());
+        f.set_fallbacks(vec![FontId(1), FontId(99)]);
+        assert_eq!(f.font_with(FontId(7), 'A'), FontId(1), "an unknown font has nothing, the fallback does");
+        f.begin_frame();
+        assert!(f.glyph(FontId(1), 'A', 20).size.x > 0.0);
     }
 }

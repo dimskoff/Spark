@@ -90,6 +90,7 @@ pub struct Renderer {
     pub(crate) shaders: Vec<GpuShader>,
     pub(crate) post_targets: Vec<PostTarget>,
     pub(crate) pass_buffers: Vec<wgpu::Buffer>,
+    pub(crate) taa: Option<TaaHistory>,
 
     pub(crate) canvas_buffer: wgpu::Buffer,
     pub(crate) canvas_bind_group: wgpu::BindGroup,

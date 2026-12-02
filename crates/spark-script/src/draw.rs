@@ -493,6 +493,16 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             })
         })?,
     )?;
+    font.set(
+        "fallbacks",
+        lua.create_function(|lua, fonts: mlua::Variadic<mlua::UserDataRef<LuaFont>>| {
+            let list = fonts.iter().map(|f| f.0).collect();
+            with(lua, |w| {
+                w.canvas.fonts.set_fallbacks(list);
+                Ok(())
+            })
+        })?,
+    )?;
     g.set("Font", font)?;
     install_screen(lua, g)
 }

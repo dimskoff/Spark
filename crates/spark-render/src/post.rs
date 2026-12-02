@@ -22,7 +22,8 @@ impl Renderer {
         let mut chain: Vec<(ShaderRef, (u32, u32))> = Vec::new();
 
         // Built-in post effects (run before user passes, at scene resolution).
-        let passes = world.render.postfx.passes();
+        let mut passes = world.render.postfx.passes();
+        self.prepare_taa(&mut passes, scene_size, world.time.frame);
         self.update_postfx_params(&passes);
         chain.extend(passes.iter().map(|(kind, _)| (ShaderRef::Fx(*kind), scene_size)));
 
@@ -31,7 +32,9 @@ impl Renderer {
             let Some(r) = self.asset_shader(Some(p.shader), ShaderKind::Post) else { continue };
             chain.push((r, if p.size == PassSize::Scene { scene_size } else { output }));
         }
-        if chain.last().is_none_or(|l| l.1 != output) {
+        // The temporal pass is read back as history: it never draws to the output itself.
+        let taa = ShaderRef::Fx(spark_core::shader::PostFxKind::Taa);
+        if chain.last().is_none_or(|l| l.1 != output || l.0 == taa) {
             chain.push((ShaderRef::Copy, output));
         }
         // Pipelines: intermediate passes render to the scene format, the last one to `format`.
@@ -61,7 +64,7 @@ impl Renderer {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: self.scene_format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
                 });
                 let t = PostTarget { size, view: texture.create_view(&Default::default()), _texture: texture };
@@ -116,14 +119,73 @@ impl Renderer {
             });
             pass.set_pipeline(self.pipeline(r, (if last { format } else { self.scene_format }, 0, 1)));
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.set_bind_group(1, &self.shader(r).resources, &[]);
+            let resources = match &self.taa {
+                Some(h) if r == taa => &h.resources,
+                _ => &self.shader(r).resources,
+            };
+            pass.set_bind_group(1, resources, &[]);
             pass.draw(0..3, 0..1);
             if last {
                 // 2D "ui" layer: crisp, at full output resolution.
                 self.draw_canvas_batches(&mut pass, format, &world.canvas.layer_data(Layer::Ui).batches, self.canvas_ui_base);
             }
+            drop(pass);
+            if r == taa
+                && !last
+                && let Some(h) = &mut self.taa
+            {
+                let from = self.post_targets[i]._texture.as_image_copy();
+                encoder.copy_texture_to_texture(from, h.texture.as_image_copy(), extent(h.size));
+                h.frame = Some(world.time.frame);
+            }
             input_size = size;
         }
         game_passes
+    }
+
+    /// The history image of temporal antialiasing: made, replaced and dropped as needed. A history that is not of the last
+    /// frame (the first one, a pause of the effect) is not used.
+    fn prepare_taa(
+        &mut self,
+        passes: &mut [(spark_core::shader::PostFxKind, spark_core::render::PostFxParams)],
+        size: (u32, u32),
+        frame: u64,
+    ) {
+        let kind = spark_core::shader::PostFxKind::Taa;
+        let Some((_, params)) = passes.iter_mut().find(|p| p.0 == kind) else {
+            self.taa = None;
+            return;
+        };
+        if self.taa.as_ref().is_none_or(|h| h.size != size) {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("spark taa history"),
+                size: extent(size),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.scene_format,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let s = &self.built_in_post[kind as usize];
+            let resources = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("spark taa"),
+                layout: &self.shader_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: s.params.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.white.view) },
+                    // Clamped at the edges of the screen.
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[3]) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[2]) },
+                ],
+            });
+            self.taa = Some(TaaHistory { size, texture, resources, frame: None });
+        }
+        let last = self.taa.as_ref().and_then(|h| h.frame);
+        if !last.is_some_and(|l| l == frame || l + 1 == frame) {
+            *params = vec![("blend", vec![1.0])];
+        }
     }
 }

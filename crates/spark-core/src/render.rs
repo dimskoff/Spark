@@ -1,8 +1,8 @@
 //! Render settings of a game: internal resolution, texture sampling, custom shaders, post passes.
 //!
-//! The engine has no looks of its own: no presets, no built-in effects. The default surface
-//! shader is plain Lambert lighting + fog. Everything else (retro, toon, VHS, CRT, ...) is a WGSL
-//! shader written by the game, see [`crate::shader`].
+//! The engine has no looks of its own: the default surface shader is plain Lambert lighting + fog and every built-in
+//! effect ([`PostProcessing`]) is off. Looks (retro, toon, VHS, CRT, ...) are WGSL shaders written by the game, see
+//! [`crate::shader`].
 
 use crate::shader::{PostFxKind, ShaderId};
 
@@ -316,7 +316,7 @@ impl Default for ChromaticAberration {
 }
 
 /// All built-in post-processing effects. Effects run in this order:
-/// SSAO → Motion blur → DoF → Bloom → Color grading → Tonemap → FXAA →
+/// TAA → SSAO → Motion blur → DoF → Bloom → Color grading → Tonemap → FXAA →
 /// Chromatic aberration → Film grain → Vignette.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PostProcessing {
@@ -327,6 +327,8 @@ pub struct PostProcessing {
     pub dof: Option<DepthOfField>,
     pub color_grading: Option<ColorGrading>,
     pub fxaa: bool,
+    /// Temporal antialiasing: steadier edges and thin lines over several frames.
+    pub taa: bool,
     pub chromatic_aberration: Option<ChromaticAberration>,
     pub film_grain: Option<FilmGrain>,
     pub vignette: Option<Vignette>,
@@ -340,6 +342,10 @@ impl PostProcessing {
     /// (`struct Params` field name -> numbers). The renderer runs exactly this list.
     pub fn passes(&self) -> Vec<(PostFxKind, PostFxParams)> {
         let mut out = Vec::new();
+        if self.taa {
+            // The renderer sets 1 for the first frame of a history.
+            out.push((PostFxKind::Taa, vec![("blend", vec![0.1])]));
+        }
         if let Some(s) = &self.ssao {
             out.push((
                 PostFxKind::Ssao,
@@ -441,6 +447,7 @@ mod postfx_tests {
             dof: Some(DepthOfField::default()),
             color_grading: Some(ColorGrading::default()),
             fxaa: true,
+            taa: true,
             chromatic_aberration: Some(ChromaticAberration::default()),
             film_grain: Some(FilmGrain::default()),
             vignette: Some(Vignette::default()),
@@ -459,7 +466,7 @@ mod postfx_tests {
     fn passes_follow_the_documented_order() {
         let kinds: Vec<PostFxKind> = everything_on().passes().into_iter().map(|(k, _)| k).collect();
         use PostFxKind::*;
-        assert_eq!(kinds, [Ssao, MotionBlur, Dof, Bloom, ColorGrade, Tonemap, Fxaa, ChromaticAberration, FilmGrain, Vignette]);
+        assert_eq!(kinds, [Taa, Ssao, MotionBlur, Dof, Bloom, ColorGrade, Tonemap, Fxaa, ChromaticAberration, FilmGrain, Vignette]);
     }
 
     /// Every value the engine sends exists in the effect's `struct Params` with the right size,

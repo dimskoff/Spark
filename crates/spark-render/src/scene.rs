@@ -14,6 +14,22 @@ use crate::resources::*;
 use crate::stats::*;
 use crate::uniforms::*;
 
+/// Moves the image by a part of a pixel (clip space).
+fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
+    let halton = |mut i: u64, base: u64| {
+        let (mut f, mut r) = (1.0, 0.0);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r - 0.5
+    };
+    let i = frame % 8 + 1;
+    let offset = Vec3::new(halton(i, 2) * 2.0 / size.0 as f32, halton(i, 3) * 2.0 / size.1 as f32, 0.0);
+    Mat4::from_translation(offset)
+}
+
 impl Renderer {
     pub(crate) fn draw_scene(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) -> FrameStats {
         self.sync_assets(&world.assets);
@@ -26,7 +42,10 @@ impl Renderer {
         let scene = &world.scene;
         let cam = &scene.camera;
         let aspect = self.width as f32 / self.height as f32;
-        let (view, proj) = (cam.view(), cam.render_projection(aspect));
+        let (view, plain_proj) = (cam.view(), cam.render_projection(aspect));
+        // Temporal antialiasing: a sub-pixel shift that changes every frame (Halton points).
+        let shift = if rs.postfx.taa { taa_shift(world.time.frame, internal) } else { Mat4::IDENTITY };
+        let proj = shift * plain_proj;
         let view_proj = proj * view;
         let planes = frustum_planes(&view_proj);
         let sun = scene.sun.color.to_linear();
@@ -123,8 +142,9 @@ impl Renderer {
         let t = &world.time;
         // Only a new frame moves the history (a screenshot of the same frame keeps it).
         if self.camera_history.is_none_or(|(f, _)| f != t.frame) {
-            self.prev_view_proj = self.camera_history.map_or(view_proj, |(_, vp)| vp);
-            self.camera_history = Some((t.frame, view_proj));
+            let plain = plain_proj * view;
+            self.prev_view_proj = self.camera_history.map_or(plain, |(_, vp)| vp);
+            self.camera_history = Some((t.frame, plain));
         }
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
@@ -144,7 +164,8 @@ impl Renderer {
             lights,
             shadow_view_proj: cascades[0].0.to_cols_array_2d(),
             shadow: [flag(shadows), 1.0 / shadow_size as f32, texel_world * 1.5, rs.shadow_distance],
-            prev_view_proj: self.prev_view_proj.to_cols_array_2d(),
+            // With the shift of this frame: the difference to `view_proj` is the motion alone.
+            prev_view_proj: (shift * self.prev_view_proj).to_cols_array_2d(),
             sky_top: sky.map_or([0.0; 4], |s| s.top.to_linear()),
             sky_bottom: sky.map_or([0.0; 4], |s| s.bottom.to_linear()),
             sky: match sky {
