@@ -2,6 +2,63 @@
 -- Runs from a temp folder next to a generated model (tests/common/mod.rs): skinned humanoid with idle / walk / reach clips.
 local FIGURE = "assets/rig.glb"
 
+local function check_state_machine_ik_and_root_motion()
+    local m = spawn(FIGURE, { name = "machine" })
+    m:animate({
+        initial = "move",
+        states = { move = { blend = { param = "speed", { 0, "idle" }, { 1, "walk" } } }, hit = { clip = "reach", loop = false } },
+        transitions = { { from = "move", to = "hit", when = "hit" }, { from = "hit", to = "move", after = 1, fade = 0.1 } },
+        triggers = { "hit" },
+    })
+    wait(0.2)
+    assert(m:animation_state() == "move")
+    m:set_param("speed", 0.5)
+    wait(0.5)
+    assert(m:is_playing("walk") and m:is_playing("idle"), "both clips of the blend play")
+    m:trigger("hit")
+    wait(0.3)
+    assert(m:animation_state() == "hit", "trigger")
+    wait(1.2)
+    assert(m:animation_state() == "move", "back after the clip")
+    assert(not pcall(function() m:set_param("nope", 1) end), "unknown parameter")
+    assert(not pcall(function() m:animate({ initial = "x", states = { a = "idle" } }) end), "unknown state")
+    assert(not pcall(function() m:animate({ initial = "a", states = { a = "dance" } }) end), "unknown clip")
+
+    -- Root motion: the hand of "reach" moves 1 unit to -Z in a second.
+    m:root_motion("hand.R")
+    m:play("reach", { loop = false, fade = 0 })
+    wait(1.3)
+    assert(math.abs(m.z + 1) < 0.1, "root motion moved the object, z = " .. m.z)
+    assert(math.abs(m:find("hand.R").z) < 0.05, "and not the bone")
+    m:root_motion(nil)
+    m:stop(0)
+
+    -- IK: spine -> hand.R has two bones only with root; the head looks at a point.
+    local target = m.position + vec3(0.5, 1.5, 0)
+    m:ik("arm", { upper = "root", lower = "spine", tip = "hand.R", target = target })
+    wait_frames(2)
+    assert(distance(m:find("hand.R"):world_position(), target) < 0.02, "ik reaches its target")
+    m:ik("arm", nil)
+    m:ik("head", { bone = "head", target = m.position + vec3(50, 2.1, 0) })
+    wait_frames(2)
+    assert(m:find("head"):forward().x > 0.9, "the head looks right")
+    m:ik("head", nil)
+    wait_frames(2)
+    assert(m:find("head"):forward().z < -0.99, "and back")
+    assert(not pcall(function() m:ik("x", { bone = "tail", target = target }) end), "unknown bone")
+
+    -- A model that comes out of scene text is animated again.
+    m:stop(0)
+    local text = scene.snapshot()
+    scene.restore(text)
+    local back = find("machine")
+    assert(back ~= nil and #back:animations() == 3, "animations after a restore")
+    back:play("walk")
+    wait(0.5)
+    assert(back:is_playing("walk"))
+    back:destroy()
+end
+
 function start()
     -- gamepads (none in tests) and mixer buses
     assert(input.pads() == 0 and input.pad_name() == nil)
@@ -94,5 +151,6 @@ function start()
 
     window.title = "x"
     assert(window.title == "x" and window.fullscreen == false)
+    check_state_machine_ik_and_root_motion()
     quit()
 end

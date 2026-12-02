@@ -1,13 +1,15 @@
 //! Model instances in the scene: spawning glTF models as object trees, playing / blending animation
 //! clips and CPU skinning. [`update`] runs every frame between `update` and `late_update`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
+use crate::anim_graph::{Ik, Machine, Motion, State, Transition, solve_look_at, solve_two_bone};
 use crate::assets::MeshId;
 use crate::material::Material;
-use crate::model::{ModelId, Property};
+use crate::mesh_source::MeshSource;
+use crate::model::{Clip, ModelData, ModelId, Property};
 use crate::scene::{Object, ObjectId};
 use crate::world::World;
 
@@ -38,6 +40,8 @@ struct Track {
     target: f32,
     /// Weight change per second.
     rate: f32,
+    /// How often the clip has played (1 = once to the end).
+    played: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +67,18 @@ pub struct Instance {
     /// Multiplies every track's speed (0 = frozen).
     pub speed: f32,
     skinned_once: bool,
+    machine: Option<Machine>,
+    ik: BTreeMap<String, Ik>,
+    root_motion: Option<RootMotion>,
+    /// What the root motion moved in the last update (world space).
+    motion: Vec3,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RootMotion {
+    node: usize,
+    /// The object is moved by it.
+    apply: bool,
 }
 
 /// All model instances of the world.
@@ -196,7 +212,7 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
         }
     }
     if !model.clips.is_empty() || !parts.is_empty() {
-        let inst = Instance { model: model_id, nodes, tracks: Vec::new(), parts, speed: 1.0, skinned_once: false };
+        let inst = Instance { nodes, parts, speed: 1.0, ..Instance::new(model_id) };
         world.animator.instances.insert(root, inst);
         if !model.clips.is_empty() {
             // Show the first frame of the first clip (usually a rest / idle pose) without playing it.
@@ -208,6 +224,7 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
 
 /// Starts (or cross-fades to) a clip on a model instance.
 pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Result<(), String> {
+    attach(world, root);
     let model_id = world.animator.instances.get(&root).ok_or("play: object is not a spawned model with animations")?.model;
     let model = world.assets.model(model_id).ok_or("play: model was unloaded")?;
     let index = model.clip(clip).ok_or_else(|| {
@@ -219,6 +236,7 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
         }
     })?;
     let inst = world.animator.instances.get_mut(&root).expect("checked above");
+    inst.machine = None;
     let fade = p.fade.max(0.0);
     let existing = inst.tracks.iter().position(|t| t.clip == index);
     if let Some(i) = existing {
@@ -226,6 +244,7 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
         t.speed = p.speed;
         t.looping = p.looping;
         if p.restart {
+            t.played = 0.0;
             t.time = if p.speed < 0.0 { model.clips[index].duration } else { 0.0 };
         }
     }
@@ -247,6 +266,7 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
             weight: if fade > 0.0 && !inst.tracks.is_empty() { 0.0 } else { 1.0 },
             target: 1.0,
             rate: if fade > 0.0 { 1.0 / fade } else { f32::INFINITY },
+            played: 0.0,
         });
     }
     inst.tracks.retain(|t| t.weight > 0.0 || t.target > 0.0);
@@ -256,6 +276,7 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
 /// Fades out every clip (the pose stays where it was when weights reach zero... the bind pose shows through).
 pub fn stop(world: &mut World, root: ObjectId, fade: f32) {
     if let Some(inst) = world.animator.instances.get_mut(&root) {
+        inst.machine = None;
         for t in &mut inst.tracks {
             t.target = 0.0;
             t.rate = if fade > 0.0 { 1.0 / fade } else { f32::INFINITY };
@@ -316,9 +337,21 @@ pub fn update(world: &mut World, dt: f32) {
         let Some(inst) = world.animator.instances.get_mut(&root) else { continue };
         let Some(model) = world.assets.model(inst.model) else { continue };
         let speed = inst.speed;
+        inst.run_machine(model, dt);
+        let mut motion = Vec3::ZERO;
+        let total: f32 = inst.tracks.iter().map(|t| t.weight).sum();
         for t in &mut inst.tracks {
             let d = model.clips[t.clip].duration;
+            let before = t.time;
             t.time += dt * t.speed * speed;
+            if d > 0.0 {
+                t.played += (dt * t.speed * speed).abs() / d;
+            }
+            if let Some(rm) = inst.root_motion
+                && total > 0.0
+            {
+                motion += travel(&model.clips[t.clip], rm.node, before, t.time, t.looping) * (t.weight / total);
+            }
             if t.looping && d > 0.0 {
                 t.time = t.time.rem_euclid(d);
             } else {
@@ -332,7 +365,20 @@ pub fn update(world: &mut World, dt: f32) {
             }
         }
         inst.tracks.retain(|t| t.weight > 0.0 || t.target > 0.0);
-        let active = !inst.tracks.is_empty() && speed != 0.0 || !inst.skinned_once;
+        let active = !inst.tracks.is_empty() && speed != 0.0 || !inst.ik.is_empty() || !inst.skinned_once;
+        let moved = inst.root_motion.map(|rm| {
+            let up = up_in_parent(&world.scene, inst, model, root, rm.node);
+            let parent = model.nodes[rm.node].parent.map_or(root, |p| inst.nodes[p]);
+            (world.scene.world_matrix(parent).transform_vector3(flat(motion, up)), rm.apply)
+        });
+        if let Some((delta, apply)) = moved {
+            if let Some(inst) = world.animator.instances.get_mut(&root) {
+                inst.motion = delta;
+            }
+            if apply && delta != Vec3::ZERO {
+                world.scene.translate_world(root, delta);
+            }
+        }
         if active {
             skin_and_pose(world, root, false);
         }
@@ -349,6 +395,7 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
         tracks.push((0, 0.0, 1.0));
     }
     let mut pose: HashMap<usize, (Vec3, Quat, Vec3)> = HashMap::new();
+    let in_place = inst.root_motion.map(|rm| (rm.node, up_in_parent(&world.scene, inst, model, root, rm.node)));
     let total: f32 = tracks.iter().map(|t| t.2).sum();
     if total > 0.0 {
         let mut animated: Vec<usize> = Vec::new();
@@ -372,7 +419,15 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
                 for ch in model.clips[c].channels.iter().filter(|ch| ch.node == node) {
                     let s = ch.sample(time);
                     match ch.property {
-                        Property::Translation => v.0 = s.truncate(),
+                        Property::Translation => {
+                            v.0 = s.truncate();
+                            // Root motion moves the object instead of the bone.
+                            if let Some((n, up)) = in_place
+                                && n == node
+                            {
+                                v.0 -= flat(v.0 - ch.sample(0.0).truncate(), up);
+                            }
+                        }
                         Property::Rotation => v.1 = Quat::from_vec4(s).normalize(),
                         Property::Scale => v.2 = s.truncate(),
                     }
@@ -387,6 +442,12 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
             pose.insert(node, acc);
         }
     }
+    // Bones that only inverse kinematics move start from the bind pose every time.
+    let ik: Vec<Ik> = inst.ik.values().cloned().collect();
+    for bone in ik.iter().flat_map(ik_bones) {
+        let n = &model.nodes[bone];
+        pose.entry(bone).or_insert((n.translation, n.rotation, n.scale));
+    }
     let nodes = inst.nodes.clone();
     let parts = inst.parts.clone();
     let model_id = inst.model;
@@ -396,6 +457,10 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
             o.transform.rotation = r;
             o.transform.scale = s;
         }
+    }
+
+    for k in &ik {
+        apply_ik(world, &nodes, k);
     }
 
     // 2. Skinning on the CPU.
@@ -441,6 +506,294 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
     if let Some(inst) = world.animator.instances.get_mut(&root) {
         inst.skinned_once = true;
     }
+}
+
+impl Instance {
+    fn new(model: ModelId) -> Self {
+        Self {
+            model,
+            nodes: Vec::new(),
+            tracks: Vec::new(),
+            parts: Vec::new(),
+            speed: 1.0,
+            skinned_once: false,
+            machine: None,
+            ik: BTreeMap::new(),
+            root_motion: None,
+            motion: Vec3::ZERO,
+        }
+    }
+
+    pub fn machine(&self) -> Option<&Machine> {
+        self.machine.as_ref()
+    }
+
+    /// Takes the state machine one step and sets what plays.
+    fn run_machine(&mut self, model: &ModelData, dt: f32) {
+        let Some(mut m) = self.machine.take() else { return };
+        let weights = m.weights(m.current);
+        let of_state = |t: &&Track| t.target > 0.0 && weights.iter().any(|w| w.0 == t.clip);
+        let progress = self.tracks.iter().filter(of_state).map(|t| t.played).fold(0.0, f32::max);
+        let step = m.step(progress);
+        let fade = step.map(|s| s.1);
+        let state = &m.states[m.current];
+        let weights = m.weights(m.current);
+        // Clips of a blend run in step: the same share of every clip is played at any time.
+        let length: f32 = weights.iter().map(|(c, w)| model.clips[*c].duration * w).sum();
+        let leader = self.tracks.iter().find(|t| fade.is_none() && t.target > 0.0 && weights.iter().any(|w| w.0 == t.clip));
+        let phase = leader.map_or(0.0, |t| if model.clips[t.clip].duration > 0.0 { t.time / model.clips[t.clip].duration } else { 0.0 });
+        let played = leader.map_or(0.0, |t| t.played);
+        let first = self.tracks.is_empty();
+        for t in &mut self.tracks {
+            t.target = weights.iter().find(|w| w.0 == t.clip).map_or(0.0, |w| w.1);
+            if let Some(f) = fade {
+                t.rate = if f > 0.0 { 1.0 / f } else { f32::INFINITY };
+            }
+        }
+        for (clip, w) in &weights {
+            let d = model.clips[*clip].duration;
+            let speed = state.speed * if length > 0.0 { d / length } else { 1.0 };
+            let backwards = speed < 0.0;
+            if let Some(t) = self.tracks.iter_mut().find(|t| t.clip == *clip) {
+                t.speed = speed;
+                t.looping = state.looping;
+                if fade.is_some() {
+                    t.played = 0.0;
+                    t.time = if backwards { d } else { 0.0 };
+                }
+                continue;
+            }
+            let rate = match fade {
+                Some(f) if f > 0.0 => 1.0 / f,
+                Some(_) => f32::INFINITY,
+                // A neighbour of a blend comes in quickly.
+                None => 10.0,
+            };
+            let time = if fade.is_some() || first { if backwards { d } else { 0.0 } } else { phase * d };
+            let weight = if first || rate.is_infinite() || dt == 0.0 { *w } else { 0.0 };
+            self.tracks.push(Track {
+                clip: *clip,
+                time,
+                speed,
+                looping: state.looping,
+                weight,
+                target: *w,
+                rate,
+                played: if fade.is_some() { 0.0 } else { played },
+            });
+        }
+        self.machine = Some(m);
+    }
+}
+
+/// How far the clip moves `node` between two times (its parent's space; `to` may lie outside of the clip).
+fn travel(clip: &Clip, node: usize, from: f32, to: f32, looping: bool) -> Vec3 {
+    let Some(ch) = clip.channels.iter().find(|c| c.node == node && c.property == Property::Translation) else { return Vec3::ZERO };
+    let at = |t: f32| ch.sample(t).truncate();
+    let d = clip.duration;
+    if !looping || d <= 0.0 {
+        return at(to.clamp(0.0, d)) - at(from);
+    }
+    at(to.rem_euclid(d)) - at(from) + (at(d) - at(0.0)) * to.div_euclid(d)
+}
+
+/// The part of `v` at a right angle to `up`.
+fn flat(v: Vec3, up: Vec3) -> Vec3 {
+    v - up * v.dot(up)
+}
+
+/// The instance's up direction in the space of the parent of `node`.
+fn up_in_parent(scene: &crate::scene::Scene, inst: &Instance, model: &ModelData, root: ObjectId, node: usize) -> Vec3 {
+    let parent = model.nodes[node].parent.map_or(root, |p| inst.nodes[p]);
+    let local = scene.world_matrix(parent).inverse() * scene.world_matrix(root);
+    local.transform_vector3(Vec3::Y).normalize_or(Vec3::Y)
+}
+
+fn ik_bones(ik: &Ik) -> Vec<usize> {
+    match ik {
+        Ik::TwoBone { upper, lower, .. } => vec![*upper, *lower],
+        Ik::LookAt { bone, .. } => vec![*bone],
+    }
+}
+
+/// Turns an object by a world-space rotation.
+fn turn(world: &mut World, id: ObjectId, q: Quat) {
+    let parent = world.scene.get(id).and_then(|o| o.parent());
+    let parent_rot = parent.map_or(Quat::IDENTITY, |p| world.scene.world_matrix(p).to_scale_rotation_translation().1);
+    if let Some(o) = world.scene.get_mut(id) {
+        o.transform.rotation = (parent_rot.inverse() * q * parent_rot * o.transform.rotation).normalize();
+    }
+}
+
+fn apply_ik(world: &mut World, nodes: &[ObjectId], ik: &Ik) {
+    match ik {
+        Ik::TwoBone { upper, lower, end, target, pole, weight } => {
+            let ids = [nodes[*upper], nodes[*lower], nodes[*end]];
+            let [root, mid, tip] = ids.map(|id| world.scene.world_position(id));
+            let w = weight.clamp(0.0, 1.0);
+            let (u, l) = solve_two_bone(root, mid, tip, tip.lerp(*target, w), *pole);
+            if w <= 0.0 {
+                return;
+            }
+            turn(world, ids[0], u);
+            // The lower bone already turned with the upper one.
+            turn(world, ids[1], l * u.inverse());
+        }
+        Ik::LookAt { bone, axis, target, limit, weight } => {
+            let id = nodes[*bone];
+            let forward = world.scene.world_matrix(id).transform_vector3(*axis);
+            let q = solve_look_at(world.scene.world_position(id), forward, *target, *limit, *weight);
+            turn(world, id, q);
+        }
+    }
+}
+
+/// Makes a tree of objects that came from a file (`scene.load`, undo, a prefab) an animated instance again: its meshes
+/// must come from one model and its objects must have the names of the model's nodes. True if `root` is an instance.
+pub fn attach(world: &mut World, root: ObjectId) -> bool {
+    if world.animator.instances.contains_key(&root) {
+        return true;
+    }
+    let mut stack = vec![root];
+    let mut asset = None;
+    while let Some(id) = stack.pop() {
+        let Some(o) = world.scene.get(id) else { continue };
+        if let Some(MeshSource::Asset { asset: path, .. }) = o.mesh.map(|m| world.assets.mesh_source(m)) {
+            asset = Some(path.clone());
+            break;
+        }
+        stack.extend(world.scene.children(id));
+    }
+    let Some(model_id) = asset.and_then(|p| world.assets.load_model(&p).ok()) else { return false };
+    let Some(model) = world.assets.model(model_id).cloned() else { return false };
+    let mut nodes = vec![root; model.nodes.len()];
+    let mut found = vec![false; model.nodes.len()];
+    let mut stack: Vec<(usize, ObjectId)> = model.roots.iter().map(|n| (*n, root)).collect();
+    let mut used = std::collections::HashSet::new();
+    while let Some((n, parent)) = stack.pop() {
+        let same = |id: &ObjectId| !used.contains(id) && world.scene.get(*id).is_some_and(|o| o.name == model.nodes[n].name);
+        let Some(id) = world.scene.children(parent).into_iter().find(same) else { continue };
+        used.insert(id);
+        nodes[n] = id;
+        found[n] = true;
+        stack.extend(model.nodes[n].children.iter().map(|c| (*c, id)));
+    }
+    // Every bone and every animated node has to be there.
+    let needed = model.skins.iter().flat_map(|s| s.joints.iter().copied());
+    if !needed.chain(model.clips.iter().flat_map(|c| c.channels.iter().map(|ch| ch.node))).all(|n| found.get(n) == Some(&true)) {
+        return false;
+    }
+    let mut parts = Vec::new();
+    for (n, node) in model.nodes.iter().enumerate().filter(|(n, _)| found[*n]) {
+        let (Some(mi), Some(skin)) = (node.mesh, node.skin) else { continue };
+        for (pi, p) in model.meshes[mi].iter().enumerate().filter(|(_, p)| p.skin.is_some()) {
+            let name = format!("{}.{pi}", node.name);
+            let object = if pi == 0 {
+                Some(nodes[n])
+            } else {
+                world.scene.children(nodes[n]).into_iter().find(|c| world.scene.get(*c).is_some_and(|o| o.name == name))
+            };
+            let Some(object) = object.filter(|o| world.scene.get(*o).is_some_and(|o| o.mesh.is_some())) else { continue };
+            let data = world.assets.mesh(p.mesh).cloned().unwrap_or_default();
+            let source = world.assets.mesh_source(p.mesh).clone();
+            let mesh = world.assets.add_mesh_with_source(data, source);
+            world.set_mesh(object, mesh);
+            parts.push(SkinnedPart { object, node_object: nodes[n], skin, mesh_index: mi, prim: pi, mesh });
+        }
+    }
+    if model.clips.is_empty() && parts.is_empty() {
+        return false;
+    }
+    world.animator.instances.insert(root, Instance { nodes, parts, ..Instance::new(model_id) });
+    true
+}
+
+const NOT_A_MODEL: &str = "object is not a spawned model with animations";
+
+/// Runs a state machine on a model instance (until [`play`] or [`stop`]). Clips are indices of the model.
+pub fn set_machine(
+    world: &mut World,
+    root: ObjectId,
+    states: Vec<State>,
+    transitions: Vec<Transition>,
+    triggers: Vec<String>,
+    initial: usize,
+) -> Result<(), String> {
+    attach(world, root);
+    let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    if states.is_empty() || initial >= states.len() {
+        return Err("a state machine needs at least one state".into());
+    }
+    if states.iter().any(|s| matches!(&s.motion, Motion::Blend { points, .. } if points.is_empty())) {
+        return Err("a blend needs at least one clip".into());
+    }
+    inst.machine = Some(Machine::new(states, transitions, triggers, initial));
+    inst.tracks.clear();
+    Ok(())
+}
+
+/// Index of a clip of the model of an instance.
+pub fn clip_index(world: &mut World, root: ObjectId, clip: &str) -> Result<usize, String> {
+    attach(world, root);
+    let inst = world.animator.instances.get(&root).ok_or(NOT_A_MODEL)?;
+    let model = world.assets.model(inst.model).ok_or("the model was unloaded")?;
+    model.clip(clip).ok_or_else(|| format!("no animation '{clip}' (available: {})", model.clip_names().join(", ")))
+}
+
+/// Sets a parameter of the state machine.
+pub fn set_param(world: &mut World, root: ObjectId, name: &str, value: f32) -> Result<(), String> {
+    let m =
+        world.animator.instances.get_mut(&root).and_then(|i| i.machine.as_mut()).ok_or("the object has no state machine (obj:animate)")?;
+    match m.params.get_mut(name) {
+        Some(p) => {
+            *p = value;
+            Ok(())
+        }
+        None => Err(format!("no parameter '{name}' (parameters: {})", m.params.keys().cloned().collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// The bone called `name` of an instance.
+pub fn bone(world: &mut World, root: ObjectId, name: &str) -> Result<usize, String> {
+    attach(world, root);
+    let inst = world.animator.instances.get(&root).ok_or(NOT_A_MODEL)?;
+    let model = world.assets.model(inst.model).ok_or("the model was unloaded")?;
+    model.node(name).ok_or_else(|| format!("the model has no node '{name}' (see model.nodes)"))
+}
+
+/// Adds, replaces or removes (`None`) a named inverse kinematics chain.
+pub fn set_ik(world: &mut World, root: ObjectId, name: &str, ik: Option<Ik>) -> Result<(), String> {
+    attach(world, root);
+    let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    let old = match ik {
+        Some(k) => inst.ik.insert(name.to_string(), k),
+        None => inst.ik.remove(name),
+    };
+    inst.skinned_once = false;
+    // Bones of the old chain go back to the bind pose (clips that move them win).
+    let Some(model) = world.assets.model(inst.model) else { return Ok(()) };
+    for b in old.iter().flat_map(ik_bones) {
+        let rotation = model.nodes[b].rotation;
+        if let Some(o) = world.scene.get_mut(inst.nodes[b]) {
+            o.transform.rotation = rotation;
+        }
+    }
+    Ok(())
+}
+
+/// The horizontal movement of `node` (usually the hips) moves the object instead of the bone (`apply`), or is only
+/// reported by [`root_motion_delta`]. `None` turns it off.
+pub fn set_root_motion(world: &mut World, root: ObjectId, node: Option<usize>, apply: bool) -> Result<(), String> {
+    attach(world, root);
+    let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    inst.root_motion = node.map(|node| RootMotion { node, apply });
+    inst.motion = Vec3::ZERO;
+    Ok(())
+}
+
+/// World-space root motion of the last frame.
+pub fn root_motion_delta(world: &World, root: ObjectId) -> Vec3 {
+    world.animator.instances.get(&root).map_or(Vec3::ZERO, |i| i.motion)
 }
 
 /// Matrix for normals: the cofactor matrix (inverse transpose times the determinant), which stays right under uneven

@@ -526,6 +526,34 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
 - `obj:find(name)` -> first descendant with that name (any depth) or nil
 - `obj:paint(material_or_color)` - sets the material of the object and all its descendants that have a mesh
 - Without playing anything a model shows the first frame of its first clip.
+- A model that came from a `.scene` animates too: `find("Hero"):play("walk")` works as long as its nodes kept their names.
+
+State machine (instead of `play`):
+
+```lua
+hero:animate({
+    initial = "move",
+    states = {
+        move = { blend = { param = "speed", { 0, "idle" }, { 2, "walk" }, { 5, "run" } } },   -- in step with each other
+        jump = { clip = "jump", loop = false },
+    },
+    transitions = {
+        { from = "move", to = "jump", when = "jump" },
+        { from = "jump", to = "move", after = 1, fade = 0.3 },      -- when the clip has played to its end
+    },
+    triggers = { "jump" },                                          -- go back to 0 when used
+})
+hero:set_param("speed", length(velocity))
+if input.action_pressed("jump") then hero:trigger("jump") end
+```
+
+- `when`: `"speed > 0.1"`, `"grounded"`, `"!grounded"` or a list (all must hold); a transition without `from` starts anywhere.
+  `hero:animation_state()` is the state. `play` and `stop` end the machine.
+- `hero:root_motion("hips")`: the bone's horizontal movement moves the object. `hero:root_motion("hips", false)` only reports it:
+  `hero:move(hero:root_motion_delta())` moves a character controller. `hero:root_motion(nil)` turns it off.
+- `hero:ik("foot", { upper = "thigh.L", lower = "shin.L", tip = "foot.L", target = point, pole = point?, weight = 1 })` bends a limb to a
+  target; `hero:ik("head", { bone = "head", target = enemy, axis = vec3(0, 0, -1), limit = 1.2 })` turns a bone to it. Set again to move the
+  target; `hero:ik("foot", nil)` removes it.
 
 ### FBX
 

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod actions;
+pub mod anim_graph;
 pub mod animation;
 pub mod assets;
 pub mod audio;

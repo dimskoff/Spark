@@ -857,6 +857,13 @@ object:is_playing(clip: string?) -> boolean
 object:animation() -> string?
 object:animation_time() -> number
 object:set_animation_speed(speed: number)
+object:animate(spec: AnimSpec)
+object:set_param(name: string, value: number | boolean)
+object:trigger(name: string)
+object:animation_state() -> string?
+object:root_motion(node: string?, apply: boolean?)
+object:root_motion_delta() -> vector
+object:ik(name: string, spec: IkSpec?)
 object:animations() -> { string }
 object:add_body(spec: (BodyType | boolean | BodySpec)?)
 object:remove_body()
@@ -1085,6 +1092,30 @@ type MeshOptions = { tile: number?, cell: number? }
 
 ```luau
 type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
+```
+
+### `AnimStates`
+
+```luau
+type AnimStates = { [string]: string | { clip: string?, blend: any?, speed: number?, loop: boolean? } }
+```
+
+### `AnimTransition`
+
+```luau
+type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }
+```
+
+### `AnimSpec`
+
+```luau
+type AnimSpec = { initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }
+```
+
+### `IkSpec`
+
+```luau
+type IkSpec = { target: vector | Object, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, }
 ```
 
 ### `SceneLoadOptions`

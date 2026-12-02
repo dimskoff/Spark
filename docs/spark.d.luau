@@ -407,6 +407,14 @@ declare extern type LightRef with
     -- @generated components end
 end
 
+type AnimStates = { [string]: string | { clip: string?, blend: any?, speed: number?, loop: boolean? } }
+type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }
+type AnimSpec = { initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }
+type IkSpec = {
+    target: vector | Object, weight: number?,
+    upper: string?, lower: string?, tip: string?, pole: (vector | Object)?,
+    bone: string?, axis: vector?, limit: number?,
+}
 declare extern type Object with
     id: number
     -- shortcuts for position.x / .y / .z
@@ -550,6 +558,13 @@ declare extern type Object with
     function animation(self): string?
     function animation_time(self): number
     function set_animation_speed(self, speed: number): ()
+    function animate(self, spec: AnimSpec): ()
+    function set_param(self, name: string, value: number | boolean): ()
+    function trigger(self, name: string): ()
+    function animation_state(self): string?
+    function root_motion(self, node: string?, apply: boolean?): ()
+    function root_motion_delta(self): vector
+    function ik(self, name: string, spec: IkSpec?): ()
     function animations(self): { string }
 
     -- physics

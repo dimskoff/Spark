@@ -2,8 +2,9 @@
 //! and the character controller (`obj:move`).
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
+use spark_core::anim_graph::{Condition, Ik, Motion, State, Transition};
 use spark_core::animation::{self, AnimParams};
-use spark_core::{Material, ModelId, ObjectId, World};
+use spark_core::{Material, ModelId, ObjectId, Vec3, World};
 
 use crate::convert::*;
 use crate::types::Obj;
@@ -141,6 +142,151 @@ fn anim_params(opts: Option<Table>) -> LuaResult<AnimParams> {
     Ok(p)
 }
 
+fn unknown_key(what: &str, key: &str, allowed: &str) -> mlua::Error {
+    rt(format!("{what}: unknown key '{key}' (allowed: {allowed})"))
+}
+
+/// `{ clip = "walk", speed = 1, loop = true }` or `{ blend = { param = "speed", { 0, "idle" }, { 2, "walk" } } }`, or a clip name.
+fn anim_state(w: &mut World, root: ObjectId, name: &str, v: &Value) -> LuaResult<State> {
+    let what = format!("animate: state '{name}'");
+    let mut s = State { name: name.into(), motion: Motion::Clip(0), speed: 1.0, looping: true };
+    let Value::Table(t) = v else {
+        let clip = to_str(v, &what)?;
+        s.motion = Motion::Clip(animation::clip_index(w, root, &clip).map_err(|e| rt(format!("{what}: {e}")))?);
+        return Ok(s);
+    };
+    let mut has_motion = false;
+    for pair in t.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let at = format!("{what}: {k}");
+        match k.as_str() {
+            "clip" => {
+                let clip = to_str(&v, &at)?;
+                s.motion = Motion::Clip(animation::clip_index(w, root, &clip).map_err(|e| rt(format!("{what}: {e}")))?);
+                has_motion = true;
+            }
+            "blend" => {
+                let Value::Table(b) = &v else { return Err(rt(format!("{at}: expected {{ param = \"...\", {{ 0, \"clip\" }}, ... }}"))) };
+                let param = to_str(&b.get::<Value>("param")?, &format!("{at}: param"))?;
+                let mut points = Vec::new();
+                for p in b.clone().sequence_values::<Table>() {
+                    let p = p?;
+                    let clip = to_str(&p.get::<Value>(2)?, &at)?;
+                    let clip = animation::clip_index(w, root, &clip).map_err(|e| rt(format!("{at}: {e}")))?;
+                    points.push((to_num(&p.get::<Value>(1)?, &at)?, clip));
+                }
+                points.sort_by(|a, b| a.0.total_cmp(&b.0));
+                s.motion = Motion::Blend { param, points };
+                has_motion = true;
+            }
+            "speed" => s.speed = to_num(&v, &at)?,
+            "loop" => s.looping = to_bool(&v, &at)?,
+            _ => return Err(unknown_key(&what, &k, "clip, blend, speed, loop")),
+        }
+    }
+    if !has_motion {
+        return Err(rt(format!("{what}: needs a clip or a blend")));
+    }
+    Ok(s)
+}
+
+fn anim_transition(t: &Table, names: &[String]) -> LuaResult<Transition> {
+    let mut out = Transition { from: None, to: usize::MAX, when: Vec::new(), after: None, fade: 0.2 };
+    for pair in t.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let at = format!("animate: transition {k}");
+        let state = |v: &Value| -> LuaResult<usize> {
+            let n = to_str(v, &at)?;
+            names.iter().position(|s| *s == n).ok_or_else(|| rt(format!("{at}: no state '{n}' (states: {})", names.join(", "))))
+        };
+        match k.as_str() {
+            "from" => out.from = Some(state(&v)?),
+            "to" => out.to = state(&v)?,
+            "when" => {
+                let list = match &v {
+                    Value::Table(l) => l.clone().sequence_values::<Value>().collect::<LuaResult<Vec<_>>>()?,
+                    v => vec![v.clone()],
+                };
+                for c in list {
+                    out.when.push(Condition::parse(&to_str(&c, &at)?).map_err(|e| rt(format!("animate: {e}")))?);
+                }
+            }
+            "after" => out.after = Some(non_negative(to_num(&v, &at)?, &at)?),
+            "fade" => out.fade = non_negative(to_num(&v, &at)?, &at)?,
+            _ => return Err(unknown_key("animate: transition", &k, "from, to, when, after, fade")),
+        }
+    }
+    if out.to == usize::MAX {
+        return Err(rt("animate: a transition needs 'to'"));
+    }
+    if out.when.is_empty() && out.after.is_none() {
+        return Err(rt("animate: a transition needs 'when' (a condition) or 'after' (a share of the clip, 1 = its end)"));
+    }
+    Ok(out)
+}
+
+fn animate(w: &mut World, root: ObjectId, spec: &Table) -> LuaResult<()> {
+    let states: Table = spec.get("states").map_err(|_| rt("animate: expected states = { name = { clip = ... } }"))?;
+    let mut list = Vec::new();
+    for pair in states.pairs::<String, Value>() {
+        let (name, v) = pair?;
+        list.push((name, v));
+    }
+    list.sort_by(|a, b| a.0.cmp(&b.0));
+    let names: Vec<String> = list.iter().map(|s| s.0.clone()).collect();
+    let built = list.iter().map(|(n, v)| anim_state(w, root, n, v)).collect::<LuaResult<Vec<_>>>()?;
+    let (mut transitions, mut triggers, mut initial) = (Vec::new(), Vec::new(), None);
+    for pair in spec.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        match (k.as_str(), &v) {
+            ("states", _) => {}
+            ("transitions", Value::Table(t)) => {
+                for t in t.clone().sequence_values::<Table>() {
+                    transitions.push(anim_transition(&t?, &names)?);
+                }
+            }
+            ("triggers", Value::Table(t)) => triggers = t.clone().sequence_values::<String>().collect::<LuaResult<Vec<_>>>()?,
+            ("initial", v) => initial = Some(to_str(v, "animate: initial")?),
+            _ => return Err(unknown_key("animate", &k, "states, transitions, triggers, initial")),
+        }
+    }
+    let initial = initial.ok_or_else(|| rt("animate: needs initial = \"state\""))?;
+    let at = names
+        .iter()
+        .position(|n| *n == initial)
+        .ok_or_else(|| rt(format!("animate: initial: no state '{initial}' (states: {})", names.join(", "))))?;
+    animation::set_machine(w, root, built, transitions, triggers, at).map_err(|e| rt(format!("animate: {e}")))
+}
+
+/// `{ upper, lower, tip, target, pole, weight }` or `{ bone, target, axis, limit, weight }`.
+fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
+    let (mut target, mut pole, mut weight, mut axis, mut limit) = (None, None, 1.0, Vec3::NEG_Z, std::f32::consts::PI);
+    let mut bones = std::collections::BTreeMap::new();
+    for pair in t.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let at = format!("ik: {k}");
+        match k.as_str() {
+            "upper" | "lower" | "tip" | "bone" => {
+                let name = to_str(&v, &at)?;
+                bones.insert(k, animation::bone(w, root, &name).map_err(|e| rt(format!("{at}: {e}")))?);
+            }
+            "target" => target = Some(to_point(w, &v, &at)?),
+            "pole" => pole = Some(to_point(w, &v, &at)?),
+            "weight" => weight = to_num(&v, &at)?,
+            "axis" => axis = to_vec3(&v, &at)?,
+            "limit" => limit = non_negative(to_num(&v, &at)?, &at)?,
+            _ => return Err(unknown_key("ik", &k, "upper, lower, tip, pole (limbs); bone, axis, limit (look at); target, weight")),
+        }
+    }
+    let target = target.ok_or_else(|| rt("ik: needs a target"))?;
+    let get = |k: &str| bones.get(k).copied();
+    match (get("bone"), get("upper"), get("lower"), get("tip")) {
+        (Some(bone), None, None, None) => Ok(Ik::LookAt { bone, axis, target, limit, weight }),
+        (None, Some(upper), Some(lower), Some(end)) => Ok(Ik::TwoBone { upper, lower, end, target, pole, weight }),
+        _ => Err(rt("ik: name upper, lower and tip (a limb), or bone (look at)")),
+    }
+}
+
 pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
     m.add_method("play", |lua, this, (name, opts): (String, Option<Table>)| {
         let p = anim_params(opts)?;
@@ -161,8 +307,42 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             Ok(())
         })
     });
+    m.add_method("animate", |lua, this, spec: Table| with(lua, |w| animate(w, this.0, &spec)));
+    m.add_method("set_param", |lua, this, (name, v): (String, Value)| {
+        let v = match v {
+            Value::Boolean(b) => f32::from(b),
+            v => to_num(&v, "set_param")?,
+        };
+        with(lua, |w| animation::set_param(w, this.0, &name, v).map_err(|e| rt(format!("set_param: {e}"))))
+    });
+    m.add_method("trigger", |lua, this, name: String| {
+        with(lua, |w| animation::set_param(w, this.0, &name, 1.0).map_err(|e| rt(format!("trigger: {e}"))))
+    });
+    m.add_method("animation_state", |lua, this, ()| {
+        with(lua, |w| Ok(w.animator.instance(this.0).and_then(|i| i.machine()).map(|m| m.states[m.current].name.clone())))
+    });
+    m.add_method("root_motion", |lua, this, (node, apply): (Option<String>, Option<bool>)| {
+        with(lua, |w| {
+            let node = match node {
+                Some(n) => Some(animation::bone(w, this.0, &n).map_err(|e| rt(format!("root_motion: {e}")))?),
+                None => None,
+            };
+            animation::set_root_motion(w, this.0, node, apply.unwrap_or(true)).map_err(|e| rt(format!("root_motion: {e}")))
+        })
+    });
+    m.add_method("root_motion_delta", |lua, this, ()| with(lua, |w| Ok(vv(animation::root_motion_delta(w, this.0)))));
+    m.add_method("ik", |lua, this, (name, spec): (String, Option<Table>)| {
+        with(lua, |w| {
+            let ik = match &spec {
+                Some(t) => Some(ik_spec(w, this.0, t)?),
+                None => None,
+            };
+            animation::set_ik(w, this.0, &name, ik).map_err(|e| rt(format!("ik: {e}")))
+        })
+    });
     m.add_method("animations", |lua, this, ()| {
         with(lua, |w| {
+            animation::attach(w, this.0);
             let names = w.animator.instance(this.0).and_then(|i| w.assets.model(i.model)).map(|m| m.clip_names());
             Ok(names.unwrap_or_default())
         })

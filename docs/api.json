@@ -126,6 +126,26 @@
       "doc": ""
     },
     {
+      "name": "AnimStates",
+      "def": "{ [string]: string | { clip: string?, blend: any?, speed: number?, loop: boolean? } }",
+      "doc": ""
+    },
+    {
+      "name": "AnimTransition",
+      "def": "{ from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }",
+      "doc": ""
+    },
+    {
+      "name": "AnimSpec",
+      "def": "{ initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }",
+      "doc": ""
+    },
+    {
+      "name": "IkSpec",
+      "def": "{ target: vector | Object, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, }",
+      "doc": ""
+    },
+    {
       "name": "SceneLoadOptions",
       "def": "{ replace: boolean? }",
       "doc": "Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn(\"prefabs/door.prefab\", props)` makes\nan instance of a prefab: the second argument is the props table."
@@ -1632,6 +1652,100 @@
               "name": "speed",
               "ty": "number",
               "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "animate",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "AnimSpec",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "set_param",
+          "generics": "",
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "value",
+              "ty": "number | boolean",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "trigger",
+          "generics": "",
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "animation_state",
+          "generics": "",
+          "params": [],
+          "ret": "string?",
+          "doc": ""
+        },
+        {
+          "name": "root_motion",
+          "generics": "",
+          "params": [
+            {
+              "name": "node",
+              "ty": "string?",
+              "optional": true
+            },
+            {
+              "name": "apply",
+              "ty": "boolean?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "root_motion_delta",
+          "generics": "",
+          "params": [],
+          "ret": "vector",
+          "doc": ""
+        },
+        {
+          "name": "ik",
+          "generics": "",
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "spec",
+              "ty": "IkSpec?",
+              "optional": true
             }
           ],
           "ret": "()",
