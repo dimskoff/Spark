@@ -37,6 +37,7 @@ mod save;
 mod scene_api;
 mod shader;
 pub mod testing;
+mod tilemap;
 mod tween;
 mod types;
 mod ui_api;

@@ -70,7 +70,7 @@ fn each_opt(opts: &Option<Table>, f: &mut dyn FnMut(&str, &Value) -> LuaResult<b
 }
 
 const SHAPE_KEYS: &str = "align, line";
-const SPRITE_KEYS: &str = "w, h, scale, rotation, color, align, flip_x, flip_y, region, grid, frame, filter";
+const SPRITE_KEYS: &str = "w, h, scale, rotation, color, align, flip_x, flip_y, region, grid, frame, frames, fps, filter";
 const TEXT_KEYS: &str = "size, color, align, font, width, line_height, shadow";
 
 fn text_params(opts: &Option<Table>, what: &str) -> LuaResult<(TextParams, Option<Color>)> {
@@ -137,6 +137,7 @@ fn sprite(lua: &Lua, (tex, x, y, opts): (Value, f32, f32, Option<Table>)) -> Lua
         let mut p = SpriteParams::default();
         let (mut sw, mut sh) = (None, None);
         let (mut grid, mut frame) = (None, 1.0f32);
+        let (mut frames, mut fps) = (Vec::new(), None);
         each_opt(
             &opts,
             &mut |k, v| {
@@ -168,6 +169,11 @@ fn sprite(lua: &Lua, (tex, x, y, opts): (Value, f32, f32, Option<Table>)) -> Lua
                         grid = Some((g.x.floor(), g.y.floor()));
                     }
                     "frame" => frame = to_num(v, &wh)?,
+                    "frames" => {
+                        let Value::Table(t) = v else { return Err(rt(format!("{wh}: expected a list of frame numbers"))) };
+                        frames = t.clone().sequence_values::<Value>().map(|v| to_num(&v?, &wh)).collect::<LuaResult<Vec<_>>>()?;
+                    }
+                    "fps" => fps = Some(non_negative(to_num(v, &wh)?, &wh)?),
                     _ => return Ok(false),
                 }
                 Ok(true)
@@ -175,6 +181,12 @@ fn sprite(lua: &Lua, (tex, x, y, opts): (Value, f32, f32, Option<Table>)) -> Lua
             what,
             SPRITE_KEYS,
         )?;
+        if let (Some(fps), Some((cols, rows))) = (fps, grid) {
+            // Plays the listed frames (or all of them) in a loop, by game time.
+            let n = if frames.is_empty() { (cols * rows) as usize } else { frames.len() };
+            let i = (w.time.elapsed * f64::from(fps)) as usize % n.max(1);
+            frame = frames.get(i).copied().unwrap_or(i as f32 + 1.0);
+        }
         if let Some((cols, rows)) = grid {
             // Frames are numbered from 1, left to right, top to bottom, and wrap around.
             let count = (cols * rows) as i64;

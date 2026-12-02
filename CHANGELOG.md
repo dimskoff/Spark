@@ -57,6 +57,7 @@ read the entries below for your old version and the new one, fix the code, then 
 - **Audio:** low-pass and reverb per bus (`bus:effects`), `occlusion` of 3D sounds.
 - **Particles:** `obj:particles` (emitters with ranges, color and size over life, sprite sheets).
 - **Navigation:** `nav.bake`, `nav.path`, walking objects with `nav.go`.
+- **2D:** tile maps (`Tilemap`, `draw.tilemap`, Tiled files, `map:move` collisions), `draw.camera`, sprite animation (`fps`, `frames`).
 - **Localization:** `locale.load` (CSV, JSON), `tr(key, params)` with plural forms and fallback languages.
 - **Saved games:** `scene.snapshot()` / `scene.restore(text)` keep a whole scene in `save`.
 - **Cascaded sun shadows:** `graphics.shadow_cascades` (1..4, default 1).

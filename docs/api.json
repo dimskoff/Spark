@@ -660,6 +660,182 @@
       "doc": ""
     },
     {
+      "name": "Tilemap",
+      "fields": [
+        {
+          "name": "columns",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "rows",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "width",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "height",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "layers",
+          "ty": "{ string }",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "get",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "layer",
+              "ty": "string?",
+              "optional": true
+            }
+          ],
+          "ret": "number",
+          "doc": ""
+        },
+        {
+          "name": "set",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "tile",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "layer",
+              "ty": "string?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "cell",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "y",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "(number, number)",
+          "doc": ""
+        },
+        {
+          "name": "solid",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "set_solid",
+          "generics": "",
+          "params": [
+            {
+              "name": "tile",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "on",
+              "ty": "boolean",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "move",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "y",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "w",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "h",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "dx",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "dy",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "(number, number, { left: boolean, right: boolean, up: boolean, down: boolean })",
+          "doc": ""
+        }
+      ],
+      "doc": ""
+    },
+    {
       "name": "Timer",
       "fields": [
         {
@@ -3340,7 +3516,7 @@
               },
               {
                 "name": "opts",
-                "ty": "{ w: number?, h: number?, scale: number?, rotation: number?, color: ColorLike?, align: Align?, flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?, filter: (\"nearest\" | \"linear\")?, }?",
+                "ty": "{ w: number?, h: number?, scale: number?, rotation: number?, color: ColorLike?, align: Align?, flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?, frames: { number }?, fps: number?, filter: (\"nearest\" | \"linear\")?, }?",
                 "optional": true
               }
             ],
@@ -3507,6 +3683,66 @@
             "generics": "",
             "params": [],
             "ret": "{ [string]: number }",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "tilemap",
+            "generics": "",
+            "params": [
+              {
+                "name": "map",
+                "ty": "Tilemap",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ scale: number?, layer: string?, color: ColorLike?, filter: (\"nearest\" | \"linear\")? }?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)"
+          }
+        },
+        {
+          "Function": {
+            "name": "camera",
+            "generics": "",
+            "params": [
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "zoom",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "rotation",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
             "doc": ""
           }
         },
@@ -3992,6 +4228,42 @@
             "generics": "",
             "params": [],
             "ret": "boolean",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "Tilemap",
+      "members": [
+        {
+          "Function": {
+            "name": "new",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "{ texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { [string]: { number } }?, }",
+                "optional": false
+              }
+            ],
+            "ret": "Tilemap",
+            "doc": "a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)"
+          }
+        },
+        {
+          "Function": {
+            "name": "load",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Tilemap",
             "doc": ""
           }
         }

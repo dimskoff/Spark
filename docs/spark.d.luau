@@ -334,6 +334,20 @@ end
 declare extern type Font with
 end
 
+declare extern type Tilemap with
+    columns: number
+    rows: number
+    width: number
+    height: number
+    layers: { string }
+    function get(self, column: number, row: number, layer: string?): number
+    function set(self, column: number, row: number, tile: number, layer: string?): ()
+    function cell(self, x: number, y: number): (number, number)
+    function solid(self, column: number, row: number): boolean
+    function set_solid(self, tile: number, on: boolean): ()
+    function move(self, x: number, y: number, w: number, h: number, dx: number, dy: number): (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
+end
+
 declare extern type Timer with
     active: boolean
     paused: boolean
@@ -807,7 +821,7 @@ declare draw: {
     polygon: (points: { number }, color: ColorLike?, opts: { line: number? }?) -> (),
     sprite: (texture: Texture | string, x: number, y: number, opts: {
         w: number?, h: number?, scale: number?, rotation: number?, color: ColorLike?, align: Align?,
-        flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?,
+        flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?, frames: { number }?, fps: number?,
         filter: ("nearest" | "linear")?,
     }?) -> (),
     text: (text: string | number, x: number, y: number, opts: TextOptions?) -> (number, number),
@@ -820,6 +834,9 @@ declare draw: {
     layer: (name: ("ui" | "scene")?) -> string,
     filter: (mode: "nearest" | "linear") -> (),
     stats: () -> { [string]: number },
+    tilemap: (map: Tilemap, x: number, y: number, opts: { scale: number?, layer: string?, color: ColorLike?, filter: ("nearest" | "linear")? }?) -> (),
+    -- what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
+    camera: (x: number, y: number, zoom: number?, rotation: number?) -> (),
     spark_badge: (opts: { align: Align?, margin: number?, width: number?, alpha: number?, x: number?, y: number? }?) -> (boolean, boolean),
 }
 
@@ -844,6 +861,15 @@ declare ui: {
     focus: (id: WidgetId?) -> (),
     focused: (id: WidgetId?) -> boolean,
     hovered: () -> boolean,
+}
+
+declare Tilemap: {
+    new: (opts: {
+        texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?,
+        data: { number }?, layers: { [string]: { number } }?,
+    }) -> Tilemap,
+    -- a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)
+    load: (path: string) -> Tilemap,
 }
 
 declare screen: {

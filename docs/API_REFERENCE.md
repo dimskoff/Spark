@@ -401,7 +401,7 @@ draw.rect(x: number, y: number, w: number, h: number, color: ColorLike?, opts: {
 draw.circle(x: number, y: number, r: number, color: ColorLike?, opts: { line: number? }?)
 draw.line(x1: number, y1: number, x2: number, y2: number, color: ColorLike?, width: number?)
 draw.polygon(points: { number }, color: ColorLike?, opts: { line: number? }?)
-draw.sprite(texture: Texture | string, x: number, y: number, opts: { w: number?, h: number?, scale: number?, rotation: number?, color: ColorLike?, align: Align?, flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?, filter: ("nearest" | "linear")?, }?)
+draw.sprite(texture: Texture | string, x: number, y: number, opts: { w: number?, h: number?, scale: number?, rotation: number?, color: ColorLike?, align: Align?, flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?, frames: { number }?, fps: number?, filter: ("nearest" | "linear")?, }?)
 draw.text(text: string | number, x: number, y: number, opts: TextOptions?) -> (number, number)
 draw.measure(text: string | number, opts: { size: number?, font: Font?, width: number? }?) -> (number, number)
 draw.push()
@@ -412,8 +412,12 @@ draw.scale(sx: number, sy: number?)
 draw.layer(name: ("ui" | "scene")?) -> string
 draw.filter(mode: "nearest" | "linear")
 draw.stats() -> { [string]: number }
+draw.tilemap(map: Tilemap, x: number, y: number, opts: { scale: number?, layer: string?, color: ColorLike?, filter: ("nearest" | "linear")? }?)
+draw.camera(x: number, y: number, zoom: number?, rotation: number?)
 draw.spark_badge(opts: { align: Align?, margin: number?, width: number?, alpha: number?, x: number?, y: number? }?) -> (boolean, boolean)
 ```
+
+- `tilemap`: what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
 
 ### `ui`
 
@@ -438,6 +442,15 @@ ui.hovered() -> boolean
 - `text_field`: calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
 - `scroll`: cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
 - `split`: arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
+
+### `Tilemap`
+
+```luau
+Tilemap.new(opts: { texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { [string]: { number } }?, }) -> Tilemap
+Tilemap.load(path: string) -> Tilemap
+```
+
+- `new`: a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)
 
 ### `screen`
 
@@ -708,6 +721,22 @@ shader:set(values: { [string]: any })
 ### `Font`
 
 ```luau
+```
+
+### `Tilemap`
+
+```luau
+tilemap.columns: number
+tilemap.rows: number
+tilemap.width: number
+tilemap.height: number
+tilemap.layers: { string }
+tilemap:get(column: number, row: number, layer: string?) -> number
+tilemap:set(column: number, row: number, tile: number, layer: string?)
+tilemap:cell(x: number, y: number) -> (number, number)
+tilemap:solid(column: number, row: number) -> boolean
+tilemap:set_solid(tile: number, on: boolean)
+tilemap:move(x: number, y: number, w: number, h: number, dx: number, dy: number) -> (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
 ```
 
 ### `Timer`

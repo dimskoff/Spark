@@ -813,7 +813,8 @@ Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
 - `draw.circle(x, y, r, color?, { line })`, `draw.line(x1, y1, x2, y2, color?, width=2)`
 - `draw.polygon({x1, y1, x2, y2, ...}, color?, { line })` (convex fill; any shape with `line`)
 - `draw.sprite(tex_or_path, x, y, { w, h, scale, rotation, color, align="center", flip_x, flip_y,
-  region={x, y, w, h} (pixels), grid={cols, rows}, frame=1 (1-based, wraps; use for animation), filter="nearest"|"linear" })`
+  region={x, y, w, h} (pixels), grid={cols, rows}, frame=1 (1-based, wraps), fps=12 + frames={1, 2, 3} (plays them in a loop;
+  all of the grid without `frames`), filter="nearest"|"linear" })`
 - `draw.text(text, x, y, { size=24, color, align="top_left", font, width (wrap), line_height, shadow=true|Color })` -> w, h
 - `draw.measure(text, { size, font, width })` -> w, h
 - align: `top_left top top_right left center right bottom_left bottom bottom_right`
@@ -825,6 +826,13 @@ Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
   small "POWERED BY SPARK" logo (ui layer) for the main menu, in the screen corner given by `align` (or at `x, y`).
   Brightens on hover (hand cursor); a click opens https://acelate.com/spark. Only reacts while the mouse is not
   locked. `width`/`margin` are in units of a 720-tall screen. Ignore your own click when `hovered` is true.
+- `draw.camera(x, y, zoom=1, rotation=0)`: what follows is seen with (x, y) in the middle of the screen; wrap it in `draw.push()` / `draw.pop()`
+- Tile maps: `Tilemap.load("maps/level.tmj")` (Tiled, JSON with CSV layers and an embedded tile set; tiles with the property
+  `solid = true` block) or `Tilemap.new({ texture = "tiles.png", tile = 16, columns = 20, data = { 1, 1, 0, ... }, solid = { 1 } })`
+  (0 = empty, n = the n-th tile of the texture). `draw.tilemap(map, x, y, { scale, layer, color, filter })` draws what is on the screen.
+  `map:get(column, row)`, `map:set(column, row, tile)`, `map:cell(x, y)`, `map:solid(column, row)`, `map.width`, `map.height`
+- `local x, y, hit = map:move(x, y, w, h, dx, dy)`: moves a box in map pixels and stops at solid tiles (`hit.down` = on the ground):
+  2D collisions without a physics engine
 - `Font.load(path)` -> font for `{ font = f }` (ttf/otf). Built-in font: Noto Sans (Latin, Cyrillic, Greek).
 - `screen.width`, `screen.height` (read/write), `screen.scale` (real px per virtual px),
   `screen.pixel_width`, `screen.pixel_height`, `screen.mouse()` -> x, y in virtual pixels, `screen.center()` -> x, y
