@@ -40,9 +40,9 @@ jobs:
 
       - name: Build
         run: |
-          cargo build --release -p spark-cli
+          cargo build --locked --release -p spark-cli
           # Separate invocation: `--features gui` must not reach spark-cli (it has a feature of the same name).
-          cargo build --release -p spark-editor --features gui
+          cargo build --locked --release -p spark-editor --features gui
 
       - name: Package (zip)
         if: runner.os == 'Windows'
@@ -66,6 +66,41 @@ jobs:
         run: |
           dist/${{ matrix.exe }} --version
           dist/${{ matrix.editor }} --version
+
+      # What the installers do with this very archive: install, install over it, refuse a broken one.
+      - name: Install from the archive
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export SPARK_BIN="$RUNNER_TEMP/spark bin" SPARK_NO_PATH=1 SPARK_ARCHIVE="$PWD/${{ matrix.asset }}"
+          sh install.sh && sh install.sh
+          before="$(cksum "$SPARK_BIN/spark" "$SPARK_BIN/spark-editor")"
+          mkdir "$RUNNER_TEMP/broken" && cp dist/spark "$RUNNER_TEMP/broken/" && printf '#!/bin/sh\nexit 1\n' > "$RUNNER_TEMP/broken/spark-editor"
+          tar -czf "$RUNNER_TEMP/broken.tar.gz" -C "$RUNNER_TEMP/broken" .
+          if SPARK_ARCHIVE="$RUNNER_TEMP/broken.tar.gz" sh install.sh; then echo "a broken editor was installed"; exit 1; fi
+          [ "$before" = "$(cksum "$SPARK_BIN/spark" "$SPARK_BIN/spark-editor")" ]
+      - name: Install from the archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:SPARK_BIN = "$env:RUNNER_TEMP\spark bin"; $env:SPARK_NO_PATH = '1'; $env:SPARK_ZIP = "$PWD\${{ matrix.asset }}"
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $before = (Get-FileHash "$env:SPARK_BIN\*.exe").Hash -join ','
+          New-Item -ItemType Directory broken | Out-Null
+          Copy-Item dist/spark.exe broken/; Set-Content broken/spark-editor.exe 'not a program'
+          Compress-Archive broken/* broken.zip
+          $env:SPARK_ZIP = "$PWD\broken.zip"
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
+          if ($LASTEXITCODE -eq 0) { Write-Host 'a broken editor was installed'; exit 1 }
+          if ($before -ne ((Get-FileHash "$env:SPARK_BIN\*.exe").Hash -join ',')) { exit 1 }
+
+      - name: End to end
+        shell: bash
+        if: runner.os != 'Linux'
+        run: sh tools/e2e/e2e.sh dist/${{ matrix.exe }}
 
       - name: Checksum
         shell: bash

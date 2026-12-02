@@ -51,46 +51,62 @@ try {
     }
     Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
 
-    # Installs one exe without ever leaving the folder without a working copy:
-    #   1. copy the new exe next to the old one as <name>.new.exe (never over it);
-    #   2. $verify: run `<name>.new.exe --version`; a broken download or a blocked exe stops here, nothing was replaced;
-    #   3. rename the old exe away (a running spark.exe, e.g. `spark update`, can be renamed but not overwritten),
-    #      then rename the new one into place; if either step fails the old exe is renamed back.
-    function Install-Exe([string]$name, [bool]$required, [bool]$verify) {
-        $src = Join-Path $tmp "x\$name"
-        if (-not (Test-Path $src)) { if ($required) { throw "$assetName does not contain $name" } else { return } }
-        $dst = Join-Path $bin $name
-        $base = [IO.Path]::GetFileNameWithoutExtension($name)
-        $new = Join-Path $bin "$base.new.exe"
-        # Leftovers of earlier updates (deleted once they are no longer running).
-        Get-ChildItem $bin -Filter "$name.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-        Remove-Item $new -Force -ErrorAction SilentlyContinue
-        Copy-Item $src $new -Force
-        if ($verify) {
-            $ok = $false
-            try { & $new --version | Out-Null; $ok = ($LASTEXITCODE -eq 0) } catch { $ok = $false }
-            if (-not $ok) {
-                Remove-Item $new -Force -ErrorAction SilentlyContinue
-                throw "the downloaded $name does not run (--version failed); the installed version was left untouched"
-            }
-        }
-        $old = $null
+    # Installs the pair without ever leaving the folder without working copies:
+    #   1. copy the new exes next to the old ones as <name>.new.exe (never over them);
+    #   2. run `--version` of each: a broken download or a blocked exe stops here, nothing was replaced;
+    #   3. rename the old exes away (a running spark.exe, e.g. `spark update`, can be renamed but not overwritten), then
+    #      the new ones into place; if any step fails every exe already swapped is put back: the two always match.
+    function Test-Exe([string]$path) {
+        # Start-Process waits for a GUI program too (`& editor.exe` returns at once).
         try {
-            if (Test-Path $dst) { $old = "$dst.old-$([DateTime]::Now.Ticks)"; Move-Item $dst $old -Force }
-            Move-Item $new $dst -Force
-        } catch {
-            $err = $_.Exception.Message
-            if ($old -and -not (Test-Path $dst) -and (Test-Path $old)) { Move-Item $old $dst -Force -ErrorAction SilentlyContinue }
-            Remove-Item $new -Force -ErrorAction SilentlyContinue
-            throw "cannot install ${name}: $err (the previous version was kept)"
-        }
-        # Not running (fresh install, installer started by hand): remove it right away.
-        Get-ChildItem $bin -Filter "$name.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            $out = Join-Path $tmp 'version.txt'
+            $p = Start-Process -FilePath $path -ArgumentList '--version' -PassThru -WindowStyle Hidden -RedirectStandardOutput $out
+            # The handle must be read before the process ends, or ExitCode stays empty.
+            $null = $p.Handle
+            if (-not $p.WaitForExit(30000)) { $p.Kill(); return $false }
+            return $p.ExitCode -eq 0
+        } catch { return $false }
     }
     $exe = Join-Path $bin 'spark.exe'
-    Install-Exe 'spark.exe' $true $true
-    # spark-editor is a GUI app: it is not started here, only swapped atomically with rollback.
-    Install-Exe 'spark-editor.exe' $false $false
+    $names = @('spark.exe')
+    if (-not (Test-Path (Join-Path $tmp 'x\spark.exe'))) { throw "$assetName does not contain spark.exe" }
+    if (Test-Path (Join-Path $tmp 'x\spark-editor.exe')) { $names += 'spark-editor.exe' }
+    $swapped = @()
+    try {
+        foreach ($name in $names) {
+            # Leftovers of earlier updates (deleted once they are no longer running).
+            Get-ChildItem $bin -Filter "$name.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            $new = Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($name) + '.new.exe')
+            Copy-Item (Join-Path $tmp "x\$name") $new -Force
+            if (-not (Test-Exe $new)) { throw "the downloaded $name does not run (--version failed)" }
+        }
+        foreach ($name in $names) {
+            $dst = Join-Path $bin $name
+            $new = Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($name) + '.new.exe')
+            $old = $null
+            if (Test-Path $dst) { $old = "$dst.old-$([DateTime]::Now.Ticks)"; Move-Item $dst $old -Force }
+            $swapped += , @($dst, $old)
+            Move-Item $new $dst -Force
+        }
+    } catch {
+        $err = $_.Exception.Message
+        [array]::Reverse($swapped)
+        foreach ($s in $swapped) {
+            $dst, $old = $s
+            if (Test-Path $dst -PathType Leaf) { Move-Item $dst "$dst.failed" -Force -ErrorAction SilentlyContinue }
+            if ($old -and (Test-Path $old)) { Move-Item $old $dst -Force }
+            Remove-Item "$dst.failed" -Force -ErrorAction SilentlyContinue
+        }
+        throw "cannot install: $err (the previous version was kept)"
+    } finally {
+        foreach ($name in $names) {
+            Remove-Item (Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($name) + '.new.exe')) -Force -ErrorAction SilentlyContinue
+        }
+    }
+    # Not running (fresh install, installer started by hand): remove the old ones right away.
+    foreach ($name in $names) {
+        Get-ChildItem $bin -Filter "$name.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
 } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

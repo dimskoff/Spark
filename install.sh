@@ -53,10 +53,11 @@ download() { # url file
 }
 
 tmp="$(mktemp -d 2>/dev/null || mktemp -d -t spark-install)"
-newfile=
 cleanup() {
+    if [ -f "$tmp/staged" ]; then
+        while IFS= read -r f; do rm -f "$f"; done <"$tmp/staged"
+    fi
     rm -rf "$tmp"
-    [ -n "$newfile" ] && rm -f "$newfile"
     return 0
 }
 trap cleanup EXIT
@@ -103,9 +104,11 @@ fi
 mkdir -p "$tmp/x" "$bin"
 tar -xzf "$tmp/spark.tar.gz" -C "$tmp/x" || fail "$asset is not a valid .tar.gz"
 
-# install_exe NAME [required]: copies NAME from the archive into $bin. Replaced atomically: a running
-# spark (`spark update`) keeps its old inode.
-install_exe() {
+# The pair is installed as one: both are copied next to the old ones and run (`--version`) before anything is replaced, and
+# when a replacement fails the ones already done are put back. Each replacement is a rename: a running spark
+# (`spark update`) keeps its old inode.
+# stage_exe NAME [required]: copies NAME from the archive to a fresh file in $bin and prints its path.
+stage_exe() {
     found="$(find "$tmp/x" -type f -name "$1" | head -n 1)"
     if [ -z "$found" ]; then
         [ "${2:-}" = required ] && fail "$asset does not contain $1"
@@ -118,17 +121,41 @@ install_exe() {
     fi
     # A fresh file with an unpredictable name made by mktemp (O_EXCL, mode 600) in the target folder, so the final
     # mv is a same-filesystem rename and nobody can pre-plant a symlink under a fixed "<name>.new" path.
-    newfile="$(mktemp "$bin/.$1.XXXXXX")" || fail "cannot create a temporary file in $bin"
-    cp "$found" "$newfile"
-    chmod 755 "$newfile"
-    if [ "${2:-}" = required ]; then
-        "$newfile" --version >/dev/null 2>&1 || fail "the downloaded $1 does not run (--version failed); the installed version was left untouched"
-    fi
-    mv -f "$newfile" "$bin/$1"
-    newfile=
+    staged="$(mktemp "$bin/.$1.XXXXXX")" || fail "cannot create a temporary file in $bin"
+    printf '%s\n' "$staged" >>"$tmp/staged"
+    cp "$found" "$staged"
+    chmod 755 "$staged"
+    "$staged" --version >/dev/null 2>&1 || fail "the downloaded $1 does not run (--version failed); the installed version was left untouched"
 }
-install_exe spark required
-install_exe spark-editor
+# swap_exe NAME STAGED: keeps the old one as a hard copy in $tmp for the way back.
+swap_exe() {
+    if [ -e "$bin/$1" ]; then
+        cp -p "$bin/$1" "$tmp/old-$1" || return 1
+    fi
+    mv -f "$2" "$bin/$1"
+}
+# undo_exe NAME
+undo_exe() {
+    if [ -e "$tmp/old-$1" ]; then
+        back="$(mktemp "$bin/.$1.XXXXXX")" && cp -p "$tmp/old-$1" "$back" && mv -f "$back" "$bin/$1"
+    else
+        rm -f "$bin/$1"
+    fi
+}
+staged=
+stage_exe spark required
+new_spark="$staged"
+staged=
+stage_exe spark-editor
+new_editor="$staged"
+swap_exe spark "$new_spark" || { undo_exe spark; fail "cannot replace $bin/spark; the previous version was kept"; }
+if [ -n "$new_editor" ]; then
+    swap_exe spark-editor "$new_editor" || {
+        undo_exe spark
+        [ -e "$tmp/old-spark-editor" ] && undo_exe spark-editor
+        fail "cannot replace $bin/spark-editor; the previous version of both was kept"
+    }
+fi
 
 if [ -z "${SPARK_NO_PATH:-}" ]; then
     case ":$PATH:" in
