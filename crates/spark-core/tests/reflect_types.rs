@@ -320,6 +320,8 @@ fn lua_names_are_the_current_luau_names() {
             ("emissive", "emissive"),
             ("normal_map", "normal_map"),
             ("orm_map", "orm_map"),
+            ("emissive_map", "emissive_map"),
+            ("alpha_cutoff", "alpha_cutoff"),
         ]
     );
     assert_eq!(

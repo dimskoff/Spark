@@ -223,12 +223,14 @@ impl ModelData {
                 }
                 gltf::image::Source::Uri { uri, .. } => read_uri(dir, uri)?,
             };
-            let rgba = image::load_from_memory(&data).map_err(|e| format!("image {index}: {e}"))?.to_rgba8();
-            let id = assets.add_texture(ImageData::new(rgba.width(), rgba.height(), rgba.into_raw()));
+            let id = assets.add_texture(ImageData::decode(&data).map_err(|e| format!("image {index}: {e}"))?);
             images[index] = Some(id);
             Ok(id)
         };
 
+        // Packed occlusion / roughness / metallic maps, by the images they are made of.
+        let mut orm_cache: std::collections::HashMap<OrmKey, TextureId> = Default::default();
+        let mut warned: Vec<String> = Vec::new();
         for mesh in gltf.meshes() {
             let mut prims = Vec::new();
             for p in mesh.primitives() {
@@ -290,8 +292,63 @@ impl ModelData {
                         let e = m.emissive_factor();
                         Color::rgb(to_srgb(e[0]), to_srgb(e[1]), to_srgb(e[2]))
                     },
+                    alpha_cutoff: match m.alpha_mode() {
+                        gltf::material::AlphaMode::Mask => m.alpha_cutoff().unwrap_or(0.5).clamp(0.0, 1.0),
+                        // Opaque means opaque: the alpha of the texture is ignored.
+                        _ => 0.0,
+                    },
                     ..Default::default()
                 };
+                let mut unsupported = |what: &str, on: bool| {
+                    if on && !warned.contains(&what.to_string()) {
+                        warned.push(what.to_string());
+                        log::warn!("{}: {what} is not supported and was ignored", model.name);
+                    }
+                };
+                unsupported("COLOR_0 (vertex colors)", r.read_colors(0).is_some());
+                unsupported("morph targets", p.morph_targets().len() > 0);
+                unsupported(
+                    "a second UV set (TEXCOORD_1)",
+                    [
+                        pbr.base_color_texture().map(|t| t.tex_coord()),
+                        pbr.metallic_roughness_texture().map(|t| t.tex_coord()),
+                        m.normal_texture().map(|t| t.tex_coord()),
+                        m.occlusion_texture().map(|t| t.tex_coord()),
+                        m.emissive_texture().map(|t| t.tex_coord()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|set| set != 0),
+                );
+                if let Some(info) = m.emissive_texture() {
+                    match image(info.texture().source().index(), assets) {
+                        Ok(id) => material.emissive_map = Some(id),
+                        Err(e) => log::warn!("{}: {e}", model.name),
+                    }
+                }
+                let mr = pbr.metallic_roughness_texture().map(|t| t.texture().source().index());
+                let ao = m.occlusion_texture().map(|t| (t.texture().source().index(), t.strength()));
+                if mr.is_some() || ao.is_some() {
+                    let key = (mr, ao.map(|(i, s)| (i, s.to_bits())));
+                    let made = match orm_cache.get(&key) {
+                        Some(id) => Ok(*id),
+                        None => {
+                            let mr = mr.map(|i| image(i, assets)).transpose();
+                            let ao = ao.map(|(i, s)| image(i, assets).map(|t| (t, s))).transpose();
+                            match (mr, ao) {
+                                (Ok(mr), Ok(ao)) => pack_orm(assets, mr, ao),
+                                (Err(e), _) | (_, Err(e)) => Err(e),
+                            }
+                        }
+                    };
+                    match made {
+                        Ok(id) => {
+                            orm_cache.insert(key, id);
+                            material.orm_map = Some(id);
+                        }
+                        Err(e) => log::warn!("{}: {e}", model.name),
+                    }
+                }
                 if let Some(info) = pbr.base_color_texture() {
                     match image(info.texture().source().index(), assets) {
                         Ok(id) => material.texture = Some(id),
@@ -399,6 +456,35 @@ impl ModelData {
         }
         Ok(model)
     }
+}
+
+/// The images an ORM map is made of: metallic-roughness, and occlusion with the bits of its strength.
+type OrmKey = (Option<usize>, Option<(usize, u32)>);
+
+/// One map with R = occlusion, G = roughness, B = metallic out of the glTF textures (either may be missing; they may have
+/// different sizes, then the larger one decides).
+fn pack_orm(assets: &mut Assets, mr: Option<TextureId>, ao: Option<(TextureId, f32)>) -> Result<TextureId, String> {
+    let get = |t: TextureId| assets.texture(t).filter(|i| i.width > 0 && i.height > 0).ok_or("empty texture");
+    let mr = mr.map(get).transpose()?;
+    let ao = match ao {
+        Some((t, s)) => Some((get(t)?, s.clamp(0.0, 1.0))),
+        None => None,
+    };
+    let (w, h) = [mr, ao.map(|a| a.0)].into_iter().flatten().fold((1, 1), |(w, h), i| (w.max(i.width), h.max(i.height)));
+    let at = |i: &ImageData, x: u32, y: u32| i.pixel(x * i.width / w, y * i.height / h);
+    let mut pixels = Vec::with_capacity(ImageData::byte_len(w, h).unwrap_or(0));
+    for y in 0..h {
+        for x in 0..w {
+            let occlusion = match ao {
+                Some((i, s)) => (255.0 * (1.0 + s * (f32::from(at(i, x, y)[0]) / 255.0 - 1.0))).round() as u8,
+                None => 255,
+            };
+            let [_, rough, metal, _] = mr.map_or([255; 4], |i| at(i, x, y));
+            pixels.extend([occlusion, rough, metal, 255]);
+        }
+    }
+    let packed = ImageData::try_new(w, h, pixels)?;
+    Ok(assets.add_texture(packed))
 }
 
 fn to_srgb(c: f32) -> f32 {

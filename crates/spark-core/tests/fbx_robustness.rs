@@ -725,3 +725,56 @@ fn gltf_every_truncation() {
         assert!(catch_unwind(AssertUnwindSafe(|| load_glb(&base[..len]))).is_ok(), "panic when truncated to {len} bytes");
     }
 }
+
+/// glTF materials: metallic-roughness and occlusion become one ORM map, the emissive texture and the mask cutoff arrive.
+#[test]
+fn gltf_material_textures_are_imported() {
+    let png = |c: [u8; 4]| spark_core::ImageData::new(1, 1, c.to_vec()).encode_png().unwrap();
+    // Images: 0 = metallic-roughness (G rough, B metal), 1 = occlusion (R), 2 = emissive.
+    let images = [png([0, 100, 200, 255]), png([51, 0, 0, 255]), png([255, 128, 0, 255])];
+    let mut bin: Vec<u8> = Vec::new();
+    for v in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for x in v {
+            bin.extend(x.to_le_bytes());
+        }
+    }
+    let mut views = vec![r#"{"buffer":0,"byteOffset":0,"byteLength":36}"#.to_string()];
+    for i in &images {
+        views.push(format!(r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#, bin.len(), i.len()));
+        bin.extend(i);
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+    }
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],
+        "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}],
+        "images":[{{"bufferView":1,"mimeType":"image/png"}},{{"bufferView":2,"mimeType":"image/png"}},{{"bufferView":3,"mimeType":"image/png"}}],
+        "textures":[{{"source":0}},{{"source":1}},{{"source":2}}],
+        "materials":[{{"pbrMetallicRoughness":{{"metallicRoughnessTexture":{{"index":0}}}},"occlusionTexture":{{"index":1,"strength":0.5}},
+            "emissiveTexture":{{"index":2}},"emissiveFactor":[1,1,1],"alphaMode":"MASK","alphaCutoff":0.75}}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"material":0}}]}}],
+        "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
+        bin.len(),
+        views.join(",")
+    );
+    let dir = std::env::temp_dir().join(format!("spark-gltf-maps-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m.glb"), glb(&json, &bin)).unwrap();
+    let mut assets = Assets::new();
+    assets.root = dir.clone();
+    let id = assets.load_model("m.glb").unwrap();
+    let m = assets.model(id).unwrap().meshes[0][0].material;
+    let orm = assets.texture(m.orm_map.expect("an ORM map")).unwrap();
+    // Occlusion 51/255 = 0.2 at strength 0.5: 1 + 0.5 * (0.2 - 1) = 0.6.
+    assert_eq!(orm.pixel(0, 0), [153, 100, 200, 255]);
+    assert_eq!(assets.texture(m.emissive_map.unwrap()).unwrap().pixel(0, 0), [255, 128, 0, 255]);
+    assert_eq!(m.alpha_cutoff, 0.75);
+    // Textures inside a model have project paths, also after a restart.
+    let path = assets.texture_path(m.orm_map.unwrap()).unwrap();
+    assert!(path.starts_with("m.glb#"), "{path}");
+    assets.reload();
+    assert_eq!(assets.load_texture(&path).map(|t| assets.texture(t).unwrap().pixel(0, 0)), Ok([153, 100, 200, 255]));
+    assert!(assets.load_texture("m.glb#99").unwrap_err().contains("no texture #99"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

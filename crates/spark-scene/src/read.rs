@@ -8,7 +8,7 @@ use spark_core::doc::{
     ComponentError, Environment, FileKind, FileNode, RESERVED_COMPONENTS, SceneFile, StructureError, component_names, normalize_component,
 };
 use spark_core::registry::registry;
-use spark_core::{Fog, MeshSource, NodeId, Sky, Sun};
+use spark_core::{Fog, MATERIAL_ASSETS, Material, MeshSource, NodeId, Sky, Sun};
 use spark_reflect::{
     EnumInfo, FieldFlags, FieldInfo, FieldType, Reflect, ReflectEnum, ReflectError, Unit, Value, VariantInfo, did_you_mean, unknown_field,
 };
@@ -117,6 +117,11 @@ fn name_error(what: &str, name: &str, near: Vec<&'static str>, all: &[&str]) -> 
             format!("unknown {what} `{name}`; did you mean {}?", many.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(" or "))
         }
     }
+}
+
+/// A handle that files hold as a project path: the assets of a material.
+fn is_path_field(ty: &str, f: &FieldInfo) -> bool {
+    ty == Material::type_info().name && MATERIAL_ASSETS.contains(&f.name)
 }
 
 struct Reader {
@@ -262,7 +267,7 @@ impl Reader {
             let Some(f) = fields.iter().find(|f| f.name == e.key) else {
                 return Err(self.err(&e.key_span, ErrorKind::UnknownName, unknown_field(ty, fields, &e.key).to_string()));
             };
-            if f.flags.contains(FieldFlags::TRANSIENT) {
+            if f.flags.contains(FieldFlags::TRANSIENT) && !is_path_field(ty, f) {
                 return Err(self.err(
                     &e.key_span,
                     ErrorKind::Invalid,
@@ -496,7 +501,7 @@ impl Reader {
                     let Some(f) = fields.iter().find(|f| f.name == field) else {
                         return Err(self.err(&e.key_span, ErrorKind::UnknownName, unknown_field(ty, fields, field).to_string()));
                     };
-                    if f.flags.contains(FieldFlags::TRANSIENT) {
+                    if f.flags.contains(FieldFlags::TRANSIENT) && !is_path_field(ty, f) {
                         return Err(self.err(
                             &e.key_span,
                             ErrorKind::Invalid,
@@ -591,18 +596,20 @@ impl Reader {
         Ok((node, id_entry.val.span.clone(), parent_span))
     }
 
-    fn environment(&self, n: &N) -> R<Environment> {
+    fn environment(&self, n: &N) -> R<(Environment, Option<String>)> {
         let Some(entries) = n.as_table() else {
             return Err(self.err(&n.span, ErrorKind::Invalid, "`environment` must be a table: write [environment]"));
         };
         let mut env = Environment::default();
+        let mut cubemap = None;
         let keys = ["ambient", "background", "sun", "fog", "sky"];
         for e in entries {
             let table = |what: &'static str, ty: &'static spark_reflect::TypeInfo| -> R<Value> {
                 let Some(sub) = e.val.as_table() else {
                     return Err(self.err(&e.val.span, ErrorKind::Invalid, format!("`{what}` must be a table: write [environment.{what}]")));
                 };
-                Ok(Value::Map(self.fields(ty.name, ty.fields, sub, &[])?))
+                // `cubemap` is a path in files and a handle in the engine.
+                Ok(Value::Map(self.fields(ty.name, ty.fields, sub, if what == "sky" { &["cubemap"] } else { &[] })?))
             };
             let located = |re: ReflectError| {
                 let kind = if matches!(re, ReflectError::UnknownField { .. }) { ErrorKind::UnknownName } else { ErrorKind::Invalid };
@@ -613,7 +620,12 @@ impl Reader {
                 "background" => env.background = color_of(self.color(&e.val, "background")?),
                 "sun" => env.sun = Sun::from_value(&table("sun", Sun::type_info())?).map_err(located)?,
                 "fog" => env.fog = Some(Fog::from_value(&table("fog", Fog::type_info())?).map_err(located)?),
-                "sky" => env.sky = Some(Sky::from_value(&table("sky", Sky::type_info())?).map_err(located)?),
+                "sky" => {
+                    env.sky = Some(Sky::from_value(&table("sky", Sky::type_info())?).map_err(located)?);
+                    if let Some(c) = e.val.as_table().unwrap_or_default().iter().find(|x| x.key == "cubemap") {
+                        cubemap = Some(self.string(c)?.to_string());
+                    }
+                }
                 other => {
                     return Err(self
                         .err(&e.key_span, ErrorKind::UnknownName, name_error("key", other, did_you_mean(other, keys), &keys))
@@ -621,7 +633,7 @@ impl Reader {
                 }
             }
         }
-        Ok(env)
+        Ok((env, cubemap))
     }
 
     fn file(&self, root: &N) -> R<SceneFile> {
@@ -629,7 +641,7 @@ impl Reader {
         let keys = ["scene", "prefab", "environment", "node"];
         let mut kind = None;
         let mut file = SceneFile::new(FileKind::Scene);
-        let mut env: Option<(&Entry, Environment)> = None;
+        let mut env: Option<(&Entry, (Environment, Option<String>))> = None;
         let mut nodes: Vec<(FileNode, Span, Span)> = Vec::new();
         for e in entries {
             match e.key.as_str() {
@@ -677,7 +689,7 @@ impl Reader {
             if file.kind == FileKind::Prefab {
                 return Err(self.err(&e.key_span, ErrorKind::Invalid, "a prefab has no [environment]: lighting belongs to the scene"));
             }
-            file.environment = env;
+            (file.environment, file.sky_cubemap) = env;
         }
         file.nodes = nodes.iter().map(|(n, ..)| n.clone()).collect();
         if let Some(issue) = file.check_structure().into_iter().next() {

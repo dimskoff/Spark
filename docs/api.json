@@ -57,7 +57,7 @@
     },
     {
       "name": "SpawnProps",
-      "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: { number }?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, parent: Object?, body: (BodyType | boolean | BodySpec)?, light: LightSpec?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
+      "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: { number }?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, parent: Object?, body: (BodyType | boolean | BodySpec)?, light: LightSpec?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
       "doc": ""
     },
     {
@@ -275,6 +275,21 @@
           "name": "normal_map",
           "ty": "Texture?",
           "doc": ""
+        },
+        {
+          "name": "orm_map",
+          "ty": "Texture?",
+          "doc": ""
+        },
+        {
+          "name": "emissive_map",
+          "ty": "Texture?",
+          "doc": ""
+        },
+        {
+          "name": "alpha_cutoff",
+          "ty": "number",
+          "doc": ""
         }
       ],
       "methods": [
@@ -408,6 +423,45 @@
               "name": "texture",
               "ty": "(Texture | string)?",
               "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": ""
+        },
+        {
+          "name": "with_orm_map",
+          "generics": "",
+          "params": [
+            {
+              "name": "texture",
+              "ty": "(Texture | string)?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": ""
+        },
+        {
+          "name": "with_emissive_map",
+          "generics": "",
+          "params": [
+            {
+              "name": "texture",
+              "ty": "(Texture | string)?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": ""
+        },
+        {
+          "name": "with_alpha_cutoff",
+          "generics": "",
+          "params": [
+            {
+              "name": "cutoff",
+              "ty": "number",
+              "optional": false
             }
           ],
           "ret": "Material",
@@ -1031,6 +1085,16 @@
           "name": "orm_map",
           "ty": "Texture?",
           "doc": "Packed surface data (used when `pbr` is on): R = ambient occlusion, G = roughness, B = metallic; each is\nmultiplied with `roughness` / `metallic`. Like the normal map it holds data, not colors."
+        },
+        {
+          "name": "emissive_map",
+          "ty": "Texture?",
+          "doc": "Where the surface emits light: multiplied with `emissive` (so set `emissive` too, usually white). Colors."
+        },
+        {
+          "name": "alpha_cutoff",
+          "ty": "number",
+          "doc": "Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.\nRange 0 to 1. Default 0.3."
         },
         {
           "name": "mass",
@@ -5595,6 +5659,34 @@
             "read_only": true,
             "hidden": false,
             "transient": true
+          },
+          {
+            "name": "emissive_map",
+            "lua": "emissive_map",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Where the surface emits light: multiplied with `emissive` (so set `emissive` too, usually white). Colors.",
+            "default": null,
+            "read_only": true,
+            "hidden": false,
+            "transient": true
+          },
+          {
+            "name": "alpha_cutoff",
+            "lua": "alpha_cutoff",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.",
+            "default": 0.3,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
           }
         ]
       },

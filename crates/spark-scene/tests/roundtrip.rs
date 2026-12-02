@@ -446,3 +446,13 @@ fn the_guid_form_of_an_asset_reference_is_read() {
     let mesh = file.nodes[0].component("mesh").unwrap();
     assert_eq!(mesh.field("asset"), Some(&spark_reflect::Value::Asset("assets/a.glb".into())));
 }
+
+#[test]
+fn material_files_and_the_sky_cubemap_round_trip() {
+    let text = "[scene]\nformat_version = 1\n\n[environment.sky]\ncubemap = \"sky.png\"\n\n[[node]]\nid = \"a1\"\nname = \"Wall\"\n\n[node.material]\ncolor = \"#ff0000\"\ntexture = \"tex/wall.png\"\nnormal_map = \"tex/wall_n.png\"\norm_map = \"robot.glb#2\"\nalpha_cutoff = 0.5\n";
+    let file = spark_scene::parse(text).unwrap().file;
+    assert_eq!(file.sky_cubemap.as_deref(), Some("sky.png"));
+    assert_eq!(spark_scene::to_string(&file).unwrap(), text);
+    let e = spark_scene::parse(&text.replace("texture =", "texure =")).unwrap_err().to_string();
+    assert!(e.contains("texture"), "{e}");
+}

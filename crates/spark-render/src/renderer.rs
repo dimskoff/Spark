@@ -12,8 +12,8 @@ use crate::resources::*;
 use crate::stats::*;
 use crate::uniforms::*;
 /// Draws a [`World`] to a window or to an image.
-/// Texture bind group key of materials with a normal / ORM map: (base texture, normal map, orm map, nearest).
-pub(crate) type MaterialMapsKey = (Option<usize>, Option<usize>, Option<usize>, bool);
+/// Texture bind group key of materials with maps: (base texture, normal map, orm map, emissive map, nearest).
+pub(crate) type MaterialMapsKey = (Option<usize>, Option<usize>, Option<usize>, Option<usize>, bool);
 
 pub struct Renderer {
     pub(crate) instance: wgpu::Instance,
@@ -120,6 +120,8 @@ pub struct Renderer {
     pub(crate) flat_normal: crate::resources::FlatMaps,
     /// Texture bind groups of normal-mapped materials: (base texture, normal map, nearest).
     pub(crate) normal_mapped_groups: HashMap<MaterialMapsKey, wgpu::BindGroup>,
+    /// Linear copies of textures used as data, by texture uid and role (the plain copy is sRGB with color mips).
+    pub(crate) data_textures: HashMap<(u64, MapRole), wgpu::TextureView>,
     pub(crate) assets_generation: u64,
     /// `Assets::mesh_edits` already applied.
     pub(crate) mesh_edits: u64,

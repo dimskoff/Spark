@@ -34,8 +34,8 @@ use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value, did_you_mean, spl
 
 use crate::assets::MeshId;
 use crate::camera::CameraNode;
-use crate::doc::{Environment, MAX_DEPTH};
-use crate::material::Material;
+use crate::doc::{Environment, MAX_DEPTH, asset_path};
+use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh::Aabb;
 use crate::mesh_source::MeshSource;
 use crate::node_id::NodeId;
@@ -576,6 +576,9 @@ impl World {
         let oid = self.node_object(node)?;
         let reg = registry();
         let (head, rest) = split_path(path);
+        if head == "material" && MATERIAL_ASSETS.contains(&rest) {
+            return self.apply_material_asset(node, oid, rest, value);
+        }
         let inverse = if reg.component(head).is_some() {
             let before = self.component_state(oid, head).expect("registry components have a state");
             if before.is_absent() {
@@ -598,6 +601,40 @@ impl World {
             let old = reg.get_prop(&self.scene[oid], path)?;
             reg.set_prop(&mut self.scene[oid], path, value.clone())?;
             Command::SetProperty { node: node.clone(), path: path.to_string(), value: old }
+        };
+        Ok(applied(inverse, vec![node.clone()]))
+    }
+
+    /// `material.texture` and the like: a project path (a string or an asset value), or nothing.
+    fn apply_material_asset(&mut self, node: &NodeId, oid: ObjectId, field: &str, value: &Value) -> Result<Applied, CommandError> {
+        let path = || format!("material.{field}");
+        let new = match value {
+            Value::None => None,
+            Value::Str(s) if s.is_empty() => None,
+            Value::Str(s) if !s.starts_with("runtime:") => Some(s.as_str()),
+            v => Some(asset_path(v).ok_or_else(|| ReflectError::WrongType {
+                path: path(),
+                expected: "project path of an asset",
+                got: value.type_name(),
+            })?),
+        };
+        let before = self.scene[oid].material;
+        let old = self.material_asset(&before, field);
+        let mut m = before;
+        self.set_material_asset(&mut m, field, new).map_err(|e| CommandError::Invalid(format!("{}: {e}", path())))?;
+        self.scene[oid].material = m;
+        let empty = match field {
+            "texture" => before.texture.is_none(),
+            "shader" => before.shader.is_none(),
+            "normal_map" => before.normal_map.is_none(),
+            "orm_map" => before.orm_map.is_none(),
+            _ => before.emissive_map.is_none(),
+        };
+        let inverse = match (old, empty) {
+            (Some(p), _) => Command::SetProperty { node: node.clone(), path: path(), value: Value::Asset(p) },
+            (None, true) => Command::SetProperty { node: node.clone(), path: path(), value: Value::None },
+            // Made by code: only the handle brings it back.
+            (None, false) => Command::Restore { node: node.clone(), state: ComponentState::Material(before) },
         };
         Ok(applied(inverse, vec![node.clone()]))
     }

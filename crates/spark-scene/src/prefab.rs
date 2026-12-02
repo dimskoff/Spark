@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 
-use spark_core::doc::{FileKind, FileNode, PrefabMember, RESERVED_COMPONENTS, SceneFile, mesh_from_value, normalize_component};
+use spark_core::doc::{FileKind, FileNode, PrefabMember, RESERVED_COMPONENTS, SceneFile, asset_path, mesh_from_value, normalize_component};
 use spark_core::registry::registry;
 use spark_core::{MeshSource, NodeId};
 use spark_reflect::{FieldFlags, Value};
@@ -506,9 +506,10 @@ fn saveable(name: &str, v: &Value, warn: &mut dyn FnMut(String)) -> Option<Value
     let ty = info.info();
     let mut kept = Vec::with_capacity(pairs.len());
     for (k, val) in pairs {
-        let handle = ty.field(k).is_some_and(|f| f.flags.contains(FieldFlags::TRANSIENT)) && matches!(val, Value::Asset(_));
+        let transient = ty.field(k).is_some_and(|f| f.flags.contains(FieldFlags::TRANSIENT));
+        let handle = transient && asset_path(val).is_none() && matches!(val, Value::Asset(_));
         if handle {
-            warn(format!("{name}.{k} is a runtime handle (a texture or shader) and cannot be saved; the prefab's value is kept"));
+            warn(format!("{name}.{k} was made by code (not loaded from a file) and cannot be saved; the prefab's value is kept"));
         } else {
             kept.push((k.clone(), val.clone()));
         }

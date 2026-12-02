@@ -31,6 +31,7 @@ const READ_TYPES: &[(&str, &str)] = &[
     ("shader", "Shader?"),
     ("normal_map", "Texture?"),
     ("orm_map", "Texture?"),
+    ("emissive_map", "Texture?"),
 ];
 
 /// Luau type of spawn-table keys that accept more than the registry type says.
@@ -44,6 +45,11 @@ const SPAWN_EXTRAS: &[(&str, &str, &str)] = &[
     ("shader", "Shader?", "Custom surface shader."),
     ("normal_map", "(Texture | string | false)?", "Normal map: a texture or an image path; `false` removes it."),
     ("orm_map", "(Texture | string | false)?", "Occlusion / roughness / metallic map: a texture or an image path; `false` removes it."),
+    (
+        "emissive_map",
+        "(Texture | string | false)?",
+        "Where the surface glows (times `emissive`): a texture or an image path; `false` removes it.",
+    ),
     ("node", "string?", "spawn(model, { node = \"name\" }): only that node of a model (and its children), moved to the origin in X / Z"),
     ("lod", "{ LodLevel }?", "Level-of-detail meshes: `{ distance, mesh }` pairs."),
 ];

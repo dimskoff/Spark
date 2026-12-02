@@ -192,6 +192,12 @@ const ACCESSORS: &[Accessor] = &[
         set: store!(o, Staged::Num(x) => o.material = o.material.with_roughness(x)),
     },
     Accessor {
+        path: "material.alpha_cutoff",
+        get: |_, o| Ok(Value::Number(o.material.alpha_cutoff as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(x) => o.material.alpha_cutoff = x.clamp(0.0, 1.0)),
+    },
+    Accessor {
         path: "material.emissive",
         get: |lua, o| color_value(lua, o.material.emissive),
         stage: |v, c| to_color(v, c.what).map(Staged::Color),
@@ -364,7 +370,7 @@ pub(crate) fn prop_accessor(key: &str) -> Option<&'static Accessor> {
 }
 
 /// Spawn-table keys that are not plain registry fields: handles and values with their own conversion.
-pub(crate) const HAND_WRITTEN_PROPS: &[&str] = &["parent", "shader", "lod", "normal_map", "orm_map", "body", "light"];
+pub(crate) const HAND_WRITTEN_PROPS: &[&str] = &["parent", "shader", "lod", "normal_map", "orm_map", "emissive_map", "body", "light"];
 
 /// Every key `spawn(mesh, mat, { ... })` accepts: the bound registry fields, then the hand-written ones.
 pub(crate) fn prop_names() -> Vec<&'static str> {
@@ -398,6 +404,7 @@ mod tests {
                 "metallic",
                 "roughness",
                 "emissive",
+                "alpha_cutoff",
                 "mass",
                 "sensor",
                 "gravity_scale",
@@ -425,7 +432,7 @@ mod tests {
     fn spawn_keys_are_the_old_list() {
         let mut names = prop_names();
         names.sort_unstable();
-        let mut old = "name, position, rotation, scale, visible, parent, color, shader, data, body, light, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, normal_map, orm_map, lod"
+        let mut old = "name, position, rotation, scale, visible, parent, color, shader, data, body, light, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, normal_map, orm_map, emissive_map, alpha_cutoff, lod"
             .split(", ")
             .collect::<Vec<_>>();
         old.sort_unstable();

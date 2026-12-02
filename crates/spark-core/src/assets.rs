@@ -95,14 +95,18 @@ impl ImageData {
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = crate::vfs::read(path)?;
         let fail = |e: &dyn std::fmt::Display| format!("cannot load image '{}': {e}", path.display());
-        // read the header first so a huge declared size is refused before any pixel memory is allocated
-        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().map_err(|e| fail(&e))?;
-        let (w, h) = reader.into_dimensions().map_err(|e| fail(&e))?;
+        Self::decode(&bytes).map_err(|e| fail(&e))
+    }
+
+    /// An encoded image (PNG, JPEG) in memory. The size is checked before any pixel memory is allocated.
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+        let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
         if Self::byte_len(w, h).is_none() {
-            return Err(fail(&format!("{w}x{h} is too large (max side {MAX_IMAGE_SIDE})")));
+            return Err(format!("{w}x{h} is too large (max side {MAX_IMAGE_SIDE})"));
         }
-        let img = image::load_from_memory(&bytes).map_err(|e| fail(&e))?.to_rgba8();
-        Self::try_new(img.width(), img.height(), img.into_raw()).map_err(|e| fail(&e))
+        let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?.to_rgba8();
+        Self::try_new(img.width(), img.height(), img.into_raw())
     }
 
     /// Saves as PNG, creating parent folders.
@@ -159,6 +163,8 @@ pub struct Assets {
     texture_paths: HashMap<PathBuf, TextureId>,
     cubemaps: Vec<[ImageData; 6]>,
     cubemap_paths: HashMap<PathBuf, CubemapId>,
+    /// Textures that came inside a model file, as `model.glb#index`.
+    embedded: HashMap<String, TextureId>,
     /// Modification time of the files assets were loaded from (see [`Assets::reload`]).
     stamps: HashMap<PathBuf, Option<SystemTime>>,
     /// An identity per entry that survives [`Assets::reload`] (ids do not): the renderer keeps its GPU copy by it.
@@ -270,8 +276,12 @@ impl Assets {
         if let Some(&id) = self.model_paths.get(&full) {
             return Ok(id);
         }
+        let before = self.textures.len();
         let model = ModelData::load(&full, self)?;
-        let rel = full.strip_prefix(&self.root).unwrap_or(&full).to_string_lossy().replace('\\', "/");
+        let rel = self.relative(&full);
+        for i in before..self.textures.len() {
+            self.embedded.insert(format!("{rel}#{}", i - before), TextureId(i as u32));
+        }
         for node in &model.nodes {
             let Some(prims) = node.mesh.and_then(|m| model.meshes.get(m)) else { continue };
             for (pi, p) in prims.iter().enumerate() {
@@ -305,7 +315,16 @@ impl Assets {
     }
 
     /// Loads an image file once; later calls with the same path return the same id.
+    /// `"model.glb#2"` is the third texture inside a model.
     pub fn load_texture(&mut self, path: &str) -> Result<TextureId, String> {
+        if let Some((model, index)) = path.rsplit_once('#')
+            && index.parse::<usize>().is_ok()
+        {
+            let id = self.load_model(model)?;
+            let model = self.relative(&self.model_paths.iter().find(|(_, m)| **m == id).map(|(p, _)| p.clone()).unwrap_or_default());
+            let key = format!("{model}#{index}");
+            return self.embedded.get(&key).copied().ok_or_else(|| format!("'{model}' has no texture #{index}"));
+        }
         let full = self.resolve(path)?;
         if let Some(&id) = self.texture_paths.get(&full) {
             return Ok(id);
@@ -314,6 +333,29 @@ impl Assets {
         self.stamp(&full);
         self.texture_paths.insert(full, id);
         Ok(id)
+    }
+
+    /// The project path of a texture ([`Assets::load_texture`] gives the same texture for it): a file, or
+    /// `"assets/robot.glb#2"` for one inside a model. `None` for textures made by code.
+    pub fn texture_path(&self, id: TextureId) -> Option<String> {
+        if let Some((p, _)) = self.texture_paths.iter().find(|(_, t)| **t == id) {
+            return Some(self.relative(p));
+        }
+        self.embedded.iter().filter(|(_, t)| **t == id).map(|(p, _)| p.clone()).min()
+    }
+
+    /// The project path of a shader loaded from a file.
+    pub fn shader_path(&self, id: ShaderId) -> Option<String> {
+        self.shader_paths.iter().find(|(_, s)| **s == id).map(|(p, _)| self.relative(p))
+    }
+
+    /// The project path of a cubemap loaded from a file.
+    pub fn cubemap_path(&self, id: CubemapId) -> Option<String> {
+        self.cubemap_paths.iter().find(|(_, c)| **c == id).map(|(p, _)| self.relative(p))
+    }
+
+    fn relative(&self, full: &Path) -> String {
+        full.strip_prefix(&self.root).unwrap_or(full).to_string_lossy().replace('\\', "/")
     }
 
     pub fn texture(&self, id: TextureId) -> Option<&ImageData> {
@@ -465,8 +507,17 @@ impl Assets {
                 self.mesh_sources.push(old.mesh_sources[i].clone());
                 p.mesh = MeshId(self.meshes.len() as u32 - 1);
                 let m = &mut p.material;
-                for slot in [&mut m.texture, &mut m.normal_map, &mut m.orm_map] {
+                for slot in [&mut m.texture, &mut m.normal_map, &mut m.orm_map, &mut m.emissive_map] {
                     *slot = slot.and_then(|t| take_texture(self, t));
+                }
+            }
+            let prefix = format!("{}#", self.relative(&path));
+            let mut inside: Vec<(String, TextureId)> =
+                old.embedded.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(k, t)| (k.clone(), *t)).collect();
+            inside.sort();
+            for (key, t) in inside {
+                if let Some(new) = take_texture(self, t) {
+                    self.embedded.insert(key, new);
                 }
             }
             self.models.push(model);
@@ -489,10 +540,23 @@ impl Assets {
         self.shaders.clear();
         self.shader_paths.clear();
         self.stamps.clear();
+        self.embedded.clear();
         self.mesh_uids.clear();
         self.texture_uids.clear();
         self.cubemap_uids.clear();
         self.generation += 1;
+    }
+
+    /// Makes these assets different from any other world's for a renderer shared between worlds (tests, previews).
+    pub fn clear_generation_for_tests(&mut self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
+        let base = NEXT.fetch_add(1 << 20, Ordering::Relaxed);
+        self.generation = base;
+        for (i, u) in self.mesh_uids.iter_mut().chain(&mut self.texture_uids).chain(&mut self.cubemap_uids).enumerate() {
+            *u = base + i as u64;
+        }
+        self.next_uid = base + (1 << 19);
     }
 
     /// Changes every time [`Assets::clear`] or [`Assets::reload`] is called (ids are not valid any more).

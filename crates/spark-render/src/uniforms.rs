@@ -66,9 +66,9 @@ pub(crate) struct ObjectUniform {
     pub(crate) data: [f32; 4],
     /// tiling x, tiling y, unlit, pbr
     pub(crate) info: [f32; 4],
-    /// metallic, roughness, has normal map, -
+    /// metallic, roughness, has normal map, maps (1 = orm, 2 = emissive)
     pub(crate) pbr: [f32; 4],
-    /// rgb (linear), -
+    /// rgb (linear), alpha cutoff
     pub(crate) emissive: [f32; 4],
 }
 

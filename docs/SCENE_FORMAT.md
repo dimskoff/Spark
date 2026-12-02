@@ -160,15 +160,19 @@ name = "Knob"
 - Node keys in the order `id`, `parent`, `name`, `visible` (only when `false`), `prefab`, `tags`; then the component
   tables in the order `transform`, `mesh`, `material`, `body`, `light`, `camera`, `script`, `overrides`.
 - Fields in the order the API documents them; fields equal to their default are left out; a present optional component with
-  only defaults is written as an empty table (`[node.body]`); runtime-only fields (velocity, texture handles) are never written.
+  only defaults is written as an empty table (`[node.body]`); runtime-only fields (velocity) are never written.
 - Numbers use the shortest text that reads back as the same value. A float scalar always has a decimal point (`12.0`),
   vector components do not (`[0, 3, 8]`). `-0` is written `0`. Rotations are rounded to 4 decimals of a degree.
 - A leading `# ...` comment block at the top of the file is kept. Other comments are lost when Spark rewrites a file.
 
 ## Saving
 
-Some things have no file form yet: a mesh made by code (`Mesh.custom`), textures, shaders and cube maps (handles to things
-loaded at run time). Saving reports them by node and component instead of dropping them silently:
+Textures and shaders of a material are project paths: `texture`, `normal_map`, `orm_map`, `emissive_map`, `shader`
+(`texture = "assets/wall.png"`; `"assets/robot.glb#2"` is the third texture inside a model), and `cubemap` in
+`[environment.sky]`. A file that is missing is an error when the scene is loaded.
+
+Some things have no file form: a mesh, texture, shader or cube map made by code (`Mesh.custom`, `Texture.checker`,
+`Shader.new`). Saving reports them by node and component instead of dropping them silently:
 
 ```
 2 thing(s) cannot be saved to a scene file:

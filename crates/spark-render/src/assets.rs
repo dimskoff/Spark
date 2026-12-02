@@ -112,6 +112,10 @@ impl Renderer {
             };
             self.textures.push(gpu);
         }
+        if !old_textures.is_empty() {
+            let alive: std::collections::HashSet<u64> = self.texture_uids.iter().copied().collect();
+            self.data_textures.retain(|(uid, _), _| alive.contains(uid));
+        }
         while self.cubemaps.len() < assets.cubemap_count() {
             // loop condition guarantees cubemap id < assets.cubemap_count().
             let id = CubemapId(self.cubemaps.len() as u32);
@@ -136,6 +140,75 @@ impl Renderer {
             self.cubemaps.push(gpu);
         }
     }
+}
+
+impl Renderer {
+    /// The linear copy of a texture that a material uses as data. Nothing for a texture that cannot be used.
+    pub(crate) fn ensure_data_texture(&mut self, assets: &Assets, texture: Option<usize>, role: MapRole) {
+        let Some(t) = texture else { return };
+        let key = (self.texture_uids[t], role);
+        if self.data_textures.contains_key(&key) {
+            return;
+        }
+        let max = self.device.limits().max_texture_dimension_2d;
+        let Some(image) = assets.texture(TextureId(t as u32)).filter(|i| i.validate().is_ok() && i.width > 0 && i.height > 0) else {
+            return;
+        };
+        if image.width > max || image.height > max {
+            return;
+        }
+        self.uploads += 1;
+        let (levels, data) = data_mips(image, role);
+        let texture = self.device.create_texture_with_data(
+            &self.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("spark data texture"),
+                size: extent((image.width, image.height)),
+                mip_level_count: levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DATA_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &data,
+        );
+        self.data_textures.insert(key, texture.create_view(&Default::default()));
+    }
+}
+
+/// Full mip chain of a data texture: plain averages, normals as vectors.
+pub(crate) fn data_mips(image: &ImageData, role: MapRole) -> (u32, Vec<u8>) {
+    let (mut w, mut h) = (image.width as usize, image.height as usize);
+    let levels = 32 - (w.max(h) as u32).leading_zeros();
+    let mut out = image.pixels.clone();
+    let mut cur: Vec<f32> = image.pixels.iter().map(|b| f32::from(*b) / 255.0).collect();
+    for _ in 1..levels {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut next = vec![0.0f32; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut acc = [0.0f32; 4];
+                for (sx, sy) in [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)] {
+                    let p = &cur[(sy.min(h - 1) * w + sx.min(w - 1)) * 4..][..4];
+                    for c in 0..4 {
+                        acc[c] += p[c] * 0.25;
+                    }
+                }
+                if role == MapRole::Normal {
+                    let n = spark_core::Vec3::new(acc[0], acc[1], acc[2]) * 2.0 - 1.0;
+                    let n = n.normalize_or(spark_core::Vec3::Z) * 0.5 + 0.5;
+                    acc[..3].copy_from_slice(&n.to_array());
+                }
+                next[(y * nw + x) * 4..][..4].copy_from_slice(&acc);
+            }
+        }
+        out.extend(next.iter().map(|v| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8));
+        cur = next;
+        (w, h) = (nw, nh);
+    }
+    (levels, out)
 }
 
 /// Uploads six square faces (+X, -X, +Y, -Y, +Z, -Z) with a full mip chain each.
@@ -205,6 +278,7 @@ pub(crate) fn upload_texture(
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&flat.normal) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&flat.orm) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&flat.white) },
             ],
         })
     };

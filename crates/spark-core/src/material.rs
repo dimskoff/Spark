@@ -94,7 +94,17 @@ pub struct Material {
     /// multiplied with `roughness` / `metallic`. Like the normal map it holds data, not colors.
     #[reflect(readonly, transient, lua = "orm_map")]
     pub orm_map: Option<TextureId>,
+    /// Where the surface emits light: multiplied with `emissive` (so set `emissive` too, usually white). Colors.
+    #[reflect(readonly, transient, lua = "emissive_map")]
+    pub emissive_map: Option<TextureId>,
+    /// Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01, lua = "alpha_cutoff")]
+    pub alpha_cutoff: f32,
 }
+
+/// The fields of a [`Material`] that hold assets: in scene files and commands they are project paths
+/// (`texture = "assets/wall.png"`, `"assets/robot.glb#2"` for the third texture inside a model).
+pub const MATERIAL_ASSETS: [&str; 5] = ["texture", "shader", "normal_map", "orm_map", "emissive_map"];
 
 impl Default for Material {
     fn default() -> Self {
@@ -114,6 +124,8 @@ impl Default for Material {
             emissive: Color::BLACK,
             normal_map: None,
             orm_map: None,
+            emissive_map: None,
+            alpha_cutoff: 0.3,
         }
     }
 }
@@ -214,6 +226,11 @@ impl Material {
 
     pub fn with_orm_map(mut self, orm_map: Option<TextureId>) -> Self {
         self.orm_map = orm_map;
+        self
+    }
+
+    pub fn with_emissive_map(mut self, emissive_map: Option<TextureId>) -> Self {
+        self.emissive_map = emissive_map;
         self
     }
 

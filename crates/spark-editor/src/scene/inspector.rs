@@ -428,6 +428,32 @@ fn variant_combo(
     picked
 }
 
+fn component_field(component: &str, field: &str) -> Option<&'static FieldInfo> {
+    registry().component(component)?.info().field(field)
+}
+
+/// Files of the project with one of the extensions, as game paths, sorted (generated and hidden folders left out).
+fn project_files(root: &std::path::Path, exts: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut dirs = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || matches!(name.as_str(), "dist" | "target" | "screenshots") {
+                continue;
+            }
+            if p.is_dir() && depth < 8 {
+                dirs.push((p, depth + 1));
+            } else if p.extension().is_some_and(|x| exts.iter().any(|w| x.eq_ignore_ascii_case(w))) {
+                out.push(p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// The widget of a value that fits in one row. Types without an editor yet (lists, node references, assets) and
 /// values that do not match their type are shown as text.
 fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, path: &str, value: &Value) {
@@ -691,7 +717,54 @@ impl InspectorPanel {
         }
         struct_fields(ui, &mut cx, component.info(), component.name, value, false);
         let (edits, end) = cx.finish();
+        if component.name == "material" {
+            self.material_assets(ui, doc, selection, events);
+        }
         self.apply(ui, doc, selection, edits, end, events);
+    }
+
+    /// The textures and the shader of the material: typed, picked from the project, or dropped from the explorer.
+    fn material_assets(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, selection: &[NodeId], events: &mut Vec<SceneEvent>) {
+        let Some(oid) = doc.primary().cloned().and_then(|id| doc.object(&id)) else { return };
+        let material = doc.world.scene[oid].material;
+        for field in engine::MATERIAL_ASSETS {
+            let current = doc.world.material_asset(&material, field);
+            let info = component_field("material", field);
+            let mut picked: Option<Value> = None;
+            row(ui, field, info.map_or("", |f| f.doc), |ui| {
+                let shown = current.clone().unwrap_or_default();
+                if let Some(text) = text_field(ui, &mut self.text, &format!("material.{field}"), &shown, true, ui.available_width() - 54.0)
+                {
+                    picked = Some(if text.trim().is_empty() { Value::None } else { Value::Asset(text.trim().replace('\\', "/")) });
+                }
+                ui.menu_button(theme::icon::FOLDER, |ui| {
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for path in project_files(doc.root(), if field == "shader" { &["wgsl"] } else { &["png", "jpg", "jpeg"] }) {
+                            if ui.button(&path).clicked() {
+                                picked = Some(Value::Asset(path));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if current.is_some() && ui.small_button("\u{d7}").clicked() {
+                    picked = Some(Value::None);
+                }
+            });
+            let area = ui.min_rect();
+            let last = egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - ui.spacing().interact_size.y), area.right_bottom());
+            let drop = ui.interact(last, ui.id().with(("asset-drop", field)), egui::Sense::hover());
+            if let Some(dragged) = drop.dnd_release_payload::<super::AssetDrag>()
+                && let Ok(rel) = dragged.0.strip_prefix(doc.root())
+            {
+                picked = Some(Value::Asset(rel.to_string_lossy().replace('\\', "/")));
+            }
+            if let Some(value) = picked
+                && let Err(error) = doc.set_property(selection, &format!("material.{field}"), value, false)
+            {
+                events.push(SceneEvent::Error(error));
+            }
+        }
     }
 
     fn apply(

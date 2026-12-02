@@ -590,6 +590,9 @@ material.metallic: number
 material.roughness: number
 material.emissive: Color
 material.normal_map: Texture?
+material.orm_map: Texture?
+material.emissive_map: Texture?
+material.alpha_cutoff: number
 material:tiling(x: number, y: number?) -> Material
 material:with_color(color: ColorLike) -> Material
 material:with_unlit(on: boolean?) -> Material
@@ -600,6 +603,9 @@ material:with_metallic(metallic: number) -> Material
 material:with_roughness(roughness: number) -> Material
 material:with_emissive(color: ColorLike) -> Material
 material:with_normal_map(texture: (Texture | string)?) -> Material
+material:with_orm_map(texture: (Texture | string)?) -> Material
+material:with_emissive_map(texture: (Texture | string)?) -> Material
+material:with_alpha_cutoff(cutoff: number) -> Material
 material:with_shader(shader: Shader?) -> Material
 material:with_data(a: number, b: number?, c: number?, d: number?) -> Material
 ```
@@ -744,6 +750,8 @@ object.roughness: number
 object.emissive: Color
 object.normal_map: Texture?
 object.orm_map: Texture?
+object.emissive_map: Texture?
+object.alpha_cutoff: number
 object.mass: number
 object.sensor: boolean
 object.gravity_scale: number
@@ -817,6 +825,8 @@ object:move(delta: vector) -> (vector, boolean)
 - `emissive`: Light the surface emits by itself, added after lighting (black = none). Works in every mode. Default rgba(0, 0, 0, 1).
 - `normal_map`: Tangent-space normal map (OpenGL convention: green points along +V). Works with and without `pbr`.
 - `orm_map`: Packed surface data (used when `pbr` is on): R = ambient occlusion, G = roughness, B = metallic; each is multiplied with `roughness` / `metallic`. Like the normal map it holds data, not colors.
+- `emissive_map`: Where the surface emits light: multiplied with `emissive` (so set `emissive` too, usually white). Colors.
+- `alpha_cutoff`: Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it. Range 0 to 1. Default 0.3.
 - `mass`: Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1). Greater than 0.
 - `sensor`: Sensors detect overlaps (collision events) but don't push anything. Default false.
 - `gravity_scale`: Multiplier of the world gravity for this body (0 = floats, negative = rises). Default 1.
@@ -925,7 +935,7 @@ type LightSpec = { type: ("point" | "spot")?, color: ColorLike?, intensity: numb
 ### `SpawnProps`
 
 ```luau
-type SpawnProps = { name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: { number }?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, parent: Object?, body: (BodyType | boolean | BodySpec)?, light: LightSpec?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }
+type SpawnProps = { name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: { number }?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, parent: Object?, body: (BodyType | boolean | BodySpec)?, light: LightSpec?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }
 ```
 
 ### `LodLevel`

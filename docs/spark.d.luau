@@ -182,6 +182,9 @@ type SpawnProps = {
     -- Light the surface emits by itself, added after lighting (black = none). Works in every mode.
     -- Default rgba(0, 0, 0, 1).
     emissive: ColorLike?,
+    -- Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.
+    -- Range 0 to 1. Default 0.3.
+    alpha_cutoff: number?,
     -- Parent object; position, rotation and scale are then relative to it.
     parent: Object?,
     -- Adds a rigid body: a type name, `true` (dynamic) or a spec table.
@@ -194,6 +197,8 @@ type SpawnProps = {
     normal_map: (Texture | string | false)?,
     -- Occlusion / roughness / metallic map: a texture or an image path; `false` removes it.
     orm_map: (Texture | string | false)?,
+    -- Where the surface glows (times `emissive`): a texture or an image path; `false` removes it.
+    emissive_map: (Texture | string | false)?,
     -- spawn(model, { node = "name" }): only that node of a model (and its children), moved to the origin in X / Z
     node: string?,
     -- Level-of-detail meshes: `{ distance, mesh }` pairs.
@@ -270,10 +275,16 @@ declare extern type Material with
     roughness: number
     emissive: Color
     normal_map: Texture?
+    orm_map: Texture?
+    emissive_map: Texture?
+    alpha_cutoff: number
     function with_metallic(self, metallic: number): Material
     function with_roughness(self, roughness: number): Material
     function with_emissive(self, color: ColorLike): Material
     function with_normal_map(self, texture: (Texture | string)?): Material
+    function with_orm_map(self, texture: (Texture | string)?): Material
+    function with_emissive_map(self, texture: (Texture | string)?): Material
+    function with_alpha_cutoff(self, cutoff: number): Material
     function with_shader(self, shader: Shader?): Material
     function with_data(self, a: number, b: number?, c: number?, d: number?): Material
 end
@@ -445,6 +456,11 @@ declare extern type Object with
     -- Packed surface data (used when `pbr` is on): R = ambient occlusion, G = roughness, B = metallic; each is
     -- multiplied with `roughness` / `metallic`. Like the normal map it holds data, not colors.
     orm_map: Texture?
+    -- Where the surface emits light: multiplied with `emissive` (so set `emissive` too, usually white). Colors.
+    emissive_map: Texture?
+    -- Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.
+    -- Range 0 to 1. Default 0.3.
+    alpha_cutoff: number
     -- Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
     -- Greater than 0.
     mass: number

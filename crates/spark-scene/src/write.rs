@@ -18,7 +18,8 @@
 
 use spark_core::MeshSource;
 use spark_core::doc::{
-    Environment, FileKind, FileNode, RESERVED_COMPONENTS, SceneFile, component_rank, mesh_from_value, normalize_component, round_degrees,
+    Environment, FileKind, FileNode, RESERVED_COMPONENTS, SceneFile, asset_path, component_rank, mesh_from_value, normalize_component,
+    round_degrees,
 };
 use spark_core::registry::registry;
 use spark_core::{Fog, Sky, Sun};
@@ -84,14 +85,14 @@ impl Writer {
         }
         self.table(&format!("[{}]", file.kind.header()), &header);
         if file.kind == FileKind::Scene {
-            self.environment(&file.environment);
+            self.environment(&file.environment, file.sky_cubemap.as_deref());
         }
         for n in &file.nodes {
             self.node(n);
         }
     }
 
-    fn environment(&mut self, env: &Environment) {
+    fn environment(&mut self, env: &Environment, cubemap: Option<&str>) {
         let def = Environment::default();
         let mut lines = Vec::new();
         let color = |c: spark_core::Color| color_text([c.r, c.g, c.b, c.a]);
@@ -113,13 +114,13 @@ impl Writer {
         }
         if let Some(sky) = &env.sky {
             if sky.cubemap.is_some() {
-                self.issue(
-                    None,
-                    "environment.sky",
-                    "`cubemap` is a runtime handle (no scene-file form until assets have paths); it was left out",
-                );
+                self.issue(None, "environment.sky", "`cubemap` was made by code (not loaded from a file) and has no path; it was left out");
             }
-            self.table("[environment.sky]", &struct_lines(Sky::type_info().fields, &pairs(sky.to_value())));
+            let mut lines = struct_lines(Sky::type_info().fields, &pairs(sky.to_value()));
+            if let Some(c) = cubemap {
+                lines.push(format!("cubemap = {}", quote(c)));
+            }
+            self.table("[environment.sky]", &lines);
         }
     }
 
@@ -184,17 +185,14 @@ impl Writer {
             let mut gone = Vec::new();
             p.retain(|(k, val)| {
                 let transient = ty.field(k).is_some_and(|f| f.flags.contains(FieldFlags::TRANSIENT));
-                if transient && matches!(val, Value::Asset(_)) {
+                let path = asset_path(val).is_some();
+                if transient && !path && matches!(val, Value::Asset(_)) {
                     gone.push(k.clone());
                 }
-                !transient
+                !transient || path
             });
             for k in gone {
-                self.issue(
-                    Some(n),
-                    name,
-                    format!("`{k}` is a runtime handle (no scene-file form until assets have paths); it was left out"),
-                );
+                self.issue(Some(n), name, format!("`{k}` was made by code (not loaded from a file) and has no path; it was left out"));
             }
         }
         let v = match normalize_component(name, &v) {
@@ -276,7 +274,8 @@ fn struct_lines(fields: &[FieldInfo], p: &[(String, Value)]) -> Vec<String> {
 /// The text of one field's value, `None` when it is not written (missing, runtime-only, default).
 fn field_text(f: &FieldInfo, p: &[(String, Value)]) -> Option<String> {
     if f.flags.contains(FieldFlags::TRANSIENT) {
-        return None;
+        // An asset with a project path is data; a runtime handle or state is not.
+        return p.iter().find(|(k, _)| k == f.name).and_then(|(_, v)| asset_path(v)).map(quote);
     }
     let v = &p.iter().find(|(k, _)| k == f.name)?.1;
     if canon(f.unit, v) == canon(f.unit, &(f.default)()) {
@@ -397,7 +396,7 @@ fn override_text(k: &str, v: &Value) -> Result<String, String> {
 fn field_override(fields: &'static [FieldInfo], name: &str, v: &Value) -> Result<String, String> {
     let f = fields.iter().find(|f| f.name == name).ok_or_else(|| format!("no field `{name}`"))?;
     if f.flags.contains(FieldFlags::TRANSIENT) {
-        return Err(format!("`{name}` is runtime state"));
+        return asset_path(v).map(quote).ok_or_else(|| format!("`{name}` is runtime state"));
     }
     encode(&f.ty, f.unit, v).ok_or_else(|| format!("no value for `{name}`"))
 }

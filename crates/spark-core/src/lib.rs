@@ -59,7 +59,7 @@ pub use events::{EventBus, ListenerId};
 pub use game::{Game, run_frame};
 pub use history::{Entry, History};
 pub use input::{Gamepad, Input, Key, MouseButton, PadAxis, PadButton};
-pub use material::Material;
+pub use material::{MATERIAL_ASSETS, Material};
 pub use math::look_rotation;
 pub use mesh::{Aabb, MeshData, ShapeHint, SurfaceOpts, Vertex};
 pub use mesh_source::MeshSource;

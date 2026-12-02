@@ -113,7 +113,10 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
     let mut stack: Vec<(usize, ObjectId)> = match only {
         None => model.roots.iter().rev().map(|&n| (n, root)).collect(),
         Some(name) => {
-            let ni = model.nodes.iter().position(|n| n.name == name)?;
+            let Some(ni) = model.nodes.iter().position(|n| n.name == name) else {
+                world.scene.destroy(root);
+                return None;
+            };
             only_node = Some(ni);
             let mut chain = Vec::new();
             let mut c = model.nodes[ni].parent;
@@ -422,9 +425,9 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
                 }
             }
             let pos = m * Vec4::new(v.position[0], v.position[1], v.position[2], 1.0);
-            let nrm = m * Vec4::new(v.normal[0], v.normal[1], v.normal[2], 0.0);
+            let nrm = normal_transform(&m) * Vec3::from_array(v.normal);
             v.position = pos.truncate().to_array();
-            v.normal = nrm.truncate().normalize_or(Vec3::Y).to_array();
+            v.normal = nrm.normalize_or(Vec3::Y).to_array();
         }
         jobs.push((p.object, p.mesh, vertices));
     }
@@ -440,7 +443,36 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
     }
 }
 
+/// Matrix for normals: the cofactor matrix (inverse transpose times the determinant), which stays right under uneven
+/// scale and needs no division (a flattened bone does not give NaN).
+fn normal_transform(m: &Mat4) -> glam::Mat3 {
+    let (x, y, z) = (m.x_axis.truncate(), m.y_axis.truncate(), m.z_axis.truncate());
+    let c = glam::Mat3::from_cols(y.cross(z), z.cross(x), x.cross(y));
+    // A mirrored bone turns the normal around with the surface.
+    if x.cross(y).dot(z) < 0.0 { -c } else { c }
+}
+
 fn nlerp(a: Quat, b: Quat, k: f32) -> Quat {
     let b = if a.dot(b) < 0.0 { -b } else { b };
     a.lerp(b, k).normalize()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normals_stay_perpendicular_under_uneven_scale() {
+        for scale in [Vec3::new(4.0, 1.0, 1.0), Vec3::new(1.0, 0.2, 3.0), Vec3::new(-2.0, 1.0, 1.0)] {
+            let m = Mat4::from_scale_rotation_translation(scale, Quat::from_rotation_y(0.7), Vec3::ONE);
+            // A slope: its normal is perpendicular to its direction.
+            let (dir, normal) = (Vec3::new(1.0, 1.0, 0.0), Vec3::new(-1.0, 1.0, 0.0));
+            let n = (normal_transform(&m) * normal).normalize();
+            assert!(n.dot(m.transform_vector3(dir).normalize()).abs() < 1e-5, "{scale}: {n}");
+            // It still points out of the surface.
+            assert!(n.dot(m.transform_vector3(normal)) > 0.0, "{scale}: {n}");
+        }
+        let flat = Mat4::from_scale(Vec3::new(1.0, 0.0, 1.0));
+        assert!((normal_transform(&flat) * Vec3::Y).is_finite());
+    }
 }

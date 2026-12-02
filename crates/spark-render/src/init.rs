@@ -144,7 +144,7 @@ impl Renderer {
         let texture_layout = bind_group_layout(
             &device,
             "spark texture",
-            &[texture_entry(0, fs), sampler_entry(1, fs), texture_entry(2, fs), texture_entry(3, fs)],
+            &[texture_entry(0, fs), sampler_entry(1, fs), texture_entry(2, fs), texture_entry(3, fs), texture_entry(4, fs)],
         );
         let shader_layout = bind_group_layout(
             &device,
@@ -335,7 +335,7 @@ impl Renderer {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: COLOR_FORMAT,
+                    format: DATA_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 },
@@ -353,7 +353,7 @@ impl Renderer {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: COLOR_FORMAT,
+                    format: DATA_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 },
@@ -361,7 +361,7 @@ impl Renderer {
                 &[255, 255, 255, 255],
             )
             .create_view(&Default::default());
-        let flat_normal = crate::resources::FlatMaps { normal: flat_normal, orm: flat_orm };
+        let flat_normal = crate::resources::FlatMaps { normal: flat_normal, white: flat_orm.clone(), orm: flat_orm };
         let white = upload_texture(
             &device,
             &queue,
@@ -496,6 +496,7 @@ impl Renderer {
             white,
             flat_normal,
             normal_mapped_groups: HashMap::new(),
+            data_textures: HashMap::new(),
             assets_generation: u64::MAX,
             mesh_edits: 0,
             candidates: Vec::new(),

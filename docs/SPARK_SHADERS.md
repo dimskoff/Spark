@@ -83,9 +83,11 @@ struct Fragment {
     spark_instance: u32,   // engine-managed (instanced drawing): leave it alone
 }
 object.model, object.normal_matrix, object.color (linear), object.data, object.info (tiling x, tiling y, unlit 0/1, pbr 0/1)
-object.pbr (metallic, roughness, has normal map 0/1, -), object.emissive (linear rgb)
+object.pbr (metallic, roughness, has normal map 0/1, maps 1 = orm | 2 = emissive), object.emissive (linear rgb, a = alpha cutoff)
 base_texture, base_sampler                 // material texture (white if none), sampled with graphics.filter
-normal_texture                             // material normal map (flat if none), sampled with base_sampler
+normal_texture                             // material normal map (flat if none), sampled with base_sampler; linear data
+orm_texture                                // occlusion, roughness, metallic (white if none); linear data
+emissive_texture                           // material emissive map (white if none)
 // `object` is the object being drawn. Objects with the same mesh / material state are drawn in one
 // instanced draw call; that is invisible to shaders (always use `default_vertex` or start from
 // `var f: Fragment;` / `var f = default_vertex(v);` and return `f`, the engine fills spark_instance).

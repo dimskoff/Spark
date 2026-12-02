@@ -113,6 +113,7 @@ pub(crate) struct Candidate {
     pub(crate) texture: Option<usize>,
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
+    pub(crate) emissive_map: Option<usize>,
     /// View-space distance (transparent sorting).
     pub(crate) depth: f32,
     pub(crate) in_view: bool,
@@ -133,6 +134,7 @@ pub(crate) struct Batch3 {
     pub(crate) texture: Option<usize>,
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
+    pub(crate) emissive_map: Option<usize>,
     /// Byte offset of the batch's first object (dynamic uniform offset).
     pub(crate) offset: u32,
     pub(crate) count: u32,
@@ -163,4 +165,22 @@ pub(crate) type SurfaceFactory = Box<dyn Fn(&wgpu::Instance) -> Option<wgpu::Sur
 pub(crate) struct FlatMaps {
     pub(crate) normal: wgpu::TextureView,
     pub(crate) orm: wgpu::TextureView,
+    pub(crate) white: wgpu::TextureView,
+}
+
+/// What a texture means to a material: decides its format and how its mips are made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MapRole {
+    /// Tangent-space normals: mips are averaged as vectors and normalized.
+    Normal,
+    /// Independent numbers per channel.
+    Data,
+}
+
+impl Batch3 {
+    /// Key of the bind group for this batch's maps; `None` = the plain texture group is enough.
+    pub(crate) fn maps(&self, nearest: bool) -> Option<crate::renderer::MaterialMapsKey> {
+        let any = self.normal_map.is_some() || self.orm_map.is_some() || self.emissive_map.is_some();
+        any.then_some((self.texture, self.normal_map, self.orm_map, self.emissive_map, nearest))
+    }
 }

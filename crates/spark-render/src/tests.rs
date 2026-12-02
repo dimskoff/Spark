@@ -417,3 +417,60 @@ fn reloads_keep_unchanged_textures_on_the_gpu() {
     assert!(uploads.windows(2).all(|w| w[1] == w[0] + 1), "{uploads:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Normal and ORM maps are numbers: their mips are plain averages (normals renormalized), not sRGB blends.
+#[test]
+fn data_mips_are_linear() {
+    let px = |a: [u8; 4], b: [u8; 4]| spark_core::ImageData::new(2, 2, [a, b, a, b].concat());
+    let (levels, data) = crate::assets::data_mips(&px([0, 0, 0, 255], [255, 100, 50, 255]), crate::resources::MapRole::Data);
+    assert_eq!((levels, &data[16..20]), (2, &[128u8, 50, 25, 255][..]));
+    // Two normals tilted to opposite sides average to straight up, at full length.
+    let (_, data) = crate::assets::data_mips(&px([218, 128, 218, 255], [38, 128, 218, 255]), crate::resources::MapRole::Normal);
+    let n: Vec<f32> = data[16..19].iter().map(|b| f32::from(*b) / 255.0 * 2.0 - 1.0).collect();
+    assert!(n[0].abs() < 0.02 && n[1].abs() < 0.02 && n[2] > 0.98, "{n:?}");
+}
+
+/// A material's maps reach the shader with the right meaning: an ORM value is what the image says (no sRGB curve), the
+/// emissive map masks the glow.
+#[test]
+fn material_maps_are_sampled_as_they_are() {
+    let _gpu = gpu_guard();
+    let mut r = match Renderer::new_headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let half = |c: [u8; 4]| spark_core::ImageData::new(2, 2, [c, c, c, c].concat());
+    let mut shot = |orm: Option<[u8; 4]>, emissive: Option<[u8; 4]>| {
+        let mut world = World::default();
+        world.scene.background = Color::BLACK;
+        world.scene.sun.intensity = 0.0;
+        world.scene.ambient = Color::rgb(0.5, 0.5, 0.5);
+        let cube = world.add_mesh(MeshData::cube(2.0));
+        let mut m = Material::pbr(Color::WHITE, 0.0, 1.0);
+        m.orm_map = orm.map(|c| world.assets.add_texture(half(c)));
+        m.emissive_map = emissive.map(|c| world.assets.add_texture(half(c)));
+        if emissive.is_some() {
+            m.color = Color::BLACK;
+            m.emissive = Color::WHITE;
+        }
+        world.spawn(cube, m);
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        // The same renderer draws unrelated worlds: none of their assets are the same.
+        world.assets.clear_generation_for_tests();
+        r.screenshot(&world).expect("screenshot").pixel(32, 32)
+    };
+    let plain = shot(None, None)[0];
+    let full = shot(Some([255, 255, 0, 255]), None)[0];
+    assert!(plain.abs_diff(full) <= 2, "white occlusion changes nothing: {plain} {full}");
+    // Occlusion 188 / 255 = 0.737 in linear light; read through the sRGB curve it would be 0.5.
+    let dim = shot(Some([188, 255, 0, 255]), None)[0];
+    let linear = |v: u8| (f32::from(v) / 255.0).powf(2.2);
+    let ratio = linear(dim) / linear(full);
+    assert!((ratio - 0.737).abs() < 0.06, "occlusion came out as {ratio}");
+    let glow = shot(None, Some([255, 0, 0, 255]));
+    assert!(glow[0] > 200 && glow[1] < 60, "{glow:?}");
+}

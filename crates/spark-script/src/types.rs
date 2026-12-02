@@ -168,6 +168,10 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 let t = to_normal_map(w, &v, &what)?;
                 w.scene.get_mut(id).ok_or_else(dead)?.material.orm_map = t;
             }
+            "emissive_map" => {
+                let t = to_normal_map(w, &v, &what)?;
+                w.scene.get_mut(id).ok_or_else(dead)?.material.emissive_map = t;
+            }
             _ => {
                 let o = w.scene.get_mut(id).ok_or_else(dead)?;
                 // name, position, rotation, scale, visible and the material fields: the registry accessors.
@@ -279,6 +283,15 @@ impl UserData for Obj {
             with(lua, |w| {
                 let t = to_normal_map(w, &v, "orm_map")?;
                 w.scene.get_mut(id).ok_or_else(dead)?.material.orm_map = t;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("emissive_map", |lua, this| read(lua, this.0, |_, o| o.material.emissive_map.map(LuaTexture)));
+        f.add_field_method_set("emissive_map", |lua, this, v: Value| {
+            let id = this.0;
+            with(lua, |w| {
+                let t = to_normal_map(w, &v, "emissive_map")?;
+                w.scene.get_mut(id).ok_or_else(dead)?.material.emissive_map = t;
                 Ok(())
             })
         });
@@ -504,6 +517,8 @@ impl UserData for LuaMaterial {
         f.add_field_method_get("emissive", |_, this| Ok(LuaColor(this.0.emissive)));
         f.add_field_method_get("normal_map", |_, this| Ok(this.0.normal_map.map(LuaTexture)));
         f.add_field_method_get("orm_map", |_, this| Ok(this.0.orm_map.map(LuaTexture)));
+        f.add_field_method_get("emissive_map", |_, this| Ok(this.0.emissive_map.map(LuaTexture)));
+        f.add_field_method_get("alpha_cutoff", |_, this| Ok(this.0.alpha_cutoff));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("tiling", |_, this, (Num(x), ONum(y)): (Num, ONum)| Ok(LuaMaterial(this.0.with_tiling(x, y.unwrap_or(x)))));
@@ -526,6 +541,15 @@ impl UserData for LuaMaterial {
         m.add_method("with_orm_map", |lua, this, v: Value| {
             let t = with(lua, |w| to_normal_map(w, &v, "with_orm_map"))?;
             Ok(LuaMaterial(this.0.with_orm_map(t)))
+        });
+        m.add_method("with_emissive_map", |lua, this, v: Value| {
+            let t = with(lua, |w| to_normal_map(w, &v, "with_emissive_map"))?;
+            Ok(LuaMaterial(this.0.with_emissive_map(t)))
+        });
+        m.add_method("with_alpha_cutoff", |_, this, Num(v): Num| {
+            let mut m = this.0;
+            m.alpha_cutoff = v.clamp(0.0, 1.0);
+            Ok(LuaMaterial(m))
         });
         m.add_method("with_shader", |_, this, s: Value| Ok(LuaMaterial(this.0.with_shader(crate::shader::to_shader(&s, "with_shader")?))));
         m.add_method("with_data", |_, this, v: mlua::Variadic<Value>| Ok(LuaMaterial(this.0.with_data(to_data(&v, "with_data")?))));

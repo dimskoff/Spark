@@ -33,6 +33,7 @@ use spark_reflect::{FieldFlags, FieldType, Reflect, ReflectEnum, ReflectError, T
 
 use crate::color::Color;
 use crate::command::{Command, CommandError, MeshDoc, MeshState, NodeDoc, SceneDoc};
+use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh_source::MeshSource;
 use crate::node_id::NodeId;
 use crate::registry::registry;
@@ -245,13 +246,15 @@ pub struct SceneFile {
     pub comment: Vec<String>,
     /// Scenes only; a prefab has none.
     pub environment: Environment,
+    /// The cubemap of the sky, by path (`[environment.sky] cubemap = "assets/sky.png"`).
+    pub sky_cubemap: Option<String>,
     /// Depth-first pre-order (parent before children); siblings keep their order.
     pub nodes: Vec<FileNode>,
 }
 
 impl SceneFile {
     pub fn new(kind: FileKind) -> Self {
-        Self { kind, name: String::new(), comment: Vec::new(), environment: Environment::default(), nodes: Vec::new() }
+        Self { kind, name: String::new(), comment: Vec::new(), environment: Environment::default(), sky_cubemap: None, nodes: Vec::new() }
     }
 
     pub fn node(&self, id: &NodeId) -> Option<&FileNode> {
@@ -385,6 +388,77 @@ impl fmt::Display for ComponentError {
 
 impl std::error::Error for ComponentError {}
 
+/// The project path an asset value names; `None` for a runtime handle (`runtime:texture/3`) and for anything else.
+pub fn asset_path(v: &Value) -> Option<&str> {
+    match v {
+        Value::Asset(s) if !s.is_empty() && !s.starts_with("runtime:") => Some(s),
+        _ => None,
+    }
+}
+
+/// Takes the assets given as paths ([`MATERIAL_ASSETS`]) out of a material value: the typed [`Material`] holds handles.
+/// A plain string counts as a path.
+fn take_material_paths(v: &mut Value) -> Vec<(&'static str, String)> {
+    let Value::Map(pairs) = v else { return Vec::new() };
+    let mut out = Vec::new();
+    pairs.retain(|(k, val)| {
+        let Some(field) = MATERIAL_ASSETS.iter().find(|f| *f == k) else { return true };
+        let path = match val {
+            Value::Str(s) if !s.is_empty() => Some(s.as_str()),
+            other => asset_path(other),
+        };
+        if let Some(p) = path {
+            out.push((*field, p.to_string()));
+        }
+        path.is_none()
+    });
+    out
+}
+
+impl World {
+    /// Sets one asset field of a material ([`MATERIAL_ASSETS`]) from a project path, loading the file. `None` clears it.
+    pub fn set_material_asset(&mut self, material: &mut Material, field: &str, path: Option<&str>) -> Result<(), String> {
+        if field == "shader" {
+            material.shader = path.map(|p| self.assets.load_shader(p)).transpose()?;
+            return Ok(());
+        }
+        let texture = path.map(|p| self.assets.load_texture(p)).transpose()?;
+        match field {
+            "texture" => material.texture = texture,
+            "normal_map" => material.normal_map = texture,
+            "orm_map" => material.orm_map = texture,
+            "emissive_map" => material.emissive_map = texture,
+            other => return Err(format!("a material has no asset field '{other}'")),
+        }
+        Ok(())
+    }
+
+    /// The project path of one asset field of a material; `None` when it is empty or was made by code.
+    pub fn material_asset(&self, material: &Material, field: &str) -> Option<String> {
+        match field {
+            "shader" => material.shader.and_then(|s| self.assets.shader_path(s)),
+            "texture" => material.texture.and_then(|t| self.assets.texture_path(t)),
+            "normal_map" => material.normal_map.and_then(|t| self.assets.texture_path(t)),
+            "orm_map" => material.orm_map.and_then(|t| self.assets.texture_path(t)),
+            "emissive_map" => material.emissive_map.and_then(|t| self.assets.texture_path(t)),
+            _ => None,
+        }
+    }
+
+    /// A material as a document holds it: assets as project paths where they have one.
+    pub fn material_value(&self, material: &Material) -> Value {
+        let mut v = material.to_value();
+        if let Value::Map(pairs) = &mut v {
+            for (k, val) in pairs.iter_mut().filter(|(k, _)| MATERIAL_ASSETS.contains(&k.as_str())) {
+                if let Some(p) = self.material_asset(material, k) {
+                    *val = Value::Asset(p);
+                }
+            }
+        }
+        v
+    }
+}
+
 /// Removes the runtime-only fields (`transient`) of a component value. With `keep_handles` a handle that is set
 /// (an `Asset` value, e.g. `runtime:texture/3`) stays, so that a save can report it.
 pub fn strip_transient(info: &TypeInfo, v: Value, keep_handles: bool) -> Value {
@@ -394,7 +468,7 @@ pub fn strip_transient(info: &TypeInfo, v: Value, keep_handles: bool) -> Value {
                 .into_iter()
                 .filter(|(k, val)| {
                     let transient = info.field(k).is_some_and(|f| f.flags.contains(FieldFlags::TRANSIENT));
-                    !transient || (keep_handles && matches!(val, Value::Asset(_)))
+                    !transient || asset_path(val).is_some() || (keep_handles && matches!(val, Value::Asset(_)))
                 })
                 .collect(),
         ),
@@ -532,10 +606,16 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
         return Ok(mesh_to_value(&source, &lod));
     }
     let mut o = Object::empty();
-    let res = if info.required { (info.set)(&mut o, "", v.clone()) } else { (info.add)(&mut o, Some(v)) };
+    let mut v = v.clone();
+    let paths = if name == "material" { take_material_paths(&mut v) } else { Vec::new() };
+    let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
     res.map_err(ComponentError::Invalid)?;
     let full = (info.get)(&o).expect("the component was just stored");
-    Ok(round_angles(info.info(), strip_transient(info.info(), full, false)))
+    let mut out = strip_transient(info.info(), full, false);
+    if let Value::Map(pairs) = &mut out {
+        pairs.extend(paths.into_iter().map(|(k, p)| (k.to_string(), Value::Asset(p))));
+    }
+    Ok(round_angles(info.info(), out))
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -547,6 +627,11 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
 pub fn capture(world: &mut World) -> SceneFile {
     let mut file = SceneFile::new(FileKind::Scene);
     file.environment = Environment::of(&world.scene);
+    file.sky_cubemap = world.scene.sky.and_then(|s| s.cubemap).and_then(|c| world.assets.cubemap_path(c));
+    // A handle that has a path is the path.
+    if let (Some(_), Some(sky)) = (&file.sky_cubemap, &mut file.environment.sky) {
+        sky.cubemap = None;
+    }
     // Live prefab instances: world node id -> (instance root, node in the prefab), and the path of each root.
     let mut member_of: HashMap<NodeId, PrefabMember> = HashMap::new();
     let mut prefab_path: HashMap<NodeId, String> = HashMap::new();
@@ -579,6 +664,7 @@ pub fn capture(world: &mut World) -> SceneFile {
                     node.components.push(("mesh".into(), mesh_to_value(&ms.mesh.source, &lod)));
                 }
             } else if let Some(v) = (c.get)(&obj) {
+                let v = if c.name == "material" { world.material_value(&obj.material) } else { v };
                 let v = if RESERVED_COMPONENTS.contains(&c.name) { v } else { round_angles(c.info(), strip_transient(c.info(), v, true)) };
                 node.components.push((c.name.to_string(), v));
             }
@@ -645,10 +731,19 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
     if let Some(issue) = doc.check_structure().into_iter().next() {
         return Err(InstantiateError::Structure(issue.error));
     }
+    let cubemap = match &doc.sky_cubemap {
+        Some(p) => Some(
+            world
+                .assets
+                .load_cubemap(p)
+                .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("environment.sky.cubemap: {e}"))))?,
+        ),
+        None => None,
+    };
     let mut warnings = Vec::new();
     let mut docs: Vec<Option<NodeDoc>> = Vec::with_capacity(doc.nodes.len());
     for n in &doc.nodes {
-        docs.push(Some(node_doc(n, &mut warnings)?));
+        docs.push(Some(node_doc(n, world, &mut warnings)?));
     }
     // Tree shape: children lists in file order.
     let index: HashMap<&NodeId, usize> = doc.nodes.iter().enumerate().map(|(i, n)| (&n.id, i)).collect();
@@ -684,6 +779,9 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
     let applied = world.apply(&Command::Batch(steps)).map_err(InstantiateError::Spawn)?;
     if doc.kind == FileKind::Scene {
         doc.environment.apply_to(&mut world.scene);
+        if let (Some(c), Some(sky)) = (cubemap, &mut world.scene.sky) {
+            sky.cubemap = Some(c);
+        }
     }
     // Expanded prefab instances are remembered, so that a save can write them as instances again.
     for n in &doc.nodes {
@@ -701,7 +799,7 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
     Ok(Instantiated { roots: root_ids, count: doc.nodes.len(), warnings, undo: applied.inverse })
 }
 
-fn node_doc(n: &FileNode, warnings: &mut Vec<String>) -> Result<NodeDoc, InstantiateError> {
+fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Result<NodeDoc, InstantiateError> {
     let fail = |component: &str, error: ComponentError| InstantiateError::Component {
         node: n.id.clone(),
         component: component.to_string(),
@@ -726,8 +824,17 @@ fn node_doc(n: &FileNode, warnings: &mut Vec<String>) -> Result<NodeDoc, Instant
             });
             continue;
         }
-        let res = if info.required { (info.set)(&mut o, "", v.clone()) } else { (info.add)(&mut o, Some(v)) };
+        let mut v = v.clone();
+        let paths = if name == "material" { take_material_paths(&mut v) } else { Vec::new() };
+        let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
         res.map_err(|e| fail(name, ComponentError::Invalid(e)))?;
+        for (field, path) in paths {
+            let mut m = o.material;
+            world
+                .set_material_asset(&mut m, field, Some(&path))
+                .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("node '{}', material.{field}: {e}", n.id))))?;
+            o.material = m;
+        }
     }
     d.transform = o.transform;
     d.material = o.material;
@@ -982,5 +1089,46 @@ mod tests {
         w.scene.camera.fov = 20.0;
         assert!(!w.scene.sync_camera_to_node());
         assert!(w.scene.get_mut(a).unwrap().camera().is_none());
+    }
+
+    #[test]
+    fn materials_keep_their_files() {
+        let dir = std::env::temp_dir().join(format!("spark-doc-materials-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::ImageData::solid(Color::RED).save_png(&dir.join("tex/a.png")).unwrap();
+        crate::ImageData::solid(Color::BLUE).save_png(&dir.join("tex/b.png")).unwrap();
+        let world = || {
+            let mut w = World::new();
+            w.assets.root = dir.clone();
+            w.assets.confine = true;
+            w
+        };
+        let mut w = world();
+        let o = w.spawn_empty();
+        let id = w.node_id(o).unwrap();
+        let set = |w: &mut World, field: &str, v: Value| {
+            w.apply(&Command::SetProperty { node: id.clone(), path: format!("material.{field}"), value: v })
+        };
+        let undo = set(&mut w, "texture", Value::Str("tex/a.png".into())).unwrap().inverse;
+        set(&mut w, "orm_map", Value::Asset("tex/b.png".into())).unwrap();
+        assert!(set(&mut w, "texture", Value::Str("tex/none.png".into())).unwrap_err().to_string().contains("none.png"));
+        assert!(set(&mut w, "texture", Value::Int(3)).is_err());
+        let doc = capture(&mut w);
+        let m = doc.nodes[0].component("material").unwrap();
+        assert_eq!(m.field("texture"), Some(&Value::Asset("tex/a.png".into())));
+        assert_eq!(normalize_component("material", m).unwrap().field("orm_map"), Some(&Value::Asset("tex/b.png".into())));
+        let mut w2 = world();
+        instantiate(&doc, &mut w2).unwrap();
+        assert_eq!(capture(&mut w2), doc);
+        assert!(w2.scene.iter().next().unwrap().1.material.texture.is_some());
+        // Undo of the first texture: none again.
+        w.apply(&undo).unwrap();
+        assert!(w.scene[o].material.texture.is_none());
+        // A missing file is an error that names it, and nothing is created.
+        std::fs::remove_file(dir.join("tex/b.png")).unwrap();
+        let mut w3 = world();
+        let e = instantiate(&doc, &mut w3).unwrap_err().to_string();
+        assert!(e.contains("orm_map") && e.contains("b.png") && w3.scene.is_empty(), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

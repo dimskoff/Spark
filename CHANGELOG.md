@@ -41,7 +41,18 @@ read the entries below for your old version and the new one, fix the code, then 
 - **Unknown object fields are errors for reads too** (`cube.postion` -> "did you mean 'position'?"); before, reading one
   returned `nil`.
 
+- Normal and ORM maps are read as plain numbers with mips of their own kind (before: through the sRGB curve, with color mips):
+  distant PBR surfaces look rougher and less noisy than before.
+- glTF models: opaque materials ignore the alpha of their texture (as the format says); masked ones use their own cutoff.
+
 ### Fixes
+- **Materials survive saving:** textures, normal / ORM / emissive maps, shaders and the sky cubemap loaded from files are
+  written to `.scene` / `.prefab` as project paths (also textures inside a model: `"assets/robot.glb#2"`). The editor's
+  inspector picks them, accepts files dropped from the explorer, and `set material.texture` works in commands and MCP.
+- glTF: metallic-roughness, occlusion and emissive textures are imported; `emissive_map` and `alpha_cutoff` are new material
+  properties. Vertex colors, morph targets and second UV sets are named in a warning instead of being ignored silently.
+- Skinned models under uneven scale are lit correctly; `spawn(model, { node = "..." })` with an unknown node leaves no empty
+  object behind.
 - **Data loss:** Spark Editor's "Save all" (menu, Ctrl+Shift+S, close dialog) writes the scene too; a failed save keeps the
   editor, the project, the tab and the scene open and does not start run / check / build; a scene or script that changed on
   disk is never replaced without asking, and a renamed scene file keeps saving to its new place.
