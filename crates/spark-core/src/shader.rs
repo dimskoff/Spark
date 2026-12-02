@@ -52,6 +52,7 @@ pub enum ParamType {
 
 impl ParamType {
     /// Number of components.
+    #[allow(clippy::len_without_is_empty)] // a parameter type is never empty; len is the component count
     pub fn len(self) -> usize {
         match self {
             Self::F32 | Self::I32 | Self::U32 => 1,
@@ -171,12 +172,12 @@ fn defines_fn(code: &str, name: &str) -> bool {
     while let Some(i) = rest.find("fn") {
         let before_ok = i == 0 || !rest.as_bytes()[i - 1].is_ascii_alphanumeric() && rest.as_bytes()[i - 1] != b'_';
         let after = rest[i + 2..].trim_start();
-        if before_ok && rest[i + 2..].starts_with(char::is_whitespace) {
-            if let Some(tail) = after.strip_prefix(name) {
-                if tail.trim_start().starts_with('(') {
-                    return true;
-                }
-            }
+        if before_ok
+            && rest[i + 2..].starts_with(char::is_whitespace)
+            && let Some(tail) = after.strip_prefix(name)
+            && tail.trim_start().starts_with('(')
+        {
+            return true;
         }
         rest = &rest[i + 2..];
     }
@@ -185,10 +186,7 @@ fn defines_fn(code: &str, name: &str) -> bool {
 
 fn defines_struct(code: &str, name: &str) -> bool {
     let code = strip_comments(code);
-    code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .collect::<Vec<_>>()
-        .windows(2)
-        .any(|w| w[0] == "struct" && w[1] == name)
+    code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).collect::<Vec<_>>().windows(2).any(|w| w[0] == "struct" && w[1] == name)
         || code.contains(&format!("struct {name}{{"))
 }
 
@@ -309,11 +307,11 @@ impl ShaderData {
             v[i] = *x;
         }
         let at = p.offset as usize;
-        for i in 0..n {
+        for (i, x) in v.iter().take(n).enumerate() {
             let bytes = match p.ty {
-                ParamType::I32 => (v[i] as i32).to_le_bytes(),
-                ParamType::U32 => (v[i].max(0.0) as u32).to_le_bytes(),
-                _ => v[i].to_le_bytes(),
+                ParamType::I32 => (*x as i32).to_le_bytes(),
+                ParamType::U32 => (x.max(0.0) as u32).to_le_bytes(),
+                _ => x.to_le_bytes(),
             };
             self.values[at + i * 4..at + i * 4 + 4].copy_from_slice(&bytes);
         }
@@ -341,7 +339,7 @@ impl ShaderData {
 
 /// Compiler messages use box-drawing characters; game fonts may not have them.
 fn ascii(msg: String) -> String {
-    msg.replace("┌─", "-->").replace('│', "|").replace('─', "-").replace('·', "-").trim_end().to_string()
+    msg.replace("┌─", "-->").replace('│', "|").replace(['─', '·'], "-").trim_end().to_string()
 }
 
 /// Fields of `struct Params` (if the game declared one) and the uniform size.
@@ -411,8 +409,11 @@ pub const FILM_GRAIN_POST: &str = include_str!("shaders/postfx/film_grain.wgsl")
 /// Vignette (corner darkening).
 pub const VIGNETTE_POST: &str = include_str!("shaders/postfx/vignette.wgsl");
 
+/// Temporal antialiasing (needs the renderer's history image as `texture1`).
+pub const TAA_POST: &str = include_str!("shaders/postfx/taa.wgsl");
+
 /// All built-in post effect shader sources, indexed by [`PostFxKind`].
-pub const ALL_POSTFX: [(&str, &str); 10] = [
+pub const ALL_POSTFX: [(&str, &str); 11] = [
     ("spark tonemap", TONEMAP_POST),
     ("spark bloom", BLOOM_POST),
     ("spark ssao", SSAO_POST),
@@ -423,6 +424,7 @@ pub const ALL_POSTFX: [(&str, &str); 10] = [
     ("spark chromatic aberration", CHROMATIC_ABERRATION_POST),
     ("spark film grain", FILM_GRAIN_POST),
     ("spark vignette", VIGNETTE_POST),
+    ("spark taa", TAA_POST),
 ];
 
 /// Identifies a built-in post-processing effect.
@@ -438,13 +440,23 @@ pub enum PostFxKind {
     ChromaticAberration = 7,
     FilmGrain = 8,
     Vignette = 9,
+    Taa = 10,
 }
 
 impl PostFxKind {
-    pub const COUNT: usize = 10;
-    pub const ALL: [Self; 10] = [
-        Self::Tonemap, Self::Bloom, Self::Ssao, Self::MotionBlur, Self::Dof,
-        Self::ColorGrade, Self::Fxaa, Self::ChromaticAberration, Self::FilmGrain, Self::Vignette,
+    pub const COUNT: usize = 11;
+    pub const ALL: [Self; 11] = [
+        Self::Tonemap,
+        Self::Bloom,
+        Self::Ssao,
+        Self::MotionBlur,
+        Self::Dof,
+        Self::ColorGrade,
+        Self::Fxaa,
+        Self::ChromaticAberration,
+        Self::FilmGrain,
+        Self::Vignette,
+        Self::Taa,
     ];
 
     pub fn shader_source(self) -> &'static str {
@@ -494,7 +506,8 @@ mod tests {
 
     #[test]
     fn post_with_depth_and_errors_point_at_user_lines() {
-        let ok = "fn post(p: PostInput) -> vec4<f32> {\n  let d = linear_depth(p.uv);\n  return vec4<f32>(input_color(p.uv).rgb / d, 1.0);\n}\n";
+        let ok =
+            "fn post(p: PostInput) -> vec4<f32> {\n  let d = linear_depth(p.uv);\n  return vec4<f32>(input_color(p.uv).rgb / d, 1.0);\n}\n";
         assert_eq!(ShaderData::compile("fog.wgsl", ok).unwrap().kind, ShaderKind::Post);
         let bad = "fn post(p: PostInput) -> vec4<f32> {\n  return input_color(p.uv) * oops;\n}\n";
         let err = ShaderData::compile("bad.wgsl", bad).unwrap_err();

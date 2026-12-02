@@ -1,8 +1,6 @@
 //! Screenshots and frame capture: render into an offscreen target and read the pixels back.
 
-use spark_core::{
-    ImageData, World,
-};
+use spark_core::{ImageData, World};
 
 use crate::consts::*;
 use crate::gpu_util::*;
@@ -43,6 +41,28 @@ impl Renderer {
         self.last_stats = stats;
         self.capture = Some(capture);
         self.read_capture(encoder)
+    }
+
+    /// Draws the world off-screen and waits for the GPU: the time to prepare and record the frame, and the time from
+    /// submitting it until the GPU is done (benchmarks; no pixels are read back).
+    pub fn draw_timed(&mut self, world: &World) -> Result<(std::time::Duration, std::time::Duration), String> {
+        if self.is_device_lost() {
+            return Err("GPU device lost".into());
+        }
+        let start = std::time::Instant::now();
+        self.ensure_capture();
+        self.ensure_canvas_pipeline(COLOR_FORMAT);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark bench") });
+        let mut stats = self.draw_scene(&mut encoder, world);
+        let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
+        stats.post_passes = self.draw_post(&mut encoder, &capture.view, COLOR_FORMAT, world);
+        self.capture = Some(capture);
+        self.last_stats = stats;
+        let commands = encoder.finish();
+        let recorded = std::time::Instant::now();
+        self.queue.submit([commands]);
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU wait failed: {e}"))?;
+        Ok((recorded - start, recorded.elapsed()))
     }
 
     /// Submits `encoder` plus a copy of the capture target and reads the pixels back.

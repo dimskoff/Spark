@@ -3,10 +3,7 @@
 use std::collections::HashMap;
 
 use spark_core::material::BlendMode;
-use spark_core::{
-    Mat4,
-    ShaderKind, TextureFilter, Vec3, World,
-};
+use spark_core::{Mat4, ShaderKind, TextureFilter, Vec3, World};
 
 use crate::consts::*;
 use crate::culling::*;
@@ -16,6 +13,22 @@ use crate::renderer::*;
 use crate::resources::*;
 use crate::stats::*;
 use crate::uniforms::*;
+
+/// Moves the image by a part of a pixel (clip space).
+fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
+    let halton = |mut i: u64, base: u64| {
+        let (mut f, mut r) = (1.0, 0.0);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r - 0.5
+    };
+    let i = frame % 8 + 1;
+    let offset = Vec3::new(halton(i, 2) * 2.0 / size.0 as f32, halton(i, 3) * 2.0 / size.1 as f32, 0.0);
+    Mat4::from_translation(offset)
+}
 
 impl Renderer {
     pub(crate) fn draw_scene(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) -> FrameStats {
@@ -29,7 +42,10 @@ impl Renderer {
         let scene = &world.scene;
         let cam = &scene.camera;
         let aspect = self.width as f32 / self.height as f32;
-        let (view, proj) = (cam.view(), cam.render_projection(aspect));
+        let (view, plain_proj) = (cam.view(), cam.render_projection(aspect));
+        // Temporal antialiasing: a sub-pixel shift that changes every frame (Halton points).
+        let shift = if rs.postfx.taa { taa_shift(world.time.frame, internal) } else { Mat4::IDENTITY };
+        let proj = shift * plain_proj;
         let view_proj = proj * view;
         let planes = frustum_planes(&view_proj);
         let sun = scene.sun.color.to_linear();
@@ -84,15 +100,21 @@ impl Renderer {
         let max_dim = self.device.limits().max_texture_dimension_2d;
         let shadow_size = rs.shadow_size.clamp(256, max_dim.min(8192));
         let shadows = rs.shadows && si > 0.0 && rs.shadow_distance > 0.0;
-        if shadows && self.shadow.as_ref().is_none_or(|m| m.size != shadow_size) {
-            self.shadow = Some(shadow_map(&self.device, shadow_size));
+        let cascade_count = if shadows { rs.shadow_cascades.clamp(1, MAX_CASCADES as u32) } else { 1 };
+        if shadows && self.shadow.as_ref().is_none_or(|m| m.size != shadow_size || m.layers.len() as u32 != cascade_count) {
+            self.shadow = Some(shadow_map(&self.device, shadow_size, cascade_count));
+            self.frame_group_stale = true;
         } else if !shadows {
             self.shadow = None;
         }
         let sky = scene.sky;
         let sky_cube = sky.and_then(|s| s.cubemap).map(|c| c.0 as usize).filter(|&c| c < self.cubemaps.len());
-        let key = (self.shadow.as_ref().map(|m| m.size), sky_cube, self.light_shadow.as_ref().map(|m| m.size * 64 + m.layers.len() as u32));
-        if key != self.frame_group_key {
+        let key = (
+            self.shadow.as_ref().map(|m| m.size * 8 + m.layers.len() as u32),
+            sky_cube,
+            self.light_shadow.as_ref().map(|m| m.size * 64 + m.layers.len() as u32),
+        );
+        if key != self.frame_group_key || std::mem::take(&mut self.frame_group_stale) {
             let shadow_view = self.shadow.as_ref().map_or(&self.shadow_dummy.view, |m| &m.view);
             let sky_view = sky_cube.map_or(&self.sky_dummy.view, |c| &self.cubemaps[c].view);
             let light_shadow_view = self.light_shadow.as_ref().map_or(&self.light_shadow_dummy.view, |m| &m.view);
@@ -108,14 +130,21 @@ impl Renderer {
             );
             self.frame_group_key = key;
         }
-        let light_vp = if shadows { sun_view_proj(cam, scene.sun.direction, rs.shadow_distance, shadow_size) } else { Mat4::IDENTITY };
-        let texel_world = rs.shadow_distance / shadow_size as f32;
+        let cascades = if shadows {
+            sun_cascades(cam, aspect, scene.sun.direction, rs.shadow_distance, shadow_size, cascade_count as usize)
+        } else {
+            vec![(Mat4::IDENTITY, f32::MAX, 0.0)]
+        };
+        // (view-projection, end, texel) of cascade `i`; the last one stands for those that do not exist.
+        let cascade = |i: usize| cascades[i.min(cascades.len() - 1)];
+        let texel_world = cascades[0].2;
 
         let t = &world.time;
         // Only a new frame moves the history (a screenshot of the same frame keeps it).
         if self.camera_history.is_none_or(|(f, _)| f != t.frame) {
-            self.prev_view_proj = self.camera_history.map_or(view_proj, |(_, vp)| vp);
-            self.camera_history = Some((t.frame, view_proj));
+            let plain = plain_proj * view;
+            self.prev_view_proj = self.camera_history.map_or(plain, |(_, vp)| vp);
+            self.camera_history = Some((t.frame, plain));
         }
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
@@ -133,9 +162,10 @@ impl Renderer {
             fog,
             light_count: [light_count as u32, 0, 0, 0],
             lights,
-            shadow_view_proj: light_vp.to_cols_array_2d(),
+            shadow_view_proj: cascades[0].0.to_cols_array_2d(),
             shadow: [flag(shadows), 1.0 / shadow_size as f32, texel_world * 1.5, rs.shadow_distance],
-            prev_view_proj: self.prev_view_proj.to_cols_array_2d(),
+            // With the shift of this frame: the difference to `view_proj` is the motion alone.
+            prev_view_proj: (shift * self.prev_view_proj).to_cols_array_2d(),
             sky_top: sky.map_or([0.0; 4], |s| s.top.to_linear()),
             sky_bottom: sky.map_or([0.0; 4], |s| s.bottom.to_linear()),
             sky: match sky {
@@ -149,6 +179,10 @@ impl Renderer {
             },
             light_shadow_view_proj: light_vps,
             light_shadow: [flag(self.light_shadow.is_some()), 1.0 / light_size as f32, flag(rs.light_shadow_soft), 0.0],
+            shadow_cascades: std::array::from_fn(|i| cascade(i).0.to_cols_array_2d()),
+            shadow_splits: std::array::from_fn(|i| cascade(i).1),
+            shadow_offsets: std::array::from_fn(|i| cascade(i).2 * 1.5),
+            shadow_count: [cascades.len() as u32, 0, 0, 0],
         };
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         if !light_render.is_empty() {
@@ -160,7 +194,12 @@ impl Renderer {
             self.queue.write_buffer(&self.light_shadow_buffer, 0, &views);
         }
         if shadows {
-            self.queue.write_buffer(&self.shadow_buffer, 0, bytemuck::bytes_of(&light_vp.to_cols_array_2d()));
+            let stride = self.light_shadow_stride as usize;
+            let mut views = vec![0u8; stride * MAX_CASCADES];
+            for (i, c) in cascades.iter().enumerate() {
+                views[i * stride..i * stride + 64].copy_from_slice(bytemuck::bytes_of(&c.0.to_cols_array_2d()));
+            }
+            self.queue.write_buffer(&self.shadow_buffer, 0, &views);
         }
 
         // Candidates: everything visible in the camera or casting into the shadow map.
@@ -186,7 +225,14 @@ impl Renderer {
             let Some(Some(gpu_mesh)) = self.meshes.get(mesh) else { continue };
             let in_view = !outside_frustum(&(view_proj * model), &bounds);
             let transparent = m.is_transparent();
-            let caster = shadows && m.cast_shadow && !transparent && !outside_frustum(&(light_vp * model), &bounds);
+            let mut caster = 0u8;
+            if shadows && m.cast_shadow && !transparent {
+                for (i, c) in cascades.iter().enumerate() {
+                    if !outside_frustum(&(c.0 * model), &bounds) {
+                        caster |= 1 << i;
+                    }
+                }
+            }
             let scale = model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
             let radius = if bounds.is_empty() { 0.0 } else { (bounds.max - bounds.min).length() * 0.5 * scale };
             let light_caster = m.cast_shadow
@@ -194,7 +240,7 @@ impl Renderer {
                 && light_render.iter().any(|&(_, p, r)| center.distance_squared(p) < (r + radius) * (r + radius));
             if !in_view {
                 stats.culled += 1;
-                if !caster && !light_caster {
+                if caster == 0 && !light_caster {
                     continue;
                 }
             }
@@ -205,7 +251,10 @@ impl Renderer {
             } | if m.double_sided { VARIANT_DOUBLE_SIDED } else { 0 };
             let normal_map = m.normal_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
             let orm_map = m.orm_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+            let emissive_map = m.emissive_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
             let emissive = m.emissive.to_linear();
+            // Blended pixels are only skipped when invisible; opaque ones are cut out below the material's cutoff.
+            let cutoff = if transparent { 0.004 } else { m.alpha_cutoff };
             cands.push(Candidate {
                 id,
                 uniform: ObjectUniform {
@@ -214,8 +263,13 @@ impl Renderer {
                     color: m.color.to_linear(),
                     data: m.data,
                     info: [m.tiling.x, m.tiling.y, flag(m.unlit), flag(m.pbr)],
-                    pbr: [m.metallic, m.roughness, flag(normal_map.is_some()), flag(orm_map.is_some())],
-                    emissive: [emissive[0], emissive[1], emissive[2], 0.0],
+                    pbr: [
+                        m.metallic,
+                        m.roughness,
+                        flag(normal_map.is_some()),
+                        flag(orm_map.is_some()) + 2.0 * flag(emissive_map.is_some()),
+                    ],
+                    emissive: [emissive[0], emissive[1], emissive[2], cutoff],
                 },
                 shader: self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback),
                 variant,
@@ -223,6 +277,7 @@ impl Renderer {
                 texture: m.texture.map(|t| t.0 as usize).filter(|&t| t < self.textures.len()),
                 normal_map,
                 orm_map,
+                emissive_map,
                 depth: -view.transform_point3(center).z,
                 in_view,
                 caster,
@@ -261,14 +316,28 @@ impl Renderer {
         order.sort_by(|&a, &b| {
             let (a, b) = (&cands[a as usize], &cands[b as usize]);
             match (transparent(a), transparent(b)) {
-                (false, false) => (a.variant, a.shader, a.texture, a.normal_map, a.orm_map, a.mesh).cmp(&(b.variant, b.shader, b.texture, b.normal_map, b.orm_map, b.mesh)),
+                (false, false) => (a.variant, a.shader, a.texture, a.normal_map, a.orm_map, a.emissive_map, a.mesh).cmp(&(
+                    b.variant,
+                    b.shader,
+                    b.texture,
+                    b.normal_map,
+                    b.orm_map,
+                    b.emissive_map,
+                    b.mesh,
+                )),
                 (true, true) => b.depth.total_cmp(&a.depth),
                 (ta, tb) => ta.cmp(&tb),
             }
         });
         let scene_count = order.len();
-        order.extend((0..cands.len() as u32).filter(|&i| cands[i as usize].caster));
-        order[scene_count..].sort_by_key(|&i| cands[i as usize].mesh);
+        // One run of casters per cascade.
+        let mut cascade_ends = Vec::with_capacity(cascades.len());
+        for i in 0..cascades.len() {
+            let start = order.len();
+            order.extend((0..cands.len() as u32).filter(|&c| cands[c as usize].caster & (1 << i) != 0));
+            order[start..].sort_by_key(|&c| cands[c as usize].mesh);
+            cascade_ends.push(order.len());
+        }
         let sun_end = order.len();
         // One run of casters per light cube to render (objects whose bounding sphere reaches the light). The object
         // carrying the light (a bulb mesh around it) would black the whole cube out, so it never casts for its own.
@@ -298,12 +367,20 @@ impl Renderer {
         light_faces.clear();
         let align = self.object_align as usize;
         let mut owner = 0;
+        let mut cascade_batches = std::mem::take(&mut self.cascade_batches);
+        cascade_batches.clear();
+        cascade_batches.resize(cascades.len(), (0, 0));
+        let mut sun_owner = 0;
         for (slot, &ci) in order.iter().enumerate() {
             let c = &cands[ci as usize];
             let shadow_part = slot >= scene_count;
             let light_part = slot >= sun_end;
             while light_part && slot >= light_ends[owner] {
                 owner += 1;
+            }
+            let sun_part = shadow_part && !light_part;
+            while sun_part && slot >= cascade_ends[sun_owner] {
+                sun_owner += 1;
             }
             if !shadow_part {
                 stats.triangles += c.triangles;
@@ -316,11 +393,18 @@ impl Renderer {
                 &mut batches
             };
             let same = list.last().is_some_and(|b: &Batch3| {
-                (b.count as usize) < MAX_INSTANCES
+                // The first caster of a cascade starts a batch of its own.
+                !(sun_part && cascade_batches[sun_owner].1 == 0)
+                    && (b.count as usize) < MAX_INSTANCES
                     && b.mesh == c.mesh
                     && (!light_part || light_owner.last() == Some(&owner))
                     && (shadow_part
-                        || (b.shader == c.shader && b.variant == c.variant && b.texture == c.texture && b.normal_map == c.normal_map && b.orm_map == c.orm_map))
+                        || (b.shader == c.shader
+                            && b.variant == c.variant
+                            && b.texture == c.texture
+                            && b.normal_map == c.normal_map
+                            && b.orm_map == c.orm_map
+                            && b.emissive_map == c.emissive_map))
             });
             let faces = if light_part { cube_face_mask(c.center - light_render[owner].1, c.radius) } else { 0 };
             if same {
@@ -341,9 +425,15 @@ impl Renderer {
                     texture: c.texture,
                     normal_map: c.normal_map,
                     orm_map: c.orm_map,
+                    emissive_map: c.emissive_map,
                     offset: scratch.len() as u32,
                     count: 1,
                 });
+                if sun_part {
+                    let n = list.len();
+                    let r = &mut cascade_batches[sun_owner];
+                    *r = if r.0 == r.1 { (n - 1, n) } else { (r.0, n) };
+                }
             }
             scratch.extend_from_slice(bytemuck::bytes_of(&c.uniform));
         }
@@ -364,35 +454,50 @@ impl Renderer {
         }
         self.scratch = scratch;
 
-        self.draw_shadow_passes(encoder, shadows, &shadow_batches, &light_render, &light_batches, &light_owner, &light_faces);
+        self.draw_shadow_passes(
+            encoder,
+            shadows,
+            &shadow_batches,
+            &cascade_batches,
+            &light_render,
+            &light_batches,
+            &light_owner,
+            &light_faces,
+        );
 
         let nearest = rs.filter == TextureFilter::Nearest;
         for b in &batches {
-            if b.normal_map.is_some() || b.orm_map.is_some() {
-                let key = (b.texture, b.normal_map, b.orm_map, nearest);
-                if !self.normal_mapped_groups.contains_key(&key) {
-                    let base = b.texture.map_or(&self.white.view, |t| &self.textures[t].view);
-                    let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("spark normal-mapped material"),
-                        layout: &self.texture_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(base) },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&self.texture_samplers[if nearest { 0 } else { 1 }]),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: wgpu::BindingResource::TextureView(b.normal_map.map_or(&self.flat_normal.normal, |n| &self.textures[n].view)),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 3,
-                                resource: wgpu::BindingResource::TextureView(b.orm_map.map_or(&self.flat_normal.orm, |n| &self.textures[n].view)),
-                            },
-                        ],
-                    });
-                    self.normal_mapped_groups.insert(key, group);
-                }
+            let Some(key) = b.maps(nearest) else { continue };
+            if !self.normal_mapped_groups.contains_key(&key) {
+                self.ensure_data_texture(&world.assets, b.normal_map, MapRole::Normal);
+                self.ensure_data_texture(&world.assets, b.orm_map, MapRole::Data);
+                let data = |t: Option<usize>, role: MapRole| t.and_then(|t| self.data_textures.get(&(self.texture_uids[t], role)));
+                let base = b.texture.map_or(&self.white.view, |t| &self.textures[t].view);
+                let view = wgpu::BindingResource::TextureView;
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("spark mapped material"),
+                    layout: &self.texture_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: view(base) },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.texture_samplers[if nearest { 0 } else { 1 }]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: view(data(b.normal_map, MapRole::Normal).unwrap_or(&self.flat_normal.normal)),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: view(data(b.orm_map, MapRole::Data).unwrap_or(&self.flat_normal.orm)),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: view(b.emissive_map.map_or(&self.flat_normal.white, |t| &self.textures[t].view)),
+                        },
+                    ],
+                });
+                self.normal_mapped_groups.insert(key, group);
             }
         }
 
@@ -431,8 +536,7 @@ impl Renderer {
                 pass.set_pipeline(&self.sky_pipelines[&samples]); // ensure_sky_pipeline() above
                 pass.draw(0..3, 0..1);
             }
-            let (mut last_pipe, mut last_shader, mut last_mesh, mut last_texture) =
-                (None, None, usize::MAX, None::<(Option<usize>, Option<usize>, Option<usize>)>);
+            let (mut last_pipe, mut last_shader, mut last_mesh, mut last_texture) = (None, None, usize::MAX, None::<MaterialMapsKey>);
             for b in &batches {
                 if last_pipe != Some((b.shader, b.variant)) {
                     pass.set_pipeline(self.pipeline(b.shader, (self.scene_format, b.variant, samples)));
@@ -444,15 +548,17 @@ impl Renderer {
                 }
                 pass.set_bind_group(1, &self.object_bind_group, &[b.offset]);
                 let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
-                if last_texture != Some((b.texture, b.normal_map, b.orm_map)) {
-                    let group = if b.normal_map.is_some() || b.orm_map.is_some() {
-                        &self.normal_mapped_groups[&(b.texture, b.normal_map, b.orm_map, nearest)] // created above
-                    } else {
-                        let tex = b.texture.map(|t| &self.textures[t]).unwrap_or(&self.white);
-                        if nearest { &tex.nearest } else { &tex.linear }
+                let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, nearest);
+                if last_texture != Some(textures) {
+                    let group = match b.maps(nearest) {
+                        Some(key) => &self.normal_mapped_groups[&key], // created above
+                        None => {
+                            let tex = b.texture.map(|t| &self.textures[t]).unwrap_or(&self.white);
+                            if nearest { &tex.nearest } else { &tex.linear }
+                        }
                     };
                     pass.set_bind_group(2, group, &[]);
-                    last_texture = Some((b.texture, b.normal_map, b.orm_map));
+                    last_texture = Some(textures);
                 }
                 if last_mesh != b.mesh {
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -464,6 +570,7 @@ impl Renderer {
         }
         self.batches = batches;
         self.shadow_batches = shadow_batches;
+        self.cascade_batches = cascade_batches;
         self.light_batches = light_batches;
         self.light_batch_owner = light_owner;
         self.light_batch_faces = light_faces;

@@ -1,0 +1,797 @@
+//! The Hierarchy panel: the tree of the nodes of a [`SceneDocument`].
+//!
+//! The panel owns only view state (what is expanded, the search text, a rename in progress). Everything it changes
+//! goes through the document, so each action is one undo step; what the document rejects becomes a
+//! [`SceneEvent::Error`].
+//!
+//! A scene can have many thousands of nodes, so the tree is flattened once per frame into the list of visible
+//! [`Row`]s and only the rows inside the scroll viewport are drawn. The flattening, the search filter and the
+//! drop-position maths are free functions, tested without a window.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use engine::{NodeId, Vec3};
+use spark_reflect::Value;
+
+use super::document::{NewNode, NodeKind, PrefabRole, SceneDocument};
+use super::{AssetDrag, SceneEvent};
+use crate::i18n::t;
+use crate::theme;
+
+const ROW: f32 = 22.0;
+const INDENT: f32 = 14.0;
+/// The width of the visibility toggle at the right edge of a row.
+const EYE: f32 = 22.0;
+
+// Glyphs for node kinds: plain geometric shapes that the built-in fonts have (no emoji).
+const GLYPH_EMPTY: &str = "◇";
+const GLYPH_CAMERA: &str = "▣";
+const GLYPH_LIGHT: &str = "☀";
+const GLYPH_PREFAB: &str = "◆";
+const GLYPH_VISIBLE: &str = "●";
+const GLYPH_HIDDEN: &str = "○";
+
+/// Drag-and-drop payload of the hierarchy: the nodes being dragged (no node is a descendant of another one).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeDrag(pub Vec<NodeId>);
+
+/// One visible line of the tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: NodeId,
+    pub depth: usize,
+    /// The parent node (`None` for a root) and the position among its children: where a drop next to this row goes.
+    pub parent: Option<NodeId>,
+    pub index: usize,
+    pub has_children: bool,
+    /// Whether the children are shown (always `false` without children and in a filtered list).
+    pub open: bool,
+}
+
+/// The tree as the list of visible rows, top to bottom: the children of a node follow it when `is_open(id, depth)`.
+pub fn build_rows(doc: &SceneDocument, is_open: impl Fn(&NodeId, usize) -> bool) -> Vec<Row> {
+    let mut rows = Vec::new();
+    // An explicit stack: a scene may be nested deeper than the call stack likes.
+    let mut stack: Vec<(NodeId, usize, Option<NodeId>, usize)> =
+        doc.roots().into_iter().enumerate().rev().map(|(i, id)| (id, 0, None, i)).collect();
+    while let Some((id, depth, parent, index)) = stack.pop() {
+        let children = doc.children(&id);
+        let has_children = !children.is_empty();
+        let open = has_children && is_open(&id, depth);
+        if open {
+            stack.extend(children.into_iter().enumerate().rev().map(|(i, c)| (c, depth + 1, Some(id.clone()), i)));
+        }
+        rows.push(Row { id, depth, parent, index, has_children, open });
+    }
+    rows
+}
+
+/// Every node whose name matches `needle`, in document order, as a flat list (a search result has no tree).
+pub fn filter_rows(doc: &SceneDocument, needle: &str) -> Vec<Row> {
+    let needle = needle.trim().to_lowercase();
+    let mut rows = build_rows(doc, |_, _| true);
+    rows.retain(|r| matches(&doc.name(&r.id), r.id.as_ref(), &needle));
+    for r in &mut rows {
+        r.depth = 0;
+        r.has_children = false;
+        r.open = false;
+    }
+    rows
+}
+
+/// Whether a node is found by the (already lowercased) search text: by its name, or by its id when it has no name
+/// (that is what its row shows).
+pub fn matches(name: &str, id: &str, needle_lower: &str) -> bool {
+    let shown = if name.is_empty() { id } else { name };
+    needle_lower.is_empty() || shown.to_lowercase().contains(needle_lower)
+}
+
+/// Where on a row something is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropZone {
+    /// The top quarter: insert before the row.
+    Before,
+    /// The middle: make it a child of the row.
+    On,
+    /// The bottom quarter: insert after the row.
+    After,
+}
+
+pub fn drop_zone(row_top: f32, row_height: f32, pointer_y: f32) -> DropZone {
+    let f = (pointer_y - row_top) / row_height.max(1.0);
+    if f < 0.25 {
+        DropZone::Before
+    } else if f > 0.75 {
+        DropZone::After
+    } else {
+        DropZone::On
+    }
+}
+
+/// The new parent and the position among its children for a drop on `row` (`index` `None` = at the end).
+pub fn drop_target(row: &Row, zone: DropZone) -> (Option<NodeId>, Option<usize>) {
+    match zone {
+        DropZone::Before => (row.parent.clone(), Some(row.index)),
+        DropZone::On => (Some(row.id.clone()), None),
+        // Below an open node the next line is its first child: the insertion line promises that place.
+        DropZone::After if row.open => (Some(row.id.clone()), Some(0)),
+        DropZone::After => (row.parent.clone(), Some(row.index + 1)),
+    }
+}
+
+/// The index to give [`SceneDocument::reparent`] for "insert before the sibling that is at `index` now": the
+/// document counts positions after the moved nodes left their old place, so the moved nodes that sit before the
+/// insertion point among the same siblings do not count.
+pub fn insertion_index(siblings: &[NodeId], moved: &[NodeId], index: usize) -> usize {
+    let before = siblings.iter().take(index).filter(|s| moved.contains(s)).count();
+    index - before.min(index)
+}
+
+/// The game path (`prefabs/door.prefab`, forward slashes) of a dragged file, when it is a prefab inside the game.
+pub fn prefab_game_path(root: &Path, file: &Path) -> Option<String> {
+    if !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("prefab")) {
+        return None;
+    }
+    let rel = file.strip_prefix(root).ok()?;
+    Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+/// An inline rename in progress.
+struct Rename {
+    id: NodeId,
+    text: String,
+    /// The text field still has to take the keyboard focus (the first frame).
+    focus: bool,
+}
+
+/// What the user did this frame. Collected while drawing and applied afterwards, so the rows of one frame all show
+/// the same state of the document.
+enum Action {
+    Select(NodeId),
+    Toggle(NodeId),
+    Range(NodeId),
+    ClearSelection,
+    Focus(NodeId),
+    SetOpen(NodeId, usize, bool),
+    SetVisible(NodeId, bool),
+    Create(NewNode, Option<NodeId>),
+    Duplicate,
+    StartRename(NodeId),
+    Rename(NodeId, String),
+    Delete,
+    MoveToRoot,
+    Move {
+        ids: Vec<NodeId>,
+        parent: Option<NodeId>,
+        index: Option<usize>,
+    },
+    Prefab {
+        path: String,
+        parent: Option<NodeId>,
+    },
+    /// Save the node as a prefab file and make it an instance of it.
+    MakePrefab(NodeId),
+}
+
+/// The Hierarchy panel of the scene editor.
+#[derive(Default)]
+pub struct HierarchyPanel {
+    /// Open nodes below the roots. Roots are open by default, so for them the closed ones are remembered instead
+    /// (two sets rather than one "toggled" set: a node keeps its state when it moves to or from the root).
+    expanded: HashSet<NodeId>,
+    collapsed_roots: HashSet<NodeId>,
+    filter: String,
+    renaming: Option<Rename>,
+    /// A node to scroll to on the next frame (set by [`HierarchyPanel::reveal`]).
+    scroll_to: Option<NodeId>,
+}
+
+impl HierarchyPanel {
+    /// Starts the inline rename of a node (F2).
+    pub fn start_rename(&mut self, id: NodeId) {
+        self.renaming = Some(Rename { id, text: String::new(), focus: true });
+    }
+
+    /// Expands the ancestors of a node and scrolls to it (after a pick in the scene view).
+    pub fn reveal(&mut self, doc: &SceneDocument, id: &NodeId) {
+        let mut cur = doc.parent(id);
+        while let Some(p) = cur {
+            self.open(&p);
+            cur = doc.parent(&p);
+        }
+        self.scroll_to = Some(id.clone());
+    }
+
+    fn is_open(&self, id: &NodeId, depth: usize) -> bool {
+        if depth == 0 { !self.collapsed_roots.contains(id) } else { self.expanded.contains(id) }
+    }
+
+    /// Opens a node wherever it is in the tree.
+    fn open(&mut self, id: &NodeId) {
+        self.expanded.insert(id.clone());
+        self.collapsed_roots.remove(id);
+    }
+
+    fn set_open(&mut self, id: NodeId, depth: usize, open: bool) {
+        if depth == 0 {
+            if open {
+                self.collapsed_roots.remove(&id);
+            } else {
+                self.collapsed_roots.insert(id);
+            }
+        } else if open {
+            self.expanded.insert(id);
+        } else {
+            self.expanded.remove(&id);
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, failed: &HashSet<NodeId>, events: &mut Vec<SceneEvent>) {
+        let mut actions = Vec::new();
+        let panel_id = ui.id().with("hierarchy");
+        let panel_rect = ui.available_rect_before_wrap();
+
+        ui.horizontal(|ui| {
+            let add = ui.button("+").on_hover_text(t("hierarchy.create"));
+            egui::Popup::menu(&add).show(|ui| create_items(ui, None, &mut actions));
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(t("hierarchy.search")).desired_width(f32::INFINITY));
+        });
+        ui.separator();
+
+        // A rename starts with the current name; the node may be gone by now (undo).
+        if let Some(r) = &mut self.renaming {
+            if doc.object(&r.id).is_none() {
+                self.renaming = None;
+            } else if r.focus && r.text.is_empty() {
+                r.text = doc.name(&r.id);
+            }
+        }
+
+        // Keys act on the panel under the pointer, and never while text is being typed (search, rename, inspector).
+        if self.renaming.is_none() && ui.rect_contains_pointer(panel_rect) && !ui.ctx().text_edit_focused() {
+            let (delete, duplicate, rename) = ui.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::NONE, Key::Delete),
+                    i.consume_key(Modifiers::COMMAND, Key::D),
+                    i.consume_key(Modifiers::NONE, Key::F2),
+                )
+            });
+            if delete {
+                actions.push(Action::Delete);
+            }
+            if duplicate {
+                actions.push(Action::Duplicate);
+            }
+            if let (true, Some(id)) = (rename, doc.primary()) {
+                actions.push(Action::StartRename(id.clone()));
+            }
+        }
+
+        let filtering = !self.filter.trim().is_empty();
+        let rows = if filtering { filter_rows(doc, &self.filter) } else { build_rows(doc, |id, depth| self.is_open(id, depth)) };
+
+        // The empty space of the panel: made before the rows, so the rows are on top of it.
+        let list_rect = ui.available_rect_before_wrap();
+        let background = ui.interact(list_rect, panel_id.with("background"), Sense::click());
+
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut area = egui::ScrollArea::vertical().id_salt(panel_id).auto_shrink([false, false]);
+        if let Some(i) = self.scroll_to.take().and_then(|id| rows.iter().position(|r| r.id == id)) {
+            area = area.vertical_scroll_offset((i as f32 * ROW - (list_rect.height() - ROW) * 0.5).max(0.0));
+        }
+        let mut renaming = self.renaming.take();
+        let mut rename_done = false;
+        // A drop that a row took must not also count as a drop on the empty space behind it.
+        let mut row_took_drop = false;
+        area.show_rows(ui, ROW, rows.len(), |ui, range| {
+            if rows.is_empty() && filtering {
+                ui.add_space(8.0);
+                ui.colored_label(theme::TEXT_DIM, t("hierarchy.no_results"));
+            }
+            for row in &rows[range] {
+                let ctx = RowCtx { doc, failed, filtering, panel_id };
+                let editing = renaming.as_mut().filter(|r| r.id == row.id);
+                let out = draw_row(ui, &ctx, row, editing, &mut actions);
+                rename_done |= out.rename_done;
+                row_took_drop |= out.took_drop;
+            }
+        });
+        self.renaming = if rename_done { None } else { renaming };
+
+        if background.clicked() {
+            actions.push(Action::ClearSelection);
+        }
+        background.context_menu(|ui| node_menu(ui, doc, None, &mut actions));
+        if !row_took_drop {
+            if let Some(drag) = background.dnd_release_payload::<NodeDrag>() {
+                actions.push(Action::Move { ids: drag.0.clone(), parent: None, index: None });
+            } else if let Some(path) = background.dnd_hover_payload::<AssetDrag>().and_then(|a| prefab_game_path(doc.root(), &a.0)) {
+                ui.painter().rect_stroke(list_rect.shrink(1.0), 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+                if background.dnd_release_payload::<AssetDrag>().is_some() {
+                    actions.push(Action::Prefab { path, parent: None });
+                }
+            }
+        }
+
+        // The rows shown this frame, for Shift+click.
+        let order: Vec<NodeId> =
+            if actions.iter().any(|a| matches!(a, Action::Range(_))) { rows.into_iter().map(|r| r.id).collect() } else { Vec::new() };
+        for action in actions {
+            if let Err(e) = self.apply(doc, action, &order, events) {
+                events.push(SceneEvent::Error(e));
+            }
+        }
+    }
+
+    fn apply(&mut self, doc: &mut SceneDocument, action: Action, order: &[NodeId], events: &mut Vec<SceneEvent>) -> Result<(), String> {
+        match action {
+            Action::Select(id) => doc.select(id),
+            Action::Toggle(id) => doc.toggle(id),
+            Action::Range(id) => doc.select_range(order, &id),
+            Action::ClearSelection => doc.clear_selection(),
+            Action::Focus(id) => events.push(SceneEvent::Focus(id)),
+            Action::SetOpen(id, depth, open) => self.set_open(id, depth, open),
+            Action::SetVisible(id, visible) => doc.set_property(&[id], "visible", Value::Bool(visible), false)?,
+            Action::Create(what, parent) => {
+                // A child appears at its parent's origin; a root rests on the ground.
+                let position = if parent.is_some() { Vec3::ZERO } else { Vec3::new(0.0, what.lift(), 0.0) };
+                doc.create(&what, parent.as_ref(), position)?;
+                if let Some(p) = &parent {
+                    self.open(p);
+                }
+            }
+            Action::Duplicate => {
+                doc.duplicate_selected()?;
+            }
+            Action::StartRename(id) => self.start_rename(id),
+            Action::Rename(id, name) => doc.rename(&id, name.trim())?,
+            Action::Delete => {
+                doc.delete_selected()?;
+            }
+            Action::MoveToRoot => doc.reparent(&doc.selected_roots(), None, None)?,
+            Action::Move { ids, parent, index } => {
+                let index = index.map(|i| {
+                    let siblings = match &parent {
+                        Some(p) => doc.children(p),
+                        None => doc.roots(),
+                    };
+                    insertion_index(&siblings, &ids, i)
+                });
+                doc.reparent(&ids, parent.as_ref(), index)?;
+                if let Some(p) = &parent {
+                    self.open(p);
+                }
+            }
+            Action::MakePrefab(id) => {
+                let path = free_prefab_path(doc, &doc.display_name(&id));
+                doc.make_prefab(&id, &path)?;
+                events.push(SceneEvent::Info(crate::i18n::tf("hierarchy.prefab_made", &[("path", &path)])));
+            }
+            Action::Prefab { path, parent } => {
+                doc.instantiate_prefab(&path, parent.as_ref(), Vec3::ZERO)?;
+                if let Some(p) = &parent {
+                    self.open(p);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What every row of a frame needs to draw itself.
+struct RowCtx<'a> {
+    doc: &'a SceneDocument,
+    failed: &'a HashSet<NodeId>,
+    filtering: bool,
+    panel_id: egui::Id,
+}
+
+#[derive(Default)]
+struct RowOut {
+    rename_done: bool,
+    took_drop: bool,
+}
+
+fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Rename>, actions: &mut Vec<Action>) -> RowOut {
+    let mut out = RowOut::default();
+    let doc = ctx.doc;
+    let id = &row.id;
+    let width = ui.available_width().max(120.0);
+    let (_, rect) = ui.allocate_space(vec2(width, ROW));
+    // The id comes from the node, not from the position in the list: a drag survives scrolling.
+    let key: &str = id.as_ref();
+    let mut resp = ui.interact(rect, ctx.panel_id.with(key), Sense::click_and_drag());
+    let selected = doc.is_selected(id);
+    let is_failed = ctx.failed.contains(id);
+    if is_failed {
+        resp = resp.on_hover_text(t("hierarchy.script_failed"));
+    }
+
+    let painter = ui.painter().clone();
+    if selected {
+        painter.rect_filled(rect, 3.0, theme::ACCENT_DIM.gamma_multiply(0.7));
+    } else if resp.hovered() {
+        painter.rect_filled(rect, 3.0, Color32::from_white_alpha(10));
+    }
+
+    let y = rect.center().y;
+    let mut x = rect.left() + 6.0 + row.depth as f32 * INDENT;
+    let arrow_rect = Rect::from_min_size(pos2(x - 3.0, rect.top()), vec2(INDENT + 3.0, ROW));
+    if row.has_children {
+        painter.text(pos2(x, y), Align2::LEFT_CENTER, if row.open { "⏷" } else { "⏵" }, FontId::proportional(11.0), theme::TEXT_DIM);
+    }
+    x += INDENT;
+
+    let role = doc.prefab_role(id);
+    let (glyph, glyph_color) = match doc.node_kind(id) {
+        NodeKind::Camera => (GLYPH_CAMERA, theme::INFO),
+        NodeKind::Light => (GLYPH_LIGHT, theme::WARN),
+        NodeKind::Prefab => (GLYPH_PREFAB, theme::ACCENT),
+        NodeKind::Mesh => (theme::icon::MODEL, theme::TEXT_DIM),
+        NodeKind::Empty => (GLYPH_EMPTY, theme::TEXT_DIM),
+    };
+    painter.text(pos2(x, y), Align2::LEFT_CENTER, glyph, FontId::proportional(13.0), glyph_color);
+    x += 20.0;
+
+    let eye_rect = Rect::from_min_max(pos2(rect.right() - EYE, rect.top()), rect.right_bottom());
+    let name_rect =
+        Rect::from_min_max(pos2(x, rect.top()), pos2((eye_rect.left() - if is_failed { 16.0 } else { 0.0 }).max(x), rect.bottom()));
+    let visible = doc.object(id).is_some_and(|o| doc.world.scene[o].visible);
+
+    if let Some(rename) = editing {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name_rect).layout(egui::Layout::left_to_right(Align::Center)));
+        let edit =
+            child.add(egui::TextEdit::singleline(&mut rename.text).font(FontId::proportional(13.5)).desired_width(name_rect.width()));
+        if rename.focus {
+            edit.request_focus();
+            rename.focus = false;
+        } else if edit.lost_focus() {
+            // Escape gives the focus up without a change; Enter or a click elsewhere commits.
+            if !ui.input(|i| i.key_pressed(Key::Escape)) {
+                actions.push(Action::Rename(id.clone(), rename.text.clone()));
+            }
+            out.rename_done = true;
+        }
+    } else {
+        let name = doc.name(id);
+        let member = matches!(role, Some(PrefabRole::Member(_)));
+        let (text, color) = match (&role, name.is_empty()) {
+            (_, true) => (id.to_string(), theme::TEXT_DIM),
+            (Some(PrefabRole::Root(_)), _) => (name, theme::ACCENT),
+            (Some(PrefabRole::Member(_)), _) => (name, theme::TEXT_DIM),
+            (None, _) => (name, if visible { theme::TEXT } else { theme::TEXT_DIM }),
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(13.5), color);
+        job.sections[0].format.italics = member;
+        let galley = painter.layout_job(job);
+        let pos = pos2(name_rect.left(), y - galley.size().y * 0.5);
+        painter.with_clip_rect(name_rect).galley(pos, galley, color);
+    }
+    if is_failed {
+        painter.text(pos2(eye_rect.left() - 4.0, y), Align2::RIGHT_CENTER, theme::icon::DOT, FontId::proportional(16.0), theme::ERROR);
+    }
+    // The eye shows only where it matters: on hidden nodes, and on the row under the pointer.
+    if !visible || resp.hovered() {
+        let glyph = if visible { GLYPH_VISIBLE } else { GLYPH_HIDDEN };
+        painter.text(eye_rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(11.0), theme::TEXT_DIM);
+    }
+
+    let pointer = resp.interact_pointer_pos();
+    let on_arrow = row.has_children && pointer.is_some_and(|p| arrow_rect.contains(p));
+    let on_eye = pointer.is_some_and(|p| eye_rect.contains(p));
+    if resp.clicked() {
+        if on_arrow {
+            actions.push(Action::SetOpen(id.clone(), row.depth, !row.open));
+        } else if on_eye {
+            actions.push(Action::SetVisible(id.clone(), !visible));
+        } else {
+            let modifiers = ui.input(|i| i.modifiers);
+            actions.push(if modifiers.command {
+                Action::Toggle(id.clone())
+            } else if modifiers.shift {
+                Action::Range(id.clone())
+            } else {
+                Action::Select(id.clone())
+            });
+        }
+    }
+    if resp.double_clicked() && !on_arrow && !on_eye {
+        actions.push(Action::Focus(id.clone()));
+    }
+    // The menu acts on the selection: a right click on a row outside it selects that row first.
+    if resp.secondary_clicked() && !selected {
+        actions.push(Action::Select(id.clone()));
+    }
+    resp.context_menu(|ui| node_menu(ui, doc, Some(id), actions));
+
+    if resp.drag_started() {
+        let ids = if selected { doc.selected_roots() } else { vec![id.clone()] };
+        egui::DragAndDrop::set_payload(ui.ctx(), NodeDrag(ids));
+    }
+
+    // Drops. A node cannot be dropped on itself; between rows only makes sense in the tree, not in a search result.
+    if let Some(drag) = resp.dnd_hover_payload::<NodeDrag>().filter(|d| !d.0.contains(id)) {
+        let pointer_y = ui.input(|i| i.pointer.interact_pos()).map_or(y, |p| p.y);
+        let zone = if ctx.filtering { DropZone::On } else { drop_zone(rect.top(), rect.height(), pointer_y) };
+        let stroke = Stroke::new(2.0, theme::ACCENT);
+        let line_x = (rect.left() + 6.0 + row.depth as f32 * INDENT)..=rect.right();
+        match zone {
+            DropZone::Before => drop(painter.hline(line_x, rect.top() + 1.0, stroke)),
+            DropZone::After => drop(painter.hline(line_x, rect.bottom() - 1.0, stroke)),
+            DropZone::On => drop(painter.rect_stroke(rect, 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside)),
+        }
+        if resp.dnd_release_payload::<NodeDrag>().is_some() {
+            let (parent, index) = drop_target(row, zone);
+            actions.push(Action::Move { ids: drag.0.clone(), parent, index });
+            out.took_drop = true;
+        }
+    } else if let Some(path) = resp.dnd_hover_payload::<AssetDrag>().and_then(|a| prefab_game_path(doc.root(), &a.0)) {
+        painter.rect_stroke(rect, 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+        if resp.dnd_release_payload::<AssetDrag>().is_some() {
+            actions.push(Action::Prefab { path, parent: Some(id.clone()) });
+            out.took_drop = true;
+        }
+    }
+    out
+}
+
+/// The "create" entries: under `parent`, or as a root.
+fn create_items(ui: &mut egui::Ui, parent: Option<&NodeId>, actions: &mut Vec<Action>) {
+    let items = [
+        (t("hierarchy.empty"), NewNode::Empty, false),
+        (t("hierarchy.cube"), NewNode::cube(), false),
+        (t("hierarchy.sphere"), NewNode::sphere(), false),
+        (t("hierarchy.cylinder"), NewNode::cylinder(), false),
+        (t("hierarchy.plane"), NewNode::plane(), false),
+        (t("hierarchy.quad"), NewNode::quad(), true),
+        (t("hierarchy.point_light"), NewNode::PointLight, false),
+        (t("hierarchy.spot_light"), NewNode::SpotLight, true),
+        (t("hierarchy.camera"), NewNode::Camera, false),
+    ];
+    for (label, what, separator_after) in items {
+        if ui.button(label).clicked() {
+            actions.push(Action::Create(what, parent.cloned()));
+        }
+        if separator_after {
+            ui.separator();
+        }
+    }
+}
+
+/// The context menu of a row (`target`) or of the empty space (`None`). Everything but "create" acts on the
+/// selection, which a right click on a row has already moved to that row.
+fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, actions: &mut Vec<Action>) {
+    ui.menu_button(t("hierarchy.create"), |ui| create_items(ui, target, actions));
+    ui.separator();
+    let any = target.is_some() || !doc.selection().is_empty();
+    let rename = target.or(doc.primary());
+    if ui.add_enabled(any, egui::Button::new(t("hierarchy.duplicate"))).clicked() {
+        actions.push(Action::Duplicate);
+    }
+    if let (true, Some(id)) = (ui.add_enabled(rename.is_some(), egui::Button::new(t("hierarchy.rename"))).clicked(), rename) {
+        actions.push(Action::StartRename(id.clone()));
+    }
+    if ui.add_enabled(any, egui::Button::new(t("hierarchy.delete"))).clicked() {
+        actions.push(Action::Delete);
+    }
+    ui.separator();
+    if ui.add_enabled(any, egui::Button::new(t("hierarchy.move_to_root"))).clicked() {
+        actions.push(Action::MoveToRoot);
+    }
+    if let (true, Some(id)) = (ui.add_enabled(rename.is_some(), egui::Button::new(t("hierarchy.make_prefab"))).clicked(), rename) {
+        actions.push(Action::MakePrefab(id.clone()));
+    }
+}
+
+/// `prefabs/<name>.prefab`, or with a number when that exists.
+fn free_prefab_path(doc: &SceneDocument, name: &str) -> String {
+    let stem: String =
+        name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c.to_ascii_lowercase() } else { '_' }).collect();
+    (1..)
+        .map(|n| if n == 1 { format!("prefabs/{stem}.prefab") } else { format!("prefabs/{stem}_{n}.prefab") })
+        .find(|p| !doc.root().join(p).exists())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc() -> SceneDocument {
+        // Nothing is read or written: a new scene exists only in memory until it is saved.
+        let root = std::env::temp_dir().join("spark-editor-hierarchy-test");
+        SceneDocument::new_scene(&root, &root.join("a.scene"))
+    }
+
+    /// `Group(Cube(Sphere) Camera) Light`
+    fn sample(doc: &mut SceneDocument) -> [NodeId; 5] {
+        let group = doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
+        let cube = doc.create(&NewNode::cube(), Some(&group), Vec3::ZERO).unwrap();
+        let sphere = doc.create(&NewNode::sphere(), Some(&cube), Vec3::ZERO).unwrap();
+        let camera = doc.create(&NewNode::Camera, Some(&group), Vec3::ZERO).unwrap();
+        let light = doc.create(&NewNode::PointLight, None, Vec3::ZERO).unwrap();
+        [group, cube, sphere, camera, light]
+    }
+
+    fn show(doc: &SceneDocument, rows: &[Row]) -> String {
+        rows.iter().map(|r| format!("{}{}", ">".repeat(r.depth), doc.name(&r.id))).collect::<Vec<_>>().join(" ")
+    }
+
+    fn root_names(doc: &SceneDocument) -> String {
+        doc.roots().iter().map(|r| doc.name(r)).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn rows_follow_the_tree_and_the_open_state() {
+        let mut doc = doc();
+        let [group, cube, _, camera, light] = sample(&mut doc);
+        let all = build_rows(&doc, |_, _| true);
+        assert_eq!(show(&doc, &all), "Empty >Cube >>Sphere >Camera Point Light");
+        assert_eq!((all[3].parent.clone(), all[3].index), (Some(group.clone()), 1));
+        assert_eq!((all[4].parent.clone(), all[4].index, all[4].id.clone()), (None, 1, light));
+        assert!(all[0].open && all[1].has_children && !all[2].has_children && !all[2].open);
+
+        let none = build_rows(&doc, |_, _| false);
+        assert_eq!(show(&doc, &none), "Empty Point Light");
+        assert!(none[0].has_children && !none[0].open);
+
+        // The default of a new panel: roots open, the rest closed.
+        let mut panel = HierarchyPanel::default();
+        assert_eq!(show(&doc, &build_rows(&doc, |id, d| panel.is_open(id, d))), "Empty >Cube >Camera Point Light");
+        panel.set_open(cube.clone(), 1, true);
+        panel.set_open(group.clone(), 0, false);
+        assert_eq!(show(&doc, &build_rows(&doc, |id, d| panel.is_open(id, d))), "Empty Point Light");
+        panel.set_open(group, 0, true);
+        assert_eq!(show(&doc, &build_rows(&doc, |id, d| panel.is_open(id, d))), "Empty >Cube >>Sphere >Camera Point Light");
+        panel.set_open(cube, 1, false);
+        assert_eq!(show(&doc, &build_rows(&doc, |id, d| panel.is_open(id, d))), "Empty >Cube >Camera Point Light");
+        let _ = camera;
+    }
+
+    #[test]
+    fn reveal_opens_every_ancestor() {
+        let mut doc = doc();
+        let [group, _, sphere, _, _] = sample(&mut doc);
+        let mut panel = HierarchyPanel::default();
+        panel.set_open(group, 0, false);
+        panel.reveal(&doc, &sphere);
+        let rows = build_rows(&doc, |id, d| panel.is_open(id, d));
+        assert!(rows.iter().any(|r| r.id == sphere), "{}", show(&doc, &rows));
+        assert_eq!(panel.scroll_to, Some(sphere));
+    }
+
+    #[test]
+    fn the_filter_gives_a_flat_list() {
+        let mut doc = doc();
+        let [_, cube, ..] = sample(&mut doc);
+        let rows = filter_rows(&doc, "  CAM ");
+        assert_eq!(show(&doc, &rows), "Camera");
+        assert!(rows.iter().all(|r| r.depth == 0 && !r.has_children && !r.open));
+        // Found inside closed nodes too, in document order.
+        assert_eq!(show(&doc, &filter_rows(&doc, "e")), "Empty Cube Sphere Camera");
+        assert!(filter_rows(&doc, "nothing").is_empty());
+        // An unnamed node is found by the id its row shows.
+        doc.rename(&cube, "").unwrap();
+        let id: &str = cube.as_ref();
+        assert_eq!(filter_rows(&doc, id).len(), 1);
+
+        assert!(matches("Big Crate", "n1", "crate"));
+        assert!(matches("", "crate_7", "crate"));
+        assert!(!matches("Door", "crate_7", "crate"), "a named node is not found by its id");
+        assert!(matches("Door", "d", ""));
+    }
+
+    #[test]
+    fn drop_zones_are_the_quarters_of_a_row() {
+        assert_eq!(drop_zone(100.0, 20.0, 100.0), DropZone::Before);
+        assert_eq!(drop_zone(100.0, 20.0, 104.0), DropZone::Before);
+        assert_eq!(drop_zone(100.0, 20.0, 106.0), DropZone::On);
+        assert_eq!(drop_zone(100.0, 20.0, 114.0), DropZone::On);
+        assert_eq!(drop_zone(100.0, 20.0, 116.0), DropZone::After);
+        assert_eq!(drop_zone(100.0, 0.0, 100.0), DropZone::Before, "no division by zero");
+    }
+
+    #[test]
+    fn drop_targets() {
+        let mut doc = doc();
+        let [group, cube, _, _, light] = sample(&mut doc);
+        let rows = build_rows(&doc, |id, _| *id == group);
+        let (group_row, cube_row, light_row) = (&rows[0], &rows[1], &rows[3]);
+        assert_eq!(drop_target(cube_row, DropZone::On), (Some(cube.clone()), None));
+        assert_eq!(drop_target(cube_row, DropZone::Before), (Some(group.clone()), Some(0)));
+        assert_eq!(drop_target(cube_row, DropZone::After), (Some(group.clone()), Some(1)), "a closed node: after it, not inside");
+        assert_eq!(drop_target(group_row, DropZone::After), (Some(group.clone()), Some(0)), "an open node: its first child");
+        assert_eq!(drop_target(group_row, DropZone::Before), (None, Some(0)));
+        assert_eq!(drop_target(light_row, DropZone::After), (None, Some(2)));
+        let _ = light;
+    }
+
+    #[test]
+    fn reordering_among_the_same_siblings() {
+        let mut doc = doc();
+        let a = doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
+        let b = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        let c = doc.create(&NewNode::sphere(), None, Vec3::ZERO).unwrap();
+        let roots = doc.roots();
+        assert_eq!(insertion_index(&roots, std::slice::from_ref(&a), 2), 1, "the moved node leaves a gap before the target");
+        assert_eq!(insertion_index(&roots, std::slice::from_ref(&c), 1), 1);
+        assert_eq!(insertion_index(&roots, std::slice::from_ref(&a), 0), 0);
+        assert_eq!(insertion_index(&[], std::slice::from_ref(&a), 3), 3);
+
+        // The whole path of a drop: "Empty" dropped on the bottom quarter of "Cube".
+        let mut panel = HierarchyPanel::default();
+        let mut events = Vec::new();
+        let rows = build_rows(&doc, |_, _| true);
+        let (parent, index) = drop_target(&rows[1], DropZone::After);
+        panel.apply(&mut doc, Action::Move { ids: vec![a.clone()], parent, index }, &[], &mut events).unwrap();
+        assert_eq!(root_names(&doc), "Cube Empty Sphere");
+        // And back up: "Sphere" on the top quarter of "Cube".
+        let rows = build_rows(&doc, |_, _| true);
+        let (parent, index) = drop_target(&rows[0], DropZone::Before);
+        panel.apply(&mut doc, Action::Move { ids: vec![c.clone()], parent, index }, &[], &mut events).unwrap();
+        assert_eq!(root_names(&doc), "Sphere Cube Empty");
+        // On a row: a child, and the new parent opens to show it.
+        panel.apply(&mut doc, Action::Move { ids: vec![c.clone()], parent: Some(b.clone()), index: None }, &[], &mut events).unwrap();
+        assert_eq!(doc.parent(&c), Some(b.clone()));
+        assert!(panel.is_open(&b, 1) && panel.is_open(&b, 0));
+        // What the document rejects comes back as an error.
+        assert!(panel.apply(&mut doc, Action::Move { ids: vec![b.clone()], parent: Some(c), index: None }, &[], &mut events).is_err());
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn actions_go_through_the_document() {
+        let mut doc = doc();
+        let mut panel = HierarchyPanel::default();
+        let mut events = Vec::new();
+        panel.apply(&mut doc, Action::Create(NewNode::cube(), None), &[], &mut events).unwrap();
+        let cube = doc.primary().cloned().unwrap();
+        let y = doc.world.scene[doc.object(&cube).unwrap()].transform.position.y;
+        assert!((y - 0.5).abs() < 1e-6, "a root rests on the ground");
+        panel.apply(&mut doc, Action::Create(NewNode::PointLight, Some(cube.clone())), &[], &mut events).unwrap();
+        let light = doc.primary().cloned().unwrap();
+        assert_eq!(doc.world.scene[doc.object(&light).unwrap()].transform.position, Vec3::ZERO, "a child sits at its parent");
+        assert_eq!(doc.parent(&light), Some(cube.clone()));
+
+        panel.apply(&mut doc, Action::SetVisible(cube.clone(), false), &[], &mut events).unwrap();
+        assert!(!doc.world.scene[doc.object(&cube).unwrap()].visible);
+        panel.apply(&mut doc, Action::Rename(cube.clone(), " Crate ".into()), &[], &mut events).unwrap();
+        assert_eq!(doc.name(&cube), "Crate");
+        panel.apply(&mut doc, Action::MoveToRoot, &[], &mut events).unwrap();
+        assert_eq!(doc.parent(&light), None);
+        panel.apply(&mut doc, Action::Range(cube.clone()), &[cube.clone(), light.clone()], &mut events).unwrap();
+        assert_eq!(doc.selection().len(), 2);
+        panel.apply(&mut doc, Action::Delete, &[], &mut events).unwrap();
+        assert_eq!(doc.node_count(), 0);
+        panel.apply(&mut doc, Action::Focus(cube.clone()), &[], &mut events).unwrap();
+        assert_eq!(events, vec![SceneEvent::Focus(cube)]);
+    }
+
+    #[test]
+    fn only_prefabs_of_the_game_are_accepted() {
+        let root = Path::new("/games/demo");
+        assert_eq!(prefab_game_path(root, Path::new("/games/demo/prefabs/door.prefab")).as_deref(), Some("prefabs/door.prefab"));
+        assert_eq!(prefab_game_path(root, Path::new("/games/demo/door.PREFAB")).as_deref(), Some("door.PREFAB"));
+        assert_eq!(prefab_game_path(root, Path::new("/games/demo/models/door.glb")), None);
+        assert_eq!(prefab_game_path(root, Path::new("/elsewhere/door.prefab")), None);
+    }
+
+    #[test]
+    fn ten_thousand_nodes_flatten_quickly() {
+        let mut doc = doc();
+        for g in 0..100 {
+            let group = doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
+            for _ in 0..99 {
+                doc.create(&NewNode::Empty, Some(&group), Vec3::ZERO).unwrap();
+            }
+            let _ = g;
+        }
+        let rows = build_rows(&doc, |_, _| true);
+        assert_eq!(rows.len(), 10_000);
+        assert_eq!(build_rows(&doc, |_, _| false).len(), 100);
+        assert_eq!(rows[100].depth, 0);
+        assert_eq!((rows[199].depth, rows[199].index), (1, 98));
+    }
+}

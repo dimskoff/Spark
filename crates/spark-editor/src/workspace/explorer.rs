@@ -39,7 +39,15 @@ impl Explorer {
     pub fn new(root: &Path, title: &str) -> Self {
         let mut expanded = HashSet::new();
         expanded.insert(root.join("src"));
-        Self { root: root.to_path_buf(), title: title.to_string(), nodes: Vec::new(), expanded, selected: None, needs_scan: true, show_hidden: false }
+        Self {
+            root: root.to_path_buf(),
+            title: title.to_string(),
+            nodes: Vec::new(),
+            expanded,
+            selected: None,
+            needs_scan: true,
+            show_hidden: false,
+        }
     }
 
     /// Something changed on disk: re-scan before the next draw.
@@ -93,19 +101,17 @@ impl Explorer {
         });
         ui.separator();
         let root = self.root.clone();
-        let resp = egui::ScrollArea::both()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let nodes = std::mem::take(&mut self.nodes);
-                for n in &nodes {
-                    self.row(ui, n, 0, actions);
-                }
-                self.nodes = nodes;
-                // Empty space below the tree: context menu for the project root.
-                let rest = ui.allocate_response(vec2(ui.available_width(), ui.available_height().max(40.0)), Sense::click());
-                rest.context_menu(|ui| dir_menu(ui, &root, &root, actions));
-            });
+        let resp = egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let nodes = std::mem::take(&mut self.nodes);
+            for n in &nodes {
+                self.row(ui, n, 0, actions);
+            }
+            self.nodes = nodes;
+            // Empty space below the tree: context menu for the project root.
+            let rest = ui.allocate_response(vec2(ui.available_width(), ui.available_height().max(40.0)), Sense::click());
+            rest.context_menu(|ui| dir_menu(ui, &root, &root, actions));
+        });
         let _ = resp;
     }
 
@@ -120,7 +126,12 @@ impl Explorer {
 
     fn row(&mut self, ui: &mut egui::Ui, node: &Node, depth: usize, actions: &mut Vec<Action>) {
         let width = ui.available_width().max(160.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
+        // Files can be dragged into the scene panels (a prefab into the scene view or the hierarchy).
+        let sense = if node.dir { Sense::click() } else { Sense::click_and_drag() };
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW), sense);
+        if !node.dir {
+            resp.dnd_set_drag_payload(crate::scene::AssetDrag(node.path.clone()));
+        }
         let open = node.dir && self.expanded.contains(&node.path);
         let selected = self.selected.as_deref() == Some(node.path.as_path());
         let painter = ui.painter();
@@ -201,7 +212,11 @@ fn file_menu(ui: &mut egui::Ui, path: &Path, actions: &mut Vec<Action>) {
     if (is_text_file(path) || preview) && ui.button(t("explorer.open")).clicked() {
         actions.push(Action::OpenFile(path.to_path_buf()));
     }
-    if preview && is_text_file(path) && ui.button(t("asset.open_text")).clicked() {
+    let scene = crate::scene::document::is_scene_file(path);
+    if scene && ui.button(t("explorer.open")).clicked() {
+        actions.push(Action::OpenFile(path.to_path_buf()));
+    }
+    if (scene || (preview && is_text_file(path))) && ui.button(t("asset.open_text")).clicked() {
         actions.push(Action::OpenText(path.to_path_buf()));
     }
     if ui.button(t("explorer.open_external")).clicked() {
@@ -249,7 +264,23 @@ pub fn is_text_file(path: &Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     matches!(
         ext.as_str(),
-        "luau" | "lua" | "wgsl" | "toml" | "md" | "txt" | "json" | "gltf" | "csv" | "ini" | "cfg" | "glsl" | "luaurc" | "gitignore" | ""
+        "luau"
+            | "lua"
+            | "wgsl"
+            | "toml"
+            | "md"
+            | "txt"
+            | "json"
+            | "gltf"
+            | "csv"
+            | "ini"
+            | "cfg"
+            | "glsl"
+            | "luaurc"
+            | "gitignore"
+            | "scene"
+            | "prefab"
+            | ""
     ) || path.file_name().is_some_and(|n| n == ".luaurc" || n == ".gitignore")
 }
 

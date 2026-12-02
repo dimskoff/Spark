@@ -189,6 +189,8 @@ pub struct Canvas {
     transform: Affine2,
     stack: Vec<Affine2>,
     layers: [LayerData; 2],
+    /// Nothing is drawn outside (virtual pixels, before the transform of later draws): left, top, right, bottom.
+    clip: Option<[f32; 4]>,
     /// Strings drawn with [`Canvas::text`] in the frame being drawn (`texts`) / in the last completed frame (`last_texts`).
     texts: Vec<String>,
     last_texts: Vec<String>,
@@ -206,6 +208,7 @@ impl Default for Canvas {
             transform: Affine2::IDENTITY,
             stack: Vec::new(),
             layers: Default::default(),
+            clip: None,
             texts: Vec::new(),
             last_texts: Vec::new(),
         }
@@ -235,6 +238,7 @@ impl Canvas {
         }
         self.transform = Affine2::IDENTITY;
         self.stack.clear();
+        self.clip = None;
         self.layer = Layer::Ui;
         self.fonts.begin_frame();
         self.last_texts = std::mem::take(&mut self.texts);
@@ -321,16 +325,26 @@ impl Canvas {
     }
 
     pub fn translate(&mut self, offset: Vec2) {
-        self.transform = self.transform * Affine2::from_translation(offset);
+        self.transform *= Affine2::from_translation(offset);
     }
 
     /// Radians, clockwise on screen.
     pub fn rotate(&mut self, angle: f32) {
-        self.transform = self.transform * Affine2::from_angle(angle);
+        self.transform *= Affine2::from_angle(angle);
     }
 
     pub fn scale_by(&mut self, s: Vec2) {
-        self.transform = self.transform * Affine2::from_scale(s);
+        self.transform *= Affine2::from_scale(s);
+    }
+
+    /// Cuts everything drawn from now on to a rectangle of the screen (`[left, top, right, bottom]`, virtual pixels; the
+    /// transform does not apply). `None` = the whole screen. Returns the clip that was set.
+    pub fn set_clip(&mut self, clip: Option<[f32; 4]>) -> Option<[f32; 4]> {
+        std::mem::replace(&mut self.clip, clip)
+    }
+
+    pub fn clip(&self) -> Option<[f32; 4]> {
+        self.clip
     }
 
     // ---- primitives -----------------------------------------------------------------------
@@ -339,6 +353,17 @@ impl Canvas {
         if verts.is_empty() {
             return;
         }
+        let clipped;
+        let verts = match self.clip {
+            Some(clip) if verts.iter().any(|v| !inside(v.pos, clip)) => {
+                clipped = clip_triangles(verts, clip);
+                if clipped.is_empty() {
+                    return;
+                }
+                clipped.as_slice()
+            }
+            _ => verts,
+        };
         let layer = &mut self.layers[self.layer as usize];
         let start = layer.vertices.len() as u32;
         layer.vertices.extend_from_slice(verts);
@@ -497,10 +522,13 @@ impl Canvas {
         let size = p.size.max(1.0);
         let (px, k) = self.text_raster(size);
         let lines = wrap_lines(text, p.width, |s| self.line_width(s, p.font, px, k));
-        let lines: Vec<(String, f32)> = lines.into_iter().map(|l| {
-            let w = self.line_width(&l, p.font, px, k);
-            (l, w)
-        }).collect();
+        let lines: Vec<(String, f32)> = lines
+            .into_iter()
+            .map(|l| {
+                let w = self.line_width(&l, p.font, px, k);
+                (l, w)
+            })
+            .collect();
         let m = self.fonts.line_metrics(p.font, px);
         let line_h = m.line_height / k * p.line_height;
         let width = lines.iter().map(|(_, w)| *w).fold(0.0, f32::max);
@@ -552,6 +580,48 @@ impl Canvas {
     }
 }
 
+fn inside(p: [f32; 2], [l, t, r, b]: [f32; 4]) -> bool {
+    p[0] >= l && p[0] <= r && p[1] >= t && p[1] <= b
+}
+
+/// Sutherland-Hodgman against the four edges of `clip`, per triangle.
+fn clip_triangles(verts: &[Vertex2D], clip: [f32; 4]) -> Vec<Vertex2D> {
+    let mut out = Vec::with_capacity(verts.len());
+    for tri in verts.as_chunks::<3>().0 {
+        let mut poly = tri.to_vec();
+        for (axis, limit, sign) in [(0, clip[0], 1.0), (1, clip[1], 1.0), (0, clip[2], -1.0), (1, clip[3], -1.0)] {
+            let depth = |v: &Vertex2D| (v.pos[axis] - limit) * sign;
+            let mut next = Vec::with_capacity(poly.len() + 1);
+            for (i, a) in poly.iter().enumerate() {
+                let b = &poly[(i + 1) % poly.len()];
+                let (da, db) = (depth(a), depth(b));
+                if da >= 0.0 {
+                    next.push(*a);
+                }
+                if (da >= 0.0) != (db >= 0.0) {
+                    let k = da / (da - db);
+                    let mix = |x: f32, y: f32| x + (y - x) * k;
+                    next.push(Vertex2D {
+                        pos: std::array::from_fn(|i| mix(a.pos[i], b.pos[i])),
+                        uv: std::array::from_fn(|i| mix(a.uv[i], b.uv[i])),
+                        color: std::array::from_fn(|i| mix(a.color[i], b.color[i])),
+                    });
+                }
+            }
+            poly = next;
+            if poly.len() < 3 {
+                break;
+            }
+        }
+        if poly.len() >= 3 {
+            for i in 1..poly.len() - 1 {
+                out.extend([poly[0], poly[i], poly[i + 1]]);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,6 +631,34 @@ mod tests {
         c.set_output_size(1920, 1080);
         c.begin_frame((1920, 1080));
         c
+    }
+
+    #[test]
+    fn clip_cuts_triangles_and_keeps_uvs_in_step() {
+        let mut c = canvas();
+        c.set_clip(Some([0.0, 0.0, 50.0, 100.0]));
+        let quad = [Vec2::ZERO, Vec2::new(100.0, 0.0), Vec2::new(100.0, 100.0), Vec2::new(0.0, 100.0)];
+        let uv = quad.map(|p| p / 100.0);
+        c.quad(quad, uv, Color::WHITE, CanvasTexture::White, false);
+        let l = c.layer_data(Layer::Ui);
+        assert!(l.vertices.iter().all(|v| v.pos[0] <= 50.0 && (v.uv[0] - v.pos[0] / 100.0).abs() < 1e-6));
+        let area: f32 = l
+            .vertices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|[a, b, c]| {
+                let (p, q, r) = (Vec2::from(a.pos), Vec2::from(b.pos), Vec2::from(c.pos));
+                (q - p).perp_dot(r - p).abs() * 0.5
+            })
+            .sum();
+        assert!((area - 5000.0).abs() < 0.1, "{area}");
+        assert_eq!(l.batches.iter().map(|b| b.count as usize).sum::<usize>(), l.vertices.len());
+        let before = l.vertices.len();
+        c.rect(Vec2::new(60.0, 0.0), Vec2::splat(10.0), Color::WHITE, Align::TOP_LEFT);
+        assert_eq!(c.layer_data(Layer::Ui).vertices.len(), before, "outside");
+        c.begin_frame((1920, 1080));
+        assert_eq!(c.clip(), None);
     }
 
     #[test]

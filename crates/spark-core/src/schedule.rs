@@ -270,19 +270,19 @@ impl<C: Clone> Scheduler<C> {
     }
 
     fn next_due(&self) -> Option<(Key, TimerId)> {
-        if let Some((&key, &id)) = self.time_queue.first_key_value() {
-            if let Key::Time(bits, seq) = key {
-                if f64::from_bits(bits) <= self.now && seq <= self.batch_limit {
-                    return Some((key, id));
-                }
-            }
+        if let Some((&key, &id)) = self.time_queue.first_key_value()
+            && let Key::Time(bits, seq) = key
+            && f64::from_bits(bits) <= self.now
+            && seq <= self.batch_limit
+        {
+            return Some((key, id));
         }
-        if let Some((&key, &id)) = self.frame_queue.first_key_value() {
-            if let Key::Frame(f, seq) = key {
-                if f <= self.frame && seq <= self.batch_limit {
-                    return Some((key, id));
-                }
-            }
+        if let Some((&key, &id)) = self.frame_queue.first_key_value()
+            && let Key::Frame(f, seq) = key
+            && f <= self.frame
+            && seq <= self.batch_limit
+        {
+            return Some((key, id));
         }
         None
     }

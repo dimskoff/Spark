@@ -7,16 +7,19 @@
 //!     world.audio.set_backend(Box::new(audio));
 //! }
 //! ```
+#![forbid(unsafe_code)]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use kira::effect::filter::{FilterBuilder, FilterHandle};
+use kira::effect::reverb::{ReverbBuilder, ReverbHandle};
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 use kira::track::{TrackBuilder, TrackHandle};
-use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Panning, PlaybackRate, Tween};
-use spark_core::{AudioBackend, AudioCommand, BusId, PlayParams, SoundId};
+use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Mix, Panning, PlaybackRate, Tween};
+use spark_core::{AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, SoundId};
 
 /// Distinct decoded sound files kept in memory before the cache is flushed.
 const MAX_CACHED_SOUNDS: usize = 256;
@@ -30,6 +33,13 @@ fn tween(seconds: f32) -> Tween {
     Tween { duration: Duration::from_secs_f32(seconds.max(0.0)), ..Default::default() }
 }
 
+/// A bus: its track and the handles of its effects.
+struct Bus {
+    track: TrackHandle,
+    lowpass: FilterHandle,
+    reverb: ReverbHandle,
+}
+
 /// Plays sounds through the default output device.
 pub struct KiraBackend {
     manager: AudioManager<DefaultBackend>,
@@ -37,7 +47,7 @@ pub struct KiraBackend {
     cache: HashMap<PathBuf, (Option<std::time::SystemTime>, Option<StaticSoundData>)>,
     sounds: HashMap<SoundId, (StaticSoundHandle, Option<BusId>)>,
     /// One kira sub-track per bus, created on first use.
-    buses: HashMap<BusId, TrackHandle>,
+    buses: HashMap<BusId, Bus>,
 }
 
 impl KiraBackend {
@@ -55,10 +65,10 @@ impl KiraBackend {
     fn load(&mut self, path: &Path) -> Option<StaticSoundData> {
         // A changed file (edited while the game runs) is decoded again; packed games have no mtime.
         let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        if let Some((t, data)) = self.cache.get(path) {
-            if *t == mtime {
-                return data.clone();
-            }
+        if let Some((t, data)) = self.cache.get(path)
+            && *t == mtime
+        {
+            return data.clone();
         }
         if self.cache.len() >= MAX_CACHED_SOUNDS {
             // Bound memory: flush the whole cache (rare; playing sounds keep their own data).
@@ -80,10 +90,8 @@ impl KiraBackend {
 
     fn play(&mut self, id: SoundId, path: &Path, p: PlayParams) {
         let Some(data) = self.load(path) else { return };
-        let mut data = data
-            .volume(db(p.volume))
-            .playback_rate(PlaybackRate(p.pitch.max(0.01) as f64))
-            .panning(Panning(p.pan.clamp(-1.0, 1.0)));
+        let mut data =
+            data.volume(db(p.volume)).playback_rate(PlaybackRate(p.pitch.max(0.01) as f64)).panning(Panning(p.pan.clamp(-1.0, 1.0)));
         if p.looped {
             data = data.loop_region(..);
         }
@@ -93,7 +101,7 @@ impl KiraBackend {
         let played = match p.bus {
             None => self.manager.play(data).map_err(|e| e.to_string()),
             Some(bus) => match self.track(bus) {
-                Some(track) => track.play(data).map_err(|e| e.to_string()),
+                Some(bus) => bus.track.play(data).map_err(|e| e.to_string()),
                 None => return,
             },
         };
@@ -105,11 +113,15 @@ impl KiraBackend {
         }
     }
 
-    fn track(&mut self, bus: BusId) -> Option<&mut TrackHandle> {
+    fn track(&mut self, bus: BusId) -> Option<&mut Bus> {
         if !self.buses.contains_key(&bus) {
-            match self.manager.add_sub_track(TrackBuilder::new()) {
-                Ok(t) => {
-                    self.buses.insert(bus, t);
+            let off = BusEffects::default();
+            let mut builder = TrackBuilder::new();
+            let lowpass = builder.add_effect(FilterBuilder::new().cutoff(f64::from(off.lowpass)).mix(Mix::DRY));
+            let reverb = builder.add_effect(ReverbBuilder::new().feedback(f64::from(off.room)).mix(Mix::DRY));
+            match self.manager.add_sub_track(builder) {
+                Ok(track) => {
+                    self.buses.insert(bus, Bus { track, lowpass, reverb });
                 }
                 Err(e) => {
                     log::error!("can't create audio bus: {e}");
@@ -154,7 +166,16 @@ impl AudioBackend for KiraBackend {
                 }
                 AudioCommand::BusVolume { bus, volume, fade } => {
                     if let Some(t) = self.track(bus) {
-                        t.set_volume(db(volume), tween(fade));
+                        t.track.set_volume(db(volume), tween(fade));
+                    }
+                }
+                AudioCommand::BusEffects { bus, effects, fade } => {
+                    if let Some(b) = self.track(bus) {
+                        b.lowpass.set_cutoff(f64::from(effects.lowpass), tween(fade));
+                        // The filter lets nothing through unchanged: without a cutoff it is out of the mix.
+                        b.lowpass.set_mix(if effects.lowpass >= 20_000.0 { Mix::DRY } else { Mix::WET }, tween(fade));
+                        b.reverb.set_feedback(f64::from(effects.room) * 0.95, tween(fade));
+                        b.reverb.set_mix(Mix(effects.reverb), tween(fade));
                     }
                 }
                 AudioCommand::StopBus { bus, fade } => {
@@ -166,7 +187,7 @@ impl AudioBackend for KiraBackend {
                 }
                 AudioCommand::PauseBus { bus, paused, fade } => {
                     if let Some(t) = self.track(bus) {
-                        if paused { t.pause(tween(fade)) } else { t.resume(tween(fade)) }
+                        if paused { t.track.pause(tween(fade)) } else { t.track.resume(tween(fade)) }
                     }
                 }
                 AudioCommand::ClearCache => self.cache.clear(),

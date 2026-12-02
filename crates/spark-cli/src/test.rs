@@ -15,9 +15,10 @@ use engine::script::testing::{self, FAIL_PREFIX};
 use engine::script::{ScriptGame, TaskStatus};
 use engine::{Game, World, run_frame};
 
-use crate::check::{Problem, parse_error};
+use crate::check::{Problem, object_failure, parse_error};
 
-const USAGE: &str = "usage: spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]";
+const USAGE: &str =
+    "usage: spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS] [--seed N]   (--seed: math.random seed, default 0)";
 const DT: f32 = 1.0 / 60.0;
 const SNAP_DIR: &str = "snapshots";
 
@@ -41,11 +42,13 @@ pub struct Options {
     pub filters: Vec<String>,
     pub update: bool,
     pub max_time: f32,
+    /// `math.random` seed (default 0: tests are reproducible).
+    pub seed: Option<u64>,
 }
 
 pub fn run(args: &[String]) -> i32 {
     let mut game: Option<PathBuf> = None;
-    let mut opts = Options { filters: Vec::new(), update: false, max_time: 300.0 };
+    let mut opts = Options { filters: Vec::new(), update: false, max_time: 300.0, seed: None };
     let mut json = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -56,6 +59,13 @@ pub fn run(args: &[String]) -> i32 {
                 Some(n) => opts.max_time = n,
                 None => {
                     eprintln!("spark test: --max-time needs seconds of game time, e.g. --max-time 600\n{USAGE}");
+                    return 2;
+                }
+            },
+            "--seed" => match it.next().and_then(|n| n.parse().ok()) {
+                Some(n) => opts.seed = Some(n),
+                None => {
+                    eprintln!("spark test: --seed needs a whole number, e.g. --seed 42\n{USAGE}");
                     return 2;
                 }
             },
@@ -81,10 +91,8 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("spark test: no tests in {} (create tests/<name>.luau)\n\n{HELP}", dir.join("tests").display());
         return 2;
     }
-    let selected: Vec<PathBuf> = files
-        .into_iter()
-        .filter(|f| opts.filters.is_empty() || opts.filters.iter().any(|q| rel(&dir, f).contains(q.as_str())))
-        .collect();
+    let selected: Vec<PathBuf> =
+        files.into_iter().filter(|f| opts.filters.is_empty() || opts.filters.iter().any(|q| rel(&dir, f).contains(q.as_str()))).collect();
     if selected.is_empty() {
         eprintln!("spark test: no test matches {:?}", opts.filters);
         return 2;
@@ -111,9 +119,10 @@ A test is a .luau file in tests/. It runs next to the game like a player would:
   test.wait_until(fn, 5, \"door open\") wait for a condition (fails after 5 s)
   test.find(\"door\")                   wait for an object and return it
   test.expect(cond, msg) test.eq(a, b, msg) test.near(a, b, eps, msg) test.fail(msg)
+  test.expect_script_error(\"boom\")   an object script is meant to fail with this text (otherwise a failure fails the test)
   test.snapshot(\"after_door\", { flags = my_flags })   compare the world with tests/snapshots/
   Game globals are visible: call your own checkpoint helpers (e.g. goto_chapter(3)).
-  Any script error of the game fails the test.";
+  Any script error of the game, or of a script on an object, fails the test.";
 
 fn rel(dir: &Path, f: &Path) -> String {
     f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/")
@@ -156,7 +165,7 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
     let started = Instant::now();
     let error_log = dir.join("error.log");
     let had_error_log = error_log.exists();
-    let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false).test(file, name.clone());
+    let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false).seed(Some(opts.seed.unwrap_or(0))).test(file, name.clone());
     let mut world = World::new();
     world.physics.set_backend(Box::new(engine::physics::RapierBackend::new()));
     game.start(&mut world);
@@ -205,18 +214,51 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
     }
     if timeout {
         r.error = Some(Problem {
+            node: None,
             file: name,
             line: None,
+            code: "SPK-1000",
             message: format!("the test did not finish within {} s of game time (stuck? raise --max-time)", opts.max_time),
         });
         return r;
     }
     if quit_early && game.test_status() != Some(TaskStatus::Done) {
-        r.error = Some(Problem { file: name, line: None, message: "the game called quit() before the test finished".into() });
+        r.error = Some(Problem {
+            node: None,
+            file: name,
+            line: None,
+            code: "SPK-1000",
+            message: "the game called quit() before the test finished".into(),
+        });
         return r;
     }
     if game.test_status() == Some(TaskStatus::Cancelled) {
-        r.error = Some(Problem { file: name, line: None, message: "the test task was cancelled".into() });
+        r.error = Some(Problem { node: None, file: name, line: None, code: "SPK-1000", message: "the test task was cancelled".into() });
+        return r;
+    }
+    // A failed object script does not stop the game (its object is skipped), but it is an error of the game all the same.
+    let mut expected = game.test_expected_failures();
+    for f in world.script_failures() {
+        match expected.iter().position(|e| f.message.contains(e.as_str())) {
+            Some(i) => {
+                expected.swap_remove(i);
+            }
+            None => {
+                let mut p = object_failure(f);
+                p.message = format!("object script failed: {}", short_trace(&p.message, false));
+                r.error = Some(p);
+                return r;
+            }
+        }
+    }
+    if let Some(e) = expected.first() {
+        r.error = Some(Problem {
+            node: None,
+            file: name,
+            line: None,
+            code: "SPK-1000",
+            message: format!("test.expect_script_error({}): no object script failed with that text", js(e)),
+        });
         return r;
     }
     // Snapshots.
@@ -230,7 +272,13 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
                 }
                 if opts.update {
                     if let Err(e) = std::fs::write(&path, &text) {
-                        r.error = Some(Problem { file: rel(dir, &path), line: None, message: format!("cannot write: {e}") });
+                        r.error = Some(Problem {
+                            node: None,
+                            file: rel(dir, &path),
+                            line: None,
+                            code: "SPK-1000",
+                            message: format!("cannot write: {e}"),
+                        });
                         return r;
                     }
                     r.written.push(snap);
@@ -241,7 +289,13 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
             Err(_) => {
                 let written = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, &text));
                 if let Err(e) = written {
-                    r.error = Some(Problem { file: rel(dir, &path), line: None, message: format!("cannot write: {e}") });
+                    r.error = Some(Problem {
+                        node: None,
+                        file: rel(dir, &path),
+                        line: None,
+                        code: "SPK-1000",
+                        message: format!("cannot write: {e}"),
+                    });
                     return r;
                 }
                 r.written.push(snap);
@@ -281,10 +335,10 @@ fn print_result(r: &TestResult) {
             None => println!("  {}: {}", e.file, indent(&e.message)),
         }
     }
-    if !r.ok {
-        if let Some(s) = &r.step {
-            println!("  at step: {s}");
-        }
+    if !r.ok
+        && let Some(s) = &r.step
+    {
+        println!("  at step: {s}");
     }
     for (snap, lines) in &r.diffs {
         println!("  snapshot '{snap}' changed ({} lines; if intended: spark test --update):", lines.len());
@@ -329,10 +383,11 @@ fn to_json(results: &[TestResult]) -> String {
         .map(|r| {
             let error = r.error.as_ref().map_or("null".into(), |e| {
                 format!(
-                    "{{\"file\":{},\"line\":{},\"message\":{}}}",
+                    "{{\"file\":{},\"line\":{},\"message\":{},\"node\":{}}}",
                     js(&e.file),
                     e.line.map_or("null".into(), |l| l.to_string()),
-                    js(&e.message)
+                    js(&e.message),
+                    e.node.as_deref().map_or("null".into(), js)
                 )
             });
             let diffs: Vec<String> = r
@@ -372,7 +427,7 @@ mod tests {
     }
 
     fn opts() -> Options {
-        Options { filters: Vec::new(), update: false, max_time: 30.0 }
+        Options { filters: Vec::new(), update: false, max_time: 30.0, seed: None }
     }
 
     const DOOR_GAME: &str = r#"
@@ -422,7 +477,10 @@ end
 
     #[test]
     fn failed_check_has_location_and_step() {
-        let dir = game(&[("main.luau", DOOR_GAME), ("tests/door.luau", "test.step('check')\ntest.wait(0.1)\ntest.eq(opened, true, 'door opened')\n")]);
+        let dir = game(&[
+            ("main.luau", DOOR_GAME),
+            ("tests/door.luau", "test.step('check')\ntest.wait(0.1)\ntest.eq(opened, true, 'door opened')\n"),
+        ]);
         let r = run_test(&dir, &dir.join("tests/door.luau"), &opts());
         assert!(!r.ok);
         let e = r.error.unwrap();
@@ -446,8 +504,36 @@ end
     }
 
     #[test]
+    fn object_script_failure_fails_the_test() {
+        let main = "function start() spawn(Mesh.cube(), 'red', { name = 'box' }):attach_script('src/bad.luau') end\n";
+        let bad = "local B = {}\nfunction B:update(dt) error('boom') end\nreturn B\n";
+        let run = |script: &str, test: &str| {
+            let dir = game(&[("main.luau", main), ("src/bad.luau", script), ("tests/t.luau", test)]);
+            let r = run_test(&dir, &dir.join("tests/t.luau"), &opts());
+            let _ = std::fs::remove_dir_all(&dir);
+            r
+        };
+        let check = "test.wait(0.2)\ntest.expect(find('box') ~= nil)\n";
+        let r = run(bad, check);
+        assert!(!r.ok, "{r:?}");
+        let e = r.error.as_ref().unwrap();
+        assert!(e.file == "src/bad.luau" && e.line == Some(2) && e.node.is_some() && e.message.contains("boom"), "{e:?}");
+        assert!(to_json(&[r]).contains("\"node\":\""));
+        // Announced: the test of the isolation itself passes. Announced but not happening: it fails.
+        let r = run(bad, &format!("test.expect_script_error('boom')\n{check}"));
+        assert!(r.ok, "{r:?}");
+        let r = run(bad, &format!("test.expect_script_error('other')\n{check}"));
+        assert!(!r.ok && r.error.unwrap().message.contains("boom"));
+        let good = "local B = {}\nfunction B:update(dt) end\nreturn B\n";
+        assert!(run(good, check).ok);
+        let r = run(good, &format!("test.expect_script_error('boom')\n{check}"));
+        assert!(!r.ok && r.error.unwrap().message.contains("no object script failed"));
+    }
+
+    #[test]
     fn wait_until_times_out() {
-        let dir = game(&[("main.luau", DOOR_GAME), ("tests/t.luau", "test.wait_until(function() return opened end, 0.5, 'door to open')\n")]);
+        let dir =
+            game(&[("main.luau", DOOR_GAME), ("tests/t.luau", "test.wait_until(function() return opened end, 0.5, 'door to open')\n")]);
         let r = run_test(&dir, &dir.join("tests/t.luau"), &opts());
         let e = r.error.unwrap();
         assert!(e.message.contains("timed out after 0.5 s waiting for door to open"), "{e:?}");
@@ -457,7 +543,13 @@ end
 
     #[test]
     fn finds_test_files() {
-        let dir = game(&[("main.luau", ""), ("tests/a.luau", ""), ("tests/ch1/b.luau", ""), ("tests/_helpers.luau", ""), ("tests/snapshots/x.luau", "")]);
+        let dir = game(&[
+            ("main.luau", ""),
+            ("tests/a.luau", ""),
+            ("tests/ch1/b.luau", ""),
+            ("tests/_helpers.luau", ""),
+            ("tests/snapshots/x.luau", ""),
+        ]);
         let names: Vec<String> = test_files(&dir).iter().map(|f| rel(&dir, f)).collect();
         assert_eq!(names, vec!["tests/a.luau", "tests/ch1/b.luau"]);
         assert_eq!(snapshot_path(&dir, "tests/ch1/b.luau", "after door"), dir.join("tests/snapshots/ch1.b.after_door.snap"));

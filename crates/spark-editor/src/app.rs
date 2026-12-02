@@ -17,7 +17,10 @@ use crate::workspace::Workspace;
 pub enum AppAction {
     OpenProject(PathBuf),
     /// New game from the template in `dir` (created), then open it.
-    CreateProject { dir: PathBuf, title: String },
+    CreateProject {
+        dir: PathBuf,
+        title: String,
+    },
     CloseProject,
     /// Language / scale / ... changed: apply and save.
     SettingsChanged,
@@ -83,7 +86,7 @@ impl EditorApp {
     }
 
     fn create_project(&mut self, dir: PathBuf, title: String) {
-        match spark_project::create(&dir, &title) {
+        match spark_project::create_from(&dir, &title, spark_project::template::Template::Scene) {
             Ok(dir) => {
                 if let Some(parent) = dir.parent() {
                     self.settings.projects_dir = Some(parent.to_path_buf());
@@ -129,10 +132,11 @@ impl EditorApp {
             return;
         }
         if let Screen::Workspace(ws) = &self.screen
-            && ws.has_unsaved() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.confirm_quit = true;
-            }
+            && ws.has_unsaved()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_quit = true;
+        }
     }
 
     fn quit_dialog(&mut self, ctx: &egui::Context) {
@@ -159,9 +163,16 @@ impl EditorApp {
         });
         if let Some(save) = choice {
             if let Screen::Workspace(ws) = &mut self.screen
-                && save {
-                    ws.save_all(&mut self.toasts);
-                }
+                && save
+                && !ws.save_all(&mut self.toasts)
+            {
+                return; // not written: the dialog stays, nothing is lost
+            }
+            if let Screen::Workspace(ws) = &self.screen
+                && !save
+            {
+                ws.discard_drafts();
+            }
             self.confirm_quit = false;
             self.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

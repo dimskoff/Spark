@@ -59,13 +59,13 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 
 | Module | What you get |
 |---|---|
-| **Render** | wgpu (Vulkan / DirectX 12 / Metal / OpenGL fallback). 3D meshes and primitives, glTF 2.0 models with skins and animations, sun / point / spot lights, optional PBR materials (metallic / roughness, normal maps, emissive), mesh LOD, gradient or cubemap sky with image-based lighting, fog, HDR scene, built-in post effects (bloom, tonemapping, SSAO, depth of field, motion blur, color grading, FXAA, vignette, film grain, chromatic aberration; all off by default), your own WGSL surface and full-screen post shaders with hot reload ([docs/SPARK_SHADERS.md](docs/SPARK_SHADERS.md)), low internal resolution for weak PCs |
+| **Render** | wgpu (Vulkan / DirectX 12 / Metal / OpenGL fallback). 3D meshes and primitives, glTF 2.0 models with skins and animations, state machines, root motion and IK, particles, sun (cascaded shadows) / point / spot lights, optional PBR materials (metallic / roughness, normal maps, emissive), mesh LOD, gradient or cubemap sky with image-based lighting, fog, HDR scene, built-in post effects (bloom, tonemapping, SSAO, depth of field, motion blur, color grading, TAA, FXAA, vignette, film grain, chromatic aberration; all off by default), your own WGSL surface and full-screen post shaders with hot reload ([docs/SPARK_SHADERS.md](docs/SPARK_SHADERS.md)), low internal resolution for weak PCs |
 | **2D** | immediate-mode drawing: sprites and sprite sheets, text with any TTF/OTF font, shapes, transforms, UI and in-scene layers, immediate-mode UI widgets (buttons, sliders, checkboxes, panels, progress bars) |
 | **Script** | Luau runtime with hot reload, modules (`require`), timers, coroutine tasks with `wait`, tweens |
 | **Input** | full keyboard (punctuation, numpad, F1-F24), text input with IME, key repeat, mouse with side buttons and FPS mouse lock, gamepads with hot-plug |
 | **Audio** | wav / ogg / mp3 / flac, 3D positional sound, fades, mixer buses (music / sfx / ui ...), layered music |
 | **Events** | events with priorities, one-shot listeners, per-object events, deferred events, collision events |
-| **Physics** | rapier3d: dynamic / kinematic / static bodies, character controller, raycasts, collision events, picking against rendered meshes |
+| **Physics** | rapier3d: dynamic / kinematic / static bodies, collision layers, joints, character controller, raycasts, overlap and sweep queries, collision events, picking against rendered meshes, navigation (walkable grid, paths, agents) |
 | **Ship** | `spark build` packs the game into **one executable** (+ zip). Save files, fullscreen, window icon, splash |
 | **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --template 3d\|2d\|empty`, `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
 
@@ -121,7 +121,7 @@ system (or in CI). CI builds and tests every commit on all three systems.
 
 ### Build from source
 
-The engine and the `spark` command line need [Rust](https://rustup.rs) 1.85+ (Spark Editor needs 1.95+, see below).
+The engine and the `spark` command line need [Rust](https://rustup.rs) 1.89+ (Spark Editor needs 1.95+, see below).
 On Linux also the development packages for audio, gamepads and keyboard:
 
 ```sh
@@ -174,11 +174,10 @@ function update(dt)
 end
 ```
 
-Examples in this repo:
+Examples in this repo (see [examples/README.md](examples/README.md); agents: `spark api search <word>`, `spark mcp`, `spark doctor`):
 
 ```
 target/release/spark examples/demo        # 3D: physics, custom shaders, sound
-target/release/spark examples/starfall    # 2D game made only with draw.* (keyboard, mouse or gamepad)
 cargo run -p hello                        # the same idea in pure Rust
 ```
 
@@ -214,7 +213,7 @@ spark --version
 (before 1.0) prints a warning with what to do.
 
 Flags for every game: `--headless`, `--frames N`, `--screenshot PATH`, `--screenshot-every N`, `--dump-scene`,
-`--dump-scene-json PATH`, `--input FILE`, `--timeout S`, `--size WxH`, `--fixed-dt S`, `--max-fps N`, `--mute`,
+`--dump-scene-json PATH`, `--input FILE`, `--timeout S`, `--size WxH`, `--fixed-dt S`, `--max-fps N`, `--mute`, `--seed N`,
 `--no-vsync`, `--splash` / `--no-splash`, `--fullscreen`, `--windowed`, `--devtools ADDR` (set by Spark Editor),
 `--help`.
 In a window: F1 = debug overlay, F12 = screenshot, F11 / Alt+Enter = fullscreen. Environment: `RUST_LOG=debug`, `WGPU_BACKEND=dx12|vulkan|metal|gl`.
@@ -249,6 +248,8 @@ are built and tested by CI on every commit (headless tests), but have seen less 
 games; changes to the engine's own files must stay open under the MPL. Your game code and assets remain yours.
 
 Bundled font: Noto Sans, [SIL Open Font License](crates/spark-core/assets/fonts/OFL.txt).
+
+Third-party notices are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), shipped with releases and with every `spark build` output; `spark licenses` and `game --licenses` print them. Asset origins: [ASSETS.md](ASSETS.md).
 
 ---
 

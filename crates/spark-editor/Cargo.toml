@@ -3,7 +3,7 @@ name = "spark-editor"
 description = "Spark Editor: project manager, code editor, game runner and live debugger for Spark games."
 version.workspace = true
 edition.workspace = true
-# egui 0.36 needs a newer compiler than the engine (the engine itself stays on rust-version 1.85).
+# egui 0.36 needs a newer compiler than the engine (the engine itself stays on rust-version 1.89).
 rust-version = "1.95"
 license.workspace = true
 authors.workspace = true
@@ -21,6 +21,9 @@ gui = []
 [dependencies]
 spark-project.workspace = true
 spark-devtools.workspace = true
+# The scene editor: `.scene` / `.prefab` files, and the component registry the inspector is built from.
+spark-scene.workspace = true
+spark-reflect.workspace = true
 # The viewport panel runs the game in-process and draws it on egui's GPU device.
 engine = { package = "spark", path = "../spark" }
 # Same wgpu (30) / winit (0.30) as the engine: the viewport shares egui's GPU device (zero-copy).

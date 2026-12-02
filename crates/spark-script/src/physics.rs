@@ -1,13 +1,13 @@
 //! Physics for scripts: bodies on objects, raycasts, gravity, collision events.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::{Body, BodyKind, ObjectId, Shape, Vec3, World};
+use spark_core::{Body, BodyKind, Joint, JointKind, JointMotor, ObjectId, Quat, QueryOptions, RayHit, Shape, Vec3, World};
 
 use crate::convert::*;
 use crate::runtime::{self, object_event};
 use crate::types::Obj;
 
-const BODY_KEYS: &str = "type, shape, size, radius, height, mass, friction, bounciness, sensor, lock_rotation, \
+const BODY_KEYS: &str = "type, shape, size, radius, height, mass, friction, bounciness, layer, sensor, lock_rotation, \
                          gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity";
 
 fn kind_of(v: &Value, what: &str) -> LuaResult<BodyKind> {
@@ -35,11 +35,12 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
             "type" | "kind" => body.kind = kind_of(&v, &w)?,
             "shape" => shape = Some(to_str(&v, &w)?),
             "size" => size = Some(to_scale(&v, &w)?),
-            "radius" => radius = Some(to_num(&v, &w)?),
-            "height" => height = Some(to_num(&v, &w)?),
-            "mass" => body.mass = Some(to_num(&v, &w)?),
-            "friction" => body.friction = to_num(&v, &w)?,
+            "radius" => radius = Some(positive(to_num(&v, &w)?, &w)?),
+            "height" => height = Some(positive(to_num(&v, &w)?, &w)?),
+            "mass" => body.mass = Some(positive(to_num(&v, &w)?, &w)?),
+            "friction" => body.friction = non_negative(to_num(&v, &w)?, &w)?,
             "bounciness" | "bounce" => body.bounciness = to_num(&v, &w)?,
+            "layer" => body.layer = to_str(&v, &w)?,
             "sensor" => body.sensor = to_bool(&v, &w)?,
             "lock_rotation" => body.lock_rotation = to_bool(&v, &w)?,
             "gravity_scale" => body.gravity_scale = to_num(&v, &w)?,
@@ -55,11 +56,11 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
     let h = height.unwrap_or(1.0);
     body.shape = match shape.as_deref() {
         None | Some("auto") => match size {
-            Some(s) => Shape::Box(s),
+            Some(size) => Shape::Box { size },
             None => Shape::Auto,
         },
-        Some("box") => Shape::Box(size.unwrap_or(Vec3::ONE)),
-        Some("sphere") | Some("ball") => Shape::Sphere(r),
+        Some("box") => Shape::Box { size: size.unwrap_or(Vec3::ONE) },
+        Some("sphere") | Some("ball") => Shape::Sphere { radius: r },
         Some("capsule") => Shape::Capsule { radius: r, height: height.unwrap_or(2.0) },
         Some("cylinder") => Shape::Cylinder { radius: r, height: h },
         Some(other) => {
@@ -69,10 +70,15 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
     Ok(body)
 }
 
+/// Writing a body field of an object that has none.
+pub(crate) fn no_body(what: &str) -> mlua::Error {
+    rt(format!("{what}: object has no body (add one with obj:add_body() or spawn(..., {{ body = \"dynamic\" }}))"))
+}
+
 fn body_mut<R>(lua: &Lua, id: ObjectId, what: &str, f: impl FnOnce(&mut Body) -> R) -> LuaResult<R> {
     with(lua, |w| {
         let o = w.scene.get_mut(id).ok_or_else(dead)?;
-        let b = o.body.as_mut().ok_or_else(|| rt(format!("{what}: object has no body (add one with obj:add_body() or spawn(..., {{ body = \"dynamic\" }}))")))?;
+        let b = o.body.as_mut().ok_or_else(|| no_body(what))?;
         Ok(f(b))
     })
 }
@@ -84,6 +90,7 @@ fn body_ref<R>(lua: &Lua, id: ObjectId, f: impl FnOnce(Option<&Body>) -> R) -> L
     })
 }
 
+/// `body`; the scalars of the body (`velocity`, `mass`, ...) are generated from the registry (`reflect_bind`).
 pub(crate) fn add_object_fields<F: UserDataFields<Obj>>(f: &mut F) {
     f.add_field_method_get("body", |lua, this| body_ref(lua, this.0, |b| b.map(|b| b.kind.name())));
     f.add_field_method_set("body", |lua, this, v: Value| {
@@ -93,24 +100,6 @@ pub(crate) fn add_object_fields<F: UserDataFields<Obj>>(f: &mut F) {
             Ok(())
         })
     });
-    f.add_field_method_get("velocity", |lua, this| body_ref(lua, this.0, |b| vv(b.map(|b| b.velocity).unwrap_or(Vec3::ZERO))));
-    f.add_field_method_set("velocity", |lua, this, v: Value| {
-        let v = to_vec3(&v, "obj.velocity")?;
-        body_mut(lua, this.0, "obj.velocity", |b| b.velocity = v)
-    });
-    f.add_field_method_get("angular_velocity", |lua, this| {
-        body_ref(lua, this.0, |b| vv(b.map(|b| b.angular_velocity).unwrap_or(Vec3::ZERO)))
-    });
-    f.add_field_method_set("angular_velocity", |lua, this, v: Value| {
-        let v = to_vec3(&v, "obj.angular_velocity")?;
-        body_mut(lua, this.0, "obj.angular_velocity", |b| b.angular_velocity = v)
-    });
-    f.add_field_method_get("mass", |lua, this| body_ref(lua, this.0, |b| b.and_then(|b| b.mass)));
-    f.add_field_method_set("mass", |lua, this, v: Option<f32>| body_mut(lua, this.0, "obj.mass", |b| b.mass = v));
-    f.add_field_method_get("gravity_scale", |lua, this| body_ref(lua, this.0, |b| b.map(|b| b.gravity_scale)));
-    f.add_field_method_set("gravity_scale", |lua, this, v: f32| body_mut(lua, this.0, "obj.gravity_scale", |b| b.gravity_scale = v));
-    f.add_field_method_get("sensor", |lua, this| body_ref(lua, this.0, |b| b.is_some_and(|b| b.sensor)));
-    f.add_field_method_set("sensor", |lua, this, v: bool| body_mut(lua, this.0, "obj.sensor", |b| b.sensor = v));
 }
 
 pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
@@ -152,30 +141,231 @@ impl UserData for PhysicsRef {
         f.add_field_method_get("gravity", |lua, _| with(lua, |w| Ok(vv(w.physics.gravity))));
         f.add_field_method_set("gravity", |lua, _, v: Value| {
             let g = to_vec3(&v, "physics.gravity")?;
-            with(lua, |w| Ok(w.physics.gravity = g))
+            with(lua, |w| {
+                w.physics.gravity = g;
+                Ok(())
+            })
         });
         f.add_field_method_get("enabled", |lua, _| with(lua, |w| Ok(w.physics.enabled)));
-        f.add_field_method_set("enabled", |lua, _, v: bool| with(lua, |w| Ok(w.physics.enabled = v)));
+        f.add_field_method_set("enabled", |lua, _, v: bool| {
+            with(lua, |w| {
+                w.physics.enabled = v;
+                Ok(())
+            })
+        });
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_function("layers_collide", |lua, (a, b, on): (String, String, Option<bool>)| {
+            with(lua, |w| {
+                if let Some(on) = on {
+                    w.physics.set_layers_collide(&a, &b, on);
+                }
+                Ok(w.physics.layers_collide(&a, &b))
+            })
+        });
+        m.add_function("raycast_all", |lua, (origin, dir, max, opts): (Value, Value, Option<f32>, Option<Table>)| {
+            let opts = query_options(opts, &[], "raycast_all")?;
+            let hits = with(lua, |w| {
+                let o = to_point(w, &origin, "raycast_all origin")?;
+                let d = to_vec3(&dir, "raycast_all direction")?;
+                Ok(w.physics.raycast_all(o, d, max.unwrap_or(1000.0), &opts))
+            })?;
+            hits.into_iter().map(|h| hit_table(lua, h)).collect::<LuaResult<Vec<_>>>()
+        });
+        m.add_function("overlap", |lua, (shape, at, opts): (Value, Value, Option<Table>)| {
+            let rotation = query_rotation(&opts, "overlap")?;
+            let shape = query_shape(&shape, "overlap")?;
+            let opts = query_options(opts, &["rotation"], "overlap")?;
+            with(lua, |w| {
+                let at = to_point(w, &at, "overlap position")?;
+                Ok(w.physics.overlap(shape, at, rotation, &opts).into_iter().map(Obj).collect::<Vec<_>>())
+            })
+        });
+        m.add_function("sweep", |lua, (shape, from, dir, max, opts): (Value, Value, Value, Option<f32>, Option<Table>)| {
+            let rotation = query_rotation(&opts, "sweep")?;
+            let shape = query_shape(&shape, "sweep")?;
+            let opts = query_options(opts, &["rotation"], "sweep")?;
+            let hit = with(lua, |w| {
+                let from = to_point(w, &from, "sweep position")?;
+                let dir = to_vec3(&dir, "sweep direction")?;
+                Ok(w.physics.sweep(shape, from, rotation, dir, max.unwrap_or(1000.0), &opts))
+            })?;
+            hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))
+        });
+        m.add_function("joint", joint);
     }
 }
 
-fn raycast(lua: &Lua, (origin, dir, max, opts): (Value, Value, Option<f32>, Option<Table>)) -> LuaResult<Value> {
-    let ignore = match &opts {
-        Some(t) => crate::types::to_parent(&t.get::<Value>("ignore")?, "raycast ignore")?,
-        None => None,
+/// `{ ignore = obj, layers = "a" | { "a", "b" }, sensors = true }`; `more` are keys the caller reads itself.
+fn query_options(opts: Option<Table>, more: &[&str], what: &str) -> LuaResult<QueryOptions> {
+    let mut out = QueryOptions::default();
+    let Some(t) = opts else { return Ok(out) };
+    for pair in t.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let w = format!("{what}: {k}");
+        match k.as_str() {
+            "ignore" => out.ignore = crate::types::to_parent(&v, &w)?,
+            "sensors" => out.sensors = to_bool(&v, &w)?,
+            "layers" => match &v {
+                Value::Table(list) => {
+                    for l in list.clone().sequence_values::<Value>() {
+                        out.layers.push(to_str(&l?, &w)?);
+                    }
+                }
+                _ => out.layers.push(to_str(&v, &w)?),
+            },
+            k if more.contains(&k) => {}
+            _ => {
+                let mut all = vec!["ignore", "layers", "sensors"];
+                all.extend(more);
+                return Err(rt(format!("{what}: unknown option '{k}' (allowed: {})", all.join(", "))));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn query_rotation(opts: &Option<Table>, what: &str) -> LuaResult<Quat> {
+    let v: Value = match opts {
+        Some(t) => t.get("rotation")?,
+        None => Value::Nil,
     };
-    let hit = with(lua, |w| {
-        let o = to_point(w, &origin, "raycast origin")?;
-        let d = to_vec3(&dir, "raycast direction")?;
-        Ok(w.physics.raycast(o, d, max.unwrap_or(1000.0), ignore))
-    })?;
-    let Some(hit) = hit else { return Ok(Value::Nil) };
+    if v.is_nil() {
+        return Ok(Quat::IDENTITY);
+    }
+    let r = to_vec3(&v, &format!("{what}: rotation"))?;
+    Ok(crate::convert::from_euler(r))
+}
+
+/// A number (sphere radius), a vector (box size) or `{ shape = "capsule", radius = ..., height = ... }`.
+fn query_shape(v: &Value, what: &str) -> LuaResult<Shape> {
+    match v {
+        Value::Number(_) | Value::Integer(_) => Ok(Shape::Sphere { radius: positive(to_num(v, what)?, what)? }),
+        Value::Vector(_) => Ok(Shape::Box { size: to_vec3(v, what)? }),
+        Value::Table(t) => {
+            for pair in t.pairs::<String, Value>() {
+                let (k, _) = pair?;
+                if !matches!(k.as_str(), "shape" | "size" | "radius" | "height") {
+                    return Err(rt(format!("{what}: unknown key '{k}' in the shape (allowed: shape, size, radius, height)")));
+                }
+            }
+            let body = body_from_table(t, what)?;
+            Ok(body.shape)
+        }
+        _ => Err(rt(format!("{what}: expected a radius, a box size (vector) or {{ shape = ... }}, got {}", v.type_name()))),
+    }
+}
+
+fn hit_table(lua: &Lua, hit: RayHit) -> LuaResult<Table> {
     let t = lua.create_table()?;
     t.set("object", Obj(hit.object))?;
     t.set("point", vv(hit.point))?;
     t.set("normal", vv(hit.normal))?;
     t.set("distance", hit.distance)?;
-    Ok(Value::Table(t))
+    Ok(t)
+}
+
+/// `physics.joint(a, b, { type = "hinge", ... })`.
+fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<LuaJoint> {
+    let object = |v: &Value, what: &str| -> LuaResult<ObjectId> {
+        crate::types::to_parent(v, what)?.ok_or_else(|| rt(format!("{what}: expected an object")))
+    };
+    let (a, b) = (object(&a, "joint: first object")?, object(&b, "joint: second object")?);
+    let mut kind = "fixed".to_string();
+    let (mut anchor, mut axis, mut limits, mut motor) = (None, Vec3::Y, None, None);
+    let (mut length, mut stiffness, mut damping, mut collide) = (None, 50.0, 2.0, false);
+    for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
+        let (k, v) = pair?;
+        let w = format!("joint: {k}");
+        match k.as_str() {
+            "type" => kind = to_str(&v, &w)?,
+            "anchor" => anchor = Some(with(lua, |world| to_point(world, &v, &w))?),
+            "axis" => axis = to_vec3(&v, &w)?,
+            "limits" => {
+                let Value::Table(t) = &v else { return Err(rt(format!("{w}: expected {{ min, max }}"))) };
+                let (lo, hi) = (to_num(&t.get::<Value>(1)?, &w)?, to_num(&t.get::<Value>(2)?, &w)?);
+                if lo > hi {
+                    return Err(rt(format!("{w}: the first number must not be larger than the second")));
+                }
+                limits = Some([lo, hi]);
+            }
+            "motor" => {
+                let Value::Table(t) = &v else { return Err(rt(format!("{w}: expected {{ speed = ..., force = ... }}"))) };
+                let force: Value = t.get("force")?;
+                let force = if force.is_nil() { 100.0 } else { non_negative(to_num(&force, &w)?, &w)? };
+                motor = Some(JointMotor { speed: to_num(&t.get::<Value>("speed")?, &w)?, force });
+            }
+            "length" => length = Some(non_negative(to_num(&v, &w)?, &w)?),
+            "stiffness" => stiffness = non_negative(to_num(&v, &w)?, &w)?,
+            "damping" => damping = non_negative(to_num(&v, &w)?, &w)?,
+            "collide" => collide = to_bool(&v, &w)?,
+            _ => {
+                return Err(rt(format!(
+                    "joint: unknown option '{k}' (allowed: type, anchor, axis, limits, motor, length, stiffness, damping, collide)"
+                )));
+            }
+        }
+    }
+    with(lua, |w| {
+        let (pa, pb) = (w.scene.world_position(a), w.scene.world_position(b));
+        let apart = length.unwrap_or(pa.distance(pb));
+        let (kind, rope) = match kind.as_str() {
+            "fixed" => (JointKind::Fixed, false),
+            "hinge" => (JointKind::Hinge { limits }, false),
+            "slider" => (JointKind::Slider { limits }, false),
+            "ball" => (JointKind::Ball, false),
+            "rope" => (JointKind::Rope { length: apart.max(0.001) }, true),
+            "spring" => (JointKind::Spring { length: apart, stiffness, damping }, true),
+            other => return Err(rt(format!("joint: unknown type '{other}' (use fixed, hinge, slider, ball, rope, spring)"))),
+        };
+        if motor.is_some() && !matches!(kind, JointKind::Hinge { .. } | JointKind::Slider { .. }) {
+            return Err(rt("joint: only a hinge or a slider has a motor"));
+        }
+        let mut j = Joint::at(w, a, b, kind, anchor.unwrap_or(pb), axis).map_err(rt)?;
+        if rope && anchor.is_none() {
+            // A rope or spring connects the two centers.
+            j.frame_a.0 = Vec3::ZERO;
+            j.frame_b.0 = Vec3::ZERO;
+        }
+        j.motor = motor;
+        j.collide = collide;
+        Ok(LuaJoint(w.physics.add_joint(j)))
+    })
+}
+
+/// Handle of a joint.
+#[derive(Clone, Copy)]
+pub(crate) struct LuaJoint(u64);
+
+impl UserData for LuaJoint {
+    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        f.add_field_method_get("alive", |lua, this| with(lua, |w| Ok(w.physics.joint(this.0).is_some())));
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("remove", |lua, this, ()| with(lua, |w| Ok(w.physics.remove_joint(this.0))));
+        m.add_method("set_motor", |lua, this, (speed, force): (Option<Num>, ONum)| {
+            with(lua, |w| {
+                let j = w.physics.joint_mut(this.0).ok_or_else(|| rt("set_motor: the joint is gone"))?;
+                if !matches!(j.kind, JointKind::Hinge { .. } | JointKind::Slider { .. }) {
+                    return Err(rt("set_motor: only a hinge or a slider has a motor"));
+                }
+                j.motor = speed.map(|s| JointMotor { speed: s.0, force: force.0.unwrap_or(100.0) });
+                Ok(())
+            })
+        });
+    }
+}
+
+fn raycast(lua: &Lua, (origin, dir, max, opts): (Value, Value, Option<f32>, Option<Table>)) -> LuaResult<Value> {
+    let opts = query_options(opts, &[], "raycast")?;
+    let hit = with(lua, |w| {
+        let o = to_point(w, &origin, "raycast origin")?;
+        let d = to_vec3(&dir, "raycast direction")?;
+        Ok(w.physics.raycast_with(o, d, max.unwrap_or(1000.0), &opts))
+    })?;
+    hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))
 }
 
 /// `pick(origin, dir, max?, {ignore = obj})`: ray vs rendered triangles (no colliders needed).
@@ -228,6 +418,9 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
             if listeners(&ev) {
                 let args = MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Obj(other))?), Value::Table(info.clone())]);
                 runtime::emit(lua, &ev, args)?;
+            }
+            if c.started {
+                crate::object_scripts::on_collision(lua, me, other, &info)?;
             }
         }
         if listeners(name) {

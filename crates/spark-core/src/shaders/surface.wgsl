@@ -5,15 +5,15 @@ struct Object {
     color: vec4<f32>,  // material color, linear
     data: vec4<f32>,   // material.data: free for your shader
     info: vec4<f32>,   // tiling x, tiling y, unlit (0 / 1), pbr (0 / 1)
-    pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), has orm map (0 / 1)
-    emissive: vec4<f32>, // rgb, linear
+    pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), maps: 1 = orm, 2 = emissive, 3 = both
+    emissive: vec4<f32>, // rgb, linear; a = alpha below which pixels are cut out
 };
 
 // Per-object data of every drawn object (instanced draws). `object` = the one being drawn.
 @group(1) @binding(0) var<uniform> spark_objects: array<Object, 64>;
 var<private> object: Object;
 // Sun shadow map (see `sun_shadow`).
-@group(0) @binding(1) var spark_shadow_map: texture_depth_2d;
+@group(0) @binding(1) var spark_shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var spark_shadow_sampler: sampler_comparison;
 // Shadow cubes of point / spot lights with `shadows = true`, six layers per light (see `light_shadow`).
 @group(0) @binding(5) var spark_light_shadow_map: texture_depth_2d_array;
@@ -23,6 +23,8 @@ var<private> object: Object;
 @group(2) @binding(2) var normal_texture: texture_2d<f32>;
 // Material ORM map: R = ambient occlusion, G = roughness, B = metallic (white when the material has none).
 @group(2) @binding(3) var orm_texture: texture_2d<f32>;
+// Material emissive map (white when the material has none).
+@group(2) @binding(4) var emissive_texture: texture_2d<f32>;
 @group(3) @binding(0) var<uniform> params: Params;
 @group(3) @binding(1) var texture1: texture_2d<f32>;
 @group(3) @binding(2) var texture2: texture_2d<f32>;
@@ -67,7 +69,16 @@ fn sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
         return 1.0;
     }
     let n = normalize(normal);
-    let p = frame.shadow_view_proj * vec4<f32>(world_pos + n * frame.shadow.z, 1.0);
+    var layer = 0u;
+    if (frame.shadow_count.x > 1u) {
+        let depth = -(frame.view * vec4<f32>(world_pos, 1.0)).z;
+        for (var i = 0u; i + 1u < frame.shadow_count.x; i = i + 1u) {
+            if (depth > frame.shadow_splits[i]) {
+                layer = i + 1u;
+            }
+        }
+    }
+    let p = frame.shadow_cascades[layer] * vec4<f32>(world_pos + n * frame.shadow_offsets[layer], 1.0);
     let c = p.xyz / p.w;
     let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
     if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0 || c.z >= 1.0) {
@@ -77,7 +88,7 @@ fn sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     for (var y = -1; y <= 1; y = y + 1) {
         for (var x = -1; x <= 1; x = x + 1) {
             let o = vec2<f32>(f32(x), f32(y)) * frame.shadow.y;
-            sum = sum + textureSampleCompareLevel(spark_shadow_map, spark_shadow_sampler, uv + o, c.z - 0.0003);
+            sum = sum + textureSampleCompareLevel(spark_shadow_map, spark_shadow_sampler, uv + o, layer, c.z - 0.0003);
         }
     }
     let fade = smoothstep(frame.shadow.w * 0.8, frame.shadow.w, distance(world_pos, frame.camera_pos.xyz));
@@ -169,8 +180,7 @@ fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
 // geometric normal. Call it in uniform control flow (it uses derivatives).
 fn surface_normal(world_pos: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let n = normalize(normal);
-    // Normal maps hold data, not colors: undo the sRGB decode of the color texture format.
-    let tn = linear_to_srgb(textureSample(normal_texture, base_sampler, uv).rgb) * 2.0 - 1.0;
+    let tn = textureSample(normal_texture, base_sampler, uv).rgb * 2.0 - 1.0;
     let dp1 = dpdx(world_pos);
     let dp2 = dpdy(world_pos);
     let duv1 = dpdx(uv);
@@ -276,20 +286,25 @@ fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     return mix(rgb, frame.fog_color.rgb, clamp((d - frame.fog.x) / max(frame.fog.y - frame.fog.x, 0.001), 0.0, 1.0));
 }
 
+// Set per pipeline: 0.3 for opaque surfaces, ~0 for alpha / additive blending.
+override SPARK_ALPHA_CUTOFF: f32 = 0.3;
+
 fn default_fragment(f: Fragment) -> vec4<f32> {
     let base = surface_color(f.uv);
-    if (base.a < 0.3) {
+    let n = surface_normal(f.world_pos, f.normal, f.uv);
+    let glow = object.emissive.rgb * textureSample(emissive_texture, base_sampler, f.uv).rgb;
+    if (base.a < object.emissive.a) {
         discard;
     }
-    let n = surface_normal(f.world_pos, f.normal, f.uv);
+    let has_orm = (u32(object.pbr.w + 0.5) & 1u) == 1u;
     var rgb = base.rgb;
     if (object.info.z < 0.5) {
         if (object.info.w > 0.5) {
             var metal = object.pbr.x;
             var rough = object.pbr.y;
             var occlusion = 1.0;
-            if (object.pbr.w > 0.5) {
-                let orm = linear_to_srgb(textureSample(orm_texture, base_sampler, f.uv).rgb);
+            if (has_orm) {
+                let orm = textureSample(orm_texture, base_sampler, f.uv).rgb;
                 occlusion = orm.r;
                 rough = rough * orm.g;
                 metal = metal * orm.b;
@@ -299,7 +314,7 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
             rgb = rgb * lighting(f.world_pos, n);
         }
     }
-    rgb = rgb + object.emissive.rgb;
+    rgb = rgb + glow;
     return vec4<f32>(apply_fog(rgb, f.world_pos), base.a);
 }
 

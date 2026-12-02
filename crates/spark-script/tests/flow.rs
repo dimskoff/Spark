@@ -1,5 +1,7 @@
 //! Runs Luau contract scripts headless (no GPU): each must call quit() without errors.
 
+mod common;
+
 use spark_core::{Game, World, run_frame};
 use spark_script::ScriptGame;
 
@@ -45,6 +47,20 @@ fn pbr_contract() {
     run_script("pbr.luau", 10);
 }
 
+/// Actions, localization, scene snapshots: from a temp folder with text files.
+#[test]
+fn systems_contract() {
+    let dir = std::env::temp_dir().join(format!("spark-systems-contract-{}", std::process::id()));
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/systems.luau");
+    std::fs::create_dir_all(dir.join("locales")).unwrap();
+    std::fs::copy(src, dir.join("systems.luau")).unwrap();
+    let csv = "key,en,ru\nplay,Play,Играть\ncoins#one,{count} coin,{count} монета\ncoins#few,,{count} монеты\ncoins#other,{count} coins,{count} монет\n";
+    std::fs::write(dir.join("locales/texts.csv"), csv).unwrap();
+    std::fs::write(dir.join("locales/de.json"), r#"{ "menu": { "quit": "Ende" } }"#).unwrap();
+    run_script_at(&dir.join("systems.luau"), 100);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Runs from a temp folder next to generated images (a valid 6:1 cubemap strip and a square one).
 #[test]
 fn sky_contract() {
@@ -62,7 +78,14 @@ fn sky_contract() {
 
 #[test]
 fn models_contract() {
-    run_script("models.luau", 2000);
+    // Runs from a temp folder next to a generated skinned model (nothing binary is committed).
+    let dir = std::env::temp_dir().join(format!("spark-models-contract-{}", std::process::id()));
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/models.luau");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(src, dir.join("models.luau")).unwrap();
+    common::write_test_rig(&dir.join("assets/rig.glb"));
+    run_script_at(&dir.join("models.luau"), 2000);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -97,6 +120,11 @@ fn stopped(script: &str) {
     let e = game.error().expect("the loop must be stopped with an error");
     assert!(e.contains("infinite loop"), "{script}: {e}");
     assert!(t.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn validation_contract() {
+    run_script("validation.luau", 10);
 }
 
 #[test]

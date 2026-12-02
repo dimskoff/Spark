@@ -15,13 +15,53 @@ use engine::vfs::{PackWriter, strip_pack};
 
 use crate::manifest::Manifest;
 
+/// Third-party license notices written next to the executable (the licenses require shipping them with the binary).
+const NOTICE_FILE: &str = "THIRD_PARTY_LICENSES.txt";
+
 /// Never copied into a build.
 const SKIP_DIRS: &[&str] = &["tools", "dist", "screenshots", "target", ".git", ".vscode", ".idea"];
 const SKIP_EXT: &[&str] = &["log", "tmp", "bak", "blend", "blend1", "psd", "kra", "xcf"];
 
+/// A finished file or folder of a build.
+#[derive(Debug, PartialEq)]
+struct Artifact {
+    /// `executable`, `folder`, `app`, `licenses` or `archive`.
+    kind: &'static str,
+    path: PathBuf,
+}
+
+/// The human lines of a build: printed as they come, or kept for the `--json` report.
+#[derive(Default)]
+struct Log {
+    keep: bool,
+    out: Vec<String>,
+    warnings: Vec<String>,
+}
+
+impl Log {
+    fn say(&mut self, line: String) {
+        if self.keep {
+            self.out.push(line);
+        } else {
+            println!("spark build: {line}");
+        }
+    }
+
+    fn warn(&mut self, line: String) {
+        if !self.keep {
+            eprintln!("spark build: warning: {line}");
+        }
+        self.warnings.push(line);
+    }
+}
+
 pub fn run(args: &[String]) -> i32 {
-    match build(args) {
-        Ok(()) => 0,
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{}", crate::USAGE);
+        return 0;
+    }
+    match build(args, &mut Log::default()) {
+        Ok(_) => 0,
         Err(e) => {
             eprintln!("spark build: {e}");
             1
@@ -29,7 +69,144 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-fn build(args: &[String]) -> Result<(), String> {
+/// `spark build --json`: one JSON object with the artifacts that really exist now.
+pub fn run_json(args: &[String]) -> i32 {
+    let mut log = Log { keep: true, ..Default::default() };
+    let result = build(args, &mut log);
+    let code = if result.is_ok() { 0 } else { 1 };
+    let (artifacts, error) = match &result {
+        Ok(a) => (a.as_slice(), None),
+        Err(e) => (&[][..], Some(e.as_str())),
+    };
+    let artifacts: Vec<_> = artifacts
+        .iter()
+        .map(|a| {
+            let bytes = std::fs::metadata(&a.path).ok().filter(|m| m.is_file()).map(|m| m.len());
+            serde_json::json!({ "kind": a.kind, "path": crate::util::plain_path(&a.path), "bytes": bytes })
+        })
+        .collect();
+    crate::util::print_json(&serde_json::json!({
+        "command": "build",
+        "ok": code == 0,
+        "exit_code": code,
+        "path": args.iter().find(|a| !a.starts_with("--")),
+        "artifacts": artifacts,
+        "warnings": log.warnings,
+        "stdout": log.out.join("\n"),
+        "stderr": error.unwrap_or_default(),
+    }));
+    code
+}
+
+/// Parts of a build under construction, next to where they go (so publishing is a rename). Removed on drop.
+struct Stage {
+    dir: PathBuf,
+}
+
+impl Stage {
+    fn new(out_root: &Path) -> Result<Self, String> {
+        for n in 0..1000u32 {
+            let dir = out_root.join(format!(".spark-build-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self { dir }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("cannot create '{}': {e}", dir.display())),
+            }
+        }
+        Err(format!("cannot create a build folder in '{}'", out_root.display()))
+    }
+
+    /// Moves the finished parts into place: all of them, or (when one cannot be replaced) none, with what was there
+    /// before put back.
+    fn publish(&self, out_root: &Path, names: &[String]) -> Result<(), String> {
+        let old = self.dir.join(".old");
+        std::fs::create_dir(&old).map_err(|e| format!("cannot create '{}': {e}", old.display()))?;
+        let mut done: Vec<(&String, bool)> = Vec::new();
+        for name in names {
+            let target = out_root.join(name);
+            let had = target.symlink_metadata().is_ok();
+            let mut r = if had { std::fs::rename(&target, old.join(name)) } else { Ok(()) };
+            if r.is_ok() {
+                done.push((name, had));
+                r = std::fs::rename(self.dir.join(name), &target);
+            }
+            if let Err(e) = r {
+                for (name, had) in done.iter().rev() {
+                    let target = out_root.join(name);
+                    // Only what this build put there can be in the way.
+                    let _ = std::fs::rename(&target, self.dir.join(name));
+                    if *had && let Err(e) = std::fs::rename(old.join(name), &target) {
+                        // Never delete the only copy: leave the folder behind and say where it is.
+                        let kept = out_root.join(format!("{name}.previous"));
+                        let _ = std::fs::rename(old.join(name), &kept);
+                        eprintln!("spark build: cannot put '{}' back ({e}); it is '{}'", target.display(), kept.display());
+                    }
+                }
+                return Err(format!("cannot replace '{}': {e} (is the game still running?)", target.display()));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// An executable made by `spark build` (it has a game pack at its end).
+fn is_built_exe(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|b| strip_pack(&b).len() != b.len())
+}
+
+/// What an earlier `spark build` left under this name: a packed executable, a `--loose` folder, an `.app`. Anything
+/// else belongs to the user and is never replaced.
+fn is_earlier_build(path: &Path, exe_name: &str) -> bool {
+    if path.is_dir() {
+        let loose = path.join(NOTICE_FILE).is_file() && path.join(exe_name).is_file() && path.join("main.luau").is_file();
+        let app = path.extension().is_some_and(|e| e == "app") && path.join("Contents/Info.plist").is_file();
+        return loose || app;
+    }
+    is_built_exe(path)
+}
+
+/// Refuses targets that would destroy something: the game itself (or a folder it lies in), and things that no earlier
+/// build made.
+fn check_targets(game: &Path, out_root: &Path, name: &str, exe_name: &str, names: &[String]) -> Result<(), String> {
+    for n in names {
+        let target = out_root.join(n);
+        if target.symlink_metadata().is_err() {
+            continue;
+        }
+        let real = target.canonicalize().unwrap_or_else(|_| target.clone());
+        if game.starts_with(&real) {
+            return Err(format!(
+                "'{}' is the game itself: building there would delete its files. Choose another folder (--out dist) or build_name in game.toml",
+                target.display()
+            ));
+        }
+        let ours = if n == NOTICE_FILE {
+            let first = |t: &str| t.lines().next().map(str::to_string);
+            std::fs::read_to_string(&target).is_ok_and(|t| first(&t) == first(crate::THIRD_PARTY_LICENSES))
+        } else if n.ends_with(".zip") || n.ends_with(".tar.gz") {
+            // An archive cannot be recognized: it is an earlier one when the game it was made from lies next to it.
+            let next = [out_root.join(exe_name), out_root.join(name), out_root.join(format!("{name}.app"))];
+            target.is_file() && next.iter().any(|p| is_earlier_build(p, exe_name))
+        } else {
+            is_earlier_build(&target, exe_name)
+        };
+        if !ours {
+            return Err(format!(
+                "'{}' exists and was not made by spark build: it was left alone. Move it away or choose another folder with --out",
+                target.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut game: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut zip = true;
@@ -42,16 +219,17 @@ fn build(args: &[String]) -> Result<(), String> {
             "--no-zip" => zip = false,
             "--loose" => loose = true,
             "--app" => app = true,
-            "--help" | "-h" => {
-                println!("{}", crate::USAGE);
-                return Ok(());
-            }
-            _ if game.is_none() => game = Some(PathBuf::from(a)),
+            _ if game.is_none() && !a.starts_with("--") => game = Some(PathBuf::from(a)),
             _ => return Err(format!("unexpected argument '{a}'\n{}", crate::USAGE)),
         }
     }
+    if app && !cfg!(target_os = "macos") {
+        log.warn("--app makes a macOS .app bundle; ignored on this OS".into());
+        app = false;
+    }
     let game = game.unwrap_or_else(|| PathBuf::from("."));
     let dir = if game.is_file() { game.parent().map(Path::to_path_buf).unwrap_or_default() } else { game.clone() };
+    let dir = if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir };
     let dir = dir.canonicalize().map_err(|e| format!("cannot open '{}': {e}", game.display()))?;
     if !dir.join("main.luau").is_file() {
         return Err(format!("'{}' has no main.luau", dir.display()));
@@ -61,47 +239,67 @@ fn build(args: &[String]) -> Result<(), String> {
     let name = file_name(m.build_name.as_deref().unwrap_or(&title));
     let out_root = out.unwrap_or_else(|| PathBuf::from("dist"));
     std::fs::create_dir_all(&out_root).map_err(|e| format!("cannot create '{}': {e}", out_root.display()))?;
+    let out_real = out_root.canonicalize().map_err(|e| format!("cannot open '{}': {e}", out_root.display()))?;
     let exe_name = if cfg!(windows) { format!("{name}.exe") } else { name.clone() };
+
+    // Everything this build will put into the output folder.
+    let main = if app {
+        format!("{name}.app")
+    } else if loose {
+        name.clone()
+    } else {
+        exe_name.clone()
+    };
+    let linux = !cfg!(any(windows, target_os = "macos"));
+    let archive = if linux { format!("{name}.tar.gz") } else { format!("{name}.zip") };
+    let mut names = vec![main.clone()];
+    if !loose {
+        names.push(NOTICE_FILE.to_string());
+    }
+    if zip {
+        names.push(archive.clone());
+    }
+    check_targets(&dir, &out_real, &name, &exe_name, &names)?;
 
     // The player executable: this binary without any old pack, console hidden.
     let me = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}"))?;
     let raw = std::fs::read(&me).map_err(|e| format!("cannot read '{}': {e}", me.display()))?;
     let mut exe = strip_pack(&raw).to_vec();
     if cfg!(windows) && !set_gui_subsystem(&mut exe) {
-        eprintln!("spark build: warning: could not hide the console window (unknown exe format)");
+        log.warn("could not hide the console window (unknown exe format)".into());
     }
     // game.toml `icon`: also the icon of the exe file (Windows) / the .app (macOS).
     let icon = m.icon.as_ref().and_then(|p| match crate::icon::load(&dir.join(p)) {
         Ok(img) => Some(img),
         Err(e) => {
-            eprintln!("spark build: warning: icon: {e}");
+            log.warn(format!("icon: {e}"));
             None
         }
     });
-    if cfg!(windows) {
-        if let Some(img) = &icon {
-            match crate::icon::set_exe_icon(&exe, img) {
-                Ok(with_icon) => exe = with_icon,
-                Err(e) => eprintln!("spark build: warning: could not set the exe icon: {e}"),
-            }
+    if cfg!(windows)
+        && let Some(img) = &icon
+    {
+        match crate::icon::set_exe_icon(&exe, img) {
+            Ok(with_icon) => exe = with_icon,
+            Err(e) => log.warn(format!("could not set the exe icon: {e}")),
         }
     }
 
     let mut files = Vec::new();
-    collect(&dir, &dir, &m, &mut files)?;
+    let mut links = Vec::new();
+    // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
+    collect(&dir, &dir, &m, &out_real, &mut files, &mut links)?;
+    for l in &links {
+        log.warn(format!("'{}' is a symbolic link; links are not followed and it is NOT in the build", l.display()));
+    }
 
-    // What gets zipped (relative to out_root).
-    let mut shipped = if loose {
-        let target = out_root.join(&name);
-        // Linux / macOS: a previous one-file build has exactly this name.
-        if target.is_file() {
-            std::fs::remove_file(&target).map_err(|e| format!("cannot replace '{}': {e} (is the game still running?)", target.display()))?;
-        }
-        if target.exists() {
-            std::fs::remove_dir_all(&target).map_err(|e| format!("cannot clear '{}': {e} (is the game still running?)", target.display()))?;
-        }
+    let stage = Stage::new(&out_real)?;
+    // What is made first (the executable or the --loose folder), relative to the stage.
+    let first = if loose {
+        let target = stage.dir.join(&name);
         std::fs::create_dir_all(&target).map_err(|e| format!("cannot create '{}': {e}", target.display()))?;
         write_exe(&target.join(&exe_name), &exe)?;
+        write_file(&target.join(NOTICE_FILE), crate::THIRD_PARTY_LICENSES.as_bytes())?;
         let mut bytes = 0u64;
         for rel in &files {
             let dest = target.join(rel);
@@ -110,8 +308,8 @@ fn build(args: &[String]) -> Result<(), String> {
             }
             bytes += std::fs::copy(dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
         }
-        println!("spark build: {} -> {} ({} files, {:.1} MB + exe)", dir.display(), target.display(), files.len(), bytes as f64 / 1e6);
-        PathBuf::from(&name)
+        log.say(format!("{} ({} files, {:.1} MB + exe)", dir.display(), files.len(), bytes as f64 / 1e6));
+        name.clone()
     } else {
         let mut pack = PackWriter::new();
         for rel in &files {
@@ -121,58 +319,68 @@ fn build(args: &[String]) -> Result<(), String> {
         let (count, raw_bytes) = (pack.count(), pack.raw_bytes);
         let base = exe.len();
         let full = pack.finish(&exe);
-        let path = out_root.join(&exe_name);
-        // Linux / macOS: a previous --loose build is a folder with exactly this name.
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path).map_err(|e| format!("cannot replace '{}': {e} (is the game still running?)", path.display()))?;
-        }
-        write_exe(&path, &full)?;
-        println!(
-            "spark build: {} -> {} ({count} files, {:.1} MB packed into {:.1} MB, engine {:.1} MB)",
+        write_exe(&stage.dir.join(&exe_name), &full)?;
+        write_file(&stage.dir.join(NOTICE_FILE), crate::THIRD_PARTY_LICENSES.as_bytes())?;
+        log.say(format!(
+            "{} ({count} files, {:.1} MB packed into {:.1} MB, engine {:.1} MB)",
             dir.display(),
-            path.display(),
             raw_bytes as f64 / 1e6,
             (full.len() - base) as f64 / 1e6,
             base as f64 / 1e6
-        );
-        PathBuf::from(&exe_name)
+        ));
+        exe_name.clone()
     };
-
     if app {
-        if cfg!(target_os = "macos") {
-            let bundle = make_app_bundle(&out_root, &name, &shipped, &title, loose, icon.as_ref())?;
-            println!("spark build: {}", bundle.display());
-            shipped = PathBuf::from(format!("{name}.app"));
-        } else {
-            eprintln!("spark build: warning: --app makes a macOS .app bundle; ignored on this OS");
-        }
+        make_app_bundle(&stage.dir, &name, Path::new(&first), &title, loose, icon.as_ref())?;
     }
 
     // Browsers and chats often block a bare executable download, an archive passes.
     // Windows 10+ and macOS ship bsdtar, which writes zip files. GNU tar (Linux) can't: .tar.gz there
     // (it also keeps the executable bit, which zip files extracted by many tools lose).
     if zip {
-        let linux = !cfg!(any(windows, target_os = "macos"));
-        let archive = if linux { format!("{name}.tar.gz") } else { format!("{name}.zip") };
-        let archive_path = out_root.join(&archive);
-        let _ = std::fs::remove_file(&archive_path);
         let mut cmd = std::process::Command::new("tar");
         if linux {
             cmd.arg("-czf");
         } else {
             cmd.arg("-a").arg("-c").arg("-f");
         }
-        let status = cmd.arg(&archive).arg(&shipped).current_dir(&out_root).status();
-        match status {
-            Ok(s) if s.success() && archive_path.is_file() => {
-                let size = std::fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
-                println!("spark build: {} ({:.1} MB)", archive_path.display(), size as f64 / 1e6);
-            }
-            _ => eprintln!("spark build: warning: could not create {archive} ('tar' missing?) - archive {} by hand", shipped.display()),
+        // `--`: a game / file name starting with '-' must never be read as a tar option
+        cmd.arg(&archive).arg("--").arg(&main);
+        if !loose {
+            // The loose layout already has the notice inside its folder.
+            cmd.arg(NOTICE_FILE);
+        }
+        let status = cmd.current_dir(&stage.dir).status();
+        if !status.as_ref().is_ok_and(|s| s.success()) || !stage.dir.join(&archive).is_file() {
+            let why = match status {
+                Ok(s) => format!("tar failed ({s})"),
+                Err(e) => format!("cannot start tar: {e}"),
+            };
+            return Err(format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"));
         }
     }
-    println!("spark build: done. Players run {exe_name}");
-    Ok(())
+
+    stage.publish(&out_real, &names)?;
+    drop(stage);
+    let artifacts: Vec<Artifact> = names
+        .iter()
+        .map(|n| Artifact {
+            kind: match n.as_str() {
+                n if n == main && app => "app",
+                n if n == main && loose => "folder",
+                n if n == main => "executable",
+                NOTICE_FILE => "licenses",
+                _ => "archive",
+            },
+            path: out_root.join(n),
+        })
+        .collect();
+    for a in &artifacts {
+        let size = std::fs::metadata(&a.path).ok().filter(|m| m.is_file()).map(|m| format!(" ({:.1} MB)", m.len() as f64 / 1e6));
+        log.say(format!("{}{}", a.path.display(), size.unwrap_or_default()));
+    }
+    log.say(format!("done. Players run {}", if app { &main } else { &exe_name }));
+    Ok(artifacts)
 }
 
 fn write_exe(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -186,7 +394,14 @@ fn write_exe(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// `<name>.app/Contents/{Info.plist, MacOS/<name>}` around the built executable (or loose folder).
-fn make_app_bundle(out_root: &Path, name: &str, shipped: &Path, title: &str, loose: bool, icon: Option<&image::RgbaImage>) -> Result<PathBuf, String> {
+fn make_app_bundle(
+    out_root: &Path,
+    name: &str,
+    shipped: &Path,
+    title: &str,
+    loose: bool,
+    icon: Option<&image::RgbaImage>,
+) -> Result<PathBuf, String> {
     let bundle = out_root.join(format!("{name}.app"));
     if bundle.exists() {
         std::fs::remove_dir_all(&bundle).map_err(|e| format!("cannot clear '{}': {e}", bundle.display()))?;
@@ -253,10 +468,8 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// A safe file name from a title (keeps Unicode letters).
 fn file_name(title: &str) -> String {
-    let s: String = title
-        .chars()
-        .map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')') { c } else { '_' })
-        .collect();
+    let s: String =
+        title.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')') { c } else { '_' }).collect();
     let s = s.trim().trim_matches('.').to_string();
     if s.is_empty() { "game".into() } else { s }
 }
@@ -283,19 +496,35 @@ fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
 }
 
 /// Game files to ship (relative paths), minus development leftovers.
-fn collect(root: &Path, dir: &Path, m: &Manifest, out: &mut Vec<PathBuf>) -> Result<(), String> {
+///
+/// Symbolic links (and Windows junctions) are never followed: a link could point outside the game folder (and pack
+/// files like `~/.ssh/id_rsa` into a build that is then shared) or loop back into it. They are left out and listed in
+/// `links` so the caller can warn. Only regular files and real folders are shipped.
+fn collect(root: &Path, dir: &Path, m: &Manifest, out_dir: &Path, out: &mut Vec<PathBuf>, links: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read '{}': {e}", dir.display()))?;
-    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for path in entries {
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.path());
+    for entry in entries {
+        let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-        let is_dir = path.is_dir();
+        // `DirEntry::file_type` does not follow links
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() {
+            if !skipped(&rel, kind.is_dir(), m) {
+                links.push(rel);
+            }
+            continue;
+        }
+        let is_dir = kind.is_dir();
         if skipped(&rel, is_dir, m) {
             continue;
         }
+        if is_dir && path == out_dir && path != root {
+            continue;
+        }
         if is_dir {
-            collect(root, &path, m, out)?;
-        } else {
+            collect(root, &path, m, out_dir, out, links)?;
+        } else if kind.is_file() {
             out.push(rel);
         }
     }
@@ -334,6 +563,177 @@ mod tests {
         assert!(skipped(Path::new("notes/a.txt"), false, &m));
         assert!(skipped(Path::new("error.log"), false, &m));
         assert!(!skipped(Path::new("sounds/a.ogg"), false, &m));
+    }
+
+    fn temp_game(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spark-dist-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("main.luau"), "").unwrap();
+        std::fs::write(dir.join("assets/a.txt"), "a").unwrap();
+        dir
+    }
+
+    #[test]
+    fn collect_lists_regular_files() {
+        let dir = temp_game("plain");
+        let (mut files, mut links) = (Vec::new(), Vec::new());
+        collect(&dir, &dir, &Manifest::default(), Path::new(""), &mut files, &mut links).unwrap();
+        assert_eq!(files, vec![PathBuf::from("assets").join("a.txt"), PathBuf::from("main.luau")]);
+        assert!(links.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_does_not_follow_symlinks() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_game("links");
+        let outside = temp_game("outside");
+        std::fs::write(outside.join("secret.txt"), "s").unwrap();
+        symlink(outside.join("secret.txt"), dir.join("leak.txt")).unwrap(); // file out of root
+        symlink(&outside, dir.join("outdir")).unwrap(); // folder out of root
+        symlink(&dir, dir.join("assets/loop")).unwrap(); // loop back into the root
+        let (mut files, mut links) = (Vec::new(), Vec::new());
+        collect(&dir, &dir, &Manifest::default(), Path::new(""), &mut files, &mut links).unwrap();
+        assert_eq!(files, vec![PathBuf::from("assets/a.txt"), PathBuf::from("main.luau")]);
+        assert_eq!(links.len(), 3, "{links:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// Windows: symlink creation needs a privilege (or developer mode); skip quietly when it is missing.
+    #[cfg(windows)]
+    #[test]
+    fn collect_does_not_follow_symlinks() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let dir = temp_game("links");
+        let outside = temp_game("outside");
+        std::fs::write(outside.join("secret.txt"), "s").unwrap();
+        if symlink_file(outside.join("secret.txt"), dir.join("leak.txt")).is_err() {
+            eprintln!("skipped: cannot create symlinks without privileges");
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(&outside);
+            return;
+        }
+        symlink_dir(&outside, dir.join("outdir")).unwrap();
+        symlink_dir(&dir, dir.join("assets").join("loop")).unwrap();
+        let (mut files, mut links) = (Vec::new(), Vec::new());
+        collect(&dir, &dir, &Manifest::default(), Path::new(""), &mut files, &mut links).unwrap();
+        assert_eq!(files, vec![PathBuf::from("assets").join("a.txt"), PathBuf::from("main.luau")]);
+        assert_eq!(links.len(), 3, "{links:?}");
+        // remove_dir_all removes links, not their targets
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// A game folder `<temp>/<tag>/mygame` (the exe the tests build from is the test binary itself).
+    fn temp_parent(tag: &str) -> (PathBuf, PathBuf) {
+        let parent = std::env::temp_dir().join(format!("spark-dist-build-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        let game = parent.join("mygame");
+        std::fs::create_dir_all(game.join("assets")).unwrap();
+        std::fs::write(game.join("main.luau"), "-- game").unwrap();
+        std::fs::write(game.join("assets/a.txt"), "a").unwrap();
+        (parent, game)
+    }
+
+    fn run_build(game: &Path, out: &Path, flags: &[&str]) -> Result<Vec<Artifact>, String> {
+        let mut args = vec![game.display().to_string(), "--out".to_string(), out.display().to_string()];
+        args.extend(flags.iter().map(|f| f.to_string()));
+        build(&args, &mut Log { keep: true, ..Default::default() })
+    }
+
+    /// Every file below `dir` with its bytes.
+    fn files_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let (mut found, mut dirs) = (std::collections::BTreeMap::new(), vec![dir.to_path_buf()]);
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                if e.path().is_dir() {
+                    dirs.push(e.path());
+                } else {
+                    found.insert(e.path().strip_prefix(dir).unwrap().to_path_buf(), std::fs::read(e.path()).unwrap());
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn building_over_the_game_is_refused() {
+        let (parent, game) = temp_parent("over");
+        let before = files_of(&game);
+        let e = run_build(&game, &parent, &["--loose", "--no-zip"]).unwrap_err();
+        assert!(e.contains("is the game itself"), "{e}");
+        if !cfg!(windows) {
+            // The one-file executable has the name of the folder there.
+            let e = run_build(&game, &parent, &["--no-zip"]).unwrap_err();
+            assert!(e.contains("is the game itself"), "{e}");
+        }
+        assert_eq!(files_of(&game), before);
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn foreign_files_are_left_alone() {
+        let (parent, game) = temp_parent("foreign");
+        let out = parent.join("out");
+        std::fs::create_dir_all(out.join("mygame")).unwrap();
+        std::fs::write(out.join("mygame/diary.txt"), "mine").unwrap();
+        let exe = if cfg!(windows) { "mygame.exe" } else { "mygame.bin" };
+        std::fs::write(out.join(exe), "not a build").unwrap();
+        std::fs::write(out.join("mygame.zip"), "my backup").unwrap();
+        std::fs::write(out.join("mygame.tar.gz"), "my backup").unwrap();
+        let before = files_of(&out);
+        for flags in [&["--loose", "--no-zip"][..], &["--loose"], &[], &["--no-zip"]] {
+            let e = run_build(&game, &out, flags).unwrap_err();
+            assert!(e.contains("not made by spark build"), "{flags:?}: {e}");
+        }
+        assert_eq!(files_of(&out), before);
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn repeated_builds_replace_their_own_output_and_pack_the_same_files() {
+        let (parent, game) = temp_parent("twice");
+        // Inside the game and not in the list of skipped folders.
+        let out = game.join("builds");
+        for flags in [&["--no-zip"][..], &["--loose", "--no-zip"]] {
+            let first = run_build(&game, &out, flags).unwrap();
+            let a = files_of(&out);
+            assert_eq!(run_build(&game, &out, flags).unwrap(), first);
+            let b = files_of(&out);
+            assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
+            assert_eq!(a, b, "a second build has the same content");
+        }
+        let leftovers: Vec<_> =
+            std::fs::read_dir(&out).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')).collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_failed_publish_puts_everything_back() {
+        let (parent, _) = temp_parent("rollback");
+        let out = parent.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("a"), "old a").unwrap();
+        let stage = Stage::new(&out).unwrap();
+        std::fs::write(stage.dir.join("a"), "new a").unwrap();
+        // "b" was never made: its rename fails after "a" was replaced.
+        let e = stage.publish(&out, &["a".into(), "b".into()]).unwrap_err();
+        assert!(e.contains("cannot replace"), "{e}");
+        drop(stage);
+        assert_eq!(std::fs::read_to_string(out.join("a")).unwrap(), "old a");
+        assert_eq!(files_of(&out).len(), 1);
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn notice_is_embedded() {
+        assert!(crate::THIRD_PARTY_LICENSES.contains("Third-party licenses"));
+        assert!(crate::THIRD_PARTY_LICENSES.contains("wgpu"));
+        assert!(NOTICE_FILE.ends_with(".txt"));
     }
 
     #[test]

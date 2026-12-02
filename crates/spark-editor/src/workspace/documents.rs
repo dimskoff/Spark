@@ -25,6 +25,8 @@ pub struct Document {
     disk_mtime: Option<SystemTime>,
     /// Changed on disk while it had unsaved edits: ask what to keep.
     pub conflict: bool,
+    /// Unsaved text of an earlier session that ended without saving: offered above the editor.
+    pub draft: Option<String>,
     /// Scroll to / put the cursor on this line (1-based) on the next frame.
     pub goto: Option<u32>,
     /// 1-based cursor line / column (status bar).
@@ -50,6 +52,7 @@ impl Document {
             crlf,
             disk_mtime: meta.modified().ok(),
             conflict: false,
+            draft: None,
             goto: None,
             cursor: (1, 1),
             highlight: None,
@@ -60,9 +63,19 @@ impl Document {
         self.text != self.saved
     }
 
+    /// Writes the file. A file that changed on disk since it was read is not replaced: `conflict` is set and the user
+    /// decides ("keep mine" clears it).
     pub fn save(&mut self) -> Result<(), String> {
         let out = if self.crlf { self.text.replace('\n', "\r\n") } else { self.text.clone() };
-        std::fs::write(&self.path, out).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        let mtime = std::fs::metadata(&self.path).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
+        if mtime.is_some() && mtime != self.disk_mtime {
+            self.conflict = true;
+            self.disk_mtime = mtime;
+        }
+        if self.conflict {
+            return Err(format!("{}: {}", self.path.display(), t("editor.conflict")));
+        }
+        crate::scene::document::write_atomic(&self.path, &out)?;
         self.saved = self.text.clone();
         self.disk_mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         self.conflict = false;
@@ -173,6 +186,22 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, font_size: f32) -> Edito
         });
     }
 
+    if doc.draft.is_some() {
+        egui::Frame::new().fill(Color32::from_rgb(0x1e, 0x33, 0x4a)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("draft.found")).color(theme::TEXT));
+                if ui.button(t("draft.restore")).clicked()
+                    && let Some(text) = doc.draft.take()
+                {
+                    doc.text = text;
+                }
+                if ui.button(t("draft.discard")).clicked() {
+                    doc.draft = None;
+                }
+            });
+        });
+    }
+
     let font = FontId::monospace(font_size);
     let row_height = ui.fonts_mut(|f| f.row_height(&font));
     let lines = doc.text.split('\n').count().max(1);
@@ -203,9 +232,10 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, font_size: f32) -> Edito
                     font_size.to_bits().hash(&mut h);
                     let key = h.finish();
                     if let Some((k, galley)) = highlight.as_ref()
-                        && *k == key {
-                            return galley.clone();
-                        }
+                        && *k == key
+                    {
+                        return galley.clone();
+                    }
                     let galley = ui.fonts_mut(|f| f.layout_job(layout_job(src, lang, &font)));
                     *highlight = Some((key, galley.clone()));
                     galley

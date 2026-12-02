@@ -5,10 +5,42 @@ use crate::gpu_util::*;
 use crate::lighting::*;
 use crate::uniforms::*;
 use crate::*;
-use spark_core::*;
 use spark_core::glam::Quat;
+use spark_core::*;
 use spark_core::{Material, MeshData};
 
+/// GPU tests share one process-wide lock: creating several wgpu instances/devices at once has
+/// deadlocked inside the Windows driver under CPU/GPU contention (a full `cargo test --workspace`
+/// hung for 20+ minutes). The guard also arms a watchdog so a stuck test fails loudly after
+/// `GPU_TEST_TIMEOUT` instead of hanging CI forever.
+const GPU_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
+struct GpuGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    done: std::sync::mpsc::Sender<()>,
+}
+
+impl Drop for GpuGuard {
+    fn drop(&mut self) {
+        let _ = self.done.send(());
+    }
+}
+
+fn gpu_guard() -> GpuGuard {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let name = std::thread::current().name().unwrap_or("?").to_string();
+    let (done, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if rx.recv_timeout(GPU_TEST_TIMEOUT) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!(
+                "GPU test `{name}` made no progress for {GPU_TEST_TIMEOUT:?}: the GPU driver is hung (device creation, shader compile or readback). Aborting."
+            );
+            std::process::exit(101);
+        }
+    });
+    GpuGuard { _lock: lock, done }
+}
 #[test]
 fn uniforms_are_16_byte_aligned() {
     assert_eq!(size_of::<FrameUniform>() % 16, 0);
@@ -74,6 +106,7 @@ fn normal_matrix_degenerate_is_identity() {
 /// Skipped when the machine has no GPU / software Vulkan (CI installs lavapipe).
 #[test]
 fn headless_render_draws_scene() {
+    let _gpu = gpu_guard();
     let mut r = match Renderer::new_headless(64, 64) {
         Ok(r) => r,
         Err(e) => {
@@ -97,6 +130,28 @@ fn headless_render_draws_scene() {
     assert!(!r.is_device_lost());
 }
 
+/// A material at 20% alpha is faint, not gone (the opaque cutout of 0.3 must not apply to blended materials).
+#[test]
+fn faint_alpha_material_is_still_drawn() {
+    let _gpu = gpu_guard();
+    let mut r = match Renderer::new_headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    let cube = world.add_mesh(MeshData::cube(2.0));
+    world.spawn(cube, Material::unlit(Color::WHITE.with_alpha(0.2)));
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    let image = r.screenshot(&world).expect("screenshot");
+    let center = image.pixel(32, 32);
+    assert!(center[0] > 20 && center[0] < 200, "alpha 0.2 should give a dim cube, got {center:?}");
+}
+
 fn test_world() -> World {
     let mut world = World::default();
     world.scene.background = Color::BLACK;
@@ -112,6 +167,7 @@ fn test_world() -> World {
 #[test]
 fn builtin_effects_render() {
     use spark_core::render::*;
+    let _gpu = gpu_guard();
     let Ok(mut r) = Renderer::new_headless(96, 64) else { return eprintln!("skipping GPU test: no adapter") };
     let mut world = test_world();
     world.render.postfx = PostProcessing {
@@ -122,6 +178,7 @@ fn builtin_effects_render() {
         dof: Some(DepthOfField::default()),
         color_grading: Some(ColorGrading::default()),
         fxaa: true,
+        taa: true,
         chromatic_aberration: Some(ChromaticAberration::default()),
         film_grain: Some(FilmGrain::default()),
         vignette: Some(Vignette::default()),
@@ -134,7 +191,7 @@ fn builtin_effects_render() {
     }
     let error = pollster::block_on(scope.pop());
     assert!(error.is_none(), "GPU validation error: {error:?}");
-    assert_eq!(r.last_stats().post_passes, 10);
+    assert_eq!(r.last_stats().post_passes, 11);
 }
 
 /// PBR (metal + rough dielectric), normal maps, emissive and mesh LOD render without GPU
@@ -142,6 +199,7 @@ fn builtin_effects_render() {
 #[test]
 fn pbr_normal_map_and_lod_render() {
     use spark_core::ImageData;
+    let _gpu = gpu_guard();
     let Ok(mut r) = Renderer::new_headless(64, 64) else { return eprintln!("skipping GPU test: no adapter") };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
@@ -151,14 +209,14 @@ fn pbr_normal_map_and_lod_render() {
     let cube = world.add_mesh(MeshData::cube(1.0));
     let metal = Material::pbr(Color::WHITE, 1.0, 0.2).with_normal_map(Some(normal));
     let a = world.spawn(sphere, metal);
-    world.scene.get_mut(a).unwrap().position = Vec3::new(-1.0, 0.0, 0.0);
+    world.scene.get_mut(a).unwrap().transform.position = Vec3::new(-1.0, 0.0, 0.0);
     let mut plastic = Material::pbr(Color::RED, 0.0, 0.8).with_normal_map(Some(normal));
     plastic.texture = Some(base);
     let b = world.spawn(cube, plastic);
-    world.scene.get_mut(b).unwrap().position = Vec3::new(1.0, 0.0, 0.0);
+    world.scene.get_mut(b).unwrap().transform.position = Vec3::new(1.0, 0.0, 0.0);
     let classic = Material::color(Color::GREEN).with_normal_map(Some(normal));
     let c = world.spawn(cube, classic);
-    world.scene.get_mut(c).unwrap().position = Vec3::new(0.0, 1.0, 0.0);
+    world.scene.get_mut(c).unwrap().transform.position = Vec3::new(0.0, 1.0, 0.0);
     world.scene.camera.position = Vec3::new(0.0, 0.0, 5.0);
     world.scene.camera.look_at(Vec3::ZERO);
     let scope = r.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -175,6 +233,7 @@ fn pbr_normal_map_and_lod_render() {
 #[test]
 fn light_shadow_cube_faces_keep_their_casters() {
     use spark_core::Light;
+    let _gpu = gpu_guard();
     let Ok(mut r) = Renderer::new_headless(64, 64) else { return eprintln!("skipping GPU test: no adapter") };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
@@ -185,15 +244,15 @@ fn light_shadow_cube_faces_keep_their_casters() {
     let white = Material::color(Color::WHITE);
     let floor = world.spawn(cube, white);
     let o = world.scene.get_mut(floor).unwrap();
-    o.position = Vec3::new(0.0, -0.05, 0.0);
-    o.scale = Vec3::new(12.0, 0.1, 12.0);
+    o.transform.position = Vec3::new(0.0, -0.05, 0.0);
+    o.transform.scale = Vec3::new(12.0, 0.1, 12.0);
     let wall = world.spawn(cube, white);
     let o = world.scene.get_mut(wall).unwrap();
-    o.position = Vec3::new(3.05, 2.0, 0.0);
-    o.scale = Vec3::new(0.1, 6.0, 12.0);
+    o.transform.position = Vec3::new(3.05, 2.0, 0.0);
+    o.transform.scale = Vec3::new(0.1, 6.0, 12.0);
     let lamp = world.spawn_empty();
     let o = world.scene.get_mut(lamp).unwrap();
-    o.position = Vec3::new(0.0, 2.0, 0.0);
+    o.transform.position = Vec3::new(0.0, 2.0, 0.0);
     let mut light = Light::point(Color::WHITE, 3.0, 9.0);
     light.shadows = true;
     o.light = Some(light);
@@ -203,8 +262,8 @@ fn light_shadow_cube_faces_keep_their_casters() {
         let lit = r.screenshot(world).expect("screenshot").pixel(32, 32);
         let b = world.spawn(cube, white);
         let o = world.scene.get_mut(b).unwrap();
-        o.position = blocker;
-        o.scale = Vec3::splat(0.3);
+        o.transform.position = blocker;
+        o.transform.scale = Vec3::splat(0.3);
         let dark = r.screenshot(world).expect("screenshot").pixel(32, 32);
         world.scene.destroy(b);
         (lit[0], dark[0])
@@ -219,6 +278,7 @@ fn light_shadow_cube_faces_keep_their_casters() {
 /// draws its LOD mesh instead (here a small cube that leaves the edge pixels empty).
 #[test]
 fn emissive_and_lod_switch() {
+    let _gpu = gpu_guard();
     let Ok(mut r) = Renderer::new_headless(64, 64) else { return eprintln!("skipping GPU test: no adapter") };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
@@ -243,6 +303,7 @@ fn emissive_and_lod_switch() {
 #[test]
 fn sky_gradient_and_cubemap() {
     use spark_core::{ImageData, Sky};
+    let _gpu = gpu_guard();
     let Ok(mut r) = Renderer::new_headless(32, 32) else { return eprintln!("skipping GPU test: no adapter") };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
@@ -278,6 +339,7 @@ fn sky_gradient_and_cubemap() {
 #[test]
 fn sky_lights_the_scene() {
     use spark_core::Sky;
+    let _gpu = gpu_guard();
     let Ok(mut r) = Renderer::new_headless(32, 32) else { return eprintln!("skipping GPU test: no adapter") };
     let mut world = World::default();
     world.scene.ambient = Color::BLACK;
@@ -303,6 +365,7 @@ fn sky_lights_the_scene() {
 #[test]
 fn hdr_scene_reaches_tonemapper() {
     use spark_core::render::Tonemap;
+    let _gpu = gpu_guard();
     let Ok(mut r) = Renderer::new_headless(64, 64) else { return eprintln!("skipping GPU test: no adapter") };
     if r.scene_format != HDR_FORMAT {
         return eprintln!("skipping: adapter has no HDR render target");
@@ -311,4 +374,232 @@ fn hdr_scene_reaches_tonemapper() {
     world.render.postfx.tonemap = Tonemap::Reinhard;
     let center = r.screenshot(&world).expect("screenshot").pixel(32, 32);
     assert!((200..=252).contains(&center[0]), "center = {center:?}");
+}
+
+/// Restarting a game again and again does not upload its unchanged files again, and leaves nothing behind.
+#[test]
+fn reloads_keep_unchanged_textures_on_the_gpu() {
+    let _gpu = gpu_guard();
+    let mut r = match Renderer::new_headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("spark-render-reload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    spark_core::ImageData::solid(Color::WHITE).save_png(&dir.join("white.png")).unwrap();
+    spark_core::ImageData::solid(Color::BLACK).save_png(&dir.join("black.png")).unwrap();
+    let mut world = World::default();
+    let mut uploads = Vec::new();
+    for round in 0..20 {
+        world.reset();
+        world.assets.root = dir.clone();
+        world.scene.background = Color::BLACK;
+        // Loaded in another order each time: the ids change, the pictures must not.
+        let names = if round % 2 == 0 { ["white.png", "black.png"] } else { ["black.png", "white.png"] };
+        for n in names {
+            world.assets.load_texture(n).unwrap();
+        }
+        let white = world.assets.load_texture("white.png").unwrap();
+        let cube = world.add_mesh(MeshData::cube(2.0));
+        let mut m = Material::unlit(Color::WHITE);
+        m.texture = Some(white);
+        world.spawn(cube, m);
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        let image = r.screenshot(&world).expect("screenshot");
+        assert!(image.pixel(32, 32)[0] > 200, "round {round}: {:?}", image.pixel(32, 32));
+        uploads.push(r.uploads());
+        assert_eq!((r.textures.len(), r.meshes.len()), (2, 1), "round {round}");
+    }
+    // Only the mesh made by code is uploaded again.
+    assert!(uploads.windows(2).all(|w| w[1] == w[0] + 1), "{uploads:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Normal and ORM maps are numbers: their mips are plain averages (normals renormalized), not sRGB blends.
+#[test]
+fn data_mips_are_linear() {
+    let px = |a: [u8; 4], b: [u8; 4]| spark_core::ImageData::new(2, 2, [a, b, a, b].concat());
+    let (levels, data) = crate::assets::data_mips(&px([0, 0, 0, 255], [255, 100, 50, 255]), crate::resources::MapRole::Data);
+    assert_eq!((levels, &data[16..20]), (2, &[128u8, 50, 25, 255][..]));
+    // Two normals tilted to opposite sides average to straight up, at full length.
+    let (_, data) = crate::assets::data_mips(&px([218, 128, 218, 255], [38, 128, 218, 255]), crate::resources::MapRole::Normal);
+    let n: Vec<f32> = data[16..19].iter().map(|b| f32::from(*b) / 255.0 * 2.0 - 1.0).collect();
+    assert!(n[0].abs() < 0.02 && n[1].abs() < 0.02 && n[2] > 0.98, "{n:?}");
+}
+
+/// A material's maps reach the shader with the right meaning: an ORM value is what the image says (no sRGB curve), the
+/// emissive map masks the glow.
+#[test]
+fn material_maps_are_sampled_as_they_are() {
+    let _gpu = gpu_guard();
+    let mut r = match Renderer::new_headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let half = |c: [u8; 4]| spark_core::ImageData::new(2, 2, [c, c, c, c].concat());
+    let mut shot = |orm: Option<[u8; 4]>, emissive: Option<[u8; 4]>| {
+        let mut world = World::default();
+        world.scene.background = Color::BLACK;
+        world.scene.sun.intensity = 0.0;
+        world.scene.ambient = Color::rgb(0.5, 0.5, 0.5);
+        let cube = world.add_mesh(MeshData::cube(2.0));
+        let mut m = Material::pbr(Color::WHITE, 0.0, 1.0);
+        m.orm_map = orm.map(|c| world.assets.add_texture(half(c)));
+        m.emissive_map = emissive.map(|c| world.assets.add_texture(half(c)));
+        if emissive.is_some() {
+            m.color = Color::BLACK;
+            m.emissive = Color::WHITE;
+        }
+        world.spawn(cube, m);
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        // The same renderer draws unrelated worlds: none of their assets are the same.
+        world.assets.clear_generation_for_tests();
+        r.screenshot(&world).expect("screenshot").pixel(32, 32)
+    };
+    let plain = shot(None, None)[0];
+    let full = shot(Some([255, 255, 0, 255]), None)[0];
+    assert!(plain.abs_diff(full) <= 2, "white occlusion changes nothing: {plain} {full}");
+    // Occlusion 188 / 255 = 0.737 in linear light; read through the sRGB curve it would be 0.5.
+    let dim = shot(Some([188, 255, 0, 255]), None)[0];
+    let linear = |v: u8| (f32::from(v) / 255.0).powf(2.2);
+    let ratio = linear(dim) / linear(full);
+    assert!((ratio - 0.737).abs() < 0.06, "occlusion came out as {ratio}");
+    let glow = shot(None, Some([255, 0, 0, 255]));
+    assert!(glow[0] > 200 && glow[1] < 60, "{glow:?}");
+}
+
+/// Every cascade contains its slice of the view, near slices are sharper, and turning the camera moves the maps by whole
+/// texels only.
+#[test]
+fn cascades_cover_the_view_and_do_not_crawl() {
+    use crate::lighting::sun_cascades;
+    let mut cam = spark_core::Camera { position: Vec3::new(3.0, 5.0, -2.0), ..Default::default() };
+    cam.look_at(Vec3::new(20.0, 0.0, 30.0));
+    let sun = Vec3::new(-0.4, -1.0, -0.3);
+    let c = sun_cascades(&cam, 16.0 / 9.0, sun, 150.0, 1024, 4);
+    assert_eq!(c.len(), 4);
+    assert!(c.windows(2).all(|w| w[0].1 < w[1].1 && w[0].2 < w[1].2), "{c:?}");
+    assert!((c[3].1 - 150.0).abs() < 0.01);
+    let single = sun_cascades(&cam, 16.0 / 9.0, sun, 150.0, 1024, 1);
+    assert!(c[0].2 < single[0].2 * 0.25, "the near map is at least 4 times sharper: {} {}", c[0].2, single[0].2);
+    let inv = (cam.render_projection(16.0 / 9.0) * cam.view()).inverse();
+    let mut start = cam.near.max(0.05);
+    for (vp, end, _) in &c {
+        for d in [start, (start + end) * 0.5, *end] {
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (0.0, 0.0)] {
+                // A ray through the screen corner, at view depth d.
+                let p = inv.project_point3(Vec3::new(x, y, 0.5));
+                let dir = (p - cam.position) / (p - cam.position).dot(cam.forward());
+                let clip = vp.project_point3(cam.position + dir * d);
+                assert!(clip.x.abs() <= 1.001 && clip.y.abs() <= 1.001 && (0.0..=1.0).contains(&clip.z), "depth {d}: {clip}");
+            }
+        }
+        start = *end;
+    }
+    // The same world point lands on the same place inside its texel after the camera turned a little.
+    let mut turned = cam;
+    turned.look_at(Vec3::new(21.0, 0.0, 29.0));
+    let t = sun_cascades(&turned, 16.0 / 9.0, sun, 150.0, 1024, 4);
+    for (a, b) in c.iter().zip(&t) {
+        let at = |vp: &spark_core::Mat4| vp.project_point3(Vec3::ZERO) * 512.0;
+        let d = at(&a.0) - at(&b.0);
+        assert!((d.x - d.x.round()).abs() < 0.02 && (d.y - d.y.round()).abs() < 0.02, "{d}");
+    }
+}
+
+/// A box on the ground throws its shadow with one map and with four, near and far.
+#[test]
+fn cascaded_shadows_fall_where_the_single_map_puts_them() {
+    let _gpu = gpu_guard();
+    let mut r = match Renderer::new_headless(128, 128) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let mut shot = |cascades: u32, distance: f32, box_z: f32| {
+        let mut world = World::default();
+        world.assets.clear_generation_for_tests();
+        world.scene.background = Color::BLACK;
+        world.scene.ambient = Color::BLACK;
+        world.scene.sun.direction = Vec3::new(0.0, -1.0, 0.0);
+        world.scene.sun.color = Color::WHITE;
+        world.scene.sun.intensity = 1.0;
+        world.render.shadow_cascades = cascades;
+        world.render.shadow_distance = distance;
+        let ground = world.add_mesh(MeshData::plane(400.0, 400.0));
+        world.spawn(ground, Material::color(Color::WHITE));
+        let cube = world.add_mesh(MeshData::cube(4.0));
+        let o = world.spawn(cube, Material::color(Color::WHITE));
+        world.scene[o].transform.position = Vec3::new(0.0, 8.0, box_z);
+        world.scene.camera.position = Vec3::new(0.0, 6.0, box_z + 12.0);
+        world.scene.camera.look_at(Vec3::new(0.0, 0.0, box_z));
+        let image = r.screenshot(&world).expect("screenshot");
+        (image.pixel(64, 64)[0], image.pixel(8, 100)[0])
+    };
+    for (cascades, distance, z) in [(1, 60.0, 0.0), (4, 200.0, 0.0), (3, 300.0, -50.0)] {
+        let (shadow, lit) = shot(cascades, distance, z);
+        assert!(lit > 150 && shadow < 40, "{cascades} cascades, {distance} m: shadow {shadow}, lit {lit}");
+    }
+}
+
+#[test]
+fn particles_are_drawn_in_their_color() {
+    use spark_core::particles::{ParticleSpec, attach, burst, update};
+    let _gpu = gpu_guard();
+    let Ok(mut r) = Renderer::new_headless(64, 64) else {
+        eprintln!("skipping GPU test");
+        return;
+    };
+    let mut world = World::new();
+    world.scene.background = Color::BLACK;
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 3.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    let id = world.spawn_empty();
+    let spec = ParticleSpec { speed: [0.0, 0.0], size: [1.0, 1.0], color: [Color::RED, Color::RED], ..Default::default() };
+    attach(&mut world, id, spec);
+    burst(&mut world, id, 1);
+    update(&mut world, 0.001);
+    let image = r.screenshot(&world).unwrap();
+    let [red, green, blue, _] = image.pixel(32, 32);
+    assert!(red > 200 && green < 70 && blue < 70, "{red} {green} {blue}");
+    assert_eq!(image.pixel(2, 2)[0], 0, "nothing beside it");
+}
+
+/// A slanted edge over many frames: temporal antialiasing gives in-between values where one frame has none, and a
+/// still picture stays where it is.
+#[test]
+fn taa_smooths_edges_over_frames() {
+    let _gpu = gpu_guard();
+    let Ok(mut r) = Renderer::new_headless(64, 64) else {
+        eprintln!("skipping GPU test");
+        return;
+    };
+    let mut world = test_world();
+    world.render.msaa = 1;
+    let id = world.scene.iter().next().unwrap().0;
+    world.scene[id].material = Material::unlit(Color::WHITE);
+    world.scene[id].transform.rotation = spark_core::Quat::from_rotation_z(0.2);
+    let between = |i: &spark_core::ImageData| i.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 20 && p[0] < 235).count();
+    let hard = r.screenshot(&world).unwrap();
+    world.render.postfx.taa = true;
+    let mut image = hard.clone();
+    for _ in 0..40 {
+        world.time.advance(1.0 / 60.0);
+        image = r.screenshot(&world).unwrap();
+    }
+    assert!(between(&image) > between(&hard) + 40, "{} before, {} after", between(&hard), between(&image));
+    assert!(image.pixel(32, 32)[0] > 240 && image.pixel(1, 1)[0] < 10);
+    // The edge did not move: the mean brightness is the same.
+    let mean = |i: &spark_core::ImageData| i.pixels.as_chunks::<4>().0.iter().map(|p| f64::from(p[0])).sum::<f64>() / 4096.0;
+    assert!((mean(&image) - mean(&hard)).abs() < 6.0, "{} {}", mean(&image), mean(&hard));
 }

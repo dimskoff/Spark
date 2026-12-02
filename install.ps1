@@ -2,13 +2,15 @@
 #
 #   irm https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.ps1 | iex
 #
-# Downloads spark.exe (and spark-editor.exe, when the archive has it) from the latest GitHub release into\n# %LOCALAPPDATA%\Spark\bin, verifies the SHA-256 published next to the archive and adds the folder to the user PATH.
+# Downloads spark.exe (and spark-editor.exe, when the archive has it) from the latest GitHub release into
+# %LOCALAPPDATA%\Spark\bin, verifies the SHA-256 published next to the archive and adds the folder to the user PATH.
 # Run it again (or `spark update`) to update. Options (environment variables):
 #   SPARK_VERSION = v0.1.0     install this release instead of the latest
 #   SPARK_BIN     = C:\tools   install into this folder
 #   SPARK_NO_PATH = 1          do not touch PATH
 #   SPARK_ZIP     = file.zip   install from a local spark-windows-x64.zip (testing)
-#   SPARK_REPO    = owner/repo download from a fork (default AcelateOrg/Spark)\n#   SPARK_ALLOW_UNVERIFIED = 1 install a release that has no .sha256 file
+#   SPARK_REPO    = owner/repo download from a fork (default AcelateOrg/Spark)
+#   SPARK_ALLOW_UNVERIFIED = 1 install a release that has no .sha256 file
 #
 # Linux / macOS: curl -fsSL https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.sh | sh
 
@@ -49,21 +51,62 @@ try {
     }
     Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
 
-    function Install-Exe([string]$name, [bool]$required) {
-        $src = Join-Path $tmp "x\$name"
-        if (-not (Test-Path $src)) { if ($required) { throw "$assetName does not contain $name" } else { return } }
-        $dst = Join-Path $bin $name
-        # Leftovers of earlier updates (deleted once they are no longer running).
-        Get-ChildItem $bin -Filter "$name.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-        # A running spark.exe (`spark update`) can't be overwritten, but it can be renamed.
-        if (Test-Path $dst) { Move-Item $dst "$dst.old-$([DateTime]::Now.Ticks)" -Force }
-        Copy-Item $src $dst -Force
-        # Not running (fresh install, installer started by hand): remove it right away.
-        Get-ChildItem $bin -Filter "$name.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    # Installs the pair without ever leaving the folder without working copies:
+    #   1. copy the new exes next to the old ones as <name>.new.exe (never over them);
+    #   2. run `--version` of each: a broken download or a blocked exe stops here, nothing was replaced;
+    #   3. rename the old exes away (a running spark.exe, e.g. `spark update`, can be renamed but not overwritten), then
+    #      the new ones into place; if any step fails every exe already swapped is put back: the two always match.
+    function Test-Exe([string]$path) {
+        # Start-Process waits for a GUI program too (`& editor.exe` returns at once).
+        try {
+            $out = Join-Path $tmp 'version.txt'
+            $p = Start-Process -FilePath $path -ArgumentList '--version' -PassThru -WindowStyle Hidden -RedirectStandardOutput $out
+            # The handle must be read before the process ends, or ExitCode stays empty.
+            $null = $p.Handle
+            if (-not $p.WaitForExit(30000)) { $p.Kill(); return $false }
+            return $p.ExitCode -eq 0
+        } catch { return $false }
     }
     $exe = Join-Path $bin 'spark.exe'
-    Install-Exe 'spark.exe' $true
-    Install-Exe 'spark-editor.exe' $false
+    $names = @('spark.exe')
+    if (-not (Test-Path (Join-Path $tmp 'x\spark.exe'))) { throw "$assetName does not contain spark.exe" }
+    if (Test-Path (Join-Path $tmp 'x\spark-editor.exe')) { $names += 'spark-editor.exe' }
+    $swapped = @()
+    try {
+        foreach ($name in $names) {
+            # Leftovers of earlier updates (deleted once they are no longer running).
+            Get-ChildItem $bin -Filter "$name.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            $new = Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($name) + '.new.exe')
+            Copy-Item (Join-Path $tmp "x\$name") $new -Force
+            if (-not (Test-Exe $new)) { throw "the downloaded $name does not run (--version failed)" }
+        }
+        foreach ($name in $names) {
+            $dst = Join-Path $bin $name
+            $new = Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($name) + '.new.exe')
+            $old = $null
+            if (Test-Path $dst) { $old = "$dst.old-$([DateTime]::Now.Ticks)"; Move-Item $dst $old -Force }
+            $swapped += , @($dst, $old)
+            Move-Item $new $dst -Force
+        }
+    } catch {
+        $err = $_.Exception.Message
+        [array]::Reverse($swapped)
+        foreach ($s in $swapped) {
+            $dst, $old = $s
+            if (Test-Path $dst -PathType Leaf) { Move-Item $dst "$dst.failed" -Force -ErrorAction SilentlyContinue }
+            if ($old -and (Test-Path $old)) { Move-Item $old $dst -Force }
+            Remove-Item "$dst.failed" -Force -ErrorAction SilentlyContinue
+        }
+        throw "cannot install: $err (the previous version was kept)"
+    } finally {
+        foreach ($name in $names) {
+            Remove-Item (Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($name) + '.new.exe')) -Force -ErrorAction SilentlyContinue
+        }
+    }
+    # Not running (fresh install, installer started by hand): remove the old ones right away.
+    foreach ($name in $names) {
+        Get-ChildItem $bin -Filter "$name.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
 } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -70,7 +70,7 @@ fn each_opt(opts: &Option<Table>, f: &mut dyn FnMut(&str, &Value) -> LuaResult<b
 }
 
 const SHAPE_KEYS: &str = "align, line";
-const SPRITE_KEYS: &str = "w, h, scale, rotation, color, align, flip_x, flip_y, region, grid, frame, filter";
+const SPRITE_KEYS: &str = "w, h, scale, rotation, color, align, flip_x, flip_y, region, grid, frame, frames, fps, filter";
 const TEXT_KEYS: &str = "size, color, align, font, width, line_height, shadow";
 
 fn text_params(opts: &Option<Table>, what: &str) -> LuaResult<(TextParams, Option<Color>)> {
@@ -137,6 +137,7 @@ fn sprite(lua: &Lua, (tex, x, y, opts): (Value, f32, f32, Option<Table>)) -> Lua
         let mut p = SpriteParams::default();
         let (mut sw, mut sh) = (None, None);
         let (mut grid, mut frame) = (None, 1.0f32);
+        let (mut frames, mut fps) = (Vec::new(), None);
         each_opt(
             &opts,
             &mut |k, v| {
@@ -168,6 +169,11 @@ fn sprite(lua: &Lua, (tex, x, y, opts): (Value, f32, f32, Option<Table>)) -> Lua
                         grid = Some((g.x.floor(), g.y.floor()));
                     }
                     "frame" => frame = to_num(v, &wh)?,
+                    "frames" => {
+                        let Value::Table(t) = v else { return Err(rt(format!("{wh}: expected a list of frame numbers"))) };
+                        frames = t.clone().sequence_values::<Value>().map(|v| to_num(&v?, &wh)).collect::<LuaResult<Vec<_>>>()?;
+                    }
+                    "fps" => fps = Some(non_negative(to_num(v, &wh)?, &wh)?),
                     _ => return Ok(false),
                 }
                 Ok(true)
@@ -175,6 +181,12 @@ fn sprite(lua: &Lua, (tex, x, y, opts): (Value, f32, f32, Option<Table>)) -> Lua
             what,
             SPRITE_KEYS,
         )?;
+        if let (Some(fps), Some((cols, rows))) = (fps, grid) {
+            // Plays the listed frames (or all of them) in a loop, by game time.
+            let n = if frames.is_empty() { (cols * rows) as usize } else { frames.len() };
+            let i = (w.time.elapsed * f64::from(fps)) as usize % n.max(1);
+            frame = frames.get(i).copied().unwrap_or(i as f32 + 1.0);
+        }
         if let Some((cols, rows)) = grid {
             // Frames are numbered from 1, left to right, top to bottom, and wrap around.
             let count = (cols * rows) as i64;
@@ -245,7 +257,10 @@ fn install_screen(lua: &Lua, g: &Table) -> LuaResult<()> {
                 if h <= 0.0 {
                     return Err(rt("screen.height must be > 0 (virtual pixels, default 720)"));
                 }
-                with(lua, |w| Ok(w.canvas.virtual_height = h))
+                with(lua, |w| {
+                    w.canvas.virtual_height = h;
+                    Ok(())
+                })
             }
             "width" => Err(rt("screen.width can't be set: it follows the window aspect ratio (set screen.height instead)")),
             _ => Err(rt(format!("screen.{k} can't be set (only screen.height)"))),
@@ -260,7 +275,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let draw = lua.create_table()?;
     draw.set(
         "rect",
-        lua.create_function(|lua, (x, y, ww, h, color, opts): (f32, f32, f32, f32, Value, Option<Table>)| {
+        lua.create_function(|lua, (Num(x), Num(y), Num(ww), Num(h), color, opts): (Num, Num, Num, Num, Value, Option<Table>)| {
             let c = color_or_white(&color, "draw.rect color")?;
             let (align, line) = shape_opts(&opts, "draw.rect", Align::TOP_LEFT)?;
             with(lua, |w| {
@@ -275,7 +290,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     draw.set(
         "circle",
-        lua.create_function(|lua, (x, y, r, color, opts): (f32, f32, f32, Value, Option<Table>)| {
+        lua.create_function(|lua, (Num(x), Num(y), Num(r), color, opts): (Num, Num, Num, Value, Option<Table>)| {
             let c = color_or_white(&color, "draw.circle color")?;
             let (_, line) = shape_opts(&opts, "draw.circle", Align::CENTER)?;
             with(lua, |w| {
@@ -289,9 +304,12 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     draw.set(
         "line",
-        lua.create_function(|lua, (x1, y1, x2, y2, color, width): (f32, f32, f32, f32, Value, Option<f32>)| {
+        lua.create_function(|lua, (Num(x1), Num(y1), Num(x2), Num(y2), color, ONum(width)): (Num, Num, Num, Num, Value, ONum)| {
             let c = color_or_white(&color, "draw.line color")?;
-            with(lua, |w| Ok(w.canvas.line(Vec2::new(x1, y1), Vec2::new(x2, y2), width.unwrap_or(2.0), c)))
+            with(lua, |w| {
+                w.canvas.line(Vec2::new(x1, y1), Vec2::new(x2, y2), width.unwrap_or(2.0), c);
+                Ok(())
+            })
         })?,
     )?;
     draw.set(
@@ -303,7 +321,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             // Accepts {x1, y1, x2, y2, ...} or {{x, y}, {x, y}, ...}.
             let values: Vec<Value> = points.sequence_values::<Value>().collect::<LuaResult<_>>()?;
             let pts: Vec<Vec2> = if values.first().is_some_and(|v| matches!(v, Value::Number(_) | Value::Integer(_))) {
-                if values.len() % 2 != 0 {
+                if !values.len().is_multiple_of(2) {
                     return Err(rt(format!("{what}: flat point list needs an even count (x1, y1, x2, y2, ...)")));
                 }
                 values.chunks(2).map(|p| Ok(Vec2::new(to_num(&p[0], what)?, to_num(&p[1], what)?))).collect::<LuaResult<_>>()?
@@ -325,7 +343,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     draw.set("sprite", lua.create_function(sprite)?)?;
     draw.set(
         "text",
-        lua.create_function(|lua, (text, x, y, opts): (Value, f32, f32, Option<Table>)| {
+        lua.create_function(|lua, (text, Num(x), Num(y), opts): (Value, Num, Num, Option<Table>)| {
             let text = to_text(&text, "draw.text")?;
             let (p, shadow) = text_params(&opts, "draw.text")?;
             with(lua, |w| {
@@ -383,20 +401,47 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             })
         })?,
     )?;
-    draw.set("push", lua.create_function(|lua, ()| with(lua, |w| Ok(w.canvas.push())))?)?;
     draw.set(
-        "pop",
+        "push",
         lua.create_function(|lua, ()| {
             with(lua, |w| {
-                if w.canvas.pop() { Ok(()) } else { Err(rt("draw.pop() without a matching draw.push()")) }
+                w.canvas.push();
+                Ok(())
             })
         })?,
     )?;
-    draw.set("translate", lua.create_function(|lua, (x, y): (f32, f32)| with(lua, |w| Ok(w.canvas.translate(Vec2::new(x, y)))))?)?;
-    draw.set("rotate", lua.create_function(|lua, a: f32| with(lua, |w| Ok(w.canvas.rotate(a))))?)?;
+    draw.set(
+        "pop",
+        lua.create_function(|lua, ()| {
+            with(lua, |w| if w.canvas.pop() { Ok(()) } else { Err(rt("draw.pop() without a matching draw.push()")) })
+        })?,
+    )?;
+    draw.set(
+        "translate",
+        lua.create_function(|lua, (Num(x), Num(y)): (Num, Num)| {
+            with(lua, |w| {
+                w.canvas.translate(Vec2::new(x, y));
+                Ok(())
+            })
+        })?,
+    )?;
+    draw.set(
+        "rotate",
+        lua.create_function(|lua, Num(a): Num| {
+            with(lua, |w| {
+                w.canvas.rotate(a);
+                Ok(())
+            })
+        })?,
+    )?;
     draw.set(
         "scale",
-        lua.create_function(|lua, (sx, sy): (f32, Option<f32>)| with(lua, |w| Ok(w.canvas.scale_by(Vec2::new(sx, sy.unwrap_or(sx))))))?,
+        lua.create_function(|lua, (Num(sx), ONum(sy)): (Num, ONum)| {
+            with(lua, |w| {
+                w.canvas.scale_by(Vec2::new(sx, sy.unwrap_or(sx)));
+                Ok(())
+            })
+        })?,
     )?;
     draw.set(
         "layer",
@@ -415,7 +460,10 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "filter",
         lua.create_function(|lua, v: Value| {
             let f = to_filter(&v, "draw.filter")?;
-            with(lua, |w| Ok(w.canvas.nearest = f == spark_core::TextureFilter::Nearest))
+            with(lua, |w| {
+                w.canvas.nearest = f == spark_core::TextureFilter::Nearest;
+                Ok(())
+            })
         })?,
     )?;
     draw.set(
@@ -440,8 +488,18 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "load",
         lua.create_function(|lua, path: String| {
             with(lua, |w| {
-                let full = w.assets.resolve(&path);
+                let full = w.assets.resolve(&path).map_err(|e| rt(format!("Font.load: {e}")))?;
                 w.canvas.fonts.load(&full).map(LuaFont).map_err(rt)
+            })
+        })?,
+    )?;
+    font.set(
+        "fallbacks",
+        lua.create_function(|lua, fonts: mlua::Variadic<mlua::UserDataRef<LuaFont>>| {
+            let list = fonts.iter().map(|f| f.0).collect();
+            with(lua, |w| {
+                w.canvas.fonts.set_fallbacks(list);
+                Ok(())
             })
         })?,
     )?;

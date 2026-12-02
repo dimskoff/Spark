@@ -3,12 +3,12 @@ use crate::assets::{Assets, MeshId};
 use crate::audio::Audio;
 use crate::branding::Branding;
 use crate::canvas::Canvas;
-use crate::physics::Physics;
 use crate::input::Input;
 use crate::material::Material;
 use crate::mesh::MeshData;
-use crate::scene::{Object, ObjectId, Scene};
+use crate::physics::Physics;
 use crate::render::RenderSettings;
+use crate::scene::{Object, ObjectId, Scene};
 use crate::time::Time;
 
 /// Window state a game can change at runtime. The app applies changes every frame.
@@ -18,6 +18,32 @@ pub struct WindowSettings {
     pub fullscreen: bool,
     /// Window title (`None` = the app's title).
     pub title: Option<String>,
+}
+
+/// An object script that failed (ADR 0005, section 4). The game keeps running; the script host reports it here so
+/// that devtools and tools can show it next to the node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptFailure {
+    /// Node id of the object (`None` when it was already destroyed).
+    pub node_id: Option<crate::node_id::NodeId>,
+    /// Name of the object (empty = unnamed).
+    pub object: String,
+    /// Stable error code (`SPK-1000`, ...).
+    pub code: String,
+    /// Full message: script path, callback, object and the error.
+    pub message: String,
+}
+
+/// Failures kept for the next [`World::take_script_failures`]; more are dropped (the host logs every one).
+const MAX_PENDING_FAILURES: usize = 256;
+
+/// Which scene files the game has loaded: what an editor that mirrors its edits must match.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Level {
+    /// Game paths (`levels/arena.scene`), the replacing one first, then the ones added to it.
+    pub files: Vec<String>,
+    /// Bumped by every load and every restart.
+    pub generation: u64,
 }
 
 /// Everything the game can touch. Pure data: renderer, window and scripts read/write it.
@@ -37,14 +63,25 @@ pub struct World {
     pub branding: Branding,
     /// Spawned glTF models and their animations (see [`crate::animation`]).
     pub animator: Animator,
+    /// Particle emitters (see [`crate::particles`]).
+    pub particles: crate::particles::Particles,
+    /// Walkable grid and walking objects (see [`crate::nav`]).
+    pub nav: crate::nav::Nav,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
     /// Debug overlay (FPS, GPU, scene stats). Toggle with F1 in the runner.
     pub debug: crate::debug::DebugOverlay,
     /// Immediate-mode UI state (buttons, sliders, panels).
     pub ui: crate::ui::Ui,
+    /// `NodeId -> ObjectId` table (see [`crate::node_id`]).
+    pub(crate) nodes: crate::node_id::NodeIndex,
+    /// Live prefab instances (see [`crate::doc::PrefabInstance`]).
+    pub(crate) prefabs: crate::doc::PrefabTable,
+    script_failures: Vec<ScriptFailure>,
     quit: bool,
     restart: bool,
+    resets: u64,
+    level: Level,
 }
 
 impl World {
@@ -80,6 +117,23 @@ impl World {
         }
     }
 
+    /// Records a failed object script (called by the script host).
+    pub fn report_script_failure(&mut self, failure: ScriptFailure) {
+        if self.script_failures.len() < MAX_PENDING_FAILURES {
+            self.script_failures.push(failure);
+        }
+    }
+
+    /// Object script failures since the last call (devtools sends them to the editor).
+    pub fn take_script_failures(&mut self) -> Vec<ScriptFailure> {
+        std::mem::take(&mut self.script_failures)
+    }
+
+    /// Object script failures not taken yet.
+    pub fn script_failures(&self) -> &[ScriptFailure] {
+        &self.script_failures
+    }
+
     /// Ask the app to close after this frame.
     pub fn quit(&mut self) {
         self.quit = true;
@@ -99,20 +153,84 @@ impl World {
         std::mem::take(&mut self.restart)
     }
 
-    /// Clears scene, assets, render settings, bodies and sounds (keeps input, time, backends and asset root).
-    /// Used by hot reload.
+    /// How many times [World::reset] ran: node ids and handles taken before a change are stale (devtools drops its undo tokens).
+    pub fn resets(&self) -> u64 {
+        self.resets
+    }
+
+    /// The scene files that are loaded now.
+    pub fn level(&self) -> &Level {
+        &self.level
+    }
+
+    /// Remembers that the game loaded a scene file (`replace`: it took the place of what was there).
+    pub fn note_scene_loaded(&mut self, path: &str, replace: bool) {
+        let path = path.replace('\\', "/");
+        let path = path.trim_start_matches("./").to_string();
+        if replace {
+            self.level.files.clear();
+        }
+        if !self.level.files.contains(&path) {
+            self.level.files.push(path);
+        }
+        self.level.generation += 1;
+    }
+
+    /// The state a game starts from: clears scene, render settings, bodies, sounds and what scripts changed (time scale,
+    /// mouse lock, title). Keeps input, the clock, backends, the asset root and the assets loaded from files that did
+    /// not change. Used by hot reload and `restart()`.
     pub fn reset(&mut self) {
+        self.resets += 1;
+        self.level.files.clear();
+        self.level.generation += 1;
+        let fresh = Time::default();
+        self.time.scale = fresh.scale;
+        self.time.fixed_dt = fresh.fixed_dt;
+        self.time.max_fixed_steps = fresh.max_fixed_steps;
+        self.time.fixed_accumulator = 0.0;
+        self.input.lock_mouse = false;
+        self.input.actions.clear();
+        self.window.title = None;
         self.scene = Scene::new();
+        self.nodes.clear();
+        self.prefabs.clear();
+        self.script_failures.clear();
         self.physics.clear();
         self.physics.gravity = Physics::default().gravity;
         self.physics.enabled = true;
         self.audio.stop_all(0.0);
         self.audio.clear_cache();
-        self.assets.clear();
+        self.assets.reload();
         self.animator.clear();
+        crate::particles::clear(self);
+        self.nav.clear();
         self.render = RenderSettings::default();
         self.canvas.reset();
         self.debug = crate::debug::DebugOverlay::default();
         self.ui = crate::ui::Ui::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reset_starts_from_a_clean_state() {
+        let mut w = World::new();
+        w.time.scale = 0.0;
+        w.time.fixed_dt = 0.1;
+        w.input.lock_mouse = true;
+        w.window.title = Some("Boss".into());
+        w.window.fullscreen = true;
+        w.note_scene_loaded("./levels\\a.scene", true);
+        w.note_scene_loaded("levels/b.scene", false);
+        assert_eq!(w.level().files, ["levels/a.scene", "levels/b.scene"]);
+        let g = w.level().generation;
+        w.reset();
+        assert_eq!((w.time.scale, w.time.fixed_dt), (1.0, Time::default().fixed_dt));
+        assert!(!w.input.lock_mouse && w.window.title.is_none());
+        assert!(w.window.fullscreen, "the player's choice");
+        assert!(w.level().files.is_empty() && w.level().generation > g);
     }
 }

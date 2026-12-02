@@ -67,7 +67,7 @@ impl World {
     /// `ignore` skips that object and all its children (e.g. the player's own model).
     pub fn pick(&self, origin: Vec3, dir: Vec3, max: f32, ignore: Option<ObjectId>) -> Option<PickHit> {
         let d = dir.normalize_or_zero();
-        if d == Vec3::ZERO || !(max > 0.0) {
+        if d == Vec3::ZERO || max.is_nan() || max <= 0.0 {
             return None;
         }
         let inv_d = d.recip();
@@ -79,10 +79,10 @@ impl World {
             if o.mesh.is_none() || !vis[id.index() as usize] {
                 continue;
             }
-            if let Some(ig) = ignore {
-                if self.under(id, ig) {
-                    continue;
-                }
+            if let Some(ig) = ignore
+                && self.under(id, ig)
+            {
+                continue;
             }
             let b = o.local_bounds().transform(&mats[id.index() as usize]);
             if b.is_empty() {
@@ -90,10 +90,10 @@ impl World {
             }
             // Pad flat boxes (planes) slightly so the slab test stays robust.
             let pad = Vec3::splat(1e-4);
-            if let Some(t) = ray_box(origin, inv_d, b.min - pad, b.max + pad) {
-                if t <= max {
-                    cands.push((t, id));
-                }
+            if let Some(t) = ray_box(origin, inv_d, b.min - pad, b.max + pad)
+                && t <= max
+            {
+                cands.push((t, id));
             }
         }
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -113,7 +113,7 @@ impl World {
             let ld = inv.transform_vector3(d);
             let mut local_best: Option<(f32, Vec3)> = None;
             let pos = |i: u32| mesh.vertices.get(i as usize).map(|v| Vec3::from(v.position));
-            for tri in mesh.indices.chunks_exact(3) {
+            for tri in mesh.indices.as_chunks::<3>().0 {
                 let (Some(a), Some(b), Some(c)) = (pos(tri[0]), pos(tri[1]), pos(tri[2])) else { continue };
                 if let Some(t) = ray_tri(lo, ld, a, b, c) {
                     let lim = local_best.map_or(limit, |x| x.0);
@@ -144,12 +144,12 @@ mod tests {
         let mut w = World::new();
         let cube = w.assets.add_mesh(MeshData::cube(1.0));
         let near = w.spawn(cube, Default::default());
-        w.scene.get_mut(near).unwrap().position = Vec3::new(0.0, 0.0, -5.0);
+        w.scene.get_mut(near).unwrap().transform.position = Vec3::new(0.0, 0.0, -5.0);
         let far = w.spawn(cube, Default::default());
         {
             let o = w.scene.get_mut(far).unwrap();
-            o.position = Vec3::new(0.0, 0.0, -10.0);
-            o.scale = Vec3::splat(3.0);
+            o.transform.position = Vec3::new(0.0, 0.0, -10.0);
+            o.transform.scale = Vec3::splat(3.0);
         }
 
         let h = w.pick(Vec3::ZERO, Vec3::NEG_Z, 100.0, None).unwrap();

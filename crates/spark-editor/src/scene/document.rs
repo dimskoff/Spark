@@ -1,0 +1,1489 @@
+//! A scene (or prefab) file open in the editor.
+//!
+//! The document is a headless [`World`]: no scripts run and nothing is simulated. Every edit is a [`Command`] applied
+//! through one [`History`], so undo / redo, the hierarchy, the inspector, the gizmos and (while the game runs) the
+//! live link all go through the same path, the one an agent uses over MCP. Saving captures the world and writes the
+//! canonical text (`spark-scene`): the file on disk is always what the engine itself would write.
+//!
+//! No egui here: everything in this module is tested without a window.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use engine::doc::{Environment, FileKind, FileNode, PrefabInstance, SceneFile, capture, instantiate};
+use engine::{
+    CameraNode, Color, Command, History, Light, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, ObjectId, Quat, SceneDoc, Vec3, World,
+};
+use spark_reflect::Value;
+use spark_scene::{FsLoader, collapse, expand, load_scene, to_string};
+
+/// Something the editor can create from its menus.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NewNode {
+    /// A group / pivot: only a transform.
+    Empty,
+    /// A generated shape.
+    Mesh(MeshSource),
+    PointLight,
+    SpotLight,
+    Camera,
+}
+
+impl NewNode {
+    pub fn cube() -> Self {
+        NewNode::Mesh(MeshSource::Cube { size: 1.0 })
+    }
+
+    pub fn sphere() -> Self {
+        NewNode::Mesh(MeshSource::Sphere { radius: 0.5, segments: 24 })
+    }
+
+    pub fn cylinder() -> Self {
+        NewNode::Mesh(MeshSource::Cylinder { radius: 0.5, height: 1.0, segments: 24 })
+    }
+
+    pub fn plane() -> Self {
+        NewNode::Mesh(MeshSource::Plane { width: 10.0, depth: 10.0, tile: None, cell: None, surface: false })
+    }
+
+    pub fn quad() -> Self {
+        NewNode::Mesh(MeshSource::Quad { width: 1.0, height: 1.0, tile: None, cell: None, surface: false })
+    }
+
+    /// The name a new node of this kind gets (made unique in the scene: `Cube`, `Cube 2`, ...). Names are data of
+    /// the scene, not interface text, so they are not translated.
+    pub fn base_name(&self) -> &'static str {
+        match self {
+            NewNode::Empty => "Empty",
+            NewNode::Mesh(MeshSource::Cube { .. }) => "Cube",
+            NewNode::Mesh(MeshSource::Box { .. }) => "Box",
+            NewNode::Mesh(MeshSource::Sphere { .. }) => "Sphere",
+            NewNode::Mesh(MeshSource::Cylinder { .. }) => "Cylinder",
+            NewNode::Mesh(MeshSource::Plane { .. }) => "Plane",
+            NewNode::Mesh(MeshSource::Quad { .. }) => "Quad",
+            NewNode::Mesh(_) => "Mesh",
+            NewNode::PointLight => "Point Light",
+            NewNode::SpotLight => "Spot Light",
+            NewNode::Camera => "Camera",
+        }
+    }
+
+    /// How far above the ground point a new node of this kind is put, so that shapes rest on the ground and lights
+    /// and cameras start at a useful height.
+    pub fn lift(&self) -> f32 {
+        match self {
+            NewNode::Empty => 0.0,
+            NewNode::Mesh(MeshSource::Cube { size }) => size * 0.5,
+            NewNode::Mesh(MeshSource::Box { size, .. }) => size.y * 0.5,
+            NewNode::Mesh(MeshSource::Sphere { radius, .. }) => *radius,
+            NewNode::Mesh(MeshSource::Cylinder { height, .. }) => height * 0.5,
+            NewNode::Mesh(MeshSource::Quad { height, .. }) => height * 0.5,
+            NewNode::Mesh(_) => 0.0,
+            NewNode::PointLight | NewNode::SpotLight => 3.0,
+            NewNode::Camera => 1.5,
+        }
+    }
+
+    fn node(&self, name: String, position: Vec3) -> NodeDoc {
+        let mut n = NodeDoc::named(&name);
+        n.transform.position = position;
+        match self {
+            NewNode::Empty => {}
+            NewNode::Mesh(source) => n.mesh = Some(MeshState { mesh: MeshDoc::from_source(source.clone()), lod: Vec::new() }),
+            NewNode::PointLight => n.light = Some(Light::point(Color::WHITE, 1.0, 10.0)),
+            NewNode::SpotLight => {
+                n.light = Some(Light::spot(Color::WHITE, 1.0, 10.0, 45f32.to_radians(), 0.3));
+                // Spot lights shine along -Z: a new one points at the ground.
+                n.transform.rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+            }
+            NewNode::Camera => n.camera = Some(CameraNode::default()),
+        }
+        n
+    }
+}
+
+/// What a node is, for its icon in the hierarchy (the first that applies).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeKind {
+    Camera,
+    Light,
+    /// The root of a prefab instance.
+    Prefab,
+    Mesh,
+    Empty,
+}
+
+/// How a node relates to a prefab instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrefabRole {
+    /// The root of an instance of this prefab file.
+    Root(String),
+    /// A node that came from the prefab of this instance (root id).
+    Member(NodeId),
+}
+
+/// An open `.scene` / `.prefab`.
+pub struct SceneDocument {
+    path: PathBuf,
+    /// The game folder: asset and prefab paths are relative to it.
+    root: PathBuf,
+    kind: FileKind,
+    /// `name` of the header and the leading comment block of the file, kept for the next save.
+    name: String,
+    comment: Vec<String>,
+    /// The scene being edited. Read it freely; change it only through the methods of the document.
+    pub world: World,
+    history: History,
+    /// [`History::state_id`] of what is on disk.
+    saved_state: u64,
+    /// The file as this document last read or wrote it (`None` = there was no file): a save never replaces anything else.
+    disk: Option<String>,
+    /// The file changed on disk and the user has not decided yet which version to keep.
+    pub conflict: bool,
+    selection: Vec<NodeId>,
+    /// Every prefab instance this document has seen, by root id: an undo that brings an instance back finds its
+    /// registration here (the world forgets instances whose root is gone).
+    instances: HashMap<NodeId, PrefabInstance>,
+    revision: u64,
+    /// What the last load or save reported (prefab changes a file cannot hold, renamed ids).
+    pub warnings: Vec<String>,
+    /// The commands applied to the world since the last [`SceneDocument::take_applied`], in order (an undo is its
+    /// inverse command): what a running game needs to follow the editor.
+    applied: Vec<Command>,
+}
+
+fn game_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+impl SceneDocument {
+    fn empty(root: &Path, path: &Path, kind: FileKind) -> Self {
+        let mut world = World::new();
+        world.assets.root = root.to_path_buf();
+        world.assets.confine = true;
+        world.randomize_node_ids();
+        Self {
+            path: path.to_path_buf(),
+            root: root.to_path_buf(),
+            kind,
+            name: String::new(),
+            comment: Vec::new(),
+            world,
+            history: History::default(),
+            saved_state: 0,
+            disk: None,
+            conflict: false,
+            selection: Vec::new(),
+            instances: HashMap::new(),
+            revision: 0,
+            warnings: Vec::new(),
+            applied: Vec::new(),
+        }
+    }
+
+    /// A new, empty scene that will be saved to `path` (nothing is written yet: the document starts unsaved).
+    pub fn new_scene(root: &Path, path: &Path) -> Self {
+        let mut doc = Self::empty(root, path, kind_of(path));
+        // A prefab has exactly one root node; without it the file could not even be opened again.
+        if doc.kind == FileKind::Prefab {
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Prefab".into());
+            let root = doc.world.spawn_empty();
+            doc.world.scene[root].name = name;
+            doc.world.node_id(root);
+        }
+        // A state no history returns to: the file does not exist yet.
+        doc.saved_state = u64::MAX;
+        doc
+    }
+
+    /// Opens a `.scene` or `.prefab` of the game in `root`.
+    pub fn open(root: &Path, path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut doc = Self::from_text(root, path, &text)?;
+        doc.disk = Some(text);
+        Ok(doc)
+    }
+
+    /// The file is not what this document last read or wrote (another program, an agent, git).
+    pub fn changed_on_disk(&self) -> bool {
+        std::fs::read_to_string(&self.path).ok() != self.disk
+    }
+
+    /// The text of this draft is what is on disk (nothing to restore).
+    pub fn same_text(&self, text: &str) -> bool {
+        self.disk.as_deref() == Some(text)
+    }
+
+    /// Reads the file again, dropping the edits. On an error the document stays as it is.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let mut fresh = Self::open(&self.root, &self.path)?;
+        fresh.revision = self.revision + 1;
+        fresh.selection = self.selection.iter().filter(|id| fresh.world.find_node(id).is_some()).cloned().collect();
+        *self = fresh;
+        Ok(())
+    }
+
+    /// The edits win: the next save replaces what is on disk now.
+    pub fn keep_mine(&mut self) {
+        self.disk = std::fs::read_to_string(&self.path).ok();
+        self.conflict = false;
+    }
+
+    /// The edits of a draft (see [`crate::drafts`]) on top of the file as it is on disk: unsaved, and a file that does
+    /// not match the disk any more is still noticed by the next save.
+    pub fn restore_draft(&mut self, text: &str) -> Result<(), String> {
+        let mut doc = Self::from_text(&self.root, &self.path, text)?;
+        doc.disk = self.disk.take();
+        doc.saved_state = u64::MAX;
+        doc.revision = self.revision + 1;
+        *self = doc;
+        Ok(())
+    }
+
+    /// The file was renamed or moved (with its folder).
+    pub fn set_path(&mut self, path: &Path) {
+        self.path = path.to_path_buf();
+    }
+
+    /// [`SceneDocument::open`] for text already in memory (also used to restore an autosave).
+    pub fn from_text(root: &Path, path: &Path, text: &str) -> Result<Self, String> {
+        let loaded = spark_scene::parse(text).map_err(|e| format!("{}: {e}", game_path(root, path)))?;
+        let file = loaded.file;
+        let mut doc = Self::empty(root, path, file.kind);
+        doc.name = file.name.clone();
+        doc.comment = file.comment.clone();
+        let mut loader = FsLoader::new(root, true);
+        match file.kind {
+            FileKind::Scene => {
+                let done = load_scene(&mut doc.world, &file, &mut loader, true).map_err(|e| format!("{}: {e}", game_path(root, path)))?;
+                doc.warnings = done.warnings;
+            }
+            // A prefab is its own nodes (a prefab cannot contain instances yet), without an environment.
+            FileKind::Prefab => {
+                let done = instantiate(&file, &mut doc.world).map_err(|e| format!("{}: {e}", game_path(root, path)))?;
+                doc.warnings = done.warnings;
+            }
+        }
+        if loaded.version != spark_scene::FORMAT_VERSION {
+            doc.warnings.push(format!(
+                "the file is in format version {} and was read as version {}; saving writes the current format",
+                loaded.version,
+                spark_scene::FORMAT_VERSION
+            ));
+        }
+        doc.remember_instances();
+        doc.history = History::default();
+        doc.saved_state = doc.history.state_id();
+        Ok(doc)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    #[allow(dead_code)] // document API (tests, upcoming panels)
+    pub fn kind(&self) -> FileKind {
+        self.kind
+    }
+
+    /// The file's path inside the game folder, with forward slashes (`levels/arena.scene`).
+    pub fn game_path(&self) -> String {
+        game_path(&self.root, &self.path)
+    }
+
+    /// File name for a tab title.
+    pub fn file_name(&self) -> String {
+        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// The document differs from the file on disk.
+    pub fn is_dirty(&self) -> bool {
+        self.history.state_id() != self.saved_state
+    }
+
+    /// Changes whenever the world was edited (panels cache by it).
+    #[allow(dead_code)] // document API (tests, upcoming panels)
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    // ------------------------------------------------------------------ saving
+
+    /// The text of the file for the current state, and what cannot be represented in it (warnings).
+    pub fn file_text(&mut self) -> Result<(String, Vec<String>), String> {
+        let mut captured = capture(&mut self.world);
+        captured.kind = self.kind;
+        captured.name = self.name.clone();
+        captured.comment = self.comment.clone();
+        if self.kind == FileKind::Prefab {
+            captured.environment = Environment::default();
+            let roots = captured.nodes.iter().filter(|n| n.parent.is_none()).count();
+            if roots != 1 {
+                return Err(format!(
+                    "a prefab has exactly one root node, this one has {roots}: put everything under one node (drag the others onto it)"
+                ));
+            }
+        }
+        let mut loader = FsLoader::new(&self.root, true);
+        let collapsed = collapse(&captured, &mut loader).map_err(|e| e.to_string())?;
+        let text = to_string(&collapsed.file).map_err(|e| e.to_string())?;
+        Ok((text, collapsed.warnings))
+    }
+
+    /// Writes the file (through a temporary file and a rename: a crash leaves the old file or the new one).
+    pub fn save(&mut self) -> Result<(), String> {
+        let (text, warnings) = self.file_text()?;
+        let now = std::fs::read_to_string(&self.path).ok();
+        self.conflict = now.is_some() && now != self.disk;
+        if self.conflict {
+            return Err(format!("{}: {}", self.game_path(), crate::i18n::t("editor.conflict")));
+        }
+        write_atomic(&self.path, &text)?;
+        self.disk = Some(text);
+        self.warnings = warnings;
+        self.history.seal();
+        self.saved_state = self.history.state_id();
+        Ok(())
+    }
+
+    /// Saves under another name; the document continues as that file.
+    #[allow(dead_code)] // document API (tests, upcoming panels)
+    pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
+        let (old_path, old_kind, old_disk) = (self.path.clone(), self.kind, self.disk.clone());
+        self.path = path.to_path_buf();
+        self.kind = kind_of(path);
+        // The caller asked whether an existing file may be replaced.
+        self.disk = std::fs::read_to_string(path).ok();
+        let result = self.save();
+        if result.is_err() {
+            self.path = old_path;
+            self.kind = old_kind;
+            self.disk = old_disk;
+        }
+        result
+    }
+
+    // ------------------------------------------------------------------ commands
+
+    fn remember_instances(&mut self) {
+        for (root, inst) in self.world.prefab_instances() {
+            self.instances.insert(root.clone(), inst.clone());
+        }
+    }
+
+    /// After the world changed: instances that came back (an undo of a delete) are registered again, the selection
+    /// loses what is gone.
+    fn after_change(&mut self) {
+        self.revision += 1;
+        let back: Vec<(NodeId, PrefabInstance)> = self
+            .instances
+            .iter()
+            .filter(|(root, _)| self.world.find_node(root).is_some() && self.world.prefab_instance(root).is_none())
+            .map(|(r, i)| (r.clone(), i.clone()))
+            .collect();
+        for (root, inst) in back {
+            self.world.register_prefab_instance(root, inst);
+        }
+        let world = &self.world;
+        self.selection.retain(|id| world.find_node(id).is_some());
+        // What no undo or redo can bring back is forgotten (a long session of placing and deleting prefabs).
+        if self.instances.len() > 64 + 2 * self.world.prefab_instances().len() {
+            let mut reachable = HashSet::new();
+            for step in self.history.undo_steps().iter().chain(self.history.redo_steps()) {
+                spawned_ids(&step.forward, &mut reachable);
+                spawned_ids(&step.inverse, &mut reachable);
+            }
+            let world = &self.world;
+            self.instances.retain(|root, _| world.find_node(root).is_some() || reachable.contains(root));
+        }
+    }
+
+    fn run(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
+        let applied = self.history.apply(&mut self.world, cmd.clone()).map_err(|e| e.to_string())?;
+        self.applied.push(applied.resolved.clone().unwrap_or(cmd));
+        self.after_change();
+        Ok(applied.changed)
+    }
+
+    /// Applies one edit as its own undo step. Returns the nodes that changed (created ones first for a spawn).
+    pub fn apply(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
+        self.history.seal();
+        let changed = self.run(cmd);
+        self.history.seal();
+        changed
+    }
+
+    /// Applies one step of a continuous edit (a gizmo drag, a value being dragged or typed): steps that set the same
+    /// properties of the same nodes are one undo step until [`SceneDocument::end_interaction`].
+    pub fn apply_continuous(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
+        self.run(cmd)
+    }
+
+    /// The mouse was released / the field lost focus: the next edit is a new undo step.
+    pub fn end_interaction(&mut self) {
+        self.history.seal();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Reverts the last step. `Ok(Some(label))` names what was undone; `Ok(None)` = nothing to undo.
+    pub fn undo(&mut self) -> Result<Option<String>, String> {
+        let Some(step) = self.history.undo_steps().last() else { return Ok(None) };
+        let (label, inverse) = (step.label.clone(), step.inverse.clone());
+        self.history.undo(&mut self.world).map_err(|e| e.to_string())?;
+        self.applied.push(inverse);
+        self.after_change();
+        Ok(Some(label))
+    }
+
+    pub fn redo(&mut self) -> Result<Option<String>, String> {
+        let Some(step) = self.history.redo_steps().last() else { return Ok(None) };
+        let (label, forward) = (step.label.clone(), step.forward.clone());
+        self.history.redo(&mut self.world).map_err(|e| e.to_string())?;
+        self.applied.push(forward);
+        self.after_change();
+        Ok(Some(label))
+    }
+
+    /// The commands applied since the last call (see the `applied` field). The list does not grow without limit: with nobody
+    /// listening only the most recent ones are kept.
+    pub fn take_applied(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.applied)
+    }
+
+    /// Forgets the applied commands (no game is running).
+    pub fn drop_applied(&mut self) {
+        self.applied.clear();
+    }
+
+    // ------------------------------------------------------------------ selection
+
+    pub fn selection(&self) -> &[NodeId] {
+        &self.selection
+    }
+
+    /// The node the inspector shows and the gizmo sits on: the one selected last.
+    pub fn primary(&self) -> Option<&NodeId> {
+        self.selection.last()
+    }
+
+    pub fn is_selected(&self, id: &NodeId) -> bool {
+        self.selection.contains(id)
+    }
+
+    /// Selects only this node.
+    pub fn select(&mut self, id: NodeId) {
+        self.selection = if self.world.find_node(&id).is_some() { vec![id] } else { Vec::new() };
+    }
+
+    /// Ctrl+click: adds the node to the selection, or removes it.
+    pub fn toggle(&mut self, id: NodeId) {
+        if let Some(i) = self.selection.iter().position(|s| *s == id) {
+            self.selection.remove(i);
+        } else if self.world.find_node(&id).is_some() {
+            self.selection.push(id);
+        }
+    }
+
+    /// Shift+click: everything between the primary node and `to` in `order` (the rows as the hierarchy shows them).
+    pub fn select_range(&mut self, order: &[NodeId], to: &NodeId) {
+        let from = self.primary().and_then(|p| order.iter().position(|o| o == p));
+        let (Some(a), Some(b)) = (from, order.iter().position(|o| o == to)) else {
+            return self.select(to.clone());
+        };
+        let (lo, hi) = (a.min(b), a.max(b));
+        let mut ids: Vec<NodeId> = order[lo..=hi].to_vec();
+        // The clicked node becomes the primary one.
+        ids.retain(|i| i != to);
+        ids.push(to.clone());
+        self.selection = ids;
+    }
+
+    #[allow(dead_code)] // document API (tests, upcoming panels)
+    pub fn set_selection(&mut self, ids: Vec<NodeId>) {
+        let world = &self.world;
+        let mut seen = HashSet::new();
+        self.selection = ids.into_iter().filter(|i| world.find_node(i).is_some() && seen.insert(i.clone())).collect();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+    }
+
+    /// The selected nodes without the ones that have a selected ancestor (what delete, duplicate and the gizmos act on).
+    pub fn selected_roots(&self) -> Vec<NodeId> {
+        self.top_level(&self.selection)
+    }
+
+    fn top_level(&self, ids: &[NodeId]) -> Vec<NodeId> {
+        let set: HashSet<ObjectId> = ids.iter().filter_map(|i| self.world.find_node(i)).collect();
+        ids.iter()
+            .filter(|id| {
+                let Some(mut cur) = self.world.find_node(id).and_then(|o| self.world.scene[o].parent()) else {
+                    return self.world.find_node(id).is_some();
+                };
+                loop {
+                    if set.contains(&cur) {
+                        return false;
+                    }
+                    match self.world.scene[cur].parent() {
+                        Some(p) => cur = p,
+                        None => return true,
+                    }
+                }
+            })
+            .cloned()
+            .collect()
+    }
+
+    // ------------------------------------------------------------------ queries
+
+    pub fn object(&self, id: &NodeId) -> Option<ObjectId> {
+        self.world.find_node(id)
+    }
+
+    pub fn id_of(&self, oid: ObjectId) -> Option<NodeId> {
+        self.world.node_id_of(oid).cloned()
+    }
+
+    /// The root nodes in document order.
+    pub fn roots(&self) -> Vec<NodeId> {
+        self.world.scene.roots().into_iter().filter_map(|o| self.id_of(o)).collect()
+    }
+
+    pub fn children(&self, id: &NodeId) -> Vec<NodeId> {
+        let Some(o) = self.object(id) else { return Vec::new() };
+        self.world.scene[o].child_ids().iter().filter_map(|c| self.id_of(*c)).collect()
+    }
+
+    pub fn parent(&self, id: &NodeId) -> Option<NodeId> {
+        self.object(id).and_then(|o| self.world.scene[o].parent()).and_then(|p| self.id_of(p))
+    }
+
+    /// The name of a node (empty for an unnamed one).
+    pub fn name(&self, id: &NodeId) -> String {
+        self.object(id).map(|o| self.world.scene[o].name.clone()).unwrap_or_default()
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.world.scene.len()
+    }
+
+    pub fn node_kind(&self, id: &NodeId) -> NodeKind {
+        let Some(o) = self.object(id).map(|o| &self.world.scene[o]) else { return NodeKind::Empty };
+        if o.camera().is_some() {
+            NodeKind::Camera
+        } else if o.light.is_some() {
+            NodeKind::Light
+        } else if self.world.prefab_instance(id).is_some() {
+            NodeKind::Prefab
+        } else if o.mesh.is_some() {
+            NodeKind::Mesh
+        } else {
+            NodeKind::Empty
+        }
+    }
+
+    /// Whether the node is the root of a prefab instance or one of the nodes that came from the prefab.
+    pub fn prefab_role(&self, id: &NodeId) -> Option<PrefabRole> {
+        if let Some(inst) = self.world.prefab_instance(id) {
+            return Some(PrefabRole::Root(inst.path.clone()));
+        }
+        self.world
+            .prefab_instances()
+            .into_iter()
+            .find(|(_, inst)| inst.members.iter().any(|(_, world_id)| world_id == id))
+            .map(|(root, _)| PrefabRole::Member(root.clone()))
+    }
+
+    /// A name no node of the scene has yet: `base`, else `base 2`, `base 3`, ...
+    pub fn unique_name(&self, base: &str) -> String {
+        let names: HashSet<&str> = self.world.scene.iter().map(|(_, o)| o.name.as_str()).collect();
+        if !names.contains(base) {
+            return base.to_string();
+        }
+        // "Crate 2" duplicated again continues the same series ("Crate 3"), not "Crate 2 2".
+        let stem = match base.rsplit_once(' ') {
+            Some((stem, n)) if !stem.is_empty() && n.parse::<u32>().is_ok() => stem,
+            _ => base,
+        };
+        (2u32..).map(|n| format!("{stem} {n}")).find(|c| !names.contains(c.as_str())).unwrap_or_else(|| base.to_string())
+    }
+
+    // ------------------------------------------------------------------ node operations
+
+    /// Creates a node under `parent` (`None` = a root) at a position in the parent's space and selects it.
+    pub fn create(&mut self, what: &NewNode, parent: Option<&NodeId>, position: Vec3) -> Result<NodeId, String> {
+        let node = what.node(self.unique_name(what.base_name()), position);
+        self.spawn(node, parent, None)
+    }
+
+    /// Spawns a prepared subtree as one undo step and selects its root.
+    pub fn spawn(&mut self, node: NodeDoc, parent: Option<&NodeId>, index: Option<usize>) -> Result<NodeId, String> {
+        let changed = self.apply(Command::Spawn { subtree: SceneDoc::new(node), parent: parent.cloned(), index })?;
+        let id = changed.into_iter().next().ok_or("the spawn created nothing")?;
+        self.selection = vec![id.clone()];
+        Ok(id)
+    }
+
+    fn member_error(&self, id: &NodeId, what: &str) -> Option<String> {
+        match self.prefab_role(id) {
+            Some(PrefabRole::Member(root)) => Some(format!(
+                "'{}' is part of the prefab instance '{}': a scene file cannot {what} a prefab's node (prefab format v1). \
+                 Change its properties instead, or edit the prefab file",
+                self.display_name(id),
+                self.display_name(&root)
+            )),
+            _ => None,
+        }
+    }
+
+    /// The name for messages: the node's name, or its id when it has none.
+    pub fn display_name(&self, id: &NodeId) -> String {
+        let name = self.name(id);
+        if name.is_empty() { id.to_string() } else { name }
+    }
+
+    /// Deletes nodes (with their children) as one undo step. Returns how many subtrees were deleted.
+    pub fn delete(&mut self, ids: &[NodeId]) -> Result<usize, String> {
+        let tops = self.top_level(ids);
+        if tops.is_empty() {
+            return Ok(0);
+        }
+        if let Some(e) = tops.iter().find_map(|id| self.member_error(id, "remove")) {
+            return Err(e);
+        }
+        let cmds: Vec<Command> = tops.iter().map(|n| Command::Delete { node: n.clone() }).collect();
+        self.apply(Command::Batch(cmds))?;
+        Ok(tops.len())
+    }
+
+    pub fn delete_selected(&mut self) -> Result<usize, String> {
+        let ids = self.selection.clone();
+        self.delete(&ids)
+    }
+
+    /// Copies of the nodes (with their children) right after the originals, as one undo step; the copies become the
+    /// selection. A copy of a prefab instance is an instance of the same prefab.
+    pub fn duplicate(&mut self, ids: &[NodeId]) -> Result<Vec<NodeId>, String> {
+        let tops = self.top_level(ids);
+        if tops.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let Some(e) = tops.iter().find_map(|id| self.member_error(id, "copy")) {
+            return Err(e);
+        }
+        let mut cmds = Vec::new();
+        let mut originals: Vec<Vec<NodeId>> = Vec::new();
+        let mut taken: HashSet<String> = self.world.scene.iter().map(|(_, o)| o.name.clone()).collect();
+        // Where every original sits among its siblings, before anything is inserted.
+        let place = |doc: &Self, id: &NodeId| -> (Option<NodeId>, Option<usize>) {
+            let parent = doc.parent(id);
+            let siblings = match &parent {
+                Some(p) => doc.children(p),
+                None => doc.roots(),
+            };
+            let index = siblings.iter().position(|s| s == id);
+            (parent, index)
+        };
+        let places: Vec<(Option<NodeId>, Option<usize>)> = tops.iter().map(|id| place(self, id)).collect();
+        for (n, id) in tops.iter().enumerate() {
+            let oid = self.object(id).ok_or_else(|| format!("no node '{id}'"))?;
+            let mut copy = self.world.capture(oid);
+            let mut ids_in_order = Vec::new();
+            strip_ids(&mut copy, &mut ids_in_order);
+            originals.push(ids_in_order);
+            copy.name = self.unique_name_among(&copy.name, &taken);
+            taken.insert(copy.name.clone());
+            // Right after the original. A copy inserted earlier in front of it (same parent, smaller index) moved the
+            // original one place down.
+            let (parent, at) = places[n].clone();
+            let shift = places[..n].iter().filter(|(p, i)| *p == parent && *i < at).count();
+            let index = at.map(|i| i + 1 + shift);
+            cmds.push(Command::Spawn { subtree: SceneDoc::new(copy), parent, index });
+        }
+        let changed = self.apply(Command::Batch(cmds))?;
+        // `changed` lists the created ids subtree by subtree, each in the order the originals were captured.
+        let mut roots = Vec::new();
+        let mut at = 0;
+        for old in &originals {
+            let new = &changed[at..(at + old.len()).min(changed.len())];
+            at += old.len();
+            let Some(new_root) = new.first() else { continue };
+            roots.push(new_root.clone());
+            if let Some(inst) = self.world.prefab_instance(&old[0]).cloned() {
+                let map: HashMap<&NodeId, &NodeId> = old.iter().zip(new).collect();
+                let members = inst.members.iter().filter_map(|(p, w)| map.get(w).map(|n| (p.clone(), (*n).clone()))).collect();
+                let copy = PrefabInstance { path: inst.path.clone(), members };
+                self.world.register_prefab_instance(new_root.clone(), copy.clone());
+                self.instances.insert(new_root.clone(), copy);
+            }
+        }
+        self.selection = roots.clone();
+        Ok(roots)
+    }
+
+    pub fn duplicate_selected(&mut self) -> Result<Vec<NodeId>, String> {
+        let ids = self.selection.clone();
+        self.duplicate(&ids)
+    }
+
+    fn unique_name_among(&self, base: &str, taken: &HashSet<String>) -> String {
+        if base.is_empty() || !taken.contains(base) {
+            return base.to_string();
+        }
+        let stem = match base.rsplit_once(' ') {
+            Some((stem, n)) if !stem.is_empty() && n.parse::<u32>().is_ok() => stem,
+            _ => base,
+        };
+        (2u32..).map(|n| format!("{stem} {n}")).find(|c| !taken.contains(c)).unwrap_or_else(|| base.to_string())
+    }
+
+    pub fn rename(&mut self, id: &NodeId, name: &str) -> Result<(), String> {
+        if self.name(id) == name {
+            return Ok(());
+        }
+        self.apply(Command::SetProperty { node: id.clone(), path: "name".into(), value: Value::Str(name.to_string()) }).map(|_| ())
+    }
+
+    /// Moves nodes under `parent` (`None` = to the root) at `index` among its children, as one undo step. The nodes
+    /// keep their place in the world (their local transforms are recomputed), like dragging in any scene editor.
+    pub fn reparent(&mut self, ids: &[NodeId], parent: Option<&NodeId>, index: Option<usize>) -> Result<(), String> {
+        let tops = self.top_level(ids);
+        if let Some(e) = tops.iter().find_map(|id| self.member_error(id, "move")) {
+            return Err(e);
+        }
+        // (Attaching to a node of a prefab instance is fine: a scene writes it as `parent = "door1/leaf"`.)
+        if parent.is_some_and(|p| tops.contains(p)) {
+            return Err("a node cannot become its own child".into());
+        }
+        let parent_matrix = match parent {
+            Some(p) => {
+                let oid = self.object(p).ok_or_else(|| format!("no node '{p}'"))?;
+                self.world.scene.world_matrix(oid)
+            }
+            None => engine::Mat4::IDENTITY,
+        };
+        let mut cmds = Vec::new();
+        for (n, id) in tops.iter().enumerate() {
+            let oid = self.object(id).ok_or_else(|| format!("no node '{id}'"))?;
+            let same_parent = self.parent(id).as_ref() == parent;
+            cmds.push(Command::Reparent { node: id.clone(), parent: parent.cloned(), index: index.map(|i| i + n) });
+            if same_parent {
+                continue; // only the order changes
+            }
+            // Keep the world pose: local = parent^-1 * world.
+            let local = parent_matrix.inverse() * self.world.scene.world_matrix(oid);
+            let (scale, rotation, position) = local.to_scale_rotation_translation();
+            if !(scale.is_finite() && rotation.is_finite() && position.is_finite()) {
+                continue; // a degenerate parent scale: keep the local transform as it is
+            }
+            let set = |path: &str, value: Value| Command::SetProperty { node: id.clone(), path: path.into(), value };
+            cmds.push(set("transform.position", Value::Vec3(position.to_array())));
+            cmds.push(set("transform.rotation", euler_degrees(rotation)));
+            cmds.push(set("transform.scale", Value::Vec3(scale.to_array())));
+        }
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        self.apply(Command::Batch(cmds)).map(|_| ())
+    }
+
+    /// Sets one property on several nodes (the ones that have it): one command, one undo step. With `continuous`
+    /// the step stays open for the next value of the same drag.
+    pub fn set_property(&mut self, ids: &[NodeId], path: &str, value: Value, continuous: bool) -> Result<(), String> {
+        let (component, _) = spark_reflect::split_path(path);
+        let has = |id: &&NodeId| {
+            let Some(o) = self.object(id).map(|o| &self.world.scene[o]) else { return false };
+            match engine::registry::registry().component(component) {
+                Some(c) => (c.get)(o).is_some(),
+                None => true, // node fields and tags
+            }
+        };
+        let targets: Vec<&NodeId> = ids.iter().filter(has).collect();
+        let set = |id: &NodeId| Command::SetProperty { node: id.clone(), path: path.to_string(), value: value.clone() };
+        let cmd = match targets.as_slice() {
+            [] => return Ok(()),
+            [one] => set(one),
+            many => Command::Batch(many.iter().map(|id| set(id)).collect()),
+        };
+        if continuous { self.apply_continuous(cmd) } else { self.apply(cmd) }.map(|_| ())
+    }
+
+    /// Sets one axis of a vector property on several nodes; the other axes of each node stay (one command, one undo
+    /// step, like [`SceneDocument::set_property`]).
+    pub fn set_axis(&mut self, ids: &[NodeId], path: &str, axis: usize, x: f32, continuous: bool) -> Result<(), String> {
+        let mut cmds = Vec::new();
+        for id in ids {
+            let Some(o) = self.object(id) else { continue };
+            let Ok(mut value) = engine::registry::registry().get_prop(&self.world.scene[o], path) else { continue };
+            let slot = match &mut value {
+                Value::Vec2(a) => a.get_mut(axis),
+                Value::Vec3(a) => a.get_mut(axis),
+                Value::Vec4(a) => a.get_mut(axis),
+                _ => None,
+            };
+            let Some(slot) = slot else { continue };
+            *slot = x;
+            cmds.push(Command::SetProperty { node: id.clone(), path: path.to_string(), value });
+        }
+        let cmd = match cmds.len() {
+            0 => return Ok(()),
+            1 => cmds.remove(0),
+            _ => Command::Batch(cmds),
+        };
+        if continuous { self.apply_continuous(cmd) } else { self.apply(cmd) }.map(|_| ())
+    }
+
+    /// Sets a property of the scene environment (`sun.intensity`, `ambient`, `fog`, ...).
+    pub fn set_environment(&mut self, path: &str, value: Value, continuous: bool) -> Result<(), String> {
+        let cmd = Command::SetProperty { node: NodeId::environment(), path: path.to_string(), value };
+        if continuous { self.apply_continuous(cmd) } else { self.apply(cmd) }.map(|_| ())
+    }
+
+    /// Adds a component with its default values (or `value`) to every given node that does not have it yet.
+    pub fn add_component(&mut self, ids: &[NodeId], component: &str, value: Option<Value>) -> Result<(), String> {
+        let info = engine::registry::registry().component(component).ok_or_else(|| format!("unknown component '{component}'"))?;
+        let cmds: Vec<Command> = ids
+            .iter()
+            .filter(|id| self.object(id).is_some_and(|o| (info.get)(&self.world.scene[o]).is_none()))
+            .map(|id| Command::AddComponent { node: id.clone(), component: component.to_string(), value: value.clone() })
+            .collect();
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        self.apply(Command::Batch(cmds)).map(|_| ())
+    }
+
+    pub fn remove_component(&mut self, ids: &[NodeId], component: &str) -> Result<(), String> {
+        let info = engine::registry::registry().component(component).ok_or_else(|| format!("unknown component '{component}'"))?;
+        if let Some(id) = ids.iter().find(|id| self.inherits(id, component)) {
+            return Err(format!(
+                "'{}' has its '{component}' from a prefab: a scene file cannot remove a prefab's component (prefab format v1). \
+                 Change its properties instead, or edit the prefab file",
+                self.display_name(id)
+            ));
+        }
+        let cmds: Vec<Command> = ids
+            .iter()
+            .filter(|id| self.object(id).is_some_and(|o| (info.get)(&self.world.scene[o]).is_some()))
+            .map(|id| Command::RemoveComponent { node: id.clone(), component: component.to_string() })
+            .collect();
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        self.apply(Command::Batch(cmds)).map(|_| ())
+    }
+
+    /// Whether the node is part of a prefab instance and the prefab gives it this component.
+    fn inherits(&self, id: &NodeId, component: &str) -> bool {
+        self.world.prefab_instances().into_iter().any(|(_, inst)| {
+            let Some((node, _)) = inst.members.iter().find(|(_, world_id)| world_id == id) else { return false };
+            let file = FsLoader::new(&self.root, true).read(&inst.path);
+            file.is_ok_and(|f| f.node(node).is_some_and(|n| n.component(component).is_some()))
+        })
+    }
+
+    /// Writes the node and its children as the prefab file `prefab` (game path, `prefabs/door.prefab`; it must not exist)
+    /// and makes the node an instance of it. The scene itself is saved as usual.
+    pub fn make_prefab(&mut self, id: &NodeId, prefab: &str) -> Result<(), String> {
+        if self.kind == FileKind::Prefab {
+            return Err("a prefab cannot contain other prefabs yet (prefab format v1)".into());
+        }
+        let oid = self.object(id).ok_or_else(|| format!("no node '{id}'"))?;
+        let subtree = self.world.capture(oid);
+        let mut ids = Vec::new();
+        collect_ids(&subtree, &mut ids);
+        if let Some(inner) = ids.iter().find(|i| self.prefab_role(i).is_some()) {
+            return Err(format!(
+                "'{}' belongs to a prefab instance: a prefab cannot contain other prefabs yet (prefab format v1)",
+                self.display_name(inner)
+            ));
+        }
+        let path = FsLoader::new(&self.root, true).resolve(prefab)?;
+        if path.exists() {
+            return Err(format!("'{prefab}' already exists"));
+        }
+        // The prefab's own place in the world is not part of it: instances say where they are.
+        let mut alone = World::new();
+        alone.assets.root = self.root.clone();
+        alone.assets.confine = true;
+        let mut root = subtree;
+        root.transform = engine::Transform::default();
+        alone.apply(&Command::Spawn { subtree: SceneDoc::new(root), parent: None, index: None }).map_err(|e| e.to_string())?;
+        let mut file = capture(&mut alone);
+        file.kind = FileKind::Prefab;
+        file.environment = Environment::default();
+        let text = to_string(&file).map_err(|e| e.to_string())?;
+        write_atomic(&path, &text)?;
+        let members = ids.iter().map(|i| (i.clone(), i.clone())).collect();
+        let inst = PrefabInstance { path: prefab.to_string(), members };
+        self.world.register_prefab_instance(id.clone(), inst.clone());
+        self.instances.insert(id.clone(), inst);
+        // No command describes it (the world did not change, the file does): the scene counts as unsaved.
+        self.saved_state = u64::MAX;
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Gives the nodes a mesh made from a recipe (replacing the one they have).
+    pub fn set_mesh(&mut self, ids: &[NodeId], source: &MeshSource) -> Result<(), String> {
+        use spark_reflect::ReflectEnum;
+        let value = source.to_value();
+        let cmds: Vec<Command> = ids
+            .iter()
+            .filter(|id| self.object(id).is_some())
+            .map(|id| Command::AddComponent { node: id.clone(), component: "mesh".into(), value: Some(value.clone()) })
+            .collect();
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        self.apply(Command::Batch(cmds)).map(|_| ())
+    }
+
+    /// The recipe of the node's mesh, if it has a mesh.
+    pub fn mesh_source(&self, id: &NodeId) -> Option<MeshSource> {
+        let o = &self.world.scene[self.object(id)?];
+        o.mesh.map(|m| self.world.assets.mesh_source(m).clone())
+    }
+
+    /// Places an instance of a prefab file (game path, `prefabs/door.prefab`) under `parent` at `position` (in the
+    /// parent's space) as one undo step and selects it.
+    pub fn instantiate_prefab(&mut self, prefab: &str, parent: Option<&NodeId>, position: Vec3) -> Result<NodeId, String> {
+        if self.kind == FileKind::Prefab {
+            return Err("a prefab cannot contain other prefabs yet (prefab format v1)".into());
+        }
+        if self.path.strip_prefix(&self.root).is_ok_and(|p| p.to_string_lossy().replace('\\', "/") == prefab) {
+            return Err("a file cannot contain itself".into());
+        }
+        let parent_oid = match parent {
+            Some(p) => Some(self.object(p).ok_or_else(|| format!("no node '{p}'"))?),
+            None => None,
+        };
+        // The instance as a scene would write it, expanded to the prefab's nodes.
+        let id = self.world.fresh_node_id(&|_| false);
+        let mut node = FileNode::new(id.clone());
+        node.components.clear();
+        node.prefab = Some(prefab.to_string());
+        let mut file = SceneFile::new(FileKind::Prefab);
+        file.nodes.push(node);
+        let mut loader = FsLoader::new(&self.root, true);
+        let expanded = {
+            let world = &self.world;
+            expand(&file, &mut loader, &|c| world.find_node(c).is_some()).map_err(|e| e.to_string())?
+        };
+        let done = instantiate(&expanded, &mut self.world).map_err(|e| e.to_string())?;
+        let Some(oid) = self.world.find_node(&id) else {
+            return Err(format!("prefab '{prefab}': the instance was not created"));
+        };
+        // Position and parent are set before the step is recorded, so the recorded spawn already has them.
+        self.world.scene[oid].transform.position = position;
+        if let Some(p) = parent_oid {
+            self.world.scene.set_parent(oid, Some(p)).map_err(|e| e.to_string())?;
+        }
+        if self.world.scene[oid].name.is_empty() {
+            let stem = Path::new(prefab).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Prefab".into());
+            self.world.scene[oid].name = stem;
+        }
+        let unique = self.unique_name_except(&self.world.scene[oid].name.clone(), oid);
+        self.world.scene[oid].name = unique;
+        let subtree = self.world.capture(oid);
+        let mut changed = Vec::new();
+        collect_ids(&subtree, &mut changed);
+        let forward = Command::Spawn { subtree: SceneDoc::new(subtree), parent: parent.cloned(), index: None };
+        self.history.seal();
+        self.history.record(forward.clone(), engine::Applied { inverse: Command::Delete { node: id.clone() }, changed, resolved: None });
+        self.history.seal();
+        self.applied.push(forward);
+        self.warnings.extend(done.warnings);
+        self.remember_instances();
+        self.after_change();
+        self.selection = vec![id.clone()];
+        Ok(id)
+    }
+
+    fn unique_name_except(&self, base: &str, except: ObjectId) -> String {
+        let taken: HashSet<String> = self.world.scene.iter().filter(|(id, _)| *id != except).map(|(_, o)| o.name.clone()).collect();
+        self.unique_name_among(base, &taken)
+    }
+}
+
+/// Scene or prefab, by the file extension.
+pub fn kind_of(path: &Path) -> FileKind {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("prefab")) { FileKind::Prefab } else { FileKind::Scene }
+}
+
+/// Whether the editor opens this file as a scene document.
+pub fn is_scene_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("scene") || e.eq_ignore_ascii_case("prefab"))
+}
+
+/// A rotation as the registry takes it: Euler angles in degrees (pitch, yaw, roll; Y-X-Z order).
+pub fn euler_degrees(q: Quat) -> Value {
+    let (y, x, z) = q.to_euler(engine::EulerRot::YXZ);
+    Value::Vec3([x.to_degrees(), y.to_degrees(), z.to_degrees()])
+}
+
+/// Removes the ids of a captured subtree (a copy gets new ones) and lists them in spawn order.
+fn strip_ids(n: &mut NodeDoc, out: &mut Vec<NodeId>) {
+    out.extend(n.id.take());
+    for c in &mut n.children {
+        strip_ids(c, out);
+    }
+}
+
+/// The ids of the nodes a command creates.
+fn spawned_ids(cmd: &Command, out: &mut HashSet<NodeId>) {
+    match cmd {
+        Command::Spawn { subtree, .. } => {
+            let mut ids = Vec::new();
+            collect_ids(&subtree.root, &mut ids);
+            out.extend(ids);
+        }
+        Command::Batch(cmds) => cmds.iter().for_each(|c| spawned_ids(c, out)),
+        _ => {}
+    }
+}
+
+fn collect_ids(n: &NodeDoc, out: &mut Vec<NodeId>) {
+    out.extend(n.id.iter().cloned());
+    for c in &n.children {
+        collect_ids(c, out);
+    }
+}
+
+/// Writes `text` through a temporary file and a rename.
+pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
+    }
+    // A name of its own (process + counter): two programs saving the same file do not write into one temp file.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let tmp = PathBuf::from(tmp);
+    let err = |e: std::io::Error| format!("cannot write '{}': {e}", path.display());
+    let written = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err(e));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        err(e)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// A game folder in the temp dir, removed when dropped.
+    pub(crate) struct Game(pub PathBuf);
+
+    impl Game {
+        pub(crate) fn new(files: &[(&str, &str)]) -> Self {
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("spark-editor-doc-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, text) in files {
+                let p = dir.join(name);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            }
+            Self(dir)
+        }
+
+        pub(crate) fn path(&self, rel: &str) -> PathBuf {
+            self.0.join(rel)
+        }
+    }
+
+    impl Drop for Game {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const DOOR: &str = "[prefab]\nformat_version = 1\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n\n[[node]]\nid = \"leaf\"\nparent = \"root\"\nname = \"Leaf\"\n\n[node.mesh]\nprimitive = \"box\"\nsize = [1, 2, 0.1]\n\n[node.material]\ncolor = \"#a67c52\"\n";
+
+    fn names(doc: &SceneDocument) -> String {
+        fn walk(doc: &SceneDocument, id: &NodeId, out: &mut Vec<String>) {
+            let kids = doc.children(id);
+            if kids.is_empty() {
+                out.push(doc.name(id));
+            } else {
+                let mut inner = Vec::new();
+                for k in &kids {
+                    walk(doc, k, &mut inner);
+                }
+                out.push(format!("{}({})", doc.name(id), inner.join(" ")));
+            }
+        }
+        let mut out = Vec::new();
+        for r in doc.roots() {
+            walk(doc, &r, &mut out);
+        }
+        out.join(" ")
+    }
+
+    fn position(doc: &SceneDocument, id: &NodeId) -> Vec3 {
+        doc.world.scene[doc.object(id).unwrap()].transform.position
+    }
+
+    #[test]
+    fn a_new_scene_is_built_saved_and_opened_again() {
+        let game = Game::new(&[("main.luau", "")]);
+        let path = game.path("levels/one.scene");
+        let mut doc = SceneDocument::new_scene(&game.0, &path);
+        assert!(doc.is_dirty(), "a new scene is not on disk yet");
+        assert_eq!(doc.game_path(), "levels/one.scene");
+        let floor = doc.create(&NewNode::plane(), None, Vec3::ZERO).unwrap();
+        let cube = doc.create(&NewNode::cube(), None, Vec3::new(0.0, 0.5, 0.0)).unwrap();
+        let cube2 = doc.create(&NewNode::cube(), None, Vec3::new(2.0, 0.5, 0.0)).unwrap();
+        let lamp = doc.create(&NewNode::SpotLight, Some(&cube), Vec3::new(0.0, 3.0, 0.0)).unwrap();
+        doc.create(&NewNode::Camera, None, Vec3::new(0.0, 1.5, 6.0)).unwrap();
+        assert_eq!(names(&doc), "Plane Cube(Spot Light) Cube 2 Camera");
+        assert_eq!(doc.primary().map(|p| doc.name(p)), Some("Camera".to_string()), "a new node is selected");
+        assert_eq!(doc.node_kind(&floor), NodeKind::Mesh);
+        assert_eq!(doc.node_kind(&lamp), NodeKind::Light);
+        doc.rename(&cube2, "Crate").unwrap();
+        doc.set_property(&[cube.clone(), cube2.clone()], "material.color", Value::Color([1.0, 0.0, 0.0, 1.0]), false).unwrap();
+        doc.set_environment("sun.intensity", Value::Float(2.0), false).unwrap();
+        doc.save().unwrap();
+        assert!(!doc.is_dirty());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("[scene]\nformat_version = 1\n"), "{text}");
+        assert!(text.contains("name = \"Crate\"") && text.contains("color = \"#ff0000\"") && text.contains("intensity = 2.0"), "{text}");
+
+        let mut again = SceneDocument::open(&game.0, &path).unwrap();
+        assert!(!again.is_dirty() && again.warnings.is_empty(), "{:?}", again.warnings);
+        assert_eq!(names(&again), "Plane Cube(Spot Light) Crate Camera");
+        assert_eq!(again.file_text().unwrap().0, text, "open -> save gives the same bytes");
+        assert_eq!(again.world.scene.sun.intensity, 2.0);
+    }
+
+    #[test]
+    fn dirty_follows_undo_and_redo_back_to_the_saved_state() {
+        let game = Game::new(&[]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
+        let cube = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        doc.save().unwrap();
+        assert!(!doc.is_dirty());
+        doc.rename(&cube, "Box").unwrap();
+        assert!(doc.is_dirty());
+        assert_eq!(doc.undo().unwrap().as_deref(), Some("Set name"));
+        assert!(!doc.is_dirty(), "back at what is on disk");
+        assert_eq!(doc.redo().unwrap().as_deref(), Some("Set name"));
+        assert!(doc.is_dirty());
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        assert!(doc.is_dirty() && doc.node_count() == 0, "before the saved state is not the saved state");
+        assert_eq!(doc.undo().unwrap(), None);
+        // A revision per change of the world.
+        let r = doc.revision();
+        doc.redo().unwrap();
+        assert_eq!(doc.revision(), r + 1);
+    }
+
+    #[test]
+    fn a_drag_is_one_undo_step_for_all_the_selected_nodes() {
+        let game = Game::new(&[]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
+        let a = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        let b = doc.create(&NewNode::sphere(), None, Vec3::ZERO).unwrap();
+        let steps = doc.history().len();
+        for i in 1..=30 {
+            doc.set_property(&[a.clone(), b.clone()], "transform.position", Value::Vec3([i as f32 * 0.1, 0.0, 0.0]), true).unwrap();
+        }
+        doc.end_interaction();
+        assert_eq!(doc.history().len(), steps + 1);
+        assert!((position(&doc, &b).x - 3.0).abs() < 1e-5);
+        // The next drag is a new step even though it sets the same property.
+        doc.set_property(&[a.clone(), b.clone()], "transform.position", Value::Vec3([9.0, 0.0, 0.0]), true).unwrap();
+        doc.end_interaction();
+        assert_eq!(doc.history().len(), steps + 2);
+        doc.undo().unwrap();
+        assert!((position(&doc, &a).x - 3.0).abs() < 1e-5);
+        doc.undo().unwrap();
+        assert_eq!(position(&doc, &a), Vec3::ZERO);
+        assert_eq!(position(&doc, &b), Vec3::ZERO);
+        // A node without the component is skipped instead of failing the edit for all.
+        doc.add_component(std::slice::from_ref(&a), "body", None).unwrap();
+        doc.set_property(&[a.clone(), b.clone()], "body.mass", Value::Float(4.0), false).unwrap();
+        assert_eq!(doc.world.scene[doc.object(&a).unwrap()].body.as_ref().unwrap().mass, Some(4.0));
+        // An invalid value is an error and changes nothing.
+        let before = doc.revision();
+        let e = doc.set_property(std::slice::from_ref(&a), "body.mass", Value::Float(-1.0), false).unwrap_err();
+        assert!(e.contains("out of range"), "{e}");
+        assert_eq!(doc.revision(), before);
+    }
+
+    #[test]
+    fn delete_and_duplicate_act_on_the_top_selected_nodes() {
+        let game = Game::new(&[]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
+        let a = doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
+        let kid = doc.create(&NewNode::cube(), Some(&a), Vec3::X).unwrap();
+        let b = doc.create(&NewNode::sphere(), None, Vec3::ZERO).unwrap();
+        doc.create(&NewNode::cylinder(), None, Vec3::ZERO).unwrap();
+        assert_eq!(names(&doc), "Empty(Cube) Sphere Cylinder");
+
+        // The copy comes right after the original, with its children and a new name.
+        doc.set_selection(vec![a.clone(), kid.clone()]);
+        assert_eq!(doc.selected_roots(), vec![a.clone()], "a selected child of a selected node is not a root of the selection");
+        let copies = doc.duplicate_selected().unwrap();
+        assert_eq!(names(&doc), "Empty(Cube) Empty 2(Cube) Sphere Cylinder");
+        assert_eq!(doc.selection(), copies.as_slice());
+        doc.duplicate(&copies).unwrap();
+        assert_eq!(names(&doc), "Empty(Cube) Empty 2(Cube) Empty 3(Cube) Sphere Cylinder");
+        // Two nodes at once: each copy follows its original.
+        doc.duplicate(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(names(&doc), "Empty(Cube) Empty 4(Cube) Empty 2(Cube) Empty 3(Cube) Sphere Sphere 2 Cylinder");
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        assert_eq!(names(&doc), "Empty(Cube) Sphere Cylinder");
+
+        doc.set_selection(vec![kid.clone(), b.clone()]);
+        assert_eq!(doc.delete_selected().unwrap(), 2);
+        assert_eq!(names(&doc), "Empty Cylinder");
+        assert!(doc.selection().is_empty(), "deleted nodes leave the selection");
+        doc.undo().unwrap();
+        assert_eq!(names(&doc), "Empty(Cube) Sphere Cylinder", "one step, everything back in place");
+        assert_eq!(doc.delete(&[]).unwrap(), 0);
+    }
+
+    #[test]
+    fn reparenting_keeps_the_world_position_and_can_reorder() {
+        let game = Game::new(&[]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
+        let parent = doc.create(&NewNode::Empty, None, Vec3::new(10.0, 0.0, 0.0)).unwrap();
+        doc.set_property(std::slice::from_ref(&parent), "transform.scale", Value::Vec3([2.0, 2.0, 2.0]), false).unwrap();
+        let a = doc.create(&NewNode::cube(), None, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        let b = doc.create(&NewNode::sphere(), None, Vec3::ZERO).unwrap();
+        let world_pos = |doc: &SceneDocument, id: &NodeId| doc.world.scene.world_position(doc.object(id).unwrap());
+
+        doc.reparent(std::slice::from_ref(&a), Some(&parent), None).unwrap();
+        assert_eq!(names(&doc), "Empty(Cube) Sphere");
+        assert!(world_pos(&doc, &a).distance(Vec3::new(1.0, 2.0, 3.0)) < 1e-4, "{}", world_pos(&doc, &a));
+        assert!(position(&doc, &a).distance(Vec3::new(-4.5, 1.0, 1.5)) < 1e-4, "{}", position(&doc, &a));
+        doc.reparent(std::slice::from_ref(&b), Some(&parent), Some(0)).unwrap();
+        assert_eq!(names(&doc), "Empty(Sphere Cube)");
+        // Back to the root, before the old parent; one undo step each.
+        doc.reparent(std::slice::from_ref(&a), None, Some(0)).unwrap();
+        assert_eq!(names(&doc), "Cube Empty(Sphere)");
+        assert!(world_pos(&doc, &a).distance(Vec3::new(1.0, 2.0, 3.0)) < 1e-4);
+        doc.undo().unwrap();
+        assert_eq!(names(&doc), "Empty(Sphere Cube)");
+        // Reordering the roots.
+        doc.reparent(std::slice::from_ref(&a), None, None).unwrap();
+        doc.reparent(std::slice::from_ref(&parent), None, Some(1)).unwrap();
+        assert_eq!(names(&doc), "Cube Empty(Sphere)");
+        // A node cannot go under itself or its own child.
+        assert!(doc.reparent(std::slice::from_ref(&parent), Some(&parent), None).is_err());
+        assert!(doc.reparent(std::slice::from_ref(&parent), Some(&b), None).unwrap_err().contains("ancestor"));
+    }
+
+    #[test]
+    fn selection_modes() {
+        let game = Game::new(&[]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
+        let ids: Vec<NodeId> = (0..5).map(|_| doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap()).collect();
+        doc.select(ids[1].clone());
+        doc.select_range(&ids, &ids[3]);
+        assert_eq!(doc.selection(), &[ids[1].clone(), ids[2].clone(), ids[3].clone()]);
+        assert_eq!(doc.primary(), Some(&ids[3]));
+        doc.toggle(ids[2].clone());
+        doc.toggle(ids[0].clone());
+        assert_eq!(doc.selection(), &[ids[1].clone(), ids[3].clone(), ids[0].clone()]);
+        doc.select_range(&ids, &ids[4]);
+        assert_eq!(doc.selection().len(), 5, "from the primary (the first) to the last");
+        doc.clear_selection();
+        doc.select_range(&ids, &ids[2]);
+        assert_eq!(doc.selection(), &[ids[2].clone()], "without a primary a range is one node");
+        doc.set_selection(vec![ids[0].clone(), ids[0].clone(), NodeId::new("nope").unwrap()]);
+        assert_eq!(doc.selection(), &[ids[0].clone()]);
+    }
+
+    #[test]
+    fn prefab_instances_are_placed_copied_and_saved_as_instances() {
+        let game = Game::new(&[("prefabs/door.prefab", DOOR)]);
+        let path = game.path("level.scene");
+        let mut doc = SceneDocument::new_scene(&game.0, &path);
+        let door = doc.instantiate_prefab("prefabs/door.prefab", None, Vec3::new(4.0, 0.0, -2.0)).unwrap();
+        assert_eq!(names(&doc), "Door(Leaf)");
+        assert_eq!(doc.node_kind(&door), NodeKind::Prefab);
+        assert_eq!(doc.prefab_role(&door), Some(PrefabRole::Root("prefabs/door.prefab".into())));
+        let leaf = doc.children(&door)[0].clone();
+        assert_eq!(doc.prefab_role(&leaf), Some(PrefabRole::Member(door.clone())));
+        // A property of a prefab's node is an override; removing or moving the node is refused with the reason.
+        doc.set_property(std::slice::from_ref(&leaf), "material.color", Value::Color([0.0, 0.0, 1.0, 1.0]), false).unwrap();
+        assert!(doc.delete(std::slice::from_ref(&leaf)).unwrap_err().contains("part of the prefab instance 'Door'"));
+        assert!(doc.reparent(std::slice::from_ref(&leaf), None, None).is_err());
+
+        let copy = doc.duplicate(std::slice::from_ref(&door)).unwrap()[0].clone();
+        assert_eq!(names(&doc), "Door(Leaf) Door 2(Leaf)");
+        assert_eq!(doc.prefab_role(&copy), Some(PrefabRole::Root("prefabs/door.prefab".into())), "a copy is an instance too");
+        let (text, warnings) = doc.file_text().unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(text.matches("prefab = \"prefabs/door.prefab\"").count(), 2, "{text}");
+        assert_eq!(text.matches("\"leaf/material.color\" = \"#0000ff\"").count(), 2, "the override was copied: {text}");
+        assert!(!text.contains("primitive"), "the prefab's own nodes are not written into the scene: {text}");
+
+        // Undo removes the copy and then the instance; redo brings them back as instances.
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        assert_eq!(doc.node_count(), 0);
+        doc.redo().unwrap();
+        doc.redo().unwrap();
+        doc.redo().unwrap();
+        assert_eq!(doc.file_text().unwrap().0, text, "the registration of the instances survives undo / redo");
+
+        doc.save().unwrap();
+        let again = SceneDocument::open(&game.0, &path).unwrap();
+        assert_eq!(names(&again), "Door(Leaf) Door 2(Leaf)");
+        assert!(
+            SceneDocument::open(&game.0, &game.path("prefabs/door.prefab"))
+                .unwrap()
+                .instantiate_prefab("prefabs/door.prefab", None, Vec3::ZERO)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_prefab_file_is_edited_like_a_scene_and_keeps_its_header() {
+        let text = format!(
+            "# The door of every level\n{}",
+            DOOR.replace("[prefab]\nformat_version = 1\n", "[prefab]\nformat_version = 1\nname = \"Door\"\n")
+        );
+        let game = Game::new(&[("prefabs/door.prefab", &text)]);
+        let path = game.path("prefabs/door.prefab");
+        let mut doc = SceneDocument::open(&game.0, &path).unwrap();
+        assert_eq!(doc.kind(), FileKind::Prefab);
+        assert_eq!(doc.file_text().unwrap().0, text, "the comment and the header name survive");
+        let root = doc.roots()[0].clone();
+        doc.create(&NewNode::PointLight, Some(&root), Vec3::Y).unwrap();
+        doc.save().unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            saved.starts_with("# The door of every level\n[prefab]\nformat_version = 1\nname = \"Door\"\n")
+                && saved.contains("[node.light]"),
+            "{saved}"
+        );
+        // A second root is refused at save, with what to do about it.
+        doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
+        let e = doc.save().unwrap_err();
+        assert!(e.contains("exactly one root node") && doc.is_dirty(), "{e}");
+    }
+
+    #[test]
+    fn a_file_with_a_mistake_reports_the_line() {
+        let game = Game::new(&[("bad.scene", "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a\"\n\n[node.bodyy]\nmass = 1.0\n")]);
+        let e = SceneDocument::open(&game.0, &game.path("bad.scene")).err().unwrap();
+        assert!(e.contains("bad.scene") && e.contains("line 7") && e.contains("body"), "{e}");
+        assert!(SceneDocument::open(&game.0, &game.path("missing.scene")).is_err());
+    }
+
+    #[test]
+    fn applied_commands_are_listed_for_the_live_link() {
+        let game = Game::new(&[]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
+        let a = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        doc.rename(&a, "X").unwrap();
+        doc.undo().unwrap();
+        let applied = doc.take_applied();
+        assert_eq!(applied.len(), 3);
+        assert!(
+            matches!(&applied[0], Command::Spawn { subtree, .. } if subtree.root.id.as_ref() == Some(&a)),
+            "the spawn carries the id it got"
+        );
+        assert!(matches!(&applied[1], Command::SetProperty { value: Value::Str(s), .. } if s == "X"));
+        assert!(matches!(&applied[2], Command::SetProperty { value: Value::Str(s), .. } if s == "Cube"), "an undo is its inverse");
+        assert!(doc.take_applied().is_empty());
+    }
+
+    #[test]
+    fn one_axis_of_a_group_is_one_undo_step() {
+        let root = temp("axis");
+        let mut doc = SceneDocument::new_scene(&root, &root.join("a.scene"));
+        let a = doc.create(&NewNode::Empty, None, Vec3::new(0.0, 1.0, 2.0)).unwrap();
+        let b = doc.create(&NewNode::Empty, None, Vec3::new(3.0, 4.0, 5.0)).unwrap();
+        let at = |doc: &SceneDocument, id: &NodeId| doc.world.scene[doc.object(id).unwrap()].transform.position;
+        let both = [a.clone(), b.clone()];
+        doc.set_axis(&both, "transform.position", 0, 5.0, true).unwrap();
+        doc.set_axis(&both, "transform.position", 0, 10.0, true).unwrap();
+        doc.end_interaction();
+        assert_eq!((at(&doc, &a), at(&doc, &b)), (Vec3::new(10.0, 1.0, 2.0), Vec3::new(10.0, 4.0, 5.0)));
+        doc.undo().unwrap();
+        assert_eq!((at(&doc, &a), at(&doc, &b)), (Vec3::new(0.0, 1.0, 2.0), Vec3::new(3.0, 4.0, 5.0)));
+        doc.redo().unwrap();
+        assert_eq!(at(&doc, &b), Vec3::new(10.0, 4.0, 5.0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prefabs_from_the_selection_and_inherited_components() {
+        let root = temp("make-prefab");
+        let path = root.join("a.scene");
+        let mut doc = SceneDocument::new_scene(&root, &path);
+        let cube = doc.create(&NewNode::cube(), None, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        let light = doc.create(&NewNode::PointLight, Some(&cube), Vec3::Y).unwrap();
+        doc.make_prefab(&cube, "prefabs/lamp.prefab").unwrap();
+        assert!(doc.make_prefab(&cube, "prefabs/other.prefab").is_err(), "an instance is not nested into another prefab");
+        assert!(doc.is_dirty());
+        doc.save().unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("prefab = \"prefabs/lamp.prefab\"") && !text.contains("Point Light"), "{text}");
+        // Reopened: the same scene, and the prefab itself opens too.
+        let mut again = SceneDocument::open(&root, &path).unwrap();
+        assert_eq!(again.node_count(), 2);
+        assert_eq!(again.world.scene[again.object(&cube).unwrap()].transform.position, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(SceneDocument::open(&root, &root.join("prefabs/lamp.prefab")).unwrap().node_count(), 2);
+        // What the file cannot hold is refused before it happens.
+        let child = again.children(&cube)[0].clone();
+        let e = again.remove_component(std::slice::from_ref(&child), "light").unwrap_err();
+        assert!(e.contains("from a prefab") && !again.is_dirty(), "{e}");
+        again.add_component(std::slice::from_ref(&child), "body", None).unwrap();
+        again.remove_component(&[child], "body").unwrap();
+        let _ = (light, std::fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn a_new_prefab_can_be_saved_and_opened() {
+        let root = temp("new-prefab");
+        let path = root.join("door.prefab");
+        let mut doc = SceneDocument::new_scene(&root, &path);
+        doc.save().unwrap();
+        let again = SceneDocument::open(&root, &path).unwrap();
+        assert_eq!((again.node_count(), again.name(&again.roots()[0])), (1, "door".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spark-editor-doc-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+}

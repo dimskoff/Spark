@@ -3,6 +3,7 @@
 //! - [`manifest`] - `game.toml` (title, window, build settings, target engine version)
 //! - [`detect`] - "is this folder really a Spark game?" + finding the project root
 //! - [`template`] - the `spark new` games (3d / 2d / empty) and the engine docs shipped into every game
+#![forbid(unsafe_code)]
 
 pub mod detect;
 pub mod manifest;
@@ -18,18 +19,23 @@ pub const ENTRY: &str = "main.luau";
 
 /// Creates a new game in `dir` (must not exist yet or be empty) from the standard template.
 pub fn create(dir: &Path, title: &str) -> Result<PathBuf, String> {
+    create_from(dir, title, template::Template::default())
+}
+
+/// [`create`] with a chosen template (Spark Editor starts games from the scene template).
+pub fn create_from(dir: &Path, title: &str, kind: template::Template) -> Result<PathBuf, String> {
     if dir.join(ENTRY).exists() {
         return Err(format!("'{}' already has a {ENTRY}", dir.display()));
     }
     if dir.is_file() {
         return Err(format!("'{}' is a file", dir.display()));
     }
-    if let Ok(mut entries) = std::fs::read_dir(dir) {
-        if entries.next().is_some() {
-            return Err(format!("'{}' is not empty", dir.display()));
-        }
+    if let Ok(mut entries) = std::fs::read_dir(dir)
+        && entries.next().is_some()
+    {
+        return Err(format!("'{}' is not empty", dir.display()));
     }
-    template::write_template(dir, title)?;
+    template::write_template_kind(dir, title, kind)?;
     Ok(dir.to_path_buf())
 }
 

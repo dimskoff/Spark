@@ -2,13 +2,11 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use spark_core::shader::COPY_POST;
-use spark_core::{
-    Color, ImageData, Mat4, ShaderData, Vertex,
-};
+use spark_core::{Color, ImageData, Mat4, ShaderData, Vertex};
 use wgpu::util::DeviceExt;
 
 use crate::assets::*;
@@ -39,12 +37,10 @@ impl Renderer {
         };
 
         // GPU error handling: log uncaptured errors instead of panicking.
-        device.on_uncaptured_error(Arc::new(|e| {
-            match e {
-                wgpu::Error::Validation { description, .. } => log::error!("GPU validation error: {description}"),
-                wgpu::Error::OutOfMemory { source, .. } => log::error!("GPU out of memory: {source}"),
-                wgpu::Error::Internal { description, .. } => log::error!("GPU internal error: {description}"),
-            }
+        device.on_uncaptured_error(Arc::new(|e| match e {
+            wgpu::Error::Validation { description, .. } => log::error!("GPU validation error: {description}"),
+            wgpu::Error::OutOfMemory { source, .. } => log::error!("GPU out of memory: {source}"),
+            wgpu::Error::Internal { description, .. } => log::error!("GPU internal error: {description}"),
         }));
 
         // Device loss tracking: set a flag the renderer can check before drawing.
@@ -100,7 +96,16 @@ impl Renderer {
             "spark frame",
             &[
                 uniform_entry(0, false, frame_size, vf),
-                depth_entry(1, false, vf),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: vf,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: vf,
@@ -145,7 +150,11 @@ impl Renderer {
             }],
         );
         // Base texture, its sampler and the material normal map (2D canvas uses only the first two).
-        let texture_layout = bind_group_layout(&device, "spark texture", &[texture_entry(0, fs), sampler_entry(1, fs), texture_entry(2, fs), texture_entry(3, fs)]);
+        let texture_layout = bind_group_layout(
+            &device,
+            "spark texture",
+            &[texture_entry(0, fs), sampler_entry(1, fs), texture_entry(2, fs), texture_entry(3, fs), texture_entry(4, fs)],
+        );
         let shader_layout = bind_group_layout(
             &device,
             "spark shader resources",
@@ -180,7 +189,7 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let shadow_dummy = shadow_map(&device, 1);
+        let shadow_dummy = shadow_map(&device, 1, 1);
         let light_shadow_dummy = light_shadow_map(&device, 1, 1);
         let sky_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("spark sky sampler"),
@@ -190,8 +199,16 @@ impl Renderer {
             ..Default::default()
         });
         let sky_dummy = upload_cube(&device, &queue, &std::array::from_fn(|_| ImageData::solid(Color::WHITE)));
-        let frame_bind_group =
-            frame_bind_group(&device, &frame_layout, &frame_buffer, &shadow_dummy.view, &shadow_sampler, &sky_dummy.view, &sky_sampler, &light_shadow_dummy.view);
+        let frame_bind_group = frame_bind_group(
+            &device,
+            &frame_layout,
+            &frame_buffer,
+            &shadow_dummy.view,
+            &shadow_sampler,
+            &sky_dummy.view,
+            &sky_sampler,
+            &light_shadow_dummy.view,
+        );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark sky"),
             bind_group_layouts: &[Some(&frame_layout)],
@@ -207,19 +224,6 @@ impl Renderer {
         let object_capacity = 64 * 1024;
         let (object_buffer, object_bind_group) = object_buffer(&device, &object_layout, object_capacity);
 
-        let shadow_layout =
-            bind_group_layout(&device, "spark shadow", &[uniform_entry(0, false, 64, wgpu::ShaderStages::VERTEX)]);
-        let shadow_buffer = uniform_buffer(&device, "spark shadow view", 64);
-        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("spark shadow"),
-            layout: &shadow_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: shadow_buffer.as_entire_binding() }],
-        });
-        let shadow_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("spark shadow"),
-            bind_group_layouts: &[Some(&shadow_layout), Some(&object_layout)],
-            immediate_size: 0,
-        });
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("spark shadow shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/shadow.wgsl").into()),
@@ -253,7 +257,6 @@ impl Renderer {
                 cache: None,
             })
         };
-        let shadow_pipeline = depth_only("spark shadow", &shadow_pipeline_layout);
         // Light cubes: every face's view-projection lives in one buffer, picked with a dynamic offset.
         let light_shadow_layout =
             bind_group_layout(&device, "spark light shadow", &[uniform_entry(0, true, 64, wgpu::ShaderStages::VERTEX)]);
@@ -266,6 +269,20 @@ impl Renderer {
                 binding: 0,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &light_shadow_buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(64),
+                }),
+            }],
+        });
+        // The cascades of the sun map, the same way.
+        let shadow_buffer = uniform_buffer(&device, "spark shadow views", light_shadow_stride * MAX_CASCADES as u64);
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("spark shadow"),
+            layout: &light_shadow_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &shadow_buffer,
                     offset: 0,
                     size: NonZeroU64::new(64),
                 }),
@@ -328,7 +345,7 @@ impl Renderer {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: COLOR_FORMAT,
+                    format: DATA_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 },
@@ -346,7 +363,7 @@ impl Renderer {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: COLOR_FORMAT,
+                    format: DATA_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 },
@@ -354,7 +371,7 @@ impl Renderer {
                 &[255, 255, 255, 255],
             )
             .create_view(&Default::default());
-        let flat_normal = crate::resources::FlatMaps { normal: flat_normal, orm: flat_orm };
+        let flat_normal = crate::resources::FlatMaps { normal: flat_normal, white: flat_orm.clone(), orm: flat_orm };
         let white = upload_texture(
             &device,
             &queue,
@@ -450,7 +467,6 @@ impl Renderer {
             sky_pipelines: HashMap::new(),
             shadow_buffer,
             shadow_bind_group,
-            shadow_pipeline,
             depth_resolve_layout,
             depth_resolve_layout_p,
             depth_resolve_shader,
@@ -468,6 +484,7 @@ impl Renderer {
             shaders: Vec::new(),
             post_targets: Vec::new(),
             pass_buffers: Vec::new(),
+            taa: None,
             canvas_buffer,
             canvas_bind_group,
             canvas_pipeline_layout,
@@ -480,16 +497,23 @@ impl Renderer {
             scene_target: None,
             capture: None,
             meshes: Vec::new(),
+            mesh_uids: Vec::new(),
+            texture_uids: Vec::new(),
+            cubemap_uids: Vec::new(),
+            uploads: 0,
+            frame_group_stale: false,
             textures: Vec::new(),
             white,
             flat_normal,
             normal_mapped_groups: HashMap::new(),
+            data_textures: HashMap::new(),
             assets_generation: u64::MAX,
             mesh_edits: 0,
             candidates: Vec::new(),
             order: Vec::new(),
             batches: Vec::new(),
             shadow_batches: Vec::new(),
+            cascade_batches: Vec::new(),
             scratch: Vec::new(),
             world_matrices: Vec::new(),
             world_visible: Vec::new(),
@@ -563,9 +587,44 @@ pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, w
     pollster::block_on(adapter.request_device(&desc)).map_err(|e| format!("cannot open GPU device: {e}"))
 }
 
-pub(crate) fn sanitize_backend_env() {
-    if std::env::var_os("WGPU_BACKEND").is_some_and(|v| v.to_string_lossy().trim().is_empty()) {
-        // SAFETY: called before the GPU instance (and any of its threads) exists.
-        unsafe { std::env::remove_var("WGPU_BACKEND") };
+/// Backends chosen by a `WGPU_BACKEND` value: `None` (unset or blank) means "all backends";
+/// otherwise the comma list (`dx12`, `vulkan,gl`, ...). Pure, so it needs no environment access.
+pub(crate) fn backends_from_value(value: Option<&std::ffi::OsStr>) -> wgpu::Backends {
+    match value.map(|v| v.to_string_lossy()) {
+        Some(v) if !v.trim().is_empty() => wgpu::Backends::from_comma_list(&v),
+        _ => wgpu::Backends::default(),
+    }
+}
+
+/// Applies the `WGPU_BACKEND` env var to `desc` (read once, never modified). wgpu itself would treat a
+/// blank value as "no backend at all", so a blank value is handled here as "unset".
+pub(crate) fn with_backend_env(mut desc: wgpu::InstanceDescriptor) -> wgpu::InstanceDescriptor {
+    desc.backends = backends_from_value(std::env::var_os("WGPU_BACKEND").as_deref());
+    desc
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn unset_or_blank_means_all_backends() {
+        assert_eq!(backends_from_value(None), wgpu::Backends::all());
+        assert_eq!(backends_from_value(Some(OsStr::new(""))), wgpu::Backends::all());
+        assert_eq!(backends_from_value(Some(OsStr::new("  \t"))), wgpu::Backends::all());
+    }
+
+    #[test]
+    fn names_are_parsed() {
+        assert_eq!(backends_from_value(Some(OsStr::new("dx12"))), wgpu::Backends::DX12);
+        assert_eq!(backends_from_value(Some(OsStr::new(" GL , vk "))), wgpu::Backends::GL | wgpu::Backends::VULKAN);
+        assert_eq!(backends_from_value(Some(OsStr::new("d3d12,vulkan"))), wgpu::Backends::DX12 | wgpu::Backends::VULKAN);
+    }
+
+    #[test]
+    fn unknown_names_select_nothing() {
+        // same as wgpu's own behavior: the error then surfaces as "no compatible GPU"
+        assert!(backends_from_value(Some(OsStr::new("bogus"))).is_empty());
     }
 }

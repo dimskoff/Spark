@@ -1,7 +1,7 @@
 //! Sound for scripts: `sound.play(path, opts)`, handles, mixer buses, master volume.
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::{BusId, PlayParams, SoundId, SoundSource};
+use spark_core::{BusEffects, BusId, PlayParams, SoundId, SoundSource};
 
 use crate::convert::*;
 
@@ -16,21 +16,38 @@ impl UserData for LuaSound {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("stop", |lua, this, fade: Option<f32>| with(lua, |w| Ok(w.audio.stop(this.0, fade.unwrap_or(0.0)))));
-        m.add_method("set_volume", |lua, this, (v, fade): (f32, Option<f32>)| {
-            with(lua, |w| Ok(w.audio.set_volume(this.0, v, fade.unwrap_or(0.0))))
+        m.add_method("stop", |lua, this, ONum(fade): ONum| {
+            with(lua, |w| {
+                w.audio.stop(this.0, fade.unwrap_or(0.0));
+                Ok(())
+            })
         });
-        m.add_method("set_pitch", |lua, this, (v, fade): (f32, Option<f32>)| {
-            with(lua, |w| Ok(w.audio.set_pitch(this.0, v, fade.unwrap_or(0.0))))
+        m.add_method("set_volume", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
+            with(lua, |w| {
+                w.audio.set_volume(this.0, v, fade.unwrap_or(0.0));
+                Ok(())
+            })
         });
-        m.add_method("set_pan", |lua, this, v: f32| with(lua, |w| Ok(w.audio.set_pan(this.0, v))));
+        m.add_method("set_pitch", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
+            with(lua, |w| {
+                w.audio.set_pitch(this.0, v, fade.unwrap_or(0.0));
+                Ok(())
+            })
+        });
+        m.add_method("set_pan", |lua, this, Num(v): Num| {
+            with(lua, |w| {
+                w.audio.set_pan(this.0, v);
+                Ok(())
+            })
+        });
         m.add_method("set_position", |lua, this, v: Value| {
             let src = to_source(&v, "sound:set_position")?;
             with(lua, |w| {
                 if !w.audio.is_spatial(this.0) {
                     return Err(rt("sound:set_position: only for 3D sounds (play with { at = position_or_object })"));
                 }
-                Ok(w.audio.set_source(this.0, src))
+                w.audio.set_source(this.0, src);
+                Ok(())
             })
         });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Sound#{}", this.0.0)));
@@ -45,19 +62,63 @@ impl UserData for LuaBus {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("name", |_, this| Ok(this.1.clone()));
         f.add_field_method_get("volume", |lua, this| with(lua, |w| Ok(w.audio.bus_volume(this.0))));
-        f.add_field_method_set("volume", |lua, this, v: f32| with(lua, |w| Ok(w.audio.set_bus_volume(this.0, v, 0.0))));
+        f.add_field_method_set("volume", |lua, this, Num(v): Num| {
+            with(lua, |w| {
+                w.audio.set_bus_volume(this.0, v, 0.0);
+                Ok(())
+            })
+        });
         f.add_field_method_get("paused", |lua, this| with(lua, |w| Ok(w.audio.bus_paused(this.0))));
-        f.add_field_method_set("paused", |lua, this, v: bool| with(lua, |w| Ok(w.audio.pause_bus(this.0, v, 0.0))));
+        f.add_field_method_set("paused", |lua, this, v: bool| {
+            with(lua, |w| {
+                w.audio.pause_bus(this.0, v, 0.0);
+                Ok(())
+            })
+        });
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("set_volume", |lua, this, (v, fade): (f32, Option<f32>)| {
-            with(lua, |w| Ok(w.audio.set_bus_volume(this.0, v, fade.unwrap_or(0.0))))
+        m.add_method("effects", |lua, this, (opts, ONum(fade)): (Table, ONum)| {
+            let mut e: BusEffects = with(lua, |w| Ok(w.audio.bus_effects(this.0)))?;
+            for pair in opts.pairs::<String, Value>() {
+                let (k, v) = pair?;
+                let what = format!("bus effect '{k}'");
+                match (k.as_str(), &v) {
+                    ("lowpass", Value::Boolean(false)) => e.lowpass = BusEffects::default().lowpass,
+                    ("lowpass", v) => e.lowpass = positive(to_num(v, &what)?, &what)?,
+                    ("reverb", v) => e.reverb = non_negative(to_num(v, &what)?, &what)?,
+                    ("room", v) => e.room = non_negative(to_num(v, &what)?, &what)?,
+                    _ => return Err(rt(format!("unknown {what} (allowed: lowpass, reverb, room)"))),
+                }
+            }
+            with(lua, |w| {
+                w.audio.set_bus_effects(this.0, e, fade.unwrap_or(0.0));
+                Ok(())
+            })
         });
-        m.add_method("stop", |lua, this, fade: Option<f32>| with(lua, |w| Ok(w.audio.stop_bus(this.0, fade.unwrap_or(0.0)))));
-        m.add_method("pause", |lua, this, fade: Option<f32>| with(lua, |w| Ok(w.audio.pause_bus(this.0, true, fade.unwrap_or(0.0)))));
-        m.add_method("resume", |lua, this, fade: Option<f32>| {
-            with(lua, |w| Ok(w.audio.pause_bus(this.0, false, fade.unwrap_or(0.0))))
+        m.add_method("set_volume", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
+            with(lua, |w| {
+                w.audio.set_bus_volume(this.0, v, fade.unwrap_or(0.0));
+                Ok(())
+            })
+        });
+        m.add_method("stop", |lua, this, ONum(fade): ONum| {
+            with(lua, |w| {
+                w.audio.stop_bus(this.0, fade.unwrap_or(0.0));
+                Ok(())
+            })
+        });
+        m.add_method("pause", |lua, this, ONum(fade): ONum| {
+            with(lua, |w| {
+                w.audio.pause_bus(this.0, true, fade.unwrap_or(0.0));
+                Ok(())
+            })
+        });
+        m.add_method("resume", |lua, this, ONum(fade): ONum| {
+            with(lua, |w| {
+                w.audio.pause_bus(this.0, false, fade.unwrap_or(0.0));
+                Ok(())
+            })
         });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Bus({})", this.1)));
         m.add_meta_method(MetaMethod::Eq, |_, this, other: mlua::UserDataRef<LuaBus>| Ok(this.0 == other.0));
@@ -78,7 +139,7 @@ fn bus_of(lua: &Lua, v: &Value, what: &str) -> LuaResult<BusId> {
     }
 }
 
-const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, bus";
+const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, occlusion, bus";
 
 fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
     match v {
@@ -90,11 +151,12 @@ fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
 struct Spatial {
     at: Option<SoundSource>,
     range: f32,
+    occlusion: bool,
 }
 
 fn params(lua: &Lua, opts: Option<Table>) -> LuaResult<(PlayParams, Spatial)> {
     let mut p = PlayParams::default();
-    let mut s = Spatial { at: None, range: 20.0 };
+    let mut s = Spatial { at: None, range: 20.0, occlusion: false };
     let Some(t) = opts else { return Ok((p, s)) };
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
@@ -107,6 +169,7 @@ fn params(lua: &Lua, opts: Option<Table>) -> LuaResult<(PlayParams, Spatial)> {
             "fade_in" => p.fade_in = to_num(&v, &what)?,
             "at" => s.at = Some(to_source(&v, &what)?),
             "range" => s.range = to_num(&v, &what)?.max(0.1),
+            "occlusion" => s.occlusion = to_bool(&v, &what)?,
             "bus" => p.bus = Some(bus_of(lua, &v, &what)?),
             _ => return Err(rt(format!("unknown {what} (allowed: {PLAY_KEYS})"))),
         }
@@ -121,12 +184,16 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (path, opts): (String, Option<Table>)| {
             let (p, s) = params(lua, opts)?;
             with(lua, |w| {
-                let full = w.assets.resolve(&path);
+                let full = w.assets.resolve(&path).map_err(|e| rt(format!("sound.play: {e}")))?;
                 if !spark_core::vfs::is_file(&full) {
                     return Err(rt(format!("sound.play: file not found: '{path}' (looked at {})", full.display())));
                 }
                 Ok(LuaSound(match s.at {
-                    Some(src) => w.audio.play_at(full, p, src, s.range),
+                    Some(src) => {
+                        let id = w.audio.play_at(full, p, src, s.range);
+                        w.audio.set_occlusion(id, s.occlusion);
+                        id
+                    }
                     None => w.audio.play(full, p),
                 }))
             })
@@ -134,7 +201,12 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     sound.set(
         "stop_all",
-        lua.create_function(|lua, fade: Option<f32>| with(lua, |w| Ok(w.audio.stop_all(fade.unwrap_or(0.0)))))?,
+        lua.create_function(|lua, ONum(fade): ONum| {
+            with(lua, |w| {
+                w.audio.stop_all(fade.unwrap_or(0.0));
+                Ok(())
+            })
+        })?,
     )?;
     sound.set("enabled", lua.create_function(|lua, ()| with(lua, |w| Ok(w.audio.has_backend())))?)?;
     sound.set(
@@ -158,7 +230,10 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (_, k, v): (Table, String, Value)| match k.as_str() {
             "volume" => {
                 let v = to_num(&v, "sound.volume")?;
-                with(lua, |w| Ok(w.audio.set_master_volume(v)))
+                with(lua, |w| {
+                    w.audio.set_master_volume(v);
+                    Ok(())
+                })
             }
             _ => Err(rt(format!("sound.{k} can't be set (only sound.volume)"))),
         })?,

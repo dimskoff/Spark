@@ -150,7 +150,101 @@ local function check_sound()
     s:set_volume(0.2, 0.5)
     s:stop(0.1)
     expect(s.playing == false, "muted sound is not playing")
+    local sfx = sound.bus("sfx")
+    sfx:effects({ lowpass = 800, reverb = 0.4, room = 0.9 }, 0.5)
+    sfx:effects({ lowpass = false })
+    expect(not pcall(function() sfx:effects({ echo = 1 } :: any) end), "unknown effect")
+    sound.play("physics.luau", { at = vec3(0, 0, 0), occlusion = true, bus = sfx })
     sound.stop_all()
+end
+
+local function check_layers_queries_and_joints()
+    local a = spawn(Mesh.sphere(0.5), "white", { position = vec3(0, 20, 20), body = { type = "static", layer = "a" } })
+    local b = spawn(Mesh.sphere(0.5), "white", { position = vec3(0, 18, 20), body = { type = "static", sensor = true } })
+    expect(a.layer == "a" and b.layer == "default", "layer getter")
+    wait_frames(2)
+    local from, down = vec3(0, 25, 20), vec3(0, -1, 0)
+    expect(raycast(from, down, 100, { layers = "a" }).object == a, "raycast layers")
+    expect(raycast(from, down, 4.6, { layers = { "nobody" } }) == nil, "raycast unknown layer")
+    local all = physics.raycast_all(from, down, 10, { sensors = true })
+    expect(#all == 2 and all[1].object == a and all[2].object == b, "raycast_all sorted")
+    expect(physics.overlap(1, vec3(0, 20, 20))[1] == a, "overlap sphere")
+    expect(#physics.overlap(vec3(0.2, 0.2, 0.2), vec3(0, 24, 20)) == 0, "overlap box")
+    local hit = physics.sweep({ shape = "capsule", radius = 0.3, height = 1 }, from, down, 100)
+    expect(hit ~= nil and hit.object == a and near(hit.distance, 4), "sweep")
+    b.layer = "a"
+    wait_frames(2)
+    expect(#physics.overlap(2, vec3(0, 19, 20), { layers = "a", sensors = true }) == 2, "layer setter")
+
+    expect(physics.layers_collide("a", "default"), "collides by default")
+    physics.layers_collide("a", "default", false)
+    expect(not physics.layers_collide("default", "a"), "symmetric")
+
+    local weight = spawn(Mesh.sphere(0.3), "red", { position = vec3(2, 20, 20), body = "dynamic" })
+    local rope = physics.joint(a, weight, { type = "rope", length = 2 })
+    wait(1)
+    local far = vector.magnitude(weight.position - a.position)
+    expect(far < 2.2, "rope holds, distance " .. far)
+    expect(rope.alive, "alive")
+    expect(not pcall(function() rope:set_motor(1) end), "a rope has no motor")
+    weight:destroy()
+    wait_frames(2)
+    expect(not rope.alive and not rope:remove(), "gone with its object")
+
+    local door = spawn(Mesh.box(1, 2, 0.1), "brown", { position = vec3(1, 20, 24), body = { type = "dynamic", gravity_scale = 0 } })
+    local frame = spawn(Mesh.box(0.2, 2, 0.2), "gray", { position = vec3(0, 20, 24), body = "static" })
+    local hinge = physics.joint(frame, door, { type = "hinge", anchor = frame, axis = vec3(0, 1, 0), limits = { -1, 1 }, motor = { speed = 1 } })
+    wait(2)
+    expect(near(math.abs(door.rotation.y), 1, 0.1), "stops at its limit, " .. door.rotation.y)
+    hinge:set_motor(nil)
+    expect(hinge:remove(), "remove")
+
+    for _, bad in {
+        { type = "glue" }, { wings = 1 }, { type = "ball", motor = { speed = 1 } }, { type = "hinge", limits = { 2, 1 } },
+        { type = "rope", length = -1 },
+    } do
+        expect(not pcall(function() physics.joint(frame, door, bad :: any) end), "bad joint")
+    end
+    expect(not pcall(function() physics.overlap("ball" :: any, vec3(0, 0, 0)) end), "bad shape")
+    expect(not pcall(function() raycast(from, down, 1, { layer = "a" } :: any) end), "unknown query option")
+end
+
+local function check_nav_and_particles()
+    local floor = spawn(Mesh.box(20, 1, 20), "gray", { position = vec3(100, -0.5, 0), body = "static" })
+    local wall = spawn(Mesh.box(1, 3, 12), "gray", { position = vec3(100, 1.5, -4), body = "static" })
+    local roof = spawn(Mesh.box(4, 0.5, 4), "gray", { position = vec3(106, 3.5, 6), body = "static" })
+    wait_frames(2)
+    local n = nav.bake({ min = vec3(90, -1, -10), max = vec3(110, 8, 10), cell = 0.5, radius = 0.4 })
+    expect(n > 1200 and n < 1700, "walkable places: " .. n)
+    local path = nav.path(vec3(95, 0, -5), vec3(105, 0, -5))
+    expect(path ~= nil and #path >= 2, "around the wall")
+    for _, p in path do
+        expect(math.abs(p.x - 100) > 0.9 or p.z > 2.3, "no corner inside of the wall")
+    end
+    expect(near(nav.nearest(vec3(106, 4, 6)).y, 3.75), "on the roof")
+    expect(near(nav.nearest(vec3(106, 0.2, 6)).y, 0), "and below it")
+    expect(nav.path(vec3(95, 0, 0), vec3(106, 3.75, 6)) == nil, "no stairs to the roof")
+
+    local guard = spawn(Mesh.cylinder(0.3, 1.8), "blue", { position = vec3(95, 0.95, -5),
+        body = { type = "kinematic", shape = "capsule", radius = 0.3, height = 1.8 } })
+    expect(nav.go(guard, vec3(105, 0, -5), { speed = 8 }), "there is a way")
+    expect(nav.walking(guard) and not nav.arrived(guard), "walking")
+    wait_until(function() return nav.arrived(guard) end, 8)
+    expect(nav.arrived(guard) and near(guard.x, 105, 0.4) and near(guard.z, -5, 0.4), "arrived")
+    expect(near(guard.y, 0.9, 0.15), "on the ground, y = " .. guard.y)
+    expect(not nav.go(guard, vec3(500, 0, 0)), "no way")
+    expect(not pcall(nav.bake, { size = 3 } :: any), "unknown option")
+    for _, o in { floor, wall, roof, guard } do o:destroy() end
+
+    local p = spawn(Mesh.cube(), "red", {}):particles({ rate = 60, life = { 0.5, 1 }, color = { "red", "#00000000" }, size = { 0.1, 1 }, shape = 2 })
+    wait(0.5)
+    expect(p.count > 10 and p.emitting, "particles: " .. p.count)
+    p.emitting = false
+    p:burst(5)
+    wait(1.2)
+    expect(p.count == 0, "all gone")
+    expect(p:remove() and not p:remove(), "removed")
+    expect(not pcall(function() spawn(Mesh.cube(), "red"):particles({ sparkle = 1 } :: any) end), "unknown key")
 end
 
 function start()
@@ -159,6 +253,8 @@ function start()
     check_sensor()
     check_kinematic_and_gravity()
     check_errors()
+    check_layers_queries_and_joints()
+    check_nav_and_particles()
     check_sound()
     print("physics contract ok")
     quit()

@@ -1,12 +1,10 @@
 //! The `Renderer` type: construction, window surface, device recovery and the per-frame entry points.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-use spark_core::{
-    ImageData, Mat4, World,
-};
+use spark_core::{ImageData, Mat4, World};
 
 use crate::consts::*;
 use crate::init::*;
@@ -14,8 +12,8 @@ use crate::resources::*;
 use crate::stats::*;
 use crate::uniforms::*;
 /// Draws a [`World`] to a window or to an image.
-/// Texture bind group key of materials with a normal / ORM map: (base texture, normal map, orm map, nearest).
-pub(crate) type MaterialMapsKey = (Option<usize>, Option<usize>, Option<usize>, bool);
+/// Texture bind group key of materials with maps: (base texture, normal map, orm map, emissive map, nearest).
+pub(crate) type MaterialMapsKey = (Option<usize>, Option<usize>, Option<usize>, Option<usize>, bool);
 
 pub struct Renderer {
     pub(crate) instance: wgpu::Instance,
@@ -47,7 +45,7 @@ pub struct Renderer {
     /// 1x1 white cube bound when the sky has no cubemap.
     pub(crate) sky_dummy: GpuCube,
     pub(crate) cubemaps: Vec<GpuCube>,
-    /// What `frame_bind_group` was built with: shadow map size (None = dummy), sky cubemap, light shadow face size.
+    /// What `frame_bind_group` was built with: shadow map size * 8 + cascades (None = dummy), sky cubemap, light shadow face size.
     pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>),
     /// One-layer map bound when no light casts shadows.
     pub(crate) light_shadow_dummy: LightShadowMap,
@@ -71,7 +69,6 @@ pub struct Renderer {
     pub(crate) sky_pipelines: HashMap<u32, wgpu::RenderPipeline>,
     pub(crate) shadow_buffer: wgpu::Buffer,
     pub(crate) shadow_bind_group: wgpu::BindGroup,
-    pub(crate) shadow_pipeline: wgpu::RenderPipeline,
     pub(crate) depth_resolve_layout: wgpu::BindGroupLayout,
     pub(crate) depth_resolve_layout_p: wgpu::PipelineLayout,
     pub(crate) depth_resolve_shader: wgpu::ShaderModule,
@@ -93,6 +90,7 @@ pub struct Renderer {
     pub(crate) shaders: Vec<GpuShader>,
     pub(crate) post_targets: Vec<PostTarget>,
     pub(crate) pass_buffers: Vec<wgpu::Buffer>,
+    pub(crate) taa: Option<TaaHistory>,
 
     pub(crate) canvas_buffer: wgpu::Buffer,
     pub(crate) canvas_bind_group: wgpu::BindGroup,
@@ -109,11 +107,21 @@ pub struct Renderer {
     pub(crate) capture: Option<Capture>,
     pub(crate) meshes: Vec<Option<GpuMesh>>,
     pub(crate) textures: Vec<GpuTexture>,
+    /// `Assets::*_uid` of the entries above and of `cubemaps` (what a reload keeps).
+    pub(crate) mesh_uids: Vec<u64>,
+    pub(crate) texture_uids: Vec<u64>,
+    pub(crate) cubemap_uids: Vec<u64>,
+    /// Meshes, textures and cubemaps uploaded so far.
+    pub(crate) uploads: u64,
+    /// The frame bind group must be rebuilt even if its key is the same.
+    pub(crate) frame_group_stale: bool,
     pub(crate) white: GpuTexture,
     /// Flat tangent-space normal (bound as `normal_texture` when a material has no normal map).
     pub(crate) flat_normal: crate::resources::FlatMaps,
     /// Texture bind groups of normal-mapped materials: (base texture, normal map, nearest).
     pub(crate) normal_mapped_groups: HashMap<MaterialMapsKey, wgpu::BindGroup>,
+    /// Linear copies of textures used as data, by texture uid and role (the plain copy is sRGB with color mips).
+    pub(crate) data_textures: HashMap<(u64, MapRole), wgpu::TextureView>,
     pub(crate) assets_generation: u64,
     /// `Assets::mesh_edits` already applied.
     pub(crate) mesh_edits: u64,
@@ -121,6 +129,8 @@ pub struct Renderer {
     pub(crate) order: Vec<u32>,
     pub(crate) batches: Vec<Batch3>,
     pub(crate) shadow_batches: Vec<Batch3>,
+    /// Which of `shadow_batches` belong to each cascade.
+    pub(crate) cascade_batches: Vec<(usize, usize)>,
     pub(crate) scratch: Vec<u8>,
     pub(crate) world_matrices: Vec<Mat4>,
     pub(crate) world_visible: Vec<bool>,
@@ -140,9 +150,8 @@ impl Renderer {
     where
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
     {
-        sanitize_backend_env();
         let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(window.clone())));
+            wgpu::Instance::new(with_backend_env(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(window.clone()))));
         let surface = instance.create_surface(window.clone()).map_err(|e| format!("cannot create window surface: {e}"))?;
         let adapter = request_adapter(&instance, Some(&surface))?;
         let (device, queue) = request_device(&adapter)?;
@@ -174,8 +183,7 @@ impl Renderer {
 
     /// Renderer without a window (tests, CI, AI screenshots).
     pub fn new_headless(width: u32, height: u32) -> Result<Self, String> {
-        sanitize_backend_env();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = wgpu::Instance::new(with_backend_env(wgpu::InstanceDescriptor::new_without_display_handle_from_env()));
         let adapter = request_adapter(&instance, None)?;
         let (device, queue) = request_device(&adapter)?;
         Ok(Self::build(instance, &adapter, device, queue, width, height))
@@ -200,12 +208,7 @@ impl Renderer {
     }
 
     /// Draws the world into any texture view of `format` (sized like [`Self::size`]).
-    pub fn render_to_view(
-        &mut self,
-        world: &World,
-        view: &wgpu::TextureView,
-        format: wgpu::TextureFormat,
-    ) -> Result<FrameStats, String> {
+    pub fn render_to_view(&mut self, world: &World, view: &wgpu::TextureView, format: wgpu::TextureFormat) -> Result<FrameStats, String> {
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
@@ -245,6 +248,11 @@ impl Renderer {
         self.last_stats
     }
 
+    /// Meshes, textures and cubemaps uploaded to the GPU since the renderer was made.
+    pub fn uploads(&self) -> u64 {
+        self.uploads
+    }
+
     /// Whether the GPU device was lost (driver crash, TDR, etc.).
     pub fn is_device_lost(&self) -> bool {
         self.device_lost.load(std::sync::atomic::Ordering::SeqCst)
@@ -262,7 +270,7 @@ impl Renderer {
         let height = self.height;
 
         // Move the instance out (replace with a dummy that will be discarded on overwrite).
-        let dummy = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let dummy = wgpu::Instance::new(with_backend_env(wgpu::InstanceDescriptor::new_without_display_handle_from_env()));
         let instance = std::mem::replace(&mut self.instance, dummy);
 
         let adapter = request_adapter(&instance, surface.as_ref().map(|s| &s.surface))?;
@@ -362,5 +370,4 @@ impl Renderer {
             }
         }
     }
-
 }

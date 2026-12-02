@@ -107,10 +107,7 @@ impl Channel {
                 let (p0, m0) = (self.values[i * 3 + 1], self.values[i * 3 + 2] * dt);
                 let (p1, m1) = (self.values[(i + 1) * 3 + 1], self.values[(i + 1) * 3] * dt);
                 let (k2, k3) = (k * k, k * k * k);
-                let v = p0 * (2.0 * k3 - 3.0 * k2 + 1.0)
-                    + m0 * (k3 - 2.0 * k2 + k)
-                    + p1 * (-2.0 * k3 + 3.0 * k2)
-                    + m1 * (k3 - k2);
+                let v = p0 * (2.0 * k3 - 3.0 * k2 + 1.0) + m0 * (k3 - 2.0 * k2 + k) + p1 * (-2.0 * k3 + 3.0 * k2) + m1 * (k3 - k2);
                 if rot { Quat::from_vec4(v).normalize().into() } else { v }
             }
         }
@@ -175,10 +172,26 @@ impl ModelData {
     pub fn load(path: &Path, assets: &mut Assets) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
         let bytes = crate::vfs::read(path).map_err(err)?;
+        Self::load_bytes(path, &bytes, assets)
+    }
+
+    /// Like [`ModelData::load`] for file contents already in memory. `path` selects the format (`.fbx`, otherwise glTF),
+    /// names the model and is the folder external files (textures, `.bin`) are looked up in. Malformed data gives
+    /// `Err`, never a panic.
+    pub fn load_bytes(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<Self, String> {
+        let err = |e: String| format!("cannot load model '{}': {e}", path.display());
         if path.extension().map(|e| e.eq_ignore_ascii_case("fbx")).unwrap_or(false) {
-            return crate::fbx::load(path, &bytes, assets);
+            return crate::fbx::load(path, bytes, assets);
         }
-        let gltf = gltf::Gltf::from_slice(&bytes).map_err(|e| err(e.to_string()))?;
+        // The `gltf` crate (1.4) panics on some malformed accessors (size asserts, arithmetic overflow, `unreachable!`),
+        // so a bad file must not take the game down: turn any panic inside the glTF reader into an error.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::load_gltf(path, bytes, assets)))
+            .unwrap_or_else(|_| Err(err("malformed glTF data (the glTF reader rejected it)".into())))
+    }
+
+    fn load_gltf(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<Self, String> {
+        let err = |e: String| format!("cannot load model '{}': {e}", path.display());
+        let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| err(e.to_string()))?;
         let dir = path.parent().unwrap_or(Path::new("."));
         let mut buffers: Vec<Vec<u8>> = Vec::new();
         for b in gltf.buffers() {
@@ -204,17 +217,20 @@ impl ModelData {
             let img = gltf.images().nth(index).ok_or("bad image index")?;
             let data = match img.source() {
                 gltf::image::Source::View { view, .. } => {
-                    let buf = &buffers[view.buffer().index()];
-                    buf.get(view.offset()..view.offset() + view.length()).ok_or("image view out of range")?.to_vec()
+                    let buf = buffers.get(view.buffer().index()).ok_or("image buffer out of range")?;
+                    let end = view.offset().checked_add(view.length()).ok_or("image view out of range")?;
+                    buf.get(view.offset()..end).ok_or("image view out of range")?.to_vec()
                 }
                 gltf::image::Source::Uri { uri, .. } => read_uri(dir, uri)?,
             };
-            let rgba = image::load_from_memory(&data).map_err(|e| format!("image {index}: {e}"))?.to_rgba8();
-            let id = assets.add_texture(ImageData::new(rgba.width(), rgba.height(), rgba.into_raw()));
+            let id = assets.add_texture(ImageData::decode(&data).map_err(|e| format!("image {index}: {e}"))?);
             images[index] = Some(id);
             Ok(id)
         };
 
+        // Packed occlusion / roughness / metallic maps, by the images they are made of.
+        let mut orm_cache: std::collections::HashMap<OrmKey, TextureId> = Default::default();
+        let mut warned: Vec<String> = Vec::new();
         for mesh in gltf.meshes() {
             let mut prims = Vec::new();
             for p in mesh.primitives() {
@@ -227,8 +243,12 @@ impl ModelData {
                 let positions: Vec<[f32; 3]> = positions.collect();
                 let uvs: Vec<[f32; 2]> =
                     r.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
-                let indices: Vec<u32> =
+                let mut indices: Vec<u32> =
                     r.read_indices().map(|i| i.into_u32().collect()).unwrap_or_else(|| (0..positions.len() as u32).collect());
+                indices.truncate(indices.len() / 3 * 3);
+                if let Some(bad) = indices.iter().find(|&&i| i as usize >= positions.len()) {
+                    return Err(err(format!("mesh index {bad} is out of range ({} vertices)", positions.len())));
+                }
                 let normals: Vec<[f32; 3]> = match r.read_normals() {
                     Some(n) => n.collect(),
                     None => smooth_normals(&positions, &indices),
@@ -250,8 +270,7 @@ impl ModelData {
                                 if s > 0.0 { w.map(|x| x / s) } else { [1.0, 0.0, 0.0, 0.0] }
                             })
                             .collect();
-                        (joints.len() == positions.len() && weights.len() == positions.len())
-                            .then_some(SkinWeights { joints, weights })
+                        (joints.len() == positions.len() && weights.len() == positions.len()).then_some(SkinWeights { joints, weights })
                     }
                     _ => None,
                 };
@@ -273,8 +292,63 @@ impl ModelData {
                         let e = m.emissive_factor();
                         Color::rgb(to_srgb(e[0]), to_srgb(e[1]), to_srgb(e[2]))
                     },
+                    alpha_cutoff: match m.alpha_mode() {
+                        gltf::material::AlphaMode::Mask => m.alpha_cutoff().unwrap_or(0.5).clamp(0.0, 1.0),
+                        // Opaque means opaque: the alpha of the texture is ignored.
+                        _ => 0.0,
+                    },
                     ..Default::default()
                 };
+                let mut unsupported = |what: &str, on: bool| {
+                    if on && !warned.contains(&what.to_string()) {
+                        warned.push(what.to_string());
+                        log::warn!("{}: {what} is not supported and was ignored", model.name);
+                    }
+                };
+                unsupported("COLOR_0 (vertex colors)", r.read_colors(0).is_some());
+                unsupported("morph targets", p.morph_targets().len() > 0);
+                unsupported(
+                    "a second UV set (TEXCOORD_1)",
+                    [
+                        pbr.base_color_texture().map(|t| t.tex_coord()),
+                        pbr.metallic_roughness_texture().map(|t| t.tex_coord()),
+                        m.normal_texture().map(|t| t.tex_coord()),
+                        m.occlusion_texture().map(|t| t.tex_coord()),
+                        m.emissive_texture().map(|t| t.tex_coord()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|set| set != 0),
+                );
+                if let Some(info) = m.emissive_texture() {
+                    match image(info.texture().source().index(), assets) {
+                        Ok(id) => material.emissive_map = Some(id),
+                        Err(e) => log::warn!("{}: {e}", model.name),
+                    }
+                }
+                let mr = pbr.metallic_roughness_texture().map(|t| t.texture().source().index());
+                let ao = m.occlusion_texture().map(|t| (t.texture().source().index(), t.strength()));
+                if mr.is_some() || ao.is_some() {
+                    let key = (mr, ao.map(|(i, s)| (i, s.to_bits())));
+                    let made = match orm_cache.get(&key) {
+                        Some(id) => Ok(*id),
+                        None => {
+                            let mr = mr.map(|i| image(i, assets)).transpose();
+                            let ao = ao.map(|(i, s)| image(i, assets).map(|t| (t, s))).transpose();
+                            match (mr, ao) {
+                                (Ok(mr), Ok(ao)) => pack_orm(assets, mr, ao),
+                                (Err(e), _) | (_, Err(e)) => Err(e),
+                            }
+                        }
+                    };
+                    match made {
+                        Ok(id) => {
+                            orm_cache.insert(key, id);
+                            material.orm_map = Some(id);
+                        }
+                        Err(e) => log::warn!("{}: {e}", model.name),
+                    }
+                }
                 if let Some(info) = pbr.base_color_texture() {
                     match image(info.texture().source().index(), assets) {
                         Ok(id) => material.texture = Some(id),
@@ -384,6 +458,35 @@ impl ModelData {
     }
 }
 
+/// The images an ORM map is made of: metallic-roughness, and occlusion with the bits of its strength.
+type OrmKey = (Option<usize>, Option<(usize, u32)>);
+
+/// One map with R = occlusion, G = roughness, B = metallic out of the glTF textures (either may be missing; they may have
+/// different sizes, then the larger one decides).
+fn pack_orm(assets: &mut Assets, mr: Option<TextureId>, ao: Option<(TextureId, f32)>) -> Result<TextureId, String> {
+    let get = |t: TextureId| assets.texture(t).filter(|i| i.width > 0 && i.height > 0).ok_or("empty texture");
+    let mr = mr.map(get).transpose()?;
+    let ao = match ao {
+        Some((t, s)) => Some((get(t)?, s.clamp(0.0, 1.0))),
+        None => None,
+    };
+    let (w, h) = [mr, ao.map(|a| a.0)].into_iter().flatten().fold((1, 1), |(w, h), i| (w.max(i.width), h.max(i.height)));
+    let at = |i: &ImageData, x: u32, y: u32| i.pixel(x * i.width / w, y * i.height / h);
+    let mut pixels = Vec::with_capacity(ImageData::byte_len(w, h).unwrap_or(0));
+    for y in 0..h {
+        for x in 0..w {
+            let occlusion = match ao {
+                Some((i, s)) => (255.0 * (1.0 + s * (f32::from(at(i, x, y)[0]) / 255.0 - 1.0))).round() as u8,
+                None => 255,
+            };
+            let [_, rough, metal, _] = mr.map_or([255; 4], |i| at(i, x, y));
+            pixels.extend([occlusion, rough, metal, 255]);
+        }
+    }
+    let packed = ImageData::try_new(w, h, pixels)?;
+    Ok(assets.add_texture(packed))
+}
+
 fn to_srgb(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);
     if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
@@ -391,7 +494,7 @@ fn to_srgb(c: f32) -> f32 {
 
 fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     let mut n = vec![Vec3::ZERO; positions.len()];
-    for t in indices.chunks_exact(3) {
+    for t in indices.as_chunks::<3>().0 {
         let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
         if a >= n.len() || b >= n.len() || c >= n.len() {
             continue;
@@ -411,9 +514,8 @@ fn read_uri(dir: &Path, uri: &str) -> Result<Vec<u8>, String> {
         let (_, data) = rest.split_once(";base64,").ok_or("unsupported data URI")?;
         return base64_decode(data).ok_or_else(|| "bad base64 data".into());
     }
-    let rel = safe_relative(&percent_decode(uri)).ok_or_else(|| {
-        format!("refusing external file '{uri}': model files may only reference files next to / below the model")
-    })?;
+    let rel = safe_relative(&percent_decode(uri))
+        .ok_or_else(|| format!("refusing external file '{uri}': model files may only reference files next to / below the model"))?;
     crate::vfs::read(&dir.join(rel))
 }
 
@@ -421,7 +523,8 @@ fn read_uri(dir: &Path, uri: &str) -> Result<Vec<u8>, String> {
 /// schemes or `..` climbing out). A downloaded model cannot read arbitrary files.
 fn safe_relative(uri: &str) -> Option<std::path::PathBuf> {
     use std::path::Component;
-    if uri.contains("://") || uri.starts_with('/') || uri.starts_with('\\') || uri.get(1..2) == Some(":") {
+    // Any ':' (drive letters anywhere in the path, NTFS streams, URLs): PathBuf::push of C:x replaces the base on Windows.
+    if uri.contains(':') || uri.contains('\0') || uri.starts_with('/') || uri.starts_with('\\') {
         return None;
     }
     let mut out = std::path::PathBuf::new();
@@ -445,12 +548,13 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 3 <= b.len() {
-            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        if b[i] == b'%'
+            && i + 3 <= b.len()
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(b[i]);
         i += 1;
@@ -489,7 +593,18 @@ mod tests {
     fn uri_sandbox() {
         assert_eq!(safe_relative("textures/a.png").unwrap(), std::path::PathBuf::from("textures/a.png"));
         assert_eq!(safe_relative("./x/../b.bin").unwrap(), std::path::PathBuf::from("b.bin"));
-        for bad in ["../secret.txt", "/etc/passwd", "C:/Windows/win.ini", "a/../../b", "http://x/y.png", "\\\\server\\share", ""] {
+        for bad in [
+            "../secret.txt",
+            "/etc/passwd",
+            "C:/Windows/win.ini",
+            "a/../../b",
+            "http://x/y.png",
+            "\\\\server\\share",
+            "",
+            "a/C:x.png",
+            "tex/D:/y.png",
+            "a.png:ads",
+        ] {
             assert!(safe_relative(bad).is_none(), "{bad}");
         }
         assert_eq!(percent_decode("a%20b%20"), "a b ");

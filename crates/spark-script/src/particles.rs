@@ -1,0 +1,121 @@
+//! `obj:particles({ ... })`: emitters (see `spark_core::particles`).
+
+use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
+use spark_core::material::BlendMode;
+use spark_core::particles::{self, EmitShape, MAX_PARTICLES, ParticleSpec};
+use spark_core::{ObjectId, World};
+
+use crate::convert::*;
+use crate::types::Obj;
+
+const KEYS: &str =
+    "rate, life, speed, direction, spread, shape, gravity, drag, size, color, spin, blend, texture, grid, local, max, duration";
+
+/// A number, or `{ a, b }`.
+fn pair(v: &Value, what: &str) -> LuaResult<[f32; 2]> {
+    match v {
+        Value::Table(t) => Ok([to_num(&t.get::<Value>(1)?, what)?, to_num(&t.get::<Value>(2)?, what)?]),
+        v => to_num(v, what).map(|n| [n, n]),
+    }
+}
+
+fn spec(w: &mut World, t: &Table) -> LuaResult<ParticleSpec> {
+    let mut s = ParticleSpec::default();
+    for p in t.pairs::<String, Value>() {
+        let (k, v) = p?;
+        let at = format!("particles: {k}");
+        match k.as_str() {
+            "rate" => s.rate = non_negative(to_num(&v, &at)?, &at)?,
+            "life" => {
+                s.life = pair(&v, &at)?;
+                positive(s.life[0].min(s.life[1]), &at)?;
+            }
+            "speed" => s.speed = pair(&v, &at)?,
+            "direction" => s.direction = to_vec3(&v, &at)?,
+            "spread" => s.spread = non_negative(to_num(&v, &at)?, &at)?,
+            // A radius (ball) or a size (box).
+            "shape" => {
+                s.shape = match &v {
+                    Value::Vector(_) => EmitShape::Box(to_vec3(&v, &at)?),
+                    v => EmitShape::Sphere(non_negative(to_num(v, &at)?, &at)?),
+                }
+            }
+            "gravity" => s.gravity = to_vec3(&v, &at)?,
+            "drag" => s.drag = non_negative(to_num(&v, &at)?, &at)?,
+            "size" => s.size = pair(&v, &at)?,
+            "color" => {
+                s.color = match &v {
+                    Value::Table(t) => [to_color(&t.get::<Value>(1)?, &at)?, to_color(&t.get::<Value>(2)?, &at)?],
+                    v => [to_color(v, &at)?; 2],
+                }
+            }
+            "spin" => s.spin = pair(&v, &at)?,
+            "blend" => {
+                s.blend = match to_str(&v, &at)?.as_str() {
+                    "alpha" => BlendMode::Alpha,
+                    "additive" => BlendMode::Additive,
+                    other => return Err(rt(format!("{at}: unknown blend '{other}' (use alpha or additive)"))),
+                }
+            }
+            "texture" => s.texture = Some(crate::draw::texture_of(w, &v, &at)?),
+            "grid" => {
+                let g = pair(&v, &at)?;
+                if !g.iter().all(|n| (1.0..=64.0).contains(n)) {
+                    return Err(rt(format!("{at}: expected {{ columns, rows }} (1 to 64)")));
+                }
+                s.grid = g.map(|n| n as u32);
+            }
+            "local" => s.local = to_bool(&v, &at)?,
+            "max" => s.max = in_range(to_num(&v, &at)?, 1.0, MAX_PARTICLES as f32, &at, "")? as usize,
+            "duration" => s.duration = Some(positive(to_num(&v, &at)?, &at)?),
+            _ => return Err(rt(format!("particles: unknown key '{k}' (allowed: {KEYS})"))),
+        }
+    }
+    Ok(s)
+}
+
+/// Handle of an emitter: the object it belongs to.
+#[derive(Clone, Copy)]
+struct LuaParticles(ObjectId);
+
+impl UserData for LuaParticles {
+    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        f.add_field_method_get("count", |lua, this| with(lua, |w| Ok(w.particles.get(this.0).map_or(0, |e| e.count()))));
+        f.add_field_method_get("emitting", |lua, this| with(lua, |w| Ok(w.particles.get(this.0).is_some_and(|e| e.emitting))));
+        f.add_field_method_set("emitting", |lua, this, on: bool| {
+            with(lua, |w| {
+                w.particles.get_mut(this.0).ok_or_else(|| rt("particles: the emitter is gone"))?.emitting = on;
+                Ok(())
+            })
+        });
+        f.add_field_method_set("rate", |lua, this, Num(v): Num| {
+            let v = non_negative(v, "particles: rate")?;
+            with(lua, |w| {
+                w.particles.get_mut(this.0).ok_or_else(|| rt("particles: the emitter is gone"))?.spec.rate = v;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rate", |lua, this| with(lua, |w| Ok(w.particles.get(this.0).map_or(0.0, |e| e.spec.rate))));
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("burst", |lua, this, n: usize| {
+            with(lua, |w| if particles::burst(w, this.0, n) { Ok(()) } else { Err(rt("particles: the emitter is gone")) })
+        });
+        m.add_method("remove", |lua, this, ()| with(lua, |w| Ok(particles::remove(w, this.0))));
+        m.add_meta_method(MetaMethod::ToString, |_, _, ()| Ok("Particles"));
+    }
+}
+
+pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
+    m.add_method("particles", |lua: &Lua, this, t: Table| {
+        with(lua, |w| {
+            if !w.scene.contains(this.0) {
+                return Err(dead());
+            }
+            let s = spec(w, &t)?;
+            particles::attach(w, this.0, s);
+            Ok(LuaParticles(this.0))
+        })
+    });
+}

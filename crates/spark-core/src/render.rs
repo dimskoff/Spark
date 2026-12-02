@@ -1,8 +1,8 @@
 //! Render settings of a game: internal resolution, texture sampling, custom shaders, post passes.
 //!
-//! The engine has no looks of its own: no presets, no built-in effects. The default surface
-//! shader is plain Lambert lighting + fog. Everything else (retro, toon, VHS, CRT, ...) is a WGSL
-//! shader written by the game, see [`crate::shader`].
+//! The engine has no looks of its own: the default surface shader is plain Lambert lighting + fog and every built-in
+//! effect ([`PostProcessing`]) is off. Looks (retro, toon, VHS, CRT, ...) are WGSL shaders written by the game, see
+//! [`crate::shader`].
 
 use crate::shader::{PostFxKind, ShaderId};
 
@@ -70,6 +70,9 @@ pub struct RenderSettings {
     pub shadow_distance: f32,
     /// Shadow map resolution in pixels (square).
     pub shadow_size: u32,
+    /// How many shadow maps share the shadow distance, 1 to 4: near ones cover less ground and are sharper. Each one draws
+    /// its casters again. With more than one the distance can be far larger.
+    pub shadow_cascades: u32,
     /// How many point / spot lights with `shadows = true` get a shadow map (the ones closest to the camera), 0 = off.
     pub light_shadows: u32,
     /// Resolution of each face of a light's cube shadow map, pixels.
@@ -95,6 +98,7 @@ impl Default for RenderSettings {
             shadows: true,
             shadow_distance: 40.0,
             shadow_size: 2048,
+            shadow_cascades: 1,
             light_shadows: 8,
             light_shadow_size: 512,
             light_shadow_updates: 0,
@@ -138,12 +142,10 @@ mod tests {
 
     #[test]
     fn internal_size_scale_clamped() {
-        let mut r = RenderSettings::default();
-        r.scale = 0.01; // below minimum 0.05
+        let r = RenderSettings { scale: 0.01, ..Default::default() }; // below minimum 0.05
         let (w, h) = r.internal_size(1280, 720);
         assert!(w >= 1 && h >= 1); // clamped, not zero
     }
-
 
     #[test]
     fn pass_size_default_is_screen() {
@@ -260,16 +262,7 @@ pub struct ColorGrading {
 
 impl Default for ColorGrading {
     fn default() -> Self {
-        Self {
-            exposure: 1.0,
-            contrast: 1.0,
-            saturation: 1.0,
-            temperature: 0.0,
-            tint: 0.0,
-            lift: [0.0; 3],
-            gamma: [1.0; 3],
-            gain: [1.0; 3],
-        }
+        Self { exposure: 1.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, lift: [0.0; 3], gamma: [1.0; 3], gain: [1.0; 3] }
     }
 }
 
@@ -323,7 +316,7 @@ impl Default for ChromaticAberration {
 }
 
 /// All built-in post-processing effects. Effects run in this order:
-/// SSAO → Motion blur → DoF → Bloom → Color grading → Tonemap → FXAA →
+/// TAA → SSAO → Motion blur → DoF → Bloom → Color grading → Tonemap → FXAA →
 /// Chromatic aberration → Film grain → Vignette.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PostProcessing {
@@ -334,6 +327,8 @@ pub struct PostProcessing {
     pub dof: Option<DepthOfField>,
     pub color_grading: Option<ColorGrading>,
     pub fxaa: bool,
+    /// Temporal antialiasing: steadier edges and thin lines over several frames.
+    pub taa: bool,
     pub chromatic_aberration: Option<ChromaticAberration>,
     pub film_grain: Option<FilmGrain>,
     pub vignette: Option<Vignette>,
@@ -347,6 +342,10 @@ impl PostProcessing {
     /// (`struct Params` field name -> numbers). The renderer runs exactly this list.
     pub fn passes(&self) -> Vec<(PostFxKind, PostFxParams)> {
         let mut out = Vec::new();
+        if self.taa {
+            // The renderer sets 1 for the first frame of a history.
+            out.push((PostFxKind::Taa, vec![("blend", vec![0.1])]));
+        }
         if let Some(s) = &self.ssao {
             out.push((
                 PostFxKind::Ssao,
@@ -375,12 +374,7 @@ impl PostProcessing {
         if let Some(b) = &self.bloom {
             out.push((
                 PostFxKind::Bloom,
-                vec![
-                    ("threshold", vec![b.threshold]),
-                    ("knee", vec![b.knee]),
-                    ("strength", vec![b.strength]),
-                    ("radius", vec![b.radius]),
-                ],
+                vec![("threshold", vec![b.threshold]), ("knee", vec![b.knee]), ("strength", vec![b.strength]), ("radius", vec![b.radius])],
             ));
         }
         if let Some(c) = &self.color_grading {
@@ -453,6 +447,7 @@ mod postfx_tests {
             dof: Some(DepthOfField::default()),
             color_grading: Some(ColorGrading::default()),
             fxaa: true,
+            taa: true,
             chromatic_aberration: Some(ChromaticAberration::default()),
             film_grain: Some(FilmGrain::default()),
             vignette: Some(Vignette::default()),
@@ -471,7 +466,7 @@ mod postfx_tests {
     fn passes_follow_the_documented_order() {
         let kinds: Vec<PostFxKind> = everything_on().passes().into_iter().map(|(k, _)| k).collect();
         use PostFxKind::*;
-        assert_eq!(kinds, [Ssao, MotionBlur, Dof, Bloom, ColorGrade, Tonemap, Fxaa, ChromaticAberration, FilmGrain, Vignette]);
+        assert_eq!(kinds, [Taa, Ssao, MotionBlur, Dof, Bloom, ColorGrade, Tonemap, Fxaa, ChromaticAberration, FilmGrain, Vignette]);
     }
 
     /// Every value the engine sends exists in the effect's `struct Params` with the right size,

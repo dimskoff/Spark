@@ -72,7 +72,10 @@ pub(crate) struct SceneTarget {
 pub(crate) struct ShadowMap {
     pub(crate) size: u32,
     pub(crate) _texture: wgpu::Texture,
+    /// All cascades (sampled by surface shaders).
     pub(crate) view: wgpu::TextureView,
+    /// One view per cascade (render targets).
+    pub(crate) layers: Vec<wgpu::TextureView>,
 }
 
 /// Shadow cubes of point / spot lights: a depth array, six layers per slot.
@@ -113,10 +116,12 @@ pub(crate) struct Candidate {
     pub(crate) texture: Option<usize>,
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
+    pub(crate) emissive_map: Option<usize>,
     /// View-space distance (transparent sorting).
     pub(crate) depth: f32,
     pub(crate) in_view: bool,
-    pub(crate) caster: bool,
+    /// Cascades of the sun shadow map it casts into (bit per cascade).
+    pub(crate) caster: u8,
     /// Casts into the shadow cube of a light rendered this frame.
     pub(crate) light_caster: bool,
     /// World bounding sphere.
@@ -133,6 +138,7 @@ pub(crate) struct Batch3 {
     pub(crate) texture: Option<usize>,
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
+    pub(crate) emissive_map: Option<usize>,
     /// Byte offset of the batch's first object (dynamic uniform offset).
     pub(crate) offset: u32,
     pub(crate) count: u32,
@@ -143,6 +149,16 @@ pub(crate) struct PostTarget {
     pub(crate) size: (u32, u32),
     pub(crate) _texture: wgpu::Texture,
     pub(crate) view: wgpu::TextureView,
+}
+
+/// Image of the last frames for temporal antialiasing.
+pub(crate) struct TaaHistory {
+    pub(crate) size: (u32, u32),
+    pub(crate) texture: wgpu::Texture,
+    /// Resources of the pass: its parameters and the history.
+    pub(crate) resources: wgpu::BindGroup,
+    /// Frame the image is from; `None` = nothing in it yet.
+    pub(crate) frame: Option<u64>,
 }
 
 pub(crate) struct Capture {
@@ -163,4 +179,22 @@ pub(crate) type SurfaceFactory = Box<dyn Fn(&wgpu::Instance) -> Option<wgpu::Sur
 pub(crate) struct FlatMaps {
     pub(crate) normal: wgpu::TextureView,
     pub(crate) orm: wgpu::TextureView,
+    pub(crate) white: wgpu::TextureView,
+}
+
+/// What a texture means to a material: decides its format and how its mips are made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MapRole {
+    /// Tangent-space normals: mips are averaged as vectors and normalized.
+    Normal,
+    /// Independent numbers per channel.
+    Data,
+}
+
+impl Batch3 {
+    /// Key of the bind group for this batch's maps; `None` = the plain texture group is enough.
+    pub(crate) fn maps(&self, nearest: bool) -> Option<crate::renderer::MaterialMapsKey> {
+        let any = self.normal_map.is_some() || self.orm_map.is_some() || self.emissive_map.is_some();
+        any.then_some((self.texture, self.normal_map, self.orm_map, self.emissive_map, nearest))
+    }
 }

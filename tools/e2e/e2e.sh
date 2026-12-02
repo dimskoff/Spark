@@ -1,0 +1,61 @@
+#!/bin/sh
+# End-to-end check of a built `spark` (and of the archive it came in): what a user does, from a new game to a packed
+# build that runs in another folder, plus the checks that must FAIL on broken games.
+#   tools/e2e/e2e.sh path/to/spark[.exe]
+# Needs a GPU or software Vulkan (lavapipe / WARP) for the steps that render.
+set -eu
+spark="$1"
+case "$spark" in */*) ;; *) spark="./$spark" ;; esac
+spark="$(cd "$(dirname "$spark")" && pwd)/$(basename "$spark")"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+step() { echo "== $*"; }
+die() { echo "e2e: $*" >&2; exit 1; }
+# must_fail COMMAND...: exit code 1 (not 0, and not a crash)
+must_fail() {
+    set +e
+    "$@" >out.txt 2>&1
+    code=$?
+    set -e
+    [ "$code" -eq 1 ] || { cat out.txt; die "expected exit code 1, got $code: $*"; }
+}
+
+for t in 3d 2d empty scene; do
+    step "template $t: new, check, test"
+    "$spark" new "game-$t" --template "$t" >/dev/null
+    "$spark" check "game-$t" --frames 60
+    if [ -d "game-$t/tests" ]; then "$spark" test "game-$t"; fi
+done
+
+step "broken games are reported"
+"$spark" new broken --template empty >/dev/null
+mkdir -p broken/src broken/levels broken/tests
+printf 'local B = {}\nfunction B:update(dt) error("boom") end\nreturn B\n' >broken/src/bad.luau
+printf 'function start() spawn(Mesh.cube(), "red", { name = "box" }):attach_script("src/bad.luau") end\n' >broken/main.luau
+printf 'test.wait(0.2)\ntest.expect(find("box") ~= nil)\n' >broken/tests/box.luau
+must_fail "$spark" test broken
+grep -q boom out.txt || die "spark test does not name the error"
+must_fail "$spark" check broken
+printf 'function start() end\n' >broken/main.luau
+printf '[scene\nnonsense' >broken/levels/bad.scene
+must_fail "$spark" check broken
+grep -q levels/bad.scene out.txt || die "spark check does not name the scene"
+
+step "build, and run the packed game from another folder"
+"$spark" build game-scene --out out --json >build.json
+grep -q '"ok":true' build.json || { cat build.json; die "build"; }
+if [ -f out/game-scene.exe ]; then packed=out/game-scene.exe; else packed=out/game-scene; fi
+[ -f "$packed" ] || packed="$(find out -maxdepth 1 -type f ! -name '*.txt' ! -name '*.zip' ! -name '*.gz' | head -n 1)"
+mkdir elsewhere
+cp "$packed" elsewhere/
+(cd elsewhere && "./$(basename "$packed")" --headless --frames 5)
+must_fail "$spark" build game-scene --loose --no-zip --out .
+
+step "MCP handshake"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | "$spark" mcp >mcp.txt
+grep -q '"protocolVersion":"2025-06-18"' mcp.txt || { cat mcp.txt; die "mcp initialize"; }
+grep -q scene_apply mcp.txt || die "mcp tools/list"
+echo "e2e: ok"
