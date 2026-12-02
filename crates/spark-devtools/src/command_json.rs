@@ -183,10 +183,10 @@ fn node_to_json(n: &NodeDoc) -> Json {
         comps.insert("script".into(), value_to_json(&s.to_value()));
     }
     for c in registry().components {
-        if c.name != "mesh" {
-            if let Some(v) = (c.get)(&o) {
-                comps.insert(c.name.to_string(), value_to_json(&v));
-            }
+        if c.name != "mesh"
+            && let Some(v) = (c.get)(&o)
+        {
+            comps.insert(c.name.to_string(), value_to_json(&v));
         }
     }
     if !n.tags.is_empty() {

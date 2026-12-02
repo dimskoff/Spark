@@ -37,10 +37,10 @@ impl PrefabSource for PrefabFiles {
     fn prefab(&mut self, path: &str) -> Result<SceneFile, String> {
         let loader = FsLoader::new(&self.root, true);
         let stamp = loader.resolve(path).ok().and_then(|p| spark_core::vfs::modified(&p));
-        if let Some((seen, file)) = self.files.get(path) {
-            if *seen == stamp {
-                return Ok(file.clone());
-            }
+        if let Some((seen, file)) = self.files.get(path)
+            && *seen == stamp
+        {
+            return Ok(file.clone());
         }
         let file = loader.read(path)?;
         self.files.insert(path.to_string(), (stamp, file.clone()));

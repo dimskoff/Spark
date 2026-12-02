@@ -262,7 +262,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
     mesh.set(
         "triangles",
         lua.create_function(|lua, points: Vec<Value>| {
-            if points.len() < 3 || points.len() % 3 != 0 {
+            if points.len() < 3 || !points.len().is_multiple_of(3) {
                 return Err(rt(format!("Mesh.triangles: expected 3, 6, 9... points, got {}", points.len())));
             }
             let pts = points.iter().map(|p| to_vec3(p, "Mesh.triangles")).collect::<LuaResult<Vec<_>>>()?;
@@ -284,10 +284,10 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
                 }
                 idx.push(i - 1);
             }
-            if let Some(u) = &uvs {
-                if u.len() != n * 2 {
-                    return Err(rt(format!("Mesh.custom: uvs must have {} numbers, got {}", n * 2, u.len())));
-                }
+            if let Some(u) = &uvs
+                && u.len() != n * 2
+            {
+                return Err(rt(format!("Mesh.custom: uvs must have {} numbers, got {}", n * 2, u.len())));
             }
             let nrm: Vec<Vec3> = match normals {
                 Some(ns) => {
@@ -298,7 +298,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
                 }
                 None => {
                     let mut acc = vec![Vec3::ZERO; n];
-                    for t in idx.chunks_exact(3) {
+                    for t in idx.as_chunks::<3>().0 {
                         let (a, b, c) = (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
                         let f = (b - a).cross(c - a);
                         for &k in t {

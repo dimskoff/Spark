@@ -152,13 +152,13 @@ pub(crate) fn to_scale(v: &Value, what: &str) -> LuaResult<Vec3> {
 
 /// A world-space point: a vector or an object (its world position).
 pub(crate) fn to_point(w: &World, v: &Value, what: &str) -> LuaResult<Vec3> {
-    if let Value::UserData(ud) = v {
-        if let Ok(o) = ud.borrow::<Obj>() {
-            if !w.scene.contains(o.0) {
-                return Err(dead());
-            }
-            return Ok(w.scene.world_position(o.0));
+    if let Value::UserData(ud) = v
+        && let Ok(o) = ud.borrow::<Obj>()
+    {
+        if !w.scene.contains(o.0) {
+            return Err(dead());
         }
+        return Ok(w.scene.world_position(o.0));
     }
     to_vec3(v, what)
 }

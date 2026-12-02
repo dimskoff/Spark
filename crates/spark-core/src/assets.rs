@@ -84,7 +84,7 @@ impl ImageData {
         let mut pixels = Vec::with_capacity(Self::byte_len(size, size).unwrap_or(0));
         for y in 0..size {
             for x in 0..size {
-                pixels.extend(if ((x / cell) + (y / cell)) % 2 == 0 { a } else { b });
+                pixels.extend(if ((x / cell) + (y / cell)).is_multiple_of(2) { a } else { b });
             }
         }
         Self::new(size, size, pixels)

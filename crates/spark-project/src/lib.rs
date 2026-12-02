@@ -30,10 +30,10 @@ pub fn create_from(dir: &Path, title: &str, kind: template::Template) -> Result<
     if dir.is_file() {
         return Err(format!("'{}' is a file", dir.display()));
     }
-    if let Ok(mut entries) = std::fs::read_dir(dir) {
-        if entries.next().is_some() {
-            return Err(format!("'{}' is not empty", dir.display()));
-        }
+    if let Ok(mut entries) = std::fs::read_dir(dir)
+        && entries.next().is_some()
+    {
+        return Err(format!("'{}' is not empty", dir.display()));
     }
     template::write_template_kind(dir, title, kind)?;
     Ok(dir.to_path_buf())

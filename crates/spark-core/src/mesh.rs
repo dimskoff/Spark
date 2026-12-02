@@ -120,7 +120,7 @@ impl MeshData {
     /// Flat-shaded mesh from a triangle list (3 points per triangle, counter-clockwise).
     pub fn from_triangles(points: &[Vec3]) -> Self {
         let mut mesh = Self::default();
-        for tri in points.chunks_exact(3) {
+        for tri in points.as_chunks::<3>().0 {
             let n = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or(Vec3::Y);
             let base = mesh.vertices.len() as u32;
             mesh.vertices.push(Vertex::new(tri[0], n, [0.0, 1.0]));

@@ -169,10 +169,8 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
             std::process::exit(2);
         }
     };
-    if !packed {
-        if let Some(w) = manifest.version_warning(engine::VERSION) {
-            eprintln!("spark: warning: {w}");
-        }
+    if !packed && let Some(w) = manifest.version_warning(engine::VERSION) {
+        eprintln!("spark: warning: {w}");
     }
     let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Spark".into());
     let title = manifest.title.clone().unwrap_or(folder);

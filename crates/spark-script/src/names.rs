@@ -95,10 +95,8 @@ fn misspelled_in(name: &str, set: &[&'static str], aliases: bool) -> Option<&'st
         return None;
     }
     let n = name.to_lowercase().replace('_', "");
-    if aliases {
-        if let Some((_, right)) = CALLBACK_ALIASES.iter().find(|(a, _)| *a == n) {
-            return Some(right);
-        }
+    if aliases && let Some((_, right)) = CALLBACK_ALIASES.iter().find(|(a, _)| *a == n) {
+        return Some(right);
     }
     for c in set.iter().copied() {
         let cn = c.replace('_', "");

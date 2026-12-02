@@ -283,12 +283,13 @@ impl Object {
     /// Local matrix drawn this frame: interpolated between the last two fixed steps for
     /// simulated bodies (`alpha` 0..1), the plain local matrix otherwise.
     pub fn render_local_matrix(&self, alpha: f32) -> Mat4 {
-        if let Some(i) = &self.interp {
-            if i.position == self.transform.position && i.rotation == self.transform.rotation {
-                let p = i.prev_position.lerp(i.position, alpha);
-                let r = i.prev_rotation.slerp(i.rotation, alpha);
-                return Mat4::from_scale_rotation_translation(self.transform.scale, r, p);
-            }
+        if let Some(i) = &self.interp
+            && i.position == self.transform.position
+            && i.rotation == self.transform.rotation
+        {
+            let p = i.prev_position.lerp(i.position, alpha);
+            let r = i.prev_rotation.slerp(i.rotation, alpha);
+            return Mat4::from_scale_rotation_translation(self.transform.scale, r, p);
         }
         self.local_matrix()
     }

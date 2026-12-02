@@ -213,11 +213,11 @@ impl Audio {
             if s.fresh {
                 s.fresh = false;
                 for c in self.commands.iter_mut() {
-                    if let AudioCommand::Play { id, params, .. } = c {
-                        if *id == s.id {
-                            params.volume = gain;
-                            params.pan = pan;
-                        }
+                    if let AudioCommand::Play { id, params, .. } = c
+                        && *id == s.id
+                    {
+                        params.volume = gain;
+                        params.pan = pan;
                     }
                 }
                 s.sent = (gain, pan);
@@ -337,10 +337,10 @@ impl Audio {
     /// Sends queued commands to the backend (or drops them). Called by `run_frame`.
     pub fn flush(&mut self) {
         let commands = std::mem::take(&mut self.commands);
-        if let Some(b) = self.backend.as_mut() {
-            if !commands.is_empty() {
-                b.apply(commands);
-            }
+        if let Some(b) = self.backend.as_mut()
+            && !commands.is_empty()
+        {
+            b.apply(commands);
         }
     }
 }

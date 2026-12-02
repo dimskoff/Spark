@@ -204,14 +204,10 @@ fn read_node(r: &mut Reader, wide: bool, depth: usize) -> Result<Option<Node>, S
                     return Err("array is shorter than its count".into());
                 }
                 match t {
-                    b'f' => {
-                        Prop::Floats(data.chunks_exact(4).take(count).map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64).collect())
-                    }
-                    b'd' => Prop::Floats(data.chunks_exact(8).take(count).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()),
-                    b'l' => Prop::Ints(data.chunks_exact(8).take(count).map(|c| i64::from_le_bytes(c.try_into().unwrap())).collect()),
-                    b'i' => {
-                        Prop::Ints(data.chunks_exact(4).take(count).map(|c| i32::from_le_bytes(c.try_into().unwrap()) as i64).collect())
-                    }
+                    b'f' => Prop::Floats(data.as_chunks::<4>().0.iter().take(count).map(|c| f32::from_le_bytes(*c) as f64).collect()),
+                    b'd' => Prop::Floats(data.as_chunks::<8>().0.iter().take(count).map(|c| f64::from_le_bytes(*c)).collect()),
+                    b'l' => Prop::Ints(data.as_chunks::<8>().0.iter().take(count).map(|c| i64::from_le_bytes(*c)).collect()),
+                    b'i' => Prop::Ints(data.as_chunks::<4>().0.iter().take(count).map(|c| i32::from_le_bytes(*c) as i64).collect()),
                     _ => Prop::Ints(data.iter().take(count).map(|&b| b as i64).collect()),
                 }
             }
@@ -444,7 +440,7 @@ fn to_srgb_passthrough(c: f64) -> f32 {
 
 fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     let mut n = vec![Vec3::ZERO; positions.len()];
-    for t in indices.chunks_exact(3) {
+    for t in indices.as_chunks::<3>().0 {
         let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
         let (pa, pb, pc) = (Vec3::from(positions[a]), Vec3::from(positions[b]), Vec3::from(positions[c]));
         let f = (pb - pa).cross(pc - pa);
@@ -685,10 +681,10 @@ fn build_texture_set(
     }
     set.color = Some(assets.add_texture(ImageData::new(color.width(), color.height(), color.clone().into_raw())));
     // normal
-    if let Some(p) = find_sibling(dir, &prefix, &["_normalgl", "_normal", "_normalsmap", "_normals", "_n", "_nrm"], cache) {
-        if let Some(img) = read_image(&p) {
-            set.normal = Some(assets.add_texture(ImageData::new(img.width(), img.height(), img.into_raw())));
-        }
+    if let Some(p) = find_sibling(dir, &prefix, &["_normalgl", "_normal", "_normalsmap", "_normals", "_n", "_nrm"], cache)
+        && let Some(img) = read_image(&p)
+    {
+        set.normal = Some(assets.add_texture(ImageData::new(img.width(), img.height(), img.into_raw())));
     }
     // ORM
     let ao = find_sibling(dir, &prefix, &["_ao", "_ambientocclusion", "_occlusion", "_ao_q"], cache).and_then(|p| read_image(&p));
@@ -757,20 +753,20 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
             up_axis = v.first().copied().unwrap_or(1.0) as i64;
         }
     }
-    if std::env::var_os("SPARK_FBX_DEBUG").is_some() {
-        if let Some(gs) = top.iter().find(|n| n.name == "GlobalSettings") {
-            let g = |k: &str| gs.property(k).and_then(|v| v.first().copied());
-            log::warn!(
-                "{name}: axes up={:?}/{:?} front={:?}/{:?} coord={:?}/{:?} unit={:?}",
-                g("UpAxis"),
-                g("UpAxisSign"),
-                g("FrontAxis"),
-                g("FrontAxisSign"),
-                g("CoordAxis"),
-                g("CoordAxisSign"),
-                g("UnitScaleFactor")
-            );
-        }
+    if std::env::var_os("SPARK_FBX_DEBUG").is_some()
+        && let Some(gs) = top.iter().find(|n| n.name == "GlobalSettings")
+    {
+        let g = |k: &str| gs.property(k).and_then(|v| v.first().copied());
+        log::warn!(
+            "{name}: axes up={:?}/{:?} front={:?}/{:?} coord={:?}/{:?} unit={:?}",
+            g("UpAxis"),
+            g("UpAxisSign"),
+            g("FrontAxis"),
+            g("FrontAxisSign"),
+            g("CoordAxis"),
+            g("CoordAxisSign"),
+            g("UnitScaleFactor")
+        );
     }
     let meters = (unit * 0.01) as f32;
     let mut model = ModelData { name: name.clone(), bounds: Aabb::EMPTY, ..Default::default() };
@@ -793,34 +789,34 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
     let mut node_of: HashMap<i64, usize> = HashMap::new();
     let mut model_ids: Vec<i64> = Vec::new();
     for o in &objects_node.children {
-        if o.name == "Model" {
-            if let Some(id) = o.int(0) {
-                node_of.insert(id, model.nodes.len());
-                model_ids.push(id);
-                let tf = Transform::of(o);
-                if std::env::var_os("SPARK_FBX_DEBUG").is_some() && clean_name(o.text(1).unwrap_or("")) == "Bip01" {
-                    log::warn!(
-                        "{name}: Bip01 props: t={:?} pre={:?} r={:?} post={:?} s={:?} order={} all={:?}",
-                        tf.t,
-                        tf.pre,
-                        tf.r,
-                        tf.post,
-                        tf.s,
-                        tf.order,
-                        o.child("Properties70").map(|p| p.all("P").map(|n| n.text(0).unwrap_or("").to_owned()).collect::<Vec<_>>())
-                    );
-                }
-                model.nodes.push(ModelNode {
-                    name: clean_name(o.text(1).unwrap_or("node")),
-                    parent: Some(0),
-                    children: Vec::new(),
-                    translation: Vec3::new(tf.t[0] as f32, tf.t[1] as f32, tf.t[2] as f32),
-                    rotation: tf.rotation(tf.r),
-                    scale: Vec3::new(tf.s[0] as f32, tf.s[1] as f32, tf.s[2] as f32),
-                    mesh: None,
-                    skin: None,
-                });
+        if o.name == "Model"
+            && let Some(id) = o.int(0)
+        {
+            node_of.insert(id, model.nodes.len());
+            model_ids.push(id);
+            let tf = Transform::of(o);
+            if std::env::var_os("SPARK_FBX_DEBUG").is_some() && clean_name(o.text(1).unwrap_or("")) == "Bip01" {
+                log::warn!(
+                    "{name}: Bip01 props: t={:?} pre={:?} r={:?} post={:?} s={:?} order={} all={:?}",
+                    tf.t,
+                    tf.pre,
+                    tf.r,
+                    tf.post,
+                    tf.s,
+                    tf.order,
+                    o.child("Properties70").map(|p| p.all("P").map(|n| n.text(0).unwrap_or("").to_owned()).collect::<Vec<_>>())
+                );
             }
+            model.nodes.push(ModelNode {
+                name: clean_name(o.text(1).unwrap_or("node")),
+                parent: Some(0),
+                children: Vec::new(),
+                translation: Vec3::new(tf.t[0] as f32, tf.t[1] as f32, tf.t[2] as f32),
+                rotation: tf.rotation(tf.r),
+                scale: Vec3::new(tf.s[0] as f32, tf.s[1] as f32, tf.s[2] as f32),
+                mesh: None,
+                skin: None,
+            });
         }
     }
     for &id in &model_ids {
@@ -897,11 +893,11 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
                 let k = node.property("EmissiveFactor").and_then(|v| v.first().copied()).unwrap_or(1.0);
                 m.emissive = Color::rgb(to_srgb_passthrough(e[0] * k), to_srgb_passthrough(e[1] * k), to_srgb_passthrough(e[2] * k));
             }
-            if let Some(o) = node.property("Opacity").and_then(|v| v.first().copied()) {
-                if o < 0.999 {
-                    m.color.a = o as f32;
-                    m.blend = BlendMode::Alpha;
-                }
+            if let Some(o) = node.property("Opacity").and_then(|v| v.first().copied())
+                && o < 0.999
+            {
+                m.color.a = o as f32;
+                m.blend = BlendMode::Alpha;
             }
             if let Some(s) = node.property("Shininess").or_else(|| node.property("ShininessExponent")).and_then(|v| v.first().copied()) {
                 m.roughness = (1.0 - (s / 100.0).clamp(0.0, 1.0).sqrt()).clamp(0.2, 1.0) as f32;
@@ -1327,10 +1323,10 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
                     values.push(match property {
                         Property::Rotation => {
                             let mut q = tf.rotation(v);
-                            if let Some(p) = prev {
-                                if p.dot(q) < 0.0 {
-                                    q = -q;
-                                }
+                            if let Some(p) = prev
+                                && p.dot(q) < 0.0
+                            {
+                                q = -q;
                             }
                             prev = Some(q);
                             Vec4::from(q)

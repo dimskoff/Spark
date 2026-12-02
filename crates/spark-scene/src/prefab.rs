@@ -59,10 +59,10 @@ pub(crate) fn split_override_key(k: &str) -> Result<OverrideKey<'_>, String> {
     if component.is_empty() || field == Some("") {
         return Err(format!("the override key `{k}` must look like {shape}"));
     }
-    if let Some(f) = field {
-        if let Some((first, _)) = f.split_once('.') {
-            return Err(format!("the override key `{k}`: override the whole field, write \"{node}/{component}.{first}\" = {{ ... }}"));
-        }
+    if let Some(f) = field
+        && let Some((first, _)) = f.split_once('.')
+    {
+        return Err(format!("the override key `{k}`: override the whole field, write \"{node}/{component}.{first}\" = {{ ... }}"));
     }
     Ok(OverrideKey { node, component, field })
 }

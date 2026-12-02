@@ -457,10 +457,10 @@ impl World {
     }
 
     fn check_ids(&self, n: &NodeDoc, used: &mut HashSet<NodeId>) -> Result<(), CommandError> {
-        if let Some(id) = &n.id {
-            if self.find_node(id).is_some() || !used.insert(id.clone()) {
-                return Err(CommandError::DuplicateNode(id.clone()));
-            }
+        if let Some(id) = &n.id
+            && (self.find_node(id).is_some() || !used.insert(id.clone()))
+        {
+            return Err(CommandError::DuplicateNode(id.clone()));
         }
         n.children.iter().try_for_each(|c| self.check_ids(c, used))
     }
@@ -722,10 +722,11 @@ impl World {
     /// The mesh a [`MeshDoc`] stands for: its handle when still valid, an existing mesh with the same recipe, or a
     /// new one built from the recipe.
     fn resolve_mesh(&mut self, d: &MeshDoc) -> Result<MeshId, CommandError> {
-        if let Some(h) = d.handle {
-            if self.assets.mesh(h).is_some() && self.assets.mesh_source(h) == &d.source {
-                return Ok(h);
-            }
+        if let Some(h) = d.handle
+            && self.assets.mesh(h).is_some()
+            && self.assets.mesh_source(h) == &d.source
+        {
+            return Ok(h);
         }
         if d.source == MeshSource::RuntimeOnly {
             return Err(CommandError::Invalid("a runtime-only mesh (made by code) cannot be rebuilt: it has no recipe".into()));

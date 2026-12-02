@@ -317,10 +317,10 @@ pub fn run(args: Vec<String>) -> i32 {
             Ok(req) => handle(&req),
             Err(e) => Some(rpc_error(Value::Null, -32700, &format!("parse error: {e}"))),
         };
-        if let Some(r) = resp {
-            if writeln!(out, "{r}").and_then(|_| out.flush()).is_err() {
-                break;
-            }
+        if let Some(r) = resp
+            && writeln!(out, "{r}").and_then(|_| out.flush()).is_err()
+        {
+            break;
         }
     }
     EXIT_OK

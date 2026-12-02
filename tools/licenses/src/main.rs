@@ -179,10 +179,10 @@ fn license_files(dir: &Path, license_file: Option<&str>) -> Vec<(String, String)
             }
         }
     }
-    if let Some(f) = license_file {
-        if dir.join(f).is_file() {
-            names.insert(f.to_string());
-        }
+    if let Some(f) = license_file
+        && dir.join(f).is_file()
+    {
+        names.insert(f.to_string());
     }
     let mut out = Vec::new();
     for n in names {

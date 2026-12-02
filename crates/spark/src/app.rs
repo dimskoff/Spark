@@ -393,10 +393,11 @@ fn open_url(url: &str) {
 fn new_world(args: &RunArgs) -> World {
     let mut world = World::new();
     world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
-    if !args.headless && !args.mute {
-        if let Some(audio) = spark_audio::KiraBackend::new() {
-            world.audio.set_backend(Box::new(audio));
-        }
+    if !args.headless
+        && !args.mute
+        && let Some(audio) = spark_audio::KiraBackend::new()
+    {
+        world.audio.set_backend(Box::new(audio));
     }
     world
 }
@@ -571,10 +572,10 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
     let started = Instant::now();
     let shots_base = app.args.screenshot.clone().unwrap_or_else(|| PathBuf::from("frame.png"));
     for _ in 0..app.args.frames.unwrap_or(1) {
-        if let Some(limit) = app.args.timeout {
-            if started.elapsed().as_secs_f32() > limit {
-                return Err(format!("--timeout: the run took longer than {limit} s (frame {})", world.time.frame));
-            }
+        if let Some(limit) = app.args.timeout
+            && started.elapsed().as_secs_f32() > limit
+        {
+            return Err(format!("--timeout: the run took longer than {limit} s (frame {})", world.time.frame));
         }
         // Events for the frame about to run (frame numbers start at 1, like time.frame).
         let frame = world.time.frame + 1;
@@ -593,12 +594,12 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
         world.debug.record_frame(dt);
         let gpu_name = renderer.info().name.clone();
         draw_debug_overlay(&mut world, &gpu_name, renderer.last_stats());
-        if let Some(n) = app.args.screenshot_every {
-            if world.time.frame % n == 0 {
-                let path = numbered(&shots_base, world.time.frame);
-                renderer.screenshot(&world)?.save_png(&path)?;
-                log::info!("screenshot saved: {}", path.display());
-            }
+        if let Some(n) = app.args.screenshot_every
+            && world.time.frame.is_multiple_of(n)
+        {
+            let path = numbered(&shots_base, world.time.frame);
+            renderer.screenshot(&world)?.save_png(&path)?;
+            log::info!("screenshot saved: {}", path.display());
         }
         if world.quit_requested() {
             break;
@@ -931,10 +932,10 @@ impl<G: Game> ApplicationHandler for Runner<G> {
     }
 
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if let DeviceEvent::MouseMotion { delta } = event {
-            if self.cursor_locked {
-                self.world.input.mouse_motion(spark_core::Vec2::new(delta.0 as f32, delta.1 as f32));
-            }
+        if let DeviceEvent::MouseMotion { delta } = event
+            && self.cursor_locked
+        {
+            self.world.input.mouse_motion(spark_core::Vec2::new(delta.0 as f32, delta.1 as f32));
         }
     }
 

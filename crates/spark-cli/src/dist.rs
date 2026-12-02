@@ -135,13 +135,11 @@ impl Stage {
                     let target = out_root.join(name);
                     // Only what this build put there can be in the way.
                     let _ = std::fs::rename(&target, self.dir.join(name));
-                    if *had {
-                        if let Err(e) = std::fs::rename(old.join(name), &target) {
-                            // Never delete the only copy: leave the folder behind and say where it is.
-                            let kept = out_root.join(format!("{name}.previous"));
-                            let _ = std::fs::rename(old.join(name), &kept);
-                            eprintln!("spark build: cannot put '{}' back ({e}); it is '{}'", target.display(), kept.display());
-                        }
+                    if *had && let Err(e) = std::fs::rename(old.join(name), &target) {
+                        // Never delete the only copy: leave the folder behind and say where it is.
+                        let kept = out_root.join(format!("{name}.previous"));
+                        let _ = std::fs::rename(old.join(name), &kept);
+                        eprintln!("spark build: cannot put '{}' back ({e}); it is '{}'", target.display(), kept.display());
                     }
                 }
                 return Err(format!("cannot replace '{}': {e} (is the game still running?)", target.display()));
@@ -278,12 +276,12 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             None
         }
     });
-    if cfg!(windows) {
-        if let Some(img) = &icon {
-            match crate::icon::set_exe_icon(&exe, img) {
-                Ok(with_icon) => exe = with_icon,
-                Err(e) => log.warn(format!("could not set the exe icon: {e}")),
-            }
+    if cfg!(windows)
+        && let Some(img) = &icon
+    {
+        match crate::icon::set_exe_icon(&exe, img) {
+            Ok(with_icon) => exe = with_icon,
+            Err(e) => log.warn(format!("could not set the exe icon: {e}")),
         }
     }
 

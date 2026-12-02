@@ -325,10 +325,10 @@ impl UserData for LuaRender {
         f.add_field_method_set("shader", |lua, _, v: Value| {
             let s = to_shader(&v, "graphics.shader")?;
             with(lua, |w| {
-                if let Some(d) = s.and_then(|s| w.assets.shader(s)) {
-                    if d.kind != ShaderKind::Surface {
-                        return Err(rt(format!("graphics.shader: {} is a post shader; use graphics.post = {{ shader }}", d.name)));
-                    }
+                if let Some(d) = s.and_then(|s| w.assets.shader(s))
+                    && d.kind != ShaderKind::Surface
+                {
+                    return Err(rt(format!("graphics.shader: {} is a post shader; use graphics.post = {{ shader }}", d.name)));
                 }
                 w.render.shader = s;
                 Ok(())

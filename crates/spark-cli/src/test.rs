@@ -335,10 +335,10 @@ fn print_result(r: &TestResult) {
             None => println!("  {}: {}", e.file, indent(&e.message)),
         }
     }
-    if !r.ok {
-        if let Some(s) = &r.step {
-            println!("  at step: {s}");
-        }
+    if !r.ok
+        && let Some(s) = &r.step
+    {
+        println!("  at step: {s}");
     }
     for (snap, lines) in &r.diffs {
         println!("  snapshot '{snap}' changed ({} lines; if intended: spark test --update):", lines.len());

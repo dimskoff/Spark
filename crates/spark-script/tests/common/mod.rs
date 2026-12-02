@@ -26,7 +26,7 @@ struct Builder {
 
 impl Builder {
     fn add(&mut self, bytes: &[u8], component: u32, kind: &str, count: usize, bounds: Option<(Vec<f32>, Vec<f32>)>) -> usize {
-        while self.bin.len() % 4 != 0 {
+        while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
         self.views.push(json!({ "buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len() }));
@@ -86,7 +86,7 @@ pub fn write_test_rig(path: &Path) {
     push_box([0.1, 0.0, -0.1], [0.3, 0.9, 0.1], 1, &mut pos, &mut nrm, &mut jnt, &mut idx); // left leg -> foot.L
     let count = pos.len() / 3;
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for p in pos.chunks_exact(3) {
+    for p in pos.as_chunks::<3>().0 {
         for k in 0..3 {
             lo[k] = lo[k].min(p[k]);
             hi[k] = hi[k].max(p[k]);
@@ -171,7 +171,7 @@ pub fn write_test_rig(path: &Path) {
     });
 
     let mut json_bytes = serde_json::to_vec(&doc).unwrap();
-    while json_bytes.len() % 4 != 0 {
+    while !json_bytes.len().is_multiple_of(4) {
         json_bytes.push(b' ');
     }
     let mut bin = b.bin;

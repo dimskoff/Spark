@@ -395,12 +395,11 @@ fn make_meta(lua: &Lua, module: Table, members: Rc<HashSet<String>>) -> LuaResul
     meta.set(
         "__newindex",
         lua.create_function(move |_, (this, key, value): (Table, Value, Value)| -> LuaResult<()> {
-            if let Value::String(name) = &key {
-                if members.contains(&*name.to_str()?) {
-                    if let Value::UserData(ud) = this.raw_get::<Value>("object")? {
-                        return ud.set(key, value);
-                    }
-                }
+            if let Value::String(name) = &key
+                && members.contains(&*name.to_str()?)
+                && let Value::UserData(ud) = this.raw_get::<Value>("object")?
+            {
+                return ud.set(key, value);
             }
             this.raw_set(key, value)
         })?,

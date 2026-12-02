@@ -56,10 +56,10 @@ impl KiraBackend {
     fn load(&mut self, path: &Path) -> Option<StaticSoundData> {
         // A changed file (edited while the game runs) is decoded again; packed games have no mtime.
         let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        if let Some((t, data)) = self.cache.get(path) {
-            if *t == mtime {
-                return data.clone();
-            }
+        if let Some((t, data)) = self.cache.get(path)
+            && *t == mtime
+        {
+            return data.clone();
         }
         if self.cache.len() >= MAX_CACHED_SOUNDS {
             // Bound memory: flush the whole cache (rare; playing sounds keep their own data).

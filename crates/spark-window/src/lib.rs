@@ -15,15 +15,13 @@ pub fn handle_input_event(input: &mut Input, event: &WindowEvent) -> bool {
     match event {
         WindowEvent::KeyboardInput { event, .. } => {
             let pressed = event.state == ElementState::Pressed;
-            if let PhysicalKey::Code(code) = event.physical_key {
-                if let Some(key) = map_key(code) {
-                    input.key_event(key, pressed);
-                }
+            if let PhysicalKey::Code(code) = event.physical_key
+                && let Some(key) = map_key(code)
+            {
+                input.key_event(key, pressed);
             }
-            if pressed {
-                if let Some(text) = &event.text {
-                    input.text_event(text);
-                }
+            if pressed && let Some(text) = &event.text {
+                input.text_event(text);
             }
             true
         }

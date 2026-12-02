@@ -267,11 +267,10 @@ impl SceneFile {
             }
         }
         for (i, n) in self.nodes.iter().enumerate() {
-            if let Some(p) = &n.parent {
-                if !earliest.contains_key(p) {
-                    issues
-                        .push(StructureIssue { index: i, error: StructureError::DanglingParent { node: n.id.clone(), parent: p.clone() } });
-                }
+            if let Some(p) = &n.parent
+                && !earliest.contains_key(p)
+            {
+                issues.push(StructureIssue { index: i, error: StructureError::DanglingParent { node: n.id.clone(), parent: p.clone() } });
             }
         }
         for (i, n) in self.nodes.iter().enumerate() {
@@ -708,13 +707,13 @@ fn node_doc(n: &FileNode, warnings: &mut Vec<String>) -> Result<NodeDoc, Instant
     d.body = o.body;
     d.light = o.light;
     d.camera = o.camera;
-    if let Some(s) = &d.script {
-        if s.path.trim().is_empty() {
-            return Err(fail(
-                "script",
-                ComponentError::Invalid(ReflectError::WrongType { path: "path".into(), expected: "a file path", got: "empty string" }),
-            ));
-        }
+    if let Some(s) = &d.script
+        && s.path.trim().is_empty()
+    {
+        return Err(fail(
+            "script",
+            ComponentError::Invalid(ReflectError::WrongType { path: "path".into(), expected: "a file path", got: "empty string" }),
+        ));
     }
     if !n.tags.is_empty() {
         let mut probe = Object::empty();

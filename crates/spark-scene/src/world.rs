@@ -118,10 +118,10 @@ fn rename_taken(file: &mut SceneFile, world: &mut World) -> usize {
         if let Some(new) = n.parent.as_ref().and_then(|p| renamed.get(p)) {
             n.parent = Some(new.clone());
         }
-        if let Some(m) = &mut n.member {
-            if let Some(new) = renamed.get(&m.instance) {
-                m.instance = new.clone();
-            }
+        if let Some(m) = &mut n.member
+            && let Some(new) = renamed.get(&m.instance)
+        {
+            m.instance = new.clone();
         }
     }
     renamed.len()

@@ -61,10 +61,12 @@ impl Branding {
 
     fn textures(&mut self, assets: &mut Assets) -> (TextureId, TextureId) {
         let generation = assets.generation();
-        if let Some((g, splash, badge)) = self.textures {
-            if g == generation && assets.texture(splash).is_some() && assets.texture(badge).is_some() {
-                return (splash, badge);
-            }
+        if let Some((g, splash, badge)) = self.textures
+            && g == generation
+            && assets.texture(splash).is_some()
+            && assets.texture(badge).is_some()
+        {
+            return (splash, badge);
         }
         let splash = assets.add_texture(decode(SPLASH_PNG));
         let badge = assets.add_texture(decode(BADGE_PNG));

@@ -309,7 +309,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             // Accepts {x1, y1, x2, y2, ...} or {{x, y}, {x, y}, ...}.
             let values: Vec<Value> = points.sequence_values::<Value>().collect::<LuaResult<_>>()?;
             let pts: Vec<Vec2> = if values.first().is_some_and(|v| matches!(v, Value::Number(_) | Value::Integer(_))) {
-                if values.len() % 2 != 0 {
+                if !values.len().is_multiple_of(2) {
                     return Err(rt(format!("{what}: flat point list needs an even count (x1, y1, x2, y2, ...)")));
                 }
                 values.chunks(2).map(|p| Ok(Vec2::new(to_num(&p[0], what)?, to_num(&p[1], what)?))).collect::<LuaResult<_>>()?

@@ -249,10 +249,10 @@ impl Writer {
             p.iter().filter(|(_, v)| !nested(v) && *v != Value::None).map(|(k, v)| format!("{} = {}", key(k), generic(v))).collect();
         self.table(&format!("[{path}]"), &lines);
         for (k, v) in p {
-            if let Value::Map(m) = v {
-                if nested(v) {
-                    self.generic_table(&format!("{path}.{}", key(k)), m);
-                }
+            if let Value::Map(m) = v
+                && nested(v)
+            {
+                self.generic_table(&format!("{path}.{}", key(k)), m);
             }
         }
     }

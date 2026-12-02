@@ -361,20 +361,20 @@ pub fn read_string(path: &Path) -> Result<String, String> {
 
 /// True if the file exists in the pack or on disk.
 pub fn is_file(path: &Path) -> bool {
-    if let Some(m) = MOUNTED.get() {
-        if pack_name(m, path).is_some_and(|n| m.pack.contains(&n)) {
-            return true;
-        }
+    if let Some(m) = MOUNTED.get()
+        && pack_name(m, path).is_some_and(|n| m.pack.contains(&n))
+    {
+        return true;
     }
     path.is_file()
 }
 
 /// Modification time on disk; `None` for packed files (they never change, so no hot reload).
 pub fn modified(path: &Path) -> Option<SystemTime> {
-    if let Some(m) = MOUNTED.get() {
-        if pack_name(m, path).is_some_and(|n| m.pack.contains(&n)) {
-            return None;
-        }
+    if let Some(m) = MOUNTED.get()
+        && pack_name(m, path).is_some_and(|n| m.pack.contains(&n))
+    {
+        return None;
     }
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }

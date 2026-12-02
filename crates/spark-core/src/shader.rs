@@ -172,12 +172,12 @@ fn defines_fn(code: &str, name: &str) -> bool {
     while let Some(i) = rest.find("fn") {
         let before_ok = i == 0 || !rest.as_bytes()[i - 1].is_ascii_alphanumeric() && rest.as_bytes()[i - 1] != b'_';
         let after = rest[i + 2..].trim_start();
-        if before_ok && rest[i + 2..].starts_with(char::is_whitespace) {
-            if let Some(tail) = after.strip_prefix(name) {
-                if tail.trim_start().starts_with('(') {
-                    return true;
-                }
-            }
+        if before_ok
+            && rest[i + 2..].starts_with(char::is_whitespace)
+            && let Some(tail) = after.strip_prefix(name)
+            && tail.trim_start().starts_with('(')
+        {
+            return true;
         }
         rest = &rest[i + 2..];
     }

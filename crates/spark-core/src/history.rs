@@ -110,12 +110,12 @@ impl History {
         let forward = applied.resolved.unwrap_or(cmd);
         let key = merge_key(&forward);
         let state = self.new_state();
-        if let (false, Some(k), Some(last)) = (self.sealed, &key, self.undo.last_mut()) {
-            if last.merge_key.as_ref() == Some(k) {
-                last.forward = forward; // keeps the first inverse: undo goes back to before the drag
-                last.state = state;
-                return;
-            }
+        if let (false, Some(k), Some(last)) = (self.sealed, &key, self.undo.last_mut())
+            && last.merge_key.as_ref() == Some(k)
+        {
+            last.forward = forward; // keeps the first inverse: undo goes back to before the drag
+            last.state = state;
+            return;
         }
         self.sealed = false;
         let label = forward.label();

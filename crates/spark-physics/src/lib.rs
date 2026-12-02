@@ -456,7 +456,7 @@ fn auto_collider(world: &World, o: &Object, kind: BodyKind, s: Vec3) -> Collider
             let built = if kind == BodyKind::Dynamic {
                 ColliderBuilder::convex_hull(&points)
             } else {
-                let tris: Vec<[u32; 3]> = mesh.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+                let tris: Vec<[u32; 3]> = mesh.indices.as_chunks::<3>().0.iter().map(|t| [t[0], t[1], t[2]]).collect();
                 ColliderBuilder::trimesh(points, tris).ok()
             };
             match built {

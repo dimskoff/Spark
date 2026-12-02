@@ -149,16 +149,16 @@ impl Devtools {
                 paused: self.paused,
             }));
         }
-        if let Some(every) = self.scene_every {
-            if due(self.last_scene, every) {
-                self.last_scene = Some(now);
-                give_node_ids(world);
-                match SceneSnapshot::from_engine_json(world.time.frame, &world.scene.dump_json()) {
-                    Ok(scene) => {
-                        self.link.send(GameMessage::Scene(scene));
-                    }
-                    Err(e) => log::warn!("devtools: {e}"),
+        if let Some(every) = self.scene_every
+            && due(self.last_scene, every)
+        {
+            self.last_scene = Some(now);
+            give_node_ids(world);
+            match SceneSnapshot::from_engine_json(world.time.frame, &world.scene.dump_json()) {
+                Ok(scene) => {
+                    self.link.send(GameMessage::Scene(scene));
                 }
+                Err(e) => log::warn!("devtools: {e}"),
             }
         }
     }
@@ -207,10 +207,10 @@ impl CommandHost {
         let mut result = world.apply(&cmd);
         if matches!(&result, Err(e) if e.code() == "wrong_type") {
             // JSON has one number type: `5` is an integer, and a float field rejects it. Retry with floats.
-            if let Some(widened) = widen_ints(&cmd) {
-                if let Ok(a) = world.apply(&widened) {
-                    result = Ok(a);
-                }
+            if let Some(widened) = widen_ints(&cmd)
+                && let Ok(a) = world.apply(&widened)
+            {
+                result = Ok(a);
             }
         }
         match result {
@@ -228,10 +228,10 @@ impl CommandHost {
 
     /// The JSON of a command; with `exact` (inverses), commands whose exact form matters become a token.
     fn encode(&mut self, cmd: &Command, exact: bool) -> serde_json::Value {
-        if !(exact && needs_token(cmd)) {
-            if let Ok(j) = command_to_json(cmd) {
-                return j;
-            }
+        if !(exact && needs_token(cmd))
+            && let Ok(j) = command_to_json(cmd)
+        {
+            return j;
         }
         let token = self.next_token;
         self.next_token += 1;

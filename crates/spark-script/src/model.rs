@@ -114,10 +114,10 @@ fn paint(w: &mut World, id: ObjectId, m: Material, depth: u32) {
     if depth > 64 {
         return;
     }
-    if let Some(o) = w.scene.get_mut(id) {
-        if o.mesh.is_some() {
-            o.material = m;
-        }
+    if let Some(o) = w.scene.get_mut(id)
+        && o.mesh.is_some()
+    {
+        o.material = m;
     }
     for c in w.scene.children(id) {
         paint(w, c, m, depth + 1);

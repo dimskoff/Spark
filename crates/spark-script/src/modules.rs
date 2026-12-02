@@ -242,10 +242,8 @@ pub(crate) fn reload(lua: &Lua, path: &std::path::Path, call_hook: bool) -> LuaR
             proxy.raw_set("__newindex", o.clone())?;
             n.set_metatable(Some(proxy))?;
             o.set_metatable(n_meta)?;
-            if call_hook {
-                if let Some(hook) = o.raw_get::<Option<mlua::Function>>("on_reload")? {
-                    hook.call::<()>(snapshot.clone()).map_err(|e| e.context(format!("in on_reload() of {rel}")))?;
-                }
+            if call_hook && let Some(hook) = o.raw_get::<Option<mlua::Function>>("on_reload")? {
+                hook.call::<()>(snapshot.clone()).map_err(|e| e.context(format!("in on_reload() of {rel}")))?;
             }
             Ok(Reload::InPlace(Some(snapshot)))
         }

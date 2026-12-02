@@ -78,17 +78,17 @@ impl ParsedError {
                 out.context.push(line.trim_start_matches("in ").trim_end_matches(':').to_string());
                 continue;
             }
-            if out.file.is_none() {
-                if let Some((start, end, file, n)) = find_location(line) {
-                    out.file = Some(file);
-                    out.line = Some(n);
-                    let before = clean(line[..start].trim().trim_end_matches(['[', '"', '\'', '(', '@', '<']));
-                    let after = line[end..].trim();
-                    let joined =
-                        if before.is_empty() || before.starts_with("[string") { after.to_string() } else { format!("{before} {after}") };
-                    message.push(joined.trim().to_string());
-                    continue;
-                }
+            if out.file.is_none()
+                && let Some((start, end, file, n)) = find_location(line)
+            {
+                out.file = Some(file);
+                out.line = Some(n);
+                let before = clean(line[..start].trim().trim_end_matches(['[', '"', '\'', '(', '@', '<']));
+                let after = line[end..].trim();
+                let joined =
+                    if before.is_empty() || before.starts_with("[string") { after.to_string() } else { format!("{before} {after}") };
+                message.push(joined.trim().to_string());
+                continue;
             }
             message.push(line.to_string());
         }
@@ -116,10 +116,11 @@ impl ParsedError {
             }
         }
         // The first frame repeats the location shown on top.
-        if let (Some(f), Some(n)) = (&out.file, out.line) {
-            if out.stack.first().is_some_and(|(a, _)| *a == format!("{f}:{n}")) && out.stack.len() == 1 {
-                out.stack.clear();
-            }
+        if let (Some(f), Some(n)) = (&out.file, out.line)
+            && out.stack.first().is_some_and(|(a, _)| *a == format!("{f}:{n}"))
+            && out.stack.len() == 1
+        {
+            out.stack.clear();
         }
         out
     }
