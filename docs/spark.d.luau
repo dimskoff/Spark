@@ -79,6 +79,9 @@ type BodySpec = {
     -- 0 = no bounce, 1 = perfectly elastic.
     -- Default 0.
     bounciness: number?,
+    -- Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless
+    -- `Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names.
+    layer: string?,
     -- Sensors detect overlaps (collision events) but don't push anything.
     -- Default false.
     sensor: boolean?,
@@ -211,6 +214,22 @@ type LodLevel = { number | Mesh }
 
 type Hit = { object: Object, point: vector, normal: vector, distance: number }
 type CollisionInfo = { speed: number, sensor: boolean }
+-- What a physics query looks at: `layers` = only these, `sensors` = sensors too.
+type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean? }
+type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }
+-- A sphere radius, a box size or a shape with its keys.
+type QueryShape = number | vector | { shape: string, size: vector?, radius: number?, height: number? }
+type JointOptions = {
+    type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?,
+    anchor: (vector | Object)?,
+    axis: vector?,
+    limits: { number }?,
+    motor: { speed: number, force: number? }?,
+    length: number?,
+    stiffness: number?,
+    damping: number?,
+    collide: boolean?,
+}
 type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
 type TweenOptions = {
     ease: Ease?,
@@ -339,6 +358,12 @@ declare extern type Tween with
     function cancel(self): ()
 end
 
+declare extern type Joint with
+    alive: boolean
+    function remove(self): boolean
+    function set_motor(self, speed: number?, force: number?): ()
+end
+
 declare extern type Sound with
     playing: boolean
     function stop(self, fade: number?): ()
@@ -464,6 +489,9 @@ declare extern type Object with
     -- Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
     -- Greater than 0.
     mass: number
+    -- Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless
+    -- `Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names.
+    layer: string
     -- Sensors detect overlaps (collision events) but don't push anything.
     -- Default false.
     sensor: boolean
@@ -714,8 +742,13 @@ declare function tween(target: any, goals: { [string]: any }, seconds: number, e
 declare physics: {
     gravity: vector,
     enabled: boolean,
+    layers_collide: (a: string, b: string, collide: boolean?) -> boolean,
+    raycast_all: (origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> { Hit },
+    overlap: (shape: QueryShape, position: vector | Object, opts: ShapeQueryOptions?) -> { Object },
+    sweep: (shape: QueryShape, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions?) -> Hit?,
+    joint: (a: Object, b: Object, opts: JointOptions?) -> Joint,
 }
-declare function raycast(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?): Hit?
+declare function raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?): Hit?
 declare function pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?): Hit?
 
 -- ===================================================================== sound

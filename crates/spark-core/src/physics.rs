@@ -1,6 +1,8 @@
 //! Physics data. The simulation itself lives in a backend (`spark-physics`, rapier) so the core stays
 //! dependency-free. Without a backend bodies simply don't move.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use glam::{Quat, Vec3};
 use spark_reflect::{Reflect, ReflectEnum};
 
@@ -102,6 +104,10 @@ pub struct Body {
     /// 0 = no bounce, 1 = perfectly elastic.
     #[reflect(step = 0.01)]
     pub bounciness: f32,
+    /// Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless
+    /// [`Physics::set_layers_collide`] says otherwise; queries can look at some layers only. At most 32 names.
+    #[reflect(lua = "layer")]
+    pub layer: String,
     /// Sensors detect overlaps (collision events) but don't push anything.
     #[reflect(lua = "sensor")]
     pub sensor: bool,
@@ -147,6 +153,7 @@ impl Body {
             mass: None,
             friction: 0.5,
             bounciness: 0.0,
+            layer: String::new(),
             sensor: false,
             lock_rotation: false,
             gravity_scale: 1.0,
@@ -201,6 +208,75 @@ pub struct RayHit {
     pub distance: f32,
 }
 
+/// What a query (ray, overlap, sweep) looks at.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QueryOptions {
+    /// Skips this object's body.
+    pub ignore: Option<ObjectId>,
+    /// Only bodies of these layers (empty = all).
+    pub layers: Vec<String>,
+    /// Sensors too (they are skipped otherwise).
+    pub sensors: bool,
+}
+
+/// How a joint lets its two bodies move. Axes and limits are those of the frames of the [`Joint`] (the free axis is X).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JointKind {
+    /// Glued together.
+    Fixed,
+    /// Turns around one axis (doors, wheels). Limits in radians.
+    Hinge { limits: Option<[f32; 2]> },
+    /// Slides along one axis (pistons, drawers). Limits in meters.
+    Slider { limits: Option<[f32; 2]> },
+    /// Turns freely around the anchor (chains, ragdolls).
+    Ball,
+    /// The anchors are never further apart than this.
+    Rope { length: f32 },
+    /// Pulls the anchors to a distance.
+    Spring { length: f32, stiffness: f32, damping: f32 },
+}
+
+/// Drives the free axis of a hinge (rad/s) or slider (m/s).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointMotor {
+    pub speed: f32,
+    /// Strongest torque (N m) or force (N) it may use.
+    pub force: f32,
+}
+
+/// Connects the bodies of two objects. Frames are relative to the object (position in meters, not scaled).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Joint {
+    pub a: ObjectId,
+    pub b: ObjectId,
+    pub kind: JointKind,
+    pub frame_a: (Vec3, Quat),
+    pub frame_b: (Vec3, Quat),
+    pub motor: Option<JointMotor>,
+    /// The two bodies still collide with each other.
+    pub collide: bool,
+}
+
+impl Joint {
+    /// A joint at a point of the world, with the bodies where they are now. `axis` is the free axis (world space).
+    pub fn at(world: &World, a: ObjectId, b: ObjectId, kind: JointKind, anchor: Vec3, axis: Vec3) -> Result<Self, String> {
+        let turn = Quat::from_rotation_arc(Vec3::X, axis.normalize_or(Vec3::X));
+        let frame = |id: ObjectId| -> Result<(Vec3, Quat), String> {
+            let o = world.scene.get(id).ok_or("joint: object does not exist")?;
+            if o.body.is_none() {
+                return Err("joint: both objects need a body".into());
+            }
+            let (_, rot, pos) = world.scene.world_matrix(id).to_scale_rotation_translation();
+            let inv = rot.inverse();
+            Ok((inv * (anchor - pos), (inv * turn).normalize()))
+        };
+        if a == b {
+            return Err("joint: an object cannot be joined to itself".into());
+        }
+        Ok(Self { a, b, kind, frame_a: frame(a)?, frame_b: frame(b)?, motor: None, collide: false })
+    }
+}
+
 /// A physics engine plugged into the world (see `spark-physics`).
 pub trait PhysicsBackend {
     /// Syncs bodies from the scene, simulates `dt` seconds, writes transforms/velocities back and
@@ -208,6 +284,22 @@ pub trait PhysicsBackend {
     fn step(&mut self, world: &mut World, dt: f32);
     /// Casts a ray against the state of the last step. `dir` doesn't need to be normalized.
     fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32, ignore: Option<ObjectId>) -> Option<RayHit>;
+    /// [`PhysicsBackend::raycast`] with options.
+    fn raycast_with(&self, origin: Vec3, dir: Vec3, max_distance: f32, opts: &QueryOptions) -> Option<RayHit> {
+        self.raycast(origin, dir, max_distance, opts.ignore)
+    }
+    /// Every body a ray goes through, nearest first.
+    fn raycast_all(&self, _origin: Vec3, _dir: Vec3, _max_distance: f32, _opts: &QueryOptions) -> Vec<RayHit> {
+        Vec::new()
+    }
+    /// The objects whose colliders touch a shape.
+    fn overlap(&self, _shape: Shape, _position: Vec3, _rotation: Quat, _opts: &QueryOptions) -> Vec<ObjectId> {
+        Vec::new()
+    }
+    /// Moves a shape along a line until it touches something.
+    fn sweep(&self, _shape: Shape, _from: Vec3, _rotation: Quat, _dir: Vec3, _max_distance: f32, _opts: &QueryOptions) -> Option<RayHit> {
+        None
+    }
     /// Drops every body (scene reset / hot reload).
     fn clear(&mut self);
     /// Collide-and-slide for the body of `id` placed at `position` / `rotation` (world space).
@@ -233,12 +325,25 @@ pub struct Physics {
     pub enabled: bool,
     /// Collisions from the steps of the current frame. Cleared at the start of every frame.
     pub events: Vec<Collision>,
+    /// Joints by number; joints of destroyed objects are removed at the next step.
+    joints: BTreeMap<u64, Joint>,
+    next_joint: u64,
+    /// Pairs of layers (sorted names) that do not collide.
+    ignored: BTreeSet<(String, String)>,
     backend: Option<Box<dyn PhysicsBackend>>,
 }
 
 impl Default for Physics {
     fn default() -> Self {
-        Self { gravity: Vec3::new(0.0, -9.81, 0.0), enabled: true, events: Vec::new(), backend: None }
+        Self {
+            gravity: Vec3::new(0.0, -9.81, 0.0),
+            enabled: true,
+            events: Vec::new(),
+            joints: BTreeMap::new(),
+            next_joint: 0,
+            ignored: BTreeSet::new(),
+            backend: None,
+        }
     }
 }
 
@@ -267,18 +372,92 @@ impl Physics {
         self.backend.as_ref()?.raycast(origin, dir, max_distance, ignore)
     }
 
+    /// First body hit by the ray, with options.
+    pub fn raycast_with(&self, origin: Vec3, dir: Vec3, max_distance: f32, opts: &QueryOptions) -> Option<RayHit> {
+        self.backend.as_ref()?.raycast_with(origin, dir, max_distance, opts)
+    }
+
+    /// Every body the ray goes through, nearest first.
+    pub fn raycast_all(&self, origin: Vec3, dir: Vec3, max_distance: f32, opts: &QueryOptions) -> Vec<RayHit> {
+        self.backend.as_ref().map(|b| b.raycast_all(origin, dir, max_distance, opts)).unwrap_or_default()
+    }
+
+    /// The objects whose colliders touch the shape (state of the last physics step), in object order.
+    pub fn overlap(&self, shape: Shape, position: Vec3, rotation: Quat, opts: &QueryOptions) -> Vec<ObjectId> {
+        self.backend.as_ref().map(|b| b.overlap(shape, position, rotation, opts)).unwrap_or_default()
+    }
+
+    /// Moves the shape from `from` along `dir` until it touches a body: the hit point, its normal and how far it went.
+    pub fn sweep(&self, shape: Shape, from: Vec3, rotation: Quat, dir: Vec3, max_distance: f32, opts: &QueryOptions) -> Option<RayHit> {
+        self.backend.as_ref()?.sweep(shape, from, rotation, dir, max_distance, opts)
+    }
+
+    /// Adds a joint; the number stays valid until it is removed (or one of its objects is destroyed).
+    pub fn add_joint(&mut self, joint: Joint) -> u64 {
+        self.next_joint += 1;
+        self.joints.insert(self.next_joint, joint);
+        self.next_joint
+    }
+
+    pub fn joint(&self, id: u64) -> Option<&Joint> {
+        self.joints.get(&id)
+    }
+
+    pub fn joint_mut(&mut self, id: u64) -> Option<&mut Joint> {
+        self.joints.get_mut(&id)
+    }
+
+    pub fn remove_joint(&mut self, id: u64) -> bool {
+        self.joints.remove(&id).is_some()
+    }
+
+    pub fn joints(&self) -> impl Iterator<Item = (u64, &Joint)> {
+        self.joints.iter().map(|(id, j)| (*id, j))
+    }
+
+    /// Whether bodies of two layers collide (they do by default).
+    pub fn set_layers_collide(&mut self, a: &str, b: &str, collide: bool) {
+        let pair = layer_pair(a, b);
+        if collide {
+            self.ignored.remove(&pair);
+        } else {
+            self.ignored.insert(pair);
+        }
+    }
+
+    pub fn layers_collide(&self, a: &str, b: &str) -> bool {
+        !self.ignored.contains(&layer_pair(a, b))
+    }
+
+    /// The pairs of layers that do not collide.
+    pub fn ignored_layers(&self) -> &BTreeSet<(String, String)> {
+        &self.ignored
+    }
+
     /// Character-controller movement for a (kinematic) body: how far it can really move by `desired`.
     pub fn move_character(&self, id: ObjectId, position: Vec3, rotation: Quat, desired: Vec3, dt: f32) -> Option<CharacterMove> {
         self.backend.as_ref()?.move_character(id, position, rotation, desired, dt)
     }
 
-    /// Drops every simulated body (keeps settings).
+    /// Drops every simulated body, joint and layer rule (keeps gravity and `enabled`).
     pub fn clear(&mut self) {
         self.events.clear();
+        self.joints.clear();
+        self.ignored.clear();
         if let Some(b) = self.backend.as_mut() {
             b.clear();
         }
     }
+}
+
+/// The name of a layer (empty = `"default"`).
+pub fn layer_name(layer: &str) -> &str {
+    if layer.is_empty() { "default" } else { layer }
+}
+
+fn layer_pair(a: &str, b: &str) -> (String, String) {
+    let (a, b) = (layer_name(a).to_string(), layer_name(b).to_string());
+    if a <= b { (a, b) } else { (b, a) }
 }
 
 /// Runs one physics step of `dt` seconds (no-op without a backend or when disabled).

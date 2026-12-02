@@ -480,8 +480,7 @@ fn material_maps_are_sampled_as_they_are() {
 #[test]
 fn cascades_cover_the_view_and_do_not_crawl() {
     use crate::lighting::sun_cascades;
-    let mut cam = spark_core::Camera::default();
-    cam.position = Vec3::new(3.0, 5.0, -2.0);
+    let mut cam = spark_core::Camera { position: Vec3::new(3.0, 5.0, -2.0), ..Default::default() };
     cam.look_at(Vec3::new(20.0, 0.0, 30.0));
     let sun = Vec3::new(-0.4, -1.0, -0.3);
     let c = sun_cascades(&cam, 16.0 / 9.0, sun, 150.0, 1024, 4);

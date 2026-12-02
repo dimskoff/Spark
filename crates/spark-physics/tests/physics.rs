@@ -1,4 +1,6 @@
-use spark_core::{Body, Game, Material, MeshData, Vec3, World, run_frame};
+use spark_core::{
+    Body, Game, Joint, JointKind, JointMotor, Material, MeshData, ObjectId, Quat, QueryOptions, Shape, Vec3, World, run_frame,
+};
 use spark_physics::RapierBackend;
 
 struct Nothing;
@@ -98,4 +100,143 @@ fn sensor_reports_overlap() {
     }
     assert!(entered && left, "fell through the sensor: entered={entered} left={left}");
     assert!((world.scene[id].transform.position.y - 0.5).abs() < 0.05);
+}
+
+fn ball_at(world: &mut World, at: Vec3, body: Body) -> ObjectId {
+    let mesh = world.add_mesh(MeshData::sphere(0.5, 12));
+    let id = world.spawn(mesh, Material::default());
+    world.scene[id].transform.position = at;
+    world.scene[id].body = Some(body);
+    id
+}
+
+fn only(layer: &str) -> QueryOptions {
+    QueryOptions { layers: vec![layer.into()], ..Default::default() }
+}
+
+#[test]
+fn layers_decide_what_collides() {
+    let mut world = setup();
+    world.physics.set_layers_collide("ghost", "default", false);
+    let ghost = ball_at(&mut world, Vec3::new(0.0, 2.0, 0.0), Body { layer: "ghost".into(), ..Body::dynamic() });
+    let solid = ball_at(&mut world, Vec3::new(3.0, 2.0, 0.0), Body::dynamic());
+    run(&mut world, 1.5);
+    assert!(world.scene[ghost].transform.position.y < -1.0, "falls through the ground");
+    assert!((world.scene[solid].transform.position.y - 0.5).abs() < 0.05, "lands");
+
+    // Turned back on while it lies on the ground: a sleeping body notices.
+    run(&mut world, 3.0);
+    world.physics.set_layers_collide("default", "default", false);
+    run(&mut world, 1.0);
+    assert!(world.scene[solid].transform.position.y < -1.0, "the ground is gone for it");
+}
+
+#[test]
+fn queries_see_layers_sensors_and_everything_on_the_way() {
+    let mut world = setup();
+    let near = ball_at(&mut world, Vec3::new(0.0, 5.0, 0.0), Body { layer: "a".into(), ..Body::fixed() });
+    let far = ball_at(&mut world, Vec3::new(0.0, 3.0, 0.0), Body { layer: "b".into(), ..Body::fixed() });
+    let sensor = ball_at(&mut world, Vec3::new(0.0, 7.0, 0.0), Body { sensor: true, ..Body::fixed() });
+    run(&mut world, 1.0 / 60.0);
+    let (from, down) = (Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y);
+    let p = &world.physics;
+    assert_eq!(p.raycast_with(from, down, 100.0, &QueryOptions::default()).unwrap().object, near);
+    assert_eq!(p.raycast_with(from, down, 100.0, &only("b")).unwrap().object, far);
+    assert!(p.raycast_with(from, down, 100.0, &only("nobody")).is_none());
+    let with_sensors = QueryOptions { sensors: true, ..Default::default() };
+    assert_eq!(p.raycast_with(from, down, 100.0, &with_sensors).unwrap().object, sensor);
+    let all: Vec<ObjectId> = p.raycast_all(from, down, 100.0, &QueryOptions::default()).iter().map(|h| h.object).collect();
+    assert_eq!(all[..2], [near, far]);
+    assert_eq!(all.len(), 3, "and the ground");
+
+    let sphere = Shape::Sphere { radius: 0.6 };
+    assert_eq!(p.overlap(sphere, Vec3::new(0.0, 4.0, 0.0), Quat::IDENTITY, &QueryOptions::default()), [near, far]);
+    assert_eq!(p.overlap(sphere, Vec3::new(0.0, 4.0, 0.0), Quat::IDENTITY, &only("a")), [near]);
+    assert!(p.overlap(sphere, Vec3::new(9.0, 4.0, 0.0), Quat::IDENTITY, &QueryOptions::default()).is_empty());
+
+    let hit = p.sweep(Shape::Sphere { radius: 0.25 }, from, Quat::IDENTITY, down, 100.0, &QueryOptions::default()).expect("hit");
+    assert_eq!(hit.object, near);
+    assert!((hit.distance - 4.25).abs() < 0.02, "{hit:?}");
+    assert!(hit.point.distance(Vec3::new(0.0, 5.5, 0.0)) < 0.02 && hit.normal.y > 0.99, "{hit:?}");
+    // A thick sweep beside a thin ray.
+    let side = Vec3::new(0.6, 10.0, 0.0);
+    assert_ne!(p.raycast(side, down, 100.0, None).unwrap().object, near);
+    let thick = p.sweep(Shape::Sphere { radius: 0.25 }, side, Quat::IDENTITY, down, 100.0, &QueryOptions::default());
+    assert_eq!(thick.unwrap().object, near);
+}
+
+#[test]
+fn joints_hold_limit_and_drive() {
+    let mut world = setup();
+    let free = || Body { gravity_scale: 0.0, ..Body::dynamic() };
+    // A rope: the ball hangs at its length.
+    let hook = ball_at(&mut world, Vec3::new(0.0, 10.0, 0.0), Body::fixed());
+    let weight = ball_at(&mut world, Vec3::new(0.0, 8.5, 0.0), Body::dynamic());
+    let mut rope = Joint::at(&world, hook, weight, JointKind::Rope { length: 3.0 }, Vec3::ZERO, Vec3::Y).unwrap();
+    rope.frame_a.0 = Vec3::ZERO;
+    rope.frame_b.0 = Vec3::ZERO;
+    let rope = world.physics.add_joint(rope);
+    // A slider with a limit, pushed by its motor.
+    let base = ball_at(&mut world, Vec3::new(5.0, 4.0, 0.0), Body::fixed());
+    let cart = ball_at(&mut world, Vec3::new(5.0, 6.0, 0.0), free());
+    let mut slider =
+        Joint::at(&world, base, cart, JointKind::Slider { limits: Some([-1.0, 1.5]) }, Vec3::new(5.0, 6.0, 0.0), Vec3::X).unwrap();
+    slider.motor = Some(JointMotor { speed: 2.0, force: 1000.0 });
+    let slider = world.physics.add_joint(slider);
+    // A hinge with a motor.
+    let post = ball_at(&mut world, Vec3::new(-5.0, 4.0, 0.0), Body::fixed());
+    let wheel = ball_at(&mut world, Vec3::new(-5.0, 6.0, 0.0), free());
+    let mut hinge = Joint::at(&world, post, wheel, JointKind::Hinge { limits: None }, Vec3::new(-5.0, 6.0, 0.0), Vec3::Z).unwrap();
+    hinge.motor = Some(JointMotor { speed: 3.0, force: 1000.0 });
+    world.physics.add_joint(hinge);
+    // Glued: follows its partner.
+    let a = ball_at(&mut world, Vec3::new(0.0, 4.0, 8.0), free());
+    let b = ball_at(&mut world, Vec3::new(1.5, 4.0, 8.0), free());
+    world.scene[a].body.as_mut().unwrap().velocity = Vec3::new(0.0, 0.0, 1.0);
+    let glue = Joint::at(&world, a, b, JointKind::Fixed, Vec3::new(0.0, 4.0, 8.0), Vec3::Y).unwrap();
+    world.physics.add_joint(glue);
+    run(&mut world, 3.0);
+
+    let y = world.scene[weight].transform.position.y;
+    assert!((y - 7.0).abs() < 0.15, "hangs 3 m below, y = {y}");
+    let at = world.scene[cart].transform.position;
+    assert!((at.x - 6.5).abs() < 0.1 && (at.y - 6.0).abs() < 0.1, "stopped by its limit: {at}");
+    let spin = world.scene[wheel].body.as_ref().unwrap().angular_velocity;
+    assert!((spin.z - 3.0).abs() < 0.2, "turns: {spin}");
+    let gap = world.scene[a].transform.position.distance(world.scene[b].transform.position);
+    assert!((gap - 1.5).abs() < 0.05, "glued, {gap}");
+
+    // The motor turns around, the joint goes away with one of its objects.
+    world.physics.joint_mut(slider).unwrap().motor = Some(JointMotor { speed: -2.0, force: 1000.0 });
+    run(&mut world, 3.0);
+    assert!((world.scene[cart].transform.position.x - 4.0).abs() < 0.1, "{}", world.scene[cart].transform.position);
+    assert!(world.physics.remove_joint(rope) && !world.physics.remove_joint(rope));
+    run(&mut world, 2.0);
+    assert!(world.scene[weight].transform.position.y < 1.0, "fell");
+    world.scene.destroy(cart);
+    run(&mut world, 1.0 / 60.0);
+    assert!(world.physics.joint(slider).is_none());
+
+    assert!(Joint::at(&world, a, a, JointKind::Ball, Vec3::ZERO, Vec3::Y).is_err());
+    world.scene[b].body = None;
+    assert!(Joint::at(&world, a, b, JointKind::Ball, Vec3::ZERO, Vec3::Y).is_err());
+    run(&mut world, 0.1);
+    world.physics.clear();
+    assert_eq!(world.physics.joints().count(), 0);
+}
+
+#[test]
+fn a_mirrored_mesh_collides_where_it_is_drawn() {
+    let mut world = World::new();
+    world.physics.set_backend(Box::new(RapierBackend::new()));
+    // A floor on the +X side only, seen from above.
+    let corner = |x: f32, z: f32| spark_core::Vertex { position: [x, 0.0, z], ..Default::default() };
+    let mesh = MeshData::new(vec![corner(1.0, -2.0), corner(1.0, 2.0), corner(5.0, 2.0), corner(5.0, -2.0)], vec![0, 1, 2, 0, 2, 3]);
+    let mesh = world.add_mesh(mesh);
+    let id = world.spawn(mesh, Material::default());
+    world.scene[id].transform.scale.x = -1.0;
+    world.scene[id].body = Some(Body::fixed());
+    run(&mut world, 1.0 / 60.0);
+    let down = |x: f32| world.physics.raycast(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 100.0, None);
+    assert!(down(-3.0).is_some() && down(3.0).is_none());
 }

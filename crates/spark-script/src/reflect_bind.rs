@@ -256,6 +256,20 @@ const ACCESSORS: &[Accessor] = &[
         },
     },
     Accessor {
+        path: "body.layer",
+        get: |lua, o| match o.body.as_ref() {
+            Some(b) => Ok(Value::String(lua.create_string(spark_core::layer_name(&b.layer))?)),
+            None => Ok(Value::Nil),
+        },
+        stage: |v, c| to_str(v, c.what).map(Staged::Str),
+        set: |o, s, what| {
+            if let Staged::Str(layer) = s {
+                body_of(o, what)?.layer = layer;
+            }
+            Ok(())
+        },
+    },
+    Accessor {
         path: "body.sensor",
         get: |_, o| Ok(Value::Boolean(o.body.as_ref().is_some_and(|b| b.sensor))),
         stage: |v, c| flag(v, c).map(Staged::Bool),
@@ -406,6 +420,7 @@ mod tests {
                 "emissive",
                 "alpha_cutoff",
                 "mass",
+                "layer",
                 "sensor",
                 "gravity_scale",
                 "velocity",

@@ -671,10 +671,10 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
 ```
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
-  `{ type, shape, size, radius, height, mass, friction, bounciness, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
+  `{ type, shape, size, radius, height, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
 - `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
 - dynamic = simulated; static = never moves; kinematic = moved by your code (`obj.position`, `obj.y += ...`), pushes dynamic bodies
-- Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`
+- Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`, `layer`
 - Object methods: `obj:add_body(spec?)`, `obj:remove_body()`, `obj:impulse(v)` (instant), `obj:force(v)` (this step), `obj:torque(v)`
 - Setting `obj.position` on a body teleports it.
 - Character controller: `local moved, grounded = obj:move(delta)` moves an object with a (usually kinematic capsule) body by `delta`
@@ -689,8 +689,22 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
   ```
 - Events: `obj:on("collision", fn(other, info))`, `obj:on("collision_end", fn(other, info))`, global `on("collision", fn(a, b, info))`.
   `info.speed` = impact speed, `info.sensor` = true for sensor (trigger) contacts. Sensors detect overlap without pushing.
-- `raycast(origin, dir, max=1000, { ignore = obj })` -> `nil` or `{ object, point, normal, distance }`
-  (hits physics colliders only)
+- `raycast(origin, dir, max=1000, opts?)` -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
+- Query options (`raycast`, `physics.raycast_all`, `physics.overlap`, `physics.sweep`): `ignore = obj`,
+  `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise)
+- `physics.raycast_all(origin, dir, max=1000, opts?)` -> every hit, nearest first
+- `physics.overlap(shape, position, opts?)` -> the objects touching a shape; `physics.sweep(shape, position, dir, max=1000, opts?)`
+  -> the first hit of a moving shape (or nil). `shape`: a number (sphere radius), a vector (box size) or
+  `{ shape = "capsule", radius = 0.3, height = 1.8 }`; `opts.rotation` = Euler angles (radians).
+- Layers: `body = { layer = "player" }` / `obj.layer` (default `"default"`, at most 32 names). Everything collides until
+  `physics.layers_collide("player", "debris", false)`; without the third argument it returns whether they collide.
+- Queries see the bodies as of the last physics step: a body spawned this frame is found from the next step on.
+- Joints: `physics.joint(a, b, { type, anchor, axis, ... })` connects two objects with bodies, where they are now:
+  `fixed` (default), `ball`, `hinge` / `slider` (`axis` in world space, default up; `limits = { min, max }` in radians / meters;
+  `motor = { speed, force = 100 }`), `rope` (`length`), `spring` (`length`, `stiffness` 50, `damping` 2). `anchor` (world point
+  or object) defaults to `b`; `rope` / `spring` connect the centers and default to the present distance. `collide = true` lets the
+  two still touch. Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
+  away with either object; joints are made by code, they are not saved in scenes.
 - `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
   of every visible mesh object - no bodies needed. Use it for "what am I looking at" (interaction,
   mouse picking): `pick(camera.position, camera:forward(), 2.5)`. `ignore` skips an object and all its

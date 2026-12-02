@@ -65,7 +65,10 @@ pub use mesh::{Aabb, MeshData, ShapeHint, SurfaceOpts, Vertex};
 pub use mesh_source::MeshSource;
 pub use model::{ModelData, ModelId};
 pub use node_id::{InvalidNodeId, NodeId};
-pub use physics::{Body, BodyKind, CharacterMove, Collision, Physics, PhysicsBackend, RayHit, Shape};
+pub use physics::{
+    Body, BodyKind, CharacterMove, Collision, Joint, JointKind, JointMotor, Physics, PhysicsBackend, QueryOptions, RayHit, Shape,
+    layer_name,
+};
 pub use pick::PickHit;
 pub use render::{PassSize, PostPass, RenderSettings, TextureFilter};
 pub use scene::{Fog, Light, LightKind, Object, ObjectId, Scene, ScriptComponent, Sky, Sun, Transform};

@@ -45,6 +45,12 @@ read the entries below for your old version and the new one, fix the code, then 
   distant PBR surfaces look rougher and less noisy than before.
 - glTF models: opaque materials ignore the alpha of their texture (as the format says); masked ones use their own cutoff.
 
+### Added
+- **Physics:** collision layers (`body = { layer = ... }`, `physics.layers_collide`), joints (`physics.joint`: fixed, hinge,
+  slider, ball, rope, spring; limits and motors), `physics.raycast_all` / `overlap` / `sweep`, query options
+  (`layers`, `sensors`). Scenes with many resting bodies cost less per step.
+- **Cascaded sun shadows:** `graphics.shadow_cascades` (1..4, default 1).
+
 ### Fixes
 - **Materials survive saving:** textures, normal / ORM / emissive maps, shaders and the sky cubemap loaded from files are
   written to `.scene` / `.prefab` as project paths (also textures inside a model: `"assets/robot.glb#2"`). The editor's

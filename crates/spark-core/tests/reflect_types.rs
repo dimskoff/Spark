@@ -328,6 +328,7 @@ fn lua_names_are_the_current_luau_names() {
         lua_names(Body::type_info()),
         [
             ("mass", "mass"),
+            ("layer", "layer"),
             ("sensor", "sensor"),
             ("gravity_scale", "gravity_scale"),
             ("velocity", "velocity"),

@@ -8,17 +8,19 @@
 //! ```
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc;
 
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude as rp;
 use rapier3d::prelude::{
-    ActiveCollisionTypes, ActiveEvents, ChannelEventCollector, ColliderBuilder, ColliderHandle, CollisionEvent, PhysicsWorld, QueryFilter,
-    Ray, RigidBodyBuilder, RigidBodyHandle,
+    ActiveCollisionTypes, ActiveEvents, ChannelEventCollector, ColliderBuilder, ColliderHandle, CollisionEvent, GenericJoint,
+    GenericJointBuilder, Group, ImpulseJointHandle, InteractionGroups, InteractionTestMode, JointAxesMask, JointAxis, PhysicsWorld,
+    QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RopeJointBuilder, SharedShape, SpringJointBuilder,
 };
 use spark_core::{
-    Body, BodyKind, CharacterMove, Collision, MeshId, Object, ObjectId, PhysicsBackend, Quat, RayHit, Shape, ShapeHint, Vec3, World,
+    Body, BodyKind, CharacterMove, Collision, Joint, JointKind, MeshId, Object, ObjectId, PhysicsBackend, Quat, QueryOptions, RayHit,
+    Shape, ShapeHint, Transform, Vec3, World, layer_name,
 };
 
 /// Teleport / velocity-change detection tolerance.
@@ -54,6 +56,7 @@ struct ColliderKey {
     friction: f32,
     bounciness: f32,
     sensor: bool,
+    groups: (u32, u32),
 }
 
 impl PartialEq for ColliderKey {
@@ -68,6 +71,7 @@ impl PartialEq for ColliderKey {
             && self.friction == o.friction
             && self.bounciness == o.bounciness
             && self.sensor == o.sensor
+            && self.groups == o.groups
     }
 }
 
@@ -104,6 +108,12 @@ struct Entry {
     rot: Quat,
     vel: Vec3,
     angvel: Vec3,
+    /// The local transform `pos` / `rot` / the scale came from, for objects without a parent: an equal one needs no look.
+    local: Option<Transform>,
+    /// Velocity before the step (impact speeds).
+    before: Vec3,
+    /// Asleep at the last write-back: nothing to copy.
+    slept: bool,
 }
 
 /// rapier3d-based physics backend.
@@ -111,6 +121,12 @@ pub struct RapierBackend {
     world: PhysicsWorld,
     /// In object order: what happens to bodies does not depend on a hash seed.
     entries: BTreeMap<ObjectId, Entry>,
+    /// Bit of every layer name seen so far.
+    layers: Vec<String>,
+    /// The joints in rapier, with the description and the bodies they were made of.
+    joints: BTreeMap<u64, (ImpulseJointHandle, Joint, RigidBodyHandle, RigidBodyHandle)>,
+    /// More than 32 layer names: said once.
+    warned: bool,
 }
 
 impl Default for RapierBackend {
@@ -121,12 +137,100 @@ impl Default for RapierBackend {
 
 impl RapierBackend {
     pub fn new() -> Self {
-        Self { world: PhysicsWorld::new(), entries: BTreeMap::new() }
+        Self {
+            world: PhysicsWorld::new(),
+            entries: BTreeMap::new(),
+            layers: vec!["default".into()],
+            joints: BTreeMap::new(),
+            warned: false,
+        }
     }
 
     /// Number of simulated bodies.
     pub fn body_count(&self) -> usize {
         self.entries.len()
+    }
+
+    /// The bit of a layer. Beyond 32 names the rest share the last bit.
+    fn layer_bit(&mut self, name: &str) -> u32 {
+        let name = layer_name(name);
+        let at = match self.layers.iter().position(|l| l == name) {
+            Some(i) => i,
+            None if self.layers.len() < 32 => {
+                self.layers.push(name.to_string());
+                self.layers.len() - 1
+            }
+            None => {
+                if !self.warned {
+                    self.warned = true;
+                    log::warn!("physics: more than 32 collision layers; '{name}' and later ones behave like '{}'", self.layers[31]);
+                }
+                31
+            }
+        };
+        1 << at
+    }
+
+    /// Bit of every layer and the layers it collides with. Recomputed every step: 32 entries.
+    fn layer_filters(&mut self, world: &World) -> Vec<u32> {
+        let mut filters = vec![u32::MAX; 32];
+        for (a, b) in world.physics.ignored_layers() {
+            let (a, b) = (self.layer_bit(a), self.layer_bit(b));
+            filters[a.trailing_zeros() as usize] &= !b;
+            filters[b.trailing_zeros() as usize] &= !a;
+        }
+        filters
+    }
+
+    fn filter<'a>(&self, opts: &QueryOptions) -> QueryFilter<'a> {
+        let mut filter = QueryFilter::default();
+        if !opts.sensors {
+            filter = filter.exclude_sensors();
+        }
+        if let Some(e) = opts.ignore.and_then(|id| self.entries.get(&id)) {
+            filter = filter.exclude_rigid_body(e.body);
+        }
+        if !opts.layers.is_empty() {
+            let bit = |name: &String| self.layers.iter().position(|l| l == layer_name(name)).map_or(0, |i| 1u32 << i);
+            let mask = opts.layers.iter().map(bit).fold(0, |a, b| a | b);
+            filter = filter.groups(InteractionGroups::new(Group::ALL, Group::from_bits_retain(mask), InteractionTestMode::And));
+        }
+        filter
+    }
+
+    /// Adds, rebuilds and removes rapier joints so that they match the world's.
+    fn sync_joints(&mut self, world: &mut World) {
+        let gone: Vec<u64> =
+            world.physics.joints().filter(|(_, j)| !world.scene.contains(j.a) || !world.scene.contains(j.b)).map(|(id, _)| id).collect();
+        for id in gone {
+            world.physics.remove_joint(id);
+        }
+        let stale: Vec<u64> = self
+            .joints
+            .iter()
+            .filter(|(id, (_, made, a, b))| {
+                let same = world.physics.joint(**id).is_some_and(|j| j == made);
+                let body = |o: ObjectId| self.entries.get(&o).map(|e| e.body);
+                !same || body(made.a) != Some(*a) || body(made.b) != Some(*b)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale {
+            if let Some((handle, ..)) = self.joints.remove(&id) {
+                self.world.remove_impulse_joint(handle);
+            }
+        }
+        for (id, j) in world.physics.joints() {
+            if self.joints.contains_key(&id) {
+                continue;
+            }
+            // Bodies that do not exist (yet): the joint waits.
+            let (Some(a), Some(b)) = (self.entries.get(&j.a).map(|e| e.body), self.entries.get(&j.b).map(|e| e.body)) else { continue };
+            let handle = self.world.insert_impulse_joint(a, b, rapier_joint(j));
+            self.world.wake_up(a, true);
+            self.world.wake_up(b, true);
+            self.joints.insert(id, (handle, *j, a, b));
+        }
     }
 
     fn remove(&mut self, id: ObjectId) {
@@ -154,7 +258,7 @@ impl RapierBackend {
         if body.lock_rotation {
             builder = builder.lock_rotations();
         }
-        let collider = make_collider(world, id, o, body, key.scale);
+        let collider = make_collider(world, id, o, body, &key);
         let (bh, ch) = self.world.insert(builder, collider);
         self.entries.insert(
             id,
@@ -168,6 +272,9 @@ impl RapierBackend {
                 rot,
                 vel: body.velocity,
                 angvel: body.angular_velocity,
+                local: None,
+                before: Vec3::ZERO,
+                slept: false,
             },
         );
     }
@@ -175,14 +282,32 @@ impl RapierBackend {
     /// Brings rapier in line with the scene (creates / removes / updates bodies, applies impulses).
     fn sync(&mut self, world: &mut World) {
         let ids: Vec<ObjectId> = world.scene.iter().filter(|(_, o)| o.body.is_some()).map(|(id, _)| id).collect();
-        let alive: HashSet<ObjectId> = ids.iter().copied().collect();
-        let dead: Vec<ObjectId> = self.entries.keys().filter(|id| !alive.contains(id)).copied().collect();
-        for id in dead {
-            self.remove(id);
+        // Both lists are in object order.
+        if self.entries.len() != ids.len() || self.entries.keys().zip(&ids).any(|(a, b)| a != b) {
+            let alive: BTreeSet<ObjectId> = ids.iter().copied().collect();
+            let dead: Vec<ObjectId> = self.entries.keys().filter(|id| !alive.contains(id)).copied().collect();
+            for id in dead {
+                self.remove(id);
+            }
         }
+        let filters = self.layer_filters(world);
 
         for id in ids {
-            let (scale, rot, pos) = world.scene.world_matrix(id).to_scale_rotation_translation();
+            let o = &world.scene[id];
+            let local = o.parent().is_none().then_some(o.transform);
+            let (scale, rot, pos) = match self.entries.get(&id) {
+                // Nobody moved it: the numbers are the ones of the last step.
+                Some(e) if local.is_some() && e.local == local => (e.key.scale, e.rot, e.pos),
+                _ => world.scene.world_matrix(id).to_scale_rotation_translation(),
+            };
+            let layer = &o.body.as_ref().expect("filtered").layer;
+            let bit = match self.layers.iter().position(|l| l == layer_name(layer)) {
+                Some(i) => 1u32 << i,
+                None => {
+                    let layer = layer.clone();
+                    self.layer_bit(&layer)
+                }
+            };
             let o = &world.scene[id];
             // Keep the previous scale when it only differs by float noise.
             let scale = match self.entries.get(&id) {
@@ -198,6 +323,7 @@ impl RapierBackend {
                 friction: body.friction,
                 bounciness: body.bounciness,
                 sensor: body.sensor,
+                groups: (bit, filters[bit.trailing_zeros() as usize]),
             };
             let recreate = self.entries.get(&id).is_none_or(|e| e.kind != body.kind);
             if recreate {
@@ -207,9 +333,11 @@ impl RapierBackend {
                 let e = self.entries.get_mut(&id).expect("exists");
                 if e.key != key {
                     self.world.remove_collider(e.collider);
-                    let c = make_collider(world, id, o, body, key.scale);
+                    let c = make_collider(world, id, o, body, &key);
                     e.collider = self.world.insert_collider(c, Some(e.body));
                     e.key = key;
+                    // A new collider (another layer, another shape) must be noticed by what lies on it.
+                    self.world.wake_up(e.body, true);
                 }
                 let rb = &mut self.world.bodies[e.body];
                 let config = BodyConfig::of(body);
@@ -238,10 +366,12 @@ impl RapierBackend {
             }
 
             // One-shot impulses / forces.
-            let e = &self.entries[&id];
+            let e = self.entries.get_mut(&id).expect("made above");
+            e.local = local;
+            e.before = body.velocity;
             let rb = &mut self.world.bodies[e.body];
-            rb.reset_forces(false);
             if body.kind == BodyKind::Dynamic {
+                rb.reset_forces(false);
                 if body.impulse != Vec3::ZERO {
                     rb.apply_impulse(rv(body.impulse), true);
                 }
@@ -252,7 +382,8 @@ impl RapierBackend {
                     rb.add_force(rv(body.force), true);
                 }
             }
-            if let Some(b) = world.scene.get_mut(id).and_then(|o| o.body.as_mut()) {
+            let used = body.impulse != Vec3::ZERO || body.torque_impulse != Vec3::ZERO || body.force != Vec3::ZERO;
+            if used && let Some(b) = world.scene.get_mut(id).and_then(|o| o.body.as_mut()) {
                 b.impulse = Vec3::ZERO;
                 b.torque_impulse = Vec3::ZERO;
                 b.force = Vec3::ZERO;
@@ -263,7 +394,16 @@ impl RapierBackend {
     /// Copies simulated transforms and velocities back into the scene.
     fn write_back(&mut self, world: &mut World) {
         for (&id, e) in self.entries.iter_mut() {
+            // A static body is where the scene put it.
+            if e.kind == BodyKind::Static {
+                continue;
+            }
             let rb = &self.world.bodies[e.body];
+            let sleeping = rb.is_sleeping();
+            if e.kind == BodyKind::Dynamic && sleeping && e.slept {
+                continue;
+            }
+            e.slept = sleeping;
             let (vel, angvel) = (sv(rb.linvel()), sv(rb.angvel()));
             if e.kind == BodyKind::Dynamic {
                 let (pos, rot) = (sv(rb.translation()), sq(*rb.rotation()));
@@ -282,6 +422,7 @@ impl RapierBackend {
                 }
             }
             let (_, rot, pos) = world.scene.world_matrix(id).to_scale_rotation_translation();
+            e.local = world.scene.get(id).filter(|o| o.parent().is_none()).map(|o| o.transform);
             e.pos = pos;
             e.rot = rot;
             e.vel = vel;
@@ -315,10 +456,9 @@ impl PhysicsBackend for RapierBackend {
     fn step(&mut self, world: &mut World, dt: f32) {
         self.world.gravity = rv(world.physics.gravity);
         self.world.integration_parameters.dt = dt;
+        // (Relative speeds of impacts are the ones before the solver resolves them: `Entry::before`.)
         self.sync(world);
-
-        // Relative speeds must be measured before the solver resolves the impact.
-        let before: HashMap<ObjectId, Vec3> = self.entries.iter().map(|(&id, e)| (id, sv(self.world.bodies[e.body].linvel()))).collect();
+        self.sync_joints(world);
 
         let (collision_send, collision_recv) = mpsc::channel();
         let (force_send, _force_recv) = mpsc::channel();
@@ -336,8 +476,8 @@ impl PhysicsBackend for RapierBackend {
             if !world.scene.contains(a) || !world.scene.contains(b) {
                 continue;
             }
-            let speed = match (before.get(&a), before.get(&b)) {
-                (Some(va), Some(vb)) if started => (*va - *vb).length(),
+            let speed = match (self.entries.get(&a), self.entries.get(&b)) {
+                (Some(a), Some(b)) if started => (a.before - b.before).length(),
                 _ if started => self.speed_between(h1, h2),
                 _ => 0.0,
             };
@@ -361,8 +501,63 @@ impl PhysicsBackend for RapierBackend {
         Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
     }
 
+    fn raycast_with(&self, origin: Vec3, dir: Vec3, max_distance: f32, opts: &QueryOptions) -> Option<RayHit> {
+        let dir = dir.normalize_or_zero();
+        if dir == Vec3::ZERO {
+            return None;
+        }
+        let (h, hit) = self.world.cast_ray_and_get_normal(&Ray::new(rv(origin), rv(dir)), max_distance, true, self.filter(opts))?;
+        let object = self.object_of(h)?;
+        Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
+    }
+
+    fn raycast_all(&self, origin: Vec3, dir: Vec3, max_distance: f32, opts: &QueryOptions) -> Vec<RayHit> {
+        let dir = dir.normalize_or_zero();
+        if dir == Vec3::ZERO {
+            return Vec::new();
+        }
+        let mut hits: Vec<RayHit> = self
+            .world
+            .intersect_ray(Ray::new(rv(origin), rv(dir)), max_distance, true, self.filter(opts))
+            .filter_map(|(h, _, hit)| {
+                let object = self.object_of(h)?;
+                Some(RayHit { object, point: origin + dir * hit.time_of_impact, normal: sv(hit.normal), distance: hit.time_of_impact })
+            })
+            .collect();
+        hits.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.object.cmp(&b.object)));
+        hits
+    }
+
+    fn overlap(&self, shape: Shape, position: Vec3, rotation: Quat, opts: &QueryOptions) -> Vec<ObjectId> {
+        let shape = query_shape(shape);
+        let mut out: Vec<ObjectId> = self
+            .world
+            .intersect_shape(pose(position, rotation), &*shape, self.filter(opts))
+            .filter_map(|(h, _)| self.object_of(h))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    fn sweep(&self, shape: Shape, from: Vec3, rotation: Quat, dir: Vec3, max_distance: f32, opts: &QueryOptions) -> Option<RayHit> {
+        let dir = dir.normalize_or_zero();
+        if dir == Vec3::ZERO {
+            return None;
+        }
+        let shape = query_shape(shape);
+        let options = rapier3d::parry::query::ShapeCastOptions { max_time_of_impact: max_distance, ..Default::default() };
+        let (h, hit) = self.world.cast_shape(&pose(from, rotation), rv(dir), &*shape, options, self.filter(opts))?;
+        let object = self.object_of(h)?;
+        // The contact point and normal of the hit collider are in world space.
+        Some(RayHit { object, point: sv(hit.witness1), normal: sv(hit.normal1), distance: hit.time_of_impact })
+    }
+
     fn clear(&mut self) {
         self.world = PhysicsWorld::new();
+        self.layers = vec!["default".into()];
+        self.joints.clear();
+        self.warned = false;
         self.entries.clear();
     }
 
@@ -397,9 +592,62 @@ fn turned(a: Quat, b: Quat) -> bool {
     !(a.abs_diff_eq(b, EPS) || a.abs_diff_eq(-b, EPS))
 }
 
+/// The shape of a query (`Auto` = a unit ball).
+fn query_shape(shape: Shape) -> SharedShape {
+    match shape {
+        Shape::Box { size } => {
+            let h = (size * 0.5).max(Vec3::splat(0.0005));
+            SharedShape::cuboid(h.x, h.y, h.z)
+        }
+        Shape::Sphere { radius } => SharedShape::ball(radius),
+        Shape::Capsule { radius, height } => SharedShape::capsule_y((height * 0.5 - radius).max(0.0), radius),
+        Shape::Cylinder { radius, height } => SharedShape::cylinder(height * 0.5, radius),
+        Shape::Auto => SharedShape::ball(0.5),
+    }
+}
+
+fn rapier_joint(j: &Joint) -> GenericJoint {
+    let frames = |mask: JointAxesMask| {
+        GenericJointBuilder::new(mask)
+            .local_frame1(pose(j.frame_a.0, j.frame_a.1))
+            .local_frame2(pose(j.frame_b.0, j.frame_b.1))
+            .contacts_enabled(j.collide)
+    };
+    // The free axis of a hinge / slider, with its limits and motor.
+    let free = |mask: JointAxesMask, axis: JointAxis, limits: Option<[f32; 2]>| {
+        let mut b = frames(mask);
+        if let Some(l) = limits {
+            b = b.limits(axis, l);
+        }
+        if let Some(m) = j.motor {
+            // A stiff servo: the force limit decides how fast it gets there.
+            b = b.motor_velocity(axis, m.speed, 60.0).motor_max_force(axis, m.force);
+        }
+        b.build()
+    };
+    match j.kind {
+        JointKind::Fixed => frames(JointAxesMask::LOCKED_FIXED_AXES).build(),
+        JointKind::Ball => frames(JointAxesMask::LOCKED_SPHERICAL_AXES).build(),
+        JointKind::Hinge { limits } => free(JointAxesMask::LOCKED_REVOLUTE_AXES, JointAxis::AngX, limits),
+        JointKind::Slider { limits } => free(JointAxesMask::LOCKED_PRISMATIC_AXES, JointAxis::LinX, limits),
+        JointKind::Rope { length } => RopeJointBuilder::new(length)
+            .local_anchor1(rv(j.frame_a.0))
+            .local_anchor2(rv(j.frame_b.0))
+            .contacts_enabled(j.collide)
+            .build()
+            .into(),
+        JointKind::Spring { length, stiffness, damping } => SpringJointBuilder::new(length, stiffness, damping)
+            .local_anchor1(rv(j.frame_a.0))
+            .local_anchor2(rv(j.frame_b.0))
+            .contacts_enabled(j.collide)
+            .build()
+            .into(),
+    }
+}
+
 /// Builds the collider for an object (shape scaled by the object's world scale).
-fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, scale: Vec3) -> ColliderBuilder {
-    let s = scale.abs();
+fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> ColliderBuilder {
+    let s = key.scale.abs();
     let radial = s.x.max(s.z);
     let builder = match body.shape {
         Shape::Box { size } => cuboid(size * s * 0.5),
@@ -409,12 +657,17 @@ fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, scale: Ve
             ColliderBuilder::capsule_y((height * s.y * 0.5 - r).max(0.0), r)
         }
         Shape::Cylinder { radius, height } => ColliderBuilder::cylinder(height * s.y * 0.5, radius * radial),
-        Shape::Auto => auto_collider(world, o, body.kind, s),
+        Shape::Auto => auto_collider(world, o, body.kind, key.scale),
     };
     let builder = builder
         .friction(body.friction)
         .restitution(body.bounciness)
         .sensor(body.sensor)
+        .collision_groups(InteractionGroups::new(
+            Group::from_bits_retain(key.groups.0),
+            Group::from_bits_retain(key.groups.1),
+            InteractionTestMode::And,
+        ))
         .active_events(ActiveEvents::COLLISION_EVENTS)
         .active_collision_types(ActiveCollisionTypes::all())
         .user_data(id.to_bits() as u128);
@@ -429,7 +682,9 @@ fn cuboid(half: Vec3) -> ColliderBuilder {
     ColliderBuilder::cuboid(h.x, h.y, h.z)
 }
 
-fn auto_collider(world: &World, o: &Object, kind: BodyKind, s: Vec3) -> ColliderBuilder {
+/// `scale` keeps its sign: a mirrored object has a mirrored mesh.
+fn auto_collider(world: &World, o: &Object, kind: BodyKind, scale: Vec3) -> ColliderBuilder {
+    let s = scale.abs();
     let bounds = o.local_bounds();
     if bounds.is_empty() {
         return ColliderBuilder::ball(0.5 * s.max_element());
@@ -437,7 +692,7 @@ fn auto_collider(world: &World, o: &Object, kind: BodyKind, s: Vec3) -> Collider
     let mesh = o.mesh.and_then(|m| world.assets.mesh(m));
     let hint = mesh.map(|m| m.shape).unwrap_or(ShapeHint::Box);
     let size = bounds.size() * s;
-    let mut center = bounds.center() * s;
+    let mut center = bounds.center() * scale;
     let builder = match hint {
         ShapeHint::Box => cuboid(size * 0.5),
         ShapeHint::Sphere => ColliderBuilder::ball(size.max_element() * 0.5),
@@ -459,7 +714,7 @@ fn auto_collider(world: &World, o: &Object, kind: BodyKind, s: Vec3) -> Collider
         }
         ShapeHint::Custom => {
             let mesh = mesh.expect("custom hint comes from a mesh");
-            let points: Vec<rp::Vector> = mesh.vertices.iter().map(|v| rv(Vec3::from_array(v.position) * s)).collect();
+            let points: Vec<rp::Vector> = mesh.vertices.iter().map(|v| rv(Vec3::from_array(v.position) * scale)).collect();
             let built = if kind == BodyKind::Dynamic {
                 ColliderBuilder::convex_hull(&points)
             } else {

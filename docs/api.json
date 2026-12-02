@@ -47,7 +47,7 @@
     },
     {
       "name": "BodySpec",
-      "def": "{ type: BodyType?, shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: vector?, radius: number?, height: number?, mass: number?, friction: number?, bounciness: number?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }",
+      "def": "{ type: BodyType?, shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: vector?, radius: number?, height: number?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }",
       "doc": ""
     },
     {
@@ -73,6 +73,26 @@
     {
       "name": "CollisionInfo",
       "def": "{ speed: number, sensor: boolean }",
+      "doc": ""
+    },
+    {
+      "name": "QueryOptions",
+      "def": "{ ignore: Object?, layers: (string | { string })?, sensors: boolean? }",
+      "doc": "What a physics query looks at: `layers` = only these, `sensors` = sensors too."
+    },
+    {
+      "name": "ShapeQueryOptions",
+      "def": "{ ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }",
+      "doc": ""
+    },
+    {
+      "name": "QueryShape",
+      "def": "number | vector | { shape: string, size: vector?, radius: number?, height: number? }",
+      "doc": "A sphere radius, a box size or a shape with its keys."
+    },
+    {
+      "name": "JointOptions",
+      "def": "{ type: (\"fixed\" | \"hinge\" | \"slider\" | \"ball\" | \"rope\" | \"spring\")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, }",
       "doc": ""
     },
     {
@@ -729,6 +749,44 @@
       "doc": ""
     },
     {
+      "name": "Joint",
+      "fields": [
+        {
+          "name": "alive",
+          "ty": "boolean",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "set_motor",
+          "generics": "",
+          "params": [
+            {
+              "name": "speed",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "force",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        }
+      ],
+      "doc": ""
+    },
+    {
       "name": "Sound",
       "fields": [
         {
@@ -1100,6 +1158,11 @@
           "name": "mass",
           "ty": "number",
           "doc": "Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).\nGreater than 0."
+        },
+        {
+          "name": "layer",
+          "ty": "string",
+          "doc": "Collision layer: any name (`\"player\"`, `\"debris\"`), empty = `\"default\"`. Layers collide unless\n`Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names."
         },
         {
           "name": "sensor",
@@ -2677,6 +2740,146 @@
           "Field": {
             "name": "enabled",
             "ty": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "layers_collide",
+            "generics": "",
+            "params": [
+              {
+                "name": "a",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "b",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "collide",
+                "ty": "boolean?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "raycast_all",
+            "generics": "",
+            "params": [
+              {
+                "name": "origin",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "dir",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "max",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "opts",
+                "ty": "QueryOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "{ Hit }",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "overlap",
+            "generics": "",
+            "params": [
+              {
+                "name": "shape",
+                "ty": "QueryShape",
+                "optional": false
+              },
+              {
+                "name": "position",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "ShapeQueryOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "{ Object }",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "sweep",
+            "generics": "",
+            "params": [
+              {
+                "name": "shape",
+                "ty": "QueryShape",
+                "optional": false
+              },
+              {
+                "name": "position",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "dir",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "max",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "opts",
+                "ty": "ShapeQueryOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Hit?",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "joint",
+            "generics": "",
+            "params": [
+              {
+                "name": "a",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "b",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "JointOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Joint",
             "doc": ""
           }
         }
@@ -5273,7 +5476,7 @@
         },
         {
           "name": "opts",
-          "ty": "{ ignore: Object? }?",
+          "ty": "QueryOptions?",
           "optional": true
         }
       ],
@@ -5904,6 +6107,17 @@
             "doc": "0 = no bounce, 1 = perfectly elastic.",
             "default": 0.0,
             "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "layer",
+            "lua": "layer",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Collision layer: any name (`\"player\"`, `\"debris\"`), empty = `\"default\"`. Layers collide unless\n[`Physics::set_layers_collide`] says otherwise; queries can look at some layers only. At most 32 names.",
+            "default": "",
             "read_only": false,
             "hidden": false,
             "transient": false

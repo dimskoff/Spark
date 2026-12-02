@@ -153,12 +153,64 @@ local function check_sound()
     sound.stop_all()
 end
 
+local function check_layers_queries_and_joints()
+    local a = spawn(Mesh.sphere(0.5), "white", { position = vec3(0, 20, 20), body = { type = "static", layer = "a" } })
+    local b = spawn(Mesh.sphere(0.5), "white", { position = vec3(0, 18, 20), body = { type = "static", sensor = true } })
+    expect(a.layer == "a" and b.layer == "default", "layer getter")
+    wait_frames(2)
+    local from, down = vec3(0, 25, 20), vec3(0, -1, 0)
+    expect(raycast(from, down, 100, { layers = "a" }).object == a, "raycast layers")
+    expect(raycast(from, down, 4.6, { layers = { "nobody" } }) == nil, "raycast unknown layer")
+    local all = physics.raycast_all(from, down, 10, { sensors = true })
+    expect(#all == 2 and all[1].object == a and all[2].object == b, "raycast_all sorted")
+    expect(physics.overlap(1, vec3(0, 20, 20))[1] == a, "overlap sphere")
+    expect(#physics.overlap(vec3(0.2, 0.2, 0.2), vec3(0, 24, 20)) == 0, "overlap box")
+    local hit = physics.sweep({ shape = "capsule", radius = 0.3, height = 1 }, from, down, 100)
+    expect(hit ~= nil and hit.object == a and near(hit.distance, 4), "sweep")
+    b.layer = "a"
+    wait_frames(2)
+    expect(#physics.overlap(2, vec3(0, 19, 20), { layers = "a", sensors = true }) == 2, "layer setter")
+
+    expect(physics.layers_collide("a", "default"), "collides by default")
+    physics.layers_collide("a", "default", false)
+    expect(not physics.layers_collide("default", "a"), "symmetric")
+
+    local weight = spawn(Mesh.sphere(0.3), "red", { position = vec3(2, 20, 20), body = "dynamic" })
+    local rope = physics.joint(a, weight, { type = "rope", length = 2 })
+    wait(1)
+    local far = vector.magnitude(weight.position - a.position)
+    expect(far < 2.2, "rope holds, distance " .. far)
+    expect(rope.alive, "alive")
+    expect(not pcall(function() rope:set_motor(1) end), "a rope has no motor")
+    weight:destroy()
+    wait_frames(2)
+    expect(not rope.alive and not rope:remove(), "gone with its object")
+
+    local door = spawn(Mesh.box(1, 2, 0.1), "brown", { position = vec3(1, 20, 24), body = { type = "dynamic", gravity_scale = 0 } })
+    local frame = spawn(Mesh.box(0.2, 2, 0.2), "gray", { position = vec3(0, 20, 24), body = "static" })
+    local hinge = physics.joint(frame, door, { type = "hinge", anchor = frame, axis = vec3(0, 1, 0), limits = { -1, 1 }, motor = { speed = 1 } })
+    wait(2)
+    expect(near(math.abs(door.rotation.y), 1, 0.1), "stops at its limit, " .. door.rotation.y)
+    hinge:set_motor(nil)
+    expect(hinge:remove(), "remove")
+
+    for _, bad in {
+        { type = "glue" }, { wings = 1 }, { type = "ball", motor = { speed = 1 } }, { type = "hinge", limits = { 2, 1 } },
+        { type = "rope", length = -1 },
+    } do
+        expect(not pcall(function() physics.joint(frame, door, bad :: any) end), "bad joint")
+    end
+    expect(not pcall(function() physics.overlap("ball" :: any, vec3(0, 0, 0)) end), "bad shape")
+    expect(not pcall(function() raycast(from, down, 1, { layer = "a" } :: any) end), "unknown query option")
+end
+
 function start()
     check_landing()
     check_velocity_and_impulse()
     check_sensor()
     check_kinematic_and_gravity()
     check_errors()
+    check_layers_queries_and_joints()
     check_sound()
     print("physics contract ok")
     quit()

@@ -218,7 +218,7 @@ tween(target: any, goals: { [string]: any }, seconds: number, ease: (Ease | Twee
 ### `raycast`
 
 ```luau
-raycast(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?) -> Hit?
+raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?) -> Hit?
 ```
 
 ### `pick`
@@ -366,6 +366,11 @@ graphics.vignette: VignetteSettings?
 ```luau
 physics.gravity: vector
 physics.enabled: boolean
+physics.layers_collide(a: string, b: string, collide: boolean?) -> boolean
+physics.raycast_all(origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> { Hit }
+physics.overlap(shape: QueryShape, position: vector | Object, opts: ShapeQueryOptions?) -> { Object }
+physics.sweep(shape: QueryShape, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions?) -> Hit?
+physics.joint(a: Object, b: Object, opts: JointOptions?) -> Joint
 ```
 
 ### `sound`
@@ -676,6 +681,14 @@ tween.finished: boolean
 tween:cancel()
 ```
 
+### `Joint`
+
+```luau
+joint.alive: boolean
+joint:remove() -> boolean
+joint:set_motor(speed: number?, force: number?)
+```
+
 ### `Sound`
 
 ```luau
@@ -754,6 +767,7 @@ object.orm_map: Texture?
 object.emissive_map: Texture?
 object.alpha_cutoff: number
 object.mass: number
+object.layer: string
 object.sensor: boolean
 object.gravity_scale: number
 object.velocity: vector
@@ -829,6 +843,7 @@ object:move(delta: vector) -> (vector, boolean)
 - `emissive_map`: Where the surface emits light: multiplied with `emissive` (so set `emissive` too, usually white). Colors.
 - `alpha_cutoff`: Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it. Range 0 to 1. Default 0.3.
 - `mass`: Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1). Greater than 0.
+- `layer`: Collision layer: any name (`"player"`, `"debris"`), empty = `"default"`. Layers collide unless `Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names.
 - `sensor`: Sensors detect overlaps (collision events) but don't push anything. Default false.
 - `gravity_scale`: Multiplier of the world gravity for this body (0 = floats, negative = rises). Default 1.
 - `velocity`: World-space velocity (m/s). Written back by the simulation; set it to change it. Unit: m/s. Default vec3(0, 0, 0).
@@ -924,7 +939,7 @@ type BlendMode = "auto" | "opaque" | "alpha" | "additive"
 ### `BodySpec`
 
 ```luau
-type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?, size: vector?, radius: number?, height: number?, mass: number?, friction: number?, bounciness: number?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }
+type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?, size: vector?, radius: number?, height: number?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }
 ```
 
 ### `LightSpec`
@@ -957,6 +972,34 @@ type Hit = { object: Object, point: vector, normal: vector, distance: number }
 
 ```luau
 type CollisionInfo = { speed: number, sensor: boolean }
+```
+
+### `QueryOptions`
+
+```luau
+type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean? }
+```
+
+What a physics query looks at: `layers` = only these, `sensors` = sensors too.
+
+### `ShapeQueryOptions`
+
+```luau
+type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }
+```
+
+### `QueryShape`
+
+```luau
+type QueryShape = number | vector | { shape: string, size: vector?, radius: number?, height: number? }
+```
+
+A sphere radius, a box size or a shape with its keys.
+
+### `JointOptions`
+
+```luau
+type JointOptions = { type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, }
 ```
 
 ### `ListenerOptions`
