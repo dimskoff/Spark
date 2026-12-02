@@ -136,6 +136,10 @@ pub struct SceneDocument {
     history: History,
     /// [`History::state_id`] of what is on disk.
     saved_state: u64,
+    /// The file as this document last read or wrote it (`None` = there was no file): a save never replaces anything else.
+    disk: Option<String>,
+    /// The file changed on disk and the user has not decided yet which version to keep.
+    pub conflict: bool,
     selection: Vec<NodeId>,
     /// Every prefab instance this document has seen, by root id: an undo that brings an instance back finds its
     /// registration here (the world forgets instances whose root is gone).
@@ -166,6 +170,8 @@ impl SceneDocument {
             world,
             history: History::default(),
             saved_state: 0,
+            disk: None,
+            conflict: false,
             selection: Vec::new(),
             instances: HashMap::new(),
             revision: 0,
@@ -185,7 +191,34 @@ impl SceneDocument {
     /// Opens a `.scene` or `.prefab` of the game in `root`.
     pub fn open(root: &Path, path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_text(root, path, &text)
+        let mut doc = Self::from_text(root, path, &text)?;
+        doc.disk = Some(text);
+        Ok(doc)
+    }
+
+    /// The file is not what this document last read or wrote (another program, an agent, git).
+    pub fn changed_on_disk(&self) -> bool {
+        std::fs::read_to_string(&self.path).ok() != self.disk
+    }
+
+    /// Reads the file again, dropping the edits. On an error the document stays as it is.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let mut fresh = Self::open(&self.root, &self.path)?;
+        fresh.revision = self.revision + 1;
+        fresh.selection = self.selection.iter().filter(|id| fresh.world.find_node(id).is_some()).cloned().collect();
+        *self = fresh;
+        Ok(())
+    }
+
+    /// The edits win: the next save replaces what is on disk now.
+    pub fn keep_mine(&mut self) {
+        self.disk = std::fs::read_to_string(&self.path).ok();
+        self.conflict = false;
+    }
+
+    /// The file was renamed or moved (with its folder).
+    pub fn set_path(&mut self, path: &Path) {
+        self.path = path.to_path_buf();
     }
 
     /// [`SceneDocument::open`] for text already in memory (also used to restore an autosave).
@@ -284,7 +317,13 @@ impl SceneDocument {
     /// Writes the file (through a temporary file and a rename: a crash leaves the old file or the new one).
     pub fn save(&mut self) -> Result<(), String> {
         let (text, warnings) = self.file_text()?;
+        let now = std::fs::read_to_string(&self.path).ok();
+        self.conflict = now.is_some() && now != self.disk;
+        if self.conflict {
+            return Err(format!("{}: {}", self.game_path(), crate::i18n::t("editor.conflict")));
+        }
         write_atomic(&self.path, &text)?;
+        self.disk = Some(text);
         self.warnings = warnings;
         self.history.seal();
         self.saved_state = self.history.state_id();
@@ -294,13 +333,16 @@ impl SceneDocument {
     /// Saves under another name; the document continues as that file.
     #[allow(dead_code)] // document API (tests, upcoming panels)
     pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
-        let (old_path, old_kind) = (self.path.clone(), self.kind);
+        let (old_path, old_kind, old_disk) = (self.path.clone(), self.kind, self.disk.clone());
         self.path = path.to_path_buf();
         self.kind = kind_of(path);
+        // The caller asked whether an existing file may be replaced.
+        self.disk = std::fs::read_to_string(path).ok();
         let result = self.save();
         if result.is_err() {
             self.path = old_path;
             self.kind = old_kind;
+            self.disk = old_disk;
         }
         result
     }
@@ -900,14 +942,17 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
     }
+    // A name of its own (process + counter): two programs saving the same file do not write into one temp file.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let tmp = PathBuf::from(tmp);
     let err = |e: std::io::Error| format!("cannot write '{}': {e}", path.display());
-    let mut f = std::fs::File::create(&tmp).map_err(err)?;
-    f.write_all(text.as_bytes()).map_err(err)?;
-    f.sync_all().map_err(err)?;
-    drop(f);
+    let written = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err(e));
+    }
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         err(e)

@@ -53,8 +53,12 @@ pub enum Action {
     /// Open and go to a line; relative paths are relative to the project.
     OpenAt(PathBuf, u32),
     Save(PathBuf),
+    /// Save, then close the tab; a failed save keeps it open.
+    SaveAndClose(PathBuf),
     SaveActive,
     SaveAll,
+    /// Save everything, then leave the project; a failed save keeps it open.
+    SaveAllAndCloseProject,
     CloseActive,
     /// Close without asking (after "discard" in the unsaved dialog).
     ForceClose(PathBuf),
@@ -87,6 +91,12 @@ pub enum Action {
     SceneDuplicate,
     /// Close the scene document without asking (after the unsaved dialog).
     ForceOpenScene(PathBuf),
+    /// Save the open scene, then open another one; a failed save keeps it.
+    SaveAndOpenScene(PathBuf),
+    /// The open scene changed on disk: take the disk version (the edits are lost).
+    SceneReload,
+    /// The open scene changed on disk: the next save replaces the disk version.
+    SceneKeepMine,
     ResetLayout,
     Settings,
     CloseProject,
@@ -151,6 +161,8 @@ enum Dialog {
     SwitchScene {
         path: PathBuf,
     },
+    /// The open scene changed on disk while it had unsaved edits.
+    SceneConflict,
 }
 
 pub struct Workspace {
@@ -288,7 +300,11 @@ impl Workspace {
                 true
             }
             Err(e) => {
+                let conflict = doc.conflict;
                 toasts.error(tf("scene.save_failed", &[("error", &e)]));
+                if conflict {
+                    self.open_dialog(Dialog::SceneConflict);
+                }
                 false
             }
         }
@@ -311,6 +327,8 @@ impl Workspace {
         }
     }
 
+    /// Saves the scene and every code file. `false` when something could not be written: whatever wanted to go on
+    /// (close, quit, run, build) must stop then.
     pub fn save_all(&mut self, toasts: &mut Toasts) -> bool {
         let mut ok = self.scene.as_ref().is_none_or(|d| !d.is_dirty()) || self.save_scene(toasts);
         for doc in self.docs.iter_mut().filter(|d| d.is_dirty()) {
@@ -482,6 +500,34 @@ impl Workspace {
                     log::info!("{} was removed on disk", doc.path.display());
                 }
             }
+            self.scene_files_changed(&changes, toasts);
+        }
+    }
+
+    /// Files changed on disk (an agent, git, another editor): a scene without edits follows the disk, one with edits
+    /// asks. A changed prefab reloads a clean scene too, because its instances were expanded from the old file.
+    fn scene_files_changed(&mut self, changes: &std::collections::HashSet<PathBuf>, toasts: &mut Toasts) {
+        let Some(doc) = &mut self.scene else { return };
+        let own = changes.iter().any(|c| c == doc.path());
+        let prefab = changes.iter().any(|c| c != doc.path() && c.extension().is_some_and(|e| e.eq_ignore_ascii_case("prefab")));
+        if !prefab && !(own && doc.changed_on_disk()) {
+            return;
+        }
+        if !doc.is_dirty() {
+            if own && !doc.path().is_file() {
+                return; // removed: the document stays open and can be saved again
+            }
+            match doc.reload() {
+                Ok(()) => toasts.info(tf("scene.reloaded", &[("name", &doc.file_name())])),
+                Err(e) => toasts.error(e),
+            }
+        } else if own {
+            doc.conflict = true;
+            if self.dialog.is_none() {
+                self.open_dialog(Dialog::SceneConflict);
+            }
+        } else {
+            toasts.warning(t("scene.prefab_changed"));
         }
     }
 
@@ -568,7 +614,7 @@ impl Workspace {
                 if item(ui, t("menu.save"), &sc_save, has_doc) {
                     actions.push(Action::SaveActive);
                 }
-                if item(ui, t("menu.save_all"), &sc_save_all, self.docs.any_dirty()) {
+                if item(ui, t("menu.save_all"), &sc_save_all, self.has_unsaved()) {
                     actions.push(Action::SaveAll);
                 }
                 if item(ui, t("menu.close_tab"), &sc_close, has_doc) {
@@ -967,6 +1013,10 @@ impl Workspace {
                                 Ok(()) => {
                                     self.docs.rename(path, &target);
                                     self.assets.rename(path, &target);
+                                    if let Some(doc) = &mut self.scene {
+                                        let new = moved(doc.path(), path, &target);
+                                        doc.set_path(&new);
+                                    }
                                     for (_, tab) in self.dock.iter_all_tabs_mut() {
                                         if let Tab::Doc(p) | Tab::Asset(p) = tab {
                                             *p = moved(p, path, &target);
@@ -1019,8 +1069,7 @@ impl Workspace {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.add(theme::primary_button(t("dialog.save"))).clicked() {
-                            actions.push(Action::Save(path.clone()));
-                            actions.push(Action::ForceClose(path.clone()));
+                            actions.push(Action::SaveAndClose(path.clone()));
                             close = true;
                         }
                         if ui.button(t("dialog.discard")).clicked() {
@@ -1038,16 +1087,7 @@ impl Workspace {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.add(theme::primary_button(t("dialog.save_all"))).clicked() {
-                            let mut ok = true;
-                            for doc in self.docs.iter_mut().filter(|d| d.is_dirty()) {
-                                if let Err(e) = doc.save() {
-                                    toasts.error(e);
-                                    ok = false;
-                                }
-                            }
-                            if ok {
-                                result = Some(AppAction::CloseProject);
-                            }
+                            actions.push(Action::SaveAllAndCloseProject);
                             close = true;
                         }
                         if ui.button(t("dialog.discard")).clicked() {
@@ -1107,12 +1147,29 @@ impl Workspace {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.add(theme::primary_button(t("dialog.save"))).clicked() {
-                            actions.push(Action::SaveScene);
-                            actions.push(Action::ForceOpenScene(path.clone()));
+                            actions.push(Action::SaveAndOpenScene(path.clone()));
                             close = true;
                         }
                         if ui.button(t("dialog.discard")).clicked() {
                             actions.push(Action::ForceOpenScene(path.clone()));
+                            close = true;
+                        }
+                        if ui.button(t("common.cancel")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::SceneConflict => {
+                    ui.heading(tf("scene.conflict_title", &[("name", &scene_name)]));
+                    ui.label(t("editor.conflict"));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(t("editor.reload_disk")).clicked() {
+                            actions.push(Action::SceneReload);
+                            close = true;
+                        }
+                        if ui.button(t("editor.keep_mine")).clicked() {
+                            actions.push(Action::SceneKeepMine);
                             close = true;
                         }
                         if ui.button(t("common.cancel")).clicked() {
@@ -1156,7 +1213,22 @@ impl Workspace {
                 self.explorer.reveal(&path);
                 self.open_file(&path, Some(line), toasts);
             }
-            Action::Save(path) => self.save(&path, settings, toasts),
+            Action::Save(path) => {
+                self.save(&path, settings, toasts);
+            }
+            Action::SaveAndClose(path) => {
+                if self.save(&path, settings, toasts) {
+                    self.close_doc(&path);
+                }
+            }
+            Action::SaveAllAndCloseProject => {
+                if self.save_all(toasts) {
+                    return Some(AppAction::CloseProject);
+                }
+                if self.dialog.is_none() {
+                    self.open_dialog(Dialog::CloseProject);
+                }
+            }
             Action::SaveActive => {
                 // Ctrl+S saves what the user works on: the scene after a click in a scene panel, or when the open code
                 // file has nothing to save; the code file otherwise.
@@ -1171,9 +1243,9 @@ impl Workspace {
                 }
             }
             Action::SaveAll => {
-                let dirty: Vec<PathBuf> = self.docs.iter().filter(|d| d.is_dirty()).map(|d| d.path.clone()).collect();
-                for p in dirty {
-                    self.save(&p, settings, toasts);
+                let script = self.docs.iter().any(|d| d.is_dirty() && matches!(d.lang, crate::syntax::Lang::Luau));
+                if self.save_all(toasts) && script && settings.check_on_save && !self.game.is_running() {
+                    self.check(settings, toasts, false);
                 }
             }
             Action::CloseActive => {
@@ -1207,15 +1279,17 @@ impl Workspace {
             Action::TogglePause => self.game.toggle_pause(),
             Action::Step => self.game.step(),
             Action::Reload => {
-                if settings.save_before_run {
-                    self.save_all(toasts);
+                if settings.save_before_run && !self.save_all(toasts) {
+                    return None;
                 }
                 self.game.reload();
             }
             Action::Check => self.check(settings, toasts, true),
             Action::Build => {
                 if let Some(spark) = self.spark(settings, toasts) {
-                    self.save_all(toasts);
+                    if !self.save_all(toasts) {
+                        return None;
+                    }
                     match self.game.build(&spark, &self.clock) {
                         Ok(line) => self.console.push(line),
                         Err(e) => toasts.error(e),
@@ -1261,6 +1335,21 @@ impl Workspace {
                 }
             }
             Action::ForceOpenScene(path) => self.open_scene(&path, toasts),
+            Action::SaveAndOpenScene(path) => {
+                if self.save_scene(toasts) {
+                    self.open_scene(&path, toasts);
+                }
+            }
+            Action::SceneReload => {
+                if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::reload) {
+                    toasts.error(e);
+                }
+            }
+            Action::SceneKeepMine => {
+                if let Some(doc) = &mut self.scene {
+                    doc.keep_mine();
+                }
+            }
             Action::ResetLayout => {
                 let open: Vec<Tab> =
                     self.dock.iter_all_tabs().filter(|(_, t)| matches!(t, Tab::Doc(_) | Tab::Asset(_))).map(|(_, t)| t.clone()).collect();
@@ -1403,16 +1492,21 @@ impl Workspace {
         }
     }
 
-    fn save(&mut self, path: &Path, settings: &Settings, toasts: &mut Toasts) {
-        let Some(doc) = self.docs.get_mut(path) else { return };
+    /// Saves one code file. `false` when it could not be written (the reason is shown).
+    fn save(&mut self, path: &Path, settings: &Settings, toasts: &mut Toasts) -> bool {
+        let Some(doc) = self.docs.get_mut(path) else { return true };
         match doc.save() {
             Ok(()) => {
                 let script = matches!(doc.lang, crate::syntax::Lang::Luau);
                 if script && settings.check_on_save && !self.game.is_running() {
                     self.check(settings, toasts, false);
                 }
+                true
             }
-            Err(e) => toasts.error(e),
+            Err(e) => {
+                toasts.error(e);
+                false
+            }
         }
     }
 
@@ -1426,8 +1520,8 @@ impl Workspace {
 
     fn run_game(&mut self, settings: &Settings, toasts: &mut Toasts) {
         let Some(spark) = self.spark(settings, toasts) else { return };
-        if settings.save_before_run {
-            self.save_all(toasts);
+        if settings.save_before_run && !self.save_all(toasts) {
+            return;
         }
         self.failed_nodes.clear();
         if self.console.clear_on_run && !self.game.is_running() {
@@ -1450,7 +1544,9 @@ impl Workspace {
         }
         let Some(spark) = self.spark(settings, toasts) else { return };
         if loud {
-            self.save_all(toasts);
+            if !self.save_all(toasts) {
+                return;
+            }
             self.show_tab(Tab::Problems);
         }
         match self.game.check(&spark, &self.clock) {
@@ -1750,6 +1846,126 @@ mod tests {
         assert_eq!(moved(Path::new("/g/src/a.luau"), from, to), PathBuf::from("/g/scripts/a.luau"));
         assert_eq!(moved(from, from, to), to.to_path_buf());
         assert_eq!(moved(Path::new("/g/main.luau"), from, to), PathBuf::from("/g/main.luau"));
+    }
+
+    fn workspace(name: &str) -> (PathBuf, Workspace, Settings, Toasts) {
+        let root = std::env::temp_dir().join(format!("spark-editor-ws-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        std::fs::write(root.join("game.toml"), "title = \"T\"\nspark = \"0.1\"\n").unwrap();
+        std::fs::write(root.join("main.luau"), "-- one\n").unwrap();
+        std::fs::write(root.join("scenes/main.scene"), "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a1\"\nname = \"A\"\n").unwrap();
+        let project = spark_project::detect(&root).unwrap();
+        let root = project.root.clone();
+        let (mut settings, mut toasts) = (Settings::default(), Toasts::default());
+        // Any existing file: a job must never be started with it in these tests.
+        settings.spark_path = Some(root.join("main.luau"));
+        let ws = Workspace::open(project, &settings, &mut toasts);
+        (root, ws, settings, toasts)
+    }
+
+    /// Unsaved edits in the scene and in `main.luau`.
+    fn edit_both(ws: &mut Workspace, root: &Path) {
+        ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
+        ws.docs.get_mut(&root.join("main.luau")).unwrap().text = "-- two\n".into();
+        assert!(ws.has_unsaved());
+    }
+
+    fn on_disk(root: &Path) -> (String, String) {
+        (std::fs::read_to_string(root.join("scenes/main.scene")).unwrap(), std::fs::read_to_string(root.join("main.luau")).unwrap())
+    }
+
+    #[test]
+    fn every_save_all_writes_scene_and_code() {
+        for action in [Action::SaveAll, Action::SaveAllAndCloseProject] {
+            let (root, mut ws, mut settings, mut toasts) = workspace("saveall");
+            edit_both(&mut ws, &root);
+            let closes = matches!(action, Action::SaveAllAndCloseProject);
+            let r = ws.handle(action, &mut settings, &mut toasts);
+            assert_eq!(matches!(r, Some(AppAction::CloseProject)), closes);
+            let (scene, code) = on_disk(&root);
+            assert!(scene.contains("Cube") && code == "-- two\n", "{scene}{code}");
+            assert!(!ws.has_unsaved());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// The disk refuses the write: a folder stands where the file should go.
+    fn block(path: &Path) {
+        std::fs::remove_file(path).unwrap();
+        std::fs::create_dir_all(path.join("x")).unwrap();
+    }
+
+    fn unblock(path: &Path, text: &str) {
+        std::fs::remove_dir_all(path).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_stops_close_run_check_and_build() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("failed");
+        edit_both(&mut ws, &root);
+        let code = root.join("main.luau");
+        // `main.luau` is also the fake spark executable, so block a copy of the document instead.
+        let other = root.join("other.luau");
+        std::fs::write(&other, "a").unwrap();
+        ws.open_file(&other, None, &mut toasts);
+        ws.docs.get_mut(&other).unwrap().text = "b".into();
+        block(&other);
+        for action in [Action::Run, Action::Check, Action::Build, Action::SaveAllAndCloseProject, Action::SaveAndClose(other.clone())] {
+            let what = format!("{action:?}");
+            assert!(ws.handle(action, &mut settings, &mut toasts).is_none(), "{what}");
+            assert!(!ws.game.is_running() && !ws.game.is_checking() && !ws.game.is_building(), "{what}");
+            assert!(ws.docs.get(&other).is_some_and(|d| d.is_dirty()), "{what}");
+        }
+        // The other files were still written, and a retry works once the cause is gone.
+        assert_eq!(std::fs::read_to_string(&code).unwrap(), "-- two\n");
+        unblock(&other, "a");
+        // The file that came back is not the one that was read: asked about once, then written.
+        ws.handle(Action::SaveAndClose(other.clone()), &mut settings, &mut toasts);
+        let doc = ws.docs.get_mut(&other).expect("a conflict keeps the tab");
+        assert!(doc.conflict);
+        doc.conflict = false;
+        ws.handle(Action::SaveAndClose(other.clone()), &mut settings, &mut toasts);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "b");
+        assert!(ws.docs.get(&other).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_scene_save_keeps_the_scene_open() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("switch");
+        edit_both(&mut ws, &root);
+        let path = root.join("scenes/main.scene");
+        let second = root.join("scenes/two.scene");
+        std::fs::write(&second, "[scene]\nformat_version = 1\n").unwrap();
+        block(&path);
+        ws.handle(Action::SaveAndOpenScene(second.clone()), &mut settings, &mut toasts);
+        let doc = ws.scene.as_ref().unwrap();
+        assert!(doc.path() == path && doc.is_dirty() && doc.can_undo());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn outside_edits_of_the_scene_are_followed_or_asked_about() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("outside");
+        let path = root.join("scenes/main.scene");
+        let outside = "[scene]\nformat_version = 1\n\n[[node]]\nid = \"b1\"\nname = \"Outside\"\n";
+        // Clean: follows the disk.
+        std::fs::write(&path, outside).unwrap();
+        ws.scene_files_changed(&[path.clone()].into(), &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 1);
+        assert!(ws.scene.as_ref().unwrap().object(&engine::NodeId::new("b1").unwrap()).is_some());
+        // Dirty: neither side is lost, even without a watcher event.
+        edit_both(&mut ws, &root);
+        std::fs::write(&path, outside.replace("Outside", "Agent")).unwrap();
+        ws.handle(Action::SaveScene, &mut settings, &mut toasts);
+        assert!(on_disk(&root).0.contains("Agent") && ws.scene.as_ref().unwrap().is_dirty());
+        assert!(matches!(ws.dialog, Some(Dialog::SceneConflict)));
+        ws.handle(Action::SceneKeepMine, &mut settings, &mut toasts);
+        ws.handle(Action::SaveScene, &mut settings, &mut toasts);
+        assert!(on_disk(&root).0.contains("Cube") && !ws.scene.as_ref().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

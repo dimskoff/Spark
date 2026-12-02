@@ -60,9 +60,19 @@ impl Document {
         self.text != self.saved
     }
 
+    /// Writes the file. A file that changed on disk since it was read is not replaced: `conflict` is set and the user
+    /// decides ("keep mine" clears it).
     pub fn save(&mut self) -> Result<(), String> {
         let out = if self.crlf { self.text.replace('\n', "\r\n") } else { self.text.clone() };
-        std::fs::write(&self.path, out).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        let mtime = std::fs::metadata(&self.path).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
+        if mtime.is_some() && mtime != self.disk_mtime {
+            self.conflict = true;
+            self.disk_mtime = mtime;
+        }
+        if self.conflict {
+            return Err(format!("{}: {}", self.path.display(), t("editor.conflict")));
+        }
+        crate::scene::document::write_atomic(&self.path, &out)?;
         self.saved = self.text.clone();
         self.disk_mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         self.conflict = false;

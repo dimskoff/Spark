@@ -164,8 +164,9 @@ impl EditorApp {
         if let Some(save) = choice {
             if let Screen::Workspace(ws) = &mut self.screen
                 && save
+                && !ws.save_all(&mut self.toasts)
             {
-                ws.save_all(&mut self.toasts);
+                return; // not written: the dialog stays, nothing is lost
             }
             self.confirm_quit = false;
             self.quit_confirmed = true;
