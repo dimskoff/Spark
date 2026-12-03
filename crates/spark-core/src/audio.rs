@@ -150,7 +150,9 @@ struct BusState {
 }
 
 /// Something that can play sounds (see `spark-audio`).
-pub trait AudioBackend {
+/// `Send`: a world (and its backends) may be built on one thread and used on another (the editor builds its preview off
+/// the UI thread).
+pub trait AudioBackend: Send {
     /// Executes the queued commands of this frame (in order).
     fn apply(&mut self, commands: Vec<AudioCommand>);
     /// Is this sound still playing?

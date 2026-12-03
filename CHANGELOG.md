@@ -79,6 +79,13 @@ read the entries below for your old version and the new one, fix the code, then 
 - glTF models: opaque materials ignore the alpha of their texture (as the format says); masked ones use their own cutoff.
 
 ### Added
+- **Packages** (ADR 0007): shared Luau code and assets. `spark add NAME --path DIR | --git URL [--rev REV]`, `spark remove`,
+  `spark install`, `spark packages`; `[dependencies]` in `game.toml`, vendored into `packages/`, pinned by `spark.lock`
+  (git commit, SHA-256 of the files); `require("@pkg/name")`; `spark check` reports a missing or edited package (`SPK-1300`).
+  A package runs in the game's sandbox (no native code).
+- **Networking** (ADR 0008): `net.host` / `net.join` / `net.send` / `net.on` - named messages with Luau data between a host
+  and its clients over TCP, handled at the start of the frame; joins, leaves with a reason, kicks, a password, the same game
+  only, flood limits. Not yet: object replication, UDP, encryption, NAT traversal, a web transport.
 - **Physics:** collision layers (`body = { layer = ... }`, `physics.layers_collide`), joints (`physics.joint`: fixed, hinge,
   slider, ball, rope, spring; limits and motors), `physics.raycast_all` / `overlap` / `sweep`, query options
   (`layers`, `sensors`). Scenes with many resting bodies cost less per step.
@@ -115,6 +122,12 @@ read the entries below for your old version and the new one, fix the code, then 
   device before it drops the old one and retries with a pause; a frame that could not be presented is not counted (screenshots
   wait for one); a mesh edited with another vertex count is uploaded again; TAA history and shadow cubes are dropped on a level
   change, a restart and a camera cut; a capture (F12) on the first TAA frame no longer mixes in an empty history.
+- Mip chains of textures, normal / ORM maps and sky cubemaps are drawn on the GPU instead of computed on the CPU at load (a
+  large texture no longer stalls the frame). Colors now use the exact sRGB curve, so distant textures may differ very slightly.
+- With `graphics.taa` the 2D "scene" layer (sprites, text drawn into the 3D image) is drawn after the temporal pass: thin lines
+  and small text are no longer blurred.
+- Editor: the game view is built on a worker thread; saving a heavy game no longer freezes the editor, the old picture stays
+  until the new one is ready, and Play starts when its game is built. Physics and audio backends must be `Send` now.
 - A `--timeout` run stuck inside one frame or `start()` is ended by a watchdog (exit 124); Discord stops retrying after it refused the
   handshake; a dropped devtools link ends its reader thread even when the peer keeps the socket open.
 - MCP `game_control step` answers when all the frames ran; `spark migrate` and `scene_apply` write through a temporary file;

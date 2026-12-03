@@ -28,6 +28,7 @@ mod model;
 mod modules;
 mod names;
 mod nav;
+mod net;
 mod object_scripts;
 mod particles;
 mod physics;
@@ -103,6 +104,8 @@ pub struct ScriptGame {
     error: Option<String>,
     strict: bool,
     hot_reload: bool,
+    /// `net.host` / `net.join` work (off in the editor's frozen preview, see [`ScriptGame::network`]).
+    network: bool,
     /// Last `world.time.frame` for which the frame start (timers advance + input events) ran.
     frame_started: u64,
     /// File behind the `save` global (`None` = memory only).
@@ -164,6 +167,7 @@ impl ScriptGame {
             error: None,
             strict: false,
             hot_reload: true,
+            network: true,
             frame_started: 0,
             save_path: None,
             shader_mtimes: HashMap::new(),
@@ -236,6 +240,13 @@ impl ScriptGame {
     /// Exit the process with code 1 on the first script error (for headless / CI / AI runs).
     pub fn strict(mut self, on: bool) -> Self {
         self.strict = on;
+        self
+    }
+
+    /// Whether `net.host` / `net.join` may connect (default on). The editor turns it off for its frozen preview: a
+    /// game that hosts in `start()` must not open a port while it is only being edited.
+    pub fn network(mut self, on: bool) -> Self {
+        self.network = on;
         self
     }
 
@@ -373,8 +384,10 @@ impl ScriptGame {
         self.lua = Some(lua);
         let test_shared = self.test.as_ref().map(|t| t.shared.clone());
         let seed = self.seed;
+        let network = self.network;
         self.run(world, |lua| {
             api::install(lua)?;
+            net::allow(lua, network);
             if let Some(seed) = seed {
                 lua.globals().get::<mlua::Table>("math")?.get::<Function>("randomseed")?.call::<()>(luau_seed(seed))?;
             }
@@ -590,7 +603,11 @@ impl ScriptGame {
         }
         self.frame_started = world.time.frame;
         let dt = world.time.dt as f64;
-        self.run(world, |lua| runtime::begin_frame(lua, dt));
+        self.run(world, |lua| {
+            runtime::begin_frame(lua, dt)?;
+            // Messages, joins and leaves of the network, in arrival order (ADR 0008).
+            net::dispatch(lua)
+        });
     }
 }
 

@@ -5616,6 +5616,153 @@
       "doc": "Texts of the game in several languages."
     },
     {
+      "name": "net",
+      "members": [
+        {
+          "Field": {
+            "name": "id",
+            "ty": "number?",
+            "doc": "This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected"
+          }
+        },
+        {
+          "Field": {
+            "name": "is_host",
+            "ty": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "connected",
+            "ty": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "port",
+            "ty": "number?",
+            "doc": "Port the host listens on (a client: the host's port)"
+          }
+        },
+        {
+          "Function": {
+            "name": "host",
+            "generics": "",
+            "params": [
+              {
+                "name": "options",
+                "ty": "{ port: number?, max_players: number?, public: boolean?, password: string? }?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": "Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused."
+          }
+        },
+        {
+          "Function": {
+            "name": "join",
+            "generics": "",
+            "params": [
+              {
+                "name": "address",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "{ password: string? }?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Joins \"host:port\" (waits up to 5 s for the answer; an error says why it failed or was refused)"
+          }
+        },
+        {
+          "Function": {
+            "name": "send",
+            "generics": "",
+            "params": [
+              {
+                "name": "to",
+                "ty": "\"all\" | number",
+                "optional": false
+              },
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "data",
+                "ty": "any",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "\"all\" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB"
+          }
+        },
+        {
+          "Function": {
+            "name": "on",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "handler",
+                "ty": "((peer: number, data: any) -> ())?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "One handler per name: \"join\" (peer), \"leave\" (peer, reason) or a message name (peer, data); nil removes it"
+          }
+        },
+        {
+          "Function": {
+            "name": "peers",
+            "generics": "",
+            "params": [],
+            "ret": "{ number }",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "kick",
+            "generics": "",
+            "params": [
+              {
+                "name": "peer",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "close",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "Named messages between a host and its clients (TCP; ADR 0008). Handlers run at the start of the frame."
+    },
+    {
       "name": "discord",
       "members": [
         {

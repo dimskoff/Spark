@@ -2,16 +2,14 @@
 
 Audit of 3 December 2026. Sources: reading of the code by one agent in two passes, checks by a second reader, and probes with the built
 `spark`. Marks: **run** = reproduced with `spark`; **read** = the code path was read, nothing was run; **suspicion** = not followed to the end.
-Counts: 0 high, 1 medium, 2 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
+Counts: 0 high, 0 medium, 0 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
 
 Not read: 15 editor files (gizmo, hierarchy, inspector, assets, documents, explorer and others), `spark-reflect`, `tools/`, several small
 core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by search; unit tests.
 
 ## Worst first
 
-1. EDITOR-07 every saved file rebuilds the whole game on the editor's UI thread in Edit mode
-2. RENDER-01 mips are built at load on the frame thread
-3. RENDER-05 the 2D scene layer goes through TAA
+Nothing open: every finding of the audit is fixed.
 
 Fixed since the audit, with tests that failed before (the two CI rows cannot be tested here: the workflows have not run): zero scale, IK
 panic, layers of characters, sound of a destroyed object, mesh growth, `spawn` with a table, time limit of object scripts, paused game
@@ -29,20 +27,8 @@ sounds decoded whole, a walker searching the whole grid for an unreachable targe
 after focus loss, unbounded scroll state, case clashes in packs, Tiled maps loaded wrong, unchecked arguments and angles, renderers on a
 shared device, a failed recovery, unpresented frames, hung timeouts, Discord retries, devtools readers, TAA history and shadow cubes across
 levels, mesh edits of another size, non-atomic migrate, CLI usage errors, step of MCP, stale build folders, the hand-written game.toml
-parser; the signature check is documented as manual.
-
-## Renderer
-
-| Id | | Where | What | Fix |
-|---|---|---|---|---|
-| RENDER-01 | L | spark-render/src/assets.rs (build_mips) | mips are still built at load on the frame thread (now from 8-bit levels on all cores, no float copy, about 5x faster); a very large texture still stalls the load. (run) | build mips at import, or on the GPU. |
-| RENDER-05 | L | spark-render/src/canvas.rs:95 | the 2D `scene` layer is not jittered but goes through TAA with the depth of the 3D behind it -> smeared sprites/text when the 3D camera moves. (suspicion) | TAA before the layer, or draw it after. |
-
-## Editor
-
-| Id | | Where | What | Fix |
-|---|---|---|---|---|
-| EDITOR-07 | M | spark-editor/src/workspace/viewport.rs:279,454 | in Edit mode every relevant file change rebuilds the whole game on the UI thread (assets, main.luau start(), one frame; script limit 3 s, asset loading has none) -> the editor freezes on each save of a heavy game, and game start() side effects (saves, files) run while only editing; if start() itself writes a listed file type into the project it rebuilds for ever. (read) | worker thread or explicit rebuild, sandboxed saves. |
+parser, the game rebuilt on the editor's UI thread, mips built on the CPU at load, the 2D scene layer smeared by TAA; the signature
+check is documented as manual.
 
 ## Hard-coded limits
 

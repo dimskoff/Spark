@@ -58,7 +58,7 @@ impl Renderer {
                         &self.flat_normal,
                         atlas,
                         GLYPH_FORMAT,
-                        false,
+                        None,
                     ));
                 }
             }
@@ -92,16 +92,27 @@ impl Renderer {
         }
     }
 
-    /// 2D "scene" layer: drawn into the 3D image, so it goes through the post passes.
+    /// 2D "scene" layer: drawn into the 3D image, so it goes through the post passes. With temporal antialiasing it is
+    /// drawn later, into the output of the TAA pass (see `draw_post`): it is not jittered and has no motion of its own,
+    /// so blending it with the history of the 3D image smears it.
     pub(crate) fn draw_scene_canvas(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) {
         self.prepare_canvas(&world.canvas);
+        if world.render.postfx.taa {
+            return;
+        }
+        let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
+        let view = target.color_view.clone();
+        self.draw_scene_layer_into(encoder, world, &view);
+    }
+
+    /// Draws the 2D "scene" layer over `view` (an image in the scene format).
+    pub(crate) fn draw_scene_layer_into(&self, encoder: &mut wgpu::CommandEncoder, world: &World, view: &wgpu::TextureView) {
         let scene_layer = world.canvas.layer_data(Layer::Scene);
         if !scene_layer.is_empty() {
-            let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("spark canvas scene"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.color_view,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },

@@ -50,6 +50,13 @@ impl Renderer {
             chain.push((ShaderRef::Copy, output));
         }
         let n = chain.len();
+        // With TAA the 2D "scene" layer goes after the temporal pass; if that pass did not make it into the chain (its
+        // pipeline failed), it goes into the scene image as without TAA.
+        let taa_runs = chain.iter().take(n - 1).any(|c| c.0 == taa);
+        if world.render.postfx.taa && !taa_runs {
+            let view = self.scene_target.as_ref().expect("scene target").color_view.clone();
+            self.draw_scene_layer_into(encoder, world, &view);
+        }
         let game_passes = chain.iter().filter(|c| c.0 != ShaderRef::Copy).count() as u32;
 
         // Intermediate images and per-pass info buffers.
@@ -137,6 +144,8 @@ impl Renderer {
                 let from = self.post_targets[i]._texture.as_image_copy();
                 encoder.copy_texture_to_texture(from, h.texture.as_image_copy(), extent(h.size));
                 h.frame = Some(world.time.frame);
+                // The history holds the 3D image only; the 2D layer is drawn over it for the passes that follow.
+                self.draw_scene_layer_into(encoder, world, &self.post_targets[i].view);
             }
             input_size = size;
         }

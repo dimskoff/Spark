@@ -14,15 +14,16 @@ Version 0.1.0, not released from this state. `main` holds everything up to `3579
 | Animation | clips, blending, state machines, root motion, IK; CPU skinning |
 | UI | immediate mode: buttons, sliders, text fields, scroll, focus by keyboard and gamepad |
 | Other systems | rebindable actions, localization, scene snapshots, particles, navigation grid, tile maps, bus effects, fallback fonts |
-| Web, mobile, networking, plugins (stage G) | not started |
+| Packages (stage G) | done: `spark add/remove/install/packages`, `require("@pkg/..")`, `spark.lock` ([ADR 0007](adr/0007-packages.md)) |
+| Networking (stage G) | message layer done: host / join / send over TCP ([ADR 0008](adr/0008-networking.md)); no replication, UDP, encryption |
+| Web, mobile (stage G) | not started: see [ROADMAP.md](ROADMAP.md) section 9 |
 
 ## Audit progress
 
-The findings of the audit of `3579482` ([AUDIT.md](AUDIT.md)) were fixed in the commits
-`a51846c`, `09d025b`, `1273bfc`, `074198d`, `dc53d64` and the commit that last touched this file: every high and all but one
-medium (EDITOR-07, the game rebuilt on the editor's UI thread). Left: EDITOR-07, RENDER-01 (mips at load), RENDER-05 (2D scene
-layer through TAA). Every fix has a test that failed before it, except those listed under "not tested" in the commit messages
-(GPU loss and recovery, the watchdog, Discord refusal, audio streaming beyond the size rule).
+Every finding of the audit of `3579482` ([AUDIT.md](AUDIT.md)) is fixed, in `a51846c`, `09d025b`, `1273bfc`, `074198d`,
+`dc53d64`, `e34c98c` and the commit after it (EDITOR-07: the editor builds its game on a worker thread; RENDER-01: mip
+chains drawn on the GPU; RENDER-05: the 2D scene layer drawn after TAA). Every fix has a test that failed before it, except
+GPU loss and recovery, the `--timeout` watchdog, Discord refusal and audio streaming beyond the size rule (not tested).
 
 ## What was run, and where
 

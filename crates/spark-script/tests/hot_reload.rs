@@ -262,3 +262,29 @@ fn a_misspelled_on_reload_in_an_object_script_is_reported() {
     assert_eq!(f.len(), 1, "{f:?}");
     assert!(f[0].message.contains("'on_relaod'") && f[0].message.contains("did you mean 'on_reload'?"), "{}", f[0].message);
 }
+
+/// A package (ADR 0007) is loaded with `require("@pkg/name")`, its own relative requires stay inside it, it cannot read
+/// game modules, and saving a file of it reloads it like any module.
+#[test]
+fn packages_are_required_and_reloaded() {
+    let mut run = Run::new(&[
+        (
+            "main.luau",
+            "local kit = require('@pkg/ui-kit')\nlocal o = spawn(Mesh.cube(), 'red', { name = 'kit' })\n\
+             function update() o.position = vec3(kit.value(), 0, 0) end\n\
+             local ok, err = pcall(require, '@pkg/ui-kit/escape')\n\
+             if not ok and string.find(tostring(err), 'cannot reach into the game', 1, true) then spawn(Mesh.cube(), 'red', { name = 'refused' }) end\n",
+        ),
+        ("config.luau", "return { secret = 1 }\n"),
+        ("packages/ui-kit/package.toml", "name = \"ui-kit\"\nversion = \"1.0.0\"\n"),
+        ("packages/ui-kit/init.luau", "local util = require('./util')\nlocal M = {}\nfunction M.value() return util.n end\nreturn M\n"),
+        ("packages/ui-kit/util.luau", "return { n = 1 }\n"),
+        ("packages/ui-kit/escape.luau", "return require('@game/config')\n"),
+    ]);
+    run.frames(1);
+    assert_eq!(run.x("kit"), 1.0);
+    assert!(run.world.scene.find("refused").is_some(), "a package reading @game/ is refused");
+    run.save("packages/ui-kit/util.luau", "return { n = 2 }\n");
+    run.frames(1);
+    assert_eq!(run.x("kit"), 2.0);
+}

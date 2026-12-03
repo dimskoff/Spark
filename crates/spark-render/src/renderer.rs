@@ -91,6 +91,8 @@ pub struct Renderer {
     pub(crate) post_targets: Vec<PostTarget>,
     pub(crate) pass_buffers: Vec<wgpu::Buffer>,
     pub(crate) taa: Option<TaaHistory>,
+    /// Draws the mip chains of uploaded textures (see `mips.rs`).
+    pub(crate) mip_gen: crate::mips::MipGen,
 
     pub(crate) canvas_buffer: wgpu::Buffer,
     pub(crate) canvas_bind_group: wgpu::BindGroup,

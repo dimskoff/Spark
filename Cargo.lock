@@ -4152,6 +4152,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-net"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "spark-physics"
 version = "0.1.0"
 dependencies = [
@@ -4166,6 +4174,7 @@ version = "0.1.0"
 dependencies = [
  "spark-core",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -4217,9 +4226,11 @@ dependencies = [
  "spark-api",
  "spark-core",
  "spark-discord",
+ "spark-net",
  "spark-physics",
  "spark-reflect",
  "spark-scene",
+ "toml",
 ]
 
 [[package]]
@@ -4562,6 +4573,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.4",
 ]
 

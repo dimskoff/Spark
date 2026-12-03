@@ -15,6 +15,7 @@ spark check path/to/game      # finds script errors without a window / GPU (see 
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
 spark update [0.2.0]          # installs the latest (or given) Spark release over this spark executable
+spark add NAME --path DIR     # adds a package (shared Luau code), see "Packages"; also: install, remove, packages
 spark --version
 ```
 
@@ -52,6 +53,9 @@ save_name = "MyGame"     # folder for save data (default: title)
 build_name = "MyGame"    # exe / folder / zip name of `spark build` (default: title)
 exclude = ["notes"]      # extra files / folders `spark build` leaves out
 splash = false           # show the "POWERED BY SPARK" splash before start() (default: off)
+
+[dependencies]           # packages (see "Packages"); the only table of game.toml
+ui-kit = { path = "../shared/ui-kit" }
 ```
 
 Unknown keys are errors (typos do not pass silently).
@@ -120,6 +124,7 @@ shared by `main.luau`, required modules and tasks, but a global can shadow a bui
 | `SPK-1100` | syntax error |
 | `SPK-1101` | type error from `--types` (luau-lsp) |
 | `SPK-1200` | a `.scene` / `.prefab` file that cannot be loaded (syntax, a missing prefab, model or script), used by the game or not |
+| `SPK-1300` | a package of `game.toml` that is not installed, or whose files in `packages/` differ from `spark.lock` (`spark install`) |
 
 ## Conventions
 
@@ -183,7 +188,7 @@ function update(dt) player:update(dt) end
 
 - `require("./x")` - next to the calling file; `require("../x")` - one folder up; `require("@game/x")` - from the
   game folder (where main.luau is). `.luau` is added; `require("./src/ui")` also finds `src/ui/init.luau`.
-  A bare name (`require("player")`) is an error with a hint.
+  `require("@pkg/name")` loads a package (see "Packages"). A bare name (`require("player")`) is an error with a hint.
 - A module runs **once**; its return value is cached and shared by every `require` of the same file.
 - **Hot reload of modules.** Saving `main.luau` restarts the game. Saving a required module reloads only that module
   (the scene, objects and loaded assets stay): the file runs again and its returned table is updated **in place**, so
@@ -199,6 +204,38 @@ function update(dt) player:update(dt) end
 - Cycles (`a` requires `b` requires `a` while loading) are an error that shows the chain
   (`src/a.luau -> src/b.luau -> src/a.luau`): move the shared part into a third module or require inside a function.
 - Asset paths (`"assets/textures/wall.png"`) are always relative to the game folder, not to the module.
+
+### Packages
+
+Code and assets shared between games (a UI kit, a dialogue system) are packages: a folder with `package.toml`
+(`name`, `version`, optional `spark` and `description`) and `init.luau`. Only Luau and assets: a package runs in the
+same sandbox as the game.
+
+```
+spark add ui-kit --path ../shared/ui-kit      # or: --git https://host/ui-kit.git [--rev v1.2.0]
+spark install                                  # vendor every package of game.toml again (git: the commit of spark.lock)
+spark packages                                 # list them, and whether their files match spark.lock
+spark remove ui-kit
+```
+
+```toml
+# game.toml (written by spark add)
+[dependencies]
+ui-kit = { path = "../shared/ui-kit" }
+dialogue = { git = "https://host/dialogue.git", rev = "v1.4.0" }
+```
+
+```lua
+local Kit = require("@pkg/ui-kit")              -- packages/ui-kit/init.luau
+local Button = require("@pkg/ui-kit/button")    -- packages/ui-kit/button.luau
+```
+
+- Packages are copied into `packages/<name>/` of the game and committed with it: running, building and the editor
+  need no network. `spark.lock` pins each one (git commit, SHA-256 of its files); commit it too.
+- `spark check` fails (`SPK-1300`) when a package is missing or was edited after it was locked.
+- Inside a package `./` and `../` stay in the package and `@game/` is an error (a package does not know its game).
+  Its assets are loaded with their game path: `Texture.load("packages/ui-kit/assets/button.png")`.
+- A package that needs another package says so; the game adds both (no dependencies of dependencies yet).
 
 Rules that keep games easy to change:
 
@@ -1094,6 +1131,45 @@ The same limits as `scene.save` apply (meshes and textures made by code are erro
   (logged once)
 - `tr("coins", { count = 3 })`: `{count}` in the text is replaced, `count` picks the plural form; `{{` is a brace
 - `locale.languages()`, `locale.has(key)`
+
+## Networking (net)
+
+Multiplayer: one game **hosts**, others **join** it, and they send each other **named messages** with Luau data.
+There is no automatic sync of objects: send what changed and apply it in the handler.
+
+```lua
+-- the host
+net.host({ port = 7777, max_players = 8 })       -- 127.0.0.1 only; public = true lets other machines join
+net.on("join", function(peer) net.send(peer, "welcome", { map = "arena" }) end)
+net.on("move", function(peer, data)
+    players[peer].position = data.position
+    net.send("all", "moved", { peer = peer, position = data.position })   -- pass it on to everybody
+end)
+net.on("leave", function(peer, reason) players[peer]:destroy() end)
+
+-- a client
+net.join("192.168.1.5:7777")                      -- waits up to 5 s; an error says why (wrong game, full, ...)
+net.on("welcome", function(host, data) load_level(data.map) end)
+function update(dt) net.send("all", "move", { position = me.position }) end   -- a client sends to the host
+```
+
+- **Peers** are numbers: the host is `1`, clients `2, 3, ...` in join order. `net.id`, `net.is_host`, `net.connected`,
+  `net.peers()`, `net.kick(peer)`, `net.close()`.
+- **Handlers** (`net.on(name, fn)`, one per name; `nil` removes it) run at the start of the frame, before
+  `fixed_update`, in the order the messages arrived. `"join"` gets the peer, `"leave"` the peer and a reason:
+  `"closed"`, `"kicked"`, `"flood"`, `"too slow"` or the connection error.
+- **Data:** nil, booleans, numbers, strings, vectors and tables of them (as in `save`), at most 64 KiB per message.
+  Anything else (a function, an object, a cycle) is an error at `net.send`. Names: letters, digits, `_ - . :`.
+- **Same game only:** a client of another game (`title` in game.toml, else the folder name), another Spark network
+  version or a wrong `password` is refused, with the reason on both sides.
+- **Limits:** a peer with more than 2048 messages (or 1 MiB) waiting between two frames is disconnected (`"flood"`).
+- **Transport:** TCP, reliable and in order, not encrypted: for a LAN or a forwarded port. No NAT traversal, relay,
+  UDP or web (WebSocket) transport yet.
+- `restart()` and saving `main.luau` close the connections (a new game starts). The editor's preview (Edit mode) has
+  no network: `net.host` / `net.join` are an error there until you press Play.
+
+Testing a multiplayer game headless: run two copies on one machine (`spark . --headless` twice), the host on
+`127.0.0.1`.
 
 ## Discord Rich Presence
 

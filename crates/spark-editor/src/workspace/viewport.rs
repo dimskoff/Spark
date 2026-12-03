@@ -3,7 +3,8 @@
 //! mode: the game runs in-process and gets the panel's keyboard and mouse.
 //!
 //! Edit mode builds the game (`start` + one frame) and freezes it; the fly camera replaces the
-//! game camera while drawing. Play builds a fresh game and runs it every editor frame; Stop
+//! game camera while drawing. Every build runs on a worker thread: a heavy game (big assets, a slow `start`) never
+//! freezes the editor, the old picture stays until the new game is ready. Play builds a fresh game and runs it every editor frame; Stop
 //! throws the played state away (like Unity). Saved files rebuild the frozen preview; while
 //! playing, the game's own hot reload picks them up.
 
@@ -63,6 +64,22 @@ struct Target {
 struct Session {
     game: ScriptGame,
     world: World,
+}
+
+/// A session made on the build thread, handed to the UI thread.
+struct Built(Session);
+
+// SAFETY: `ScriptGame` is not `Send` only because of the `Rc`s and the Luau state inside it. The build thread makes the
+// whole session, keeps no reference into it (no clone of any of those `Rc`s survives the build closure) and sends it
+// as one value; afterwards only the UI thread touches it. The thread-locals of the engine hold per-call counters
+// that are reset at the start of every call. `World` itself is `Send`.
+#[allow(unsafe_code)] // the one place: see the SAFETY note above
+unsafe impl Send for Built {}
+
+/// A build running on the worker thread.
+struct Pending {
+    rx: std::sync::mpsc::Receiver<Result<Built, String>>,
+    play: bool,
 }
 
 /// Who owns the mouse cursor.
@@ -129,6 +146,8 @@ pub struct Viewport {
     renderer: Option<Renderer>,
     target: Option<Target>,
     session: Option<Session>,
+    /// A build that is still running (a newer one replaces it; the result of the older is thrown away).
+    pending: Option<Pending>,
     mode: Mode,
     cam: FlyCam,
     grab: Grab,
@@ -158,6 +177,7 @@ impl Viewport {
             renderer: None,
             target: None,
             session: None,
+            pending: None,
             mode: Mode::Edit,
             cam: FlyCam::default(),
             grab: Grab::None,
@@ -221,13 +241,9 @@ impl Viewport {
         }
     }
 
+    /// Starts a fresh game; it plays as soon as it is built.
     pub fn play(&mut self) {
         self.build(true);
-        if self.crashed {
-            return;
-        }
-        self.mode = Mode::Play;
-        self.focus_next = true;
     }
 
     pub fn stop(&mut self) {
@@ -261,50 +277,59 @@ impl Viewport {
         }
     }
 
-    /// A fresh game (Play: hot reload + sound; Edit: `start` and one frame).
-    /// A panic anywhere in the game / engine is caught (see [`run_guarded`]): the viewport stops, the editor lives.
+    /// A fresh game (Play: hot reload + sound; Edit: `start` and one frame), built on a worker thread; see
+    /// [`Self::poll_build`]. A panic anywhere in the game / engine is caught (see [`run_guarded`]): the viewport stops,
+    /// the editor lives.
     fn build(&mut self, play: bool) {
         self.crashed = false;
+        self.stale_since = None;
         crate::logcap::capture(true);
         let (entry, mute, size) = (self.entry.clone(), self.mute, self.target.as_ref().map(|t| t.size));
-        let built = run_guarded(move || {
-            // The watchdog turns `while true do end` into a script error instead of a frozen editor.
-            let mut game = ScriptGame::new(entry).hot_reload(play).timeout(Some(SCRIPT_TIMEOUT));
-            let mut world = World::new();
-            world.physics.set_backend(Box::new(engine::physics::RapierBackend::new()));
-            if play
-                && !mute
-                && let Some(audio) = engine::audio::KiraBackend::new()
-            {
-                world.audio.set_backend(Box::new(audio));
-            }
-            if let Some(size) = size {
-                world.canvas.set_output_size(size.0, size.1);
-            }
-            game.start(&mut world);
-            if !play {
-                run_frame(&mut game, &mut world, EDIT_DT);
-            }
-            Session { game, world }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("spark-viewport-build".into()).spawn(move || {
+            let built = run_guarded(move || build_session(entry, play, mute, size)).map(Built);
+            // A newer build replaced this one: the receiver is gone and the session is dropped here.
+            let _ = tx.send(built);
         });
-        match built {
-            Ok(session) => {
+        match spawned {
+            Ok(_) => self.pending = Some(Pending { rx, play }),
+            Err(e) => self.on_panic("start", format!("cannot start the build thread: {e}")),
+        }
+    }
+
+    /// Takes the game of a finished build. True when one arrived.
+    fn poll_build(&mut self) -> bool {
+        let Some(pending) = &self.pending else { return false };
+        let result = match pending.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the build thread ended without a game".to_string()),
+        };
+        let play = pending.play;
+        self.pending = None;
+        match result {
+            Ok(Built(session)) => {
                 if !self.cam.ready {
                     self.cam = FlyCam::from_camera(&session.world.scene.camera, self.cam.speed);
                 }
-                self.session = Some(session);
+                if let Some(old) = self.session.replace(session) {
+                    let _ = run_guarded(move || drop(old));
+                }
+                if play {
+                    self.mode = Mode::Play;
+                    self.focus_next = true;
+                }
             }
             Err(message) => {
-                self.session = None;
                 self.on_panic("start", message);
-                return;
+                return true;
             }
         }
-        self.stale_since = None;
         self.last_frame = Instant::now();
         self.fps_frames = 0;
         self.fps_timer = self.last_frame;
         self.report_error();
+        true
     }
 
     fn advance(&mut self, dt: f32) {
@@ -435,14 +460,22 @@ impl Viewport {
             return;
         }
         // After a crash nothing is rebuilt on its own (that would crash every frame): Play, Stop or a saved file retries.
-        if self.session.is_none() && !self.crashed {
+        if self.session.is_none() && !self.crashed && self.pending.is_none() {
             self.build(false);
         }
-        if self.mode == Mode::Edit && self.stale_since.is_some_and(|s| s.elapsed() >= RELOAD_DELAY) {
+        // A saved file never replaces a running Play build (Play would silently turn into Edit).
+        if self.mode == Mode::Edit
+            && !self.pending.as_ref().is_some_and(|p| p.play)
+            && self.stale_since.is_some_and(|s| s.elapsed() >= RELOAD_DELAY)
+        {
             self.build(false);
         }
+        self.poll_build();
         if self.stale_since.is_some() {
             ctx.request_repaint_after(RELOAD_DELAY);
+        }
+        if self.pending.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(30));
         }
 
         // Focus: a click in the panel gives the game (or the fly camera) the keyboard.
@@ -557,6 +590,7 @@ impl Viewport {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new("?").color(theme::TEXT_DIM)).on_hover_text(t("viewport.help"));
                 let (color, label) = match self.mode {
+                    _ if self.pending.is_some() => (theme::WARN, t("viewport.building").to_string()),
                     Mode::Edit => (theme::TEXT_DIM, t("viewport.mode_edit").to_string()),
                     Mode::Play => (theme::OK, format!("{} · {:.0} FPS", t("viewport.mode_play"), self.fps)),
                     Mode::Pause => (theme::WARN, t("viewport.mode_pause").to_string()),
@@ -784,6 +818,28 @@ impl Viewport {
     }
 }
 
+/// The game of a build (runs on the build thread).
+fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)>) -> Session {
+    // The watchdog turns `while true do end` into a script error instead of a build that never ends.
+    let mut game = ScriptGame::new(entry).hot_reload(play).network(play).timeout(Some(SCRIPT_TIMEOUT));
+    let mut world = World::new();
+    world.physics.set_backend(Box::new(engine::physics::RapierBackend::new()));
+    if play
+        && !mute
+        && let Some(audio) = engine::audio::KiraBackend::new()
+    {
+        world.audio.set_backend(Box::new(audio));
+    }
+    if let Some(size) = size {
+        world.canvas.set_output_size(size.0, size.1);
+    }
+    game.start(&mut world);
+    if !play {
+        run_frame(&mut game, &mut world, EDIT_DT);
+    }
+    Session { game, world }
+}
+
 impl Drop for Viewport {
     fn drop(&mut self) {
         crate::logcap::capture(false);
@@ -863,6 +919,59 @@ mod tests {
         assert_eq!(run_guarded(|| -> u8 { std::panic::panic_any(5_u32) }), Err("unknown panic".to_string()));
         // still usable afterwards
         assert_eq!(run_guarded(|| "ok"), Ok("ok"));
+    }
+
+    /// Waits for the running build (the UI thread would poll it every frame).
+    fn finish(v: &mut Viewport) {
+        let start = Instant::now();
+        while !v.poll_build() {
+            assert!(start.elapsed() < Duration::from_secs(30), "the build never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn slow_game(name: &str, start_secs: f32) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spark-viewport-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A start() that takes a while (a heavy game loading its assets).
+        let main = format!(
+            "function start()\n  local t = os.clock()\n  while os.clock() - t < {start_secs} do end\n  spawn(Mesh.cube(), \"red\")\nend\n"
+        );
+        std::fs::write(dir.join("main.luau"), main).unwrap();
+        dir.join("main.luau")
+    }
+
+    /// A slow game is built off the UI thread: `build` returns at once and the old picture stays until the new one
+    /// is ready (it used to freeze the editor for the whole start()).
+    #[test]
+    fn a_slow_game_is_built_without_blocking_the_editor() {
+        let entry = slow_game("slow", 0.6);
+        let mut v = Viewport::new(&entry);
+        let t = Instant::now();
+        v.build(false);
+        assert!(t.elapsed() < Duration::from_millis(300), "build blocked for {:?}", t.elapsed());
+        assert!(v.session.is_none() && v.pending.is_some());
+        finish(&mut v);
+        let s = v.session.as_ref().expect("built");
+        assert_eq!(s.world.scene.len(), 1, "{:?}", s.game.error());
+        assert_eq!(v.mode, Mode::Edit);
+        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
+    }
+
+    /// Play starts playing only once its game is built; a later build replaces an earlier one.
+    #[test]
+    fn play_waits_for_its_game_and_newer_builds_win() {
+        let entry = slow_game("play", 0.2);
+        let mut v = Viewport::new(&entry);
+        v.mute = true;
+        v.build(false);
+        v.play();
+        assert_eq!(v.mode, Mode::Edit, "not playing before the game exists");
+        finish(&mut v);
+        assert_eq!(v.mode, Mode::Play);
+        assert!(v.pending.is_none(), "the replaced Edit build is not applied after Play");
+        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
     }
 
     #[test]

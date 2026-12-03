@@ -278,7 +278,9 @@ impl Joint {
 }
 
 /// A physics engine plugged into the world (see `spark-physics`).
-pub trait PhysicsBackend {
+/// `Send`: a world (and its backends) may be built on one thread and used on another (the editor builds its preview off
+/// the UI thread).
+pub trait PhysicsBackend: Send {
     /// Syncs bodies from the scene, simulates `dt` seconds, writes transforms/velocities back and
     /// pushes collision events into `world.physics.events`.
     fn step(&mut self, world: &mut World, dt: f32);

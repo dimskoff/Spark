@@ -26,6 +26,7 @@ mod mcp;
 mod mcp_scene;
 mod migrate;
 mod new;
+mod packages;
 mod test;
 mod update;
 mod util;
@@ -63,6 +64,10 @@ const USAGE: &str = "Usage:
   spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
+  spark add <name> --path DIR | --git URL add a package (shared Luau code) to packages/; require(\"@pkg/<name>\")
+  spark remove <name>                     remove a package
+  spark install                           vendor the packages of game.toml again (git ones at the commit of spark.lock)
+  spark packages [--json]                 list the packages and whether they match spark.lock
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark mcp                               Model Context Protocol server on stdio (for AI agents)
   spark licenses                          print the third-party license notices (also shipped as THIRD_PARTY_LICENSES.txt with every build)
@@ -112,6 +117,10 @@ fn main() {
             return;
         }
         Some("migrate") => std::process::exit(migrate::run(rest)),
+        Some("add") => std::process::exit(packages::add(rest)),
+        Some("remove") => std::process::exit(packages::remove(rest)),
+        Some("install") => std::process::exit(packages::install(rest)),
+        Some("packages") => std::process::exit(packages::list(rest)),
         Some("mcp") => std::process::exit(mcp::run(rest)),
         Some("screenshot") => std::process::exit(visual::screenshot(rest)),
         Some("inspect") => std::process::exit(visual::inspect(rest)),

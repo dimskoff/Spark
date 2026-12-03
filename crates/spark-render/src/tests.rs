@@ -15,7 +15,7 @@ use spark_core::{Material, MeshData};
 /// `GPU_TEST_TIMEOUT` instead of hanging CI forever.
 const GPU_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
-struct GpuGuard {
+pub(crate) struct GpuGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
     done: std::sync::mpsc::Sender<()>,
 }
@@ -26,7 +26,7 @@ impl Drop for GpuGuard {
     }
 }
 
-fn gpu_guard() -> GpuGuard {
+pub(crate) fn gpu_guard() -> GpuGuard {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let name = std::thread::current().name().unwrap_or("?").to_string();
@@ -672,4 +672,40 @@ fn taa_smooths_edges_over_frames() {
     // The edge did not move: the mean brightness is the same.
     let mean = |i: &spark_core::ImageData| i.pixels.as_chunks::<4>().0.iter().map(|p| f64::from(p[0])).sum::<f64>() / 4096.0;
     assert!((mean(&image) - mean(&hard)).abs() < 6.0, "{} {}", mean(&image), mean(&hard));
+}
+
+/// The 2D "scene" layer under temporal antialiasing: a rectangle stays sharp while the 3D camera turns (it is not jittered,
+/// so mixing it with the 3D history smeared it).
+#[test]
+fn taa_leaves_the_2d_scene_layer_sharp() {
+    use spark_core::{Align, Layer, Vec2};
+    let _gpu = gpu_guard();
+    let Ok(mut r) = Renderer::new_headless(64, 64) else {
+        eprintln!("skipping GPU test");
+        return;
+    };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.render.msaa = 1;
+    world.render.postfx.taa = true;
+    let mut image = None;
+    for f in 0..30 {
+        world.time.advance(1.0 / 60.0);
+        world.scene.camera.position = Vec3::new(f as f32 * 0.3, 0.0, 4.0);
+        world.scene.camera.look_at(Vec3::new(f as f32 * 0.3 + 1.0, 0.0, 0.0));
+        world.canvas.begin_frame((64, 64));
+        world.canvas.set_layer(Layer::Scene);
+        let size = world.canvas.size();
+        world.canvas.rect(Vec2::ZERO, Vec2::new(size.x * 0.5, size.y), Color::WHITE, Align::TOP_LEFT);
+        // A line one pixel wide: the finest thing TAA can blur.
+        world.canvas.rect(Vec2::new(size.x * 48.0 / 64.0, 0.0), Vec2::new(size.x / 64.0, size.y), Color::WHITE, Align::TOP_LEFT);
+        image = Some(r.screenshot(&world).unwrap());
+    }
+    let image = image.unwrap();
+    for y in [8, 32, 56] {
+        assert!(image.pixel(30, y)[0] > 240, "inside: {:?}", image.pixel(30, y));
+        assert!(image.pixel(34, y)[0] < 10, "outside, smeared: {:?}", image.pixel(34, y));
+        assert!(image.pixel(48, y)[0] > 240, "thin line blurred: {:?}", image.pixel(48, y));
+        assert!(image.pixel(47, y)[0] < 10 && image.pixel(49, y)[0] < 10, "thin line smeared");
+    }
 }

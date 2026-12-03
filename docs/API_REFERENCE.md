@@ -601,6 +601,31 @@ locale.has(key: string) -> boolean
 - `language`: "en" until changed; "pt-BR" falls back to "pt", then to `fallback`
 - `load`: A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
 
+### `net`
+
+Named messages between a host and its clients (TCP; ADR 0008). Handlers run at the start of the frame.
+
+```luau
+net.id: number?
+net.is_host: boolean
+net.connected: boolean
+net.port: number?
+net.host(options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number
+net.join(address: string, options: { password: string? }?)
+net.send(to: "all" | number, name: string, data: any)
+net.on(name: string, handler: ((peer: number, data: any) -> ())?)
+net.peers() -> { number }
+net.kick(peer: number)
+net.close()
+```
+
+- `id`: This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
+- `port`: Port the host listens on (a client: the host's port)
+- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused.
+- `join`: Joins "host:port" (waits up to 5 s for the answer; an error says why it failed or was refused)
+- `send`: "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
+- `on`: One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
+
 ### `discord`
 
 ```luau

@@ -15,7 +15,7 @@ use std::path::Path;
 pub const FILE: &str = "game.toml";
 /// Largest window width / height (a bigger one is a typo, and no GPU makes such a window).
 pub const MAX_SIZE: u32 = 16384;
-const KEYS: &str = "title, width, height, fullscreen, vsync, icon, show_fps, splash, save_name, build_name, exclude, spark";
+const KEYS: &str = "title, width, height, fullscreen, vsync, icon, show_fps, splash, save_name, build_name, exclude, spark, [dependencies]";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -124,8 +124,14 @@ impl Manifest {
                     let list = val.as_array().ok_or_else(bad)?;
                     m.exclude = list.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect::<Result<_, _>>()?;
                 }
+                // Checked here so a typo is found by every command that reads game.toml; used by `packages`.
+                "dependencies" => {
+                    crate::packages::dependencies_of(&table)?;
+                }
                 _ if val.is_table() => {
-                    return Err(format!("[{key}]: game.toml has no sections; write the keys at the top (allowed: {KEYS})"));
+                    return Err(format!(
+                        "[{key}]: game.toml has no sections other than [dependencies]; write the keys at the top (allowed: {KEYS})"
+                    ));
                 }
                 _ => return Err(format!("unknown key '{key}' (allowed: {KEYS})")),
             }

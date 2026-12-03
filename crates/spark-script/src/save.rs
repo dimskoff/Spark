@@ -291,13 +291,23 @@ const MAX_VALUES: usize = 100_000;
 
 /// Converts a Luau value; `path` holds the tables being converted (cycle detection), `budget` counts values.
 fn to_json(v: &Value, what: &str) -> LuaResult<Json> {
-    to_json_inner(v, what, &mut Vec::new(), &mut 0)
+    to_json_inner(v, what, "save", &mut Vec::new(), &mut 0)
 }
 
-fn to_json_inner(v: &Value, what: &str, path: &mut Vec<*const std::ffi::c_void>, budget: &mut usize) -> LuaResult<Json> {
+/// [`to_json`] for another use (`verb` in the errors: "cannot send a function").
+pub(crate) fn to_json_for(v: &Value, what: &str, verb: &str) -> LuaResult<Json> {
+    to_json_inner(v, what, verb, &mut Vec::new(), &mut 0)
+}
+
+/// [`to_lua`] for other users of the same encoding (network messages).
+pub(crate) fn json_to_lua(lua: &Lua, j: &Json) -> LuaResult<Value> {
+    to_lua(lua, j)
+}
+
+fn to_json_inner(v: &Value, what: &str, verb: &str, path: &mut Vec<*const std::ffi::c_void>, budget: &mut usize) -> LuaResult<Json> {
     *budget += 1;
     if *budget > MAX_VALUES {
-        return Err(rt(format!("{what}: too much data (more than {MAX_VALUES} values); save less, or store ids instead of copies")));
+        return Err(rt(format!("{what}: too much data (more than {MAX_VALUES} values); {verb} less, or store ids instead of copies")));
     }
     if path.len() > 64 {
         return Err(rt(format!("{what}: tables are nested more than 64 levels deep")));
@@ -310,13 +320,13 @@ fn to_json_inner(v: &Value, what: &str, path: &mut Vec<*const std::ffi::c_void>,
             if n.fract() == 0.0 && n.abs() < 9.0e15 {
                 Json::Number((*n as i64).into())
             } else {
-                Json::Number(Number::from_f64(*n).ok_or_else(|| rt(format!("{what}: cannot save NaN / infinity")))?)
+                Json::Number(Number::from_f64(*n).ok_or_else(|| rt(format!("{what}: cannot {verb} NaN / infinity")))?)
             }
         }
         Value::String(s) => Json::String(s.to_string_lossy()),
         Value::Vector(v) => {
             if !(v.x().is_finite() && v.y().is_finite() && v.z().is_finite()) {
-                return Err(rt(format!("{what}: cannot save NaN / infinity (in a vector)")));
+                return Err(rt(format!("{what}: cannot {verb} NaN / infinity (in a vector)")));
             }
             let mut m = Map::new();
             m.insert("$vec".into(), Json::Array(vec![v.x().into(), v.y().into(), v.z().into()]));
@@ -325,16 +335,16 @@ fn to_json_inner(v: &Value, what: &str, path: &mut Vec<*const std::ffi::c_void>,
         Value::Table(t) => {
             let ptr = t.to_pointer();
             if path.contains(&ptr) {
-                return Err(rt(format!("{what}: a table contains itself (cycle); save cannot store cycles")));
+                return Err(rt(format!("{what}: a table contains itself (cycle); cannot {verb} cycles")));
             }
             path.push(ptr);
-            let r = table_to_json(t, what, path, budget);
+            let r = table_to_json(t, what, verb, path, budget);
             path.pop();
             r?
         }
         other => {
             return Err(rt(format!(
-                "{what}: cannot save a {} (only numbers, strings, booleans, vectors and tables of them)",
+                "{what}: cannot {verb} a {} (only numbers, strings, booleans, vectors and tables of them)",
                 other.type_name()
             )));
         }
@@ -344,7 +354,7 @@ fn to_json_inner(v: &Value, what: &str, path: &mut Vec<*const std::ffi::c_void>,
 /// Key of a table stored as `[[key, value], ...]`.
 const PAIRS: &str = "$pairs";
 
-fn table_to_json(t: &Table, what: &str, path: &mut Vec<*const std::ffi::c_void>, budget: &mut usize) -> LuaResult<Json> {
+fn table_to_json(t: &Table, what: &str, verb: &str, path: &mut Vec<*const std::ffi::c_void>, budget: &mut usize) -> LuaResult<Json> {
     let len = t.raw_len();
     let mut count = 0usize;
     for pair in t.clone().pairs::<Value, Value>() {
@@ -354,7 +364,7 @@ fn table_to_json(t: &Table, what: &str, path: &mut Vec<*const std::ffi::c_void>,
     if len > 0 && count == len {
         let mut a = Vec::with_capacity(len);
         for i in 1..=len {
-            a.push(to_json_inner(&t.raw_get::<Value>(i)?, what, path, budget)?);
+            a.push(to_json_inner(&t.raw_get::<Value>(i)?, what, verb, path, budget)?);
         }
         return Ok(Json::Array(a));
     }
@@ -363,7 +373,7 @@ fn table_to_json(t: &Table, what: &str, path: &mut Vec<*const std::ffi::c_void>,
     let mut numbers = false;
     for pair in t.clone().pairs::<Value, Value>() {
         let (k, val) = pair?;
-        let val = to_json_inner(&val, what, path, budget)?;
+        let val = to_json_inner(&val, what, verb, path, budget)?;
         match &k {
             Value::String(s) => {
                 let key = s.to_string_lossy();
@@ -372,7 +382,7 @@ fn table_to_json(t: &Table, what: &str, path: &mut Vec<*const std::ffi::c_void>,
             }
             Value::Integer(_) | Value::Number(_) => {
                 numbers = true;
-                pairs.push((to_json_inner(&k, what, path, budget)?, val));
+                pairs.push((to_json_inner(&k, what, verb, path, budget)?, val));
             }
             _ => return Err(rt(format!("{what}: table keys must be strings or numbers, got {}", k.type_name()))),
         }

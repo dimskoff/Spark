@@ -103,9 +103,9 @@ impl Renderer {
                     Some(e) => log::error!("cubemap is invalid ({e}); using white"),
                     None => log::error!("cubemap faces {0}x{0} are too big (max {1}); using white", faces[0].width, max),
                 }
-                upload_cube(&self.device, &self.queue, &std::array::from_fn(|_| ImageData::solid(Color::WHITE)))
+                upload_cube(&self.device, &self.queue, &self.mip_gen, &std::array::from_fn(|_| ImageData::solid(Color::WHITE)))
             } else {
-                upload_cube(&self.device, &self.queue, faces)
+                upload_cube(&self.device, &self.queue, &self.mip_gen, faces)
             };
             self.cubemaps.push(gpu);
         }
@@ -131,7 +131,7 @@ impl Renderer {
                 &self.flat_normal,
                 &magenta,
                 COLOR_FORMAT,
-                false,
+                None,
             )
         } else {
             upload_texture(
@@ -142,7 +142,7 @@ impl Renderer {
                 &self.flat_normal,
                 image,
                 COLOR_FORMAT,
-                true,
+                Some(&self.mip_gen),
             )
         }
     }
@@ -185,27 +185,27 @@ impl Renderer {
             return;
         }
         self.uploads += 1;
-        let (levels, data) = data_mips(image, role);
-        let texture = self.device.create_texture_with_data(
+        let mode = match role {
+            MapRole::Normal => crate::mips::MipMode::Normal,
+            MapRole::Data => crate::mips::MipMode::Data,
+        };
+        let texture = crate::mips::texture_with_mips(
+            &self.device,
             &self.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("spark data texture"),
-                size: extent((image.width, image.height)),
-                mip_level_count: levels,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DATA_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &data,
+            &self.mip_gen,
+            "spark data texture",
+            (image.width, image.height, 1),
+            DATA_FORMAT,
+            mode,
+            &image.pixels,
         );
         self.data_textures.insert(key, texture.create_view(&Default::default()));
     }
 }
 
-/// Full mip chain of a data texture: plain averages, normals as vectors.
+/// Full mip chain of a data texture on the CPU: plain averages, normals as vectors. The reference the GPU chains are
+/// tested against.
+#[cfg(test)]
 pub(crate) fn data_mips(image: &ImageData, role: MapRole) -> (u32, Vec<u8>) {
     let (mut w, mut h) = (image.width as usize, image.height as usize);
     let levels = 32 - (w.max(h) as u32).leading_zeros();
@@ -239,30 +239,20 @@ pub(crate) fn data_mips(image: &ImageData, role: MapRole) -> (u32, Vec<u8>) {
 }
 
 /// Uploads six square faces (+X, -X, +Y, -Y, +Z, -Z) with a full mip chain each.
-pub(crate) fn upload_cube(device: &wgpu::Device, queue: &wgpu::Queue, faces: &[ImageData; 6]) -> GpuCube {
+pub(crate) fn upload_cube(device: &wgpu::Device, queue: &wgpu::Queue, mip_gen: &crate::mips::MipGen, faces: &[ImageData; 6]) -> GpuCube {
     let size = faces[0].width;
-    let mut mips = 1;
-    let mut data = Vec::new();
-    for face in faces {
-        let (levels, bytes) = build_mips(face);
-        mips = levels;
-        data.extend_from_slice(&bytes);
-    }
-    let texture = device.create_texture_with_data(
+    let data: Vec<u8> = faces.iter().flat_map(|f| f.pixels.iter().copied()).collect();
+    let texture = crate::mips::texture_with_mips(
+        device,
         queue,
-        &wgpu::TextureDescriptor {
-            label: Some("spark sky cubemap"),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 },
-            mip_level_count: mips,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COLOR_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
+        mip_gen,
+        "spark sky cubemap",
+        (size, size, 6),
+        COLOR_FORMAT,
+        crate::mips::MipMode::Color,
         &data,
     );
+    let mips = texture.mip_level_count();
     let view =
         texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
     GpuCube { view, mips }
@@ -277,24 +267,36 @@ pub(crate) fn upload_texture(
     flat: &crate::resources::FlatMaps,
     image: &ImageData,
     format: wgpu::TextureFormat,
-    mipmaps: bool,
+    mips: Option<&crate::mips::MipGen>,
 ) -> GpuTexture {
-    let (levels, data) = if mipmaps { build_mips(image) } else { (1, std::borrow::Cow::Borrowed(&image.pixels[..])) };
-    let texture = device.create_texture_with_data(
-        queue,
-        &wgpu::TextureDescriptor {
-            label: Some("spark texture"),
-            size: extent((image.width, image.height)),
-            mip_level_count: levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+    let texture = match mips {
+        // A full chain is drawn on the GPU (colors only: `format` is the sRGB color format then).
+        Some(mip_gen) => crate::mips::texture_with_mips(
+            device,
+            queue,
+            mip_gen,
+            "spark texture",
+            (image.width, image.height, 1),
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        &data,
-    );
+            crate::mips::MipMode::Color,
+            &image.pixels,
+        ),
+        None => device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("spark texture"),
+                size: extent((image.width, image.height)),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &image.pixels,
+        ),
+    };
     let view = texture.create_view(&Default::default());
     let bind_group = |sampler: &wgpu::Sampler| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -319,10 +321,11 @@ pub(crate) fn upload_texture(
     }
 }
 
-/// Full mip chain (box filter in linear space, sRGB RGBA8): kills moire on distant tiled surfaces.
+/// Full mip chain on the CPU (box filter in linear space, sRGB RGBA8): the reference the GPU chains are tested against.
 ///
 /// Each level is made from the 8-bit level above it, on all cores: no float copy of the image (an 8192x8192 texture used
 /// to take a gigabyte of floats and seconds of one core).
+#[cfg(test)]
 pub(crate) fn build_mips(image: &ImageData) -> (u32, std::borrow::Cow<'_, [u8]>) {
     let (mut w, mut h) = (image.width as usize, image.height as usize);
     let levels = 32 - (w.max(h) as u32).leading_zeros();
@@ -365,6 +368,7 @@ pub(crate) fn build_mips(image: &ImageData) -> (u32, std::borrow::Cow<'_, [u8]>)
     (levels, std::borrow::Cow::Owned(out))
 }
 
+#[cfg(test)]
 /// Rows `first..` of the level below `src` (`w` x `h`, RGBA8 sRGB) into `dst` (whole rows of `nw` pixels).
 fn downsample_rows(src: &[u8], (w, h): (usize, usize), dst: &mut [u8], nw: usize, first: usize, to_lin: &[f32; 256]) {
     let enc = |v: f32| (v.max(0.0).powf(1.0 / 2.2) * 255.0 + 0.5).min(255.0) as u8;
@@ -416,7 +420,7 @@ fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version
 mod mip_tests {
     use super::*;
 
-    /// Full mip chain (box filter in linear space, sRGB RGBA8): kills moire on distant tiled surfaces.
+    /// Full mip chain on the CPU (box filter in linear space, sRGB RGBA8): the reference the GPU chains are tested against.
     fn reference_mips(image: &ImageData) -> (u32, std::borrow::Cow<'_, [u8]>) {
         let (mut w, mut h) = (image.width as usize, image.height as usize);
         let levels = 32 - (w.max(h) as u32).leading_zeros();

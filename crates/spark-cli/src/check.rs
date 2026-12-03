@@ -193,6 +193,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     // images and glTF models decode. (The GPU itself is not used, so pipeline-level failures still need a render.)
     check_assets(&dir, &mut report);
     check_scenes(&dir, &mut report);
+    check_packages(&dir, &mut report);
     if !report.ok() {
         // Running would only repeat the static errors.
         return report;
@@ -271,6 +272,32 @@ fn check_assets(dir: &Path, report: &mut Report) {
         if let Err(e) = result {
             report.errors.push(problem(&name, None, &e));
         }
+    }
+}
+
+/// Packages (ADR 0007): every declared one is vendored and its files match `spark.lock` (`SPK-1300`).
+fn check_packages(dir: &Path, report: &mut Report) {
+    use spark_project::packages::{Health, health};
+    let states = match health(dir) {
+        Ok(s) => s,
+        Err(e) => {
+            report.errors.push(Problem { file: "game.toml".into(), line: None, code: "SPK-1300", message: e, node: None });
+            return;
+        }
+    };
+    for (name, state) in states {
+        let message = match state {
+            Health::Ok => continue,
+            Health::Missing => format!("package \"{name}\" is declared but not installed (run `spark install`)"),
+            Health::Changed => format!(
+                "package \"{name}\": its files in packages/{name}/ differ from spark.lock (run `spark install` to restore it, or `spark add` it again to accept the change)"
+            ),
+            Health::Unused => {
+                report.notes.push(format!("packages/{name} is not declared in game.toml (`spark install` removes it)"));
+                continue;
+            }
+        };
+        report.errors.push(Problem { file: format!("packages/{name}"), line: None, code: "SPK-1300", message, node: None });
     }
 }
 
@@ -629,6 +656,30 @@ mod tests {
             assert!(e.message.contains(part) && e.code == "SPK-1200", "{e:?}");
         }
         assert_eq!(r.errors.len(), bad.len(), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A package that is declared but missing, or edited after it was locked, is SPK-1300; `spark install` fixes both.
+    #[test]
+    fn packages_are_checked_against_the_lock() {
+        let dir = game(&[
+            ("main.luau", "local kit = require('@pkg/kit')\nfunction start() end\n"),
+            ("game.toml", "title = \"P\"\n"),
+            ("kit-src/package.toml", "name = \"kit\"\nversion = \"1.0.0\"\n"),
+            ("kit-src/init.luau", "return {}\n"),
+        ]);
+        spark_project::packages::add(&dir, "kit", spark_project::packages::Source::Path("kit-src".into())).unwrap();
+        let r = check(&dir, 2);
+        assert!(r.ok(), "{:?}", r.errors);
+        std::fs::write(dir.join("packages/kit/init.luau"), "return { edited = true }\n").unwrap();
+        let r = check(&dir, 2);
+        let e = r.errors.iter().find(|e| e.code == "SPK-1300").unwrap_or_else(|| panic!("{:?}", r.errors));
+        assert!(e.message.contains("differ from spark.lock") && e.file == "packages/kit", "{e:?}");
+        std::fs::remove_dir_all(dir.join("packages/kit")).unwrap();
+        let r = check(&dir, 2);
+        assert!(r.errors.iter().any(|e| e.code == "SPK-1300" && e.message.contains("not installed")), "{:?}", r.errors);
+        spark_project::packages::install(&dir).unwrap();
+        assert!(check(&dir, 2).ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

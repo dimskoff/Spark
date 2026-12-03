@@ -1016,6 +1016,27 @@ declare locale: {
 -- The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
 declare function tr(key: string, params: { [string]: any }?): string
 
+-- Named messages between a host and its clients (TCP; ADR 0008). Handlers run at the start of the frame.
+declare net: {
+    -- This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
+    id: number?,
+    is_host: boolean,
+    connected: boolean,
+    -- Port the host listens on (a client: the host's port)
+    port: number?,
+    -- Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused.
+    host: (options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number,
+    -- Joins "host:port" (waits up to 5 s for the answer; an error says why it failed or was refused)
+    join: (address: string, options: { password: string? }?) -> (),
+    -- "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
+    send: (to: "all" | number, name: string, data: any) -> (),
+    -- One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
+    on: (name: string, handler: ((peer: number, data: any) -> ())?) -> (),
+    peers: () -> { number },
+    kick: (peer: number) -> (),
+    close: () -> (),
+}
+
 declare discord: {
     connect: (app_id: string) -> (),
     set: (presence: {

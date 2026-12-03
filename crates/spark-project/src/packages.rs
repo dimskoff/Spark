@@ -1,0 +1,608 @@
+//! Packages of a game (ADR 0007): `[dependencies]` in `game.toml`, vendored into `packages/<name>/`, pinned by
+//! `spark.lock`.
+//!
+//! This module has no network code: `git` sources run the `git` program.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Folder of the vendored packages, inside the game folder.
+pub const DIR: &str = "packages";
+/// The lock file, next to `game.toml`.
+pub const LOCK: &str = "spark.lock";
+/// The manifest of a package.
+pub const PACKAGE_FILE: &str = "package.toml";
+const LOCK_FORMAT: i64 = 1;
+
+/// Where a dependency comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A folder on this machine (relative to the game folder, or absolute).
+    Path(String),
+    /// A git repository; `rev` is a branch, tag or commit (`None` = the default branch).
+    Git { url: String, rev: Option<String> },
+}
+
+/// One `[dependencies]` entry of `game.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dependency {
+    pub name: String,
+    pub source: Source,
+}
+
+/// `package.toml` of a package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageInfo {
+    pub name: String,
+    pub version: String,
+    pub spark: Option<String>,
+    pub description: Option<String>,
+}
+
+/// One package in `spark.lock`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Locked {
+    pub name: String,
+    pub version: String,
+    /// `path:<dir>` or `git:<url>`.
+    pub source: String,
+    /// The git commit that was vendored.
+    pub commit: Option<String>,
+    /// SHA-256 of the vendored files (see [`tree_hash`]).
+    pub hash: String,
+}
+
+/// State of a vendored package against the lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Health {
+    Ok,
+    /// Declared in `game.toml` but not in `packages/` (or not locked).
+    Missing,
+    /// Its files differ from what was locked.
+    Changed,
+    /// In the lock or `packages/` but not declared.
+    Unused,
+}
+
+/// A package name: lowercase letters, digits and '-', not starting with '-', at most 64 characters.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('-')
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn name_error(name: &str) -> String {
+    format!("package name '{name}': use lowercase letters, digits and '-' (e.g. \"ui-kit\")")
+}
+
+/// The `[dependencies]` table of a `game.toml` text.
+pub fn dependencies_of(table: &toml::Table) -> Result<Vec<Dependency>, String> {
+    let Some(deps) = table.get("dependencies") else { return Ok(Vec::new()) };
+    let deps = deps.as_table().ok_or("[dependencies] must be a table: name = { path = \"...\" } or { git = \"...\" }")?;
+    let mut out = Vec::new();
+    for (name, spec) in deps {
+        if !valid_name(name) {
+            return Err(name_error(name));
+        }
+        let spec = spec
+            .as_table()
+            .ok_or_else(|| format!("dependency '{name}': expected {{ path = \"...\" }} or {{ git = \"...\", rev = \"...\" }}"))?;
+        let get = |k: &str| {
+            spec.get(k).map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("dependency '{name}': {k} must be a \"string\"")))
+        };
+        for key in spec.keys() {
+            if !matches!(key.as_str(), "path" | "git" | "rev") {
+                return Err(format!("dependency '{name}': unknown key '{key}' (allowed: path, git, rev)"));
+            }
+        }
+        let source = match (get("path").transpose()?, get("git").transpose()?, get("rev").transpose()?) {
+            (Some(p), None, None) => Source::Path(p),
+            (None, Some(url), rev) => Source::Git { url, rev },
+            (Some(_), Some(_), _) => return Err(format!("dependency '{name}': either path or git, not both")),
+            (Some(_), None, Some(_)) => return Err(format!("dependency '{name}': rev belongs to a git source")),
+            (None, None, _) => return Err(format!("dependency '{name}': needs path = \"...\" or git = \"...\"")),
+        };
+        out.push(Dependency { name: name.clone(), source });
+    }
+    Ok(out)
+}
+
+/// Reads `package.toml` of the package in `dir`.
+pub fn read_package(dir: &Path) -> Result<PackageInfo, String> {
+    let file = dir.join(PACKAGE_FILE);
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e} (a package has a package.toml)", file.display()))?;
+    let t: toml::Table = text.parse().map_err(|e: toml::de::Error| format!("{}: {}", file.display(), e.message()))?;
+    let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    for key in t.keys() {
+        if !matches!(key.as_str(), "name" | "version" | "spark" | "description") {
+            return Err(format!("{}: unknown key '{key}' (allowed: name, version, spark, description)", file.display()));
+        }
+    }
+    let name = s("name").ok_or_else(|| format!("{}: needs name = \"...\"", file.display()))?;
+    if !valid_name(&name) {
+        return Err(format!("{}: {}", file.display(), name_error(&name)));
+    }
+    let version = s("version").ok_or_else(|| format!("{}: needs version = \"1.0.0\"", file.display()))?;
+    if crate::manifest::parse_version(&version).is_none() {
+        return Err(format!("{}: version must look like \"1.2.0\", got \"{version}\"", file.display()));
+    }
+    if !dir.join("init.luau").is_file() {
+        return Err(format!("{}: a package needs an init.luau (what require(\"@pkg/{name}\") returns)", dir.display()));
+    }
+    Ok(PackageInfo { name, version, spark: s("spark"), description: s("description") })
+}
+
+/// Files of a package that are vendored and hashed: everything but dot-files and dot-folders (`.git`).
+fn package_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut out = Vec::new();
+    let mut stack = vec![(String::new(), dir.to_path_buf())];
+    while let Some((rel, path)) = stack.pop() {
+        let entries = std::fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        for e in entries {
+            let e = e.map_err(|e| format!("{}: {e}", path.display()))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let kind = e.file_type().map_err(|e| format!("{}: {e}", e))?;
+            let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            // Links are not followed: a package never reaches outside its folder.
+            if kind.is_dir() {
+                stack.push((child, e.path()));
+            } else if kind.is_file() {
+                out.push((child, e.path()));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// SHA-256 over the sorted `(path, length, contents)` of the files of `dir`: the same on every system.
+pub fn tree_hash(dir: &Path) -> Result<String, String> {
+    let mut h = crate::sha256::Sha256::new();
+    for (rel, path) in package_files(dir)? {
+        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        h.update(rel.as_bytes());
+        h.update(&[0]);
+        h.update(&(data.len() as u64).to_le_bytes());
+        h.update(&data);
+    }
+    Ok(crate::sha256::hex(&h.finalize()))
+}
+
+/// Copies the package files of `from` into `to` (replaced as a whole: a half-copied package is never left).
+fn vendor(from: &Path, to: &Path) -> Result<(), String> {
+    let parent = to.parent().ok_or("bad package folder")?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let stage = parent.join(format!(".{}.{}.spark-tmp", to.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage);
+    let copy = || -> Result<(), String> {
+        for (rel, path) in package_files(from)? {
+            let dst = stage.join(&rel);
+            if let Some(d) = dst.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            std::fs::copy(&path, &dst).map_err(|e| format!("{} -> {}: {e}", path.display(), dst.display()))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = copy() {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    let old = parent.join(format!(".{}.{}.spark-old", to.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let had = to.exists();
+    if had {
+        std::fs::rename(to, &old).map_err(|e| format!("cannot replace {}: {e}", to.display()))?;
+    }
+    if let Err(e) = std::fs::rename(&stage, to) {
+        if had {
+            let _ = std::fs::rename(&old, to);
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(format!("cannot move the package into {}: {e}", to.display()));
+    }
+    if had {
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    Ok(())
+}
+
+fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(args);
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    let out = cmd.output().map_err(|e| format!("cannot run git ({e}); install git to use git packages"))?;
+    if !out.status.success() {
+        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Fetches a git source into a temporary folder at `rev` (or `commit`, which wins: the lock pins it). Returns the folder
+/// and the commit.
+fn fetch_git(url: &str, rev: Option<&str>, commit: Option<&str>) -> Result<(PathBuf, String), String> {
+    if url.starts_with('-') {
+        return Err(format!("git url '{url}' is not a repository"));
+    }
+    let tmp = std::env::temp_dir().join(format!("spark-pkg-{}-{}", std::process::id(), unique()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp_s = tmp.to_string_lossy().into_owned();
+    // The files exactly as committed (no line-ending conversion): the lock hash must be the same on every machine.
+    git(&["-c", "core.autocrlf=false", "-c", "core.eol=lf", "clone", "--quiet", "--no-checkout", "--", url, &tmp_s], None)?;
+    git(&["config", "core.autocrlf", "false"], Some(&tmp))?;
+    let target = commit.or(rev).unwrap_or("HEAD");
+    if target.starts_with('-') {
+        return Err(format!("git rev '{target}' is not a revision"));
+    }
+    let checkout = git(&["checkout", "--quiet", "--detach", target], Some(&tmp)).and_then(|_| git(&["rev-parse", "HEAD"], Some(&tmp)));
+    match checkout {
+        Ok(c) => Ok((tmp, c)),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            Err(e)
+        }
+    }
+}
+
+fn unique() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Vendors one dependency into `game/packages/<name>/` and returns its lock entry. `pinned`: the commit of the lock,
+/// used instead of `rev` (`spark install` gives back exactly what was locked).
+pub fn install_one(game: &Path, dep: &Dependency, pinned: Option<&str>) -> Result<Locked, String> {
+    let (dir, commit, cleanup, source) = match &dep.source {
+        Source::Path(p) => {
+            let dir = if Path::new(p).is_absolute() { PathBuf::from(p) } else { game.join(p) };
+            (dir, None, false, format!("path:{p}"))
+        }
+        Source::Git { url, rev } => {
+            let (dir, commit) = fetch_git(url, rev.as_deref(), pinned)?;
+            (dir, Some(commit), true, format!("git:{url}"))
+        }
+    };
+    let result = (|| {
+        let info = read_package(&dir)?;
+        if info.name != dep.name {
+            return Err(format!(
+                "dependency '{}' points at the package '{}' (the name in its package.toml); use that name",
+                dep.name, info.name
+            ));
+        }
+        let to = game.join(DIR).join(&dep.name);
+        if dir.canonicalize().ok() == to.canonicalize().ok() {
+            return Err(format!("dependency '{}' points at its own vendored folder", dep.name));
+        }
+        vendor(&dir, &to)?;
+        let hash = tree_hash(&to)?;
+        Ok(Locked { name: dep.name.clone(), version: info.version, source: source.clone(), commit: commit.clone(), hash })
+    })();
+    if cleanup {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    result
+}
+
+/// Reads `spark.lock` (missing = empty).
+pub fn read_lock(game: &Path) -> Result<Vec<Locked>, String> {
+    let path = game.join(LOCK);
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(Vec::new()) };
+    let t: toml::Table = text.parse().map_err(|e: toml::de::Error| format!("{}: {}", path.display(), e.message()))?;
+    if t.get("format").and_then(|v| v.as_integer()) != Some(LOCK_FORMAT) {
+        return Err(format!("{}: format = {LOCK_FORMAT} expected (made by a newer Spark?)", path.display()));
+    }
+    let mut out = Vec::new();
+    for p in t.get("package").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or_default() {
+        let s = |k: &str| p.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let need = |k: &str| s(k).ok_or_else(|| format!("{}: a [[package]] without {k}", path.display()));
+        out.push(Locked {
+            name: need("name")?,
+            version: need("version")?,
+            source: need("source")?,
+            commit: s("commit"),
+            hash: need("hash")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Writes `spark.lock` (sorted by name).
+pub fn write_lock(game: &Path, locked: &[Locked]) -> Result<(), String> {
+    let mut sorted = locked.to_vec();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut text = String::from("# Written by `spark add` / `spark install`. Commit it with the game.\nformat = 1\n");
+    let q = |s: &str| toml_edit::Value::from(s).to_string();
+    for l in &sorted {
+        text.push_str(&format!("\n[[package]]\nname = {}\nversion = {}\nsource = {}\n", q(&l.name), q(&l.version), q(&l.source)));
+        if let Some(c) = &l.commit {
+            text.push_str(&format!("commit = {}\n", q(c)));
+        }
+        text.push_str(&format!("hash = {}\n", q(&l.hash)));
+    }
+    let path = game.join(LOCK);
+    let tmp = game.join(format!(".{LOCK}.{}.spark-tmp", std::process::id()));
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// The dependencies declared in `game/game.toml`.
+pub fn declared(game: &Path) -> Result<Vec<Dependency>, String> {
+    let path = game.join(crate::manifest::FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(Vec::new()) };
+    let t: toml::Table = text.parse().map_err(|e: toml::de::Error| format!("{}: {}", path.display(), e.message()))?;
+    dependencies_of(&t).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Every package the game declares, locks or has in `packages/`, with its state.
+pub fn health(game: &Path) -> Result<BTreeMap<String, Health>, String> {
+    let declared = declared(game)?;
+    let lock = read_lock(game)?;
+    let mut out = BTreeMap::new();
+    for d in &declared {
+        let state = match lock.iter().find(|l| l.name == d.name) {
+            None => Health::Missing,
+            Some(l) => {
+                let dir = game.join(DIR).join(&d.name);
+                if !dir.join(PACKAGE_FILE).is_file() {
+                    Health::Missing
+                } else if tree_hash(&dir)? != l.hash {
+                    Health::Changed
+                } else {
+                    Health::Ok
+                }
+            }
+        };
+        out.insert(d.name.clone(), state);
+    }
+    let vendored = std::fs::read_dir(game.join(DIR))
+        .map(|r| r.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for name in lock.iter().map(|l| l.name.clone()).chain(vendored.into_iter().filter(|n| !n.starts_with('.'))) {
+        out.entry(name).or_insert(Health::Unused);
+    }
+    Ok(out)
+}
+
+/// Rewrites the `[dependencies]` table of `game.toml` (other keys, comments and their order stay as they are).
+pub fn set_dependency(game: &Path, name: &str, source: Option<&Source>) -> Result<(), String> {
+    let path = game.join(crate::manifest::FILE);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| format!("{}: {e}", path.display()))?;
+    let deps = doc.entry("dependencies").or_insert(toml_edit::table());
+    let deps = deps.as_table_mut().ok_or_else(|| format!("{}: dependencies must be a [dependencies] table", path.display()))?;
+    match source {
+        None => {
+            deps.remove(name);
+        }
+        Some(src) => {
+            let mut t = toml_edit::InlineTable::new();
+            match src {
+                Source::Path(p) => {
+                    t.insert("path", p.as_str().into());
+                }
+                Source::Git { url, rev } => {
+                    t.insert("git", url.as_str().into());
+                    if let Some(r) = rev {
+                        t.insert("rev", r.as_str().into());
+                    }
+                }
+            }
+            deps[name] = toml_edit::value(t);
+        }
+    }
+    let empty = deps.is_empty();
+    if empty {
+        doc.remove("dependencies");
+    }
+    let tmp = game.join(format!(".game.toml.{}.spark-tmp", std::process::id()));
+    std::fs::write(&tmp, doc.to_string()).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// `spark add`: declares, vendors and locks one package.
+pub fn add(game: &Path, name: &str, source: Source) -> Result<Locked, String> {
+    if !valid_name(name) {
+        return Err(name_error(name));
+    }
+    // A path is written with '/' so the game works on every system.
+    let source = match source {
+        Source::Path(p) => Source::Path(p.replace('\\', "/")),
+        other => other,
+    };
+    let dep = Dependency { name: name.to_string(), source: source.clone() };
+    let locked = install_one(game, &dep, None)?;
+    set_dependency(game, name, Some(&source))?;
+    let mut lock = read_lock(game)?;
+    lock.retain(|l| l.name != name);
+    lock.push(locked.clone());
+    write_lock(game, &lock)?;
+    Ok(locked)
+}
+
+/// `spark remove`: the package leaves `game.toml`, `spark.lock` and `packages/`.
+pub fn remove(game: &Path, name: &str) -> Result<(), String> {
+    let declared = declared(game)?;
+    let mut lock = read_lock(game)?;
+    let dir = game.join(DIR).join(name);
+    if !declared.iter().any(|d| d.name == name) && !lock.iter().any(|l| l.name == name) && !dir.exists() {
+        return Err(format!("no package '{name}' in this game"));
+    }
+    set_dependency(game, name, None)?;
+    lock.retain(|l| l.name != name);
+    write_lock(game, &lock)?;
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// `spark install`: vendors every declared package again (git ones at the locked commit), drops undeclared ones and
+/// rewrites the lock. Stops at the first failure, with the lock as it was.
+pub fn install(game: &Path) -> Result<Vec<Locked>, String> {
+    let declared = declared(game)?;
+    let old = read_lock(game)?;
+    let mut locked = Vec::new();
+    for d in &declared {
+        let pinned = match &d.source {
+            Source::Git { url, .. } => {
+                old.iter().find(|l| l.name == d.name && l.source == format!("git:{url}")).and_then(|l| l.commit.clone())
+            }
+            Source::Path(_) => None,
+        };
+        locked.push(install_one(game, d, pinned.as_deref()).map_err(|e| format!("{}: {e}", d.name))?);
+    }
+    write_lock(game, &locked)?;
+    if let Ok(entries) = std::fs::read_dir(game.join(DIR)) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.path().is_dir() && !name.starts_with('.') && !declared.iter().any(|d| d.name == name) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    Ok(locked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("spark-packages-{name}-{}-{}", std::process::id(), unique()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn package(dir: &Path, name: &str, version: &str, body: &str) {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join(PACKAGE_FILE), format!("name = \"{name}\"\nversion = \"{version}\"\nspark = \"0.1\"\n")).unwrap();
+        std::fs::write(dir.join("init.luau"), body).unwrap();
+        std::fs::write(dir.join("src/util.luau"), "return 1\n").unwrap();
+    }
+
+    fn game(dir: &Path) {
+        std::fs::write(dir.join("main.luau"), "").unwrap();
+        std::fs::write(dir.join("game.toml"), "# my game\ntitle = \"Test\"\n").unwrap();
+    }
+
+    #[test]
+    fn add_install_and_remove_a_path_package() {
+        let root = temp("path");
+        let (g, p) = (root.join("game"), root.join("kit"));
+        std::fs::create_dir_all(&g).unwrap();
+        game(&g);
+        package(&p, "ui-kit", "1.2.0", "return { version = 1 }\n");
+        let locked = add(&g, "ui-kit", Source::Path("..\\kit".into())).unwrap();
+        assert_eq!(locked.version, "1.2.0");
+        assert!(g.join("packages/ui-kit/src/util.luau").is_file());
+        let toml = std::fs::read_to_string(g.join("game.toml")).unwrap();
+        assert!(toml.starts_with("# my game\ntitle = \"Test\""), "other keys and comments stay: {toml}");
+        assert_eq!(declared(&g).unwrap(), vec![Dependency { name: "ui-kit".into(), source: Source::Path("../kit".into()) }]);
+        // The manifest of the game still loads with the table in it.
+        assert_eq!(crate::manifest::Manifest::load(&g).unwrap().title.as_deref(), Some("Test"));
+        assert_eq!(health(&g).unwrap()["ui-kit"], Health::Ok);
+
+        // A hand edit is found; install puts the package back.
+        std::fs::write(g.join("packages/ui-kit/init.luau"), "return {}\n").unwrap();
+        assert_eq!(health(&g).unwrap()["ui-kit"], Health::Changed);
+        install(&g).unwrap();
+        assert_eq!(health(&g).unwrap()["ui-kit"], Health::Ok);
+
+        remove(&g, "ui-kit").unwrap();
+        assert!(!g.join("packages/ui-kit").exists());
+        assert!(declared(&g).unwrap().is_empty() && read_lock(&g).unwrap().is_empty());
+        assert!(!std::fs::read_to_string(g.join("game.toml")).unwrap().contains("dependencies"));
+        assert!(remove(&g, "ui-kit").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wrong_packages_are_refused_and_leave_nothing() {
+        let root = temp("bad");
+        let g = root.join("game");
+        std::fs::create_dir_all(&g).unwrap();
+        game(&g);
+        // No package.toml.
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        assert!(add(&g, "empty", Source::Path("../empty".into())).unwrap_err().contains("package.toml"));
+        // Name in package.toml differs from the dependency name.
+        package(&root.join("kit"), "ui-kit", "1.0.0", "return {}\n");
+        assert!(add(&g, "kit", Source::Path("../kit".into())).unwrap_err().contains("'ui-kit'"));
+        // No init.luau.
+        package(&root.join("noinit"), "noinit", "1.0.0", "");
+        std::fs::remove_file(root.join("noinit/init.luau")).unwrap();
+        assert!(add(&g, "noinit", Source::Path("../noinit".into())).unwrap_err().contains("init.luau"));
+        assert!(add(&g, "Bad_Name", Source::Path("../kit".into())).is_err());
+        assert!(!g.join("packages").join("kit").exists() && read_lock(&g).unwrap().is_empty() && declared(&g).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dependencies_table_is_checked() {
+        let parse = |s: &str| dependencies_of(&s.parse::<toml::Table>().unwrap());
+        assert!(parse("[dependencies]\na = { path = \"x\", git = \"y\" }").unwrap_err().contains("not both"));
+        assert!(parse("[dependencies]\na = { pth = \"x\" }").unwrap_err().contains("unknown key 'pth'"));
+        assert!(parse("[dependencies]\na = { path = \"x\", rev = \"v1\" }").unwrap_err().contains("git source"));
+        assert!(parse("[dependencies]\na = \"1.0\"").is_err());
+        assert_eq!(
+            parse("[dependencies]\na = { git = \"https://x/y.git\", rev = \"v1\" }").unwrap()[0].source,
+            Source::Git { url: "https://x/y.git".into(), rev: Some("v1".into()) }
+        );
+    }
+
+    /// The hash does not depend on the order files are listed in or on dot-folders such as `.git`.
+    #[test]
+    fn tree_hash_is_stable() {
+        let a = temp("hash-a");
+        package(&a, "x", "1.0.0", "return 1\n");
+        let h = tree_hash(&a).unwrap();
+        std::fs::create_dir_all(a.join(".git")).unwrap();
+        std::fs::write(a.join(".git/HEAD"), "ref").unwrap();
+        assert_eq!(tree_hash(&a).unwrap(), h);
+        std::fs::write(a.join("src/util.luau"), "return 2\n").unwrap();
+        assert_ne!(tree_hash(&a).unwrap(), h);
+        let _ = std::fs::remove_dir_all(&a);
+    }
+
+    /// A git package from a local repository (no network): `install` gives back the locked commit even after the branch
+    /// moved on. Skipped when `git` is not installed.
+    #[test]
+    fn git_packages_are_pinned_by_the_lock() {
+        if Command::new("git").arg("--version").output().is_err() {
+            eprintln!("skipping: no git");
+            return;
+        }
+        let root = temp("git");
+        let (g, repo) = (root.join("game"), root.join("repo"));
+        std::fs::create_dir_all(&g).unwrap();
+        game(&g);
+        package(&repo, "dialogue", "1.0.0", "return { v = 1 }\n");
+        let run = |args: &[&str]| git(args, Some(&repo)).unwrap();
+        run(&["init", "--quiet"]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "one"]);
+        let url = repo.to_string_lossy().into_owned();
+        let first = add(&g, "dialogue", Source::Git { url: url.clone(), rev: None }).unwrap();
+        assert!(first.commit.as_deref().is_some_and(|c| c.len() == 40));
+        std::fs::write(repo.join("init.luau"), "return { v = 2 }\n").unwrap();
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-am", "two"]);
+        let again = install(&g).unwrap();
+        assert_eq!(again[0].commit, first.commit, "install keeps the locked commit");
+        assert_eq!(std::fs::read_to_string(g.join("packages/dialogue/init.luau")).unwrap(), "return { v = 1 }\n");
+        assert!(!g.join("packages/dialogue/.git").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

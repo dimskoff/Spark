@@ -196,7 +196,8 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let sky_dummy = upload_cube(&device, &queue, &std::array::from_fn(|_| ImageData::solid(Color::WHITE)));
+        let mip_gen = crate::mips::MipGen::new(&device);
+        let sky_dummy = upload_cube(&device, &queue, &mip_gen, &std::array::from_fn(|_| ImageData::solid(Color::WHITE)));
         let frame_bind_group = frame_bind_group(
             &device,
             &frame_layout,
@@ -378,7 +379,7 @@ impl Renderer {
             &flat_normal,
             &ImageData::solid(Color::WHITE),
             COLOR_FORMAT,
-            false,
+            None,
         );
 
         let builtin = |name: &str, code: &str| {
@@ -447,6 +448,7 @@ impl Renderer {
             shadow: None,
             sky_sampler,
             sky_dummy,
+            mip_gen,
             cubemaps: Vec::new(),
             frame_group_key: (None, None, None),
             light_shadow_dummy,
