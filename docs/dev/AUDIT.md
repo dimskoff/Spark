@@ -2,26 +2,31 @@
 
 Audit of 3 December 2026. Sources: reading of the code by one agent in two passes, checks by a second reader, and probes with the built
 `spark`. Marks: **run** = reproduced with `spark`; **read** = the code path was read, nothing was run; **suspicion** = not followed to the end.
-Counts: 0 high, 34 medium, 43 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
+Counts: 0 high, 21 medium, 44 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
 
 Not read: 15 editor files (gizmo, hierarchy, inspector, assets, documents, explorer and others), `spark-reflect`, `tools/`, several small
 core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by search; unit tests.
 
 ## Worst first
 
-1. CORE-20, RUN-03 a broken model or a panic of a worker thread shows the "Spark stopped" box over a running game
-2. CORE-21, SCENE-01 a level with deep hierarchies cannot be left; a failed load rebuilds the old objects with new handles
-3. CLI-05 a missing snapshot passes in CI
-4. CLI-03 one hung run blocks the MCP server for ever; CLI-02 the attached game outlives it
-5. RUN-02 a minimized window ignores `--timeout` and `--frames`
-6. EDITOR-06 a draft can be lost by closing the question about it
-7. CORE-13 a huge `fade` panics
-8. SCRIPT-05 to SCRIPT-07 options that are ignored silently
+1. RUN-04 a minimized game never answers screenshot requests of the editor or an agent
+2. EDITOR-05 Escape after a failed drag undoes an unrelated earlier edit
+3. EDITOR-02 the result of `spark check` in the editor can be lost when the child ends early
+4. SCRIPT-08 `spawn(model, props)` with `node` changes the caller's table: the second spawn makes the whole model
+5. SCRIPT-11 `on_destroy` after `scene.load(replace)` runs with a dead object; `self.typo =` is accepted
+6. CLI-04 folder walks follow links and junctions without a limit
+7. RENDER-01 mips are built on the CPU inside the frame: a huge texture freezes the game
+8. SCRIPT-09, SCRIPT-13 NaN positions in `draw` and tile maps; methods of destroyed objects that are silent
 
 Fixed since the audit, with tests that failed before (the two CI rows cannot be tested here: the workflows have not run): zero scale,
-IK panic, layers of characters, sound of a destroyed object, mesh growth, `spawn` with a table, time limit of object scripts, paused
-game without editor, killed jobs in the editor, number keys in `save`, `nav.bake` in the frame of the spawn, presses of a pause, mixer after
-`restart()`, freeing of textures and models, `spark update` without network, releases without files, tests with debug checks.
+IK
+panic, layers of characters, sound of a destroyed object, mesh growth, `spawn` with a table, time limit of object scripts, paused
+game
+without editor, killed jobs in the editor, number keys in `save`, `nav.bake` in the frame of the spawn, presses of a pause, mixer
+after
+`restart()`, freeing of textures and models, `spark update` without network, releases without files, tests with debug checks, the
+"Spark stopped" box for caught panics, leaving deep levels and failed level loads, missing snapshots in CI, hung MCP runs and the orphan
+game of `attach`, minimized runs, huge fades, the draft question, ignored options of joints, queries and particles.
 
 ## Core and physics
 
@@ -32,7 +37,7 @@ game without editor, killed jobs in the editor, number keys in `save`, `nav.bake
 | CORE-09 | M | run | `particles.rs`, `pick.rs:78` | the helper object `(particles)` is found by `find`, picked, listed by `inspect` and in test snapshots | skip transient objects everywhere |
 | CORE-11 | M | read | `nav.rs` | unreachable target: the whole grid is searched, every second again while stuck; agents compare with all agents | limit the search, remember failures, use a grid for neighbours |
 | CORE-12 | M | read | `animation.rs:327` | instances are updated in HashMap order: state machines of different objects are not in a fixed order | BTreeMap |
-| CORE-13 | M | read | `spark-audio/lib.rs:33` | a huge `fade` panics in `Duration::from_secs_f32`; sounds are decoded whole on the frame thread, no streaming | clamp; decode on a thread, stream long files |
+| CORE-13 | L | read | `spark-audio/lib.rs` | sounds are decoded whole on the frame thread, no streaming | decode on a thread, stream long files |
 | CORE-14 | M | read | `events.rs` | listeners of destroyed objects stay until the next emit of that event | clean on destroy |
 | CORE-15 | L | read | `animation.rs` | `set_animation_speed`, `stop`, `is_playing` do not attach a model loaded from a scene; only the first mesh decides about the model; finished one-shots are skinned every frame | attach everywhere; skip finished |
 | CORE-16 | L | read | `spark-physics/lib.rs` layers | 33rd layer shares a bit; an unknown layer in a query finds nothing | error for unknown layers |
@@ -45,9 +50,6 @@ game without editor, killed jobs in the editor, number keys in `save`, `nav.bake
 | Id | | Mark | Where | What | Fix |
 |---|---|---|---|---|---|
 | SCRIPT-04 | M | read | `save.rs:96` | fsync of the whole file on the frame thread in every frame with a change | write on a thread |
-| SCRIPT-05 | M | run | `physics.rs` joint | `limits`, `length`, `stiffness` of the wrong joint type and unknown keys in `motor` are ignored; negative motor force | check per type |
-| SCRIPT-06 | M | run | `physics.rs` raycast, pick, sweep | `max` is `Option<f32>`: NaN passes; unknown options of `pick` are ignored | `ONum`, one options parser |
-| SCRIPT-07 | M | run | `particles.rs` pair of colors | `color = {1, 0.5, 0}` is read as two hex numbers, the third is ignored | accept lists of exactly two colors |
 | SCRIPT-08 | M | read | `model.rs:78` | `spawn(model, props)` with `node` removes `node` from the caller's table: the second spawn makes the whole model | copy the table |
 | SCRIPT-09 | M | read | `draw.rs:132`, `tilemap.rs:278` | `x, y` as `f32`: NaN draws garbage; a NaN tile map draws all tiles | `Num` |
 | SCRIPT-10 | M | read | `tilemap.rs` | no limit on the steps of `move` with a tiny tile; second Tiled tile set, margins, group layers silently wrong; layers of `Tilemap.new` sorted by name | refuse what is not supported; keep order by a list |
@@ -64,8 +66,6 @@ game without editor, killed jobs in the editor, number keys in `save`, `nav.bake
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
-| RUN-02 | M | spark/src/app.rs:759 | `tick_minimized` never checks `--timeout` / `--frames`, does not count frames; a windowed CI run that is minimized never ends. (read) | share the end-of-frame checks with `frame()`. |
-| RUN-03 | M | spark/src/app.rs:384 | panic hook calls `report_fatal` (modal MessageBox "Spark stopped with an error", crash log) for a panic on ANY thread, also worker threads the game survives; the box blocks that thread. (read) | message box only for the main thread; others log. |
 | RUN-04 | M | spark/src/app.rs:840 / spark-devtools screenshot | while minimized `shots` are never drawn or answered; an editor/agent request waits until its own timeout and the list grows. (read) | answer with an error from `tick_minimized`. |
 | RUN-05 | L | spark/src/app.rs:1058 | an occluded window (surface `Occluded`/`Timeout`) returns at once with ControlFlow::Poll and no limiter -> a core at 100 % and `--frames` counts undrawn frames; F12 request is consumed and lost. (suspicion) | sleep when nothing was presented; keep `screenshot_requested`. |
 | RUN-06 | L | spark/src/app.rs:636 | `--timeout` is only compared between frames and starts after `game.start`; a long start or long frame is not limited. (read) | start the clock before start(), and a watchdog thread. |
@@ -89,8 +89,6 @@ game without editor, killed jobs in the editor, number keys in `save`, `nav.bake
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
-| CORE-20 | M | spark-core/src/model.rs:188 + spark/src/app.rs:384 | `load_gltf` catches reader panics on purpose, but the App panic hook runs first: a malformed .glb makes a running game show the modal "Spark stopped with an error" box and write spark-crash.log, then go on normally. (read) | thread-local "expected panic" flag checked in the hook. |
-| CORE-21 | M | spark-core/src/command.rs:518 + spark-scene/src/world.rs:92 | replacing a scene deletes the old roots through `Delete`, which refuses hierarchies deeper than 256 (scripts can parent deeper) -> the level cannot be left: every load_scene(replace) fails with "nested too deep". (read) | destroy without capturing when replacing. |
 | CORE-22 | L | spark-core/src/model.rs:192-457 | a model that fails half-way (bad later mesh / buffer) leaves the textures and meshes it already added in `Assets` (and then on the GPU); hot reload of a broken file repeats it. (read) | collect first, add at the end. |
 | CORE-23 | L | spark-core/src/model.rs:160 | `node_matrix` silently stops after 128 parents -> wrong matrices for deeper rigs; same walk hides cycles. (read) | compute in order from roots, reject cycles on load. |
 | CORE-24 | L | spark-core/src/model.rs:118,389 | zero quaternions from a file are normalized with `normalize()` -> NaN transforms that spread to bounds and culling. (read) | `normalize_or(IDENTITY)`. |
@@ -103,16 +101,12 @@ game without editor, killed jobs in the editor, number keys in `save`, `nav.bake
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
-| SCENE-01 | M | spark-scene/src/world.rs:92 (instantiate_replacing) | replacing runs as one Batch with full capture of the old scene; when a later Spawn fails the rollback rebuilds the old objects as NEW ObjectIds -> Lua handles die and runtime state (velocity, animation) is lost although "nothing changed"; on success the big inverse is built and thrown away each level change. (read) | validate/build first, then destroy. |
 
 ## Command line, projects
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
-| CLI-02 | M | spark-cli/src/mcp_scene.rs:284 + mcp.rs:317 | the game started by `attach` is not stopped when the MCP server ends (stdin EOF, agent closed); `Child` has no kill on drop -> orphan game window (frozen for good if it was paused, see first item). (read) | call `detach()` at the end of `run`, Drop for Session. |
-| CLI-03 | M | spark-cli/src/util.rs:60 | `run_self` waits without a timeout and MCP `spark_screenshot` / `spark_inspect` frames have no maximum (check has 3600) -> one hung or huge run blocks the whole single-threaded MCP server for ever. (read) | kill after a limit, clamp frames, pass `--timeout`. |
 | CLI-04 | M | spark-cli/src/check.rs:244,435, test.rs:133, migrate.rs:155 | folder walks use `path.is_dir()`, which follows links / junctions, without depth or visited set (dist.rs `collect` does it right) -> a junction to a parent makes `spark check` / `test` / `migrate` recurse until the path limit, multiplying work, and migrate rewrites files outside the folder. (read) | one shared walker using `DirEntry::file_type`. |
-| CLI-05 | M | spark-cli/src/test.rs:289 | a missing snapshot is written and the test passes, in CI too -> a forgotten or renamed snapshot never fails. (read) | fail when missing under CI / `--ci`; write only with --update or locally. |
 | CLI-06 | L | spark-cli/src/migrate.rs:147 | files are rewritten with plain `fs::write` (not temp + rename as scene_apply does) -> a crash / full disk truncates a scene. (read) | share the atomic writer. |
 | CLI-07 | L | spark-cli/src/test.rs:59-97, check.rs:87 | usage errors with `--json` print only to stderr and no JSON object, against the contract in util.rs:3; `spark update` usage errors exit 1 instead of 2. (read) | `json_error`. |
 | CLI-08 | L | spark-cli/src/test.rs:80 | a mistyped game path silently becomes a test filter for the game in the current folder. (read) | error when the first argument looks like a path. |
@@ -129,7 +123,6 @@ game without editor, killed jobs in the editor, number keys in `save`, `nav.bake
 | EDITOR-03 | M | spark-editor/src/workspace/viewport.rs:29 | GAME_FILES misses `scene`, `prefab` and `fbx` (and lists formats separately from the engine) -> the in-editor game view is not rebuilt when a scene / prefab / FBX is saved. (read) | add them; one shared list in the engine. |
 | EDITOR-04 | M | spark-editor/src/workspace/mod.rs:592 | the open SceneDocument reacts only to its own file and `.prefab`; a changed texture, model or shader keeps the old asset in the scene view (world.assets caches by path) until the scene is reopened. (read) | reload assets in doc.world on watcher events. |
 | EDITOR-05 | M | spark-editor/src/scene/view.rs:386-390,416 | `d.last` is set even when `apply_continuous` fails; Escape then calls `doc.undo()` and reverts an unrelated earlier edit. (read) | set `last` only on Ok. |
-| EDITOR-06 | M | spark-editor/src/workspace/mod.rs:1245-1292 | the "restore draft?" dialog closes on Escape / click outside without a choice; the next dirty edit overwrites the only copy of the draft within 10 s. (read) | keep the old draft under another name until it was answered. |
 | EDITOR-07 | M | spark-editor/src/workspace/viewport.rs:279,454 | in Edit mode every relevant file change rebuilds the whole game on the UI thread (assets, main.luau start(), one frame; script limit 3 s, asset loading has none) -> the editor freezes on each save of a heavy game, and game start() side effects (saves, files) run while only editing; if start() itself writes a listed file type into the project it rebuilds for ever. (read) | worker thread or explicit rebuild, sandboxed saves. |
 | EDITOR-08 | L | spark-editor/src/workspace/mod.rs:595-606 | any changed `.prefab` in the project reloads a clean scene document completely: undo history lost, with no check that the scene uses that prefab. (read) | reload only if it is in `instances`. |
 | EDITOR-09 | L | spark-editor/src/workspace/mod.rs:1442,1448 | "Discard" on switching scenes and "Reload from disk" do not remove the draft (DiscardAndCloseProject does) -> thrown-away changes are offered again at the next open. (read) | drafts.remove there. |

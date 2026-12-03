@@ -390,8 +390,18 @@ fn install_panic_hook() {
             None => info.payload().downcast_ref::<String>().cloned().unwrap_or_else(|| "unknown panic".into()),
         };
         let at = info.location().map(|l| format!(" ({}:{})", l.file(), l.line())).unwrap_or_default();
-        report_fatal(&format!("internal error: {msg}{at}"));
+        if is_fatal(spark_core::panics::is_caught(), std::thread::current().name()) {
+            report_fatal(&format!("internal error: {msg}{at}"));
+        } else {
+            log::error!("internal error (the game goes on): {msg}{at}");
+        }
     }));
+}
+
+/// Only a panic of the main thread that nobody catches stops the game: a malformed model is turned into an error, and the
+/// game outlives a worker thread (a box there would also block that thread).
+fn is_fatal(caught: bool, thread: Option<&str>) -> bool {
+    !caught && thread == Some("main")
 }
 
 /// Opens a link in the default browser (errors are only logged).
@@ -758,6 +768,8 @@ impl<G: Game> Runner<G> {
     /// Game logic keeps running while minimized (music, timers, network), nothing is drawn.
     fn tick_minimized(&mut self, event_loop: &ActiveEventLoop) {
         if self.splash.is_some() {
+            // The splash waits for the window, but a CI run must still end.
+            self.check_end(event_loop);
             return;
         }
         let now = Instant::now();
@@ -772,9 +784,9 @@ impl<G: Game> Runner<G> {
         if let Some(d) = &mut self.devtools {
             d.end_frame(&mut self.world, spark_render::FrameStats::default(), self.game.error());
         }
-        if self.world.quit_requested() {
-            event_loop.exit();
-        }
+        // A minimized frame counts for `--frames`; the last picture is taken at the renderer's size.
+        self.frames += 1;
+        self.check_end(event_loop);
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
@@ -928,20 +940,38 @@ impl<G: Game> Runner<G> {
             self.fps_timer = now;
         }
 
-        if let Some(limit) = self.app.args.timeout
-            && self.launched.elapsed().as_secs_f32() > limit
-        {
-            self.fail(event_loop, format!("--timeout: the run took longer than {limit} s (frame {})", self.world.time.frame));
-            return;
-        }
-        let done = self.app.args.frames.is_some_and(|n| self.frames >= n);
-        if done || self.world.quit_requested() {
-            if let Err(e) = finish(&self.world, renderer, &self.app.args, false) {
-                self.result = Err(e);
-            }
-            event_loop.exit();
+        self.check_end(event_loop);
+    }
+
+    /// `--timeout`, `--frames` and `quit()`, after every frame: drawn or minimized.
+    fn check_end(&mut self, event_loop: &ActiveEventLoop) {
+        match run_over(&self.app.args, self.frames, self.launched.elapsed().as_secs_f32(), self.world.time.frame) {
+            Some(Err(e)) => self.fail(event_loop, e),
+            Some(Ok(())) => self.finish_run(event_loop),
+            None if self.world.quit_requested() => self.finish_run(event_loop),
+            None => {}
         }
     }
+
+    fn finish_run(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(renderer) = self.renderer.as_mut()
+            && let Err(e) = finish(&self.world, renderer, &self.app.args, false)
+        {
+            self.result = Err(e);
+        }
+        event_loop.exit();
+    }
+}
+
+/// Whether a windowed run is over after `frames` frames and `elapsed` seconds: `Some(Err)` past `--timeout`, `Some(Ok)` after
+/// `--frames`.
+fn run_over(args: &RunArgs, frames: u64, elapsed: f32, frame: u64) -> Option<Result<(), String>> {
+    if let Some(limit) = args.timeout
+        && elapsed > limit
+    {
+        return Some(Err(format!("--timeout: the run took longer than {limit} s (frame {frame})")));
+    }
+    args.frames.is_some_and(|n| frames >= n).then_some(Ok(()))
 }
 
 impl<G: Game> ApplicationHandler for Runner<G> {
@@ -1069,6 +1099,24 @@ impl<G: Game> ApplicationHandler for Runner<G> {
 #[cfg(test)]
 mod input_script_tests {
     use super::*;
+
+    #[test]
+    fn only_an_uncaught_panic_of_the_main_thread_is_fatal() {
+        assert!(is_fatal(false, Some("main")));
+        assert!(!is_fatal(true, Some("main")), "a malformed model is an error, not a crash");
+        assert!(!is_fatal(false, Some("spark-devtools-read")));
+        assert!(!is_fatal(false, None));
+    }
+
+    #[test]
+    fn a_run_ends_by_frames_or_timeout() {
+        let args = |a: &[&str]| RunArgs::parse(a.iter().map(|s| s.to_string())).unwrap();
+        let a = args(&["--frames", "3", "--timeout", "2"]);
+        assert_eq!(run_over(&a, 2, 0.5, 2), None);
+        assert_eq!(run_over(&a, 3, 0.5, 3), Some(Ok(())));
+        assert!(run_over(&a, 1, 2.5, 1).unwrap().unwrap_err().contains("--timeout"));
+        assert_eq!(run_over(&args(&[]), 1_000_000, 1e6, 0), None);
+    }
 
     #[test]
     fn mistyped_flags_are_errors_with_a_suggestion() {

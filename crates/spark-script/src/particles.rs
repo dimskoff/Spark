@@ -11,10 +11,13 @@ use crate::types::Obj;
 const KEYS: &str =
     "rate, life, speed, direction, spread, shape, gravity, drag, size, color, spin, blend, texture, grid, local, max, duration";
 
-/// A number, or `{ a, b }`.
+/// A number, or `{ a, b }` (exactly two).
 fn pair(v: &Value, what: &str) -> LuaResult<[f32; 2]> {
     match v {
-        Value::Table(t) => Ok([to_num(&t.get::<Value>(1)?, what)?, to_num(&t.get::<Value>(2)?, what)?]),
+        Value::Table(t) if t.raw_len() == 2 && t.pairs::<Value, Value>().count() == 2 => {
+            Ok([to_num(&t.get::<Value>(1)?, what)?, to_num(&t.get::<Value>(2)?, what)?])
+        }
+        Value::Table(_) => Err(rt(format!("{what}: expected a number or {{ from, to }} (two numbers)"))),
         v => to_num(v, what).map(|n| [n, n]),
     }
 }
@@ -44,9 +47,12 @@ fn spec(w: &mut World, t: &Table) -> LuaResult<ParticleSpec> {
             "drag" => s.drag = non_negative(to_num(&v, &at)?, &at)?,
             "size" => s.size = pair(&v, &at)?,
             "color" => {
+                // `{ from, to }` is a list of exactly two colors; any other table must be one color (or it is an error).
                 s.color = match &v {
-                    Value::Table(t) => [to_color(&t.get::<Value>(1)?, &at)?, to_color(&t.get::<Value>(2)?, &at)?],
-                    v => [to_color(v, &at)?; 2],
+                    Value::Table(t) if t.raw_len() == 2 && t.pairs::<Value, Value>().count() == 2 => {
+                        [to_color(&t.get::<Value>(1)?, &at)?, to_color(&t.get::<Value>(2)?, &at)?]
+                    }
+                    v => [to_color(v, &at).map_err(|e| rt(format!("{e} (a fade is {{ from, to }}: two colors)")))?; 2],
                 }
             }
             "spin" => s.spin = pair(&v, &at)?,
@@ -118,4 +124,28 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             Ok(LuaParticles(this.0))
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spark_core::Color;
+
+    fn read(src: &str) -> LuaResult<ParticleSpec> {
+        let lua = Lua::new();
+        let t: Table = lua.load(src).eval()?;
+        spec(&mut World::new(), &t)
+    }
+
+    #[test]
+    fn lists_are_read_whole() {
+        // Three numbers are one color, not two hex numbers and a lost third.
+        let s = read("{ color = { 1, 0.5, 0 } }").unwrap();
+        assert_eq!(s.color, [Color::rgb(1.0, 0.5, 0.0); 2]);
+        let s = read("{ color = { 'red', 'blue' } }").unwrap();
+        assert_ne!(s.color[0], s.color[1]);
+        assert!(read("{ size = { 1, 2, 3 } }").is_err(), "a third number is not ignored");
+        assert!(read("{ life = { 1 } }").is_err());
+        assert_eq!(read("{ size = { 1, 2 } }").unwrap().size, [1.0, 2.0]);
+    }
 }

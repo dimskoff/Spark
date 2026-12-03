@@ -294,6 +294,23 @@ struct Session {
     next_request: u64,
 }
 
+/// A game started by `attach` never outlives its session (a paused one would stay frozen for good).
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(c) = &mut self.child
+            && c.try_wait().ok().flatten().is_none()
+        {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// The MCP server ends (the agent closed it): the attached game is asked to quit, then stopped.
+pub fn end() {
+    let _ = detach();
+}
+
 impl Session {
     /// Accepts the game when it connects and takes in what it sent. Returns the messages for the caller to look at.
     fn pump(&mut self) -> Vec<GameMessage> {
@@ -829,5 +846,38 @@ mod tests {
         assert_eq!(d["was_attached"], true);
         game.join().unwrap();
         assert_eq!(detach().unwrap()["was_attached"], false);
+    }
+
+    fn running(pid: u32) -> bool {
+        #[cfg(windows)]
+        let out = Proc::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+        #[cfg(not(windows))]
+        let out = Proc::new("ps").args(["-p", &pid.to_string(), "-o", "pid="]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).split_whitespace().any(|w| w == pid.to_string())
+    }
+
+    #[test]
+    fn the_end_of_the_server_stops_the_attached_game() {
+        #[cfg(windows)]
+        let child = Proc::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        #[cfg(not(windows))]
+        let child = Proc::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+        let session = Session {
+            server: None,
+            link: None,
+            child: Some(child),
+            token: String::new(),
+            addr: String::new(),
+            hello: None,
+            stats: None,
+            paused: false,
+            script_error: None,
+            next_request: 0,
+        };
+        SESSION.with(|s| *s.borrow_mut() = Some(session));
+        assert!(running(pid));
+        end();
+        assert!(!running(pid), "the game outlived the MCP server");
     }
 }

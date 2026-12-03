@@ -774,9 +774,28 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
     }
     root_docs.reverse();
     let root_ids: Vec<NodeId> = root_docs.iter().filter_map(|d| d.id.clone()).collect();
-    let mut steps: Vec<Command> = replace.iter().map(|n| Command::Delete { node: n.clone() }).collect();
-    steps.extend(root_docs.into_iter().map(|d| Command::Spawn { subtree: SceneDoc::new(d), parent: None, index: None }));
-    let applied = world.apply(&Command::Batch(steps)).map_err(InstantiateError::Spawn)?;
+    // The old subtrees step aside instead of being deleted through commands: their node ids are released, the objects
+    // stay (with their handles and state) until the new ones exist. No capture is made, so hierarchies of any depth can
+    // be replaced, and a document that fails while being built gives the old objects back exactly as they were.
+    let old_roots: Vec<ObjectId> = replace.iter().filter_map(|n| world.find_node(n)).collect();
+    let released = release_node_ids(world, &old_roots);
+    let steps: Vec<Command> =
+        root_docs.into_iter().map(|d| Command::Spawn { subtree: SceneDoc::new(d), parent: None, index: None }).collect();
+    let applied = match world.apply(&Command::Batch(steps)) {
+        Ok(a) => a,
+        Err(e) => {
+            for (oid, id) in released {
+                world.bind_node(oid, id);
+            }
+            return Err(InstantiateError::Spawn(e));
+        }
+    };
+    if !old_roots.is_empty() {
+        for oid in old_roots {
+            world.scene.destroy(oid);
+        }
+        world.scene.sync_camera_from_node();
+    }
     if doc.kind == FileKind::Scene {
         doc.environment.apply_to(&mut world.scene);
         if let (Some(c), Some(sky)) = (cubemap, &mut world.scene.sky) {
@@ -797,6 +816,20 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
         world.register_prefab_instance(n.id.clone(), PrefabInstance { path: path.clone(), members });
     }
     Ok(Instantiated { roots: root_ids, count: doc.nodes.len(), warnings, undo: applied.inverse })
+}
+
+/// Takes the node ids of the subtrees at `roots` away (the objects stay) and returns them, to bind again on failure.
+fn release_node_ids(world: &mut World, roots: &[ObjectId]) -> Vec<(ObjectId, NodeId)> {
+    let mut released = Vec::new();
+    let mut stack = roots.to_vec();
+    while let Some(oid) = stack.pop() {
+        let Some(o) = world.scene.get_mut(oid) else { continue };
+        if let Some(id) = o.node_id.take() {
+            released.push((oid, id));
+        }
+        stack.extend(o.children.iter().copied());
+    }
+    released
 }
 
 fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Result<NodeDoc, InstantiateError> {

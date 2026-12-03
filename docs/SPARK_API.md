@@ -580,8 +580,9 @@ smoke.emitting = false
 spark:particles({ rate = 0, life = 0.4, speed = { 2, 6 }, spread = math.pi, blend = "additive", size = { 0.08, 0 } }):burst(40)
 ```
 
-- `obj:particles(spec)` gives the object an emitter (one per object; the old one is replaced). Ranges are `{ a, b }` or one number:
-  `life` (s), `speed` (m/s), `spin` (rad/s) are picked per particle; `size` and `color` go from birth to death.
+- `obj:particles(spec)` gives the object an emitter (one per object; the old one is replaced). Ranges are `{ a, b }` (exactly two) or
+  one number: `life` (s), `speed` (m/s), `spin` (rad/s) are picked per particle; `size` and `color` go from birth to death.
+  `color = { 1, 0.5, 0 }` is one color; a fade is two colors, `{ "red", "#ff000000" }`.
 - `direction` (object space, up) and `spread` (half angle, radians), `shape` (a radius or a box size), `gravity`, `drag`,
   `texture` + `grid = { columns, rows }` (cells play over the life), `blend` = `alpha` / `additive`, `local = true` (move with the
   object), `max` 1000 (20000 at most), `duration` (s)
@@ -740,7 +741,7 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
   ```
 - Events: `obj:on("collision", fn(other, info))`, `obj:on("collision_end", fn(other, info))`, global `on("collision", fn(a, b, info))`.
   `info.speed` = impact speed, `info.sensor` = true for sensor (trigger) contacts. Sensors detect overlap without pushing.
-- `raycast(origin, dir, max=1000, opts?)` -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
+- `raycast(origin, dir, max=1000, opts?)` (`max`: a finite number, 0 or more) -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
 - Query options (`raycast`, `physics.raycast_all`, `physics.overlap`, `physics.sweep`): `ignore = obj`,
   `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise)
 - `physics.raycast_all(origin, dir, max=1000, opts?)` -> every hit, nearest first
@@ -754,7 +755,7 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
   `fixed` (default), `ball`, `hinge` / `slider` (`axis` in world space, default up; `limits = { min, max }` in radians / meters;
   `motor = { speed, force = 100 }`), `rope` (`length`), `spring` (`length`, `stiffness` 50, `damping` 2). `anchor` (world point
   or object) defaults to `b`; `rope` / `spring` connect the centers and default to the present distance. `collide = true` lets the
-  two still touch. Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
+  two still touch. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
   away with either object; joints are made by code, they are not saved in scenes.
 - `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
   of every visible mesh object - no bodies needed. Use it for "what am I looking at" (interaction,
@@ -993,7 +994,7 @@ For that use scenario tests:
 ## Scenario tests (spark test)
 
 ```
-spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]
+spark test path/to/game [NAME...] [--update] [--ci] [--json] [--max-time SECONDS]
 ```
 
 Every `tests/**/*.luau` file is one test (files starting with `_` are helpers for `require`). For each test the game
@@ -1037,7 +1038,8 @@ Tests need no GPU, so they cannot see pixels, shaders or post effects: for looks
 Snapshots list every **named** object (position, rotation, scale, parent, body, hidden; rounded to 0.01), the camera,
 the number of unnamed objects and the `state` table flattened to `state.key = value` lines. The first run writes the
 file; later runs print what changed, e.g. `~ obj "guard_2": pos (0.00, 0.00, 4.00) -> (0.00, -48.20, 4.00)` or
-`- obj "bridge" = ...   (gone)`. Changes you meant: `spark test . --update`. Commit `tests/snapshots/`.
+`- obj "bridge" = ...   (gone)`. Changes you meant: `spark test . --update`. Commit `tests/snapshots/`: under CI (`--ci`, or the
+`CI` variable CI services set) a missing snapshot fails instead of being written.
 
 Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:line: message` and `at step: ...`;
 `--json`: `{"ok":false,"passed":1,"failed":1,"tests":[{"test":"tests/b.luau","ok":false,"error":{"file","line","message"},"step":"...","diffs":[{"snapshot","changes":[...]}]}]}`.

@@ -46,6 +46,11 @@ read the entries below for your old version and the new one, fix the code, then 
 - `restart()` and hot reload reset bus and master volumes, bus effects and pauses, and `Font.fallbacks`: apply saved
   settings in `start()`.
 - Presses made while `time.scale = 0` no longer reach `fixed_update` after the pause.
+- Options that were ignored are errors: `limits`, `axis`, `motor` on a joint that is no hinge or slider, `length` on one that
+  is no rope or spring, `stiffness` / `damping` on one that is no spring, unknown keys of `motor` and of `pick` options, a
+  negative force of `set_motor`, a NaN or negative `max` of `raycast`, `pick`, `physics.sweep`, a third number in a particle
+  range. A particle `color = { 1, 0.5, 0 }` is one color (before: two hex numbers, the third lost).
+- `spark test` under CI (`--ci` or the `CI` variable) fails on a missing snapshot instead of writing it.
 
 - Normal and ORM maps are read as plain numbers with mips of their own kind (before: through the sRGB curve, with color mips):
   distant PBR surfaces look rougher and less noisy than before.
@@ -81,6 +86,14 @@ read the entries below for your old version and the new one, fix the code, then 
 - `texture:free()` and `model:free()` drop what a level loaded from files.
 - `spark update` on Linux and macOS fails when the download fails (before: success, nothing installed).
 - A release is published after all its files are there and the tests passed; CI also tests with overflow checks.
+- A malformed model, or a panic on a thread other than the main one, no longer shows the "Spark stopped" box over a game that goes on.
+- A level with hierarchies deeper than 256 can be left; a level that fails to load leaves the old objects with the same handles
+  and state.
+- A minimized windowed run ends at `--frames` and `--timeout`.
+- The MCP server stops a tool run after 5 minutes (a build after 30), clamps `frames` of `spark_screenshot` / `spark_inspect` to
+  3600, and stops the game of `attach` when it ends.
+- A huge or infinite `fade` no longer panics.
+- The editor's question about a scene draft cannot be closed without an answer (the draft was overwritten).
 - A game paused by the editor goes on when the editor is gone; the editor restarts hung and starting games.
 - **Materials survive saving:** textures, normal / ORM / emissive maps, shaders and the sky cubemap loaded from files are
   written to `.scene` / `.prefab` as project paths (also textures inside a model: `"assets/robot.glb#2"`). The editor's

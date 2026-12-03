@@ -196,17 +196,24 @@ local function check_layers_queries_and_joints()
     local hinge = physics.joint(frame, door, { type = "hinge", anchor = frame, axis = vec3(0, 1, 0), limits = { -1, 1 }, motor = { speed = 1 } })
     wait(2)
     expect(near(math.abs(door.rotation.y), 1, 0.1), "stops at its limit, " .. door.rotation.y)
+    expect(not pcall(function() hinge:set_motor(1, -5) end), "a negative motor force")
     hinge:set_motor(nil)
     expect(hinge:remove(), "remove")
 
     for _, bad in {
         { type = "glue" }, { wings = 1 }, { type = "ball", motor = { speed = 1 } }, { type = "hinge", limits = { 2, 1 } },
         { type = "rope", length = -1 },
+        -- options of another type are mistakes, not ignored
+        { type = "ball", limits = { -1, 1 } }, { type = "fixed", length = 1 }, { type = "rope", stiffness = 3 },
+        { type = "hinge", motor = { speed = 1, power = 2 } }, { type = "ball", axis = vec3(0, 1, 0) },
     } do
         expect(not pcall(function() physics.joint(frame, door, bad :: any) end), "bad joint")
     end
     expect(not pcall(function() physics.overlap("ball" :: any, vec3(0, 0, 0)) end), "bad shape")
     expect(not pcall(function() raycast(from, down, 1, { layer = "a" } :: any) end), "unknown query option")
+    expect(not pcall(function() raycast(from, down, 0 / 0) end), "NaN as max")
+    expect(not pcall(function() physics.sweep(0.5, from, down, -1) end), "negative max")
+    expect(not pcall(function() pick(from, down, 1, { ignor = a } :: any) end), "unknown pick option")
 end
 
 local function check_nav_and_particles()

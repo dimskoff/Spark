@@ -46,6 +46,8 @@ pub struct Child {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
+    /// Killed after the time limit of [`run_limited`].
+    pub timed_out: bool,
 }
 
 /// Runs `spark <args>` as a child process (same executable) and captures its output. Used to give commands
@@ -53,16 +55,52 @@ pub struct Child {
 pub fn run_self(args: &[String], cwd: Option<&Path>) -> Result<Child, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}"))?;
     let mut cmd = Command::new(exe);
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args);
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
-    let out = cmd.output().map_err(|e| format!("cannot start spark: {e}"))?;
-    Ok(Child {
-        code: out.status.code().unwrap_or(EXIT_FAILED),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
+    run_limited(cmd, None)
+}
+
+/// Runs `cmd` with its output captured. Past `limit` it is killed and fails with a message on stderr: one hung child must
+/// not block its caller (the MCP server answers one request at a time) for ever.
+pub fn run_limited(mut cmd: Command, limit: Option<std::time::Duration>) -> Result<Child, String> {
+    use std::io::Read;
+    let mut child =
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start spark: {e}"))?;
+    // Both pipes are read on threads: a child that fills one of them would otherwise never end.
+    let read = |p: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let started = std::time::Instant::now();
+    let mut killed = false;
+    let status = loop {
+        match child.try_wait().map_err(|e| format!("spark: {e}"))? {
+            Some(s) => break s,
+            None if limit.is_some_and(|l| started.elapsed() > l) => {
+                let _ = child.kill();
+                killed = true;
+                break child.wait().map_err(|e| format!("spark: {e}"))?;
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    };
+    let stdout = out.join().unwrap_or_default();
+    let mut stderr = err.join().unwrap_or_default();
+    if killed {
+        let secs = limit.unwrap_or_default().as_secs();
+        stderr.push_str(&format!("\nstopped after {secs} s: the run took too long (a loop that never ends, or too many frames)\n"));
+        return Ok(Child { code: EXIT_FAILED, stdout, stderr, timed_out: true });
+    }
+    Ok(Child { code: status.code().unwrap_or(EXIT_FAILED), stdout, stderr, timed_out: false })
 }
 
 /// Last `n` lines (log output of a child can be long; agents need the end).
@@ -118,5 +156,26 @@ mod tests {
         let mut b: Vec<String> = vec!["--out".into()];
         assert!(take_value(&mut b, "--out").is_err());
         assert_eq!(tail("a\nb\nc", 2), "b\nc");
+    }
+
+    #[test]
+    fn a_hung_child_is_stopped_after_the_limit() {
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "60", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("60");
+            c
+        };
+        let started = std::time::Instant::now();
+        let c = run_limited(cmd, Some(std::time::Duration::from_millis(300))).unwrap();
+        assert!(c.timed_out && c.code != 0, "{}", c.stderr);
+        assert!(c.stderr.contains("stopped after"), "{}", c.stderr);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "it waited for the child");
     }
 }

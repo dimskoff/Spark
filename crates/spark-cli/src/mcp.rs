@@ -8,6 +8,7 @@
 //! see `mcp_scene.rs` and docs/dev/adr/0006-module-hot-reload-and-mcp-scene-tools.md.
 
 use std::io::{BufRead, Write};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -136,11 +137,26 @@ fn text(s: String) -> Out {
     Out { text: s, image: None, error: false }
 }
 
+/// Longest a tool may run before its child is killed (the server answers one request at a time). A build gets longer.
+const TOOL_LIMIT: Duration = Duration::from_secs(300);
+const BUILD_LIMIT: Duration = Duration::from_secs(1800);
+/// Most frames `spark_check`, `spark_screenshot` and `spark_inspect` run.
+const MAX_FRAMES: u64 = 3600;
+
 fn from_child(command: &[String]) -> Out {
-    match run_self(command, None) {
+    from_child_within(command, TOOL_LIMIT)
+}
+
+fn from_child_within(command: &[String], limit: Duration) -> Out {
+    let run = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}")).and_then(|exe| {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(command);
+        run_limited(cmd, Some(limit))
+    });
+    match run {
         Ok(c) => {
-            let body = if c.stdout.trim().is_empty() {
-                json!({ "ok": c.code == 0, "exit_code": c.code, "stderr": tail(&c.stderr, 40) }).to_string()
+            let body = if c.stdout.trim().is_empty() || c.timed_out {
+                json!({ "ok": c.code == 0, "exit_code": c.code, "timed_out": c.timed_out, "stderr": tail(&c.stderr, 40) }).to_string()
             } else {
                 c.stdout.trim().to_string()
             };
@@ -168,7 +184,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         "spark_check" => {
             let mut args = vec![s("check"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.clamp(1, 3600).to_string()]);
+                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
             }
             if a.get("types").and_then(Value::as_bool) == Some(true) {
                 args.push(s("--types"));
@@ -189,7 +205,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             let out = std::env::temp_dir().join(format!("spark-mcp-shot-{}.png", std::process::id()));
             let mut args = vec![s("screenshot"), path(true)?.unwrap_or_default(), s("--json"), s("--out"), out.display().to_string()];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.to_string()]);
+                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
             }
             if let Some(sz) = str_arg(a, "size").filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X')) {
                 args.extend([s("--size"), sz.to_string()]);
@@ -204,7 +220,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         "spark_inspect" => {
             let mut args = vec![s("inspect"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.to_string()]);
+                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
             }
             from_child(&args)
         }
@@ -220,7 +236,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             args.extend(path(false)?);
             from_child(&args)
         }
-        "spark_build" => from_child(&[s("build"), path(true)?.unwrap_or_default(), s("--json")]),
+        "spark_build" => from_child_within(&[s("build"), path(true)?.unwrap_or_default(), s("--json")], BUILD_LIMIT),
         "spark_docs_refresh" => from_child(&[s("docs"), path(true)?.unwrap_or_default(), s("--json")]),
         "spark_api_search" => {
             let q = str_arg(a, "query").ok_or("missing argument: query")?;
@@ -314,6 +330,7 @@ pub fn run(args: Vec<String>) -> i32 {
             break;
         }
     }
+    crate::mcp_scene::end();
     EXIT_OK
 }
 

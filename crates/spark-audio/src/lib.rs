@@ -29,8 +29,13 @@ fn db(volume: f32) -> Decibels {
     if volume <= 0.001 { Decibels::SILENCE } else { Decibels((20.0 * volume.log10()).max(-60.0)) }
 }
 
+/// Longest fade (one hour): `Duration::from_secs_f32` panics on huge and infinite values.
+const MAX_FADE: f32 = 3600.0;
+
 fn tween(seconds: f32) -> Tween {
-    Tween { duration: Duration::from_secs_f32(seconds.max(0.0)), ..Default::default() }
+    // NaN and negative values are no fade, anything huge is the longest one.
+    let s = if seconds > 0.0 { seconds.min(MAX_FADE) } else { 0.0 };
+    Tween { duration: Duration::from_secs_f32(s), ..Default::default() }
 }
 
 /// A bus: its track and the handles of its effects.
@@ -200,5 +205,19 @@ impl AudioBackend for KiraBackend {
 
     fn is_playing(&self, id: SoundId) -> bool {
         self.sounds.get(&id).is_some_and(|(h, _)| !matches!(h.state(), PlaybackState::Stopped | PlaybackState::Stopping))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_fade_length_is_a_tween() {
+        for s in [f32::INFINITY, f32::MAX, 1e30, f32::NAN, -1.0, f32::NEG_INFINITY] {
+            let t = tween(s);
+            assert!(t.duration <= Duration::from_secs(3600), "{s}");
+        }
+        assert_eq!(tween(0.5).duration, Duration::from_millis(500));
     }
 }

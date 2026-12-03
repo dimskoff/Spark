@@ -174,6 +174,12 @@ enum Dialog {
     },
 }
 
+/// Whether Escape or a click outside may close the dialog. The draft question must be answered: closed without a choice,
+/// the next edit would overwrite the only copy of the draft.
+fn dismissable(d: &Dialog) -> bool {
+    !matches!(d, Dialog::SceneDraft { .. })
+}
+
 pub struct Workspace {
     project: Project,
     dock: DockState<Tab>,
@@ -1288,7 +1294,7 @@ impl Workspace {
                 }
             }
         });
-        if modal.should_close() || close {
+        if (modal.should_close() && self.dialog.as_ref().is_none_or(dismissable)) || close {
             self.dialog = None;
         }
         result
@@ -2083,6 +2089,8 @@ mod tests {
         assert_eq!(on_disk(&root), before);
         assert_eq!(again.docs.get(&code).unwrap().draft.as_deref(), Some("-- two\n"));
         let Some(Dialog::SceneDraft { text }) = &again.dialog else { panic!("the scene draft is offered") };
+        assert!(!dismissable(again.dialog.as_ref().unwrap()), "the draft question cannot be closed without an answer");
+        assert!(dismissable(&Dialog::SceneConflict));
         let text = text.clone();
         again.handle(Action::RestoreSceneDraft(text), &mut settings, &mut toasts);
         assert!(again.scene.as_ref().unwrap().is_dirty() && again.scene.as_ref().unwrap().node_count() == 2);

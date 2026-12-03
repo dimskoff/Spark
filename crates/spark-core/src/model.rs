@@ -185,7 +185,8 @@ impl ModelData {
         }
         // The `gltf` crate (1.4) panics on some malformed accessors (size asserts, arithmetic overflow, `unreachable!`),
         // so a bad file must not take the game down: turn any panic inside the glTF reader into an error.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::load_gltf(path, bytes, assets)))
+        // `caught` also tells the app's panic hook that this panic is not fatal (no error box, no crash log).
+        crate::panics::caught(|| Self::load_gltf(path, bytes, assets))
             .unwrap_or_else(|_| Err(err("malformed glTF data (the glTF reader rejected it)".into())))
     }
 

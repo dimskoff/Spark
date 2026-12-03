@@ -31,6 +31,7 @@ pub mod mesh_source;
 pub mod model;
 pub mod nav;
 pub mod node_id;
+pub mod panics;
 pub mod particles;
 pub mod paths;
 pub mod physics;

@@ -6,7 +6,8 @@
 //!
 //! A test fails on a failed check, on ANY script error of the game, on timeout, or when a
 //! snapshot differs from `tests/snapshots/<test>.<name>.snap` (shown as a diff). New snapshots are
-//! written on the first run; `--update` rewrites changed ones (after an intended change).
+//! written on the first run; `--update` rewrites changed ones (after an intended change). Under CI (`--ci`, or the `CI`
+//! variable that CI services set) a missing snapshot fails instead: one that was forgotten or renamed must not pass.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -17,8 +18,7 @@ use engine::{Game, World, run_frame};
 
 use crate::check::{Problem, object_failure, parse_error};
 
-const USAGE: &str =
-    "usage: spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS] [--seed N]   (--seed: math.random seed, default 0)";
+const USAGE: &str = "usage: spark test path/to/game [NAME...] [--update] [--ci] [--json] [--max-time SECONDS] [--seed N]   (--seed: math.random seed, default 0; --ci: a missing snapshot fails, also when the CI variable is set)";
 const DT: f32 = 1.0 / 60.0;
 const SNAP_DIR: &str = "snapshots";
 
@@ -34,6 +34,8 @@ pub struct TestResult {
     pub diffs: Vec<(String, Vec<String>)>,
     /// Snapshots written for the first time / updated.
     pub written: Vec<String>,
+    /// Snapshots that have no file (under CI, where they are not written).
+    pub missing: Vec<String>,
     pub game_seconds: f32,
     pub real_seconds: f32,
 }
@@ -44,17 +46,25 @@ pub struct Options {
     pub max_time: f32,
     /// `math.random` seed (default 0: tests are reproducible).
     pub seed: Option<u64>,
+    /// A missing snapshot fails instead of being written (`--ci` or the `CI` variable).
+    pub ci: bool,
+}
+
+/// CI services (GitHub Actions, GitLab, ...) set `CI`; `CI=false` or `0` turns it off.
+fn ci_from_env() -> bool {
+    std::env::var("CI").is_ok_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"))
 }
 
 pub fn run(args: &[String]) -> i32 {
     let mut game: Option<PathBuf> = None;
-    let mut opts = Options { filters: Vec::new(), update: false, max_time: 300.0, seed: None };
+    let mut opts = Options { filters: Vec::new(), update: false, max_time: 300.0, seed: None, ci: ci_from_env() };
     let mut json = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => json = true,
             "--update" | "-u" => opts.update = true,
+            "--ci" => opts.ci = true,
             "--max-time" => match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) => opts.max_time = n,
                 None => {
@@ -199,6 +209,7 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
         step: game.test_step(),
         diffs: Vec::new(),
         written: Vec::new(),
+        missing: Vec::new(),
         game_seconds: world.time.frame as f32 * DT,
         real_seconds: started.elapsed().as_secs_f32(),
     };
@@ -286,6 +297,7 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
                     r.diffs.push((snap, changes.iter().map(|c| c.to_string()).collect()));
                 }
             }
+            Err(_) if opts.ci && !opts.update => r.missing.push(snap),
             Err(_) => {
                 let written = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, &text));
                 if let Err(e) = written {
@@ -302,7 +314,7 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
             }
         }
     }
-    r.ok = r.diffs.is_empty();
+    r.ok = r.diffs.is_empty() && r.missing.is_empty();
     r
 }
 
@@ -352,6 +364,9 @@ fn print_result(r: &TestResult) {
     for s in &r.written {
         println!("  snapshot '{s}' written");
     }
+    for s in &r.missing {
+        println!("  snapshot '{s}' is missing (CI writes none: run `spark test` locally and commit tests/snapshots)");
+    }
 }
 
 fn indent(s: &str) -> String {
@@ -396,11 +411,12 @@ fn to_json(results: &[TestResult]) -> String {
                 .map(|(n, l)| format!("{{\"snapshot\":{},\"changes\":[{}]}}", js(n), l.iter().map(|x| js(x)).collect::<Vec<_>>().join(",")))
                 .collect();
             format!(
-                "{{\"test\":{},\"ok\":{},\"error\":{error},\"step\":{},\"diffs\":[{}],\"game_seconds\":{:.2}}}",
+                "{{\"test\":{},\"ok\":{},\"error\":{error},\"step\":{},\"diffs\":[{}],\"missing\":[{}],\"game_seconds\":{:.2}}}",
                 js(&r.name),
                 r.ok,
                 r.step.as_deref().map_or("null".into(), js),
                 diffs.join(","),
+                r.missing.iter().map(|s| js(s)).collect::<Vec<_>>().join(","),
                 r.game_seconds
             )
         })
@@ -427,7 +443,7 @@ mod tests {
     }
 
     fn opts() -> Options {
-        Options { filters: Vec::new(), update: false, max_time: 30.0, seed: None }
+        Options { filters: Vec::new(), update: false, max_time: 30.0, seed: None, ci: false }
     }
 
     const DOOR_GAME: &str = r#"
@@ -453,6 +469,10 @@ end
             ),
         ]);
         let file = dir.join("tests/door.luau");
+        // Under CI a missing snapshot fails and nothing is written.
+        let r = run_test(&dir, &file, &Options { ci: true, ..opts() });
+        assert!(!r.ok && r.missing == vec!["open".to_string()] && r.written.is_empty(), "{r:?}");
+        assert!(!dir.join("tests/snapshots/door.open.snap").exists());
         let r = run_test(&dir, &file, &opts());
         assert!(r.ok, "{r:?}");
         assert_eq!(r.written, vec!["open".to_string()]);

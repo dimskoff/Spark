@@ -53,13 +53,7 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Runs `f`; a panic becomes `Err(message)` instead of unwinding into the editor UI.
 /// (The editor never installs the engine's MessageBox panic hook: that is only done by `App::new`.)
 pub(crate) fn run_guarded<T>(f: impl FnOnce() -> T) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
-        payload
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown panic".to_string())
-    })
+    engine::panics::caught(f)
 }
 
 struct Target {
