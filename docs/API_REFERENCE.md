@@ -603,28 +603,32 @@ locale.has(key: string) -> boolean
 
 ### `net`
 
-Named messages between a host and its clients (TCP; ADR 0008). Handlers run at the start of the frame.
+Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
 
 ```luau
 net.id: number?
 net.is_host: boolean
 net.connected: boolean
+net.joining: boolean
 net.port: number?
 net.host(options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number
 net.join(address: string, options: { password: string? }?)
-net.send(to: "all" | number, name: string, data: any)
+net.send(to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?)
 net.on(name: string, handler: ((peer: number, data: any) -> ())?)
 net.peers() -> { number }
 net.kick(peer: number)
 net.close()
+net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, bytes_received: number }?
 ```
 
 - `id`: This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
+- `joining`: A client that sent its hello and waits for the host's answer
 - `port`: Port the host listens on (a client: the host's port)
 - `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused.
-- `join`: Joins "host:port" (waits up to 5 s for the answer; an error says why it failed or was refused)
+- `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
 - `send`: "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
 - `on`: One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
+- `stats`: Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer
 
 ### `discord`
 

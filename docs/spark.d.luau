@@ -1016,25 +1016,29 @@ declare locale: {
 -- The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
 declare function tr(key: string, params: { [string]: any }?): string
 
--- Named messages between a host and its clients (TCP; ADR 0008). Handlers run at the start of the frame.
+-- Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
 declare net: {
     -- This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
     id: number?,
     is_host: boolean,
     connected: boolean,
+    -- A client that sent its hello and waits for the host's answer
+    joining: boolean,
     -- Port the host listens on (a client: the host's port)
     port: number?,
     -- Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused.
     host: (options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number,
-    -- Joins "host:port" (waits up to 5 s for the answer; an error says why it failed or was refused)
+    -- Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
     join: (address: string, options: { password: string? }?) -> (),
     -- "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
-    send: (to: "all" | number, name: string, data: any) -> (),
+    send: (to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?) -> (),
     -- One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
     on: (name: string, handler: ((peer: number, data: any) -> ())?) -> (),
     peers: () -> { number },
     kick: (peer: number) -> (),
     close: () -> (),
+    -- Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer
+    stats: (peer: number) -> { rtt: number, loss: number, bytes_sent: number, bytes_received: number }?,
 }
 
 declare discord: {

@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 
 use mlua::{ErrorContext, Function, Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_net::{Event, HostConfig, Net, Target};
+use spark_net::{Channel, Event, HostConfig, Net, Target};
 
 use crate::convert::*;
 
@@ -43,7 +43,10 @@ impl UserData for NetRef {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("id", |lua, _| Ok(state(lua)?.borrow().net.as_ref().map(Net::id)));
         f.add_field_method_get("is_host", |lua, _| Ok(state(lua)?.borrow().net.as_ref().is_some_and(Net::is_host)));
-        f.add_field_method_get("connected", |lua, _| Ok(state(lua)?.borrow().net.as_ref().is_some_and(|n| !n.is_closed())));
+        f.add_field_method_get("connected", |lua, _| {
+            Ok(state(lua)?.borrow().net.as_ref().is_some_and(|n| !n.is_closed() && !n.is_joining()))
+        });
+        f.add_field_method_get("joining", |lua, _| Ok(state(lua)?.borrow().net.as_ref().is_some_and(Net::is_joining)));
         f.add_field_method_get("port", |lua, _| Ok(state(lua)?.borrow().net.as_ref().map(Net::port)));
     }
 
@@ -86,12 +89,24 @@ impl UserData for NetRef {
                 return Err(rt("net.join: already hosting or joined; call net.close() first"));
             }
             let game = s.game.clone();
-            // Connecting blocks (at most 5 s); it is not script time.
-            let net = crate::untimed(|| Net::join(&addr, &game, password.as_deref())).map_err(|e| net_err("net.join", e))?;
+            // Returns at once: net.on("join") runs when the host welcomed us, net.on("leave") with the reason when it did not.
+            let net = Net::join(&addr, &game, password.as_deref()).map_err(|e| net_err("net.join", e))?;
             s.net = Some(net);
             Ok(())
         });
-        m.add_function("send", |lua, (to, name, data): (Value, String, Value)| {
+        m.add_function("send", |lua, (to, name, data, opts): (Value, String, Value, Option<Table>)| {
+            let mut channel = Channel::Reliable;
+            if let Some(t) = &opts {
+                check_keys(t, "net.send", &["channel"])?;
+                if let Some(c) = t.get::<Option<String>>("channel")? {
+                    channel = Channel::from_name(&c).ok_or_else(|| {
+                        rt(format!(
+                            "net.send: channel \"{c}\"{}: reliable (default), unreliable or sequenced",
+                            hint(&c, &["reliable", "unreliable", "sequenced"])
+                        ))
+                    })?;
+                }
+            }
             let target = match &to {
                 Value::String(s) if s.to_str().is_ok_and(|s| s == "all") => Target::All,
                 Value::Integer(i) if *i > 0 => Target::Peer(*i as u32),
@@ -100,10 +115,13 @@ impl UserData for NetRef {
             };
             let json = crate::save::to_json_for(&data, &format!("net.send(\"{name}\")"), "send")?;
             let s = state(lua)?;
-            let s = s.borrow();
-            let net =
-                s.net.as_ref().filter(|n| !n.is_closed()).ok_or_else(|| rt("net.send: not connected (net.host or net.join first)"))?;
-            net.send(target, &name, &json).map_err(|e| net_err("net.send", e))
+            let mut s = s.borrow_mut();
+            let net = s
+                .net
+                .as_mut()
+                .filter(|n| !n.is_closed() && !n.is_joining())
+                .ok_or_else(|| rt("net.send: not connected (net.host, or net.join and wait for net.on(\"join\"))"))?;
+            net.send(target, &name, &json, channel).map_err(|e| net_err("net.send", e))
         });
         m.add_function("on", |lua, (name, f): (String, Option<Function>)| {
             if !BUILT_IN.contains(&name.as_str()) {
@@ -115,18 +133,29 @@ impl UserData for NetRef {
         m.add_function("peers", |lua, ()| Ok(state(lua)?.borrow().net.as_ref().map(Net::peers).unwrap_or_default()));
         m.add_function("kick", |lua, peer: f64| {
             let s = state(lua)?;
-            let s = s.borrow();
-            let net = s.net.as_ref().ok_or_else(|| rt("net.kick: not hosting"))?;
+            let mut s = s.borrow_mut();
+            let net = s.net.as_mut().ok_or_else(|| rt("net.kick: not hosting"))?;
             net.kick(whole(peer, 1, u32::MAX, "net.kick: peer")?).map_err(|e| net_err("net.kick", e))
         });
         m.add_function("close", |lua, ()| {
-            if let Some(n) = state(lua)?.borrow_mut().net.take() {
+            if let Some(mut n) = state(lua)?.borrow_mut().net.take() {
                 n.close();
             }
             Ok(())
         });
+        m.add_function("stats", |lua, peer: f64| {
+            let peer = whole(peer, 1, u32::MAX, "net.stats: peer")?;
+            let st = state(lua)?.borrow().net.as_ref().and_then(|n| n.stats(peer));
+            let Some(st) = st else { return Ok(Value::Nil) };
+            let t = lua.create_table()?;
+            t.set("rtt", st.rtt.as_secs_f64())?;
+            t.set("loss", f64::from(st.loss))?;
+            t.set("bytes_sent", st.bytes_sent as f64)?;
+            t.set("bytes_received", st.bytes_received as f64)?;
+            Ok(Value::Table(t))
+        });
         m.add_meta_method(MetaMethod::Index, |_, _, k: String| -> LuaResult<Value> {
-            let known = ["id", "is_host", "connected", "port", "host", "join", "send", "on", "peers", "kick", "close"];
+            let known = ["id", "is_host", "connected", "joining", "port", "host", "join", "send", "on", "peers", "kick", "close", "stats"];
             Err(rt(format!("net has no member '{k}'{}", hint(&k, &known))))
         });
     }
@@ -193,7 +222,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 /// Hands what arrived to the handlers of `net.on`. A message nobody handles is dropped with a one-time warning.
 pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
     let events = match lua.app_data_ref::<RefCell<State>>() {
-        Some(s) => match s.borrow().net.as_ref() {
+        Some(s) => match s.borrow_mut().net.as_mut() {
             Some(n) => n.poll(),
             None => return Ok(()),
         },
@@ -215,7 +244,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                     f.call::<()>((peer, reason)).map_err(|e| e.context("in net.on(\"leave\")"))?;
                 }
             }
-            Event::Message { from, name, data } => match handlers.raw_get::<Option<Function>>(name.as_str())? {
+            Event::Message { from, name, data, .. } => match handlers.raw_get::<Option<Function>>(name.as_str())? {
                 Some(f) => {
                     let value = crate::save::json_to_lua(lua, &data)?;
                     f.call::<()>((from, value)).map_err(|e| e.context(format!("in net.on(\"{name}\")")))?;

@@ -83,9 +83,12 @@ read the entries below for your old version and the new one, fix the code, then 
   `spark install`, `spark packages`; `[dependencies]` in `game.toml`, vendored into `packages/`, pinned by `spark.lock`
   (git commit, SHA-256 of the files); `require("@pkg/name")`; `spark check` reports a missing or edited package (`SPK-1300`).
   A package runs in the game's sandbox (no native code).
-- **Networking** (ADR 0008): `net.host` / `net.join` / `net.send` / `net.on` - named messages with Luau data between a host
-  and its clients over TCP, handled at the start of the frame; joins, leaves with a reason, kicks, a password, the same game
-  only, flood limits. Not yet: object replication, UDP, encryption, NAT traversal, a web transport.
+- **Networking** (ADR 0008, 0009): `net.host` / `net.join` / `net.send` / `net.on` - named messages with Luau data between a
+  host and its clients, handled at the start of the frame; joins, leaves with a reason, kicks, a password, the same game only,
+  flood limits, `net.stats`. Over UDP with three channels (`reliable`, `unreliable`, `sequenced`), fragmentation, resends,
+  RTT, heartbeat and a congestion window; a swappable transport (loopback with simulated loss and latency for tests).
+  `net.join` returns at once (`net.on("join")` / `net.on("leave", reason)`). Not yet: object replication, encryption, NAT
+  traversal, a web transport.
 - **Physics:** collision layers (`body = { layer = ... }`, `physics.layers_collide`), joints (`physics.joint`: fixed, hinge,
   slider, ball, rope, spring; limits and motors), `physics.raycast_all` / `overlap` / `sweep`, query options
   (`layers`, `sensors`). Scenes with many resting bodies cost less per step.

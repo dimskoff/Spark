@@ -1,7 +1,8 @@
 # ADR 0008: networking (messages between game instances)
 
-Status: accepted (stage G, first part). Builds on ADR 0002 (sandbox). The API stays; the TCP transport is replaced by the
-layers of [ADR 0009](0009-network-architecture.md) (step G2).
+Status: accepted (stage G, first part). Builds on ADR 0002 (sandbox). The API stays; the TCP transport was replaced by the
+UDP transport of [ADR 0009](0009-network-architecture.md) (steps G1, G2), and `net.join` no longer blocks: the answer comes as
+`net.on("join")` or `net.on("leave", reason)`.
 
 ## Problem
 

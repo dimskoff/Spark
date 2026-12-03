@@ -5641,6 +5641,13 @@
         },
         {
           "Field": {
+            "name": "joining",
+            "ty": "boolean",
+            "doc": "A client that sent its hello and waits for the host's answer"
+          }
+        },
+        {
+          "Field": {
             "name": "port",
             "ty": "number?",
             "doc": "Port the host listens on (a client: the host's port)"
@@ -5678,7 +5685,7 @@
               }
             ],
             "ret": "()",
-            "doc": "Joins \"host:port\" (waits up to 5 s for the answer; an error says why it failed or was refused)"
+            "doc": "Starts joining \"host:port\"; net.on(\"join\") runs when welcomed, net.on(\"leave\") with the reason when refused or after 5 s"
           }
         },
         {
@@ -5700,6 +5707,11 @@
                 "name": "data",
                 "ty": "any",
                 "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "{ channel: (\"reliable\" | \"unreliable\" | \"sequenced\")? }?",
+                "optional": true
               }
             ],
             "ret": "()",
@@ -5758,9 +5770,24 @@
             "ret": "()",
             "doc": ""
           }
+        },
+        {
+          "Function": {
+            "name": "stats",
+            "generics": "",
+            "params": [
+              {
+                "name": "peer",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "{ rtt: number, loss: number, bytes_sent: number, bytes_received: number }?",
+            "doc": "Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer"
+          }
         }
       ],
-      "doc": "Named messages between a host and its clients (TCP; ADR 0008). Handlers run at the start of the frame."
+      "doc": "Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame."
     },
     {
       "name": "discord",

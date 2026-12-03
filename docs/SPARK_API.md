@@ -1148,23 +1148,31 @@ end)
 net.on("leave", function(peer, reason) players[peer]:destroy() end)
 
 -- a client
-net.join("192.168.1.5:7777")                      -- waits up to 5 s; an error says why (wrong game, full, ...)
+net.join("192.168.1.5:7777")                      -- returns at once; "join" when the host welcomed us
+net.on("join", function(host) print("connected") end)
+net.on("leave", function(host, reason) print("not connected:", reason) end)   -- wrong game, full, timeout, ...
 net.on("welcome", function(host, data) load_level(data.map) end)
-function update(dt) net.send("all", "move", { position = me.position }) end   -- a client sends to the host
+function update(dt)
+    if net.connected then net.send("all", "move", { position = me.position }, { channel = "sequenced" }) end
+end
 ```
 
 - **Peers** are numbers: the host is `1`, clients `2, 3, ...` in join order. `net.id`, `net.is_host`, `net.connected`,
-  `net.peers()`, `net.kick(peer)`, `net.close()`.
+  `net.joining` (a client waiting for the answer), `net.peers()`, `net.kick(peer)`, `net.close()`,
+  `net.stats(peer)` (`rtt` in seconds, `loss` 0..1, `bytes_sent`, `bytes_received`).
+- **Channels** (`net.send(to, name, data, { channel = ... })`): `"reliable"` (default: arrives once, in order, resent
+  when lost; menus, chat, events), `"unreliable"` (may be lost; effects), `"sequenced"` (may be lost, an older one is
+  never handed out after a newer one; positions and other state that is sent again and again).
 - **Handlers** (`net.on(name, fn)`, one per name; `nil` removes it) run at the start of the frame, before
   `fixed_update`, in the order the messages arrived. `"join"` gets the peer, `"leave"` the peer and a reason:
-  `"closed"`, `"kicked"`, `"flood"`, `"too slow"` or the connection error.
+  `"closed"`, `"kicked"`, `"flood"`, `"timeout"` (nothing heard for 10 s) or, while joining, why the host refused.
 - **Data:** nil, booleans, numbers, strings, vectors and tables of them (as in `save`), at most 64 KiB per message.
   Anything else (a function, an object, a cycle) is an error at `net.send`. Names: letters, digits, `_ - . :`.
 - **Same game only:** a client of another game (`title` in game.toml, else the folder name), another Spark network
   version or a wrong `password` is refused, with the reason on both sides.
-- **Limits:** a peer with more than 2048 messages (or 1 MiB) waiting between two frames is disconnected (`"flood"`).
-- **Transport:** TCP, reliable and in order, not encrypted: for a LAN or a forwarded port. No NAT traversal, relay,
-  UDP or web (WebSocket) transport yet.
+- **Limits:** a peer that sends more than 2048 messages (or 1 MiB) between two frames is disconnected (`"flood"`).
+- **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). Not encrypted
+  yet: for a LAN or a forwarded port. No NAT traversal or relay; the web build will use WebSocket behind the same API.
 - `restart()` and saving `main.luau` close the connections (a new game starts). The editor's preview (Edit mode) has
   no network: `net.host` / `net.join` are an error there until you press Play.
 
