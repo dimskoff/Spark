@@ -153,18 +153,13 @@ fn process(path: &Path, check: bool) -> Status {
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        let p = e.path();
-        let name = e.file_name().to_string_lossy().into_owned();
-        if p.is_dir() {
-            if !name.starts_with('.') && name != "target" && name != "node_modules" {
-                collect(&p, out);
-            }
-        } else if matches!(p.extension().and_then(|x| x.to_str()), Some("scene" | "prefab")) {
-            out.push(p);
-        }
-    }
+    // Links are not followed: a migration must never rewrite files outside the folder.
+    crate::util::walk_files(
+        dir,
+        &|name| !name.starts_with('.') && name != "target" && name != "node_modules",
+        &|p, _| matches!(p.extension().and_then(|x| x.to_str()), Some("scene" | "prefab")),
+        out,
+    );
 }
 
 fn usage(json: bool, msg: &str) -> i32 {

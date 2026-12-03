@@ -118,6 +118,26 @@ function start()
     assert(#m.animations == 3, "clip count " .. #m.animations)
     assert(m:duration("walk") > 1)
     assert(m.size.y > 2.3, "model size")
+    do
+        -- one table for several spawns of one node: `node` stays in it
+        local props = { node = "head", position = vec3(-5, 0, 0) }
+        local a = spawn(m, props)
+        assert(props.node == "head", "the caller's table was changed")
+        local b = spawn(m, props)
+        assert(#b:children() == #a:children(), "the second spawn made the whole model")
+        a:destroy()
+        b:destroy()
+        -- a destroyed object says so instead of answering as if it were idle
+        for name, call in {
+            stop = function() b:stop() end, is_playing = function() return b:is_playing() end,
+            find = function() return b:find("head") end, children = function() return b:children() end,
+            paint = function() b:paint("red") end, emit = function() b:emit("hit") end,
+            after = function() b:after(1, function() end) end,
+        } do
+            local ok, err = pcall(call)
+            assert(not ok and string.find(tostring(err), "destroyed"), name .. ": " .. tostring(err))
+        end
+    end
     local f = spawn(m, "black", { position = vec3(1, 0, 0) })
     local head = f:find("head")
     assert(head, "head bone")

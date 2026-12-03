@@ -406,7 +406,10 @@ impl UserData for Obj {
             let p = to_parent(&v, "set_parent")?;
             with(lua, |w| set_parent(w, this.0, p))
         });
-        m.add_method("children", |lua, this, ()| with(lua, |w| Ok(w.scene.children(this.0).into_iter().map(Obj).collect::<Vec<_>>())));
+        m.add_method("children", |lua, this, ()| {
+            must_exist(lua, this.0)?;
+            with(lua, |w| Ok(w.scene.children(this.0).into_iter().map(Obj).collect::<Vec<_>>()))
+        });
         m.add_method("world_position", |lua, this, ()| read(lua, this.0, |w, _| vv(w.scene.world_position(this.0))));
         m.add_method("forward", |lua, this, ()| read(lua, this.0, |_, o| vv(o.forward())));
         m.add_method("right", |lua, this, ()| read(lua, this.0, |_, o| vv(o.transform.rotation * Vec3::X)));

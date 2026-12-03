@@ -329,50 +329,148 @@ pub(crate) fn upload_texture(
 }
 
 /// Full mip chain (box filter in linear space, sRGB RGBA8): kills moire on distant tiled surfaces.
+///
+/// Each level is made from the 8-bit level above it, on all cores: no float copy of the image (an 8192x8192 texture used
+/// to take a gigabyte of floats and seconds of one core).
 pub(crate) fn build_mips(image: &ImageData) -> (u32, std::borrow::Cow<'_, [u8]>) {
     let (mut w, mut h) = (image.width as usize, image.height as usize);
     let levels = 32 - (w.max(h) as u32).leading_zeros();
     if levels <= 1 {
         return (1, std::borrow::Cow::Borrowed(&image.pixels[..]));
     }
-    let to_lin: Vec<f32> = (0..256).map(|i| (i as f32 / 255.0).powf(2.2)).collect();
-    let mut out = image.pixels.clone();
-    let mut cur: Vec<f32> = image
-        .pixels
-        .chunks(4)
-        .flat_map(|p| [to_lin[p[0] as usize], to_lin[p[1] as usize], to_lin[p[2] as usize], p[3] as f32 / 255.0])
-        .collect();
+    let to_lin: [f32; 256] = std::array::from_fn(|i| (i as f32 / 255.0).powf(2.2));
+    let mut total = 0;
+    let (mut tw, mut th) = (w, h);
+    for _ in 0..levels {
+        total += tw * th * 4;
+        (tw, th) = ((tw / 2).max(1), (th / 2).max(1));
+    }
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&image.pixels);
+    let mut start = 0;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
     for _ in 1..levels {
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        let mut next = vec![0.0f32; nw * nh * 4];
-        for y in 0..nh {
-            for x in 0..nw {
-                let mut acc = [0.0f32; 4];
-                let mut wsum = 0.0;
-                for (sx, sy) in [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)] {
-                    let (sx, sy) = (sx.min(w - 1), sy.min(h - 1));
-                    let p = &cur[(sy * w + sx) * 4..][..4];
-                    // alpha-weighted color so transparent texels don't bleed dark fringes
-                    let a = p[3].max(1e-4);
-                    for c in 0..3 {
-                        acc[c] += p[c] * a;
-                    }
-                    acc[3] += p[3];
-                    wsum += a;
+        let next = out.len();
+        out.resize(next + nw * nh * 4, 0);
+        let (done, dst) = out.split_at_mut(next);
+        let src = &done[start..start + w * h * 4];
+        let rows = nh.div_ceil(threads).max(1);
+        let lin = &to_lin;
+        std::thread::scope(|scope| {
+            for (n, chunk) in dst.chunks_mut(rows * nw * 4).enumerate() {
+                let mut work = move || downsample_rows(src, (w, h), chunk, nw, n * rows, lin);
+                // Small levels are not worth a thread.
+                if nw * nh < 64 * 64 {
+                    work();
+                } else {
+                    scope.spawn(work);
                 }
-                let o = &mut next[(y * nw + x) * 4..][..4];
-                for c in 0..3 {
-                    o[c] = acc[c] / wsum;
-                }
-                o[3] = acc[3] / 4.0;
             }
-        }
-        out.extend(next.chunks(4).flat_map(|p| {
-            let e = |v: f32| (v.max(0.0).powf(1.0 / 2.2) * 255.0 + 0.5).min(255.0) as u8;
-            [e(p[0]), e(p[1]), e(p[2]), (p[3] * 255.0 + 0.5).min(255.0) as u8]
-        }));
-        cur = next;
+        });
+        start = next;
         (w, h) = (nw, nh);
     }
     (levels, std::borrow::Cow::Owned(out))
+}
+
+/// Rows `first..` of the level below `src` (`w` x `h`, RGBA8 sRGB) into `dst` (whole rows of `nw` pixels).
+fn downsample_rows(src: &[u8], (w, h): (usize, usize), dst: &mut [u8], nw: usize, first: usize, to_lin: &[f32; 256]) {
+    let enc = |v: f32| (v.max(0.0).powf(1.0 / 2.2) * 255.0 + 0.5).min(255.0) as u8;
+    for (r, row) in dst.chunks_mut(nw * 4).enumerate() {
+        let y = first + r;
+        for x in 0..nw {
+            let mut acc = [0.0f32; 4];
+            let mut wsum = 0.0;
+            for (sx, sy) in [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)] {
+                let (sx, sy) = (sx.min(w - 1), sy.min(h - 1));
+                let p = &src[(sy * w + sx) * 4..][..4];
+                // alpha-weighted color so transparent texels don't bleed dark fringes
+                let a = (p[3] as f32 / 255.0).max(1e-4);
+                for c in 0..3 {
+                    acc[c] += to_lin[p[c] as usize] * a;
+                }
+                acc[3] += p[3] as f32 / 255.0;
+                wsum += a;
+            }
+            let o = &mut row[x * 4..][..4];
+            for c in 0..3 {
+                o[c] = enc(acc[c] / wsum);
+            }
+            o[3] = (acc[3] / 4.0 * 255.0 + 0.5).min(255.0) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod mip_tests {
+    use super::*;
+
+    /// Full mip chain (box filter in linear space, sRGB RGBA8): kills moire on distant tiled surfaces.
+    fn reference_mips(image: &ImageData) -> (u32, std::borrow::Cow<'_, [u8]>) {
+        let (mut w, mut h) = (image.width as usize, image.height as usize);
+        let levels = 32 - (w.max(h) as u32).leading_zeros();
+        if levels <= 1 {
+            return (1, std::borrow::Cow::Borrowed(&image.pixels[..]));
+        }
+        let to_lin: Vec<f32> = (0..256).map(|i| (i as f32 / 255.0).powf(2.2)).collect();
+        let mut out = image.pixels.clone();
+        let mut cur: Vec<f32> = image
+            .pixels
+            .chunks(4)
+            .flat_map(|p| [to_lin[p[0] as usize], to_lin[p[1] as usize], to_lin[p[2] as usize], p[3] as f32 / 255.0])
+            .collect();
+        for _ in 1..levels {
+            let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+            let mut next = vec![0.0f32; nw * nh * 4];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let mut acc = [0.0f32; 4];
+                    let mut wsum = 0.0;
+                    for (sx, sy) in [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)] {
+                        let (sx, sy) = (sx.min(w - 1), sy.min(h - 1));
+                        let p = &cur[(sy * w + sx) * 4..][..4];
+                        // alpha-weighted color so transparent texels don't bleed dark fringes
+                        let a = p[3].max(1e-4);
+                        for c in 0..3 {
+                            acc[c] += p[c] * a;
+                        }
+                        acc[3] += p[3];
+                        wsum += a;
+                    }
+                    let o = &mut next[(y * nw + x) * 4..][..4];
+                    for c in 0..3 {
+                        o[c] = acc[c] / wsum;
+                    }
+                    o[3] = acc[3] / 4.0;
+                }
+            }
+            out.extend(next.chunks(4).flat_map(|p| {
+                let e = |v: f32| (v.max(0.0).powf(1.0 / 2.2) * 255.0 + 0.5).min(255.0) as u8;
+                [e(p[0]), e(p[1]), e(p[2]), (p[3] * 255.0 + 0.5).min(255.0) as u8]
+            }));
+            cur = next;
+            (w, h) = (nw, nh);
+        }
+        (levels, std::borrow::Cow::Owned(out))
+    }
+
+    #[test]
+    fn mips_from_8_bit_levels_match_the_float_chain() {
+        // A noisy, partly transparent 300x200 image (odd sizes on the way down).
+        let (w, h) = (300u32, 200u32);
+        let mut seed = 12345u32;
+        let pixels: Vec<u8> = (0..w * h * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let image = ImageData { width: w, height: h, pixels };
+        let (la, a) = build_mips(&image);
+        let (lb, b) = reference_mips(&image);
+        assert_eq!((la, a.len()), (lb, b.len()));
+        let worst = a.iter().zip(b.iter()).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap();
+        assert!(worst <= 3, "a level differs by {worst}");
+    }
 }

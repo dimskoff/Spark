@@ -242,22 +242,16 @@ pub fn object_failure(f: &engine::ScriptFailure) -> Problem {
 
 /// Files below `dir` with one of `exts` (lowercase, no dot), relative to `root`, sorted, without hidden / build folders.
 fn files_with_ext(root: &Path, dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for path in entries {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if name.starts_with('.') {
-            continue;
-        }
-        if path.is_dir() {
-            if !SKIP_DIRS.contains(&name.as_str()) {
-                files_with_ext(root, &path, exts, out);
-            }
-        } else if path.extension().is_some_and(|e| exts.contains(&e.to_string_lossy().to_lowercase().as_str())) {
-            out.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
-        }
-    }
+    let mut found = Vec::new();
+    crate::util::walk_files(
+        dir,
+        &|name| !name.starts_with('.') && !SKIP_DIRS.contains(&name),
+        &|path, name| {
+            !name.starts_with('.') && path.extension().is_some_and(|e| exts.contains(&e.to_string_lossy().to_lowercase().as_str()))
+        },
+        &mut found,
+    );
+    out.extend(found.into_iter().map(|p| p.strip_prefix(root).map(Path::to_path_buf).unwrap_or(p)));
 }
 
 /// Static checks of the game's assets: every `.wgsl` compiles and validates (the same check `Shader.load` runs),
@@ -433,22 +427,14 @@ pub fn parse_error(text: &str, fallback: &str) -> Problem {
 
 /// `.luau` files below `dir` (relative to `root`), sorted, without hidden / build folders.
 fn luau_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for path in entries {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if name.starts_with('.') {
-            continue;
-        }
-        if path.is_dir() {
-            if !SKIP_DIRS.contains(&name.as_str()) {
-                luau_files(root, &path, out);
-            }
-        } else if name.ends_with(".luau") && !name.ends_with(".d.luau") {
-            out.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
-        }
-    }
+    let mut found = Vec::new();
+    crate::util::walk_files(
+        dir,
+        &|name| !name.starts_with('.') && !SKIP_DIRS.contains(&name),
+        &|_, name| !name.starts_with('.') && name.ends_with(".luau") && !name.ends_with(".d.luau"),
+        &mut found,
+    );
+    out.extend(found.into_iter().map(|p| p.strip_prefix(root).map(Path::to_path_buf).unwrap_or(p)));
 }
 
 fn json_str(s: &str) -> String {

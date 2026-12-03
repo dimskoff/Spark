@@ -27,6 +27,11 @@ pub(crate) fn dead() -> mlua::Error {
     rt("object was destroyed (check obj:exists() before using it)")
 }
 
+/// The dead-object error for a method that would otherwise do nothing (or answer as if the object were idle).
+pub(crate) fn must_exist(lua: &mlua::Lua, id: spark_core::ObjectId) -> LuaResult<()> {
+    with(lua, |w| if w.scene.contains(id) { Ok(()) } else { Err(dead()) })
+}
+
 pub(crate) fn vv(v: Vec3) -> Vector {
     Vector::new(v.x, v.y, v.z)
 }

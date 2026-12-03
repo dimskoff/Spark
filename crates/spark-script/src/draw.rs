@@ -129,8 +129,10 @@ fn shape_opts(opts: &Option<Table>, what: &str, default_align: Align) -> LuaResu
     Ok((align, line))
 }
 
-fn sprite(lua: &Lua, (tex, x, y, opts): (Value, f32, f32, Option<Table>)) -> LuaResult<()> {
+fn sprite(lua: &Lua, (tex, x, y, opts): (Value, Value, Value, Option<Table>)) -> LuaResult<()> {
     let what = "draw.sprite";
+    // NaN or infinity would draw garbage: an error names the argument.
+    let (x, y) = (to_num(&x, "draw.sprite x")?, to_num(&y, "draw.sprite y")?);
     with(lua, |w| {
         let id = texture_of(w, &tex, what)?;
         let size = w.assets.texture(id).map(|t| (t.width, t.height)).unwrap_or((1, 1));

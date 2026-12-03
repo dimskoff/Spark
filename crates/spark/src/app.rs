@@ -782,6 +782,7 @@ impl<G: Game> Runner<G> {
         }
         // The editor still hears from a minimized game.
         if let Some(d) = &mut self.devtools {
+            d.refuse_screenshots(self.world.time.frame, "the game window is minimized: nothing is drawn");
             d.end_frame(&mut self.world, spark_render::FrameStats::default(), self.game.error());
         }
         // A minimized frame counts for `--frames`; the last picture is taken at the renderer's size.

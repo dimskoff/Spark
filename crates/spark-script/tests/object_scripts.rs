@@ -251,6 +251,35 @@ fn obj_destroy_calls_on_destroy_while_the_object_exists() {
 }
 
 #[test]
+fn a_level_change_calls_on_destroy_while_the_old_objects_exist() {
+    let main = "function start()\n  spawn(Mesh.cube(), 'red', { name = 'b' }):attach_script('src/d.luau')\nend\nlocal frame = 0\nfunction update(dt)\n  frame = frame + 1\n  if frame == 2 then scene.load('levels/next.scene', { replace = true }) end\nend\n";
+    let script = "local D = {}\nfunction D:on_destroy()\n    local alive = self.object:exists() and self.position ~= nil\n  spawn(Mesh.cube(), 'white', { name = 'report', position = vec3(1, alive and 1 or 0, 0) })\nend\nreturn D\n";
+    let level = "[scene]\nformat_version = 1\n\n[[node]]\nid = \"n1\"\nname = \"N\"\n";
+    let mut r = Run::new(main, &[("src/d.luau", script), ("levels/next.scene", level)]);
+    r.frames(4);
+    assert!(r.game.error().is_none(), "{:?}", r.game.error());
+    assert!(r.failures().is_empty(), "{:?}", r.failures());
+    let names: Vec<String> = r.world.scene.iter().map(|(_, o)| o.name.clone()).collect();
+    let report = r.world.scene.find("report").unwrap_or_else(|| panic!("no report; objects: {names:?}"));
+    let p = r.world.scene[report].transform.position;
+    assert_eq!(p.x, 1.0, "on_destroy ran once");
+    assert_eq!(p.y, 1.0, "the object still existed in on_destroy");
+    assert!(r.world.scene.find("b").is_none() && r.world.scene.find("N").is_some());
+}
+
+#[test]
+fn a_misspelled_member_on_self_is_an_error() {
+    let main = main_with("spawn(Mesh.cube(), 'red', { name = 'a' }):attach_script('src/s.luau')");
+    // Fields of its own (also plurals of members and `x = x or 0`) are fine; `positon` is a typo of `position`.
+    let script = "local S = {}\nfunction S:update(dt)\n  self.timer = (self.timer or 0) + dt\n  self.colors = { 'red' }\n  self.positon = vec3(1, 0, 0)\nend\nreturn S\n";
+    let mut r = Run::new(&main, &[("src/s.luau", script)]);
+    r.frames(1);
+    let f = r.failures();
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0].contains("did you mean self.position?"), "{}", f[0]);
+}
+
+#[test]
 fn callbacks_run_in_attach_order_not_slot_order() {
     let main = main_with("spawn(Mesh.cube(), 'white', { name = 'order' })");
     let script = "local O = {}\nO.props = { tag = 0 }\nfunction O:update(dt)\n  local o = find('order')\n  o.x = o.x * 10 + self.tag\nend\nreturn O\n";

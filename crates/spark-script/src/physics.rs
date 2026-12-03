@@ -164,12 +164,13 @@ impl UserData for PhysicsRef {
                 Ok(w.physics.layers_collide(&a, &b))
             })
         });
-        m.add_function("raycast_all", |lua, (origin, dir, max, opts): (Value, Value, Option<f32>, Option<Table>)| {
+        m.add_function("raycast_all", |lua, (origin, dir, max, opts): (Value, Value, ONum, Option<Table>)| {
+            let max = max_distance(max, "raycast_all")?;
             let opts = query_options(opts, &[], "raycast_all")?;
             let hits = with(lua, |w| {
                 let o = to_point(w, &origin, "raycast_all origin")?;
                 let d = to_vec3(&dir, "raycast_all direction")?;
-                Ok(w.physics.raycast_all(o, d, max.unwrap_or(1000.0), &opts))
+                Ok(w.physics.raycast_all(o, d, max, &opts))
             })?;
             hits.into_iter().map(|h| hit_table(lua, h)).collect::<LuaResult<Vec<_>>>()
         });

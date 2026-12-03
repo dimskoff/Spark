@@ -51,6 +51,11 @@ read the entries below for your old version and the new one, fix the code, then 
   negative force of `set_motor`, a NaN or negative `max` of `raycast`, `pick`, `physics.sweep`, a third number in a particle
   range. A particle `color = { 1, 0.5, 0 }` is one color (before: two hex numbers, the third lost).
 - `spark test` under CI (`--ci` or the `CI` variable) fails on a missing snapshot instead of writing it.
+- Methods of a destroyed object that did nothing or answered as if it were idle are errors: `stop`, `is_playing`,
+  `animation`, `animation_time`, `set_animation_speed`, `animations`, `find`, `paint`, `children`, `emit`, `emit_later`,
+  `after`, `every`.
+- A NaN or infinite position of `draw.sprite` and `draw.tilemap`, or `max` of `physics.raycast_all`, is an error.
+- On `self` of an object script, a name one letter away from a member or method (`self.positon = ...`) is an error.
 
 - Normal and ORM maps are read as plain numbers with mips of their own kind (before: through the sRGB curve, with color mips):
   distant PBR surfaces look rougher and less noisy than before.
@@ -93,6 +98,13 @@ read the entries below for your old version and the new one, fix the code, then 
 - The MCP server stops a tool run after 5 minutes (a build after 30), clamps `frames` of `spark_screenshot` / `spark_inspect` to
   3600, and stops the game of `attach` when it ends.
 - A huge or infinite `fade` no longer panics.
+- `scene.load(..., { replace = true })` calls `on_destroy` of the old objects while they still exist.
+- `spawn(model, { node = ... })` leaves the table alone: the second spawn with it no longer makes the whole model.
+- Mip levels are made from 8-bit levels on all cores: no float copy of the image (about 5 times faster).
+- A minimized game answers screenshot requests of the editor or an agent with an error at once.
+- `spark check`, `test` and `migrate` do not follow links or junctions (a link to a parent folder repeated the walk).
+- Editor: Escape after a drag that failed no longer undoes an earlier edit; the result of `spark check` is not lost when
+  the process ends quickly.
 - The editor's question about a scene draft cannot be closed without an answer (the draft was overwritten).
 - A game paused by the editor goes on when the editor is gone; the editor restarts hung and starting games.
 - **Materials survive saving:** textures, normal / ORM / emissive maps, shaders and the sky cubemap loaded from files are

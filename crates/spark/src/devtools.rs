@@ -147,6 +147,21 @@ impl Devtools {
         !self.shots.is_empty()
     }
 
+    /// Nothing is drawn (the window is minimized): every waiting request is answered with an error at once, instead of
+    /// waiting for its own timeout.
+    pub fn refuse_screenshots(&mut self, frame: u64, why: &str) {
+        for request in std::mem::take(&mut self.shots) {
+            self.link.send_reliable(GameMessage::Screenshot {
+                request,
+                frame,
+                width: 0,
+                height: 0,
+                png: String::new(),
+                error: Some(why.to_string()),
+            });
+        }
+    }
+
     /// The frame that was just drawn: answers every waiting request (encoded on a worker thread, sent by `end_frame`).
     pub fn screenshot(&mut self, image: &spark_core::ImageData, frame: u64) {
         let shots = std::mem::take(&mut self.shots);
@@ -543,5 +558,33 @@ mod tests {
         drop((editor, server));
         wait("the game goes on", &mut dev, true);
         assert!(!dev.paused());
+    }
+
+    #[test]
+    fn a_minimized_game_answers_a_screenshot_with_an_error() {
+        use std::io::{BufRead, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut dev = Devtools::connect(&server.local_addr().unwrap().to_string(), "gpu").unwrap();
+        let (mut editor, _) = server.accept().unwrap();
+        writeln!(editor, "{}", serde_json::to_string(&EditorCommand::Screenshot { request: 7 }).unwrap()).unwrap();
+        let mut world = World::new();
+        let t = Instant::now();
+        while !dev.wants_screenshot() {
+            assert!(t.elapsed() < Duration::from_secs(5), "the request did not arrive");
+            dev.begin_frame(&mut world);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        dev.refuse_screenshots(3, "minimized");
+        assert!(!dev.wants_screenshot());
+        editor.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let reader = std::io::BufReader::new(editor);
+        for line in reader.lines() {
+            let line = line.expect("an answer before the timeout");
+            if line.contains("minimized") {
+                assert!(line.contains('7'), "{line}");
+                return;
+            }
+        }
+        panic!("no answer");
     }
 }

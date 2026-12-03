@@ -76,15 +76,25 @@ pub(crate) fn spawn_model(lua: &Lua, model: ModelId, second: Value, third: Optio
         Value::Table(t) => (None, Some(t)),
         other => (Some(to_material(&other, "spawn")?), third),
     };
-    let only: Option<String> = match &props {
+    // `node` is read here, the rest are object properties. The caller's table stays as it was (it is often reused for
+    // several spawns), so the properties go on in a copy without `node`.
+    let (only, props): (Option<String>, Option<Table>) = match props {
         Some(t) => {
             let n: Option<String> = t.get("node")?;
             if n.is_some() {
-                t.set("node", Value::Nil)?;
+                let copy = lua.create_table()?;
+                for pair in t.pairs::<Value, Value>() {
+                    let (k, v) = pair?;
+                    if !matches!(&k, Value::String(s) if s.as_bytes().as_ref() == b"node") {
+                        copy.raw_set(k, v)?;
+                    }
+                }
+                (n, Some(copy))
+            } else {
+                (None, Some(t))
             }
-            n
         }
-        None => None,
+        None => (None, None),
     };
     with(lua, |w| {
         let id = animation::spawn_model_node(w, model, material, only.as_deref()).ok_or_else(|| {
@@ -294,15 +304,26 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         with(lua, |w| animation::play(w, this.0, &name, p).map_err(rt))
     });
     m.add_method("stop", |lua, this, ONum(fade): ONum| {
+        must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::stop(w, this.0, fade.unwrap_or(0.2));
             Ok(())
         })
     });
-    m.add_method("is_playing", |lua, this, name: Option<String>| with(lua, |w| Ok(animation::is_playing(w, this.0, name.as_deref()))));
-    m.add_method("animation", |lua, this, ()| with(lua, |w| Ok(animation::current(w, this.0))));
-    m.add_method("animation_time", |lua, this, ()| with(lua, |w| Ok(animation::time(w, this.0))));
+    m.add_method("is_playing", |lua, this, name: Option<String>| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::is_playing(w, this.0, name.as_deref())))
+    });
+    m.add_method("animation", |lua, this, ()| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::current(w, this.0)))
+    });
+    m.add_method("animation_time", |lua, this, ()| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::time(w, this.0)))
+    });
     m.add_method("set_animation_speed", |lua, this, Num(s): Num| {
+        must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::set_speed(w, this.0, s);
             Ok(())
@@ -342,14 +363,19 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         })
     });
     m.add_method("animations", |lua, this, ()| {
+        must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::attach(w, this.0);
             let names = w.animator.instance(this.0).and_then(|i| w.assets.model(i.model)).map(|m| m.clip_names());
             Ok(names.unwrap_or_default())
         })
     });
-    m.add_method("find", |lua, this, name: String| with(lua, |w| Ok(find_in(w, this.0, &name, 0).map(Obj))));
+    m.add_method("find", |lua, this, name: String| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(find_in(w, this.0, &name, 0).map(Obj)))
+    });
     m.add_method("paint", |lua, this, v: Value| {
+        must_exist(lua, this.0)?;
         let mat = to_material(&v, "paint")?;
         with(lua, |w| {
             paint(w, this.0, mat, 0);

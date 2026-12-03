@@ -378,7 +378,8 @@ fn bound(lua: &Lua, f: Function, obj: mlua::AnyUserData) -> LuaResult<Value> {
 /// The metatable of a script's instances: methods of the module, then members of the `Object`.
 fn make_meta(lua: &Lua, module: Table, members: Rc<HashSet<String>>) -> LuaResult<Table> {
     let meta = lua.create_table()?;
-    let (m, mem) = (module, members.clone());
+    let (m, mem) = (module.clone(), members.clone());
+    let (m2, mem2) = (module, members.clone());
     meta.set(
         "__index",
         lua.create_function(move |lua, (this, key): (Table, Value)| -> LuaResult<Value> {
@@ -388,6 +389,11 @@ fn make_meta(lua: &Lua, module: Table, members: Rc<HashSet<String>>) -> LuaResul
                 return Ok(found);
             }
             if !mem.contains(&*name.to_str()?) {
+                // Unknown fields are nil (`self.timer = self.timer or 0` is fine), but a near miss of a member or a method
+                // of the script is a typo: `self.positon`.
+                if let Some(s) = typo_of(&name.to_str()?, &mem, &m)? {
+                    return Err(rt(format!("self.{}: no such field; did you mean self.{s}?", name.to_str()?)));
+                }
                 return Ok(Value::Nil);
             }
             let Value::UserData(ud) = this.raw_get::<Value>("object")? else { return Ok(Value::Nil) };
@@ -406,10 +412,44 @@ fn make_meta(lua: &Lua, module: Table, members: Rc<HashSet<String>>) -> LuaResul
             {
                 return ud.set(key, value);
             }
+            // A new field whose name is a near miss of a member (`self.postion = ...`) would silently do nothing.
+            if let Value::String(name) = &key
+                && let Some(s) = typo_of(&name.to_str()?, &mem2, &m2)?
+            {
+                return Err(rt(format!("self.{} = ...: no such member; did you mean self.{s}?", name.to_str()?)));
+            }
             this.raw_set(key, value)
         })?,
     )?;
     Ok(meta)
+}
+
+/// The member of the `Object` or method of the script that `name` is a near miss of: the same up to case and `_`
+/// (`self.Position`), or, from 5 letters, one letter off (`self.positon`, `self.rotatoin` is two: not caught). A plural
+/// (`colors` next to `color`) is a name of its own.
+fn typo_of(name: &str, members: &HashSet<String>, module: &Table) -> LuaResult<Option<String>> {
+    if name.starts_with('_') {
+        return Ok(None);
+    }
+    let mut own = Vec::new();
+    for pair in module.pairs::<Value, Value>() {
+        if let (Value::String(k), _) = pair? {
+            own.push(k.to_string_lossy());
+        }
+    }
+    let squash = |s: &str| s.to_lowercase().replace('_', "");
+    let (n, long) = (squash(name), name.chars().count() >= 5);
+    let near = |c: &str| {
+        if c == name {
+            return false;
+        }
+        if squash(c) == n {
+            return true;
+        }
+        let plural = |a: &str, b: &str| a.strip_suffix('s') == Some(b) || a.strip_suffix("es") == Some(b);
+        long && !plural(name, c) && !plural(c, name) && crate::names::distance(&name.to_lowercase(), &c.to_lowercase()) == 1
+    };
+    Ok(members.iter().map(String::as_str).chain(own.iter().map(String::as_str)).find(|c| near(c)).map(str::to_string))
 }
 
 fn load_class(lua: &Lua, members: &Rc<HashSet<String>>, path: &str) -> Result<Rc<Class>, String> {

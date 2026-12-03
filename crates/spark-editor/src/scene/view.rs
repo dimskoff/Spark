@@ -64,6 +64,25 @@ struct Dragging {
     /// Every moved node and where it started.
     nodes: Vec<(NodeId, NodeStart)>,
     last: Option<Delta>,
+    /// An edit of this drag reached the document: Escape undoes it. A drag whose every edit failed made no undo step,
+    /// and an undo would revert an earlier, unrelated edit.
+    applied: bool,
+}
+
+impl Dragging {
+    fn apply(&mut self, doc: &mut SceneDocument, delta: Delta) -> Result<(), String> {
+        self.last = Some(delta);
+        doc.apply_continuous(drag_command(self.drag.tool, delta, self.drag.gizmo.origin, &self.nodes))?;
+        self.applied = true;
+        Ok(())
+    }
+
+    fn cancel(self, doc: &mut SceneDocument) {
+        doc.end_interaction();
+        if self.applied {
+            let _ = doc.undo();
+        }
+    }
 }
 
 pub struct SceneView {
@@ -366,7 +385,7 @@ impl SceneView {
                         Some((id, NodeStart { local: o.transform, parent }))
                     })
                     .collect();
-                self.dragging = Some(Dragging { drag, nodes, last: None });
+                self.dragging = Some(Dragging { drag, nodes, last: None, applied: false });
             }
         }
         if let Some(d) = &mut self.dragging {
@@ -382,12 +401,9 @@ impl SceneView {
                 };
                 if let Some(delta) = d.drag.update(&cam, screen, local(p), step)
                     && d.last != Some(delta)
+                    && let Err(e) = d.apply(doc, delta)
                 {
-                    d.last = Some(delta);
-                    let cmd = drag_command(d.drag.tool, delta, d.drag.gizmo.origin, &d.nodes);
-                    if let Err(e) = doc.apply_continuous(cmd) {
-                        events.push(SceneEvent::Error(e));
-                    }
+                    events.push(SceneEvent::Error(e));
                 }
             }
             if !ui.input(|i| i.pointer.primary_down()) {
@@ -415,10 +431,7 @@ impl SceneView {
 
     fn cancel_drag(&mut self, doc: &mut SceneDocument) {
         if let Some(d) = self.dragging.take() {
-            doc.end_interaction();
-            if d.last.is_some() {
-                let _ = doc.undo();
-            }
+            d.cancel(doc);
         }
     }
 
@@ -690,6 +703,33 @@ mod tests {
         let c = box_corners(Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0));
         let total: f32 = BOX_EDGES.iter().map(|(a, b)| c[*a].distance(c[*b])).sum();
         assert!((total - 4.0 * (1.0 + 2.0 + 3.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn escape_after_a_failed_drag_keeps_the_earlier_edit() {
+        let root = std::env::temp_dir().join(format!("spark-editor-view-{}-drag", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut doc = SceneDocument::new_scene(&root, &root.join("a.scene"));
+        let cube = doc.create(&super::super::document::NewNode::cube(), None, Vec3::ZERO).unwrap();
+        doc.end_interaction();
+        let cam = Camera { position: Vec3::new(0.0, 0.0, 10.0), rotation: Quat::IDENTITY, ..Camera::default() };
+        let screen = Vec2::new(800.0, 600.0);
+        let gizmo = Gizmo::new(Vec3::ZERO, Quat::IDENTITY, Space::World, &cam, screen.y);
+        let drag = Drag::begin(Tool::Scale, Handle::Center, gizmo, &cam, screen, Vec2::new(400.0, 300.0)).unwrap();
+        let start = NodeStart { local: engine::Transform::IDENTITY, parent: Mat4::IDENTITY };
+        // Every edit of this drag fails (the node is gone): Escape must not undo the creation of the cube.
+        let mut d = Dragging { drag, nodes: vec![(NodeId::new("gone1234").unwrap(), start)], last: None, applied: false };
+        assert!(d.apply(&mut doc, Delta::Scale(Vec3::splat(2.0))).is_err());
+        d.cancel(&mut doc);
+        assert!(doc.object(&cube).is_some(), "an unrelated earlier edit was undone");
+        // A drag that changed something is undone by Escape.
+        let mut d = Dragging { drag, nodes: vec![(cube.clone(), start)], last: None, applied: false };
+        d.apply(&mut doc, Delta::Scale(Vec3::splat(2.0))).unwrap();
+        assert_eq!(doc.world.scene[doc.object(&cube).unwrap()].transform.scale, Vec3::splat(2.0));
+        d.cancel(&mut doc);
+        assert_eq!(doc.world.scene[doc.object(&cube).unwrap()].transform.scale, Vec3::ONE);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -140,26 +140,13 @@ fn rel(dir: &Path, f: &Path) -> String {
 
 /// `tests/**/*.luau`, sorted, without `tests/snapshots` and files starting with `_` (helpers).
 fn test_files(dir: &Path) -> Vec<PathBuf> {
-    fn walk(d: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(d) else { return };
-        let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        entries.sort();
-        for p in entries {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if name.starts_with('.') || name.starts_with('_') {
-                continue;
-            }
-            if p.is_dir() {
-                if name != SNAP_DIR {
-                    walk(&p, out);
-                }
-            } else if name.ends_with(".luau") && !name.ends_with(".d.luau") {
-                out.push(p);
-            }
-        }
-    }
     let mut out = Vec::new();
-    walk(&dir.join("tests"), &mut out);
+    crate::util::walk_files(
+        &dir.join("tests"),
+        &|name| !name.starts_with('.') && !name.starts_with('_') && name != SNAP_DIR,
+        &|_, name| !name.starts_with('.') && !name.starts_with('_') && name.ends_with(".luau") && !name.ends_with(".d.luau"),
+        &mut out,
+    );
     out
 }
 

@@ -4,7 +4,7 @@
 //! exit code `0` = ok, `1` = the game, a test or a check failed, `2` = bad usage or a broken environment.
 //! With `--json` the command prints exactly one JSON object on stdout and nothing else.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
@@ -103,6 +103,33 @@ pub fn run_limited(mut cmd: Command, limit: Option<std::time::Duration>) -> Resu
     Ok(Child { code: status.code().unwrap_or(EXIT_FAILED), stdout, stderr, timed_out: false })
 }
 
+/// Files below `dir`, sorted per folder. Links and junctions are not followed (a junction to a parent folder would
+/// repeat the walk until the path limit, and files outside the game would be read or rewritten), and the walk stops
+/// 64 folders deep. `enter(name)` says whether a folder is entered, `keep(path, name)` whether a file is listed.
+pub fn walk_files(dir: &Path, enter: &dyn Fn(&str) -> bool, keep: &dyn Fn(&Path, &str) -> bool, out: &mut Vec<PathBuf>) {
+    fn go(dir: &Path, depth: u32, enter: &dyn Fn(&str) -> bool, keep: &dyn Fn(&Path, &str) -> bool, out: &mut Vec<PathBuf>) {
+        if depth > 64 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.path());
+        for e in entries {
+            // `DirEntry::file_type` does not follow links: a link or junction is neither a folder nor a file here.
+            let Ok(kind) = e.file_type() else { continue };
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if kind.is_dir() {
+                if enter(&name) {
+                    go(&path, depth + 1, enter, keep, out);
+                }
+            } else if kind.is_file() && keep(&path, &name) {
+                out.push(path);
+            }
+        }
+    }
+    go(dir, 0, enter, keep, out);
+}
+
 /// Last `n` lines (log output of a child can be long; agents need the end).
 pub fn tail(s: &str, n: usize) -> String {
     let lines: Vec<&str> = s.lines().collect();
@@ -156,6 +183,28 @@ mod tests {
         let mut b: Vec<String> = vec!["--out".into()];
         assert!(take_value(&mut b, "--out").is_err());
         assert_eq!(tail("a\nb\nc", 2), "b\nc");
+    }
+
+    #[test]
+    fn the_walk_does_not_follow_a_link_to_a_parent() {
+        let dir = std::env::temp_dir().join(format!("spark-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("main.luau"), "").unwrap();
+        std::fs::write(dir.join("src/a.luau"), "").unwrap();
+        let link = dir.join("src").join("loop");
+        #[cfg(windows)]
+        let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&dir).output().is_ok_and(|o| o.status.success());
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&dir, &link).is_ok();
+        assert!(made, "cannot make the link");
+        let mut out = Vec::new();
+        walk_files(&dir, &|_| true, &|_, n| n.ends_with(".luau"), &mut out);
+        assert_eq!(out, vec![dir.join("main.luau"), dir.join("src").join("a.luau")]);
+        // A junction is removed as a link (its target stays).
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

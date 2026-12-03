@@ -444,8 +444,8 @@ In a `.scene` / `.prefab` file the same is `[node.script]` with `path = "src/doo
   The per-frame ones run after the global callback of the same name, one object after the other **in the order the
   scripts were attached** (not slot order), the same on every run. `start` runs once, before the first `update` of the object,
   at the first frame stage after the script was attached (so `door:attach_script(...)` in `start()` works).
-  `on_destroy` runs when the object is destroyed (`obj:destroy()` / `destroy(obj)`: the object still exists; any other
-  removal: it is already gone, only `self` state is usable) or the script is detached or replaced. A game restart or
+  `on_destroy` runs when the object is destroyed (`obj:destroy()` / `destroy(obj)` and `scene.load(..., { replace = true })`:
+  the object still exists; any other removal: it is already gone, only `self` state is usable) or the script is detached or replaced. A game restart or
   a save of `main.luau` recreates everything without calling `on_destroy`. Saving only a script file (or any module it
   requires) keeps the objects and their `self` state and swaps the code (see "Hot reload of modules" above); then
   `on_reload(self, old)` runs once for every running object of that script, the place to fix up `self` for the new
@@ -454,7 +454,8 @@ In a `.scene` / `.prefab` file the same is `[node.script]` with `path = "src/doo
 - **`self`**: a table per object. `self.object` is the `Object`. Reading or writing a member of the Object on `self`
   (`self.position`, `self.visible`, `self:rotate_y(a)`) goes to the object; any other key is your own instance state
   (`self.closed`). Methods of the module are found on `self` too. `self.object:rotate_y(a)` skips the forwarding and is
-  slightly faster in hot loops.
+  slightly faster in hot loops. A name one letter away from a member or a method (`self.positon`, `self.Position`) is an
+  error with the right name; other unknown keys are `nil` as usual.
 - **`props`**: values from the scene file / `attach_script` override the declared defaults and must have the same type
   (number, string, boolean, vector, color, table). In a scene file a vector prop is `[x, y, z]` and a color prop a
   color string (`"#ff8800"`, `"red"`) or `[r, g, b, a]`. A name the script does not declare is an error with a "did
@@ -486,7 +487,7 @@ scene.save("levels/arena.scene")                                     -- ...is sa
 ```
 
 - `scene.load(path, opts?)` -> list of root Objects. `opts.replace = true` deletes every current object first (if the file
-  cannot be loaded, nothing changes) and applies the file's environment (sun, ambient, background, fog, sky). Without it the
+  cannot be loaded, nothing changes; scripts of the old objects get `on_destroy` while those still exist) and applies the file's environment (sun, ambient, background, fog, sky). Without it the
   objects are added, the environment stays and a node id already in use is renamed. A prefab instance in the file counts as
   one root.
 - `spawn("x.prefab", props?)` -> the instance's root Object; `props` are the usual spawn props (`position`, `name`, `parent`, ...).
@@ -526,7 +527,8 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
   A finished one-shot clip (`loop = false`) holds its last frame.
 - `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,
   `obj:animation_time()` -> seconds, `obj:set_animation_speed(s)` (multiplies every clip; 0 freezes the pose), `obj:animations()` -> names
-- `model.nodes` -> names of all nodes; `spawn("pack.fbx", { node = "Oak_01" })` spawns only that node and its children,
+- `model.nodes` -> names of all nodes; `spawn("pack.fbx", { node = "Oak_01" })` spawns only that node and its children (the table is
+  not changed: it can be used again),
   moved to the origin in X / Z: models that hold a whole kit (a tree pack, a prop sheet) are used one part at a time
 - `obj:find(name)` -> first descendant with that name (any depth) or nil
 - `obj:paint(material_or_color)` - sets the material of the object and all its descendants that have a mesh

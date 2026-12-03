@@ -690,6 +690,9 @@ pub struct Instantiated {
     pub warnings: Vec<String>,
     /// Removes what was created (the environment is not restored).
     pub undo: Command,
+    /// The old objects of a staged replace ([`instantiate_staged`]): still in the scene, without node ids, until
+    /// [`finish_replacing`]. Empty otherwise.
+    pub replaced: Vec<ObjectId>,
 }
 
 /// Why a document could not be instantiated. The world is unchanged.
@@ -728,6 +731,15 @@ pub fn instantiate(doc: &SceneFile, world: &mut World) -> Result<Instantiated, I
 /// same all-or-nothing step: when the document cannot be instantiated the old objects are still there. The ids of the
 /// deleted nodes are free for the document to use.
 pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[NodeId]) -> Result<Instantiated, InstantiateError> {
+    let mut done = instantiate_staged(doc, world, replace)?;
+    finish_replacing(world, std::mem::take(&mut done.replaced));
+    Ok(done)
+}
+
+/// [`instantiate_replacing`] in two steps: the new objects are created, the old ones stay (without node ids) in
+/// [`Instantiated::replaced`] until [`finish_replacing`]. In between, a caller can let the old objects say goodbye (the
+/// `on_destroy` of their scripts) while they still exist.
+pub fn instantiate_staged(doc: &SceneFile, world: &mut World, replace: &[NodeId]) -> Result<Instantiated, InstantiateError> {
     if let Some(issue) = doc.check_structure().into_iter().next() {
         return Err(InstantiateError::Structure(issue.error));
     }
@@ -790,12 +802,6 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
             return Err(InstantiateError::Spawn(e));
         }
     };
-    if !old_roots.is_empty() {
-        for oid in old_roots {
-            world.scene.destroy(oid);
-        }
-        world.scene.sync_camera_from_node();
-    }
     if doc.kind == FileKind::Scene {
         doc.environment.apply_to(&mut world.scene);
         if let (Some(c), Some(sky)) = (cubemap, &mut world.scene.sky) {
@@ -815,7 +821,18 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
             .collect();
         world.register_prefab_instance(n.id.clone(), PrefabInstance { path: path.clone(), members });
     }
-    Ok(Instantiated { roots: root_ids, count: doc.nodes.len(), warnings, undo: applied.inverse })
+    Ok(Instantiated { roots: root_ids, count: doc.nodes.len(), warnings, undo: applied.inverse, replaced: old_roots })
+}
+
+/// Removes the old objects of a staged replace.
+pub fn finish_replacing(world: &mut World, replaced: Vec<ObjectId>) {
+    if replaced.is_empty() {
+        return;
+    }
+    for oid in replaced {
+        world.scene.destroy(oid);
+    }
+    world.scene.sync_camera_from_node();
 }
 
 /// Takes the node ids of the subtrees at `roots` away (the objects stay) and returns them, to bind again on failure.

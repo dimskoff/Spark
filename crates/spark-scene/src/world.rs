@@ -5,7 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use spark_core::doc::{Environment, FileKind, FileNode, InstantiateError, SceneFile, capture, instantiate, instantiate_replacing};
+use spark_core::doc::{
+    Environment, FileKind, FileNode, InstantiateError, SceneFile, capture, finish_replacing, instantiate, instantiate_staged,
+};
 use spark_core::{NodeId, ObjectId, World};
 
 use crate::error::SaveError;
@@ -56,6 +58,8 @@ pub struct SceneLoad {
     pub count: usize,
     /// Parts of the file the engine does not use yet, and ids that were renamed.
     pub warnings: Vec<String>,
+    /// [`load_scene_staged`]: the old objects, still in the scene until [`finish_replacing`]. Empty after [`load_scene`].
+    pub replaced: Vec<ObjectId>,
 }
 
 /// Creates the objects of a `.scene` in `world`.
@@ -66,6 +70,19 @@ pub struct SceneLoad {
 /// - otherwise the objects are added; a node id that is already used in the world is renamed (reported in the warnings)
 ///   and the environment of the world stays.
 pub fn load_scene(world: &mut World, file: &SceneFile, source: &mut dyn PrefabSource, replace: bool) -> Result<SceneLoad, WorldError> {
+    let mut done = load_scene_staged(world, file, source, replace)?;
+    finish_replacing(world, std::mem::take(&mut done.replaced));
+    Ok(done)
+}
+
+/// [`load_scene`] whose old objects (`replace`) are left in the scene, without node ids, in [`SceneLoad::replaced`]:
+/// the caller lets them say goodbye (scripts' `on_destroy`) and then calls [`finish_replacing`].
+pub fn load_scene_staged(
+    world: &mut World,
+    file: &SceneFile,
+    source: &mut dyn PrefabSource,
+    replace: bool,
+) -> Result<SceneLoad, WorldError> {
     if file.kind != FileKind::Scene {
         return Err(WorldError::Message(
             "this file is a prefab, not a scene: spawn it with spawn(\"x.prefab\") or put it in a scene as `prefab = \"x.prefab\"`".into(),
@@ -89,13 +106,13 @@ pub fn load_scene(world: &mut World, file: &SceneFile, source: &mut dyn PrefabSo
         }
     }
     let environment = Environment::of(&world.scene);
-    let done = instantiate_replacing(&expanded, world, &old_roots)?;
+    let done = instantiate_staged(&expanded, world, &old_roots)?;
     if !replace {
         environment.apply_to(&mut world.scene);
     }
     warnings.extend(done.warnings);
     let roots = done.roots.iter().filter_map(|id| world.find_node(id)).collect();
-    Ok(SceneLoad { roots, count: done.count, warnings })
+    Ok(SceneLoad { roots, count: done.count, warnings, replaced: done.replaced })
 }
 
 /// Gives the nodes whose id is already used in `world` a fresh id. Returns how many were renamed.

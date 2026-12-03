@@ -161,18 +161,22 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         listen(lua, &name, f, &opts, true, Some(this.0))
     });
     m.add_method("emit", |lua, this, (name, args): (Value, MultiValue)| {
+        must_exist(lua, this.0)?;
         let name = check_event_name(&name, "obj:emit")?;
         emit_now(lua, &object_event(&name, this.0), args)
     });
     m.add_method("emit_later", |lua, this, (name, args): (Value, MultiValue)| {
+        must_exist(lua, this.0)?;
         let name = check_event_name(&name, "obj:emit_later")?;
         emit_queued(lua, &object_event(&name, this.0), args)
     });
     m.add_method("after", |lua, this, (Num64(s), f): (Num64, Function)| {
+        must_exist(lua, this.0)?;
         let id = runtime(lua)?.borrow_mut().sched.after(s, Job::Call { f, owner: Some(this.0) });
         Ok(LuaTimer(id))
     });
     m.add_method("every", |lua, this, (Num64(s), f, times): (Num64, Function, Option<u32>)| {
+        must_exist(lua, this.0)?;
         if s <= 0.0 {
             return Err(rt("obj:every: interval must be > 0 seconds (for every frame use update())"));
         }

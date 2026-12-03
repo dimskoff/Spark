@@ -275,7 +275,9 @@ fn load(lua: &Lua, path: String) -> LuaResult<LuaTilemap> {
 }
 
 /// `draw.tilemap(map, x, y, { scale, layer, color, filter })`: only the tiles on the screen are drawn.
-fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, f32, f32, Option<Table>)) -> LuaResult<()> {
+fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Value, Option<Table>)) -> LuaResult<()> {
+    // A NaN position would put every tile on the screen.
+    let (x, y) = (to_num(&x, "draw.tilemap x")?, to_num(&y, "draw.tilemap y")?);
     let mut p = SpriteParams { align: Align::TOP_LEFT, ..Default::default() };
     let (mut scale, mut layer) = (1.0, None);
     for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {

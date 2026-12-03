@@ -16,7 +16,7 @@ use std::time::SystemTime;
 
 use mlua::{Lua, Table, Value};
 use spark_core::doc::SceneFile;
-use spark_scene::{FsLoader, PrefabSource, load_scene, save_scene_as, spawn_prefab};
+use spark_scene::{FsLoader, PrefabSource, finish_replacing, load_scene_staged, save_scene_as, spawn_prefab};
 
 use crate::convert::*;
 use crate::types::{Obj, apply_props};
@@ -129,6 +129,22 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("cannot write '{}': {e}", path.display()))
 }
 
+/// The objects of the old level: their scripts get `on_destroy` while the objects still exist, then they go.
+fn leave(lua: &Lua, replaced: Vec<spark_core::ObjectId>) -> LuaResult<()> {
+    let mut said = Ok(());
+    for &oid in &replaced {
+        if let Err(e) = crate::object_scripts::before_destroy(lua, oid) {
+            said = said.and(Err(e));
+        }
+    }
+    // The old level goes in any case: it has no node ids any more.
+    with(lua, |w| {
+        finish_replacing(w, replaced);
+        Ok(())
+    })?;
+    said
+}
+
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let scene = lua.create_table()?;
     scene.set(
@@ -140,11 +156,12 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 // A level may load many models: like `Model.load`, that time is not charged to the script watchdog.
                 crate::untimed(|| {
                     let file = FsLoader::new(&files.root, true).read(&path).map_err(|e| rt(format!("scene.load: {e}")))?;
-                    let loaded = load_scene(w, &file, files, replace).map_err(|e| rt(format!("scene.load(\"{path}\"): {e}")))?;
+                    let loaded = load_scene_staged(w, &file, files, replace).map_err(|e| rt(format!("scene.load(\"{path}\"): {e}")))?;
                     w.note_scene_loaded(&path, replace);
                     Ok(loaded)
                 })
             })?;
+            leave(lua, loaded.replaced)?;
             for m in &loaded.warnings {
                 log::warn!("scene.load(\"{path}\"): {m}");
             }
@@ -196,9 +213,10 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             let loaded = with_files(lua, |w, files| {
                 crate::untimed(|| {
                     let file = spark_scene::parse(&text).map_err(|e| rt(format!("scene.restore: {e}")))?;
-                    load_scene(w, &file.file, files, true).map_err(|e| rt(format!("scene.restore: {e}")))
+                    load_scene_staged(w, &file.file, files, true).map_err(|e| rt(format!("scene.restore: {e}")))
                 })
             })?;
+            leave(lua, loaded.replaced)?;
             for m in &loaded.warnings {
                 log::warn!("scene.restore: {m}");
             }
