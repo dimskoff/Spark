@@ -35,7 +35,7 @@ fn spec(w: &mut World, t: &Table) -> LuaResult<ParticleSpec> {
             }
             "speed" => s.speed = pair(&v, &at)?,
             "direction" => s.direction = to_vec3(&v, &at)?,
-            "spread" => s.spread = non_negative(to_num(&v, &at)?, &at)?,
+            "spread" => s.spread = radians(to_num(&v, &at)?, std::f32::consts::PI, &at)?,
             // A radius (ball) or a size (box).
             "shape" => {
                 s.shape = match &v {

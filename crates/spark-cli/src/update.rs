@@ -50,11 +50,11 @@ pub fn asset_name() -> Option<&'static str> {
 pub fn run(args: &[String]) -> i32 {
     let Ok(version) = parse_version(args) else {
         eprintln!("usage: spark update [version]   e.g. spark update, spark update v0.2.0");
-        return 1;
+        return crate::util::EXIT_USAGE;
     };
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("spark update: cannot find the spark executable");
-        return 1;
+        return crate::util::EXIT_USAGE;
     };
     let exe =
         exe.canonicalize().ok().and_then(|p| p.to_str().map(|s| std::path::PathBuf::from(s.trim_start_matches(r"\\?\")))).unwrap_or(exe);

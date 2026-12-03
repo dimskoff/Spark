@@ -177,6 +177,8 @@ pub struct PackWriter {
     count: u32,
     /// Sum of original file sizes.
     pub raw_bytes: u64,
+    /// Lower-case name -> name, to refuse names that differ only in case.
+    names: HashMap<String, String>,
 }
 
 /// Extensions (lower case) of the files a game reads: code, settings, levels, prefabs, images, models, sounds,
@@ -199,8 +201,16 @@ impl PackWriter {
         Self::default()
     }
 
-    /// Adds one file under `name` ('/' separated, relative to the game folder).
-    pub fn add(&mut self, name: &str, bytes: &[u8]) {
+    /// Adds one file under `name` ('/' separated, relative to the game folder). Names in a pack are looked up without
+    /// case (as on Windows and macOS), so two names that differ only in case are an error, and so is a file above the
+    /// size a game may read.
+    pub fn add(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(format!("'{name}' is {} MiB; a game reads at most {} MiB per file", bytes.len() >> 20, MAX_FILE_BYTES >> 20));
+        }
+        if let Some(other) = self.names.insert(name.to_lowercase(), name.to_string()) {
+            return Err(format!("'{name}' and '{other}' differ only in case: a packed game cannot tell them apart (rename one of them)"));
+        }
         let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         let packed = if STORED_EXT.contains(&ext.as_str()) || bytes.len() < 64 {
             None
@@ -220,6 +230,7 @@ impl PackWriter {
         self.index.push(deflate as u8);
         self.count += 1;
         self.raw_bytes += bytes.len() as u64;
+        Ok(())
     }
 
     pub fn count(&self) -> u32 {
@@ -391,6 +402,17 @@ pub fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// Size in bytes of a game file as stored (pack first, then disk); `None` when there is no such file.
+pub fn size(path: &Path) -> Option<u64> {
+    if let Some(m) = MOUNTED.get()
+        && let Some(n) = pack_name(m, path)
+        && let Some(e) = m.pack.entries.get(&n.to_lowercase())
+    {
+        return Some(e.stored);
+    }
+    std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,9 +431,9 @@ mod tests {
     fn pack_roundtrip() {
         let mut w = PackWriter::new();
         let text = "print('hi')\n".repeat(50);
-        w.add("main.luau", text.as_bytes());
-        w.add("src/Player.luau", b"return {}");
-        w.add("assets/a.png", &[1, 2, 3]);
+        w.add("main.luau", text.as_bytes()).unwrap();
+        w.add("src/Player.luau", b"return {}").unwrap();
+        w.add("assets/a.png", &[1, 2, 3]).unwrap();
         let exe = b"MZ fake exe".to_vec();
         let out = w.finish(&exe);
         // Rebuilding from a packed exe drops the old pack.
@@ -429,6 +451,15 @@ mod tests {
         std::fs::write(dir.join("plain.exe"), &exe).unwrap();
         assert!(Pack::open(&dir.join("plain.exe")).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_are_refused() {
+        let mut w = PackWriter::new();
+        w.add("assets/Hero.png", &[1]).unwrap();
+        let e = w.add("assets/hero.png", &[2]).unwrap_err();
+        assert!(e.contains("differ only in case") && e.contains("Hero.png"), "{e}");
+        assert_eq!(w.count(), 1);
     }
 
     #[test]
@@ -460,7 +491,7 @@ mod tests {
     #[test]
     fn damaged_pack_sizes_do_not_allocate() {
         let mut w = PackWriter::new();
-        w.add("a.txt", b"hello");
+        w.add("a.txt", b"hello").unwrap();
         let mut out = w.finish(b"EXE");
         // Index entry: count(4) name_len(2) "a.txt"(5) offset(8) stored(8) size(8) method(1).
         let index_start = u64::from_le_bytes(out[out.len() - 16..out.len() - 8].try_into().unwrap()) as usize;

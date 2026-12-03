@@ -260,14 +260,7 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
                 format!("{}: the file changed while the commands were applied; read it again", path.display()),
             ));
         }
-        let tmp = path.with_extension(format!("scene.{}.spark-tmp", std::process::id()));
-        let written = std::fs::File::create(&tmp).and_then(|mut f| {
-            use std::io::Write;
-            f.write_all(saved.text.as_bytes())?;
-            f.sync_all()
-        });
-        if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
-            let _ = std::fs::remove_file(&tmp);
+        if let Err(e) = crate::util::write_atomic(&path, saved.text.as_bytes()) {
             return Ok(fail("cannot_write", format!("{}: {e}", path.display())));
         }
     }
@@ -517,8 +510,22 @@ fn game_control(a: &Value) -> Result<Value, String> {
                 s.wait(Duration::from_secs(2), |m| matches!(m, GameMessage::Paused { paused } if *paused == want).then_some(()));
             }
             "step" => {
+                // The answer comes when all the frames ran, not after the first stats message (a following scene_read
+                // must not see an intermediate state).
+                let start = s.wait(Duration::from_secs(2), |m| match m {
+                    GameMessage::Stats(st) => Some(st.frame),
+                    _ => None,
+                });
                 send(s, EditorCommand::Step { frames });
                 s.wait(Duration::from_secs(2), |m| matches!(m, GameMessage::Paused { paused: true }).then_some(()));
+                if let Some(start) = start {
+                    let target = start + u64::from(frames);
+                    let limit = Duration::from_secs(2) + Duration::from_millis(50) * frames.min(1200);
+                    let done = s.wait(limit, |m| matches!(m, GameMessage::Stats(st) if st.frame >= target).then_some(()));
+                    if done.is_none() {
+                        return Err(fail("step_timeout", format!("the game did not reach frame {target} in {} s", limit.as_secs())));
+                    }
+                }
             }
             "reload" => send(s, EditorCommand::Reload),
             "overlay" => send(s, EditorCommand::Overlay { on }),

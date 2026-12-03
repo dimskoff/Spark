@@ -152,6 +152,37 @@ fn faint_alpha_material_is_still_drawn() {
     assert!(center[0] > 20 && center[0] < 200, "alpha 0.2 should give a dim cube, got {center:?}");
 }
 
+/// A mesh edited in place with another vertex count is uploaded again (it was silently kept as it was).
+#[test]
+fn a_mesh_edit_with_another_vertex_count_is_drawn() {
+    let _gpu = gpu_guard();
+    let mut r = match Renderer::new_headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    let mut away = MeshData::cube(2.0);
+    for v in &mut away.vertices {
+        v.position[0] += 100.0;
+    }
+    let mesh = world.add_mesh(away);
+    let obj = world.spawn(mesh, Material::unlit(Color::WHITE));
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    assert!(r.screenshot(&world).unwrap().pixel(32, 32)[0] < 30);
+    let mut here = MeshData::cube(2.0).vertices;
+    here.push(here[0]);
+    world.assets.update_mesh_vertices(mesh, here);
+    world.set_mesh(obj, mesh); // the object takes the new bounds
+
+    let center = r.screenshot(&world).unwrap().pixel(32, 32);
+    assert!(center[0] > 200, "the edited mesh was not uploaded: {center:?}");
+}
+
 fn test_world() -> World {
     let mut world = World::default();
     world.scene.background = Color::BLACK;

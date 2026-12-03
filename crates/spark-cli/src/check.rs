@@ -77,36 +77,34 @@ pub fn run(args: &[String]) -> i32 {
     let mut game: Option<PathBuf> = None;
     let mut frames = 60u32;
     let mut seed = 0u64;
-    let mut json = false;
+    let json = args.iter().any(|a| a == "--json");
+    let usage = |msg: String| -> i32 {
+        if json {
+            crate::util::print_json(&crate::util::json_error("check", &msg));
+        }
+        eprintln!("spark check: {msg}\n{USAGE}");
+        crate::util::EXIT_USAGE
+    };
     let mut types = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--json" => json = true,
+            "--json" => {}
             "--types" => types = true,
             "--frames" => match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) => frames = n,
-                None => {
-                    eprintln!("spark check: --frames needs a number, e.g. --frames 120\n{USAGE}");
-                    return 2;
-                }
+                None => return usage("--frames needs a number, e.g. --frames 120".into()),
             },
             "--seed" => match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) => seed = n,
-                None => {
-                    eprintln!("spark check: --seed needs a whole number, e.g. --seed 42\n{USAGE}");
-                    return 2;
-                }
+                None => return usage("--seed needs a whole number, e.g. --seed 42".into()),
             },
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return 0;
             }
             _ if game.is_none() && !a.starts_with("--") => game = Some(PathBuf::from(a)),
-            _ => {
-                eprintln!("spark check: unexpected argument '{a}'\n{USAGE}");
-                return 2;
-            }
+            _ => return usage(format!("unexpected argument '{a}'")),
         }
     }
     let game = game.unwrap_or_else(|| PathBuf::from("."));

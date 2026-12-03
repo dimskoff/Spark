@@ -75,6 +75,20 @@ pub(crate) fn untimed<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Loads a texture for game code: untimed, and pinned (not unloaded when the level changes; see `Assets::pin_texture`).
+pub(crate) fn pinned_texture(w: &mut World, path: &str) -> Result<spark_core::TextureId, String> {
+    let t = untimed(|| w.assets.load_texture(path))?;
+    w.assets.pin_texture(t);
+    Ok(t)
+}
+
+/// Loads a model for game code: untimed and pinned, like [`pinned_texture`].
+pub(crate) fn pinned_model(w: &mut World, path: &str) -> Result<spark_core::ModelId, String> {
+    let m = untimed(|| w.assets.load_model(path))?;
+    w.assets.pin_model(m);
+    Ok(m)
+}
+
 /// Runs a Luau script as a [`Game`].
 ///
 /// Frame order: input events -> (collision events -> `fixed_update(dt)` -> physics step) xN ->

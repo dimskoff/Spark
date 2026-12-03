@@ -122,8 +122,10 @@ pub struct Ui {
     editing: Option<u64>,
     /// Text cursor (characters) of the focused field.
     caret: usize,
-    /// Scroll areas: offset by id; the ones being drawn now.
-    scroll: std::collections::HashMap<u64, f32>,
+    /// Scroll areas: offset and the frame it was last drawn by id; the ones being drawn now.
+    scroll: std::collections::HashMap<u64, (f32, u64)>,
+    /// Frames begun (to forget scroll areas that are not drawn any more).
+    frame: u64,
     scrolling: Vec<ScrollArea>,
     /// The stick was pushed last frame (a push moves the focus once).
     stick: Vec2,
@@ -210,6 +212,12 @@ impl Ui {
         self.focusable_prev = std::mem::take(&mut self.focusable);
         self.focus_moved = false;
         self.scrolling.clear();
+        // Areas made from changing ids (a list per item) are forgotten once they have not been drawn for a minute.
+        self.frame += 1;
+        if self.scroll.len() > 256 {
+            let now = self.frame;
+            self.scroll.retain(|_, s| now - s.1 < 3600);
+        }
         if self.focus.is_some_and(|f| !self.focusable_prev.iter().any(|(id, _)| *id == f)) {
             // The focused widget is gone.
             self.focus = None;
@@ -524,13 +532,13 @@ impl Ui {
     pub fn begin_scroll(&mut self, canvas: &mut Canvas, id: u64, rect: Rect, content: f32) -> f32 {
         let hovered = self.hover(None, rect);
         let max = (content - rect.h).max(0.0);
-        let mut offset = self.scroll.get(&id).copied().unwrap_or(0.0);
+        let mut offset = self.scroll.get(&id).map_or(0.0, |s| s.0);
         if hovered && self.wheel != 0.0 {
             offset -= self.wheel * 40.0;
             self.wheel = 0.0;
         }
         offset = offset.clamp(0.0, max);
-        self.scroll.insert(id, offset);
+        self.scroll.insert(id, (offset, self.frame));
         let clip = canvas.clip();
         canvas.set_clip(Some(intersect(clip, rect)));
         self.scrolling.push(ScrollArea { id, rect, content, clip, first: self.focusable.len() });
@@ -542,7 +550,7 @@ impl Ui {
         let Some(a) = self.scrolling.pop() else { return false };
         canvas.set_clip(a.clip);
         let max = (a.content - a.rect.h).max(0.0);
-        let mut offset = self.scroll.get(&a.id).copied().unwrap_or(0.0);
+        let mut offset = self.scroll.get(&a.id).map_or(0.0, |s| s.0);
         // A focus moved by keys or pad is scrolled into view.
         let focused = self.focusable[a.first.min(self.focusable.len())..].iter().find(|(id, _)| Some(*id) == self.focus);
         if self.focus_moved
@@ -555,7 +563,7 @@ impl Ui {
                 offset += r.y + r.h - bottom;
             }
             offset = offset.clamp(0.0, max);
-            self.scroll.insert(a.id, offset);
+            self.scroll.insert(a.id, (offset, self.frame));
         }
         if max > 0.0 {
             let h = (a.rect.h * a.rect.h / a.content).max(12.0).min(a.rect.h);
@@ -734,6 +742,24 @@ mod tests {
         ui.navigation = false;
         key_frame(&mut ui, &at, &mut input, &[Key::Enter], "");
         assert_eq!(draw(&mut ui), [false; 3]);
+    }
+
+    #[test]
+    fn scroll_areas_that_are_not_drawn_any_more_are_forgotten() {
+        let mut c = canvas();
+        let (mut ui, input) = (Ui::new(), Input::default());
+        let area = Rect::new(0.0, 0.0, 100.0, 50.0);
+        // A new area every frame (ids made from changing data), for two minutes at 60 FPS.
+        for f in 0..7200u64 {
+            ui.begin(&c, &input);
+            ui.begin_scroll(&mut c, 1000 + f, area, 200.0);
+            ui.end_scroll(&mut c);
+            // One area that stays.
+            ui.begin_scroll(&mut c, 1, area, 200.0);
+            ui.end_scroll(&mut c);
+        }
+        assert!(ui.scroll.len() <= 3600 + 257, "{} areas kept", ui.scroll.len());
+        assert!(ui.scroll.contains_key(&1));
     }
 
     #[test]

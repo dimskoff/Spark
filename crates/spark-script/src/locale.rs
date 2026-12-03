@@ -36,6 +36,9 @@ impl Default for Locale {
     }
 }
 
+/// Most missing keys remembered (and reported).
+const MAX_MISSING: usize = 1000;
+
 const PLURALS: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
 
 /// The plural category of a count (CLDR rules of the common language families).
@@ -129,6 +132,11 @@ impl Locale {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn missing_count(&self) -> usize {
+        self.missing.len()
+    }
+
     fn find(&self, key: &str) -> Option<(&Text, &str)> {
         // "pt-BR" falls back to "pt", then to the fallback language.
         let base = self.language.split(['-', '_']).next().unwrap_or_default();
@@ -137,8 +145,12 @@ impl Locale {
 
     fn tr(&mut self, key: &str, params: &BTreeMap<String, String>, count: Option<f64>) -> String {
         let Some((text, language)) = self.find(key) else {
-            if self.missing.insert(format!("{}/{key}", self.language)) {
+            // Said once per key; keys made up at run time (`tr("item_" .. id)`) cannot grow the list without end.
+            if self.missing.len() < MAX_MISSING && self.missing.insert(format!("{}/{key}", self.language)) {
                 log::warn!("tr: no text for '{key}' in '{}' or '{}'", self.language, self.fallback);
+                if self.missing.len() == MAX_MISSING {
+                    log::warn!("tr: {MAX_MISSING} keys without a text; more are not reported");
+                }
             }
             return key.to_string();
         };
@@ -278,6 +290,15 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_made_at_run_time_do_not_grow_the_missing_list_for_ever() {
+        let mut l = Locale::default();
+        for i in 0..5000 {
+            assert_eq!(l.tr(&format!("item_{i}"), &BTreeMap::new(), None), format!("item_{i}"));
+        }
+        assert_eq!(l.missing_count(), MAX_MISSING);
+    }
 
     #[test]
     fn csv_fields_quotes_and_breaks() {

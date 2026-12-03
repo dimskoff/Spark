@@ -61,5 +61,25 @@ function start()
     fails("Shader.load ..", function() Shader.load("../x.wgsl") end, "inside the game folder")
     fails("require drive", function() require("./C:/Windows/win") end)
 
+    -- values that used to be quietly changed
+    fails("sphere segments", function() Mesh.sphere(1, 2) end, "3 .. 256")
+    fails("cylinder segments", function() Mesh.cylinder(1, 1, 1000) end, "3 .. 256")
+    fails("checker size", function() Texture.checker("red", "blue", 8, 1) end, "2 .. 4096")
+    fails("checker cells", function() Material.checker("red", "blue", 0) end, "greater than 0")
+    fails("fog far <= near", function() fog("gray", 50, 10) end, "greater than near")
+    fails("zero sun direction", function() sun(vec3(0, 0, 0)) end, "direction")
+    fails("every times 0", function() every(1, function() end, 0) end, "whole number")
+    fails("every times 2.5", function() every(1, function() end, { times = 2.5 }) end, "whole number")
+    fails("fps without grid", function() draw.sprite(Texture.checker("red", "blue", 2, 8), 0, 0, { fps = 8 }) end, "grid")
+    fails("0xAARRGGBB", function() spawn(Mesh.cube(), 0x80FF0000) end, "#rrggbbaa")
+    -- angles: radians in code, degrees for camera.fov and a spot's angle; a mix-up is an error with the conversion
+    local emitter = spawn(Mesh.cube(), "red")
+    fails("spread in degrees", function() emitter:particles({ spread = 30 }) end, "math.rad(30)")
+    emitter:particles({ spread = math.rad(30) })
+    fails("spot angle", function() spawn(Mesh.cube(), "red", { light = { type = "spot", angle = 200 } }) end, "degrees")
+    assert(off("no_such_event_here") == false, "off of an event nobody listens to is false")
+    on("some_event", function() end)
+    assert(off("some_event") == true)
+
     quit()
 end

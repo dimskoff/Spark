@@ -1,4 +1,4 @@
-//! `game.toml` next to `main.luau`: window title, size, icon, ... (a small TOML subset).
+//! `game.toml` next to `main.luau`: window title, size, icon, ... (TOML, keys at the top level).
 //!
 //! ```toml
 //! title = "My Game"
@@ -13,6 +13,8 @@
 use std::path::Path;
 
 pub const FILE: &str = "game.toml";
+/// Largest window width / height (a bigger one is a typo, and no GPU makes such a window).
+pub const MAX_SIZE: u32 = 16384;
 const KEYS: &str = "title, width, height, fullscreen, vsync, icon, show_fps, splash, save_name, build_name, exclude, spark";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,14 +59,6 @@ impl Default for Manifest {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Val {
-    Str(String),
-    Num(f64),
-    Bool(bool),
-    List(Vec<String>),
-}
-
 impl Manifest {
     /// Reads `dir/game.toml` (missing file = defaults).
     pub fn load(dir: &Path) -> Result<Self, String> {
@@ -84,56 +78,60 @@ impl Manifest {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut m = Self::default();
-        for (n, raw) in text.lines().enumerate() {
-            let line = strip_comment(raw).trim().to_string();
-            if line.is_empty() || line.starts_with('[') {
-                continue;
+        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+            let line = e.span().map(|s| text[..s.start.min(text.len())].lines().count().max(1));
+            match line {
+                Some(l) => format!("line {l}: {}", e.message()),
+                None => e.message().to_string(),
             }
-            let at = |e: String| format!("line {}: {e}", n + 1);
-            let (k, v) = line.split_once('=').ok_or_else(|| at(format!("expected key = value, got '{line}'")))?;
-            let key = k.trim();
-            let val = parse_value(v.trim()).map_err(at)?;
-            let num = |v: &Val| match v {
-                Val::Num(x) if *x >= 1.0 && x.fract() == 0.0 => Ok(*x as u32),
-                _ => Err(at(format!("{key} must be a whole number"))),
+        })?;
+        let mut m = Self::default();
+        for (key, val) in &table {
+            let num = |v: &toml::Value| {
+                let x = match v {
+                    toml::Value::Integer(i) => *i as f64,
+                    toml::Value::Float(f) => *f,
+                    _ => f64::NAN,
+                };
+                if x >= 1.0 && x.fract() == 0.0 && x <= f64::from(MAX_SIZE) {
+                    Ok(x as u32)
+                } else {
+                    Err(format!("{key} must be a whole number from 1 to {MAX_SIZE}"))
+                }
             };
-            let boolean = |v: &Val| match v {
-                Val::Bool(b) => Ok(*b),
-                _ => Err(at(format!("{key} must be true or false"))),
-            };
-            let string = |v: &Val| match v {
-                Val::Str(s) => Ok(s.clone()),
-                _ => Err(at(format!("{key} must be a \"string\""))),
-            };
-            match key {
-                "title" | "name" => m.title = Some(string(&val)?),
-                "width" => m.width = num(&val)?,
-                "height" => m.height = num(&val)?,
-                "fullscreen" => m.fullscreen = boolean(&val)?,
-                "vsync" => m.vsync = boolean(&val)?,
-                "icon" => m.icon = Some(string(&val)?),
-                "show_fps" => m.show_fps = Some(boolean(&val)?),
-                "splash" => m.splash = boolean(&val)?,
-                "save_name" => m.save_name = Some(string(&val)?),
-                "build_name" => m.build_name = Some(string(&val)?),
+            let boolean = |v: &toml::Value| v.as_bool().ok_or_else(|| format!("{key} must be true or false"));
+            let string = |v: &toml::Value| v.as_str().map(str::to_string).ok_or_else(|| format!("{key} must be a \"string\""));
+            match key.as_str() {
+                "title" | "name" => m.title = Some(string(val)?),
+                "width" => m.width = num(val)?,
+                "height" => m.height = num(val)?,
+                "fullscreen" => m.fullscreen = boolean(val)?,
+                "vsync" => m.vsync = boolean(val)?,
+                "icon" => m.icon = Some(string(val)?),
+                "show_fps" => m.show_fps = Some(boolean(val)?),
+                "splash" => m.splash = boolean(val)?,
+                "save_name" => m.save_name = Some(string(val)?),
+                "build_name" => m.build_name = Some(string(val)?),
                 "spark" => {
-                    let v = string(&val)?;
+                    let v = string(val)?;
                     if parse_version(&v).is_none() {
-                        return Err(at(format!("spark must be a version like \"0.1\" or \"0.1.2\", got \"{v}\"")));
+                        return Err(format!("spark must be a version like \"0.1\" or \"0.1.2\", got \"{v}\""));
                     }
                     m.spark = Some(v);
                 }
-                "exclude" => match val {
-                    Val::List(l) => m.exclude = l,
-                    _ => return Err(at("exclude must be a list like [\"tools\", \"notes.txt\"]".into())),
-                },
-                _ => return Err(at(format!("unknown key '{key}' (allowed: {KEYS})"))),
+                "exclude" => {
+                    let bad = || "exclude must be a list of strings like [\"tools\", \"notes.txt\"]".to_string();
+                    let list = val.as_array().ok_or_else(bad)?;
+                    m.exclude = list.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect::<Result<_, _>>()?;
+                }
+                _ if val.is_table() => {
+                    return Err(format!("[{key}]: game.toml has no sections; write the keys at the top (allowed: {KEYS})"));
+                }
+                _ => return Err(format!("unknown key '{key}' (allowed: {KEYS})")),
             }
         }
         Ok(m)
     }
-
     /// A warning when the game was made for an incompatible engine version (`engine` = this engine, "0.1.0").
     /// Compatible = same major version, or for 0.x the same minor version, and not older than the game wants.
     pub fn version_warning(&self, engine: &str) -> Option<String> {
@@ -163,57 +161,6 @@ pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
         return None;
     }
     Some((major, minor, patch))
-}
-
-fn strip_comment(line: &str) -> &str {
-    let mut in_str = false;
-    let mut prev = ' ';
-    for (i, c) in line.char_indices() {
-        match c {
-            '"' if prev != '\\' => in_str = !in_str,
-            '#' if !in_str => return &line[..i],
-            _ => {}
-        }
-        prev = c;
-    }
-    line
-}
-
-fn parse_string(v: &str) -> Result<String, String> {
-    let inner = v
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-        .ok_or_else(|| format!("bad string {v}"))?;
-    let mut out = String::new();
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some(o) => out.push(o),
-                None => {}
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    Ok(out)
-}
-
-fn parse_value(v: &str) -> Result<Val, String> {
-    if v.starts_with('"') || v.starts_with('\'') {
-        return parse_string(v).map(Val::Str);
-    }
-    if let Some(inner) = v.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return inner.split(',').map(str::trim).filter(|s| !s.is_empty()).map(parse_string).collect::<Result<Vec<_>, _>>().map(Val::List);
-    }
-    match v {
-        "true" => Ok(Val::Bool(true)),
-        "false" => Ok(Val::Bool(false)),
-        _ => v.replace('_', "").parse::<f64>().map(Val::Num).map_err(|_| format!("cannot read value '{v}' (strings need \"quotes\")")),
-    }
 }
 
 #[cfg(test)]
@@ -254,5 +201,19 @@ mod tests {
         assert!(game("0.2").version_warning("0.1.0").is_some());
         assert_eq!(game("1.2").version_warning("1.4.0"), None);
         assert!(game("1.2").version_warning("2.0.0").is_some());
+    }
+
+    #[test]
+    fn real_toml_with_its_mistakes_reported() {
+        // A multi-line list and a comma inside a quoted item.
+        let m = Manifest::parse("exclude = [\n  \"a, b\",\n  \"c\",\n]\n").unwrap();
+        assert_eq!(m.exclude, vec!["a, b".to_string(), "c".to_string()]);
+        let e = Manifest::parse("title = \"x\"\n[window]\nwidth = 10\n").unwrap_err();
+        assert!(e.contains("no sections"), "{e}");
+        let e = Manifest::parse("width = 1e300").unwrap_err();
+        assert!(e.contains("16384"), "{e}");
+        assert!(Manifest::parse("width = 0").is_err());
+        let e = Manifest::parse("title = \"x\"\nwidth = = 3\n").unwrap_err();
+        assert!(e.starts_with("line 2"), "{e}");
     }
 }

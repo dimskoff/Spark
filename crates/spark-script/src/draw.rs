@@ -183,6 +183,9 @@ fn sprite(lua: &Lua, (tex, x, y, opts): (Value, Value, Value, Option<Table>)) ->
             what,
             SPRITE_KEYS,
         )?;
+        if fps.is_some() && grid.is_none() {
+            return Err(rt(format!("{what}: fps animates the frames of a sprite sheet: give grid = {{ columns, rows }} too")));
+        }
         if let (Some(fps), Some((cols, rows))) = (fps, grid) {
             // Plays the listed frames (or all of them) in a loop, by game time.
             let n = if frames.is_empty() { (cols * rows) as usize } else { frames.len() };

@@ -21,6 +21,9 @@ use spark_scene::{FsLoader, PrefabSource, finish_replacing, load_scene_staged, s
 use crate::convert::*;
 use crate::types::{Obj, apply_props};
 
+/// The level name after `scene.restore` (no file can have it).
+pub(crate) const RESTORED: &str = "<scene.restore>";
+
 /// True for the first argument of `spawn` that names a prefab file.
 pub(crate) fn is_prefab_path(s: &str) -> bool {
     s.to_ascii_lowercase().ends_with(".prefab")
@@ -213,7 +216,10 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             let loaded = with_files(lua, |w, files| {
                 crate::untimed(|| {
                     let file = spark_scene::parse(&text).map_err(|e| rt(format!("scene.restore: {e}")))?;
-                    load_scene_staged(w, &file.file, files, true).map_err(|e| rt(format!("scene.restore: {e}")))
+                    let loaded = load_scene_staged(w, &file.file, files, true).map_err(|e| rt(format!("scene.restore: {e}")))?;
+                    // The world is no scene file any more: the editor must not apply edits of one to it.
+                    w.note_scene_loaded(RESTORED, true);
+                    Ok(loaded)
                 })
             })?;
             leave(lua, loaded.replaced)?;

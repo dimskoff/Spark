@@ -29,6 +29,7 @@ pub mod math;
 pub mod mesh;
 pub mod mesh_source;
 pub mod model;
+pub mod names;
 pub mod nav;
 pub mod node_id;
 pub mod panics;

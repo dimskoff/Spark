@@ -4289,7 +4289,7 @@
             "params": [
               {
                 "name": "opts",
-                "ty": "{ texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { [string]: { number } }?, }",
+                "ty": "{ texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { { name: string, data: { number } } }?, }",
                 "optional": false
               }
             ],

@@ -12,3 +12,4 @@ repository.workspace = true
 [dependencies]
 # vfs (game.toml inside packed builds) and VERSION; no GPU / window code.
 spark-core.workspace = true
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }

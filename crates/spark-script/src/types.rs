@@ -172,6 +172,10 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 let t = to_normal_map(w, &v, &what)?;
                 w.scene.get_mut(id).ok_or_else(dead)?.material.emissive_map = t;
             }
+            "body" => {
+                let body = crate::physics::to_body(&v, &what)?;
+                crate::physics::place_body(w, id, Some(body), &what)?;
+            }
             _ => {
                 let o = w.scene.get_mut(id).ok_or_else(dead)?;
                 // name, position, rotation, scale, visible and the material fields: the registry accessors.
@@ -182,7 +186,6 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 match k.as_str() {
                     "shader" => o.material.shader = crate::shader::to_shader(&v, &what)?,
                     "lod" => o.lod = to_lod(&v, &what)?,
-                    "body" => o.body = Some(crate::physics::to_body(&v, &what)?),
                     "light" => o.light = Some(crate::light::to_light(&v, &what)?),
                     _ => return Err(unknown_property(&k)),
                 }

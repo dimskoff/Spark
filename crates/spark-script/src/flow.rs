@@ -29,6 +29,15 @@ struct Opts {
     once: bool,
 }
 
+/// How often an `every` timer fires: a whole number of 1 or more (0 or 2.5 are mistakes, not 1 or 2).
+fn times(v: &Value, what: &str) -> LuaResult<u32> {
+    let n = to_num64(v, what)?;
+    if n < 1.0 || n.fract() != 0.0 || n > f64::from(u32::MAX) {
+        return Err(rt(format!("{what}: times must be a whole number of 1 or more, got {n}")));
+    }
+    Ok(n as u32)
+}
+
 fn parse_opts(v: &Value, what: &str, allowed: &[&str]) -> LuaResult<Opts> {
     let mut o = Opts::default();
     match v {
@@ -36,7 +45,7 @@ fn parse_opts(v: &Value, what: &str, allowed: &[&str]) -> LuaResult<Opts> {
         Value::UserData(ud) => {
             o.owner = Some(ud.borrow::<Obj>().map_err(|_| rt(format!("{what}: options must be a table or an owner object")))?.0)
         }
-        Value::Number(_) | Value::Integer(_) if allowed.contains(&"times") => o.times = Some(to_num(v, what)?.max(1.0) as u32),
+        Value::Number(_) | Value::Integer(_) if allowed.contains(&"times") => o.times = Some(times(v, what)?),
         Value::Table(t) => {
             for pair in t.pairs::<String, Value>() {
                 let (k, val) = pair?;
@@ -46,7 +55,7 @@ fn parse_opts(v: &Value, what: &str, allowed: &[&str]) -> LuaResult<Opts> {
                 let w = format!("{what} option '{k}'");
                 match k.as_str() {
                     "owner" => o.owner = crate::types::to_parent(&val, &w)?,
-                    "times" => o.times = Some(to_num(&val, &w)?.max(1.0) as u32),
+                    "times" => o.times = Some(times(&val, &w)?),
                     "priority" => o.priority = to_num(&val, &w)? as i32,
                     "once" => o.once = to_bool(&val, &w)?,
                     _ => {}
@@ -248,8 +257,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 Ok(runtime(lua)?.borrow_mut().bus.off(l.0))
             }
             Value::String(s) => {
-                runtime(lua)?.borrow_mut().bus.off_all(&s.to_string_lossy());
-                Ok(true)
+                // True only when the event had listeners: `off("typo")` is false.
+                Ok(runtime(lua)?.borrow_mut().bus.off_all(&s.to_string_lossy()) > 0)
             }
             _ => Err(rt("off: expected a listener or an event name")),
         })?,

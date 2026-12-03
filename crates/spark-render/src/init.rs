@@ -20,6 +20,7 @@ use crate::stats::*;
 use crate::uniforms::*;
 
 impl Renderer {
+    /// A renderer on its own device (window or headless): it installs the device's callbacks itself.
     pub(crate) fn build(
         instance: wgpu::Instance,
         adapter: &wgpu::Adapter,
@@ -28,6 +29,19 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Self {
+        Self::build_with(instance, adapter, device, queue, width, height, None)
+    }
+
+    /// `lost`: the flag of a device shared with others (its callbacks are already installed); `None` installs them.
+    pub(crate) fn build_with(
+        instance: wgpu::Instance,
+        adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        width: u32,
+        height: u32,
+        lost: Option<Arc<AtomicBool>>,
+    ) -> Self {
         let ai = adapter.get_info();
         let info = GpuInfo {
             name: ai.name.clone(),
@@ -35,23 +49,7 @@ impl Renderer {
             device_type: format!("{:?}", ai.device_type),
             driver: format!("{} {}", ai.driver, ai.driver_info).trim().to_string(),
         };
-
-        // GPU error handling: log uncaptured errors instead of panicking.
-        device.on_uncaptured_error(Arc::new(|e| match e {
-            wgpu::Error::Validation { description, .. } => log::error!("GPU validation error: {description}"),
-            wgpu::Error::OutOfMemory { source, .. } => log::error!("GPU out of memory: {source}"),
-            wgpu::Error::Internal { description, .. } => log::error!("GPU internal error: {description}"),
-        }));
-
-        // Device loss tracking: set a flag the renderer can check before drawing.
-        let device_lost = Arc::new(AtomicBool::new(false));
-        device.set_device_lost_callback({
-            let flag = device_lost.clone();
-            Box::new(move |reason, msg| {
-                log::error!("GPU device lost: {reason:?}: {msg}");
-                flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            })
-        });
+        let device_lost = lost.unwrap_or_else(|| watch_device(&device));
 
         // HDR scene (values above 1 survive until tonemapping / bloom) where the GPU can render,
         // blend and filter half floats; 8-bit sRGB otherwise (some GLES devices).
@@ -522,9 +520,32 @@ impl Renderer {
             scene_format,
             camera_history: None,
             prev_view_proj: Mat4::IDENTITY,
+            seen_level: u64::MAX,
+            last_camera: None,
             last_stats: FrameStats::default(),
+            presented: false,
         }
     }
+}
+
+/// Installs the error and device-lost callbacks of a device and returns the flag they set. Once per device: a second
+/// call would replace the first one's callbacks.
+pub(crate) fn watch_device(device: &wgpu::Device) -> Arc<AtomicBool> {
+    // GPU error handling: log uncaptured errors instead of panicking.
+    device.on_uncaptured_error(Arc::new(|e| match e {
+        wgpu::Error::Validation { description, .. } => log::error!("GPU validation error: {description}"),
+        wgpu::Error::OutOfMemory { source, .. } => log::error!("GPU out of memory: {source}"),
+        wgpu::Error::Internal { description, .. } => log::error!("GPU internal error: {description}"),
+    }));
+    let device_lost = Arc::new(AtomicBool::new(false));
+    device.set_device_lost_callback({
+        let flag = device_lost.clone();
+        Box::new(move |reason, msg| {
+            log::error!("GPU device lost: {reason:?}: {msg}");
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+    });
+    device_lost
 }
 
 pub(crate) fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {

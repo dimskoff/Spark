@@ -125,7 +125,9 @@ shared by `main.luau`, required modules and tasks, but a global can shadow a bui
 
 - Y is up, right-handed, 1 unit = 1 meter. Ground is the XZ plane at y = 0.
 - Objects and the camera look along their local **-Z**.
-- Angles are **radians** (`math.rad(90)`), except `camera.fov` (degrees).
+- Angles are **radians** (`math.rad(90)`), as in Godot, except `camera.fov` and a spot light's `angle` (degrees: the
+  cone you see). A cone, spread, slope or IK limit far above its range in radians (`spread = 30`) is an error that shows
+  `math.rad(30)`; a spot `angle` outside 1 .. 179 degrees is an error too.
 - Rotation as a vector is Euler `vec3(pitch, yaw, roll)` = rotation around X, Y, Z (applied Y, then X, then Z).
 - Colors are sRGB 0..1. Anywhere a color is expected you can pass: `"red"`, `"#ff8800"`, `"#f80"`, `0xff8800`,
   `Color.rgb(1, 0.5, 0)`, `vec3(1, 0.5, 0)` or `{1, 0.5, 0}`. Names: white black gray grey red green blue yellow orange purple pink brown sky.
@@ -845,10 +847,13 @@ Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
 - `draw.camera(x, y, zoom=1, rotation=0)`: what follows is seen with (x, y) in the middle of the screen; wrap it in `draw.push()` / `draw.pop()`
 - Tile maps: `Tilemap.load("maps/level.tmj")` (Tiled, JSON with CSV layers and an embedded tile set; tiles with the property
   `solid = true` block) or `Tilemap.new({ texture = "tiles.png", tile = 16, columns = 20, data = { 1, 1, 0, ... }, solid = { 1 } })`
-  (0 = empty, n = the n-th tile of the texture). `draw.tilemap(map, x, y, { scale, layer, color, filter })` draws what is on the screen.
+  (0 = empty, n = the n-th tile of the texture). Several layers, drawn in this order:
+  `layers = { { name = "ground", data = {...} }, { name = "walls", data = {...} } }`. A Tiled map with more than one tile set,
+  margins or spacing, group layers or an infinite size is an error that says what to change.
+  `draw.tilemap(map, x, y, { scale, layer, color, filter })` draws what is on the screen.
   `map:get(column, row)`, `map:set(column, row, tile)`, `map:cell(x, y)`, `map:solid(column, row)`, `map.width`, `map.height`
 - `local x, y, hit = map:move(x, y, w, h, dx, dy)`: moves a box in map pixels and stops at solid tiles (`hit.down` = on the ground):
-  2D collisions without a physics engine
+  2D collisions without a physics engine. A move of thousands of tiles in one call is an error (move less per frame).
 - `Font.load(path)` -> font for `{ font = f }` (ttf/otf). Built-in font: Noto Sans (Latin, Cyrillic, Greek).
   `Font.fallbacks(japanese, symbols)`: fonts asked for characters that a font does not have (the built-in one comes last).
 - `screen.width`, `screen.height` (read/write), `screen.scale` (real px per virtual px),

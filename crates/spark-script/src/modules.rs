@@ -146,8 +146,15 @@ fn require(lua: &Lua, spec: String) -> LuaResult<Value> {
     let path = root.join(&rel);
     let source = spark_core::vfs::read_string(&path).map_err(rt)?;
     // Watched before it runs: saving a fix for a broken module reloads the game.
+    // Once per file: a module that fails is required again and again (in a `pcall` every frame) without piling up.
     let mtime = spark_core::vfs::modified(&path);
-    modules.borrow_mut().files.push((path, mtime));
+    {
+        let mut m = modules.borrow_mut();
+        match m.files.iter_mut().find(|f| f.0 == path) {
+            Some(f) => f.1 = mtime,
+            None => m.files.push((path, mtime)),
+        }
+    }
     let value = run_module(lua, &modules, &rel, &source)?;
     cache.raw_set(rel.as_str(), value.clone())?;
     Ok(value)

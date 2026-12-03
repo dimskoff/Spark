@@ -1088,7 +1088,7 @@ impl Workspace {
                             *error = Some(t("dialog.bad_name").into());
                         } else if target == *path {
                             close = true;
-                        } else if target.exists() {
+                        } else if name_taken(path, &target) {
                             *error = Some(tf("dialog.exists", &[("name", &name.trim())]));
                         } else {
                             match std::fs::rename(&*path, &target) {
@@ -1438,15 +1438,25 @@ impl Workspace {
                     toasts.error(e);
                 }
             }
-            Action::ForceOpenScene(path) => self.open_scene(&path, toasts),
+            Action::ForceOpenScene(path) => {
+                // The edits of the scene being left were thrown away: its draft goes too.
+                if let Some(doc) = &self.scene {
+                    self.drafts.remove(doc.path());
+                }
+                self.open_scene(&path, toasts)
+            }
             Action::SaveAndOpenScene(path) => {
                 if self.save_scene(toasts) {
                     self.open_scene(&path, toasts);
                 }
             }
             Action::SceneReload => {
-                if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::reload) {
-                    toasts.error(e);
+                if let Some(doc) = &mut self.scene {
+                    // "Reload from disk" throws the edits away: their draft must not come back at the next open.
+                    self.drafts.remove(doc.path());
+                    if let Err(e) = doc.reload() {
+                        toasts.error(e);
+                    }
                 }
             }
             Action::RestoreSceneDraft(text) => {
@@ -1937,6 +1947,18 @@ fn create_entry(target: &Path, name: &str, file: bool) -> Result<(), String> {
     }
 }
 
+/// Renaming `from` to `target` would replace another file. A rename that only changes the case of the name (the same
+/// file on Windows and macOS) is not.
+fn name_taken(from: &Path, target: &Path) -> bool {
+    if !target.exists() {
+        return false;
+    }
+    match (std::fs::canonicalize(from), std::fs::canonicalize(target)) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => true,
+    }
+}
+
 /// `p` after `from` was renamed to `to` (unchanged when `p` is not inside `from`).
 fn moved(p: &Path, from: &Path, to: &Path) -> PathBuf {
     match p.strip_prefix(from) {
@@ -1949,6 +1971,20 @@ fn moved(p: &Path, from: &Path, to: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rename_that_only_changes_case_is_allowed() {
+        let dir = std::env::temp_dir().join(format!("spark-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("player.luau"), "").unwrap();
+        std::fs::write(dir.join("enemy.luau"), "").unwrap();
+        assert!(name_taken(&dir.join("player.luau"), &dir.join("enemy.luau")));
+        assert!(!name_taken(&dir.join("player.luau"), &dir.join("boss.luau")));
+        // On a case-insensitive file system it is the same file; elsewhere it does not exist.
+        assert!(!name_taken(&dir.join("player.luau"), &dir.join("Player.luau")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn file_names() {
@@ -2090,6 +2126,29 @@ mod tests {
         again.handle(Action::SaveScene, &mut settings, &mut toasts);
         assert!(on_disk(&root).0.contains("Cube"));
         assert!(drafts().read(&scene).is_none() && drafts().read(&code).is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn thrown_away_scene_edits_leave_no_draft() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("discard");
+        ws.drafts = Drafts::at(Some(root.join("drafts-of-the-test")));
+        let scene = root.join("scenes/main.scene");
+        let second = root.join("scenes/two.scene");
+        std::fs::write(&second, "[scene]\nformat_version = 1\n").unwrap();
+        // "Discard" while switching scenes.
+        edit_both(&mut ws, &root);
+        ws.write_drafts();
+        assert!(ws.drafts.read(&scene).is_some());
+        ws.handle(Action::ForceOpenScene(second.clone()), &mut settings, &mut toasts);
+        assert!(ws.drafts.read(&scene).is_none(), "the discarded edits are not offered again");
+        // "Reload from disk" in a conflict.
+        ws.handle(Action::ForceOpenScene(scene.clone()), &mut settings, &mut toasts);
+        edit_both(&mut ws, &root);
+        ws.write_drafts();
+        assert!(ws.drafts.read(&scene).is_some());
+        ws.handle(Action::SceneReload, &mut settings, &mut toasts);
+        assert!(ws.drafts.read(&scene).is_none() && !ws.scene.as_ref().unwrap().is_dirty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

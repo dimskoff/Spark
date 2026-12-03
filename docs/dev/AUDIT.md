@@ -2,7 +2,7 @@
 
 Audit of 3 December 2026. Sources: reading of the code by one agent in two passes, checks by a second reader, and probes with the built
 `spark`. Marks: **run** = reproduced with `spark`; **read** = the code path was read, nothing was run; **suspicion** = not followed to the end.
-Counts: 0 high, 4 medium, 45 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
+Counts: 0 high, 1 medium, 2 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
 
 Not read: 15 editor files (gizmo, hierarchy, inspector, assets, documents, explorer and others), `spark-reflect`, `tools/`, several small
 core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by search; unit tests.
@@ -10,13 +10,8 @@ core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by
 ## Worst first
 
 1. EDITOR-07 every saved file rebuilds the whole game on the editor's UI thread in Edit mode
-2. RENDER-02 renderers on the editor's shared device replace each other's device-lost callbacks
-3. CORE-11 a walker with an unreachable target searches the whole grid every second
-4. SCRIPT-10 Tiled maps with what is not supported load silently wrong; `move` with a tiny tile has no step limit
-5. EDITOR-08 any changed prefab reloads a clean scene, used or not (undo history lost)
-6. EDITOR-11 watcher errors are dropped: missed file changes stay missed
-7. RENDER-08 one failed recovery after a driver reset leaves the renderer headless and "healthy"
-8. CORE-26 a transient child of a saved object is written to the scene file
+2. RENDER-01 mips are built at load on the frame thread
+3. RENDER-05 the 2D scene layer goes through TAA
 
 Fixed since the audit, with tests that failed before (the two CI rows cannot be tested here: the workflows have not run): zero scale, IK
 panic, layers of characters, sound of a destroyed object, mesh growth, `spawn` with a table, time limit of object scripts, paused game
@@ -28,101 +23,26 @@ Escape after a failed drag, the lost report of `spark check` in the editor, `nod
 change, typos on `self`, folder walks through links, mips as floats, NaN positions of sprites and tile maps, silent methods of destroyed
 objects, the game view not rebuilt for scenes, prefabs and FBX, old assets in the open scene, the particle helper found by `find`, listeners
 of destroyed objects, animations in hash order, file loads in the script limit, the lost `size` of `graphics.post`, a full glyph atlas
-rebuilt every frame, the save file written on the frame thread.
-
-## Core and physics
-
-| Id | | Mark | Where | What | Fix |
-|---|---|---|---|---|---|
-| CORE-04 | L | read | `assets.rs` | textures and models leave memory only by `texture:free()` / `model:free()`; sky cubemaps and shaders from files live until a restart | unload per level on its own, with the import step |
-| CORE-11 | M | read | `nav.rs` | unreachable target: the whole grid is searched, every second again while stuck; agents compare with all agents | limit the search, remember failures, use a grid for neighbours |
-| CORE-13 | L | read | `spark-audio/lib.rs` | sounds are decoded whole on the frame thread, no streaming | decode on a thread, stream long files |
-| CORE-15 | L | read | `animation.rs` | `set_animation_speed`, `stop`, `is_playing` do not attach a model loaded from a scene; only the first mesh decides about the model; finished one-shots are skinned every frame | attach everywhere; skip finished |
-| CORE-16 | L | read | `spark-physics/lib.rs` layers | 33rd layer shares a bit; an unknown layer in a query finds nothing | error for unknown layers |
-| CORE-17 | L | read | `nav.rs` | `turn` uses local rotation as world rotation (walkers with a parent) | convert |
-| CORE-18 | L | read | `input.rs:516` | `release_all` (focus lost) does not release pads | release them |
-| CORE-19 | L | read | `locale.rs`, `ui.rs` scroll, `modules.rs` | maps that only grow (missing keys, scroll offsets, failed requires) | bound them |
-
-## Luau API
-
-| Id | | Mark | Where | What | Fix |
-|---|---|---|---|---|---|
-| SCRIPT-10 | M | read | `tilemap.rs` | no limit on the steps of `move` with a tiny tile; second Tiled tile set, margins, group layers silently wrong; layers of `Tilemap.new` sorted by name | refuse what is not supported; keep order by a list |
-| SCRIPT-14 | L | read | several | silent clamps: sphere segments, checker size, near / far of fog; zero sun direction ignored; `off("typo")` is true; `times` 0 becomes 1; `sprite` `fps` without `grid` ignored; `0xAARRGGBB` colors | error or document |
-| SCRIPT-15 | L | read | `discord.rs:27` | unix time through `f32`: 128 s steps | `f64` |
-| SCRIPT-16 | L | read | `scene_api.rs` restore | `scene.restore` does not tell the level (`note_scene_loaded`): the editor may apply edits to another scene | note it |
-| SCRIPT-17 | L | read | `audio.rs` | a misspelled bus makes a new bus; negative volume, pitch, fade unchecked | did-you-mean for buses that exist |
-| SCRIPT-18 | L | read | units | rotation, `slope`, `spread`, IK `limit` in radians, `light.angle` and `camera.fov` in degrees | one unit, or names that say it |
-
-## Runner, devtools, Discord
-
-| Id | | Where | What | Fix |
-|---|---|---|---|---|
-| RUN-05 | L | spark/src/app.rs:1058 | an occluded window (surface `Occluded`/`Timeout`) returns at once with ControlFlow::Poll and no limiter -> a core at 100 % and `--frames` counts undrawn frames; F12 request is consumed and lost. (suspicion) | sleep when nothing was presented; keep `screenshot_requested`. |
-| RUN-06 | L | spark/src/app.rs:636 | `--timeout` is only compared between frames and starts after `game.start`; a long start or long frame is not limited. (read) | start the clock before start(), and a watchdog thread. |
-| RUN-07 | L | spark-discord/src/lib.rs:337 | a wrong application id logs a warning and reconnects every 15 s for the whole session. (read) | warn once, stop on CLOSE. |
-| RUN-08 | L | spark-devtools/src/link.rs:333 | a rejected/dropped Link only shuts down its write half; the reader thread stays blocked while the peer keeps the socket open -> thread + socket leak per bad connection. (read) | shutdown Both in Drop. |
+rebuilt every frame, the save file written on the frame thread, prefabs reloaded when unused, watcher errors dropped, drafts written on the
+UI thread, case-only renames, deep prefab instancing, level assets never freed, failed loads leaving assets, a transient child saved, long
+sounds decoded whole, a walker searching the whole grid for an unreachable target, deep rigs and cycles, zero quaternions, gamepads held
+after focus loss, unbounded scroll state, case clashes in packs, Tiled maps loaded wrong, unchecked arguments and angles, renderers on a
+shared device, a failed recovery, unpresented frames, hung timeouts, Discord retries, devtools readers, TAA history and shadow cubes across
+levels, mesh edits of another size, non-atomic migrate, CLI usage errors, step of MCP, stale build folders, the hand-written game.toml
+parser; the signature check is documented as manual.
 
 ## Renderer
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
 | RENDER-01 | L | spark-render/src/assets.rs (build_mips) | mips are still built at load on the frame thread (now from 8-bit levels on all cores, no float copy, about 5x faster); a very large texture still stalls the load. (run) | build mips at import, or on the GPU. |
-| RENDER-02 | M | spark-render/src/init.rs:40-54 + editor view.rs:148, viewport.rs:361 | every `Renderer::from_device` on egui's shared device replaces the single uncaptured-error and device-lost callbacks (egui_wgpu's own and those of earlier renderers) -> after a driver reset only the last renderer knows, the others go on with a dead device; no editor view ever recovers. (read) | callbacks only for own devices, share one flag for shared ones. |
-| RENDER-03 | L | spark-render/src/post.rs:24,186 + shaders.rs:45 | capture (F12) runs `draw_post` twice before one submit; second `prepare_taa` sees history.frame == frame and writes blend back to normal with `write_buffer`, which wins for BOTH passes -> on the first TAA frame the window pass mixes with an undefined/zero history. (read) | keep the params of the first call for the second one. |
-| RENDER-04 | L | spark-render/src/post.rs:147 + scene.rs:144 | TAA history and `prev_view_proj` survive scene replace, restart and camera cuts (only frame numbers are compared) -> one frame of motion-blur streak and ghost image. (read) | reset both on assets generation / `World::resets` change and on a large camera jump. |
 | RENDER-05 | L | spark-render/src/canvas.rs:95 | the 2D `scene` layer is not jittered but goes through TAA with the depth of the 3D behind it -> smeared sprites/text when the 3D camera moves. (suspicion) | TAA before the layer, or draw it after. |
-| RENDER-06 | L | spark-render/src/assets.rs:67 | an in-place mesh edit with another vertex count, or of a mesh that was empty at upload, is silently never uploaded (`filter(len ==)` / slot None). (read) | recreate the buffers. |
-| RENDER-07 | L | spark-render/src/lighting.rs:81 + scene.rs | `light_slots` are keyed by ObjectId only and survive restart / scene replace: the same id+position keeps `fresh` -> with light_shadow_updates > 0 the old level's shadow cube is shown for some frames. (read) | clear slots when the scene is replaced. |
-| RENDER-08 | L | spark-render/src/renderer.rs:263 | `recover()` clears `device_lost` and takes the surface before anything can fail; after one failed attempt the renderer is headless and reports healthy. (read) | restore on error, retry a few times with delay (adapter is often not ready right after a TDR). |
-
-## Core (second pass)
-
-| Id | | Where | What | Fix |
-|---|---|---|---|---|
-| CORE-22 | L | spark-core/src/model.rs:192-457 | a model that fails half-way (bad later mesh / buffer) leaves the textures and meshes it already added in `Assets` (and then on the GPU); hot reload of a broken file repeats it. (read) | collect first, add at the end. |
-| CORE-23 | L | spark-core/src/model.rs:160 | `node_matrix` silently stops after 128 parents -> wrong matrices for deeper rigs; same walk hides cycles. (read) | compute in order from roots, reject cycles on load. |
-| CORE-24 | L | spark-core/src/model.rs:118,389 | zero quaternions from a file are normalized with `normalize()` -> NaN transforms that spread to bounds and culling. (read) | `normalize_or(IDENTITY)`. |
-| CORE-25 | L | spark-core/src/doc.rs:745 | `node_doc` loads textures, shaders and meshes into `world.assets` before validation ends; a scene with an error in its last node leaves everything loaded. (read) | validate all components first. |
-| CORE-26 | L | spark-core/src/doc.rs:647 | `transient` is checked for root objects only; a transient child of a saved object is written to the scene file. (suspicion) | skip transient while walking children. |
-| CORE-27 | L | spark-core/src/command.rs:782 | `resolve_mesh` searches all meshes linearly per spawned node (asset handles do not match after load) -> quadratic scene load with many distinct meshes. (read) | index by source. |
-| CORE-28 | L | spark-core/src/vfs.rs:76,92 | pack names are case-folded: `A.png` and `a.png` (Linux) overwrite each other silently at run time; a file above 1 GiB is packed by `spark build` but every read says "damaged". (read) | check both in PackWriter/dist and fail the build. |
-
-## Scenes
-
-| Id | | Where | What | Fix |
-|---|---|---|---|---|
-
-## Command line, projects
-
-| Id | | Where | What | Fix |
-|---|---|---|---|---|
-| CLI-06 | L | spark-cli/src/migrate.rs:147 | files are rewritten with plain `fs::write` (not temp + rename as scene_apply does) -> a crash / full disk truncates a scene. (read) | share the atomic writer. |
-| CLI-07 | L | spark-cli/src/test.rs:59-97, check.rs:87 | usage errors with `--json` print only to stderr and no JSON object, against the contract in util.rs:3; `spark update` usage errors exit 1 instead of 2. (read) | `json_error`. |
-| CLI-08 | L | spark-cli/src/test.rs:80 | a mistyped game path silently becomes a test filter for the game in the current folder. (read) | error when the first argument looks like a path. |
-| CLI-09 | L | spark-cli/src/visual.rs:112,244,297 | `--frames abc` (inspect), `--tolerance x`, `--max-bad x` silently use the default; extra/unknown arguments of screenshot / inspect / bench are ignored. (read) | usage errors. |
-| CLI-10 | L | spark-cli/src/mcp_scene.rs:502-516 | `step` with many frames answers after the first stats message, while the steps are still running; a following scene_read sees an intermediate state. (read) | wait until `frame` grew by `frames`. |
-| CLI-11 | L | spark-cli/src/dist.rs:152 | the running old exe can be renamed into the stage on Windows but not deleted -> `.spark-build-PID-N` folders with old exes stay in dist; nothing ever cleans them. (read) | remove stale stages at the start of a build. |
-| CLI-12 | L | spark-project/src/manifest.rs:86-130 | hand-written parser: [sections] are ignored silently, a multi-line list is an error, a comma inside a quoted list item splits it, and width/height have no upper limit (1e300 -> 4294967295 -> no window). (read) | use the toml crate (already a dependency of the workspace) and clamp. |
 
 ## Editor
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
 | EDITOR-07 | M | spark-editor/src/workspace/viewport.rs:279,454 | in Edit mode every relevant file change rebuilds the whole game on the UI thread (assets, main.luau start(), one frame; script limit 3 s, asset loading has none) -> the editor freezes on each save of a heavy game, and game start() side effects (saves, files) run while only editing; if start() itself writes a listed file type into the project it rebuilds for ever. (read) | worker thread or explicit rebuild, sandboxed saves. |
-| EDITOR-08 | L | spark-editor/src/workspace/mod.rs:595-606 | any changed `.prefab` in the project reloads a clean scene document completely: undo history lost, with no check that the scene uses that prefab. (read) | reload only if it is in `instances`. |
-| EDITOR-09 | L | spark-editor/src/workspace/mod.rs:1442,1448 | "Discard" on switching scenes and "Reload from disk" do not remove the draft (DiscardAndCloseProject does) -> thrown-away changes are offered again at the next open. (read) | drafts.remove there. |
-| EDITOR-10 | L | spark-editor/src/workspace/mod.rs:371 | every 10 s each dirty document is written with fsync on the UI thread even when unchanged; the scene draft also re-reads prefabs from disk. (read) | revision check, worker thread. |
-| EDITOR-11 | L | spark-editor/src/workspace/watcher.rs:25 | watcher errors (`Err`, buffer overflow / rescan) are dropped silently -> missed changes stay missed. (read) | on error report everything as changed. |
-| EDITOR-12 | L | spark-editor/src/scene/document.rs:994-997 | `instantiate_prefab` ignores MAX_DEPTH and, if `set_parent` fails, leaves the new nodes in the world without an undo step. (read) | run as Spawn command with parent. |
-| EDITOR-13 | L | spark-editor/src/scene/document.rs:602 | `prefab_role` scans every member of every prefab instance for one node; per-row use is quadratic in big scenes. (suspicion) | reverse map. |
-| EDITOR-14 | L | spark-editor/src/workspace/mod.rs:1092 | a case-only rename on Windows is refused ("exists"). (read) | allow when both are the same file. |
-
-## CI and release
-
-| Id | | Where | What | Fix |
-|---|---|---|---|---|
-| CI-03 | L | .github/workflows/release.yml + install.* | SHA256SUMS is signed with minisign, but neither installer nor `spark update` verifies the signature. (read) | verify, or document it as manual only. |
 
 ## Hard-coded limits
 
@@ -130,14 +50,14 @@ rebuilt every frame, the save file written on the frame thread.
 |---|---|---|
 | Lights drawn | 64, of them 8 with shadows | the nearest are kept, silent |
 | Objects per draw | 64 | more draws, silent (by design) |
-| Collision layers | 32 | one warning |
+| Collision layers | 32 | error |
 | Particles per emitter | 20,000 (`max` 1000 by default) | births are skipped, silent |
 | Navigation cells | 1,000,000 | error |
-| Glyph atlas | 1024 x 1024 | rebuilt each frame, debug log (CORE-08) |
+| Glyph atlas | grows to the GPU limit | then rebuilt, debug log |
 | Image side | 16,384 | error |
 | Luau memory / callback time | 1 GiB / 5 s | error |
 | Values in one `save.set` | 100,000 | error |
-| Decoded sounds | 256 | the whole cache is dropped, silent |
+| Decoded sounds | 256; files over 512 KiB are streamed | the whole cache is dropped, silent |
 | Hierarchy depth in files and commands | 256 | error; scripts can build deeper (SCENE / CORE rows above) |
 | Character controller | step 0.35 m, slope 50 degrees, snap 0.25 m | fixed, not settable |
 | Occlusion by walls | 30 % | fixed |
@@ -148,8 +68,8 @@ rebuilt every frame, the save file written on the frame thread.
 
 - GPU tests pass silently without a GPU (they print "skipping"); nothing says how many ran.
 - Interactive editor code (panels, gizmo, dialogs) has hardly any tests; nothing opens a window.
-- Audio is never heard by a test; `spark-audio` has none of its own.
+- Audio is never heard by a test; `spark-audio` tests only which files are streamed.
 - The drift tests compare names, not option keys and argument types.
-- A missing snapshot passes (see the CLI rows); examples have no scenario tests.
+- Examples have no scenario tests.
 - Fuzz targets exist and were never run.
 - CI on GitHub does not start at present (billing).

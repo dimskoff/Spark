@@ -157,6 +157,8 @@ pub struct SceneDocument {
     /// A texture, model or shader the view shows changed on disk while the document had edits: it is reloaded once
     /// it has none (after a save).
     pub stale_assets: bool,
+    /// Members of prefab instances -> their root, for the revision it was built at ([`SceneDocument::prefab_role`]).
+    member_of: std::cell::RefCell<(Option<u64>, HashMap<NodeId, NodeId>)>,
     selection: Vec<NodeId>,
     /// Every prefab instance this document has seen, by root id: an undo that brings an instance back finds its
     /// registration here (the world forgets instances whose root is gone).
@@ -191,6 +193,7 @@ impl SceneDocument {
             disk: None,
             conflict: false,
             stale_assets: false,
+            member_of: Default::default(),
             selection: Vec::new(),
             instances: HashMap::new(),
             revision: 0,
@@ -329,7 +332,12 @@ impl SceneDocument {
     /// texture, model or shader does, because the world keeps what it loaded by path.
     pub fn disk_change(&mut self, changes: &std::collections::HashSet<PathBuf>) -> DiskChange {
         let own = changes.iter().any(|c| c == &self.path);
-        let prefab = changes.iter().any(|c| c != &self.path && c.extension().is_some_and(|e| e.eq_ignore_ascii_case("prefab")));
+        // Only a prefab this scene has (or had, for undo) instances of.
+        let prefab = changes.iter().any(|c| {
+            c != &self.path
+                && c.extension().is_some_and(|e| e.eq_ignore_ascii_case("prefab"))
+                && self.instances.values().any(|i| self.root.join(&i.path).as_path() == c.as_path())
+        });
         let assets = changes.iter().any(|c| self.uses_file(c));
         if self.stale_assets && !self.is_dirty() {
             // Saved since an asset changed: now the view can follow it.
@@ -657,11 +665,18 @@ impl SceneDocument {
         if let Some(inst) = self.world.prefab_instance(id) {
             return Some(PrefabRole::Root(inst.path.clone()));
         }
-        self.world
-            .prefab_instances()
-            .into_iter()
-            .find(|(_, inst)| inst.members.iter().any(|(_, world_id)| world_id == id))
-            .map(|(root, _)| PrefabRole::Member(root.clone()))
+        // Member -> instance root, built once per revision (panels ask for every row).
+        let mut cache = self.member_of.borrow_mut();
+        if cache.0 != Some(self.revision) {
+            let mut map = HashMap::new();
+            for (root, inst) in self.world.prefab_instances() {
+                for (_, world_id) in &inst.members {
+                    map.entry(world_id.clone()).or_insert_with(|| root.clone());
+                }
+            }
+            *cache = (Some(self.revision), map);
+        }
+        cache.1.get(id).map(|root| PrefabRole::Member(root.clone()))
     }
 
     /// A name no node of the scene has yet: `base`, else `base 2`, `base 3`, ...
@@ -1040,15 +1055,14 @@ impl SceneDocument {
             let world = &self.world;
             expand(&file, &mut loader, &|c| world.find_node(c).is_some()).map_err(|e| e.to_string())?
         };
+        // Expanded at the root, captured, and taken out again: the instance then goes in as one `Spawn` under its
+        // parent, which checks the depth and is all-or-nothing like every other edit.
         let done = instantiate(&expanded, &mut self.world).map_err(|e| e.to_string())?;
         let Some(oid) = self.world.find_node(&id) else {
+            let _ = self.world.apply(&done.undo);
             return Err(format!("prefab '{prefab}': the instance was not created"));
         };
-        // Position and parent are set before the step is recorded, so the recorded spawn already has them.
         self.world.scene[oid].transform.position = position;
-        if let Some(p) = parent_oid {
-            self.world.scene.set_parent(oid, Some(p)).map_err(|e| e.to_string())?;
-        }
         if self.world.scene[oid].name.is_empty() {
             let stem = Path::new(prefab).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Prefab".into());
             self.world.scene[oid].name = stem;
@@ -1056,16 +1070,17 @@ impl SceneDocument {
         let unique = self.unique_name_except(&self.world.scene[oid].name.clone(), oid);
         self.world.scene[oid].name = unique;
         let subtree = self.world.capture(oid);
-        let mut changed = Vec::new();
-        collect_ids(&subtree, &mut changed);
-        let forward = Command::Spawn { subtree: SceneDoc::new(subtree), parent: parent.cloned(), index: None };
-        self.history.seal();
-        self.history.record(forward.clone(), engine::Applied { inverse: Command::Delete { node: id.clone() }, changed, resolved: None });
-        self.history.seal();
-        self.applied.push(forward);
-        self.warnings.extend(done.warnings);
+        // The registration of the instance is kept by the document; the spawn below brings it back.
         self.remember_instances();
-        self.after_change();
+        self.world.apply(&done.undo).map_err(|e| e.to_string())?;
+        if let Some(p) = parent_oid
+            && !self.world.scene.contains(p)
+        {
+            return Err(format!("prefab '{prefab}': the parent is gone"));
+        }
+        self.apply(Command::Spawn { subtree: SceneDoc::new(subtree), parent: parent.cloned(), index: None })
+            .map_err(|e| format!("prefab '{prefab}': {e}"))?;
+        self.warnings.extend(done.warnings);
         self.selection = vec![id.clone()];
         Ok(id)
     }
@@ -1422,6 +1437,43 @@ mod tests {
                 .instantiate_prefab("prefabs/door.prefab", None, Vec3::ZERO)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_prefab_too_deep_for_the_scene_is_refused_and_leaves_nothing() {
+        let game = Game::new(&[("prefabs/door.prefab", DOOR)]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("level.scene"));
+        let mut parent = doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
+        for _ in 1..engine::doc::MAX_DEPTH - 1 {
+            parent = doc.create(&NewNode::Empty, Some(&parent), Vec3::ZERO).unwrap();
+        }
+        let (nodes, can_undo) = (doc.node_count(), doc.history.undo_steps().len());
+        // The door has two levels: under a node at depth 255 it would reach 257.
+        let e = doc.instantiate_prefab("prefabs/door.prefab", Some(&parent), Vec3::ZERO).unwrap_err();
+        assert!(e.contains("nested more than"), "{e}");
+        assert_eq!((doc.node_count(), doc.history.undo_steps().len()), (nodes, can_undo));
+        // One level higher it fits, as one undo step.
+        let up = doc.parent(&parent).unwrap();
+        let door = doc.instantiate_prefab("prefabs/door.prefab", Some(&up), Vec3::ZERO).unwrap();
+        assert_eq!(doc.prefab_role(&door), Some(PrefabRole::Root("prefabs/door.prefab".into())));
+        assert_eq!(doc.prefab_role(&doc.children(&door)[0]), Some(PrefabRole::Member(door.clone())));
+        doc.undo().unwrap();
+        assert_eq!(doc.node_count(), nodes);
+        doc.redo().unwrap();
+        assert_eq!(doc.prefab_role(&door), Some(PrefabRole::Root("prefabs/door.prefab".into())));
+    }
+
+    #[test]
+    fn only_a_prefab_the_scene_uses_reloads_it() {
+        let game = Game::new(&[("prefabs/door.prefab", DOOR), ("prefabs/lamp.prefab", DOOR)]);
+        let path = game.path("level.scene");
+        let mut doc = SceneDocument::new_scene(&game.0, &path);
+        doc.instantiate_prefab("prefabs/door.prefab", None, Vec3::ZERO).unwrap();
+        doc.save().unwrap();
+        let lamp: std::collections::HashSet<PathBuf> = [game.0.join("prefabs").join("lamp.prefab")].into();
+        let door: std::collections::HashSet<PathBuf> = [game.0.join("prefabs").join("door.prefab")].into();
+        assert_eq!(doc.disk_change(&lamp), DiskChange::Nothing, "the scene has no lamp: its undo history stays");
+        assert_eq!(doc.disk_change(&door), DiskChange::Reload);
     }
 
     #[test]

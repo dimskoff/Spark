@@ -18,25 +18,25 @@ impl UserData for LuaSound {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("stop", |lua, this, ONum(fade): ONum| {
             with(lua, |w| {
-                w.audio.stop(this.0, fade.unwrap_or(0.0));
+                w.audio.stop(this.0, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("set_volume", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
             with(lua, |w| {
-                w.audio.set_volume(this.0, v, fade.unwrap_or(0.0));
+                w.audio.set_volume(this.0, non_negative(v, "sound:set_volume")?, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("set_pitch", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
             with(lua, |w| {
-                w.audio.set_pitch(this.0, v, fade.unwrap_or(0.0));
+                w.audio.set_pitch(this.0, positive(v, "sound:set_pitch")?, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("set_pan", |lua, this, Num(v): Num| {
             with(lua, |w| {
-                w.audio.set_pan(this.0, v);
+                w.audio.set_pan(this.0, pan(v, "sound:set_pan")?);
                 Ok(())
             })
         });
@@ -64,7 +64,7 @@ impl UserData for LuaBus {
         f.add_field_method_get("volume", |lua, this| with(lua, |w| Ok(w.audio.bus_volume(this.0))));
         f.add_field_method_set("volume", |lua, this, Num(v): Num| {
             with(lua, |w| {
-                w.audio.set_bus_volume(this.0, v, 0.0);
+                w.audio.set_bus_volume(this.0, non_negative(v, "bus.volume")?, 0.0);
                 Ok(())
             })
         });
@@ -92,31 +92,31 @@ impl UserData for LuaBus {
                 }
             }
             with(lua, |w| {
-                w.audio.set_bus_effects(this.0, e, fade.unwrap_or(0.0));
+                w.audio.set_bus_effects(this.0, e, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("set_volume", |lua, this, (Num(v), ONum(fade)): (Num, ONum)| {
             with(lua, |w| {
-                w.audio.set_bus_volume(this.0, v, fade.unwrap_or(0.0));
+                w.audio.set_bus_volume(this.0, non_negative(v, "bus:set_volume")?, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("stop", |lua, this, ONum(fade): ONum| {
             with(lua, |w| {
-                w.audio.stop_bus(this.0, fade.unwrap_or(0.0));
+                w.audio.stop_bus(this.0, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("pause", |lua, this, ONum(fade): ONum| {
             with(lua, |w| {
-                w.audio.pause_bus(this.0, true, fade.unwrap_or(0.0));
+                w.audio.pause_bus(this.0, true, fade_of(fade)?);
                 Ok(())
             })
         });
         m.add_method("resume", |lua, this, ONum(fade): ONum| {
             with(lua, |w| {
-                w.audio.pause_bus(this.0, false, fade.unwrap_or(0.0));
+                w.audio.pause_bus(this.0, false, fade_of(fade)?);
                 Ok(())
             })
         });
@@ -133,10 +133,29 @@ fn bus_of(lua: &Lua, v: &Value, what: &str) -> LuaResult<BusId> {
             if name.is_empty() {
                 return Err(rt(format!("{what}: bus name is empty")));
             }
-            with(lua, |w| Ok(w.audio.bus(&name)))
+            with(lua, |w| {
+                // A name one letter away from a bus that exists is a typo, not a new bus that nobody listens to.
+                let names: Vec<String> = w.audio.bus_names().iter().map(|n| n.to_string()).collect();
+                if !names.contains(&name)
+                    && let Some(near) = spark_core::names::closest(&name, names.iter().map(String::as_str))
+                {
+                    return Err(rt(format!("{what}: no bus '{name}' (did you mean '{near}'?); buses: {}", names.join(", "))));
+                }
+                Ok(w.audio.bus(&name))
+            })
         }
         _ => Err(rt(format!("{what}: expected a bus name like \"music\" or sound.bus(...)"))),
     }
+}
+
+/// A fade time: missing is none, negative is an error.
+fn fade_of(fade: Option<f32>) -> LuaResult<f32> {
+    non_negative(fade.unwrap_or(0.0), "fade")
+}
+
+/// Stereo position: -1 (left) .. 1 (right).
+fn pan(v: f32, what: &str) -> LuaResult<f32> {
+    if (-1.0..=1.0).contains(&v) { Ok(v) } else { Err(rt(format!("{what}: pan is -1 (left) .. 1 (right), got {v}"))) }
 }
 
 const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, occlusion, bus";
@@ -162,13 +181,13 @@ fn params(lua: &Lua, opts: Option<Table>) -> LuaResult<(PlayParams, Spatial)> {
         let (k, v) = pair?;
         let what = format!("sound.play option '{k}'");
         match k.as_str() {
-            "volume" => p.volume = to_num(&v, &what)?,
-            "pitch" => p.pitch = to_num(&v, &what)?,
-            "pan" => p.pan = to_num(&v, &what)?,
+            "volume" => p.volume = non_negative(to_num(&v, &what)?, &what)?,
+            "pitch" => p.pitch = positive(to_num(&v, &what)?, &what)?,
+            "pan" => p.pan = pan(to_num(&v, &what)?, &what)?,
             "loop" => p.looped = to_bool(&v, &what)?,
-            "fade_in" => p.fade_in = to_num(&v, &what)?,
+            "fade_in" => p.fade_in = non_negative(to_num(&v, &what)?, &what)?,
             "at" => s.at = Some(to_source(&v, &what)?),
-            "range" => s.range = to_num(&v, &what)?.max(0.1),
+            "range" => s.range = positive(to_num(&v, &what)?, &what)?,
             "occlusion" => s.occlusion = to_bool(&v, &what)?,
             "bus" => p.bus = Some(bus_of(lua, &v, &what)?),
             _ => return Err(rt(format!("unknown {what} (allowed: {PLAY_KEYS})"))),
@@ -210,7 +229,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "stop_all",
         lua.create_function(|lua, ONum(fade): ONum| {
             with(lua, |w| {
-                w.audio.stop_all(fade.unwrap_or(0.0));
+                w.audio.stop_all(fade_of(fade)?);
                 Ok(())
             })
         })?,
@@ -236,7 +255,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "__newindex",
         lua.create_function(|lua, (_, k, v): (Table, String, Value)| match k.as_str() {
             "volume" => {
-                let v = to_num(&v, "sound.volume")?;
+                let v = non_negative(to_num(&v, "sound.volume")?, "sound.volume")?;
                 with(lua, |w| {
                     w.audio.set_master_volume(v);
                     Ok(())

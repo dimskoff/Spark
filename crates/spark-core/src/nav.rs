@@ -56,6 +56,9 @@ pub struct NavGrid {
     size: (usize, usize),
     /// Heights of every column, lowest first.
     columns: Vec<Vec<f32>>,
+    /// The connected part ("island") of every place, same shape as `columns`; made on the first path search. A target on
+    /// another island is refused at once instead of searching the whole island of the start.
+    islands: std::sync::OnceLock<Vec<Vec<u32>>>,
 }
 
 /// A place: column x, z and floor.
@@ -146,6 +149,9 @@ impl NavGrid {
     /// on the grid when `to` itself is walkable within two meters.
     pub fn path(&self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
         let (a, b) = (self.spot(from, 2.0)?, self.spot(to, 2.0)?);
+        if self.island(a) != self.island(b) {
+            return None;
+        }
         let goal = self.at(b);
         let mut cost: HashMap<Spot, f32> = HashMap::from([(a, 0.0)]);
         let mut came: HashMap<Spot, Spot> = HashMap::new();
@@ -194,6 +200,49 @@ impl NavGrid {
             out.push(Vec3::new(to.x, goal.y, to.z));
         }
         Some(out)
+    }
+
+    fn island(&self, s: Spot) -> u32 {
+        let islands = self.islands.get_or_init(|| self.find_islands());
+        islands[s.1 * self.size.0 + s.0][s.2]
+    }
+
+    /// Labels every place with its connected part. A diagonal move may be allowed one way and not the other (corners are
+    /// checked from the side one starts on), so parts join over a move in either direction: places with different
+    /// labels can never reach each other, which is all `path` needs.
+    fn find_islands(&self) -> Vec<Vec<u32>> {
+        // Union-find over every place, numbered column by column.
+        let mut first = Vec::with_capacity(self.columns.len() + 1);
+        let mut n = 0u32;
+        for c in &self.columns {
+            first.push(n);
+            n += c.len() as u32;
+        }
+        let index = |s: Spot| first[s.1 * self.size.0 + s.0] + s.2 as u32;
+        let mut parent: Vec<u32> = (0..n).collect();
+        fn root(parent: &mut [u32], mut i: u32) -> u32 {
+            while parent[i as usize] != i {
+                parent[i as usize] = parent[parent[i as usize] as usize];
+                i = parent[i as usize];
+            }
+            i
+        }
+        for z in 0..self.size.1 {
+            for x in 0..self.size.0 {
+                for f in 0..self.column(x, z).len() {
+                    let s = (x, z, f);
+                    for d in AROUND {
+                        if let Some(m) = self.next(s, d) {
+                            let (a, b) = (root(&mut parent, index(s)), root(&mut parent, index(m)));
+                            if a != b {
+                                parent[a.max(b) as usize] = a.min(b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.columns.iter().enumerate().map(|(ci, c)| (0..c.len()).map(|f| root(&mut parent, first[ci] + f as u32)).collect()).collect()
     }
 
     /// One can walk straight from one spot to another.
@@ -264,7 +313,7 @@ pub fn bake(world: &mut World, spec: &NavSpec) -> Result<NavGrid, String> {
             columns.push(floors);
         }
     }
-    Ok(NavGrid { min: spec.min, cell: spec.cell, step: spec.step, size, columns })
+    Ok(NavGrid { min: spec.min, cell: spec.cell, step: spec.step, size, columns, islands: Default::default() })
 }
 
 /// An object that walks.
@@ -280,6 +329,8 @@ pub struct Agent {
     next: usize,
     target: Vec3,
     stuck: f32,
+    /// Seconds without progress before the next search for another way (grows while none helps).
+    patience: f32,
     arrived: bool,
 }
 
@@ -320,7 +371,10 @@ pub fn go(world: &mut World, id: ObjectId, target: Vec3, speed: f32, radius: f32
     let from = feet(world, id);
     match world.nav.grid.path(from, target) {
         Some(path) => {
-            world.nav.agents.insert(id, Agent { speed, radius, stop, turn, path, next: 0, target, stuck: 0.0, arrived: false });
+            world
+                .nav
+                .agents
+                .insert(id, Agent { speed, radius, stop, turn, path, next: 0, target, stuck: 0.0, patience: 1.0, arrived: false });
             true
         }
         None => {
@@ -354,6 +408,7 @@ pub fn update(world: &mut World, dt: f32) {
     let mut agents = std::mem::take(&mut world.nav.agents);
     agents.retain(|id, _| world.scene.contains(*id));
     let places: Vec<(ObjectId, Vec3, f32)> = agents.iter().map(|(id, a)| (*id, feet(world, *id), a.radius)).collect();
+    let near = Near::new(&places);
     for (i, (id, a)) in agents.iter_mut().enumerate() {
         let here = places[i].1;
         while let Some(corner) = a.path.get(a.next) {
@@ -372,7 +427,7 @@ pub fn update(world: &mut World, dt: f32) {
         let to = Vec3::new(corner.x - here.x, 0.0, corner.z - here.z);
         let mut dir = to.normalize_or_zero();
         // Away from other agents that are too near.
-        for (other, p, r) in &places {
+        for (other, p, r) in near.around(here).into_iter().map(|j| &places[j]) {
             let off = Vec3::new(here.x - p.x, 0.0, here.z - p.z);
             let (d, room) = (off.length(), a.radius + r);
             if other != id && d < room && (here.y - p.y).abs() < 2.0 {
@@ -401,16 +456,25 @@ pub fn update(world: &mut World, dt: f32) {
         };
         world.scene.translate_world(*id, moved);
         if a.turn && wish.length_squared() > 1e-8 {
+            // The way is in world space; the rotation of an object is in its parent's.
             let look = Quat::from_rotation_arc(Vec3::NEG_Z, wish.normalize());
+            let parent = world.scene.get(*id).and_then(|o| o.parent()).map_or(Quat::IDENTITY, |p| world.scene.world_parts(p).1);
+            let local = (parent.inverse() * look).normalize();
             if let Some(o) = world.scene.get_mut(*id) {
                 let k = (10.0 * dt).min(1.0);
-                o.transform.rotation = o.transform.rotation.slerp(look, k).normalize();
+                o.transform.rotation = o.transform.rotation.slerp(local, k).normalize();
             }
         }
-        // Not getting anywhere: look for another way.
-        a.stuck = if moved.length() < wish.length() * 0.2 { a.stuck + dt } else { 0.0 };
-        if a.stuck > 1.0 {
+        // Not getting anywhere: look for another way, less and less often while none helps (1, 2, 4, 8 s).
+        if moved.length() < wish.length() * 0.2 {
+            a.stuck += dt;
+        } else {
             a.stuck = 0.0;
+            a.patience = 1.0;
+        }
+        if a.stuck > a.patience {
+            a.stuck = 0.0;
+            a.patience = (a.patience * 2.0).min(8.0);
             if let Some(path) = world.nav.grid.path(here, a.target) {
                 a.path = path;
                 a.next = 0;
@@ -418,6 +482,41 @@ pub fn update(world: &mut World, dt: f32) {
         }
     }
     world.nav.agents = agents;
+}
+
+/// Agents near each other, found through a grid of buckets (not every agent against every other one).
+struct Near {
+    size: f32,
+    buckets: HashMap<(i32, i32), Vec<usize>>,
+}
+
+impl Near {
+    fn new(places: &[(ObjectId, Vec3, f32)]) -> Self {
+        // A bucket is as wide as the largest pair of radii: every pair that touches is in neighbouring buckets.
+        let size = places.iter().map(|p| p.2).fold(0.0f32, f32::max).max(0.05) * 2.0;
+        let mut buckets: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (i, (_, p, _)) in places.iter().enumerate() {
+            buckets.entry(Self::key(size, *p)).or_default().push(i);
+        }
+        Self { size, buckets }
+    }
+
+    fn key(size: f32, p: Vec3) -> (i32, i32) {
+        ((p.x / size).floor() as i32, (p.z / size).floor() as i32)
+    }
+
+    /// Indices of the agents in the 3 x 3 buckets around `p`, in order.
+    fn around(&self, p: Vec3) -> Vec<usize> {
+        let (x, z) = Self::key(self.size, p);
+        let mut out: Vec<usize> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (x + dx, z + dz)))
+            .filter_map(|k| self.buckets.get(&k))
+            .flatten()
+            .copied()
+            .collect();
+        out.sort_unstable();
+        out
+    }
 }
 
 #[cfg(test)]
@@ -431,7 +530,7 @@ mod tests {
             .flat_map(|r| r.chars())
             .map(|c| if c == '#' { vec![] } else { vec![c.to_digit(10).unwrap_or(0) as f32 * 0.5] })
             .collect();
-        NavGrid { min: Vec3::ZERO, cell: 1.0, step: 0.5, size: (rows[0].len(), rows.len()), columns }
+        NavGrid { min: Vec3::ZERO, cell: 1.0, step: 0.5, size: (rows[0].len(), rows.len()), columns, islands: Default::default() }
     }
 
     fn p(x: f32, z: f32) -> Vec3 {
@@ -480,5 +579,41 @@ mod tests {
         w.scene.destroy(b);
         update(&mut w, 0.1);
         assert!(w.nav.agent(b).is_none());
+    }
+
+    #[test]
+    fn an_unreachable_target_is_refused_without_searching_the_level() {
+        // 400 x 400 places split by a wall: every search from the left to the right half would visit 80,000 places.
+        let row = format!("{}#{}", ".".repeat(200), ".".repeat(199));
+        let rows: Vec<&str> = (0..400).map(|_| row.as_str()).collect();
+        let g = grid(&rows);
+        assert!(g.path(p(0.5, 0.5), p(399.5, 399.5)).is_none());
+        let t = std::time::Instant::now();
+        for i in 0..200 {
+            assert!(g.path(p(0.5, i as f32 + 0.5), p(399.5, 399.5)).is_none());
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "200 refusals took {:?}", t.elapsed());
+        // A one-way diagonal does not split an island.
+        let corner = grid(&[".#", ".."]);
+        assert!(corner.path(p(1.5, 1.5), p(0.5, 0.5)).is_some() && corner.path(p(0.5, 0.5), p(1.5, 1.5)).is_some());
+    }
+
+    #[test]
+    fn a_walker_with_a_turned_parent_faces_where_it_goes() {
+        let mut w = World::new();
+        w.nav.grid = grid(&["..........", ".........."]);
+        let parent = w.spawn_empty();
+        w.scene[parent].transform.rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let a = w.spawn_empty();
+        w.scene.set_parent(a, Some(parent)).unwrap();
+        let at = w.scene.world_position(a);
+        w.scene.translate_world(a, p(0.5, 0.5) - at);
+        assert!(go(&mut w, a, p(9.5, 0.5), 2.0, 0.3, 0.1, true));
+        for _ in 0..60 {
+            update(&mut w, 1.0 / 60.0);
+        }
+        // Forward (-Z of the object) in the world is +X, the way it walks.
+        let forward = w.scene.world_parts(a).1 * Vec3::NEG_Z;
+        assert!(forward.x > 0.95, "{forward}");
     }
 }

@@ -876,7 +876,7 @@ declare ui: {
 declare Tilemap: {
     new: (opts: {
         texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?,
-        data: { number }?, layers: { [string]: { number } }?,
+        data: { number }?, layers: { { name: string, data: { number } } }?,
     }) -> Tilemap,
     -- a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)
     load: (path: string) -> Tilemap,

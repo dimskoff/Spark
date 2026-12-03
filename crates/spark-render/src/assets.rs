@@ -37,39 +37,30 @@ impl Renderer {
                 continue;
             }
             self.uploads += 1;
-            let gpu = (!data.vertices.is_empty() && !data.indices.is_empty()).then(|| GpuMesh {
-                vertices: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("spark vertices"),
-                    contents: bytemuck::cast_slice(&data.vertices),
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                }),
-                indices: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("spark indices"),
-                    contents: bytemuck::cast_slice(&data.indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                }),
-                index_count: data.indices.len() as u32,
-                vertex_count: data.vertices.len(),
-                version: assets.mesh_version(MeshId(self.meshes.len() as u32)),
-            });
+            let gpu = upload_mesh(&self.device, data, assets.mesh_version(MeshId(self.meshes.len() as u32)));
             self.meshes.push(gpu);
         }
-        // Meshes edited in place (skinned models): rewrite their vertex buffers.
+        // Meshes edited in place (skinned models, procedural edits): rewrite their buffers, or make new ones when the
+        // size changed or the mesh was empty at upload.
         if assets.mesh_edits() != self.mesh_edits {
             self.mesh_edits = assets.mesh_edits();
             for (i, slot) in self.meshes.iter_mut().enumerate() {
-                let Some(gpu) = slot else { continue };
-                let version = assets.mesh_version(MeshId(i as u32));
-                if gpu.version == version {
+                let id = MeshId(i as u32);
+                let version = assets.mesh_version(id);
+                if slot.as_ref().is_some_and(|g| g.version == version) {
                     continue;
                 }
-                if assets.mesh(MeshId(i as u32)).is_none_or(|d| d.vertices.is_empty()) {
-                    *slot = None; // freed
+                let Some(data) = assets.mesh(id).filter(|d| !d.vertices.is_empty() && !d.indices.is_empty()) else {
+                    *slot = None; // freed or emptied
                     continue;
-                }
-                gpu.version = version;
-                if let Some(data) = assets.mesh(MeshId(i as u32)).filter(|d| d.vertices.len() == gpu.vertex_count) {
-                    self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
+                };
+                match slot {
+                    Some(gpu) if gpu.vertex_count == data.vertices.len() && gpu.index_count as usize == data.indices.len() => {
+                        gpu.version = version;
+                        self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
+                        self.queue.write_buffer(&gpu.indices, 0, bytemuck::cast_slice(&data.indices));
+                    }
+                    _ => *slot = upload_mesh(&self.device, data, version),
                 }
             }
         }
@@ -400,6 +391,25 @@ fn downsample_rows(src: &[u8], (w, h): (usize, usize), dst: &mut [u8], nw: usize
             o[3] = (acc[3] / 4.0 * 255.0 + 0.5).min(255.0) as u8;
         }
     }
+}
+
+/// GPU buffers of a mesh; `None` for an empty one.
+fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version: u64) -> Option<GpuMesh> {
+    (!data.vertices.is_empty() && !data.indices.is_empty()).then(|| GpuMesh {
+        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("spark vertices"),
+            contents: bytemuck::cast_slice(&data.vertices),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        }),
+        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("spark indices"),
+            contents: bytemuck::cast_slice(&data.indices),
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        }),
+        index_count: data.indices.len() as u32,
+        vertex_count: data.vertices.len(),
+        version,
+    })
 }
 
 #[cfg(test)]

@@ -4165,6 +4165,7 @@ name = "spark-project"
 version = "0.1.0"
 dependencies = [
  "spark-core",
+ "toml",
 ]
 
 [[package]]

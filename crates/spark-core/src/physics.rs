@@ -453,6 +453,46 @@ impl Physics {
     }
 }
 
+/// Most collision layers: one bit each in the backend's groups.
+pub const MAX_LAYERS: usize = 32;
+
+/// The collision layers of the world: `"default"`, those of bodies, and those named by `layers_collide`.
+pub fn collision_layers(world: &crate::World) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = ["default".to_string()].into();
+    for (_, o) in world.scene.iter() {
+        if let Some(b) = &o.body {
+            out.insert(layer_name(&b.layer).to_string());
+        }
+    }
+    for (a, b) in world.physics.ignored_layers() {
+        out.insert(a.clone());
+        out.insert(b.clone());
+    }
+    out
+}
+
+/// A query may only name layers that exist: a misspelled one would find nothing, silently.
+pub fn check_query_layers(world: &crate::World, names: &[String]) -> Result<(), String> {
+    let known = collision_layers(world);
+    for n in names {
+        if !known.contains(layer_name(n)) {
+            let list: Vec<&str> = known.iter().map(String::as_str).collect();
+            let hint = crate::names::closest(n, list.iter().copied()).map(|c| format!(" (did you mean '{c}'?)")).unwrap_or_default();
+            return Err(format!("no body is on layer '{n}'{hint}; layers: {}", list.join(", ")));
+        }
+    }
+    Ok(())
+}
+
+/// A body may go on `layer` unless it would be layer 33 (the backend has 32 bits).
+pub fn check_new_layer(world: &crate::World, layer: &str) -> Result<(), String> {
+    let known = collision_layers(world);
+    if known.contains(layer_name(layer)) || known.len() < MAX_LAYERS {
+        return Ok(());
+    }
+    Err(format!("layer '{layer}' would be the {}th collision layer; the most is {MAX_LAYERS}", known.len() + 1))
+}
+
 /// The name of a layer (empty = `"default"`).
 pub fn layer_name(layer: &str) -> &str {
     if layer.is_empty() { "default" } else { layer }

@@ -181,11 +181,29 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[2]) },
                 ],
             });
-            self.taa = Some(TaaHistory { size, texture, resources, frame: None });
+            self.taa = Some(TaaHistory { size, texture, resources, frame: None, decided: None });
         }
-        let last = self.taa.as_ref().and_then(|h| h.frame);
-        if !last.is_some_and(|l| l == frame || l + 1 == frame) {
+        let h = self.taa.as_mut().expect("made above");
+        let usable = match h.decided {
+            Some((f, usable)) if f == frame => usable,
+            _ => {
+                let usable = h.frame.is_some_and(|l| l == frame || l + 1 == frame);
+                h.decided = Some((frame, usable));
+                usable
+            }
+        };
+        if !usable {
             *params = vec![("blend", vec![1.0])];
         }
+    }
+
+    /// Forgets the temporal history (TAA image and the previous camera): after a level change, a restart or a camera
+    /// cut the last frame shows something else, and mixing it in leaves a ghost image and a motion streak.
+    pub(crate) fn forget_history(&mut self) {
+        if let Some(h) = &mut self.taa {
+            h.frame = None;
+            h.decided = None;
+        }
+        self.camera_history = None;
     }
 }

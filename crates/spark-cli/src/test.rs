@@ -55,57 +55,71 @@ fn ci_from_env() -> bool {
     std::env::var("CI").is_ok_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"))
 }
 
+/// An absolute path, `.`/`..` prefixes, a trailing separator or an existing folder: never a test filter.
+fn looks_like_game_path(a: &str) -> bool {
+    let p = Path::new(a);
+    p.is_absolute()
+        || a == "."
+        || a == ".."
+        || a.starts_with("./")
+        || a.starts_with("../")
+        || a.starts_with(".\\")
+        || a.starts_with("..\\")
+        || a.ends_with('/')
+        || a.ends_with('\\')
+        || p.is_dir()
+}
+
 pub fn run(args: &[String]) -> i32 {
     let mut game: Option<PathBuf> = None;
     let mut opts = Options { filters: Vec::new(), update: false, max_time: 300.0, seed: None, ci: ci_from_env() };
-    let mut json = false;
+    let json = args.iter().any(|a| a == "--json");
+    // Usage errors: one JSON object on stdout with --json (the contract of util.rs), the text on stderr always.
+    let usage = |msg: String| -> i32 {
+        if json {
+            crate::util::print_json(&crate::util::json_error("test", &msg));
+        }
+        eprintln!("spark test: {msg}\n{USAGE}");
+        crate::util::EXIT_USAGE
+    };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--json" => json = true,
+            "--json" => {}
             "--update" | "-u" => opts.update = true,
             "--ci" => opts.ci = true,
             "--max-time" => match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) => opts.max_time = n,
-                None => {
-                    eprintln!("spark test: --max-time needs seconds of game time, e.g. --max-time 600\n{USAGE}");
-                    return 2;
-                }
+                None => return usage("--max-time needs seconds of game time, e.g. --max-time 600".into()),
             },
             "--seed" => match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) => opts.seed = Some(n),
-                None => {
-                    eprintln!("spark test: --seed needs a whole number, e.g. --seed 42\n{USAGE}");
-                    return 2;
-                }
+                None => return usage("--seed needs a whole number, e.g. --seed 42".into()),
             },
             "--help" | "-h" => {
                 println!("{USAGE}\n\n{HELP}");
                 return 0;
             }
-            _ if a.starts_with("--") => {
-                eprintln!("spark test: unexpected argument '{a}'\n{USAGE}");
-                return 2;
-            }
+            _ if a.starts_with("--") => return usage(format!("unexpected argument '{a}'")),
             _ if game.is_none() && Path::new(a).join("main.luau").is_file() => game = Some(PathBuf::from(a)),
+            // A filter is part of a path relative to the game; this is a game folder that does not exist (a typo), not a
+            // filter that silently selects tests of the game in the current folder.
+            _ if looks_like_game_path(a) => return usage(format!("'{a}' is not a game folder (no main.luau there)")),
             _ => opts.filters.push(a.clone()),
         }
     }
     let game = game.unwrap_or_else(|| PathBuf::from("."));
     let Some(dir) = game.canonicalize().ok().filter(|d| d.join("main.luau").is_file()) else {
-        eprintln!("spark test: no main.luau in '{}'\n{USAGE}", game.display());
-        return 2;
+        return usage(format!("no main.luau in '{}'", game.display()));
     };
     let files = test_files(&dir);
     if files.is_empty() {
-        eprintln!("spark test: no tests in {} (create tests/<name>.luau)\n\n{HELP}", dir.join("tests").display());
-        return 2;
+        return usage(format!("no tests in {} (create tests/<name>.luau)\n\n{HELP}", dir.join("tests").display()));
     }
     let selected: Vec<PathBuf> =
         files.into_iter().filter(|f| opts.filters.is_empty() || opts.filters.iter().any(|q| rel(&dir, f).contains(q.as_str()))).collect();
     if selected.is_empty() {
-        eprintln!("spark test: no test matches {:?}", opts.filters);
-        return 2;
+        return usage(format!("no test matches {:?}", opts.filters));
     }
     let results: Vec<TestResult> = selected.iter().map(|f| run_test(&dir, f, &opts)).collect();
     let failed = results.iter().filter(|r| !r.ok).count();

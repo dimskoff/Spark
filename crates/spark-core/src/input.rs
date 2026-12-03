@@ -527,12 +527,32 @@ impl Input {
         for &b in MouseButton::ALL {
             self.mouse_button_event(b, false);
         }
+        // Gamepads too: a held stick or button would keep the player running while the window has no focus.
+        for p in &mut self.pads {
+            for &b in PadButton::ALL {
+                p.button(b, false);
+            }
+            p.axes = [0.0; PAD_AXES];
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn losing_focus_releases_pads_too() {
+        let mut i = Input::default();
+        i.pad_connected(7, "pad");
+        i.pad_button_event(7, PadButton::A, true);
+        i.pad_axis_event(7, PadAxis::LeftX, 1.0);
+        i.end_frame();
+        i.release_all();
+        let p = i.pad(1).unwrap();
+        assert!(!p.down(PadButton::A) && p.released(PadButton::A));
+        assert_eq!(p.axes[PadAxis::LeftX.index()], 0.0);
+    }
 
     #[test]
     fn fixed_steps_see_each_press_once() {

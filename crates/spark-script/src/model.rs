@@ -59,11 +59,7 @@ pub(crate) fn to_model(w: &mut World, v: &Value, what: &str) -> LuaResult<Option
         Value::UserData(ud) => Ok(ud.borrow::<LuaModel>().ok().map(|m| m.0)),
         Value::String(s) => {
             let s = s.to_string_lossy();
-            if is_model_path(&s) {
-                crate::untimed(|| w.assets.load_model(&s)).map(Some).map_err(|e| rt(format!("{what}: {e}")))
-            } else {
-                Ok(None)
-            }
+            if is_model_path(&s) { crate::pinned_model(w, &s).map(Some).map_err(|e| rt(format!("{what}: {e}"))) } else { Ok(None) }
         }
         _ => Ok(None),
     }
@@ -285,7 +281,7 @@ fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
             "pole" => pole = Some(to_point(w, &v, &at)?),
             "weight" => weight = to_num(&v, &at)?,
             "axis" => axis = to_vec3(&v, &at)?,
-            "limit" => limit = non_negative(to_num(&v, &at)?, &at)?,
+            "limit" => limit = radians(to_num(&v, &at)?, std::f32::consts::PI, &at)?,
             _ => return Err(unknown_key("ik", &k, "upper, lower, tip, pole (limbs); bone, axis, limit (look at); target, weight")),
         }
     }
@@ -405,10 +401,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let model = lua.create_table()?;
-    model.set(
-        "load",
-        lua.create_function(|lua, path: String| with(lua, |w| crate::untimed(|| w.assets.load_model(&path)).map(LuaModel).map_err(rt)))?,
-    )?;
+    model.set("load", lua.create_function(|lua, path: String| with(lua, |w| crate::pinned_model(w, &path).map(LuaModel).map_err(rt)))?)?;
     g.set("Model", model)?;
     Ok(())
 }

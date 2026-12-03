@@ -16,6 +16,14 @@ Version 0.1.0, not released from this state. `main` holds everything up to `3579
 | Other systems | rebindable actions, localization, scene snapshots, particles, navigation grid, tile maps, bus effects, fallback fonts |
 | Web, mobile, networking, plugins (stage G) | not started |
 
+## Audit progress
+
+The findings of the audit of `3579482` ([AUDIT.md](AUDIT.md)) were fixed in the commits
+`a51846c`, `09d025b`, `1273bfc`, `074198d`, `dc53d64` and the commit that last touched this file: every high and all but one
+medium (EDITOR-07, the game rebuilt on the editor's UI thread). Left: EDITOR-07, RENDER-01 (mips at load), RENDER-05 (2D scene
+layer through TAA). Every fix has a test that failed before it, except those listed under "not tested" in the commit messages
+(GPU loss and recovery, the watchdog, Discord refusal, audio streaming beyond the size rule).
+
 ## What was run, and where
 
 Windows 11, GTX 1660 SUPER: formatting, clippy, the whole test suite, `check` and golden images of all examples, `tools/e2e/e2e.sh`.

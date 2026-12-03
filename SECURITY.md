@@ -14,7 +14,9 @@ reproduces it. You can expect an acknowledgement within a week.
 - Game scripts are trusted code (they run Luau with the full Spark API), in a sandboxed VM (read-only built-in tables) with a
   memory limit. Asset and `require` paths are confined to the game folder.
 - Devtools listens on `127.0.0.1` only; commands need the token the editor gives the game it starts.
-- Release archives carry a `.sha256` published next to them, which the installers check. Signatures (minisign) need a key of
-  the owner and are not published yet.
+- Release archives carry a `.sha256` published next to them, which the installers and `spark update` check. That protects
+  against a broken download, not against a changed release: the checksum comes from the same place. A signature check is
+  manual only: once the owner publishes `spark.pub`, verify with `minisign -Vm SHA256SUMS -p spark.pub` and compare the
+  archive's line. Neither installer nor `spark update` checks the signature (no key is published yet to build in).
 
 Known open issues are listed in `docs/dev/AUDIT.md`.

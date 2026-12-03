@@ -360,7 +360,8 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
     mesh.set(
         "sphere",
         lua.create_function(|lua, (ONum(r), seg): (ONum, Option<u32>)| {
-            let (r, seg) = (positive(r.unwrap_or(0.5), "Mesh.sphere: radius")?, seg.unwrap_or(24).clamp(3, 256));
+            let (r, seg) =
+                (positive(r.unwrap_or(0.5), "Mesh.sphere: radius")?, whole_in_range(seg.unwrap_or(24), 3, 256, "Mesh.sphere: segments")?);
             cached_mesh(lua, format!("sphere {r} {seg}"), MeshSource::Sphere { radius: r, segments: seg })
         })?,
     )?;
@@ -370,7 +371,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
             let (r, h, seg) = (
                 positive(r.unwrap_or(0.5), "Mesh.cylinder: radius")?,
                 positive(h.unwrap_or(1.0), "Mesh.cylinder: height")?,
-                seg.unwrap_or(24).clamp(3, 256),
+                whole_in_range(seg.unwrap_or(24), 3, 256, "Mesh.cylinder: segments")?,
             );
             cached_mesh(lua, format!("cylinder {r} {h} {seg}"), MeshSource::Cylinder { radius: r, height: h, segments: seg })
         })?,
@@ -438,16 +439,15 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
     let texture = lua.create_table()?;
     texture.set(
         "load",
-        lua.create_function(|lua, path: String| {
-            with(lua, |w| crate::untimed(|| w.assets.load_texture(&path)).map(LuaTexture).map_err(rt))
-        })?,
+        lua.create_function(|lua, path: String| with(lua, |w| crate::pinned_texture(w, &path).map(LuaTexture).map_err(rt)))?,
     )?;
     texture.set(
         "checker",
         lua.create_function(|lua, (a, b, cells, size): (Value, Value, Option<u32>, Option<u32>)| {
             let a = opt_color(&a, Color::WHITE, "Texture.checker")?;
             let b = opt_color(&b, Color::GRAY, "Texture.checker")?;
-            let (size, cells) = (size.unwrap_or(64).clamp(2, 4096), cells.unwrap_or(8).max(1));
+            let size = whole_in_range(size.unwrap_or(64), 2, 4096, "Texture.checker: size")?;
+            let cells = whole_in_range(cells.unwrap_or(8), 1, size, "Texture.checker: cells")?;
             cached_texture(lua, format!("checker {a:?} {b:?} {size} {cells}"), || ImageData::checker(size, cells, a, b)).map(LuaTexture)
         })?,
     )?;
@@ -477,7 +477,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
             let tex = match &t {
                 Value::String(s) => {
                     let p = s.to_string_lossy();
-                    with(lua, |w| crate::untimed(|| w.assets.load_texture(&p)).map_err(rt))?
+                    with(lua, |w| crate::pinned_texture(w, &p).map_err(rt))?
                 }
                 Value::UserData(ud) => ud.borrow::<LuaTexture>().map_err(|_| bad())?.0,
                 _ => return Err(bad()),
@@ -491,7 +491,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
             let a = opt_color(&a, Color::WHITE, "Material.checker")?;
             let b = opt_color(&b, Color::GRAY, "Material.checker")?;
             let tex = cached_texture(lua, format!("checker {a:?} {b:?} 64 2"), || ImageData::checker(64, 2, a, b))?;
-            let n = cells.unwrap_or(1.0).max(0.01);
+            let n = positive(cells.unwrap_or(1.0), "Material.checker: cells")?;
             Ok(LuaMaterial(Material::textured(tex).with_tiling(n, n)))
         })?,
     )?;
@@ -593,12 +593,15 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
         "sun",
         lua.create_function(|lua, (dir, c, ONum(intensity)): (Value, Value, ONum)| {
             let dir = to_vec3(&dir, "sun direction")?;
+            // A zero vector has no direction: an error, not a call that quietly keeps the old one.
+            if dir.length_squared() < 1e-12 {
+                return Err(rt("sun: the direction is vec3(0, 0, 0); give where the light shines, e.g. vec3(-1, -2, -1)"));
+            }
+            let intensity = intensity.map(|i| non_negative(i, "sun intensity")).transpose()?;
             let c = if c.is_nil() { None } else { Some(to_color(&c, "sun color")?) };
             with(lua, |w| {
                 let sun = &mut w.scene.sun;
-                if dir != Vec3::ZERO {
-                    sun.direction = dir;
-                }
+                sun.direction = dir;
                 if let Some(c) = c {
                     sun.color = c;
                 }
@@ -634,7 +637,13 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (c, ONum(near), ONum(far)): (Value, ONum, ONum)| {
             let fog = match c {
                 Value::Nil | Value::Boolean(false) => None,
-                _ => Some(Fog { color: to_color(&c, "fog")?, near: near.unwrap_or(10.0), far: far.unwrap_or(60.0) }),
+                _ => {
+                    let (near, far) = (non_negative(near.unwrap_or(10.0), "fog near")?, far.unwrap_or(60.0));
+                    if far <= near {
+                        return Err(rt(format!("fog: far ({far}) must be greater than near ({near})")));
+                    }
+                    Some(Fog { color: to_color(&c, "fog")?, near, far })
+                }
             };
             with(lua, |w| {
                 w.scene.fog = fog;
@@ -828,7 +837,10 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
                 sky.cubemap = match &x {
                     Value::Nil | Value::Boolean(false) => None,
                     Value::String(path) => {
-                        Some(crate::untimed(|| w.assets.load_cubemap(&path.to_string_lossy())).map_err(|e| rt(format!("{what}: {e}")))?)
+                        let c =
+                            crate::untimed(|| w.assets.load_cubemap(&path.to_string_lossy())).map_err(|e| rt(format!("{what}: {e}")))?;
+                        w.assets.pin_cubemap(c);
+                        Some(c)
                     }
                     _ => return Err(rt(format!("{what}: expected an image path (a 6:1 strip of +X -X +Y -Y +Z -Z faces)"))),
                 }

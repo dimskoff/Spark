@@ -70,6 +70,20 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
     Ok(body)
 }
 
+/// Gives object `id` a body (or none); a 33rd collision layer is an error.
+pub(crate) fn place_body(w: &mut spark_core::World, id: ObjectId, body: Option<Body>, what: &str) -> LuaResult<()> {
+    if let Some(b) = &body {
+        spark_core::physics::check_new_layer(w, &b.layer).map_err(|e| rt(format!("{what}: {e}")))?;
+    }
+    w.scene.get_mut(id).ok_or_else(dead)?.body = body;
+    Ok(())
+}
+
+/// Checks the layers of a query against the world's (a misspelled layer would find nothing).
+fn check_layers(w: &spark_core::World, opts: &QueryOptions, what: &str) -> LuaResult<()> {
+    spark_core::physics::check_query_layers(w, &opts.layers).map_err(|e| rt(format!("{what}: {e}")))
+}
+
 /// Writing a body field of an object that has none.
 pub(crate) fn no_body(what: &str) -> mlua::Error {
     rt(format!("{what}: object has no body (add one with obj:add_body() or spawn(..., {{ body = \"dynamic\" }}))"))
@@ -95,10 +109,7 @@ pub(crate) fn add_object_fields<F: UserDataFields<Obj>>(f: &mut F) {
     f.add_field_method_get("body", |lua, this| body_ref(lua, this.0, |b| b.map(|b| b.kind.name())));
     f.add_field_method_set("body", |lua, this, v: Value| {
         let body = if v.is_nil() || v == Value::Boolean(false) { None } else { Some(to_body(&v, "obj.body")?) };
-        with(lua, |w| {
-            w.scene.get_mut(this.0).ok_or_else(dead)?.body = body;
-            Ok(())
-        })
+        with(lua, |w| place_body(w, this.0, body, "obj.body"))
     });
 }
 
@@ -108,10 +119,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             None => Body::dynamic(),
             Some(v) => to_body(&v, "add_body")?,
         };
-        with(lua, |w| {
-            w.scene.get_mut(this.0).ok_or_else(dead)?.body = Some(body);
-            Ok(())
-        })
+        with(lua, |w| place_body(w, this.0, Some(body), "add_body"))
     });
     m.add_method("remove_body", |lua, this, ()| {
         with(lua, |w| {
@@ -168,6 +176,7 @@ impl UserData for PhysicsRef {
             let max = max_distance(max, "raycast_all")?;
             let opts = query_options(opts, &[], "raycast_all")?;
             let hits = with(lua, |w| {
+                check_layers(w, &opts, "raycast_all")?;
                 let o = to_point(w, &origin, "raycast_all origin")?;
                 let d = to_vec3(&dir, "raycast_all direction")?;
                 Ok(w.physics.raycast_all(o, d, max, &opts))
@@ -179,6 +188,7 @@ impl UserData for PhysicsRef {
             let shape = query_shape(&shape, "overlap")?;
             let opts = query_options(opts, &["rotation"], "overlap")?;
             with(lua, |w| {
+                check_layers(w, &opts, "overlap")?;
                 let at = to_point(w, &at, "overlap position")?;
                 Ok(w.physics.overlap(shape, at, rotation, &opts).into_iter().map(Obj).collect::<Vec<_>>())
             })
@@ -189,6 +199,7 @@ impl UserData for PhysicsRef {
             let shape = query_shape(&shape, "sweep")?;
             let opts = query_options(opts, &["rotation"], "sweep")?;
             let hit = with(lua, |w| {
+                check_layers(w, &opts, "sweep")?;
                 let from = to_point(w, &from, "sweep position")?;
                 let dir = to_vec3(&dir, "sweep direction")?;
                 Ok(w.physics.sweep(shape, from, rotation, dir, max, &opts))
@@ -401,6 +412,7 @@ fn raycast(lua: &Lua, (origin, dir, max, opts): (Value, Value, ONum, Option<Tabl
     let max = max_distance(max, "raycast")?;
     let opts = query_options(opts, &[], "raycast")?;
     let hit = with(lua, |w| {
+        check_layers(w, &opts, "raycast")?;
         let o = to_point(w, &origin, "raycast origin")?;
         let d = to_vec3(&dir, "raycast direction")?;
         Ok(w.physics.raycast_with(o, d, max, &opts))

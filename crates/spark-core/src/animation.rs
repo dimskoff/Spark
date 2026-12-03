@@ -306,6 +306,7 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
 
 /// Fades out every clip (the pose stays where it was when weights reach zero... the bind pose shows through).
 pub fn stop(world: &mut World, root: ObjectId, fade: f32) {
+    attach(world, root);
     if let Some(inst) = world.animator.instances.get_mut(&root) {
         inst.machine = None;
         for t in &mut inst.tracks {
@@ -321,6 +322,8 @@ pub fn stop(world: &mut World, root: ObjectId, fade: f32) {
 
 /// Speed multiplier for all clips of an instance (0 freezes the pose).
 pub fn set_speed(world: &mut World, root: ObjectId, speed: f32) {
+    // A model that came from a scene file becomes an instance here too, or the speed would be lost.
+    attach(world, root);
     if let Some(inst) = world.animator.instances.get_mut(&root) {
         inst.speed = speed;
     }
@@ -369,6 +372,14 @@ pub fn update(world: &mut World, dt: f32) {
         let Some(model) = world.assets.model(inst.model) else { continue };
         let speed = inst.speed;
         inst.run_machine(model, dt);
+        // Before this step: does any clip still move the pose? A one-shot that ended at full weight does not, so it is
+        // not posed and skinned again every frame (the step that reaches its end still poses it).
+        let changing = inst.machine.is_some()
+            || inst.tracks.iter().any(|t| {
+                let d = model.clips[t.clip].duration;
+                let ended = if t.speed >= 0.0 { t.time >= d } else { t.time <= 0.0 };
+                t.weight != t.target || (t.speed != 0.0 && (t.looping || !ended))
+            });
         let mut motion = Vec3::ZERO;
         let total: f32 = inst.tracks.iter().map(|t| t.weight).sum();
         for t in &mut inst.tracks {
@@ -396,7 +407,7 @@ pub fn update(world: &mut World, dt: f32) {
             }
         }
         inst.tracks.retain(|t| t.weight > 0.0 || t.target > 0.0);
-        let active = !inst.tracks.is_empty() && speed != 0.0 || !inst.ik.is_empty() || !inst.skinned_once;
+        let active = changing && speed != 0.0 || !inst.ik.is_empty() || !inst.skinned_once;
         let moved = inst.root_motion.map(|rm| {
             let up = up_in_parent(&world.scene, inst, model, root, rm.node);
             let parent = model.nodes[rm.node].parent.map_or(root, |p| inst.nodes[p]);
@@ -459,7 +470,7 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
                                 v.0 -= flat(v.0 - ch.sample(0.0).truncate(), up);
                             }
                         }
-                        Property::Rotation => v.1 = Quat::from_vec4(s).normalize(),
+                        Property::Rotation => v.1 = crate::model::unit_quat(Quat::from_vec4(s)),
                         Property::Scale => v.2 = s.truncate(),
                     }
                 }
@@ -685,17 +696,27 @@ pub fn attach(world: &mut World, root: ObjectId) -> bool {
     if world.animator.instances.contains_key(&root) {
         return true;
     }
+    // Every model file the tree has meshes of, the one with the most meshes first: a sword from another file held in
+    // a hand does not decide what the character is.
     let mut stack = vec![root];
-    let mut asset = None;
+    let mut files: Vec<(String, usize)> = Vec::new();
     while let Some(id) = stack.pop() {
         let Some(o) = world.scene.get(id) else { continue };
         if let Some(MeshSource::Asset { asset: path, .. }) = o.mesh.map(|m| world.assets.mesh_source(m)) {
-            asset = Some(path.clone());
-            break;
+            match files.iter_mut().find(|f| f.0 == *path) {
+                Some(f) => f.1 += 1,
+                None => files.push((path.clone(), 1)),
+            }
         }
         stack.extend(world.scene.children(id));
     }
-    let Some(model_id) = asset.and_then(|p| world.assets.load_model(&p).ok()) else { return false };
+    files.sort_by_key(|f| std::cmp::Reverse(f.1));
+    files.into_iter().any(|(path, _)| attach_as(world, root, &path))
+}
+
+/// [`attach`] with the model of one file.
+fn attach_as(world: &mut World, root: ObjectId, path: &str) -> bool {
+    let Ok(model_id) = world.assets.load_model(path) else { return false };
     let Some(model) = world.assets.model(model_id).cloned() else { return false };
     let mut nodes = vec![root; model.nodes.len()];
     let mut found = vec![false; model.nodes.len()];
@@ -838,7 +859,7 @@ fn normal_transform(m: &Mat4) -> glam::Mat3 {
 
 fn nlerp(a: Quat, b: Quat, k: f32) -> Quat {
     let b = if a.dot(b) < 0.0 { -b } else { b };
-    a.lerp(b, k).normalize()
+    crate::model::unit_quat(a.lerp(b, k))
 }
 
 #[cfg(test)]

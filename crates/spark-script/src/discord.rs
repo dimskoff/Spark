@@ -24,7 +24,8 @@ fn to_presence(t: &Table) -> LuaResult<spark_discord::Presence> {
             match v {
                 Value::Nil | Value::Boolean(false) => Ok(None),
                 Value::Boolean(true) => Ok(Some(spark_discord::session_start())),
-                _ => Ok(Some(to_num(v, &what)? as i64)),
+                // Unix seconds need a double: through f32 they move in steps of 128 s.
+                _ => Ok(Some(to_num64(v, &what)? as i64)),
             }
         };
         match k.as_str() {
@@ -123,4 +124,17 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     }
     g.set("discord", d)?;
     Ok(())
+}
+
+#[cfg(all(test, feature = "discord"))]
+mod tests {
+    #[test]
+    fn unix_seconds_keep_every_second() {
+        let lua = mlua::Lua::new();
+        let t = lua.create_table().unwrap();
+        t.set("start", 1_700_000_001.0).unwrap();
+        t.set("finish", 1_700_000_063.0).unwrap();
+        let p = super::to_presence(&t).unwrap();
+        assert_eq!((p.start, p.end), (Some(1_700_000_001), Some(1_700_000_063)));
+    }
 }

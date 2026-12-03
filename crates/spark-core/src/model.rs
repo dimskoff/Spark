@@ -108,14 +108,45 @@ impl Channel {
                 let (p1, m1) = (self.values[(i + 1) * 3 + 1], self.values[(i + 1) * 3] * dt);
                 let (k2, k3) = (k * k, k * k * k);
                 let v = p0 * (2.0 * k3 - 3.0 * k2 + 1.0) + m0 * (k3 - 2.0 * k2 + k) + p1 * (-2.0 * k3 + 3.0 * k2) + m1 * (k3 - k2);
-                if rot { Quat::from_vec4(v).normalize().into() } else { v }
+                if rot { unit_quat(Quat::from_vec4(v)).into() } else { v }
             }
         }
     }
 }
 
 fn slerp(a: Vec4, b: Vec4, k: f32) -> Vec4 {
-    Quat::from_vec4(a).normalize().slerp(Quat::from_vec4(b).normalize(), k).into()
+    unit_quat(Quat::from_vec4(a)).slerp(unit_quat(Quat::from_vec4(b)), k).into()
+}
+
+/// `q` with length 1; a zero, tiny or non-finite quaternion (bad data in a file) is no rotation.
+pub(crate) fn unit_quat(q: Quat) -> Quat {
+    let len = q.length();
+    if len.is_finite() && len > 1e-6 { q / len } else { Quat::IDENTITY }
+}
+
+/// A node hierarchy from a file is a tree: no node is its own ancestor. Deeper than [`crate::doc::MAX_DEPTH`] is fine
+/// for a rig (matrices are computed by walking up), but a cycle is an error.
+pub(crate) fn check_tree(nodes: &[ModelNode]) -> Result<(), String> {
+    // 0 = not seen, 1 = on the current walk, 2 = known to reach a root.
+    let mut state = vec![0u8; nodes.len()];
+    for start in 0..nodes.len() {
+        let mut path = Vec::new();
+        let mut cur = Some(start);
+        while let Some(i) = cur {
+            match state[i] {
+                2 => break,
+                1 => return Err(format!("node '{}' is its own ancestor (a cycle in the node tree)", nodes[i].name)),
+                _ => {}
+            }
+            state[i] = 1;
+            path.push(i);
+            cur = nodes[i].parent.filter(|p| *p < nodes.len());
+        }
+        for i in path {
+            state[i] = 2;
+        }
+    }
+    Ok(())
 }
 
 /// An animation (e.g. "walk").
@@ -157,7 +188,8 @@ impl ModelData {
     /// Model-space bind matrix of a node.
     pub fn node_matrix(&self, mut node: usize) -> Mat4 {
         let mut m = Mat4::IDENTITY;
-        for _ in 0..128 {
+        // Loaders reject parent cycles (`check_tree`), so a walk ends after at most every node once.
+        for _ in 0..=self.nodes.len() {
             let n = &self.nodes[node];
             m = Mat4::from_scale_rotation_translation(n.scale, n.rotation, n.translation) * m;
             match n.parent {
@@ -387,7 +419,8 @@ impl ModelData {
                 parent: None,
                 children: node.children().map(|c| c.index()).collect(),
                 translation: Vec3::from_array(t),
-                rotation: Quat::from_array(r).normalize(),
+                // A zero (or broken) quaternion in the file is no rotation, not NaN.
+                rotation: unit_quat(Quat::from_array(r)),
                 scale: Vec3::from_array(s),
                 mesh: node.mesh().map(|m| m.index()),
                 skin: node.skin().map(|s| s.index()),
@@ -400,6 +433,7 @@ impl ModelData {
                 }
             }
         }
+        check_tree(&model.nodes).map_err(err)?;
         model.roots = match gltf.default_scene().or_else(|| gltf.scenes().next()) {
             Some(scene) => scene.nodes().map(|n| n.index()).collect(),
             None => (0..model.nodes.len()).filter(|&i| model.nodes[i].parent.is_none()).collect(),
@@ -609,6 +643,49 @@ mod tests {
             assert!(safe_relative(bad).is_none(), "{bad}");
         }
         assert_eq!(percent_decode("a%20b%20"), "a b ");
+    }
+
+    fn node(name: &str, parent: Option<usize>) -> ModelNode {
+        ModelNode {
+            name: name.into(),
+            parent,
+            children: Vec::new(),
+            translation: Vec3::Y,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            mesh: None,
+            skin: None,
+        }
+    }
+
+    #[test]
+    fn zero_quaternions_are_no_rotation() {
+        assert_eq!(unit_quat(Quat::from_xyzw(0.0, 0.0, 0.0, 0.0)), Quat::IDENTITY);
+        assert_eq!(unit_quat(Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0)), Quat::IDENTITY);
+        let q = unit_quat(Quat::from_xyzw(0.0, 2.0, 0.0, 0.0));
+        assert!((q.length() - 1.0).abs() < 1e-6 && q.y > 0.99);
+        let ch = Channel {
+            node: 0,
+            property: Property::Rotation,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: vec![Vec4::ZERO, Vec4::ZERO],
+        };
+        assert!(ch.sample(0.5).is_finite());
+    }
+
+    #[test]
+    fn deep_rigs_are_computed_and_cycles_refused() {
+        // 300 bones in a chain: the matrix of the last one has all 300 steps of 1 m.
+        let mut m = ModelData::default();
+        for i in 0..300usize {
+            m.nodes.push(node("b", i.checked_sub(1)));
+        }
+        assert!(check_tree(&m.nodes).is_ok());
+        assert!((m.node_matrix(299).w_axis.y - 300.0).abs() < 1e-2, "{}", m.node_matrix(299).w_axis.y);
+        m.nodes[0].parent = Some(299);
+        assert!(check_tree(&m.nodes).unwrap_err().contains("own ancestor"));
+        assert!(m.node_matrix(10).is_finite(), "a walk over a cycle still ends");
     }
 
     #[test]

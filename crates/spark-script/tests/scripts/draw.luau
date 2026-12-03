@@ -131,6 +131,12 @@ local function check_tilemap()
     draw.sprite(Texture.checker("red", "blue", 32), 0, 0, { grid = { 2, 2 }, fps = 8, frames = { 1, 3 } })
     draw.pop()
     assert(not pcall(function() Tilemap.new({ texture = "nope.png", columns = 1, data = { 1 } }) end))
+    -- Layers as a list keep their order; a table of names (no order) with more than one is an error.
+    local tex = Texture.checker("red", "blue", 32)
+    local layered = Tilemap.new({ texture = tex, columns = 1, layers = { { name = "z", data = { 1 } }, { name = "a", data = { 2 } } } })
+    assert(layered.layers[1] == "z" and layered.layers[2] == "a", "the order of the list")
+    local ok, err = pcall(function() Tilemap.new({ texture = tex, columns = 1, layers = { z = { 1 }, a = { 2 } } }) end)
+    assert(not ok and string.find(tostring(err), "no order", 1, true), tostring(err))
     assert(not pcall(function() map:set(9, 9, 1) end))
     assert(not pcall(function() Tilemap.load("draw.luau") end))
 end

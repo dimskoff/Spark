@@ -622,7 +622,38 @@ impl Bench {
     }
 }
 
+/// Ends the process when a `--timeout` run is stuck inside one call (a long `start()`, a frame that never returns),
+/// where the checks between frames cannot see it. Dropped (cancelled) when the run ends normally.
+struct Watchdog(Option<std::sync::mpsc::Sender<()>>);
+
+impl Watchdog {
+    /// The clock starts now: before `start()`, so a slow start counts too.
+    fn start(timeout: Option<f32>) -> Self {
+        let Some(limit) = timeout.filter(|l| l.is_finite() && *l > 0.0) else { return Self(None) };
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        // A little later than the limit: a run that is only slow ends with the normal message between frames.
+        let wait = std::time::Duration::from_secs_f32(limit + 2.0);
+        let spawned = std::thread::Builder::new().name("spark timeout".into()).spawn(move || {
+            if rx.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("error: --timeout: the run took longer than {limit} s and is stuck inside one frame (or start()); stopped");
+                std::process::exit(124);
+            }
+        });
+        Self(spawned.is_ok().then_some(tx))
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
 fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
+    let _watchdog = Watchdog::start(app.args.timeout);
+    let started = Instant::now();
     let (w, h) = output_size(&app);
     let mut renderer = Renderer::new_headless(w, h)?;
     log::info!("Spark {VERSION} (headless {w}x{h}) | GPU: {}", renderer.info());
@@ -639,7 +670,6 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
         None => Vec::new(),
     };
     let mut next_event = 0;
-    let started = Instant::now();
     let mut bench = Bench::default();
     let shots_base = app.args.screenshot.clone().unwrap_or_else(|| PathBuf::from("frame.png"));
     for _ in 0..app.args.frames.unwrap_or(1) {
@@ -692,6 +722,7 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
 }
 
 fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
+    let _watchdog = Watchdog::start(app.args.timeout);
     let splash = app.wants_splash().then(Splash::new);
     let event_loop = EventLoop::new().map_err(|e| format!("cannot start the window system: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -884,13 +915,28 @@ impl<G: Game> Runner<G> {
         let capture = to_file || self.devtools.as_ref().is_some_and(Devtools::wants_screenshot);
         match renderer.render_and_capture_if(&self.world, capture) {
             // Driver reset / GPU removed: rebuild the device once instead of closing the game.
-            Err(e) if renderer.is_device_lost() => match renderer.recover() {
-                Ok(()) => log::warn!("{e}: GPU device recreated"),
-                Err(r) => {
-                    self.fail(event_loop, format!("{e}; recovery failed: {r}"));
+            Err(e) if renderer.is_device_lost() => {
+                // Right after a driver reset the adapter is often not back yet: a few tries, a moment apart.
+                let mut last = String::new();
+                let mut ok = false;
+                for attempt in 0..5 {
+                    match renderer.recover() {
+                        Ok(()) => {
+                            ok = true;
+                            break;
+                        }
+                        Err(r) => {
+                            last = r;
+                            std::thread::sleep(std::time::Duration::from_millis(200 << attempt));
+                        }
+                    }
+                }
+                if !ok {
+                    self.fail(event_loop, format!("{e}; recovery failed after 5 tries: {last}"));
                     return;
                 }
-            },
+                log::warn!("{e}: GPU device recreated");
+            }
             Err(e) => {
                 self.fail(event_loop, e);
                 return;
@@ -922,6 +968,14 @@ impl<G: Game> Runner<G> {
                 }
             }
             Ok(None) => {}
+        }
+        if !renderer.presented() {
+            // Occluded or being reconfigured: nothing was shown. The F12 request waits for a drawn frame, the frame
+            // does not count for --frames, and the loop does not spin a core at 100 %.
+            self.screenshot_requested |= to_file;
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            self.check_end(event_loop);
+            return;
         }
         self.frames += 1;
         self.fps_frames += 1;

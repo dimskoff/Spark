@@ -155,6 +155,15 @@ local function check_sound()
     sfx:effects({ lowpass = false })
     expect(not pcall(function() sfx:effects({ echo = 1 } :: any) end), "unknown effect")
     sound.play("physics.luau", { at = vec3(0, 0, 0), occlusion = true, bus = sfx })
+    -- A bus one letter away from one that exists is a typo; other names are new buses.
+    local ok, err = pcall(function() sound.play("physics.luau", { bus = "sxf" }) end)
+    expect(not ok and string.find(tostring(err), "did you mean 'sfx'", 1, true) ~= nil, "bus typo: " .. tostring(err))
+    sound.bus("music")
+    -- Impossible values are errors, not silence or a crash later.
+    expect(not pcall(function() sound.play("physics.luau", { volume = -1 }) end), "negative volume")
+    expect(not pcall(function() sound.play("physics.luau", { pitch = 0 }) end), "zero pitch")
+    expect(not pcall(function() sound.play("physics.luau", { pan = 3 }) end), "pan beyond -1..1")
+    expect(not pcall(function() s:set_volume(0.5, -2) end), "negative fade")
     sound.stop_all()
 end
 
@@ -165,7 +174,20 @@ local function check_layers_queries_and_joints()
     wait_frames(2)
     local from, down = vec3(0, 25, 20), vec3(0, -1, 0)
     expect(raycast(from, down, 100, { layers = "a" }).object == a, "raycast layers")
-    expect(raycast(from, down, 4.6, { layers = { "nobody" } }) == nil, "raycast unknown layer")
+    local ok, err = pcall(function() raycast(from, down, 4.6, { layers = { "aa" } }) end)
+    expect(not ok and string.find(tostring(err), "did you mean 'a'", 1, true) ~= nil, "a query layer no body has is an error: " .. tostring(err))
+    physics.layers_collide("ghosts", "a", false)
+    expect(raycast(from, down, 4.6, { layers = { "ghosts" } }) == nil, "a layer named by layers_collide is known")
+    -- 32 layers at most: the 33rd is refused instead of sharing a bit with another.
+    local many = {}
+    for i = 1, 40 do
+        local ok2 = pcall(function()
+            table.insert(many, spawn(Mesh.cube(), "white", { position = vec3(100 + i, 0, 0), body = { type = "static", layer = "l" .. i } }))
+        end)
+        if not ok2 then break end
+    end
+    expect(#many < 40 and #many >= 28, "the 33rd layer is an error, got " .. #many .. " bodies")
+    for _, o in many do o:destroy() end
     local all = physics.raycast_all(from, down, 10, { sensors = true })
     expect(#all == 2 and all[1].object == a and all[2].object == b, "raycast_all sorted")
     expect(physics.overlap(1, vec3(0, 20, 20))[1] == a, "overlap sphere")

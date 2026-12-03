@@ -649,7 +649,8 @@ pub fn capture(world: &mut World) -> SceneFile {
         let id = world.node_id(oid).expect("the object is alive");
         let obj = world.scene[oid].clone();
         let parent = obj.parent().and_then(|p| world.node_id(p));
-        stack.extend(obj.child_ids().iter().rev().copied());
+        // What the engine made for this run is not part of the file, at any depth (with its own children).
+        stack.extend(obj.child_ids().iter().rev().copied().filter(|c| !world.scene[*c].transient));
         let mut node = FileNode::new(id);
         node.parent = parent;
         node.name = obj.name.clone();
@@ -743,6 +744,57 @@ pub fn instantiate_staged(doc: &SceneFile, world: &mut World, replace: &[NodeId]
     if let Some(issue) = doc.check_structure().into_iter().next() {
         return Err(InstantiateError::Structure(issue.error));
     }
+    // A document that fails (a bad component in its last node, a failed spawn) leaves nothing it loaded behind.
+    let mark = world.assets.mark();
+    let done = build_staged(doc, world, replace);
+    match &done {
+        Err(_) => world.assets.rollback(mark),
+        // A level: what its file loaded goes with it ([`finish_replacing`] unloads the old level's).
+        Ok(d) if doc.kind == FileKind::Scene => {
+            if !d.replaced.is_empty() {
+                world.assets.retiring = Some(world.assets.take_level_assets());
+            }
+            world.assets.note_level_assets(mark);
+        }
+        Ok(_) => {}
+    }
+    done
+}
+
+/// After a level was replaced: the textures, models and cubemaps its file loaded that nothing uses any more (and game
+/// code did not load itself) are unloaded; the ones the new level or an object still uses stay with the new level.
+fn unload_old_level(world: &mut World, old: crate::assets::LevelAssets) {
+    use std::collections::HashSet;
+    let mut used: HashSet<crate::assets::TextureId> = HashSet::new();
+    for (_, o) in world.scene.iter() {
+        let m = &o.material;
+        used.extend([m.texture, m.normal_map, m.orm_map, m.emissive_map].into_iter().flatten());
+    }
+    let sky = world.scene.sky.as_ref().and_then(|s| s.cubemap);
+    let mut kept = crate::assets::LevelAssets::default();
+    // Models first: they take their own textures with them.
+    for m in old.models {
+        if crate::animation::free_model(world, m).is_err() {
+            kept.models.push(m);
+        }
+    }
+    for t in old.textures {
+        if world.assets.texture(t).is_none() {
+            continue;
+        }
+        if used.contains(&t) || !world.assets.free_texture(t) {
+            kept.textures.push(t);
+        }
+    }
+    for c in old.cubemaps {
+        if Some(c) == sky || !world.assets.free_cubemap(c) {
+            kept.cubemaps.push(c);
+        }
+    }
+    world.assets.keep_for_level(kept);
+}
+
+fn build_staged(doc: &SceneFile, world: &mut World, replace: &[NodeId]) -> Result<Instantiated, InstantiateError> {
     let cubemap = match &doc.sky_cubemap {
         Some(p) => Some(
             world
@@ -826,6 +878,7 @@ pub fn instantiate_staged(doc: &SceneFile, world: &mut World, replace: &[NodeId]
 
 /// Removes the old objects of a staged replace.
 pub fn finish_replacing(world: &mut World, replaced: Vec<ObjectId>) {
+    let retiring = world.assets.retiring.take();
     if replaced.is_empty() {
         return;
     }
@@ -833,6 +886,9 @@ pub fn finish_replacing(world: &mut World, replaced: Vec<ObjectId>) {
         world.scene.destroy(oid);
     }
     world.scene.sync_camera_from_node();
+    if let Some(old) = retiring {
+        unload_old_level(world, old);
+    }
 }
 
 /// Takes the node ids of the subtrees at `roots` away (the objects stay) and returns them, to bind again on failure.
@@ -957,6 +1013,35 @@ mod tests {
         // The undo removes what was created.
         w2.apply(&r.undo).unwrap();
         assert!(w2.scene.is_empty());
+    }
+
+    #[test]
+    fn a_document_that_fails_leaves_no_assets_loaded() {
+        let mut doc = SceneFile::new(FileKind::Scene);
+        let mut a = FileNode::new(nid("a"));
+        a.components.push(("mesh".into(), mesh_to_value(&MeshSource::Cube { size: 3.0 }, &[])));
+        let mut b = FileNode::new(nid("b"));
+        b.components.push(("bodyy".into(), Value::Map(Vec::new())));
+        doc.nodes = vec![a, b];
+        let mut w = World::new();
+        let before = w.assets.mesh_count();
+        assert!(instantiate(&doc, &mut w).is_err());
+        assert_eq!(w.assets.mesh_count(), before, "the cube of the first node went with the failed document");
+        assert!(w.scene.is_empty());
+    }
+
+    #[test]
+    fn a_transient_child_is_not_saved() {
+        let mut w = World::new();
+        let a = w.spawn_empty();
+        w.scene[a].name = "A".into();
+        let helper = w.spawn_empty();
+        w.scene[helper].transient = true;
+        w.scene.set_parent(helper, Some(a)).unwrap();
+        let under = w.spawn_empty();
+        w.scene.set_parent(under, Some(helper)).unwrap();
+        let doc = capture(&mut w);
+        assert_eq!(doc.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["A"]);
     }
 
     #[test]

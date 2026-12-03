@@ -169,10 +169,11 @@ fn side_effects_of_body_and_light_fields() {
         b.gravity_scale = 0.5\nassert(b.gravity_scale == 0.5)\n\
         b.sensor = 1\nassert(b.sensor == true)\nb.sensor = nil\nassert(b.sensor == false)\n\
         assert(l.light.type == 'spot')\n\
-        l.light.intensity = -1\nassert(l.light.intensity == 0)\n\
-        l.light.range = 0\nassert(math.abs(l.light.range - 0.01) < 1e-6)\n\
-        l.light.angle = 500\nassert(math.abs(l.light.angle - 179) < 1e-3)\n\
-        l.light.softness = 7\nassert(l.light.softness == 1)\n\
+        assert(not pcall(function() l.light.intensity = -1 end))\n\
+        assert(not pcall(function() l.light.range = -1 end))\n\
+        assert(not pcall(function() l.light.angle = 500 end))\n\
+        assert(not pcall(function() l.light.softness = 7 end))\n\
+        l.light.softness = 0.5\nassert(l.light.softness == 0.5)\n\
         l.light.shadows = true\nassert(l.light.shadows == true)\n\
         l.light.color = '#0000ff'\nassert(l.light.color == Color.rgb(0, 0, 1))\n\
         l.light.type = 'point'\nassert(l.light.type == 'point' and l.light.angle == nil and l.light.shadows == true)\n\

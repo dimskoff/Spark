@@ -148,6 +148,32 @@ impl ImageData {
     }
 }
 
+/// A set of textures, models and cubemaps (who holds them: game code, or the current level).
+#[derive(Clone, Debug, Default)]
+struct Pinned {
+    textures: std::collections::HashSet<TextureId>,
+    models: std::collections::HashSet<ModelId>,
+    cubemaps: std::collections::HashSet<CubemapId>,
+}
+
+/// What [`Assets::level_assets`] returns: the level's assets nobody pinned.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LevelAssets {
+    pub textures: Vec<TextureId>,
+    pub models: Vec<ModelId>,
+    pub cubemaps: Vec<CubemapId>,
+}
+
+/// See [`Assets::mark`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssetMark {
+    meshes: usize,
+    textures: usize,
+    models: usize,
+    cubemaps: usize,
+    shaders: usize,
+}
+
 /// All meshes and textures of a game. Pure data: the renderer uploads new entries automatically.
 #[derive(Debug, Default)]
 pub struct Assets {
@@ -158,6 +184,9 @@ pub struct Assets {
     texture_edits: u64,
     /// One recipe per mesh (see [`MeshSource`]).
     mesh_sources: Vec<MeshSource>,
+    /// First mesh per recipe (by its `Debug` text), built on demand: a scene with many meshes loads in linear time.
+    /// `None` after a change other than an added mesh.
+    by_source: std::sync::Mutex<Option<HashMap<String, MeshId>>>,
     /// `None`: freed.
     models: Vec<Option<ModelData>>,
     model_paths: HashMap<PathBuf, ModelId>,
@@ -176,6 +205,12 @@ pub struct Assets {
     next_uid: u64,
     shaders: Vec<ShaderData>,
     shader_paths: HashMap<PathBuf, ShaderId>,
+    /// What game code holds (`Texture.load`, `Model.load`): never unloaded on its own.
+    pinned: Pinned,
+    /// What the files of the current level loaded: unloaded with the level when nothing else uses it.
+    level: Pinned,
+    /// The assets of a level being replaced, between the new level's objects and the removal of the old ones.
+    pub(crate) retiring: Option<LevelAssets>,
     generation: u64,
     /// Base folder for relative asset paths.
     pub root: PathBuf,
@@ -200,8 +235,36 @@ impl Assets {
         self.mesh_versions.push(0);
         let uid = self.uid();
         self.mesh_uids.push(uid);
+        let id = MeshId(self.meshes.len() as u32 - 1);
+        if source != MeshSource::RuntimeOnly
+            && let Some(index) = self.by_source.get_mut().unwrap_or_else(|e| e.into_inner()).as_mut()
+        {
+            index.entry(format!("{source:?}")).or_insert(id);
+        }
         self.mesh_sources.push(source);
-        MeshId(self.meshes.len() as u32 - 1)
+        id
+    }
+
+    /// The first mesh made from `source` (not for [`MeshSource::RuntimeOnly`]).
+    pub fn mesh_with_source(&self, source: &MeshSource) -> Option<MeshId> {
+        if *source == MeshSource::RuntimeOnly {
+            return None;
+        }
+        let mut index = self.by_source.lock().unwrap_or_else(|e| e.into_inner());
+        let index = index.get_or_insert_with(|| {
+            let mut m = HashMap::new();
+            for (i, s) in self.mesh_sources.iter().enumerate() {
+                if *s != MeshSource::RuntimeOnly {
+                    m.entry(format!("{s:?}")).or_insert(MeshId(i as u32));
+                }
+            }
+            m
+        });
+        index.get(&format!("{source:?}")).copied()
+    }
+
+    fn sources_changed(&mut self) {
+        *self.by_source.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn uid(&mut self) -> u64 {
@@ -240,6 +303,7 @@ impl Assets {
     pub fn set_mesh_source(&mut self, id: MeshId, source: MeshSource) {
         if let Some(s) = self.mesh_sources.get_mut(id.0 as usize) {
             *s = source;
+            self.sources_changed();
         }
     }
 
@@ -278,6 +342,7 @@ impl Assets {
             self.meshes[i] = (MeshData::default(), Aabb::EMPTY);
             // Nobody finds the empty mesh by its recipe.
             self.mesh_sources[i] = MeshSource::RuntimeOnly;
+            self.sources_changed();
             self.mesh_versions[i] += 1;
             self.mesh_edits += 1;
         }
@@ -352,6 +417,139 @@ impl Assets {
         self.mesh_edits
     }
 
+    /// Game code holds this texture: it is not unloaded with a level.
+    pub fn pin_texture(&mut self, id: TextureId) {
+        self.pinned.textures.insert(id);
+    }
+
+    /// Game code holds this model: it is not unloaded with a level.
+    pub fn pin_model(&mut self, id: ModelId) {
+        self.pinned.models.insert(id);
+    }
+
+    /// Game code holds this cubemap: it is not unloaded with a level.
+    pub fn pin_cubemap(&mut self, id: CubemapId) {
+        self.pinned.cubemaps.insert(id);
+    }
+
+    /// Everything added since `mark` was loaded by a level file (see [`Assets::take_level_assets`]).
+    pub fn note_level_assets(&mut self, since: AssetMark) {
+        self.level.textures.extend((since.textures..self.textures.len()).map(|i| TextureId(i as u32)));
+        self.level.models.extend((since.models..self.models.len()).map(|i| ModelId(i as u32)));
+        self.level.cubemaps.extend((since.cubemaps..self.cubemaps.len()).map(|i| CubemapId(i as u32)));
+    }
+
+    /// The level's assets that game code did not pin, forgetting the level (a new one starts).
+    pub fn take_level_assets(&mut self) -> LevelAssets {
+        let level = std::mem::take(&mut self.level);
+        let mut out = LevelAssets {
+            textures: level.textures.into_iter().filter(|t| !self.pinned.textures.contains(t)).collect(),
+            models: level.models.into_iter().filter(|m| !self.pinned.models.contains(m)).collect(),
+            cubemaps: level.cubemaps.into_iter().filter(|c| !self.pinned.cubemaps.contains(c)).collect(),
+        };
+        out.textures.sort();
+        out.models.sort();
+        out.cubemaps.sort();
+        out
+    }
+
+    /// Hands assets back to the current level (those that are still in use when the old level was unloaded).
+    pub fn keep_for_level(&mut self, kept: LevelAssets) {
+        self.level.textures.extend(kept.textures);
+        self.level.models.extend(kept.models);
+        self.level.cubemaps.extend(kept.cubemaps);
+    }
+
+    /// Drops the pixels of a cubemap (like [`Assets::free_texture`]).
+    pub fn free_cubemap(&mut self, id: CubemapId) -> bool {
+        let i = id.0 as usize;
+        if i >= self.cubemaps.len() {
+            return false;
+        }
+        self.cubemaps[i] = std::array::from_fn(|_| ImageData::solid(Color::WHITE));
+        self.cubemap_uids[i] = self.uid();
+        self.texture_edits += 1;
+        let stamps = &mut self.stamps;
+        self.cubemap_paths.retain(|p, c| {
+            if *c == id {
+                stamps.remove(p);
+            }
+            *c != id
+        });
+        true
+    }
+
+    /// A point to go back to with [`Assets::rollback`].
+    pub fn mark(&self) -> AssetMark {
+        AssetMark {
+            meshes: self.meshes.len(),
+            textures: self.textures.len(),
+            models: self.models.len(),
+            cubemaps: self.cubemaps.len(),
+            shaders: self.shaders.len(),
+        }
+    }
+
+    /// Removes the meshes, textures, models, cubemaps and shaders added since `mark`, for a load that failed half-way.
+    /// Nothing may use them yet; their ids are given out again (with new uids, so the renderer does not mix them up).
+    pub fn rollback(&mut self, mark: AssetMark) {
+        // Ids from here on are given out again: nobody holds them.
+        for set in [&mut self.pinned, &mut self.level] {
+            set.textures.retain(|t| (t.0 as usize) < mark.textures);
+            set.models.retain(|m| (m.0 as usize) < mark.models);
+            set.cubemaps.retain(|c| (c.0 as usize) < mark.cubemaps);
+        }
+        let stamps = &mut self.stamps;
+        if self.models.len() > mark.models {
+            self.models.truncate(mark.models);
+            self.model_paths.retain(|p, id| {
+                let keep = (id.0 as usize) < mark.models;
+                if !keep {
+                    stamps.remove(p);
+                }
+                keep
+            });
+        }
+        if self.cubemaps.len() > mark.cubemaps {
+            self.cubemaps.truncate(mark.cubemaps);
+            self.cubemap_uids.truncate(mark.cubemaps);
+            self.cubemap_paths.retain(|p, id| {
+                let keep = (id.0 as usize) < mark.cubemaps;
+                if !keep {
+                    stamps.remove(p);
+                }
+                keep
+            });
+        }
+        if self.shaders.len() > mark.shaders {
+            self.shaders.truncate(mark.shaders);
+            self.shader_paths.retain(|_, id| (id.0 as usize) < mark.shaders);
+        }
+        let (m, t) = (mark.meshes, mark.textures);
+        if self.meshes.len() > m {
+            self.meshes.truncate(m);
+            self.mesh_versions.truncate(m);
+            self.mesh_uids.truncate(m);
+            self.mesh_sources.truncate(m);
+            self.sources_changed();
+            self.mesh_edits += 1;
+        }
+        if self.textures.len() > t {
+            self.textures.truncate(t);
+            self.texture_uids.truncate(t);
+            self.texture_edits += 1;
+            let stamps = &mut self.stamps;
+            self.texture_paths.retain(|p, id| {
+                let keep = (id.0 as usize) < t;
+                if !keep {
+                    stamps.remove(p);
+                }
+                keep
+            });
+            self.embedded.retain(|_, id| (id.0 as usize) < t);
+        }
+    }
+
     /// Loads a glTF model (`.glb` / `.gltf`) once; later calls with the same path return the same id.
     pub fn load_model(&mut self, path: &str) -> Result<ModelId, String> {
         let full = self.resolve(path)?;
@@ -359,7 +557,15 @@ impl Assets {
             return Ok(id);
         }
         let before = self.textures.len();
-        let model = ModelData::load(&full, self)?;
+        // A file that fails half-way leaves none of what it had added (also not on the GPU).
+        let mark = self.mark();
+        let model = match ModelData::load(&full, self) {
+            Ok(m) => m,
+            Err(e) => {
+                self.rollback(mark);
+                return Err(e);
+            }
+        };
         let rel = self.relative(&full);
         for i in before..self.textures.len() {
             self.embedded.insert(format!("{rel}#{}", i - before), TextureId(i as u32));
@@ -624,6 +830,10 @@ impl Assets {
         self.meshes.clear();
         self.mesh_versions.clear();
         self.mesh_sources.clear();
+        self.sources_changed();
+        self.pinned = Pinned::default();
+        self.level = Pinned::default();
+        self.retiring = None;
         self.models.clear();
         self.model_paths.clear();
         self.textures.clear();
@@ -722,6 +932,61 @@ mod reload_tests {
         let tb = a.load_texture("b.png").unwrap();
         assert_ne!(a.texture_uid(tb), kept.unwrap().1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_load_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("spark-assets-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ImageData::solid(Color::RED).save_png(&dir.join("a.png")).unwrap();
+        // A glb with a good image chunk but a bad mesh after it is hard to write by hand: a `.gltf` that names a
+        // missing buffer fails after nothing, so test the mark directly, then a model that fails.
+        let mut a = Assets::new();
+        a.root = dir.clone();
+        a.add_mesh(MeshData::cube(1.0));
+        let kept = a.load_texture("a.png").unwrap();
+        let mark = a.mark();
+        a.add_mesh(MeshData::cube(2.0));
+        a.add_texture(ImageData::solid(Color::WHITE));
+        std::fs::copy(dir.join("a.png"), dir.join("b.png")).unwrap();
+        a.load_texture("b.png").unwrap();
+        a.add_shader("s", "fn surface(s: SurfaceInput) -> vec4<f32> { return vec4<f32>(1.0); }").ok();
+        a.rollback(mark);
+        assert_eq!((a.mesh_count(), a.texture_count(), a.shader_count()), (1, 1, 0));
+        assert!(!a.uses_file(&dir.join("b.png")) && a.uses_file(&dir.join("a.png")));
+        assert_eq!(a.load_texture("a.png").unwrap(), kept);
+        // Loading b.png again works and gets a fresh identity.
+        let b = a.load_texture("b.png").unwrap();
+        assert_eq!(b.0, 1);
+        // A model file that is not a model adds nothing.
+        std::fs::write(dir.join("bad.glb"), b"glTF\x02\x00\x00\x00garbage").unwrap();
+        let before = (a.mesh_count(), a.texture_count());
+        assert!(a.load_model("bad.glb").is_err());
+        assert_eq!((a.mesh_count(), a.texture_count()), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn meshes_are_found_by_their_recipe() {
+        let mut a = Assets::new();
+        let cube = |s: f32| MeshSource::Cube { size: s };
+        assert_eq!(a.mesh_with_source(&cube(1.0)), None);
+        let one = a.add_mesh_with_source(MeshData::cube(1.0), cube(1.0));
+        let _again = a.add_mesh_with_source(MeshData::cube(1.0), cube(1.0));
+        let code = a.add_mesh(MeshData::cube(2.0));
+        assert_eq!(a.mesh_with_source(&cube(1.0)), Some(one), "the first one");
+        assert_eq!(a.mesh_with_source(&MeshSource::RuntimeOnly), None);
+        // Added after the index was built.
+        let two = a.add_mesh_with_source(MeshData::cube(2.0), cube(2.0));
+        assert_eq!(a.mesh_with_source(&cube(2.0)), Some(two));
+        // A recipe given later, and a rollback.
+        let mark = a.mark();
+        a.set_mesh_source(code, cube(3.0));
+        assert_eq!(a.mesh_with_source(&cube(3.0)), Some(code));
+        let four = a.add_mesh_with_source(MeshData::cube(4.0), cube(4.0));
+        assert_eq!(a.mesh_with_source(&cube(4.0)), Some(four));
+        a.rollback(mark);
+        assert_eq!(a.mesh_with_source(&cube(4.0)), None);
     }
 
     #[test]

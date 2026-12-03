@@ -452,7 +452,7 @@ ui.hovered() -> boolean
 ### `Tilemap`
 
 ```luau
-Tilemap.new(opts: { texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { [string]: { number } }?, }) -> Tilemap
+Tilemap.new(opts: { texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { { name: string, data: { number } } }?, }) -> Tilemap
 Tilemap.load(path: string) -> Tilemap
 ```
 

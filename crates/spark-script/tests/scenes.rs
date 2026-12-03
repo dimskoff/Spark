@@ -120,6 +120,24 @@ fn read(dir: &Path, file: &str) -> String {
 }
 
 #[test]
+fn a_restored_snapshot_is_not_the_level_file_any_more() {
+    let (_g, world, error) = run(
+        "restore",
+        r##"
+function start()
+    scene.load("levels/arena.scene", { replace = true })
+    local text = scene.snapshot()
+    scene.restore(text)
+    quit()
+end
+"##,
+    );
+    assert!(error.is_none(), "{error:?}");
+    // The editor applies edits of `levels/arena.scene` only to a game that has it loaded.
+    assert!(!world.level().files.iter().any(|f| f == "levels/arena.scene"), "{:?}", world.level().files);
+}
+
+#[test]
 fn load_a_level_spawn_a_prefab_save_and_read_it_back() {
     let (g, world, error) = run(
         "roundtrip",

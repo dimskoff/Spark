@@ -144,7 +144,7 @@ fn process(path: &Path, check: bool) -> Status {
         return Status::NeedsMigration { from: version, to };
     }
     match spark_scene::migrate_text(&text) {
-        Ok(m) => match std::fs::write(path, m.text) {
+        Ok(m) => match crate::util::write_atomic(path, m.text.as_bytes()) {
             Ok(()) => Status::Migrated { from: m.from, to: m.to },
             Err(e) => Status::Error(format!("cannot write the file: {e}")),
         },

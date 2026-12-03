@@ -60,7 +60,7 @@ fn texture_arg(lua: &Lua, v: &Value, what: &str) -> LuaResult<Option<TextureId>>
         Value::Nil | Value::Boolean(false) => Ok(None),
         Value::String(s) => {
             let p = s.to_string_lossy();
-            Ok(Some(with(lua, |w| crate::untimed(|| w.assets.load_texture(&p)).map_err(rt))?))
+            Ok(Some(with(lua, |w| crate::pinned_texture(w, &p).map_err(rt))?))
         }
         Value::UserData(ud) => {
             Ok(Some(ud.borrow::<LuaTexture>().map_err(|_| rt(format!("{what}: expected a Texture, an image path or nil")))?.0))

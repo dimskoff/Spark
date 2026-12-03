@@ -62,6 +62,17 @@ read the entries below for your old version and the new one, fix the code, then 
   test snapshots.
 - Model animations are updated in a fixed order (by object), so state machines of several objects behave the same every run.
 - Reading `graphics.post` returns a scene-size pass as `{ shader = s, size = "scene" }` (before: the size was lost).
+- **More arguments are checked** instead of being clamped or ignored: segments and cells of `Mesh.sphere` / `cylinder` /
+  `Texture.checker` / `Material.checker`, fog `far` above `near`, a zero sun direction, `times` of `every`, `fps` of `draw.sprite`
+  without `grid`, volume / pitch / pan / fade / range of sounds (and a did-you-mean for bus names), spot angles and other angles
+  above 2π (a hint to use `math.rad`), colors written as `0xAARRGGBB`, a 33rd physics layer and unknown layer names in queries.
+- **Tiled maps that Spark cannot show are errors** (several tile sets, margin / spacing, group layers, infinite maps) instead of
+  loading wrong; `Tilemap.load{ layers = {...} }` keeps the order of a list. `map:move` has a step limit.
+- `game.toml` is read as real TOML: lists over several lines and commas inside quotes work; `[sections]` are an error (they
+  were ignored); width and height above 16384 are an error.
+- `spark screenshot` / `inspect` / `bench` / `diff` / `golden`: a bad `--frames`, `--tolerance` or `--max-bad` and unknown extra
+  arguments are usage errors (exit 2) instead of using the default. `spark test` / `spark check` print a JSON error with
+  `--json`; `spark test` with a folder that is no game is an error, not a test filter; `spark update` usage errors exit 2.
 
 - Normal and ORM maps are read as plain numbers with mips of their own kind (before: through the sRGB curve, with color mips):
   distant PBR surfaces look rougher and less noisy than before.
@@ -87,6 +98,27 @@ read the entries below for your old version and the new one, fix the code, then 
 - **Cascaded sun shadows:** `graphics.shadow_cascades` (1..4, default 1).
 
 ### Fixes
+- **Memory falls when a level is left:** models, textures and cubemaps loaded only for the old level are freed after a scene
+  replace; a document that fails to load leaves no assets behind; a failed model load leaves nothing half-made.
+- Long sound files (over 512 KiB) are streamed instead of decoded whole into memory.
+- Navigation: a target on another island is refused at once (no full search each second); stuck walkers search again after 1,
+  2, 4, 8 s; neighbours are found through a grid; a walker under a turned parent faces where it goes.
+- Models: zero quaternions are no rotation; deep rigs are computed fully and cyclic node trees are an error; `stop` / `speed`
+  attach the animation to the model most of the meshes come from.
+- Losing focus releases gamepad buttons and axes too; scroll areas that are not drawn any more are forgotten; packed builds
+  refuse names that differ only in case and files over 1 GiB; a transient child is not saved in a scene; a restored snapshot is
+  no longer reported as the level file.
+- Editor: only a prefab the open scene uses reloads it; instancing a prefab too deep for the scene is refused (one undo step);
+  lost file-watcher events rescan the project; drafts are written on a thread and only when changed; thrown-away edits leave no
+  draft; a rename that only changes case is allowed.
+- Rendering: renderers on a shared device (the editor) share one device-lost flag; recovery after a driver reset makes the new
+  device before it drops the old one and retries with a pause; a frame that could not be presented is not counted (screenshots
+  wait for one); a mesh edited with another vertex count is uploaded again; TAA history and shadow cubes are dropped on a level
+  change, a restart and a camera cut; a capture (F12) on the first TAA frame no longer mixes in an empty history.
+- A `--timeout` run stuck inside one frame or `start()` is ended by a watchdog (exit 124); Discord stops retrying after it refused the
+  handshake; a dropped devtools link ends its reader thread even when the peer keeps the socket open.
+- MCP `game_control step` answers when all the frames ran; `spark migrate` and `scene_apply` write through a temporary file;
+  `spark build` removes build folders that old runs left behind.
 - `spawn(mesh, { position = ... })` takes the table as properties; a table that is no color is an error everywhere (was: black).
 - A body scaled to zero no longer turns into NaN; IK on tiny models no longer crashes; `obj:move` passes bodies whose layer does not
   collide with it; a 3D sound stays where its object was destroyed.
