@@ -65,12 +65,22 @@ struct TaskState {
     listener: Option<ListenerId>,
 }
 
+/// A listener or timer that belongs to an object (`owner`, `obj:on`, `obj:after`, ...).
+#[derive(Clone, Copy)]
+enum Owned {
+    Listener(ListenerId),
+    Timer(TimerId),
+}
+
 #[derive(Default)]
 pub(crate) struct Runtime {
     pub sched: Scheduler<Job>,
     pub bus: EventBus<Handler, Vec<Value>>,
     tasks: HashMap<u64, TaskState>,
     next_task: u64,
+    /// What objects own: removed at the start of the frame after the object is gone ([`drop_dead_owners`]), so a
+    /// destroyed object leaves no listener or timer (with its closure) behind.
+    owned: Vec<(ObjectId, Owned)>,
 }
 
 impl Runtime {
@@ -79,7 +89,56 @@ impl Runtime {
         self.sched.clear();
         self.bus.clear();
         self.tasks.clear();
+        self.owned.clear();
     }
+
+    /// Adds a listener that belongs to `owner` (if any).
+    pub fn listen(&mut self, name: &str, priority: i32, once: bool, f: Function, owner: Option<ObjectId>) -> ListenerId {
+        let id = self.bus.on(name, priority, once, Handler::Call { f, owner });
+        if let Some(o) = owner {
+            self.owned.push((o, Owned::Listener(id)));
+        }
+        id
+    }
+
+    /// Notes that timer `id` belongs to `owner` (if any); returns `id`.
+    pub fn own_timer(&mut self, id: TimerId, owner: Option<ObjectId>) -> TimerId {
+        if let Some(o) = owner {
+            self.owned.push((o, Owned::Timer(id)));
+        }
+        id
+    }
+
+    fn is_live(&self, what: Owned) -> bool {
+        match what {
+            Owned::Listener(l) => self.bus.is_active(l),
+            Owned::Timer(t) => self.sched.exists(t),
+        }
+    }
+}
+
+/// Removes the listeners and timers of destroyed objects (once per frame), and forgets the ones already gone.
+pub(crate) fn drop_dead_owners(lua: &Lua) -> LuaResult<()> {
+    let rtc = runtime(lua)?;
+    let owned = std::mem::take(&mut rtc.borrow_mut().owned);
+    if owned.is_empty() {
+        return Ok(());
+    }
+    let (keep, dead): (Vec<_>, Vec<_>) = with(lua, |w| Ok(owned.into_iter().partition(|(o, _)| w.scene.contains(*o))))?;
+    let mut r = rtc.borrow_mut();
+    for (_, what) in dead {
+        match what {
+            Owned::Listener(l) => {
+                r.bus.off(l);
+            }
+            Owned::Timer(t) => {
+                r.sched.cancel(t);
+            }
+        }
+    }
+    let keep = keep.into_iter().filter(|(_, what)| r.is_live(*what)).collect();
+    r.owned = keep;
+    Ok(())
 }
 
 pub(crate) type SharedRuntime = Rc<RefCell<Runtime>>;
@@ -227,6 +286,7 @@ fn schedule_wait(lua: &Lua, id: u64, values: MultiValue) -> LuaResult<()> {
 
 /// Starts a new scheduler batch (once per frame, before anything else).
 pub(crate) fn begin_frame(lua: &Lua, dt: f64) -> LuaResult<()> {
+    drop_dead_owners(lua)?;
     runtime(lua)?.borrow_mut().sched.advance(dt);
     // Engine input events, in a fixed order: keys (enum order), mouse buttons, wheel.
     let (pressed, released, mouse_down, mouse_up, wheel, mouse) = with(lua, |w| {

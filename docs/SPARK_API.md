@@ -34,6 +34,7 @@ Headless testing: `--dump-scene-json PATH|-` (scene as JSON), `--screenshot-ever
 ```
 
 A script callback that runs longer than 5 s (e.g. `while true do end`) is stopped with an error instead of freezing the game.
+Loading files (models, textures, shaders, fonts, levels) does not count toward those 5 s.
 In a window F12 saves a screenshot to `screenshots/`, F11 or Alt+Enter toggles fullscreen.
 
 ### game.toml (optional, next to main.luau)
@@ -277,6 +278,8 @@ Rules:
 - A listener added during an emit does not get that emit; one removed during an emit is skipped.
 - `once` runs exactly once, even with nested emits.
 - An emit nested more than 64 levels deep is an error (a handler re-emitting its own event).
+- Listeners and timers with an owner (`owner = obj`, `obj:on`, `obj:after`, ...) go at the start of the frame after the
+  owner is destroyed (`listener.active` / `timer.active` become false), whether their event is emitted or not.
 - Built-in events: `key_pressed(key)`, `key_released(key)`, `mouse_pressed(button, x, y)`, `mouse_released(button, x, y)`, `wheel(amount)`.
 
 ```lua
@@ -359,6 +362,8 @@ local pivot = group({ name = "pivot" })     -- empty object to parent things to
 - Without a material the props may be the second argument: `spawn(Mesh.cube(), { position = ... })` (white).
 - `find(name)` -> first Object with that name or `nil`; `find_all(name)` -> list; `destroy(obj)` (also destroys children)
 - `find_all_tagged(tag)` -> list of the Objects that have the tag (see "Tags")
+- What the engine adds by itself (the object that draws the particles of an emitter) is not found by these, not hit by
+  `pick`, and not listed by `spark inspect` or test snapshots.
 
 Object fields (read/write): `name`, `position`, `x`, `y`, `z`, `rotation` (euler vector), `scale`, `visible`,
 `color`, `material`, `mesh`, `parent` (Object or nil). Read-only: `id`.
@@ -668,7 +673,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at
-  the internal resolution (cheap, pixel-exact retro effects), `"screen"` (default) at window resolution.
+  the internal resolution (cheap, pixel-exact retro effects), `"screen"` (default) at window resolution. Reading
+  `graphics.post` gives the same form back (a scene-size pass as a table), so `graphics.post = graphics.post` keeps it.
 - `Shader.load(path)` -> Shader (path relative to the game folder; hot-reloads on save, compile errors shown on screen),
   `Shader.new(code, name?)` -> Shader from a string. Compile errors are Luau errors with the WGSL line.
 - `shader.<param>` read/write: number / bool (f32, i32, u32), vector (vec2 / vec3), vector / Color / `{x, y, z, w}` (vec4).
@@ -1050,8 +1056,9 @@ Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:li
 
 Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (Windows),
 `~/Library/Application Support/SparkGames/<title>/` (macOS), `~/.local/share/SparkGames/<title>/` (Linux).
-Headless runs keep it in memory only. Changes are written once at the end of the frame (atomically, so a crash
-never leaves a half-written file) and on exit; `save.flush()` writes immediately. A damaged file is kept as `save.json.bak`.
+Headless runs keep it in memory only. Changes are written once at the end of the frame, by a background thread
+(atomically, so a crash never leaves a half-written file; a slow disk does not stall the game), and on exit;
+`save.flush()` writes immediately and waits for the disk. A damaged file is kept as `save.json.bak`.
 
 - `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
   numbers (also with gaps) and come back as what they were; NaN and infinity are errors

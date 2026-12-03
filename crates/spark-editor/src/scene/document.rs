@@ -122,6 +122,20 @@ pub enum PrefabRole {
     Member(NodeId),
 }
 
+/// What [`SceneDocument::disk_change`] decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskChange {
+    Nothing,
+    /// Read the file again (the document has no edits).
+    Reload,
+    /// Its own file changed under edits: the user chooses.
+    Conflict,
+    /// A prefab changed under edits: the user saves and reopens.
+    PrefabChanged,
+    /// A texture, model or shader of the view changed under edits: reloaded after the next save.
+    AssetChanged,
+}
+
 /// An open `.scene` / `.prefab`.
 pub struct SceneDocument {
     path: PathBuf,
@@ -140,6 +154,9 @@ pub struct SceneDocument {
     disk: Option<String>,
     /// The file changed on disk and the user has not decided yet which version to keep.
     pub conflict: bool,
+    /// A texture, model or shader the view shows changed on disk while the document had edits: it is reloaded once
+    /// it has none (after a save).
+    pub stale_assets: bool,
     selection: Vec<NodeId>,
     /// Every prefab instance this document has seen, by root id: an undo that brings an instance back finds its
     /// registration here (the world forgets instances whose root is gone).
@@ -173,6 +190,7 @@ impl SceneDocument {
             saved_state: 0,
             disk: None,
             conflict: false,
+            stale_assets: false,
             selection: Vec::new(),
             instances: HashMap::new(),
             revision: 0,
@@ -298,6 +316,42 @@ impl SceneDocument {
     /// File name for a tab title.
     pub fn file_name(&self) -> String {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// The view shows something loaded from `path` (a texture, model or shader file).
+    pub fn uses_file(&self, path: &Path) -> bool {
+        self.world.assets.uses_file(path)
+    }
+
+    /// What to do about files that changed on disk (an agent, git, another editor). A document without edits follows
+    /// the disk; one with edits asks about its own file and reloads for a changed prefab or asset only after a save.
+    /// A changed prefab reloads a clean scene too, because its instances were expanded from the old file; a changed
+    /// texture, model or shader does, because the world keeps what it loaded by path.
+    pub fn disk_change(&mut self, changes: &std::collections::HashSet<PathBuf>) -> DiskChange {
+        let own = changes.iter().any(|c| c == &self.path);
+        let prefab = changes.iter().any(|c| c != &self.path && c.extension().is_some_and(|e| e.eq_ignore_ascii_case("prefab")));
+        let assets = changes.iter().any(|c| self.uses_file(c));
+        if self.stale_assets && !self.is_dirty() {
+            // Saved since an asset changed: now the view can follow it.
+            return DiskChange::Reload;
+        }
+        if !prefab && !assets && !(own && self.changed_on_disk()) {
+            return DiskChange::Nothing;
+        }
+        if !self.is_dirty() {
+            if own && !self.path.is_file() {
+                return DiskChange::Nothing; // removed: the document stays open and can be saved again
+            }
+            return DiskChange::Reload;
+        }
+        if own && self.changed_on_disk() {
+            return DiskChange::Conflict;
+        }
+        if assets {
+            self.stale_assets = true;
+            return DiskChange::AssetChanged;
+        }
+        if prefab { DiskChange::PrefabChanged } else { DiskChange::Nothing }
     }
 
     /// The document differs from the file on disk.
@@ -1394,6 +1448,31 @@ mod tests {
         doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
         let e = doc.save().unwrap_err();
         assert!(e.contains("exactly one root node") && doc.is_dirty(), "{e}");
+    }
+
+    #[test]
+    fn a_changed_texture_reloads_a_clean_scene_and_waits_for_the_save_of_an_edited_one() {
+        let scene = "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a\"\nname = \"Box\"\n\n[node.mesh]\nprimitive = \"box\"\n\n[node.material]\ntexture = \"tex/wood.png\"\n";
+        let game = Game::new(&[("a.scene", scene)]);
+        engine::assets::ImageData::solid(engine::Color::RED).save_png(&game.path("tex/wood.png")).unwrap();
+        let path = game.path("a.scene");
+        let mut doc = SceneDocument::open(&game.0, &path).unwrap();
+        let tex: std::collections::HashSet<PathBuf> = [game.0.join("tex").join("wood.png")].into();
+        let other: std::collections::HashSet<PathBuf> = [game.path("tex/other.png")].into();
+        assert!(doc.uses_file(&game.0.join("tex").join("wood.png")));
+        assert_eq!(doc.disk_change(&other), DiskChange::Nothing);
+        assert_eq!(doc.disk_change(&tex), DiskChange::Reload);
+        // With edits: said once, and the reload comes with the save.
+        let a = doc.roots()[0].clone();
+        doc.rename(&a, "Crate").unwrap();
+        assert_eq!(doc.disk_change(&tex), DiskChange::AssetChanged);
+        assert_eq!(doc.disk_change(&other), DiskChange::Nothing, "still unsaved");
+        doc.save().unwrap();
+        let saved: std::collections::HashSet<PathBuf> = [path.clone()].into();
+        assert_eq!(doc.disk_change(&saved), DiskChange::Reload);
+        doc.reload().unwrap();
+        assert!(!doc.stale_assets);
+        assert_eq!(doc.disk_change(&saved), DiskChange::Nothing);
     }
 
     #[test]

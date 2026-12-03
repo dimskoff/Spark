@@ -25,11 +25,6 @@ const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const EDIT_DT: f32 = 1.0 / 60.0;
 /// Saved files are applied to the frozen preview after this pause (editors save in bursts).
 const RELOAD_DELAY: Duration = Duration::from_millis(250);
-/// Files that change what the game shows (not error.log, not editor files).
-const GAME_FILES: &[&str] = &[
-    "luau", "lua", "toml", "json", "png", "jpg", "jpeg", "ktx2", "hdr", "glb", "gltf", "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf",
-    "otf",
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -220,10 +215,8 @@ impl Viewport {
 
     /// Files changed on disk: rebuild the frozen preview soon.
     pub fn files_changed(&mut self, changes: &HashSet<PathBuf>) {
-        let relevant = changes
-            .iter()
-            .any(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| GAME_FILES.contains(&e.to_ascii_lowercase().as_str())));
-        if relevant {
+        // Files that change what the game shows (not error.log, not editor files): one list with the engine.
+        if changes.iter().any(|p| engine::vfs::is_game_file(p)) {
             self.stale_since = Some(Instant::now());
         }
     }

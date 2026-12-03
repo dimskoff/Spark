@@ -570,13 +570,13 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set(
         "find_all",
         lua.create_function(|lua, name: String| {
-            with(lua, |w| Ok(w.scene.iter().filter(|(_, o)| o.name == name).map(|(id, _)| Obj(id)).collect::<Vec<_>>()))
+            with(lua, |w| Ok(w.scene.objects().filter(|(_, o)| o.name == name).map(|(id, _)| Obj(id)).collect::<Vec<_>>()))
         })?,
     )?;
     g.set(
         "find_all_tagged",
         lua.create_function(|lua, tag: String| {
-            with(lua, |w| Ok(w.scene.iter().filter(|(_, o)| o.has_tag(&tag)).map(|(id, _)| Obj(id)).collect::<Vec<_>>()))
+            with(lua, |w| Ok(w.scene.objects().filter(|(_, o)| o.has_tag(&tag)).map(|(id, _)| Obj(id)).collect::<Vec<_>>()))
         })?,
     )?;
     g.set(

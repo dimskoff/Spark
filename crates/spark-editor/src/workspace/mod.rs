@@ -27,7 +27,7 @@ use crate::app::AppAction;
 use crate::drafts::Drafts;
 use crate::i18n::{self, Lang, t, tf};
 use crate::process::{self, JobKind, Level, editor_line};
-use crate::scene::document::{NewNode, SceneDocument, is_scene_file};
+use crate::scene::document::{DiskChange, NewNode, SceneDocument, is_scene_file};
 use crate::scene::hierarchy::HierarchyPanel;
 use crate::scene::inspector::InspectorPanel;
 use crate::scene::view::SceneView;
@@ -593,30 +593,23 @@ impl Workspace {
         }
     }
 
-    /// Files changed on disk (an agent, git, another editor): a scene without edits follows the disk, one with edits
-    /// asks. A changed prefab reloads a clean scene too, because its instances were expanded from the old file.
+    /// Files changed on disk (an agent, git, another editor): see [`SceneDocument::disk_change`].
     fn scene_files_changed(&mut self, changes: &std::collections::HashSet<PathBuf>, toasts: &mut Toasts) {
         let Some(doc) = &mut self.scene else { return };
-        let own = changes.iter().any(|c| c == doc.path());
-        let prefab = changes.iter().any(|c| c != doc.path() && c.extension().is_some_and(|e| e.eq_ignore_ascii_case("prefab")));
-        if !prefab && !(own && doc.changed_on_disk()) {
-            return;
-        }
-        if !doc.is_dirty() {
-            if own && !doc.path().is_file() {
-                return; // removed: the document stays open and can be saved again
-            }
-            match doc.reload() {
+        match doc.disk_change(changes) {
+            DiskChange::Nothing => {}
+            DiskChange::Reload => match doc.reload() {
                 Ok(()) => toasts.info(tf("scene.reloaded", &[("name", &doc.file_name())])),
                 Err(e) => toasts.error(e),
+            },
+            DiskChange::Conflict => {
+                doc.conflict = true;
+                if self.dialog.is_none() {
+                    self.open_dialog(Dialog::SceneConflict);
+                }
             }
-        } else if own {
-            doc.conflict = true;
-            if self.dialog.is_none() {
-                self.open_dialog(Dialog::SceneConflict);
-            }
-        } else {
-            toasts.warning(t("scene.prefab_changed"));
+            DiskChange::PrefabChanged => toasts.warning(t("scene.prefab_changed")),
+            DiskChange::AssetChanged => toasts.warning(t("scene.asset_changed")),
         }
     }
 

@@ -56,6 +56,12 @@ read the entries below for your old version and the new one, fix the code, then 
   `after`, `every`.
 - A NaN or infinite position of `draw.sprite` and `draw.tilemap`, or `max` of `physics.raycast_all`, is an error.
 - On `self` of an object script, a name one letter away from a member or method (`self.positon = ...`) is an error.
+- Listeners and timers owned by a destroyed object go at the start of the next frame (before: they stayed until their
+  event was emitted again, keeping their closures).
+- The object that draws particles is no longer found by `find` / `find_all`, hit by `pick` or listed by `spark inspect` and
+  test snapshots.
+- Model animations are updated in a fixed order (by object), so state machines of several objects behave the same every run.
+- Reading `graphics.post` returns a scene-size pass as `{ shader = s, size = "scene" }` (before: the size was lost).
 
 - Normal and ORM maps are read as plain numbers with mips of their own kind (before: through the sRGB curve, with color mips):
   distant PBR surfaces look rougher and less noisy than before.
@@ -106,6 +112,14 @@ read the entries below for your old version and the new one, fix the code, then 
 - Editor: Escape after a drag that failed no longer undoes an earlier edit; the result of `spark check` is not lost when
   the process ends quickly.
 - The editor's question about a scene draft cannot be closed without an answer (the draft was overwritten).
+- Spark Editor: the frozen game view is rebuilt when a `.scene`, `.prefab`, `.fbx`, `.csv`, `.webp` or `.bmp` file is saved
+  (one list of game files, kept by the engine); an open scene shows a changed texture, model or shader (at once without
+  edits, after the next save with edits).
+- `save` writes its file on a background thread: a slow or busy disk no longer stalls the frame; `save.flush()` and exit wait
+  for the write.
+- More different glyphs in one frame than the text atlas holds: the atlas grows (up to 4096x4096) instead of being rebuilt
+  every frame (flicker); past that a warning is logged once.
+- `Shader.load`, `Shader.new`, `Font.load` and texture paths in shader settings no longer count toward the 5 s script limit.
 - A game paused by the editor goes on when the editor is gone; the editor restarts hung and starting games.
 - **Materials survive saving:** textures, normal / ORM / emissive maps, shaders and the sky cubemap loaded from files are
   written to `.scene` / `.prefab` as project paths (also textures inside a model: `"assets/robot.glb#2"`). The editor's

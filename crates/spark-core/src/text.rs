@@ -10,7 +10,10 @@ use glam::Vec2;
 use crate::assets::ImageData;
 
 const DEFAULT_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
+/// Side of the glyph atlas at first; it doubles when a frame needs more glyphs, up to [`MAX_ATLAS_SIZE`].
 const ATLAS_SIZE: u32 = 1024;
+/// 4096² RGBA is 64 MB: more text than this in one frame is redrawn from a rebuilt atlas every frame (and warned once).
+const MAX_ATLAS_SIZE: u32 = 4096;
 const PAD: u32 = 1;
 /// Glyphs bigger than this (in raster pixels) are drawn at this size and scaled up.
 pub const MAX_GLYPH_PX: u16 = 256;
@@ -54,7 +57,12 @@ pub struct Fonts {
     version: u64,
     cursor: (u32, u32),
     row_height: u32,
+    /// The atlas is rebuilt next frame (fallbacks changed, or it overflowed).
     full: bool,
+    /// A glyph did not fit this frame: the atlas grows next frame.
+    overflowed: bool,
+    /// The largest atlas overflowed once: said in the log, not again.
+    warned: bool,
 }
 
 impl std::fmt::Debug for Fonts {
@@ -82,7 +90,13 @@ impl Fonts {
             cursor: (PAD, PAD),
             row_height: 0,
             full: false,
+            overflowed: false,
+            warned: false,
         }
+    }
+
+    fn size(&self) -> u32 {
+        self.atlas.width
     }
 
     /// Loads a .ttf / .otf file once; later calls with the same path return the same id.
@@ -153,20 +167,22 @@ impl Fonts {
         if m.width > 0 && m.height > 0 {
             match self.pack(m.width as u32, m.height as u32) {
                 Some((x, y)) => {
+                    let size = self.size();
                     for row in 0..m.height {
                         for col in 0..m.width {
-                            let i = (((y + row as u32) * ATLAS_SIZE + x + col as u32) * 4) as usize;
+                            let i = (((y + row as u32) * size + x + col as u32) * 4) as usize;
                             self.atlas.pixels[i..i + 4].copy_from_slice(&[255, 255, 255, bitmap[row * m.width + col]]);
                         }
                     }
-                    let s = ATLAS_SIZE as f32;
+                    let s = size as f32;
                     glyph.uv_min = Vec2::new(x as f32 / s, y as f32 / s);
                     glyph.uv_max = Vec2::new((x + m.width as u32) as f32 / s, (y + m.height as u32) as f32 / s);
                     self.version += 1;
                 }
-                // Atlas is full: skip drawing this glyph now; the atlas is rebuilt next frame.
+                // Atlas is full: skip drawing this glyph now; the atlas grows (or is rebuilt) next frame.
                 None => {
                     self.full = true;
+                    self.overflowed = true;
                     glyph.size = Vec2::ZERO;
                     return glyph;
                 }
@@ -177,14 +193,15 @@ impl Fonts {
     }
 
     fn pack(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
-        if w + 2 * PAD > ATLAS_SIZE || h + 2 * PAD > ATLAS_SIZE {
+        let size = self.size();
+        if w + 2 * PAD > size || h + 2 * PAD > size {
             return None;
         }
-        if self.cursor.0 + w + PAD > ATLAS_SIZE {
+        if self.cursor.0 + w + PAD > size {
             self.cursor = (PAD, self.cursor.1 + self.row_height + PAD);
             self.row_height = 0;
         }
-        if self.cursor.1 + h + PAD > ATLAS_SIZE {
+        if self.cursor.1 + h + PAD > size {
             return None;
         }
         let at = self.cursor;
@@ -193,17 +210,32 @@ impl Fonts {
         Some(at)
     }
 
-    /// Call once per frame: rebuilds the atlas if it overflowed last frame.
+    /// Call once per frame: rebuilds the atlas if it overflowed last frame (twice as large, up to the limit).
     pub fn begin_frame(&mut self) {
-        if self.full {
-            self.full = false;
-            self.cache.clear();
-            self.atlas.pixels.fill(0);
-            self.cursor = (PAD, PAD);
-            self.row_height = 0;
-            self.version += 1;
-            log::debug!("glyph atlas was full and has been rebuilt");
+        if !self.full {
+            return;
         }
+        self.full = false;
+        self.cache.clear();
+        self.cursor = (PAD, PAD);
+        self.row_height = 0;
+        self.version += 1;
+        let size = self.size();
+        if std::mem::take(&mut self.overflowed) {
+            if size < MAX_ATLAS_SIZE {
+                let size = size * 2;
+                self.atlas = ImageData::new(size, size, vec![0; (size * size * 4) as usize]);
+                log::debug!("glyph atlas grown to {size}x{size}");
+                return;
+            }
+            if !std::mem::replace(&mut self.warned, true) {
+                log::warn!(
+                    "text: one frame draws more different glyphs (characters x sizes x fonts) than a {MAX_ATLAS_SIZE}x{MAX_ATLAS_SIZE} atlas holds; \
+                     some text is missing or flickers. Use fewer text sizes, or draw big text as an image"
+                );
+            }
+        }
+        self.atlas.pixels.fill(0);
     }
 
     /// RGBA atlas image (white, coverage in alpha). Not sRGB-encoded.
@@ -276,6 +308,22 @@ mod tests {
         assert!(space.advance > 0.0);
         let ya = f.glyph(FontId::DEFAULT, 'Я', 32);
         assert!(ya.size.x > 0.0, "Cyrillic is in the built-in font");
+    }
+
+    #[test]
+    fn an_overflowing_atlas_grows_instead_of_rebuilding_every_frame() {
+        let mut f = Fonts::new();
+        let chars: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
+        let frame = |f: &mut Fonts| {
+            f.begin_frame();
+            chars.iter().filter(|c| f.glyph(FontId::DEFAULT, **c, 250).size.x == 0.0).count()
+        };
+        assert!(frame(&mut f) > 0, "62 big glyphs do not fit in 1024x1024");
+        assert_eq!(frame(&mut f), 0, "the next frame has a larger atlas with room for all");
+        assert_eq!(f.atlas().width, 2048);
+        let v = f.version();
+        assert_eq!(frame(&mut f), 0);
+        assert_eq!(f.version(), v, "and the frame after that changes nothing");
     }
 
     #[test]

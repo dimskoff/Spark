@@ -179,6 +179,18 @@ pub struct PackWriter {
     pub raw_bytes: u64,
 }
 
+/// Extensions (lower case) of the files a game reads: code, settings, levels, prefabs, images, models, sounds,
+/// shaders, fonts, texts. A tool that shows the game (the editor's preview) rebuilds it when one of these changes.
+pub const GAME_FILE_EXTENSIONS: &[&str] = &[
+    "luau", "lua", "toml", "json", "csv", "scene", "prefab", "png", "jpg", "jpeg", "webp", "bmp", "ktx2", "hdr", "glb", "gltf", "fbx",
+    "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf",
+];
+
+/// True when `path` is a file a game reads (see [`GAME_FILE_EXTENSIONS`]).
+pub fn is_game_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| GAME_FILE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 /// Already compressed formats: deflate would only cost time.
 const STORED_EXT: &[&str] = &["png", "jpg", "jpeg", "ogg", "mp3", "flac", "webp", "zip", "gz", "ktx2", "basis"];
 
@@ -382,6 +394,16 @@ pub fn modified(path: &Path) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levels_prefabs_and_fbx_models_are_game_files() {
+        for f in ["levels/a.scene", "prefabs/Door.PREFAB", "models/x.fbx", "src/main.luau", "t.png", "text/en.csv"] {
+            assert!(is_game_file(Path::new(f)), "{f}");
+        }
+        for f in ["error.log", ".spark/editor.json.tmp", "notes.md", "noext"] {
+            assert!(!is_game_file(Path::new(f)), "{f}");
+        }
+    }
 
     #[test]
     fn pack_roundtrip() {

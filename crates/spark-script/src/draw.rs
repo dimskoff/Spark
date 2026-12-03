@@ -491,7 +491,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, path: String| {
             with(lua, |w| {
                 let full = w.assets.resolve(&path).map_err(|e| rt(format!("Font.load: {e}")))?;
-                w.canvas.fonts.load(&full).map(LuaFont).map_err(rt)
+                // Reading and parsing a font file is file work, not script time (the watchdog).
+                crate::untimed(|| w.canvas.fonts.load(&full)).map(LuaFont).map_err(rt)
             })
         })?,
     )?;

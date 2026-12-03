@@ -462,6 +462,23 @@ mod tests {
     }
 
     #[test]
+    fn the_drawn_particles_are_not_an_object_of_the_game() {
+        let (mut w, id) = world(ParticleSpec::default());
+        w.scene[id].name = "fx".into();
+        for _ in 0..10 {
+            update(&mut w, 0.1);
+        }
+        assert_eq!(w.scene.iter().count(), 2);
+        assert_eq!(w.scene.objects().map(|(o, _)| o).collect::<Vec<_>>(), [id]);
+        assert_eq!(w.scene.find("(particles)"), None);
+        assert!(!w.scene.dump_json().contains("(particles)"));
+        // A ray through the particle quads hits nothing: the emitter itself has no mesh.
+        let (drawn, _) = w.particles.get(id).unwrap().drawn.unwrap();
+        let c = w.scene[drawn].local_bounds.center();
+        assert!(w.pick(c + Vec3::Z * 10.0, -Vec3::Z, 100.0, None).is_none());
+    }
+
+    #[test]
     fn meshes_are_used_again() {
         let mut w = World::new();
         for _ in 0..20 {

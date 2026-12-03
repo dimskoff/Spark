@@ -115,6 +115,10 @@ local function check_render(post, surface)
     expect(#graphics.post == 1, "single post")
     graphics.post = { post, { shader = post, size = "scene" } }
     expect(#graphics.post == 2, "post chain")
+    local back = graphics.post
+    expect(back[1] == post and type(back[2]) == "table" and back[2].shader == post and back[2].size == "scene", "a scene-size pass reads back with its size")
+    graphics.post = back
+    expect(graphics.post[2].size == "scene", "writing the read-back chain keeps the size")
     expect(fails(function() graphics.post = { surface } end, "surface shader"), "surface rejected as post")
     expect(fails(function() graphics.post = { { shader = post, size = "huge" } } end, "huge"), "bad size errors")
     graphics.post = nil

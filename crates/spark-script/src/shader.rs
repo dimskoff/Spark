@@ -60,7 +60,7 @@ fn texture_arg(lua: &Lua, v: &Value, what: &str) -> LuaResult<Option<TextureId>>
         Value::Nil | Value::Boolean(false) => Ok(None),
         Value::String(s) => {
             let p = s.to_string_lossy();
-            Ok(Some(with(lua, |w| w.assets.load_texture(&p).map_err(rt))?))
+            Ok(Some(with(lua, |w| crate::untimed(|| w.assets.load_texture(&p)).map_err(rt))?))
         }
         Value::UserData(ud) => {
             Ok(Some(ud.borrow::<LuaTexture>().map_err(|_| rt(format!("{what}: expected a Texture, an image path or nil")))?.0))
@@ -344,8 +344,17 @@ impl UserData for LuaRender {
         f.add_field_method_get("post", |lua, _| {
             let post = with(lua, |w| Ok(w.render.post.clone()))?;
             let t = lua.create_table()?;
+            // A pass at the scene size reads back as `{ shader = s, size = "scene" }`, so writing it back keeps it.
             for (i, p) in post.iter().enumerate() {
-                t.set(i + 1, LuaShader(p.shader))?;
+                match p.size {
+                    PassSize::Screen => t.set(i + 1, LuaShader(p.shader))?,
+                    PassSize::Scene => {
+                        let pass = lua.create_table()?;
+                        pass.set("shader", LuaShader(p.shader))?;
+                        pass.set("size", "scene")?;
+                        t.set(i + 1, pass)?;
+                    }
+                }
             }
             Ok(t)
         });
@@ -558,12 +567,16 @@ fn fx_to_lua<T: FxSettings>(lua: &Lua, v: &Option<T>) -> LuaResult<Value> {
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let shader = lua.create_table()?;
-    shader.set("load", lua.create_function(|lua, path: String| with(lua, |w| w.assets.load_shader(&path).map(LuaShader).map_err(rt)))?)?;
+    // Reading and compiling a shader is engine work, not script time (the watchdog).
+    shader.set(
+        "load",
+        lua.create_function(|lua, path: String| with(lua, |w| crate::untimed(|| w.assets.load_shader(&path)).map(LuaShader).map_err(rt)))?,
+    )?;
     shader.set(
         "new",
         lua.create_function(|lua, (code, name): (String, Option<String>)| {
             let name = name.unwrap_or_else(|| "shader".into());
-            with(lua, |w| w.assets.add_shader(&name, &code).map(LuaShader).map_err(rt))
+            with(lua, |w| crate::untimed(|| w.assets.add_shader(&name, &code)).map(LuaShader).map_err(rt))
         })?,
     )?;
     g.set("Shader", shader)?;

@@ -2,21 +2,21 @@
 
 Audit of 3 December 2026. Sources: reading of the code by one agent in two passes, checks by a second reader, and probes with the built
 `spark`. Marks: **run** = reproduced with `spark`; **read** = the code path was read, nothing was run; **suspicion** = not followed to the end.
-Counts: 0 high, 12 medium, 45 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
+Counts: 0 high, 4 medium, 45 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
 
 Not read: 15 editor files (gizmo, hierarchy, inspector, assets, documents, explorer and others), `spark-reflect`, `tools/`, several small
 core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by search; unit tests.
 
 ## Worst first
 
-1. EDITOR-03 saving a scene, prefab or FBX does not rebuild the game view of the editor
-2. EDITOR-04 a changed texture, model or shader keeps the old asset in the scene view
-3. CORE-09 the helper object `(particles)` is found by `find`, picked and listed in snapshots
-4. CORE-14 listeners of destroyed objects stay until the next emit of that event
-5. CORE-12 animation instances are updated in hash order: not reproducible
-6. SCRIPT-12 loading shaders and fonts counts against the 5 s script limit; `graphics.post` loses `size`
-7. CORE-08 more glyphs than the atlas holds flicker every frame
-8. SCRIPT-04 the save file is written and synced on the frame thread
+1. EDITOR-07 every saved file rebuilds the whole game on the editor's UI thread in Edit mode
+2. RENDER-02 renderers on the editor's shared device replace each other's device-lost callbacks
+3. CORE-11 a walker with an unreachable target searches the whole grid every second
+4. SCRIPT-10 Tiled maps with what is not supported load silently wrong; `move` with a tiny tile has no step limit
+5. EDITOR-08 any changed prefab reloads a clean scene, used or not (undo history lost)
+6. EDITOR-11 watcher errors are dropped: missed file changes stay missed
+7. RENDER-08 one failed recovery after a driver reset leaves the renderer headless and "healthy"
+8. CORE-26 a transient child of a saved object is written to the scene file
 
 Fixed since the audit, with tests that failed before (the two CI rows cannot be tested here: the workflows have not run): zero scale, IK
 panic, layers of characters, sound of a destroyed object, mesh growth, `spawn` with a table, time limit of object scripts, paused game
@@ -26,19 +26,17 @@ stopped" box for caught panics, leaving deep levels and failed level loads, miss
 `attach`, minimized runs, huge fades, the draft question, ignored options of joints, queries and particles, screenshots of a minimized game,
 Escape after a failed drag, the lost report of `spark check` in the editor, `node` taken from the caller's table, `on_destroy` after a level
 change, typos on `self`, folder walks through links, mips as floats, NaN positions of sprites and tile maps, silent methods of destroyed
-objects.
+objects, the game view not rebuilt for scenes, prefabs and FBX, old assets in the open scene, the particle helper found by `find`, listeners
+of destroyed objects, animations in hash order, file loads in the script limit, the lost `size` of `graphics.post`, a full glyph atlas
+rebuilt every frame, the save file written on the frame thread.
 
 ## Core and physics
 
 | Id | | Mark | Where | What | Fix |
 |---|---|---|---|---|---|
 | CORE-04 | L | read | `assets.rs` | textures and models leave memory only by `texture:free()` / `model:free()`; sky cubemaps and shaders from files live until a restart | unload per level on its own, with the import step |
-| CORE-08 | M | read | `text.rs:15` | more glyphs than the 1024 atlas holds: rebuilt every frame, flicker, only a debug log | grow the atlas, warn once |
-| CORE-09 | M | run | `particles.rs`, `pick.rs:78` | the helper object `(particles)` is found by `find`, picked, listed by `inspect` and in test snapshots | skip transient objects everywhere |
 | CORE-11 | M | read | `nav.rs` | unreachable target: the whole grid is searched, every second again while stuck; agents compare with all agents | limit the search, remember failures, use a grid for neighbours |
-| CORE-12 | M | read | `animation.rs:327` | instances are updated in HashMap order: state machines of different objects are not in a fixed order | BTreeMap |
 | CORE-13 | L | read | `spark-audio/lib.rs` | sounds are decoded whole on the frame thread, no streaming | decode on a thread, stream long files |
-| CORE-14 | M | read | `events.rs` | listeners of destroyed objects stay until the next emit of that event | clean on destroy |
 | CORE-15 | L | read | `animation.rs` | `set_animation_speed`, `stop`, `is_playing` do not attach a model loaded from a scene; only the first mesh decides about the model; finished one-shots are skinned every frame | attach everywhere; skip finished |
 | CORE-16 | L | read | `spark-physics/lib.rs` layers | 33rd layer shares a bit; an unknown layer in a query finds nothing | error for unknown layers |
 | CORE-17 | L | read | `nav.rs` | `turn` uses local rotation as world rotation (walkers with a parent) | convert |
@@ -49,9 +47,7 @@ objects.
 
 | Id | | Mark | Where | What | Fix |
 |---|---|---|---|---|---|
-| SCRIPT-04 | M | read | `save.rs:96` | fsync of the whole file on the frame thread in every frame with a change | write on a thread |
 | SCRIPT-10 | M | read | `tilemap.rs` | no limit on the steps of `move` with a tiny tile; second Tiled tile set, margins, group layers silently wrong; layers of `Tilemap.new` sorted by name | refuse what is not supported; keep order by a list |
-| SCRIPT-12 | M | read | `shader.rs`, `draw.rs:489` | `Shader.load`, texture arguments and `Font.load` count against the 5 s limit; `graphics.post` loses `size` when read back | `untimed`; return it |
 | SCRIPT-14 | L | read | several | silent clamps: sphere segments, checker size, near / far of fog; zero sun direction ignored; `off("typo")` is true; `times` 0 becomes 1; `sprite` `fps` without `grid` ignored; `0xAARRGGBB` colors | error or document |
 | SCRIPT-15 | L | read | `discord.rs:27` | unix time through `f32`: 128 s steps | `f64` |
 | SCRIPT-16 | L | read | `scene_api.rs` restore | `scene.restore` does not tell the level (`note_scene_loaded`): the editor may apply edits to another scene | note it |
@@ -113,8 +109,6 @@ objects.
 
 | Id | | Where | What | Fix |
 |---|---|---|---|---|
-| EDITOR-03 | M | spark-editor/src/workspace/viewport.rs:29 | GAME_FILES misses `scene`, `prefab` and `fbx` (and lists formats separately from the engine) -> the in-editor game view is not rebuilt when a scene / prefab / FBX is saved. (read) | add them; one shared list in the engine. |
-| EDITOR-04 | M | spark-editor/src/workspace/mod.rs:592 | the open SceneDocument reacts only to its own file and `.prefab`; a changed texture, model or shader keeps the old asset in the scene view (world.assets caches by path) until the scene is reopened. (read) | reload assets in doc.world on watcher events. |
 | EDITOR-07 | M | spark-editor/src/workspace/viewport.rs:279,454 | in Edit mode every relevant file change rebuilds the whole game on the UI thread (assets, main.luau start(), one frame; script limit 3 s, asset loading has none) -> the editor freezes on each save of a heavy game, and game start() side effects (saves, files) run while only editing; if start() itself writes a listed file type into the project it rebuilds for ever. (read) | worker thread or explicit rebuild, sandboxed saves. |
 | EDITOR-08 | L | spark-editor/src/workspace/mod.rs:595-606 | any changed `.prefab` in the project reloads a clean scene document completely: undo history lost, with no check that the scene uses that prefab. (read) | reload only if it is in `instances`. |
 | EDITOR-09 | L | spark-editor/src/workspace/mod.rs:1442,1448 | "Discard" on switching scenes and "Reload from disk" do not remove the draft (DiscardAndCloseProject does) -> thrown-away changes are offered again at the next open. (read) | drafts.remove there. |

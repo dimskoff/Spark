@@ -84,7 +84,8 @@ struct RootMotion {
 /// All model instances of the world.
 #[derive(Debug, Default)]
 pub struct Animator {
-    instances: HashMap<ObjectId, Instance>,
+    /// Ordered: instances are updated (and their state machines send their events) in the same order every run.
+    instances: BTreeMap<ObjectId, Instance>,
     /// Deformed mesh copies of destroyed instances, reused by new ones: (model, mesh, prim) -> meshes.
     spare: HashMap<(ModelId, usize, usize), Vec<MeshId>>,
 }
@@ -857,5 +858,16 @@ mod tests {
         }
         let flat = Mat4::from_scale(Vec3::new(1.0, 0.0, 1.0));
         assert!((normal_transform(&flat) * Vec3::Y).is_finite());
+    }
+
+    #[test]
+    fn instances_are_updated_in_a_fixed_order() {
+        let mut w = World::new();
+        let ids: Vec<ObjectId> = (0..64).map(|_| w.spawn_empty()).collect();
+        for &id in ids.iter().rev() {
+            w.animator.instances.insert(id, Instance::new(ModelId(0)));
+        }
+        // The order of `update` is the order of the ids, whatever the order of spawning the models was.
+        assert_eq!(w.animator.instances.keys().copied().collect::<Vec<_>>(), ids);
     }
 }

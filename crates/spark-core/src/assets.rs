@@ -524,6 +524,16 @@ impl Assets {
         self.shader_paths.iter().map(|(p, id)| (p.as_path(), *id))
     }
 
+    /// True when a texture, cubemap, model or shader was loaded from `path` (an editor reloads what shows it when the
+    /// file changes). Compared by path components, so `a/b` and `a\b` are the same file.
+    pub fn uses_file(&self, path: &Path) -> bool {
+        let same = |p: &PathBuf| p.as_path() == path;
+        self.texture_paths.keys().any(same)
+            || self.cubemap_paths.keys().any(same)
+            || self.model_paths.keys().any(same)
+            || self.shader_paths.keys().any(same)
+    }
+
     /// Resolves a path relative to [`Assets::root`]. With [`Assets::confine`] the path must stay inside the root.
     pub fn resolve(&self, path: &str) -> Result<PathBuf, String> {
         if self.confine {
@@ -711,6 +721,23 @@ mod reload_tests {
         assert_eq!(a.texture_count(), 1);
         let tb = a.load_texture("b.png").unwrap();
         assert_ne!(a.texture_uid(tb), kept.unwrap().1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_files_an_asset_came_from_are_known() {
+        let dir = std::env::temp_dir().join(format!("spark-assets-uses-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ImageData::solid(Color::RED).save_png(&dir.join("tex").join("a.png")).unwrap();
+        let mut a = Assets::new();
+        a.root = dir.clone();
+        a.confine = true;
+        assert!(!a.uses_file(&dir.join("tex").join("a.png")));
+        a.load_texture("tex/a.png").unwrap();
+        // The watcher's path (system separators) and the loader's (`/`) are the same file.
+        assert!(a.uses_file(&dir.join("tex").join("a.png")));
+        assert!(a.uses_file(&dir.join("tex/a.png")));
+        assert!(!a.uses_file(&dir.join("tex").join("b.png")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

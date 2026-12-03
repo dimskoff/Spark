@@ -214,7 +214,7 @@ pub fn world_snapshot(w: &World) -> String {
     lines.push(format!("camera = pos {} forward {}", vec3(c.position), vec3(c.forward())));
     let mut unnamed = 0usize;
     let mut named: Vec<(String, String)> = Vec::new();
-    for (_, o) in w.scene.iter() {
+    for (_, o) in w.scene.objects() {
         if o.name.is_empty() {
             unnamed += 1;
             continue;

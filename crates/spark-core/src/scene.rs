@@ -227,6 +227,12 @@ impl Object {
         }
     }
 
+    /// Made by the engine for this run (the drawn particles of an emitter): not the game's object. It is not found by
+    /// name or tag, not picked, not listed by tools and not saved.
+    pub fn is_transient(&self) -> bool {
+        self.transient
+    }
+
     /// The camera component, if the object is a camera node.
     pub fn camera(&self) -> Option<&CameraNode> {
         self.camera.as_ref()
@@ -906,9 +912,15 @@ impl Scene {
             .filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId { index: i as u32, generation: s.generation }, o)))
     }
 
-    /// First object with this name.
+    /// The objects of the game: [`Scene::iter`] without the engine's own helpers ([`Object::is_transient`]). Use
+    /// it for anything a game or a tool lists, finds or picks.
+    pub fn objects(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
+        self.iter().filter(|(_, o)| !o.transient)
+    }
+
+    /// First object of the game with this name (engine helpers are not found).
     pub fn find(&self, name: &str) -> Option<ObjectId> {
-        self.iter().find(|(_, o)| o.name == name).map(|(id, _)| id)
+        self.objects().find(|(_, o)| o.name == name).map(|(id, _)| id)
     }
 
     pub fn children(&self, id: ObjectId) -> Vec<ObjectId> {
@@ -1105,7 +1117,7 @@ impl Scene {
         );
         let (mut mats, mut vis) = (Vec::new(), Vec::new());
         self.compute_world_transforms(1.0, &mut mats, &mut vis);
-        for (n, (id, o)) in self.iter().enumerate() {
+        for (n, (id, o)) in self.objects().enumerate() {
             let i = id.index() as usize;
             let b = o.local_bounds.transform(&mats[i]);
             let e = o.euler();

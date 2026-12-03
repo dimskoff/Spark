@@ -1,7 +1,7 @@
 //! Script globals for the scheduler and events: after/every/task/wait*/on/once/emit...
 
 use mlua::{Function, Lua, MetaMethod, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::{ListenerId, ObjectId, TimerId};
+use spark_core::{ListenerId, ObjectId, Scheduler, TimerId};
 
 use crate::convert::*;
 use crate::runtime::*;
@@ -129,8 +129,16 @@ pub(crate) fn listen(lua: &Lua, event: &str, f: Function, opts: &Value, once: bo
         Some(id) => object_event(event, id),
         None => event.to_string(),
     };
-    let id = runtime(lua)?.borrow_mut().bus.on(&name, o.priority, once || o.once, Handler::Call { f, owner });
+    let id = runtime(lua)?.borrow_mut().listen(&name, o.priority, once || o.once, f, owner);
     Ok(LuaListener(id))
+}
+
+/// Schedules `f` with `add`; a timer with an owner goes when the owner goes.
+fn timer(lua: &Lua, owner: Option<ObjectId>, add: impl FnOnce(&mut Scheduler<Job>, Job) -> TimerId, f: Function) -> LuaResult<TimerId> {
+    let rtc = runtime(lua)?;
+    let mut r = rtc.borrow_mut();
+    let id = add(&mut r.sched, Job::Call { f, owner });
+    Ok(r.own_timer(id, owner))
 }
 
 fn check_event_name(v: &Value, what: &str) -> LuaResult<String> {
@@ -172,16 +180,14 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
     });
     m.add_method("after", |lua, this, (Num64(s), f): (Num64, Function)| {
         must_exist(lua, this.0)?;
-        let id = runtime(lua)?.borrow_mut().sched.after(s, Job::Call { f, owner: Some(this.0) });
-        Ok(LuaTimer(id))
+        Ok(LuaTimer(timer(lua, Some(this.0), |sched, job| sched.after(s, job), f)?))
     });
     m.add_method("every", |lua, this, (Num64(s), f, times): (Num64, Function, Option<u32>)| {
         must_exist(lua, this.0)?;
         if s <= 0.0 {
             return Err(rt("obj:every: interval must be > 0 seconds (for every frame use update())"));
         }
-        let id = runtime(lua)?.borrow_mut().sched.every(s, times, Job::Call { f, owner: Some(this.0) });
-        Ok(LuaTimer(id))
+        Ok(LuaTimer(timer(lua, Some(this.0), |sched, job| sched.every(s, times, job), f)?))
     });
 }
 
@@ -192,7 +198,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "after",
         lua.create_function(|lua, (Num64(s), f, opts): (Num64, Function, Value)| {
             let o = parse_opts(&opts, "after", &["owner"])?;
-            Ok(LuaTimer(runtime(lua)?.borrow_mut().sched.after(s, Job::Call { f, owner: o.owner })))
+            Ok(LuaTimer(timer(lua, o.owner, |sched, job| sched.after(s, job), f)?))
         })?,
     )?;
     g.set(
@@ -202,21 +208,21 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 return Err(rt("every: interval must be > 0 seconds (for every frame use update())"));
             }
             let o = parse_opts(&opts, "every", &["owner", "times"])?;
-            Ok(LuaTimer(runtime(lua)?.borrow_mut().sched.every(s, o.times, Job::Call { f, owner: o.owner })))
+            Ok(LuaTimer(timer(lua, o.owner, |sched, job| sched.every(s, o.times, job), f)?))
         })?,
     )?;
     g.set(
         "after_frames",
         lua.create_function(|lua, (n, f, opts): (u64, Function, Value)| {
             let o = parse_opts(&opts, "after_frames", &["owner"])?;
-            Ok(LuaTimer(runtime(lua)?.borrow_mut().sched.after_frames(n, Job::Call { f, owner: o.owner })))
+            Ok(LuaTimer(timer(lua, o.owner, |sched, job| sched.after_frames(n, job), f)?))
         })?,
     )?;
     g.set(
         "next_frame",
         lua.create_function(|lua, (f, opts): (Function, Value)| {
             let o = parse_opts(&opts, "next_frame", &["owner"])?;
-            Ok(LuaTimer(runtime(lua)?.borrow_mut().sched.after_frames(1, Job::Call { f, owner: o.owner })))
+            Ok(LuaTimer(timer(lua, o.owner, |sched, job| sched.after_frames(1, job), f)?))
         })?,
     )?;
     g.set("task", lua.create_function(|lua, (f, args): (Function, MultiValue)| spawn_task(lua, f, args))?)?;
