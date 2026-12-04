@@ -609,56 +609,85 @@ impl Reader<'_> {
     }
 }
 
-/// Client: a binary state message from the host. A malformed one is ignored (it may come from an older or broken host).
-pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> LuaResult<()> {
+struct StateEntry {
+    index: u16,
+    pos: Option<Vec3>,
+    rot: Option<Quat>,
+    scale: Option<Vec3>,
+    fields: Option<serde_json::Map<String, Json>>,
+}
+
+fn read_state(bytes: &[u8]) -> Option<(bool, f64, Vec<StateEntry>)> {
+    if bytes.len() > STATE_BYTES {
+        return None;
+    }
     let mut r = Reader(bytes);
-    let correction = match r.take::<1>() {
-        Some([STATE_TAG]) => false,
-        Some([CORRECTION_TAG]) => true,
-        _ => return Ok(()),
+    let correction = match r.take::<1>()? {
+        [STATE_TAG] => false,
+        [CORRECTION_TAG] => true,
+        _ => return None,
     };
-    let (Some(tick), Some(count)) = (r.take::<8>().map(f64::from_le_bytes), r.take::<2>().map(u16::from_le_bytes)) else { return Ok(()) };
+    let tick = f64::from_le_bytes(r.take()?);
+    let count = u16::from_le_bytes(r.take()?);
+    if !tick.is_finite() || tick < 0.0 || count == 0 || (correction && count != 1) {
+        return None;
+    }
+    let mut entries = Vec::new();
     for _ in 0..count {
-        let (Some(index), Some([mask])) = (r.take::<2>().map(u16::from_le_bytes), r.take::<1>()) else { return Ok(()) };
+        let index = u16::from_le_bytes(r.take()?);
+        let [mask] = r.take()?;
+        if mask == 0 || mask & !ALL != 0 || (correction && mask != POS | ROT | SCALE) {
+            return None;
+        }
         let mut pos = None;
         let mut rot = None;
         let mut scale = None;
         let mut fields = None;
         if mask & POS != 0 {
-            let (Some(x), Some(y), Some(z)) = (r.take::<4>(), r.take::<4>(), r.take::<4>()) else { return Ok(()) };
             let f = |b: [u8; 4]| i32::from_le_bytes(b) as f32 / 1000.0;
-            pos = Some(Vec3::new(f(x), f(y), f(z)));
+            pos = Some(Vec3::new(f(r.take()?), f(r.take()?), f(r.take()?)));
         }
         if mask & ROT != 0 {
             let mut q = [0f32; 4];
             for v in &mut q {
-                let Some(b) = r.take::<2>() else { return Ok(()) };
-                *v = f32::from(i16::from_le_bytes(b)) / 32767.0;
+                *v = f32::from(i16::from_le_bytes(r.take()?)) / 32767.0;
             }
-            rot = Some(Quat::from_array(q).normalize());
+            let q = Quat::from_array(q).normalize();
+            if !q.is_finite() {
+                return None;
+            }
+            rot = Some(q);
         }
         if mask & SCALE != 0 {
-            let mut s = [0f32; 3];
-            for v in &mut s {
-                let Some(b) = r.take::<4>() else { return Ok(()) };
-                *v = f32::from_le_bytes(b);
+            let s = Vec3::new(f32::from_le_bytes(r.take()?), f32::from_le_bytes(r.take()?), f32::from_le_bytes(r.take()?));
+            if !s.is_finite() {
+                return None;
             }
-            scale = Some(Vec3::from_array(s));
+            scale = Some(s);
         }
         if mask & FIELDS != 0 {
-            let Some(len) = r.take::<2>().map(u16::from_le_bytes) else { return Ok(()) };
-            let Some(b) = r.bytes(len as usize) else { return Ok(()) };
-            fields = serde_json::from_slice::<Json>(b).ok();
+            let len = usize::from(u16::from_le_bytes(r.take()?));
+            if len > MAX_FIELD_BYTES {
+                return None;
+            }
+            if len != 0 {
+                fields = Some(serde_json::from_slice(r.bytes(len)?).ok()?);
+            }
         }
+        entries.push(StateEntry { index, pos, rot, scale, fields });
+    }
+    r.0.is_empty().then_some((correction, tick, entries))
+}
+
+/// Client: validate the whole chunk before changing any replica.
+pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> LuaResult<()> {
+    let Some((correction, tick, entries)) = read_state(bytes) else { return Ok(()) };
+    for StateEntry { index, pos, rot, scale, fields } in entries {
         let Some(obj) = rep.received.get_mut(&index) else { continue };
         if obj.owned && !correction {
             continue;
         }
-        let pose = Pose {
-            pos: pos.filter(|p| p.is_finite()).unwrap_or(obj.last.pos),
-            rot: rot.filter(|q| q.is_finite()).unwrap_or(obj.last.rot),
-            scale: scale.filter(|s| s.is_finite()).unwrap_or(obj.last.scale),
-        };
+        let pose = Pose { pos: pos.unwrap_or(obj.last.pos), rot: rot.unwrap_or(obj.last.rot), scale: scale.unwrap_or(obj.last.scale) };
         obj.last = pose;
         if correction {
             // The host overrides the owner: it jumps there.
@@ -673,7 +702,7 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
             })?;
             continue;
         }
-        if mask & (POS | ROT | SCALE) != 0 {
+        if pos.is_some() || rot.is_some() || scale.is_some() {
             if obj.history.back().is_some_and(|(t, _)| tick < *t) {
                 // An older state than one already here (a later send arrived first): only newer ones count.
             } else {
@@ -686,7 +715,7 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
                 }
             }
         }
-        if let Some(Json::Object(m)) = fields {
+        if let Some(m) = fields {
             let ud = lua.create_userdata(Obj(obj.oid))?;
             for (k, v) in m {
                 let v = decode_field(lua, &v)?;
@@ -1054,5 +1083,35 @@ mod tests {
         client_states(&lua, &mut rep, &m[..m.len() - 3]).unwrap();
         client_states(&lua, &mut rep, b"xyz").unwrap();
         client_states(&lua, &mut rep, &[]).unwrap();
+
+        // A valid first entry in a truncated chunk must not touch the object.
+        let mut partial = state_header(43.0);
+        partial.extend(encode_entry(&s, POS));
+        finish_state(&mut partial, 2);
+        client_states(&lua, &mut rep, &partial).unwrap();
+        assert_eq!(rep.received[&7].history.len(), 1);
+    }
+
+    #[test]
+    fn invalid_state_entries_are_rejected() {
+        let chunk = |mask, data: &[u8]| {
+            let mut chunk = state_header(42.0);
+            chunk.extend([7, 0, mask]);
+            chunk.extend(data);
+            finish_state(&mut chunk, 1);
+            chunk
+        };
+        assert!(read_state(&chunk(0, &[])).is_none());
+        assert!(read_state(&chunk(ALL + 1, &[])).is_none());
+        assert!(read_state(&chunk(POS, &[0; 13])).is_none());
+        assert!(read_state(&chunk(ROT, &[0; 8])).is_none());
+        assert!(read_state(&chunk(SCALE, &f32::INFINITY.to_le_bytes().repeat(3))).is_none());
+        assert!(read_state(&chunk(FIELDS, b"\x01\x00{")).is_none());
+        assert!(read_state(&chunk(FIELDS, b"\x02\x00[]")).is_none());
+        assert!(read_state(&chunk(FIELDS, b"\x00\x00")).is_some());
+
+        let mut bad_tick = chunk(POS, &[0; 12]);
+        bad_tick[1..9].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(read_state(&bad_tick).is_none());
     }
 }
