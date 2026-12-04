@@ -15,8 +15,8 @@ core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by
 |---|---|---|---|
 | NET-03 | Medium | read | split delta messages share sequenced channel; reordering discards independent updates. Test recovery under reordering; proposed ADR 0010. |
 | PKG-01 | High | preparation regression passes; commit failure, crash recovery and atomic add/remove open | installation replaces packages before lock commit; partial failure leaves inconsistent tree. Stage changes and test rollback. |
-| EDITOR-01 | Medium | fix pending test | save misses external deletion because conflict requires now.is_some(). Test deletion and unreadable files. |
-| MCP-01 | Medium | run | CLI test the_end_of_the_server_stops_the_attached_game failed at initial running(pid) assertion; tasklist separately returns access denied; retry on a host that permits the process probe before assigning a product defect. |
+| EDITOR-01 | Medium | deletion and explicit recovery pass on Windows; unreadable file coverage pending | save misses external deletion because conflict requires now.is_some(). Test deletion and unreadable files. |
+| MCP-01 | Medium | verified | Earlier tasklist access denial was not reproduced in the focused Windows rerun at 3e0ec10; the MCP child process shutdown test passed. |
 
 Earlier findings are historical. Full independent workspace test rerun encountered MSVC LNK1201 and
 STATUS_STACK_BUFFER_OVERRUN; the reported 762 successes are not independently reverified.

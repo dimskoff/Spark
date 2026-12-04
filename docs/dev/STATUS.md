@@ -17,6 +17,14 @@ Fresh workspace tests are not yet verified: earlier runs hit linker failures (LN
 - Network integration: 9 passed (including constrained-budget large field, 100 moving objects, owner moves and RPCs).
 - Editor save conflict test deferred: editor build was interrupted to prioritize smaller crates.
 
+### Windows verification at 3e0ec10
+
+- The editor ran all 92 tests, including recovery after external scene deletion.
+- The project crate ran all 22 tests, including Git package pinning.
+- The CLI's focused MCP child process shutdown test passed with the Windows process probe enabled.
+- Workspace formatting and Clippy (all targets, warnings denied) passed.
+- The initial workspace test build and a serial retry failed with MSVC LNK1285 (corrupt PDBs for spark-script integration tests). Full workspace verification remains open.
+
 ## What exists
 
 | Area | State |
