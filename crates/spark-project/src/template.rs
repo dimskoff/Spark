@@ -143,7 +143,7 @@ test.expect(camera.position.x > start_x + 3, "the camera should follow the playe
 /// Claude Code reads CLAUDE.md; the rules live in AGENTS.md.
 const CLAUDE: &str = "# CLAUDE.md\n\nRead `AGENTS.md` and `docs/AI_GUIDE.md` first: the layout, the check / test loop, the conventions and what is easy to get wrong.\nThe API is in `docs/API_REFERENCE.md` (signatures) and `docs/SPARK_API.md` (guide); `spark api search <word>` finds a name.\nWorking loop: write, `spark check . --json`, `spark test . --json`, look at `spark screenshot .`, fix.\n";
 
-const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n";
+const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-install-*/\n";
 
 const AGENTS: &str = r##"# AGENTS.md - working on this game
 

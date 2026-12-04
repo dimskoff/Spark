@@ -14,6 +14,7 @@ pub const LOCK: &str = "spark.lock";
 /// The manifest of a package.
 pub const PACKAGE_FILE: &str = "package.toml";
 const LOCK_FORMAT: i64 = 1;
+const PREPARING_MARKER: &str = "spark package transaction v1\n";
 
 /// Where a dependency comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,25 +264,47 @@ fn unique() -> u64 {
     N.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Serializes cooperating package mutators across CLI processes. A crash leaves a marker deliberately:
-/// do not guess whether another process is still installing.
+/// The persistent guard is locked by the OS, which releases it when a process exits.
 struct InstallGuard {
     path: PathBuf,
+    _lock: std::fs::File,
 }
 
 impl InstallGuard {
     fn acquire(game: &Path) -> Result<Self, String> {
         use std::io::Write;
+        let guard_path = game.join(".spark-packages.guard");
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&guard_path)
+            .map_err(|e| format!("{}: {e}", guard_path.display()))?;
+        lock.try_lock().map_err(|e| format!("{}: {e}; another package operation may be running", guard_path.display()))?;
         let path = game.join(".spark-packages.lock");
+        match std::fs::read_to_string(&path) {
+            Ok(marker) if marker.lines().any(|line| line == "protocol=2") => {
+                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "{}: another package operation may be running; check the legacy marker before removing it",
+                    path.display()
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| {
             format!("{}: {e}; another package operation may be running; only remove a stale marker after checking", path.display())
         })?;
-        if let Err(e) = writeln!(file, "pid={}", std::process::id()) {
+        if let Err(e) = writeln!(file, "pid={}\nprotocol=2", std::process::id()) {
             drop(file);
             let _ = std::fs::remove_file(&path);
             return Err(format!("{}: {e}", path.display()));
         }
-        let guard = Self { path };
+        let guard = Self { path, _lock: lock };
         // A previous rollback may have left the original packages in its backup directory.
         // Do not allow another operation to overwrite the remaining recovery evidence.
         let entries = std::fs::read_dir(game).map_err(|e| format!("{}: {e}", game.display()))?;
@@ -289,11 +312,19 @@ impl InstallGuard {
             let entry = entry.map_err(|e| format!("{}: {e}", game.display()))?;
             if entry.file_name().to_string_lossy().starts_with(".spark-install-") {
                 let stage = entry.path();
+                let kind = entry.file_type().map_err(|e| format!("{}: {e}", stage.display()))?;
+                if !kind.is_dir() {
+                    return Err(format!("{}: transaction path is not a directory", stage.display()));
+                }
                 if stage.join("transaction.toml").is_file() {
                     recover_transaction(game, &stage)?;
-                } else if stage.join("backup").exists() {
+                } else if std::fs::read_to_string(stage.join("preparing")).ok().as_deref() == Some(PREPARING_MARKER)
+                    && !stage.join("backup").exists()
+                {
+                    std::fs::remove_dir_all(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
+                } else {
                     return Err(format!(
-                        "unfinished package transaction at {}; restore its backups before starting another package operation",
+                        "unfinished package transaction at {}; inspect and recover it before starting another package operation",
                         stage.display()
                     ));
                 }
@@ -673,6 +704,7 @@ fn install_with_lock(game: &Path, strict: bool) -> Result<Vec<Locked>, String> {
 fn create_stage(game: &Path) -> Result<PathBuf, String> {
     let stage = game.join(format!(".spark-install-{}-{}", std::process::id(), unique()));
     std::fs::create_dir(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
+    finish_preparation(&stage, std::fs::write(stage.join("preparing"), PREPARING_MARKER).map_err(|e| format!("{}: {e}", stage.display())))?;
     finish_preparation(&stage, std::fs::create_dir(stage.join("incoming")).map_err(|e| format!("{}: {e}", stage.display())))?;
     Ok(stage)
 }
@@ -778,8 +810,12 @@ fn commit_changes<'a>(
     }
     use std::io::Write;
     let journal_path = stage.join("transaction.toml");
-    let mut file = std::fs::File::create(&journal_path).map_err(|e| format!("{}: {e}", journal_path.display()))?;
-    file.write_all(journal.as_bytes()).and_then(|()| file.sync_all()).map_err(|e| format!("{}: {e}", journal_path.display()))?;
+    let journal_temp = stage.join("transaction.tmp");
+    let mut file = std::fs::File::create(&journal_temp).map_err(|e| format!("{}: {e}", journal_temp.display()))?;
+    file.write_all(journal.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&journal_temp, &journal_path))
+        .map_err(|e| format!("{}: {e}", journal_path.display()))?;
     let commit = (|| {
         for (path, replace) in paths {
             let target = game.join(path);
@@ -879,11 +915,66 @@ replace = true
         std::fs::rename(root.join("game.toml"), stage.join("backup/game.toml")).unwrap();
         std::fs::write(root.join("game.toml"), "new manifest").unwrap();
         std::fs::write(root.join(LOCK), "new lock").unwrap();
+        std::fs::write(root.join(".spark-packages.lock"), "pid=999999\nprotocol=2\n").unwrap();
         let guard = InstallGuard::acquire(&root).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("packages/kit/init.luau")).unwrap(), "old");
         assert!(std::fs::read_to_string(root.join("game.toml")).unwrap().contains("Test"));
         assert_eq!(std::fs::read_to_string(root.join(LOCK)).unwrap(), "old lock");
         assert!(!stage.exists());
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn killed_package_process_releases_lock_and_recovers() {
+        const CHILD: &str = "SPARK_PACKAGE_RECOVERY_CHILD";
+        if let Some(directory) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(directory);
+            let _guard = InstallGuard::acquire(&root).unwrap();
+            let stage = create_stage(&root).unwrap();
+            std::fs::create_dir_all(stage.join("backup/packages")).unwrap();
+            std::fs::create_dir_all(stage.join("incoming/packages")).unwrap();
+            std::fs::copy(root.join(LOCK), stage.join("original-lock")).unwrap();
+            std::fs::write(
+                stage.join("transaction.toml"),
+                r#"format = 1
+lock_existed = true
+[[change]]
+path = "packages/kit"
+original = true
+replace = true
+"#,
+            )
+            .unwrap();
+            std::fs::rename(root.join("packages/kit"), stage.join("backup/packages/kit")).unwrap();
+            std::fs::create_dir(root.join("packages/kit")).unwrap();
+            std::fs::write(root.join("packages/kit/init.luau"), "interrupted").unwrap();
+            std::fs::write(root.join("ready"), "").unwrap();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        }
+        let root = temp("kill-recovery");
+        game(&root);
+        std::fs::create_dir_all(root.join("packages/kit")).unwrap();
+        std::fs::write(root.join("packages/kit/init.luau"), "original").unwrap();
+        std::fs::write(root.join(LOCK), "original lock").unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "packages::tests::killed_package_process_releases_lock_and_recovers"])
+            .env(CHILD, &root)
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        while !root.join("ready").exists() && start.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let ready = root.join("ready").exists();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(ready, "child did not reach the interrupted transaction");
+        let guard = InstallGuard::acquire(&root).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("packages/kit/init.luau")).unwrap(), "original");
+        assert_eq!(std::fs::read_to_string(root.join(LOCK)).unwrap(), "original lock");
         drop(guard);
         let _ = std::fs::remove_dir_all(&root);
     }
