@@ -4102,6 +4102,7 @@ dependencies = [
  "log",
  "miniz_oxide 0.8.9",
  "naga",
+ "serde_json",
  "spark-reflect",
 ]
 

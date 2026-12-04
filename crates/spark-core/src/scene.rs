@@ -1131,13 +1131,17 @@ impl Scene {
         );
         let (mut mats, mut vis) = (Vec::new(), Vec::new());
         self.compute_world_transforms(1.0, &mut mats, &mut vis);
+        let view_proj = c.projection(16.0 / 9.0) * c.view();
         for (n, (id, o)) in self.objects().enumerate() {
             let i = id.index() as usize;
             let b = o.local_bounds.transform(&mats[i]);
             let e = o.euler();
+            let in_view = if b.is_empty() { "null".to_string() } else { (vis[i] && bounds_in_view(&view_proj, &b)).to_string() };
+            let tags = o.tags.iter().map(|t| format!("\"{}\"", esc(t))).collect::<Vec<_>>().join(",");
+            let script = o.script.as_ref().map_or("null".into(), |s| format!("\"{}\"", esc(&s.path)));
             let _ = write!(
                 out,
-                "{}{{\"id\":{},\"node_id\":{},\"name\":\"{}\",\"parent\":{},\"mesh\":{},\"position\":{},\"world_position\":{},\"rotation_deg\":{},\"scale\":{},\"visible\":{},\"bounds\":{},\"body\":{},\"light\":{}}}",
+                "{}{{\"id\":{},\"node_id\":{},\"name\":\"{}\",\"parent\":{},\"mesh\":{},\"position\":{},\"world_position\":{},\"rotation_deg\":{},\"scale\":{},\"visible\":{},\"bounds\":{},\"body\":{},\"light\":{},\"in_view\":{},\"tags\":[{}],\"script\":{}}}",
                 if n > 0 { "," } else { "" },
                 id.index(),
                 o.node_id.as_ref().map_or("null".into(), |n| format!("\"{n}\"")),
@@ -1151,7 +1155,10 @@ impl Scene {
                 vis[i],
                 if b.is_empty() { "null".into() } else { format!("[{},{}]", v(b.min), v(b.max)) },
                 o.body.as_ref().map_or("null".into(), |b| format!("{{\"kind\":\"{}\",\"velocity\":{}}}", b.kind.name(), v(b.velocity))),
-                o.light.is_some()
+                o.light.is_some(),
+                in_view,
+                tags,
+                script
             );
         }
         out.push_str("]}");
@@ -1208,6 +1215,18 @@ impl Scene {
             let _ = writeln!(out, "{indent}  light: {kind} range {:.1} intensity {:.2}", l.range, l.intensity);
         }
     }
+}
+
+/// Whether a world-space box touches the view frustum: false when all its corners lie outside one clip plane.
+fn bounds_in_view(view_proj: &Mat4, b: &Aabb) -> bool {
+    let clip: Vec<glam::Vec4> = b.corners().iter().map(|c| *view_proj * c.extend(1.0)).collect();
+    let outside = |f: fn(glam::Vec4) -> f32| clip.iter().all(|&p| f(p) < 0.0);
+    !(outside(|p| p.x + p.w)
+        || outside(|p| p.w - p.x)
+        || outside(|p| p.y + p.w)
+        || outside(|p| p.w - p.y)
+        || outside(|p| p.z)
+        || outside(|p| p.w - p.z))
 }
 
 fn fmt_v(v: Vec3) -> String {
@@ -1281,6 +1300,39 @@ mod tests {
         assert!(json.starts_with("{\"camera\"") && json.ends_with("]}"));
         assert!(s.destroy(other));
         assert!(s.is_empty());
+    }
+
+    /// The dump tells an agent what the camera sees: in front, behind and far to the side, plus tags and scripts.
+    #[test]
+    fn the_dump_reports_camera_visibility_tags_and_scripts() {
+        let mut s = Scene::new();
+        s.camera.position = Vec3::ZERO;
+        s.camera.rotation = Quat::IDENTITY; // looks along -Z
+        let mut add = |name: &str, at: Vec3| {
+            let mut o = Object::empty();
+            o.name = name.into();
+            o.transform.position = at;
+            o.local_bounds = Aabb { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) };
+            if name == "ahead" {
+                o.add_tag("target").unwrap();
+            }
+            s.add(o)
+        };
+        add("ahead", Vec3::new(0.0, 0.0, -5.0));
+        add("behind", Vec3::new(0.0, 0.0, 5.0));
+        add("aside", Vec3::new(-100.0, 0.0, -5.0));
+        let hidden = add("hidden", Vec3::new(0.0, 0.0, -5.0));
+        s[hidden].visible = false;
+        s.add(Object::empty());
+        let json: serde_json::Value = serde_json::from_str(&s.dump_json()).unwrap();
+        let by = |n: &str| json["objects"].as_array().unwrap().iter().find(|o| o["name"] == n).unwrap().clone();
+        assert_eq!(by("ahead")["in_view"], true);
+        assert_eq!(by("behind")["in_view"], false);
+        assert_eq!(by("aside")["in_view"], false);
+        assert_eq!(by("hidden")["in_view"], false, "an invisible object is not in view");
+        assert_eq!(by("")["in_view"], serde_json::Value::Null, "no bounds, no answer");
+        assert_eq!(by("ahead")["tags"], serde_json::json!(["target"]));
+        assert_eq!(by("behind")["script"], serde_json::Value::Null);
     }
 
     #[test]
