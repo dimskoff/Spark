@@ -25,6 +25,7 @@ mod icon;
 mod mcp;
 mod mcp_scene;
 mod migrate;
+mod names_check;
 mod new;
 mod packages;
 mod test;

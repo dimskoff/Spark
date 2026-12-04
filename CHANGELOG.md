@@ -7,6 +7,8 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- `spark check` finds wrong API names statically (`SPK-1102`): an unknown `Namespace.member` or a mistyped `:method()` is an error with line and suggestion even in branches no frame reaches. Property typos on objects still need `--types`.
+- Regression test: node ids across undo, redo and reload.
 - Regression tests: handles taken before `scene.restore` or a replacing `scene.load` never reach the new scene's objects (`obj.id` is only a slot number; `==` includes the generation). A replication soak test combines loss, duplication, jitter and a cut link with 100 moving objects.
 - Replication tests cover a lost position delta followed by a rotation-only delta, convergence on the next full refresh, and a chunk with a malformed second entry leaving the replica untouched (ADR 0010 acceptance 3 and 5).
 - Package operations use an operating-system lock and recover journaled transactions after a terminated process.

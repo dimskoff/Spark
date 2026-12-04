@@ -174,6 +174,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     luau_files(&dir, &dir, &mut files);
     report.files = files.len();
     let lua = mlua::Lua::new();
+    let mut sources: Vec<(String, String)> = Vec::new();
     for rel in &files {
         let name = rel.to_string_lossy().replace('\\', "/");
         let source = match engine::vfs::read_string(&dir.join(rel)) {
@@ -183,12 +184,15 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
                 continue;
             }
         };
+        sources.push((name.clone(), source.clone()));
         if let Err(e) = lua.load(source.as_str()).set_name(format!("@{name}")).into_function() {
             let mut p = parse_error(&e.to_string(), &name);
             p.code = "SPK-1100";
             report.errors.push(p);
         }
     }
+    // 1a. Names of the API in every script, whether the run reaches them or not.
+    report.errors.extend(crate::names_check::check(&spark_api::api(), &sources));
     // 1b. Assets, whether a script loads them in the first N frames or not: WGSL shaders compile and validate,
     // images and glTF models decode. (The GPU itself is not used, so pipeline-level failures still need a render.)
     check_assets(&dir, &mut report);
@@ -555,6 +559,21 @@ mod tests {
         assert_eq!((r.frames, r.objects, r.files), (10, 1, 2));
         assert!(r.to_json().starts_with("{\"ok\":true,\"errors\":[],\"frames\":10,\"objects\":1"), "{}", r.to_json());
         assert!(!dir.join("error.log").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gate 1: a wrong API name is an error even on a path no frame reaches, with code, line and a suggestion.
+    #[test]
+    fn unknown_api_names_in_unreachable_branches_are_errors() {
+        let dir = game(&[(
+            "main.luau",
+            "local o = spawn(Mesh.cube(), \"red\")\nif false then\n  o:rotate_yy(1)\n  physics.raycast_al(vec3(0, 0, 0), vec3(0, 1, 0))\nend\nfunction update(dt) end\n",
+        )]);
+        let r = check(&dir, 5);
+        let codes: Vec<(&str, Option<u32>)> = r.errors.iter().map(|e| (e.code, e.line)).collect();
+        assert_eq!(codes, [("SPK-1102", Some(3)), ("SPK-1102", Some(4))], "{:?}", r.errors);
+        assert!(r.errors[0].message.contains("rotate_y") && r.errors[1].message.contains("raycast_all"), "{:?}", r.errors);
+        assert_eq!(r.frames, 0, "static errors stop the run");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

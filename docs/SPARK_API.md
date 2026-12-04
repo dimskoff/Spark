@@ -124,6 +124,7 @@ shared by `main.luau`, required modules and tasks, but a global can shadow a bui
 | `SPK-1008` | object script: a prop that is not declared, has the wrong type or is named like an Object member (see "Object scripts") |
 | `SPK-1100` | syntax error |
 | `SPK-1101` | type error from `--types` (luau-lsp) |
+| `SPK-1102` | unknown API name found statically, also in code no frame reaches: `Namespace.member` or a mistyped `:method()` |
 | `SPK-1200` | a `.scene` / `.prefab` file that cannot be loaded (syntax, a missing prefab, model or script), used by the game or not |
 | `SPK-1300` | a package of `game.toml` that is not installed, or whose files in `packages/` differ from `spark.lock` (`spark install`) |
 
