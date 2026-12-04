@@ -40,6 +40,8 @@ const KEY_FRAME: Duration = Duration::from_secs(1);
 const HISTORY: usize = 16;
 /// Largest binary state message (a send is split into several when it has more).
 const STATE_BYTES: usize = 16 * 1024;
+// State header (11), index/mask (3), transform (32), field length (2).
+const MAX_FIELD_BYTES: usize = STATE_BYTES - 48;
 /// Most objects replicated at once (their numbers are 16 bits).
 pub(crate) const MAX_REPLICATED: usize = 65_535;
 
@@ -118,6 +120,19 @@ struct Client {
     /// Parts (POS, ROT, ...) of each object (by number) not sent yet.
     dirty: BTreeMap<u16, u8>,
     last_key: Option<Instant>,
+    credit: f64,
+    cursor: u16,
+}
+
+impl Client {
+    fn replenish(&mut self, bytes: f64, capacity: f64) -> usize {
+        self.credit = (self.credit + bytes).min(capacity);
+        self.credit as usize
+    }
+
+    fn ordered_dirty(&self) -> impl Iterator<Item = (&u16, &u8)> {
+        self.dirty.range(self.cursor..).chain(self.dirty.range(..self.cursor))
+    }
 }
 
 pub(crate) struct Replication {
@@ -228,13 +243,15 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
     }
     // Every sync field must be readable now: a typo is an error here, not a silent nothing on the clients.
     let ud = lua.create_userdata(Obj(oid))?;
+    let mut initial_fields = serde_json::Map::new();
     for f in &sync {
         if matches!(f.as_str(), "position" | "rotation" | "scale" | "x" | "y" | "z") {
             return Err(rt(format!("net.replicate: \"{f}\" is always synced (the transform); list other fields in sync")));
         }
         let v: Value = ud.get(f.as_str()).map_err(|e| rt(format!("net.replicate: sync field \"{f}\": {e}")))?;
-        encode_field(&v, f)?;
+        initial_fields.insert(f.clone(), encode_field(&v, f)?);
     }
+    let initial_fields = serialize_fields(initial_fields)?;
     // Free the number of a destroyed object only when no number is left: numbers then stay unique for a long time.
     let index = (0..=u16::MAX)
         .map(|i| rep.next_index.wrapping_add(i))
@@ -262,7 +279,7 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
         pos: [i32::MIN; 3],
         rot: [0; 4],
         scale: Vec3::NAN,
-        fields: Vec::new(),
+        fields: initial_fields,
     });
     Ok(())
 }
@@ -302,7 +319,21 @@ fn fields_of(lua: &Lua, s: &Sent) -> LuaResult<Vec<u8>> {
         let v: Value = ud.get(f.as_str())?;
         m.insert(f.clone(), encode_field(&v, f)?);
     }
-    Ok(serde_json::to_vec(&Json::Object(m)).unwrap_or_default())
+    serialize_fields(m)
+}
+
+fn serialize_fields(fields: serde_json::Map<String, Json>) -> LuaResult<Vec<u8>> {
+    if fields.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bytes = serde_json::to_vec(&Json::Object(fields)).map_err(|e| rt(format!("net sync fields: {e}")))?;
+    if bytes.len() > MAX_FIELD_BYTES {
+        return Err(rt(format!(
+            "net sync fields: {} bytes exceeds the {MAX_FIELD_BYTES}-byte limit; send large data separately",
+            bytes.len()
+        )));
+    }
+    Ok(bytes)
 }
 
 /// Host, every frame: new players get every spawn; destroyed objects are despawned; states go out at the send rate.
@@ -342,6 +373,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
     if rep.last_send.is_some_and(|t| now.duration_since(t).as_secs_f64() < interval) || rep.sent.is_empty() || rep.clients.is_empty() {
         return Ok(());
     }
+    let elapsed = rep.last_send.map_or(interval, |t| now.duration_since(t).as_secs_f64());
     rep.last_send = Some(now);
     // What changed since the clients were last told.
     let mut changes: Vec<(u16, u8)> = Vec::new();
@@ -372,7 +404,8 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
             changes.push((s.index, mask));
         }
     }
-    let budget = (rep.bandwidth / rep.send_rate.max(0.5)).max(256.0) as usize;
+    let replenishment = rep.bandwidth * elapsed;
+    let capacity = (rep.bandwidth / rep.send_rate.max(0.5)).max(STATE_BYTES as f64);
     let tick = net.tick();
     let by_index: HashMap<u16, usize> = rep.sent.iter().enumerate().map(|(i, s)| (s.index, i)).collect();
     // Where each client is: its first owned object.
@@ -389,6 +422,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         Ok(v)
     })?;
     for (&peer, c) in &mut rep.clients {
+        let budget = c.replenish(replenishment, capacity);
         for &(index, mask) in &changes {
             *c.dirty.entry(index).or_insert(0) |= mask;
         }
@@ -398,13 +432,13 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
                 c.dirty.insert(s.index, ALL);
             }
         }
-        // Oldest first: the numbers grow, so the lowest number that waits has waited longest... unless numbers
-        // wrapped; good enough with a budget a key frame refills every second.
+        // Round-robin order and saved credit ensure even large entries eventually fit.
         let mut message = state_header(tick);
         let mut count = 0u16;
         let mut spent = 0usize;
         let mut done = Vec::new();
-        for (&index, &mask) in &c.dirty {
+        let mut cursor = c.cursor;
+        for (&index, &mask) in c.ordered_dirty() {
             let Some(&i) = by_index.get(&index) else {
                 done.push(index);
                 continue;
@@ -424,6 +458,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
             }
             let entry = encode_entry(s, mask);
             if spent + entry.len() > budget {
+                cursor = index;
                 break;
             }
             if message.len() + entry.len() > STATE_BYTES {
@@ -433,6 +468,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
                 count = 0;
             }
             spent += entry.len();
+            cursor = index.wrapping_add(1);
             message.extend_from_slice(&entry);
             count += 1;
             done.push(index);
@@ -441,6 +477,8 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
             finish_state(&mut message, count);
             net.send_raw(peer, &message, spark_net::Channel::Sequenced).map_err(|e| rt(format!("net: {e}")))?;
         }
+        c.cursor = cursor;
+        c.credit -= spent as f64;
         for i in done {
             c.dirty.remove(&i);
         }
@@ -483,7 +521,7 @@ fn encode_entry(s: &Sent, mask: u8) -> Vec<u8> {
         }
     }
     if mask & FIELDS != 0 {
-        let len = s.fields.len().min(u16::MAX as usize);
+        let len = s.fields.len();
         e.extend_from_slice(&(len as u16).to_le_bytes());
         e.extend_from_slice(&s.fields[..len]);
     }
@@ -916,6 +954,26 @@ mod tests {
 
     fn pose(x: f32) -> Pose {
         Pose { pos: Vec3::new(x, 0.0, 0.0), rot: Quat::IDENTITY, scale: Vec3::ONE }
+    }
+
+    #[test]
+    fn clients_accumulate_credit_and_rotate_dirty_order() {
+        let mut c = Client::default();
+        c.dirty.extend([(1, ALL), (2, ALL), (3, ALL)]);
+        assert_eq!(c.replenish(100.0, 1000.0), 100);
+        assert_eq!(c.replenish(100.0, 1000.0), 200);
+        assert_eq!(c.replenish(1000.0, 1000.0), 1000);
+        c.cursor = 3;
+        assert_eq!(c.ordered_dirty().map(|(&i, _)| i).collect::<Vec<_>>(), [3, 1, 2]);
+    }
+
+    #[test]
+    fn oversized_sync_fields_are_rejected_instead_of_truncated() {
+        let mut fields = serde_json::Map::new();
+        fields.insert("payload".into(), json!("x".repeat(MAX_FIELD_BYTES)));
+        assert!(serialize_fields(fields).unwrap_err().to_string().contains("send large data separately"));
+        let bytes = serialize_fields(serde_json::Map::from_iter([("hp".into(), json!(3))])).unwrap();
+        assert_eq!(serde_json::from_slice::<Json>(&bytes).unwrap(), json!({"hp": 3}));
     }
 
     #[test]

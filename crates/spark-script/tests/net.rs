@@ -210,6 +210,36 @@ end
     until(&mut host, &mut late, |_, l| !l.has("crate"));
 }
 
+/// A field bigger than one send's credit must not permanently block later objects.
+#[test]
+fn large_sync_field_does_not_starve_other_objects() {
+    let port = free_port();
+    let mut host = Run::new(
+        "Net Test",
+        &format!(
+            r#"
+net.host({{ port = {port} }})
+net.bandwidth = 1024
+net.send_rate = 20
+local first = spawn(Mesh.cube(), "red", {{ name = "first" }})
+local second = spawn(Mesh.cube(), "blue", {{ name = "second" }})
+net.replicate(first, {{ sync = {{ "name" }} }})
+net.replicate(second)
+function update()
+    if input.pressed("m") then
+        first.name = string.rep("a", 500)
+        second.position = vec3(5, 0, 0)
+    end
+end
+"#
+        ),
+    );
+    let mut client = Run::new("Net Test", &format!("net.join('127.0.0.1:{port}')"));
+    until(&mut host, &mut client, |_, c| c.has("first") && c.has("second"));
+    host.world.input.key_event(spark_core::Key::M, true);
+    until(&mut host, &mut client, |_, c| c.has(&"a".repeat(500)) && x_of(c, "second").is_some_and(|x| (x - 5.0).abs() < 0.01));
+}
+
 /// The measure of ADR 0009 step G5: 100 objects that all move every frame stay within the 64 KiB/s budget per client,
 /// and the client sees all of them move.
 #[test]
