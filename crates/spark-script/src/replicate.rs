@@ -1306,6 +1306,66 @@ mod tests {
         assert!(!advance_sequence(&mut Some(0), 1 << 31));
     }
 
+    /// ADR 0010 acceptance 3 and 5.
+    #[test]
+    fn a_lost_position_packet_converges_on_the_next_full_refresh() {
+        let lua = Lua::new();
+        let mut rep = Replication::new();
+        rep.received.insert(
+            7,
+            Received {
+                oid: ObjectId::from_bits(0),
+                incarnation: 2,
+                history: VecDeque::new(),
+                last: pose(0.0),
+                freshness: Freshness::default(),
+                owner: spark_net::HOST,
+                owned: false,
+            },
+        );
+        let deliver = |rep: &mut Replication, sequence, tick, mask, data: &[u8]| {
+            let mut chunk = state_header(STATE_TAG, tick, sequence);
+            chunk.extend(7u16.to_le_bytes());
+            chunk.extend(2u32.to_le_bytes());
+            chunk.push(mask);
+            chunk.extend(data);
+            finish_state(&mut chunk, 1);
+            client_states(&lua, rep, &chunk).unwrap();
+        };
+        let position = |x: i32| [x, 0, 0].into_iter().flat_map(i32::to_le_bytes).collect::<Vec<_>>();
+        let rotation = |q: Quat| q.to_array().into_iter().flat_map(|v| ((v * 32767.0).round() as i16).to_le_bytes()).collect::<Vec<_>>();
+        let turned = Quat::from_rotation_y(1.0);
+
+        deliver(&mut rep, 1, 10.0, POS, &position(1000));
+        // Sequence 2 (position only) is lost; the rotation-only delta of sequence 3 still applies on its own.
+        deliver(&mut rep, 3, 12.0, ROT, &rotation(turned));
+        assert_eq!(rep.received[&7].last.pos.x, 1.0, "the lost position is not invented");
+        assert!(rep.received[&7].last.rot.dot(turned).abs() > 0.999);
+        // The periodic full refresh supplies everything again.
+        let mut full = position(3000);
+        full.extend(rotation(turned));
+        full.extend(1.0_f32.to_le_bytes().repeat(3));
+        deliver(&mut rep, 4, 13.0, POS | ROT | SCALE, &full);
+        let r = &rep.received[&7];
+        assert_eq!(r.last.pos.x, 3.0);
+        assert_eq!(r.history.back().unwrap().1.pos.x, 3.0);
+
+        // A chunk whose second entry is malformed changes nothing, even though the first one is valid.
+        let before = (r.last.pos, r.history.len(), r.freshness.pos);
+        let mut chunk = state_header(STATE_TAG, 14.0, 5);
+        chunk.extend(7u16.to_le_bytes());
+        chunk.extend(2u32.to_le_bytes());
+        chunk.push(POS);
+        chunk.extend(position(9000));
+        chunk.extend(7u16.to_le_bytes());
+        chunk.extend(2u32.to_le_bytes());
+        chunk.push(ALL + 1);
+        finish_state(&mut chunk, 2);
+        client_states(&lua, &mut rep, &chunk).unwrap();
+        let r = &rep.received[&7];
+        assert_eq!((r.last.pos, r.history.len(), r.freshness.pos), before);
+    }
+
     #[test]
     fn fragmented_states_converge_over_conditioned_udp() {
         use spark_net::udp::{SERVER, Udp};

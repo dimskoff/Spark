@@ -7,6 +7,7 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Replication tests cover a lost position delta followed by a rotation-only delta, convergence on the next full refresh, and a chunk with a malformed second entry leaving the replica untouched (ADR 0010 acceptance 3 and 5).
 - Package operations use an operating-system lock and recover journaled transactions after a terminated process.
 - Replication preserves updates when another object cannot be serialized or another peer's send fails. Session changes clear stale replication state, and ownership changes are sent to clients.
 - Ending a client session removes its replicated scene copies, so reconnecting to a new session can recreate the same nodes.
@@ -91,7 +92,7 @@ read the entries below for your old version and the new one, fix the code, then 
 - **More arguments are checked** instead of being clamped or ignored: segments and cells of `Mesh.sphere` / `cylinder` /
   `Texture.checker` / `Material.checker`, fog `far` above `near`, a zero sun direction, `times` of `every`, `fps` of `draw.sprite`
   without `grid`, volume / pitch / pan / fade / range of sounds (and a did-you-mean for bus names), spot angles and other angles
-  above 2π (a hint to use `math.rad`), colors written as `0xAARRGGBB`, a 33rd physics layer and unknown layer names in queries.
+  above 2ПЂ (a hint to use `math.rad`), colors written as `0xAARRGGBB`, a 33rd physics layer and unknown layer names in queries.
 - **Tiled maps that Spark cannot show are errors** (several tile sets, margin / spacing, group layers, infinite maps) instead of
   loading wrong; `Tilemap.load{ layers = {...} }` keeps the order of a list. `map:move` has a step limit.
 - `game.toml` is read as real TOML: lists over several lines and commas inside quotes work; `[sections]` are an error (they
