@@ -5786,6 +5786,62 @@
           }
         },
         {
+          "Field": {
+            "name": "send_rate",
+            "ty": "number",
+            "doc": "Replication: states per second (1..120, default 20)"
+          }
+        },
+        {
+          "Field": {
+            "name": "bandwidth",
+            "ty": "number",
+            "doc": "Replication: bytes per second per client (default 65536)"
+          }
+        },
+        {
+          "Field": {
+            "name": "interpolation",
+            "ty": "number",
+            "doc": "Replication: seconds clients show objects in the past (0..1, default 0.1)"
+          }
+        },
+        {
+          "Function": {
+            "name": "replicate",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "{ sync: { string }? }?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step"
+          }
+        },
+        {
+          "Function": {
+            "name": "replicated",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "Whether the object is replicated (host: sent; client: received)"
+          }
+        },
+        {
           "Function": {
             "name": "stats",
             "generics": "",

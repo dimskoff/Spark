@@ -1,0 +1,712 @@
+//! Replication of objects (ADR 0009, step G5): the host's objects appear on every client and follow it.
+//!
+//! ```lua
+//! -- host
+//! local crate = spawn(Mesh.cube(), "orange", { name = "crate", body = { kind = "dynamic" } })
+//! net.replicate(crate, { sync = { "color" } })   -- every client gets it, then its transform and `color`
+//! ```
+//!
+//! - **Spawn:** the object and its children are sent once, reliably, as a scene document (the same format as `.scene`
+//!   files, so prefabs, meshes, materials, bodies, scripts and tags all come along), with a short number for the states.
+//!   A client that joins later gets every replicated object first. Destroying the object on the host destroys it on
+//!   every client.
+//! - **State:** `net.send_rate` times a second (20 by default) the host sends, in a compact binary form on the sequenced
+//!   channel, what changed of each replicated object for each client: position (to 1 mm), rotation, scale, synced fields.
+//!   Each client has a byte budget per second (`net.bandwidth`, 64 KiB by default); what does not fit waits for the next
+//!   send, oldest first. Once a second a client gets everything again (a key frame), so a lost state never leaves it
+//!   wrong for long.
+//! - **Interpolation:** a client shows each object `net.interpolation` seconds (0.1 by default) in the past, between the
+//!   two states around that time; past the newest state it goes on for one interval, then holds.
+//! - **Authority:** the host. On clients replicated bodies are kinematic (the host simulates), and what a client
+//!   writes to a replicated object's transform is overwritten by the next state. Scripts attached to replicated objects
+//!   run on every side: check `net.is_host` where only the host may decide.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use mlua::{AnyUserData, Lua, ObjectLike, Table, Value};
+use serde_json::{Value as Json, json};
+use spark_core::{NodeId, ObjectId, Quat, Vec3};
+
+use crate::convert::*;
+use crate::types::Obj;
+
+/// Engine message names (games cannot send or handle names that start with `spark:`).
+pub(crate) const SPAWN: &str = "spark:spawn";
+pub(crate) const DESPAWN: &str = "spark:despawn";
+const KEY_FRAME: Duration = Duration::from_secs(1);
+/// States kept per object for interpolation.
+const HISTORY: usize = 16;
+/// Largest binary state message (a send is split into several when it has more).
+const STATE_BYTES: usize = 16 * 1024;
+/// Most objects replicated at once (their numbers are 16 bits).
+pub(crate) const MAX_REPLICATED: usize = 65_535;
+
+const POS: u8 = 1;
+const ROT: u8 = 2;
+const SCALE: u8 = 4;
+const FIELDS: u8 = 8;
+const ALL: u8 = POS | ROT | SCALE | FIELDS;
+/// Tag of a binary state message.
+const STATE_TAG: u8 = b'S';
+
+/// Transform of an object as it travels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pose {
+    pos: Vec3,
+    rot: Quat,
+    scale: Vec3,
+}
+
+impl Pose {
+    fn lerp(a: Self, b: Self, t: f32) -> Self {
+        Self { pos: a.pos.lerp(b.pos, t), rot: a.rot.slerp(b.rot, t), scale: a.scale.lerp(b.scale, t) }
+    }
+}
+
+/// Position in whole millimetres (what the wire keeps).
+fn mm(v: Vec3) -> [i32; 3] {
+    let q = |x: f32| (f64::from(x) * 1000.0).round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    [q(v.x), q(v.y), q(v.z)]
+}
+
+/// Rotation as four 16-bit numbers, the sign chosen so that `w` is not negative.
+fn quat16(q: Quat) -> [i16; 4] {
+    let q = if q.w < 0.0 { -q } else { q };
+    let c = |x: f32| (x.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+    [c(q.x), c(q.y), c(q.z), c(q.w)]
+}
+
+/// A replicated object on the host.
+struct Sent {
+    node: NodeId,
+    oid: ObjectId,
+    index: u16,
+    sync: Vec<String>,
+    /// What the clients were last told (on the wire's precision).
+    pos: [i32; 3],
+    rot: [i16; 4],
+    scale: Vec3,
+    fields: Vec<u8>,
+}
+
+/// A replicated object on a client.
+struct Received {
+    oid: ObjectId,
+    /// (host tick, pose), oldest first.
+    history: VecDeque<(f64, Pose)>,
+    /// The last full pose (a state may carry only the parts that changed).
+    last: Pose,
+}
+
+/// What one client still has to get.
+#[derive(Default)]
+struct Client {
+    /// Parts (POS, ROT, ...) of each object (by number) not sent yet.
+    dirty: BTreeMap<u16, u8>,
+    last_key: Option<Instant>,
+}
+
+pub(crate) struct Replication {
+    /// Host: in replication order (parents before children).
+    sent: Vec<Sent>,
+    next_index: u16,
+    /// Host: players that have every spawn.
+    clients: BTreeMap<u32, Client>,
+    last_send: Option<Instant>,
+    /// Client: by the host's number.
+    received: HashMap<u16, Received>,
+    /// Client: node id -> number (despawns name the node).
+    numbers: HashMap<NodeId, u16>,
+    pub send_rate: f64,
+    pub interpolation: f64,
+    /// Bytes per second per client.
+    pub bandwidth: f64,
+}
+
+impl Default for Replication {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Replication {
+    pub(crate) fn new() -> Self {
+        Self {
+            sent: Vec::new(),
+            next_index: 0,
+            clients: BTreeMap::new(),
+            last_send: None,
+            received: HashMap::new(),
+            numbers: HashMap::new(),
+            send_rate: 20.0,
+            interpolation: 0.1,
+            bandwidth: 64.0 * 1024.0,
+        }
+    }
+}
+
+/// `net.replicate(obj, { sync = { ... } })` on the host: sends the object to every client now and keeps it in sync.
+pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net, obj: &Obj, sync: Vec<String>) -> LuaResult<()> {
+    let oid = obj.0;
+    must_exist(lua, oid)?;
+    if rep.sent.iter().any(|s| s.oid == oid) {
+        return Err(rt("net.replicate: this object is replicated already"));
+    }
+    if rep.sent.len() >= MAX_REPLICATED {
+        return Err(rt(format!("net.replicate: {MAX_REPLICATED} objects are replicated already (the most there can be)")));
+    }
+    // A child of a replicated object comes with it.
+    let inside = with(lua, |w| {
+        let mut p = w.scene.get(oid).and_then(|o| o.parent());
+        while let Some(x) = p {
+            if rep.sent.iter().any(|s| s.oid == x) {
+                return Ok(true);
+            }
+            p = w.scene.get(x).and_then(|o| o.parent());
+        }
+        Ok(false)
+    })?;
+    if inside {
+        return Err(rt("net.replicate: a child of a replicated object is replicated with it already"));
+    }
+    // Every sync field must be readable now: a typo is an error here, not a silent nothing on the clients.
+    let ud = lua.create_userdata(Obj(oid))?;
+    for f in &sync {
+        if matches!(f.as_str(), "position" | "rotation" | "scale" | "x" | "y" | "z") {
+            return Err(rt(format!("net.replicate: \"{f}\" is always synced (the transform); list other fields in sync")));
+        }
+        let v: Value = ud.get(f.as_str()).map_err(|e| rt(format!("net.replicate: sync field \"{f}\": {e}")))?;
+        encode_field(&v, f)?;
+    }
+    // Free the number of a destroyed object only when no number is left: numbers then stay unique for a long time.
+    let index = (0..=u16::MAX)
+        .map(|i| rep.next_index.wrapping_add(i))
+        .find(|i| !rep.sent.iter().any(|s| s.index == *i))
+        .expect("fewer than 65535 replicated");
+    rep.next_index = index.wrapping_add(1);
+    let (node, msg) = spawn_message(lua, oid, index)?;
+    for peer in rep.clients.keys().copied().collect::<Vec<_>>() {
+        net.send(spark_net::Target::Peer(peer), SPAWN, &msg, spark_net::Channel::Reliable)
+            .map_err(|e| rt(format!("net.replicate: {e}")))?;
+    }
+    for c in rep.clients.values_mut() {
+        c.dirty.insert(index, ALL);
+    }
+    rep.sent.push(Sent { node, oid, index, sync, pos: [i32::MIN; 3], rot: [0; 4], scale: Vec3::NAN, fields: Vec::new() });
+    Ok(())
+}
+
+/// The spawn message of a subtree: its node id, its parent's node id, its number and the scene document.
+fn spawn_message(lua: &Lua, oid: ObjectId, index: u16) -> LuaResult<(NodeId, Json)> {
+    with(lua, |w| {
+        let node = w.node_id(oid).ok_or_else(dead)?;
+        let parent = w.scene.get(oid).and_then(|o| o.parent()).and_then(|p| w.node_id(p));
+        let mut doc = spark_core::doc::capture_subtrees(w, &[oid]);
+        for n in &mut doc.nodes {
+            // Expanded: the client builds exactly these objects, with these ids.
+            n.member = None;
+            n.prefab = None;
+        }
+        if let Some(root) = doc.nodes.first_mut() {
+            root.parent = None;
+        }
+        let text = spark_scene::to_string(&doc).map_err(|e| {
+            rt(format!(
+                "net.replicate: the object cannot be sent ({e}); objects made of files, primitives (Mesh.cube, ...) and prefabs can, meshes and textures made by code cannot"
+            ))
+        })?;
+        let msg = json!({ "node": node.as_str(), "index": index, "parent": parent.map(|p| p.as_str().to_string()), "scene": text });
+        Ok((node, msg))
+    })
+}
+
+/// The synced fields of an object as JSON bytes (compared to find changes, sent as they are).
+fn fields_of(lua: &Lua, s: &Sent) -> LuaResult<Vec<u8>> {
+    if s.sync.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ud: AnyUserData = lua.create_userdata(Obj(s.oid))?;
+    let mut m = serde_json::Map::new();
+    for f in &s.sync {
+        let v: Value = ud.get(f.as_str())?;
+        m.insert(f.clone(), encode_field(&v, f)?);
+    }
+    Ok(serde_json::to_vec(&Json::Object(m)).unwrap_or_default())
+}
+
+/// Host, every frame: new players get every spawn; destroyed objects are despawned; states go out at the send rate.
+pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net) -> LuaResult<()> {
+    let peers = net.peers();
+    rep.clients.retain(|p, _| peers.contains(p));
+    // Destroyed on the host: gone everywhere.
+    let gone: Vec<(NodeId, u16)> =
+        with(lua, |w| Ok(rep.sent.iter().filter(|s| !w.scene.contains(s.oid)).map(|s| (s.node.clone(), s.index)).collect()))?;
+    for (node, index) in &gone {
+        let _ = net.send(spark_net::Target::All, DESPAWN, &json!({ "node": node.as_str() }), spark_net::Channel::Reliable);
+        for c in rep.clients.values_mut() {
+            c.dirty.remove(index);
+        }
+    }
+    rep.sent.retain(|s| !gone.iter().any(|(_, i)| *i == s.index));
+    // New players: everything that exists, parents first.
+    for &p in &peers {
+        if rep.clients.contains_key(&p) {
+            continue;
+        }
+        for s in &rep.sent {
+            let (_, msg) = spawn_message(lua, s.oid, s.index)?;
+            net.send(spark_net::Target::Peer(p), SPAWN, &msg, spark_net::Channel::Reliable).map_err(|e| rt(format!("net: {e}")))?;
+        }
+        rep.clients.insert(p, Client::default());
+    }
+    let now = Instant::now();
+    let interval = 1.0 / rep.send_rate.max(0.5);
+    if rep.last_send.is_some_and(|t| now.duration_since(t).as_secs_f64() < interval) || rep.sent.is_empty() || rep.clients.is_empty() {
+        return Ok(());
+    }
+    rep.last_send = Some(now);
+    // What changed since the clients were last told.
+    let mut changes: Vec<(u16, u8)> = Vec::new();
+    for i in 0..rep.sent.len() {
+        let fields = fields_of(lua, &rep.sent[i])?;
+        let s = &mut rep.sent[i];
+        let Some((pos, rot, scale)) =
+            with(lua, |w| Ok(w.scene.get(s.oid).map(|o| (mm(o.transform.position), quat16(o.transform.rotation), o.transform.scale))))?
+        else {
+            continue;
+        };
+        let mut mask = 0;
+        if pos != s.pos {
+            mask |= POS;
+        }
+        if rot != s.rot {
+            mask |= ROT;
+        }
+        // A NaN distance (the first time: nothing sent yet) counts as changed.
+        if scale.distance(s.scale).partial_cmp(&1e-4) != Some(std::cmp::Ordering::Less) {
+            mask |= SCALE;
+        }
+        if fields != s.fields {
+            mask |= FIELDS;
+        }
+        (s.pos, s.rot, s.scale, s.fields) = (pos, rot, scale, fields);
+        if mask != 0 {
+            changes.push((s.index, mask));
+        }
+    }
+    let budget = (rep.bandwidth / rep.send_rate.max(0.5)).max(256.0) as usize;
+    let tick = net.tick();
+    let by_index: HashMap<u16, usize> = rep.sent.iter().enumerate().map(|(i, s)| (s.index, i)).collect();
+    for (&peer, c) in &mut rep.clients {
+        for &(index, mask) in &changes {
+            *c.dirty.entry(index).or_insert(0) |= mask;
+        }
+        if c.last_key.is_none_or(|t| now.duration_since(t) >= KEY_FRAME) {
+            c.last_key = Some(now);
+            for s in &rep.sent {
+                c.dirty.insert(s.index, ALL);
+            }
+        }
+        // Oldest first: the numbers grow, so the lowest number that waits has waited longest... unless numbers
+        // wrapped; good enough with a budget a key frame refills every second.
+        let mut message = state_header(tick);
+        let mut count = 0u16;
+        let mut spent = 0usize;
+        let mut done = Vec::new();
+        for (&index, &mask) in &c.dirty {
+            let Some(&i) = by_index.get(&index) else {
+                done.push(index);
+                continue;
+            };
+            let entry = encode_entry(&rep.sent[i], mask);
+            if spent + entry.len() > budget {
+                break;
+            }
+            if message.len() + entry.len() > STATE_BYTES {
+                finish_state(&mut message, count);
+                net.send_raw(peer, &message, spark_net::Channel::Sequenced).map_err(|e| rt(format!("net: {e}")))?;
+                message = state_header(tick);
+                count = 0;
+            }
+            spent += entry.len();
+            message.extend_from_slice(&entry);
+            count += 1;
+            done.push(index);
+        }
+        if count > 0 {
+            finish_state(&mut message, count);
+            net.send_raw(peer, &message, spark_net::Channel::Sequenced).map_err(|e| rt(format!("net: {e}")))?;
+        }
+        for i in done {
+            c.dirty.remove(&i);
+        }
+    }
+    Ok(())
+}
+
+/// `S`, tick (f64), count (u16, filled in by [`finish_state`]).
+fn state_header(tick: f64) -> Vec<u8> {
+    let mut m = Vec::with_capacity(1024);
+    m.push(STATE_TAG);
+    m.extend_from_slice(&tick.to_le_bytes());
+    m.extend_from_slice(&0u16.to_le_bytes());
+    m
+}
+
+fn finish_state(m: &mut [u8], count: u16) {
+    m[9..11].copy_from_slice(&count.to_le_bytes());
+}
+
+/// number (u16), parts (u8), then the parts: position 3 x i32 (mm), rotation 4 x i16, scale 3 x f32, fields (u16
+/// length + JSON).
+fn encode_entry(s: &Sent, mask: u8) -> Vec<u8> {
+    let mut e = Vec::with_capacity(32);
+    e.extend_from_slice(&s.index.to_le_bytes());
+    e.push(mask);
+    if mask & POS != 0 {
+        for v in s.pos {
+            e.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    if mask & ROT != 0 {
+        for v in s.rot {
+            e.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    if mask & SCALE != 0 {
+        for v in s.scale.to_array() {
+            e.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    if mask & FIELDS != 0 {
+        let len = s.fields.len().min(u16::MAX as usize);
+        e.extend_from_slice(&(len as u16).to_le_bytes());
+        e.extend_from_slice(&s.fields[..len]);
+    }
+    e
+}
+
+/// Client: an engine message from the host (spawn, despawn).
+pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data: &Json) -> LuaResult<()> {
+    match name {
+        SPAWN => {
+            let (Some(node), Some(text), Some(index)) = (
+                data.get("node").and_then(Json::as_str),
+                data.get("scene").and_then(Json::as_str),
+                data.get("index").and_then(Json::as_u64),
+            ) else {
+                return Ok(());
+            };
+            let (Ok(node), Ok(index)) = (NodeId::new(node), u16::try_from(index)) else { return Ok(()) };
+            for old in
+                [rep.received.remove(&index).map(|r| r.oid), rep.numbers.remove(&node).and_then(|i| rep.received.remove(&i)).map(|r| r.oid)]
+                    .into_iter()
+                    .flatten()
+            {
+                // Sent again (after a reconnect): the old copy goes.
+                crate::object_scripts::before_destroy(lua, old)?;
+                with(lua, |w| Ok(w.scene.destroy(old)))?;
+            }
+            let parent = data.get("parent").and_then(Json::as_str).and_then(|p| NodeId::new(p).ok());
+            let (oid, pose) = with(lua, |w| {
+                let file = spark_scene::parse(text).map_err(|e| rt(format!("net: a replicated object from the host: {e}")))?;
+                spark_core::doc::instantiate(&file.file, w).map_err(|e| rt(format!("net: a replicated object from the host: {e}")))?;
+                let oid = w.find_node(&node).ok_or_else(|| rt("net: a replicated object without its root"))?;
+                if let Some(p) = parent.as_ref().and_then(|p| w.find_node(p)) {
+                    let _ = w.scene.set_parent(oid, Some(p));
+                }
+                // The host simulates: here the bodies only follow.
+                let mut stack = vec![oid];
+                while let Some(o) = stack.pop() {
+                    if let Some(obj) = w.scene.get_mut(o) {
+                        if let Some(b) = obj.body.as_mut() {
+                            b.kind = spark_core::physics::BodyKind::Kinematic;
+                        }
+                        stack.extend(obj.child_ids().iter().copied());
+                    }
+                }
+                let t = &w.scene[oid].transform;
+                Ok((oid, Pose { pos: t.position, rot: t.rotation, scale: t.scale }))
+            })?;
+            rep.numbers.insert(node, index);
+            rep.received.insert(index, Received { oid, history: VecDeque::new(), last: pose });
+        }
+        DESPAWN => {
+            if let Some(node) = data.get("node").and_then(Json::as_str)
+                && let Ok(node) = NodeId::new(node)
+                && let Some(index) = rep.numbers.remove(&node)
+                && let Some(r) = rep.received.remove(&index)
+            {
+                crate::object_scripts::before_destroy(lua, r.oid)?;
+                with(lua, |w| Ok(w.scene.destroy(r.oid)))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// A little reader of the binary state.
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (a, rest) = self.0.split_first_chunk::<N>()?;
+        self.0 = rest;
+        Some(*a)
+    }
+
+    fn bytes(&mut self, n: usize) -> Option<&[u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (a, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Some(a)
+    }
+}
+
+/// Client: a binary state message from the host. A malformed one is ignored (it may come from an older or broken host).
+pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> LuaResult<()> {
+    let mut r = Reader(bytes);
+    if r.take::<1>() != Some([STATE_TAG]) {
+        return Ok(());
+    }
+    let (Some(tick), Some(count)) = (r.take::<8>().map(f64::from_le_bytes), r.take::<2>().map(u16::from_le_bytes)) else { return Ok(()) };
+    for _ in 0..count {
+        let (Some(index), Some([mask])) = (r.take::<2>().map(u16::from_le_bytes), r.take::<1>()) else { return Ok(()) };
+        let mut pos = None;
+        let mut rot = None;
+        let mut scale = None;
+        let mut fields = None;
+        if mask & POS != 0 {
+            let (Some(x), Some(y), Some(z)) = (r.take::<4>(), r.take::<4>(), r.take::<4>()) else { return Ok(()) };
+            let f = |b: [u8; 4]| i32::from_le_bytes(b) as f32 / 1000.0;
+            pos = Some(Vec3::new(f(x), f(y), f(z)));
+        }
+        if mask & ROT != 0 {
+            let mut q = [0f32; 4];
+            for v in &mut q {
+                let Some(b) = r.take::<2>() else { return Ok(()) };
+                *v = f32::from(i16::from_le_bytes(b)) / 32767.0;
+            }
+            rot = Some(Quat::from_array(q).normalize());
+        }
+        if mask & SCALE != 0 {
+            let mut s = [0f32; 3];
+            for v in &mut s {
+                let Some(b) = r.take::<4>() else { return Ok(()) };
+                *v = f32::from_le_bytes(b);
+            }
+            scale = Some(Vec3::from_array(s));
+        }
+        if mask & FIELDS != 0 {
+            let Some(len) = r.take::<2>().map(u16::from_le_bytes) else { return Ok(()) };
+            let Some(b) = r.bytes(len as usize) else { return Ok(()) };
+            fields = serde_json::from_slice::<Json>(b).ok();
+        }
+        let Some(obj) = rep.received.get_mut(&index) else { continue };
+        let pose = Pose {
+            pos: pos.filter(|p| p.is_finite()).unwrap_or(obj.last.pos),
+            rot: rot.filter(|q| q.is_finite()).unwrap_or(obj.last.rot),
+            scale: scale.filter(|s| s.is_finite()).unwrap_or(obj.last.scale),
+        };
+        obj.last = pose;
+        if mask & (POS | ROT | SCALE) != 0 {
+            if obj.history.back().is_some_and(|(t, _)| tick < *t) {
+                // An older state than one already here (a later send arrived first): only newer ones count.
+            } else {
+                if obj.history.back().is_some_and(|(t, _)| *t == tick) {
+                    obj.history.pop_back();
+                }
+                obj.history.push_back((tick, pose));
+                while obj.history.len() > HISTORY {
+                    obj.history.pop_front();
+                }
+            }
+        }
+        if let Some(Json::Object(m)) = fields {
+            let ud = lua.create_userdata(Obj(obj.oid))?;
+            for (k, v) in m {
+                let v = decode_field(lua, &v)?;
+                if let Err(e) = ud.set(k.as_str(), v) {
+                    log::warn!("net: sync field \"{k}\" of a replicated object: {e}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Client, every frame: each replicated object is put where the host had it `interpolation` seconds ago.
+pub(crate) fn client_frame(lua: &Lua, rep: &mut Replication, host_tick: f64, rate: f64) -> LuaResult<()> {
+    let at = host_tick - rep.interpolation * rate;
+    with(lua, |w| {
+        rep.received.retain(|_, r| w.scene.contains(r.oid));
+        for r in rep.received.values() {
+            let Some(pose) = sample(&r.history, at) else { continue };
+            if let Some(o) = w.scene.get_mut(r.oid) {
+                o.transform.position = pose.pos;
+                o.transform.rotation = pose.rot;
+                o.transform.scale = pose.scale;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The pose at host tick `at`: between the two states around it, extrapolated for at most one send interval past the
+/// newest, the oldest before the first.
+fn sample(h: &VecDeque<(f64, Pose)>, at: f64) -> Option<Pose> {
+    let (first, last) = (h.front()?, h.back()?);
+    if at <= first.0 {
+        return Some(first.1);
+    }
+    for i in 1..h.len() {
+        let ((t0, a), (t1, b)) = (h[i - 1], h[i]);
+        if at <= t1 {
+            let t = ((at - t0) / (t1 - t0).max(1e-9)) as f32;
+            return Some(Pose::lerp(a, b, t.clamp(0.0, 1.0)));
+        }
+    }
+    // Past the newest state: go on as the last two went, for as long as the gap between them.
+    if h.len() >= 2 {
+        let (t0, a) = h[h.len() - 2];
+        let gap = last.0 - t0;
+        if gap > 0.0 && at - last.0 <= gap {
+            let t = ((at - t0) / gap) as f32;
+            return Some(Pose { pos: a.pos.lerp(last.1.pos, t), rot: last.1.rot, scale: last.1.scale });
+        }
+    }
+    Some(last.1)
+}
+
+/// A synced field as JSON: what `save` stores, plus colors (`{ "$color": [r, g, b, a] }`).
+fn encode_field(v: &Value, name: &str) -> LuaResult<Json> {
+    if let Value::UserData(ud) = v
+        && let Ok(c) = ud.borrow::<crate::types::LuaColor>()
+    {
+        let c = c.0;
+        return Ok(json!({ "$color": [c.r, c.g, c.b, c.a] }));
+    }
+    crate::save::to_json_for(v, &format!("net sync field \"{name}\""), "send")
+}
+
+fn decode_field(lua: &Lua, j: &Json) -> LuaResult<Value> {
+    if let Some(c) = j.get("$color").and_then(Json::as_array)
+        && j.as_object().is_some_and(|o| o.len() == 1)
+    {
+        let f = |i: usize| c.get(i).and_then(Json::as_f64).unwrap_or(1.0) as f32;
+        let color = spark_core::Color { r: f(0), g: f(1), b: f(2), a: f(3) };
+        return Ok(Value::UserData(lua.create_userdata(crate::types::LuaColor(color))?));
+    }
+    crate::save::json_to_lua(lua, j)
+}
+
+/// Whether `obj` is replicated (host: sent; client: received).
+pub(crate) fn is_replicated(rep: &Replication, oid: ObjectId) -> bool {
+    rep.sent.iter().any(|s| s.oid == oid) || rep.received.values().any(|r| r.oid == oid)
+}
+
+/// The `{ sync = {...} }` option.
+pub(crate) fn sync_option(opts: Option<&Table>) -> LuaResult<Vec<String>> {
+    let Some(t) = opts else { return Ok(Vec::new()) };
+    for pair in t.clone().pairs::<Value, Value>() {
+        let (k, _) = pair?;
+        let k = k.to_string()?;
+        if k != "sync" {
+            return Err(rt(format!("net.replicate: unknown option '{k}' (allowed: sync)")));
+        }
+    }
+    let Some(list) = t.get::<Option<Table>>("sync")? else { return Ok(Vec::new()) };
+    list.sequence_values::<String>()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| rt("net.replicate: sync is a list of field names, e.g. { \"color\", \"hp\" }"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pose(x: f32) -> Pose {
+        Pose { pos: Vec3::new(x, 0.0, 0.0), rot: Quat::IDENTITY, scale: Vec3::ONE }
+    }
+
+    #[test]
+    fn sampling_interpolates_extrapolates_and_clamps() {
+        let h: VecDeque<(f64, Pose)> = [(0.0, pose(0.0)), (3.0, pose(3.0)), (6.0, pose(6.0))].into_iter().collect();
+        assert_eq!(sample(&h, -5.0).unwrap().pos.x, 0.0);
+        assert!((sample(&h, 1.5).unwrap().pos.x - 1.5).abs() < 1e-5);
+        assert!((sample(&h, 4.5).unwrap().pos.x - 4.5).abs() < 1e-5);
+        // One interval past the newest: extrapolated; further: held.
+        assert!((sample(&h, 8.0).unwrap().pos.x - 8.0).abs() < 1e-4);
+        assert_eq!(sample(&h, 20.0).unwrap().pos.x, 6.0);
+        assert!(sample(&VecDeque::new(), 1.0).is_none());
+    }
+
+    /// 10 % of the states lost: the shown position still moves smoothly (no step bigger than a frame's worth of motion
+    /// with some slack), because the samples in between are interpolated across the gap.
+    #[test]
+    fn lost_states_do_not_make_jumps() {
+        let mut h = VecDeque::new();
+        let mut seed = 12345u64;
+        for k in 0..200 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            if seed.is_multiple_of(10) {
+                continue; // lost
+            }
+            let tick = f64::from(k * 3);
+            h.push_back((tick, pose(tick as f32 * 0.1)));
+            while h.len() > HISTORY {
+                h.pop_front();
+            }
+            // Show 6 ticks behind the newest state, one tick per frame.
+            if k > 5 {
+                let at = tick - 6.0;
+                let a = sample(&h, at - 1.0).unwrap().pos.x;
+                let b = sample(&h, at).unwrap().pos.x;
+                assert!((b - a - 0.1).abs() < 0.05, "tick {at}: {a} -> {b}");
+            }
+        }
+    }
+
+    /// The wire keeps positions to a millimetre and rotations to about 1/30000; an entry of a moving object without
+    /// fields is 15 bytes.
+    #[test]
+    fn entries_are_small_and_precise() {
+        let s = Sent {
+            node: NodeId::new("a").unwrap(),
+            oid: ObjectId::from_bits(0),
+            index: 7,
+            sync: Vec::new(),
+            pos: mm(Vec3::new(1.23456, -7.0, 0.0004)),
+            rot: quat16(Quat::from_rotation_y(-2.5)),
+            scale: Vec3::splat(2.0),
+            fields: br#"{"hp":3}"#.to_vec(),
+        };
+        assert_eq!(encode_entry(&s, POS).len(), 15);
+        let mut m = state_header(42.0);
+        m.extend(encode_entry(&s, ALL));
+        finish_state(&mut m, 1);
+        let mut rep = Replication::new();
+        rep.received.insert(7, Received { oid: ObjectId::from_bits(0), history: VecDeque::new(), last: pose(0.0) });
+        let lua = Lua::new();
+        // Fields need a world; check the transform part only.
+        let mut no_fields = state_header(42.0);
+        no_fields.extend(encode_entry(&s, POS | ROT | SCALE));
+        finish_state(&mut no_fields, 1);
+        client_states(&lua, &mut rep, &no_fields).unwrap();
+        let (t, p) = rep.received[&7].history[0];
+        assert_eq!(t, 42.0);
+        assert!(p.pos.distance(Vec3::new(1.235, -7.0, 0.0)) < 1e-4, "{}", p.pos);
+        assert!(p.rot.dot(Quat::from_rotation_y(-2.5)).abs() > 0.99999);
+        assert_eq!(p.scale, Vec3::splat(2.0));
+        // Truncated and foreign messages are ignored.
+        client_states(&lua, &mut rep, &m[..m.len() - 3]).unwrap();
+        client_states(&lua, &mut rep, b"xyz").unwrap();
+        client_states(&lua, &mut rep, &[]).unwrap();
+    }
+}

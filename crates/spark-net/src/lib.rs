@@ -43,6 +43,9 @@ pub const MAX_PLAYERS: u32 = 64;
 /// Player number of the host.
 pub const HOST: u32 = 1;
 
+/// First byte of a [`Net::send_raw`] packet (JSON packets start with `{`).
+const RAW: u8 = 0xB5;
+
 /// What happened since the last [`Net::poll`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -51,6 +54,12 @@ pub enum Event {
     /// A player left; the reason is `"closed"` (it closed the game), `"kicked"`, `"flood"`, `"timeout"` (gone longer
     /// than [`RECONNECT`]), `"too slow"`, or why joining failed.
     Leave(u32, String),
+    /// Binary data of the engine (replication states), sent with [`Net::send_raw`]; never seen by game handlers.
+    Raw {
+        from: u32,
+        bytes: Vec<u8>,
+        channel: Channel,
+    },
     Message {
         from: u32,
         name: String,
@@ -314,6 +323,15 @@ impl Net {
         }
     }
 
+    /// Ticks per second of the host (a client: as the host said; 60 until it did).
+    pub fn tick_rate(&self) -> f64 {
+        match &self.side {
+            Side::Host { .. } => self.tick_rate,
+            Side::Client { clock: Some((_, _, rate)), .. } => *rate,
+            Side::Client { .. } => 60.0,
+        }
+    }
+
     /// The host's tick and how many ticks a second it runs (the game's fixed step).
     pub fn set_tick(&mut self, tick: u64, rate: f64) {
         self.tick = tick;
@@ -379,6 +397,28 @@ impl Net {
         for id in slow {
             self.drop_player(id, "too slow");
         }
+        Ok(())
+    }
+
+    /// Sends engine binary data (replication states): smaller than JSON. To a player whose link is lost it is dropped
+    /// (states are sent again and again).
+    pub fn send_raw(&mut self, to: u32, bytes: &[u8], channel: Channel) -> Result<(), String> {
+        if self.closed || self.is_joining() {
+            return Err("not connected".into());
+        }
+        if bytes.len() > MAX_MESSAGE {
+            return Err(format!("{} bytes of engine data; at most {MAX_MESSAGE}", bytes.len()));
+        }
+        let link = match &self.side {
+            Side::Host { players, .. } => players.get(&to).ok_or_else(|| format!("no player {to}"))?.link,
+            Side::Client { server, state: ClientState::Joined, .. } if to == HOST => Some(*server),
+            Side::Client { .. } => None,
+        };
+        let Some(link) = link else { return Ok(()) };
+        let mut packet = Vec::with_capacity(bytes.len() + 1);
+        packet.push(RAW);
+        packet.extend_from_slice(bytes);
+        let _ = self.transport.send(link, channel, &packet);
         Ok(())
     }
 
@@ -483,6 +523,10 @@ impl Net {
                 if self.flooded(link, bytes.len()) {
                     self.drop_player(player, "flood");
                     out.extend(self.left.drain(..).map(|(p, r)| Event::Leave(p, r)));
+                    return;
+                }
+                if bytes.first() == Some(&RAW) {
+                    out.push(Event::Raw { from: player, bytes: bytes[1..].to_vec(), channel });
                     return;
                 }
                 match parse_message(&bytes) {
@@ -614,6 +658,11 @@ impl Net {
                     self.end(reason, out);
                 }
             },
+            TransportEvent::Packet(p, channel, bytes) if p == *server && bytes.first() == Some(&RAW) => {
+                if matches!(state, ClientState::Joined) {
+                    out.push(Event::Raw { from: HOST, bytes: bytes[1..].to_vec(), channel });
+                }
+            }
             TransportEvent::Packet(p, channel, bytes) if p == *server => {
                 let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                 match v.get("t").and_then(Value::as_str) {

@@ -33,6 +33,12 @@ impl Run {
         assert!(self.game.error().is_none(), "{:?}", self.game.error());
     }
 
+    /// Bytes the client received from the host, from `net.stats(1)` (the client script stores it in `stats`).
+    fn game_bytes_received(&mut self) -> u64 {
+        // The script keeps it in a global; read it through a scene object it names (no Rust access to Luau globals).
+        self.world.scene.find("bytes").map(|id| self.world.scene[id].transform.position.x as u64).unwrap_or(0)
+    }
+
     fn has(&self, name: &str) -> bool {
         self.world.scene.find(name).is_some()
     }
@@ -140,4 +146,110 @@ fn the_editor_preview_has_no_network() {
     game.start(&mut world);
     assert!(game.error().is_some_and(|e| e.contains("no network in the editor")), "{:?}", game.error());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn x_of(run: &Run, name: &str) -> Option<f32> {
+    run.world.scene.find(name).map(|id| run.world.scene[id].transform.position.x)
+}
+
+/// Replication: a host object appears on a client (also one that joins later), follows the host's moves smoothly, gets
+/// its synced field, is kinematic there, and goes away when the host destroys it.
+#[test]
+fn replicated_objects_follow_the_host() {
+    let port = free_port();
+    let host_src = format!(
+        r#"
+net.host({{ port = {port} }})
+net.send_rate = 30
+local crate = spawn(Mesh.cube(), "red", {{ name = "crate", body = {{ kind = "dynamic" }} }})
+crate.position = vec3(0, 5, 0)
+net.replicate(crate, {{ sync = {{ "color" }} }})
+assert(net.replicated(crate))
+local ok, err = pcall(net.replicate, crate)
+assert(not ok and string.find(tostring(err), "replicated already", 1, true))
+local ok2, err2 = pcall(net.replicate, crate, {{ sync = {{ "colour" }} }})
+assert(not ok2)
+crate:remove_body()
+function update()
+    if input.pressed("m") then crate.position = vec3(5, 5, 0); crate.color = "blue" end
+    if input.pressed("d") then crate:destroy() end
+end
+"#
+    );
+    let mut host = Run::new("Net Test", &host_src);
+    let client_src = format!("net.join('127.0.0.1:{port}')\nnet.interpolation = 0.05\n");
+    let mut client = Run::new("Net Test", &client_src);
+    until(&mut host, &mut client, |_, c| c.has("crate"));
+    {
+        let id = client.world.scene.find("crate").unwrap();
+        assert!(client.world.scene[id].body.as_ref().is_none_or(|b| b.kind == spark_core::physics::BodyKind::Kinematic));
+    }
+    host.world.input.key_event(spark_core::Key::M, true);
+    until(&mut host, &mut client, |_, c| x_of(c, "crate").is_some_and(|x| (x - 5.0).abs() < 0.01));
+    {
+        let id = client.world.scene.find("crate").unwrap();
+        let hid = host.world.scene.find("crate").unwrap();
+        assert_eq!(client.world.scene[id].material.color, host.world.scene[hid].material.color, "synced field");
+        assert_ne!(client.world.scene[id].material.color, spark_core::Color::RED);
+    }
+    // A player joining later gets the object where it is now.
+    let late_src = format!("net.join('127.0.0.1:{port}')\n");
+    let mut late = Run::new("Net Test", &late_src);
+    until(&mut host, &mut late, |_, l| x_of(l, "crate").is_some_and(|x| (x - 5.0).abs() < 0.01));
+    host.world.input.key_event(spark_core::Key::M, false);
+    host.world.input.key_event(spark_core::Key::D, true);
+    until(&mut host, &mut client, |_, c| !c.has("crate"));
+    until(&mut host, &mut late, |_, l| !l.has("crate"));
+}
+
+/// The measure of ADR 0009 step G5: 100 objects that all move every frame stay within the 64 KiB/s budget per client,
+/// and the client sees all of them move.
+#[test]
+fn a_hundred_moving_objects_fit_the_bandwidth_budget() {
+    let port = free_port();
+    let host_src = format!(
+        r#"
+net.host({{ port = {port} }})
+local crates = {{}}
+for i = 1, 100 do
+    local c = spawn(Mesh.cube(), "red", {{ name = "c" .. i, position = vec3(i, 0, 0) }})
+    net.replicate(c)
+    crates[i] = c
+end
+local t = 0
+function update(dt)
+    t += dt
+    for i, c in crates do c.position = vec3(i, math.sin(t * 3 + i), math.cos(t * 2 + i)) end
+end
+"#
+    );
+    let mut host = Run::new("Net Test", &host_src);
+    let mut client = Run::new(
+        "Net Test",
+        &format!(
+            "net.join('127.0.0.1:{port}')\nlocal shown = spawn(Mesh.cube(), 'red', {{ name = 'bytes' }})\n\
+             function update() if net.connected then local s = net.stats(1); if s then shown.position = vec3(s.bytes_received, 0, 0) end end end\n"
+        ),
+    );
+    until(&mut host, &mut client, |_, c| (1..=100).all(|i| c.has(&format!("c{i}"))));
+    // Real time: three seconds of frames at about 60 per second on both sides.
+    let start = Instant::now();
+    let y0: Vec<f32> = (1..=100).map(|i| y_of(&client, &format!("c{i}"))).collect();
+    let mut frames = 0;
+    while start.elapsed() < Duration::from_secs(3) {
+        host.frame();
+        client.frame();
+        frames += 1;
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let moved = (1..=100).filter(|i| (y_of(&client, &format!("c{i}")) - y0[*i - 1]).abs() > 0.01).count();
+    assert!(moved >= 95, "{moved} of 100 moved on the client ({frames} frames)");
+    let bytes = client.game_bytes_received();
+    let per_second = bytes as f64 / start.elapsed().as_secs_f64();
+    eprintln!("100 moving objects: {per_second:.0} bytes/s to the client");
+    assert!(per_second < 64.0 * 1024.0, "{per_second:.0} bytes/s");
+}
+
+fn y_of(run: &Run, name: &str) -> f32 {
+    run.world.scene.find(name).map(|id| run.world.scene[id].transform.position.y).unwrap_or(f32::NAN)
 }

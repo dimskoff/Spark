@@ -33,6 +33,7 @@ mod object_scripts;
 mod particles;
 mod physics;
 mod reflect_bind;
+mod replicate;
 mod runtime;
 mod save;
 mod scene_api;

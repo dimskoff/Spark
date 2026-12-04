@@ -1180,6 +1180,29 @@ end
 - `restart()` and saving `main.luau` close the connections (a new game starts). The editor's preview (Edit mode) has
   no network: `net.host` / `net.join` are an error there until you press Play.
 
+### Replication
+
+The host's objects can appear on every client and follow it, without messages:
+
+```lua
+-- host
+local crate = spawn(Mesh.cube(), "orange", { name = "crate", body = { kind = "dynamic" } })
+net.replicate(crate, { sync = { "color" } })   -- sent to every client (also to those who join later)
+crate:destroy()                                 -- gone on every client too
+```
+
+- The object and its children are sent as a scene document (meshes from files or primitives, prefabs, materials, bodies,
+  scripts, tags). Meshes and textures made by code cannot be sent: `net.replicate` says so.
+- The transform (position to 1 mm, rotation, scale) always follows; `sync` lists other fields (`color`, script props
+  ...). A field that does not exist is an error at `net.replicate`.
+- `net.send_rate` (20 per second), `net.bandwidth` (64 KiB per second per client; what does not fit waits) and
+  `net.interpolation` (0.1 s: clients show objects that much in the past, smoothly, also when states are lost).
+  100 objects moving every frame take about 38 KiB/s per client.
+- The host decides: on clients replicated bodies are kinematic and what a client writes to a replicated transform is
+  overwritten. Scripts on replicated objects run everywhere: check `net.is_host`. `net.replicated(obj)` tells whether an
+  object is replicated (on the host or a client).
+- Message names that start with `spark:` belong to the engine.
+
 **Dedicated server:** `spark serve path/to/game --port 7777 --public` runs the game in real time without a window,
 GPU or sound until it calls `quit()`; `net.host` listens on `--port` (whatever port the game asks for) and, with
 `--public`, on every address. A packed game does the same with `game.exe --serve --port 7777 --public`. A script error

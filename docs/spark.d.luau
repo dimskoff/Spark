@@ -1041,6 +1041,16 @@ declare net: {
     peers: () -> { number },
     kick: (peer: number) -> (),
     close: () -> (),
+    -- Replication: states per second (1..120, default 20)
+    send_rate: number,
+    -- Replication: bytes per second per client (default 65536)
+    bandwidth: number,
+    -- Replication: seconds clients show objects in the past (0..1, default 0.1)
+    interpolation: number,
+    -- Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step
+    replicate: (obj: Object, options: { sync: { string }? }?) -> (),
+    -- Whether the object is replicated (host: sent; client: received)
+    replicated: (obj: Object) -> boolean,
     -- Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer
     stats: (peer: number) -> { rtt: number, loss: number, bytes_sent: number, bytes_received: number }?,
 }

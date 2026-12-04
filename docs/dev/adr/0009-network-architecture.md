@@ -1,6 +1,6 @@
 # ADR 0009: network architecture (transports, sessions, replication, online services)
 
-Status: accepted (stage G); steps 1 to 3 done. Extends ADR 0008, which stays as layer 3 below. Replaces its "TCP is the transport".
+Status: accepted (stage G); steps 1, 2, 3 and 5 done (step 4 waits for the owner's decision on the crates). Extends ADR 0008, which stays as layer 3 below. Replaces its "TCP is the transport".
 
 ## How the big engines do it
 
@@ -76,17 +76,19 @@ ADR 0008, unchanged for games: `net.send(to, name, data, { channel = "unreliable
 Built on the type registry, so whatever is in a scene can be networked without new code:
 
 ```lua
-local player = spawn("prefabs/player.prefab", { networked = true, owner = peer })   -- host spawns, every client gets it
-player:sync("health", "ammo")                       -- object script props or built-in fields, sent when they change
+local player = spawn("prefabs/player.prefab")
+net.replicate(player, { sync = { "health", "ammo" } })   -- host: every client gets it; transform and sync fields follow
 function Door:open() ... end
 door:rpc("open")                                    -- runs on the host (authority); the host may rpc("all", ...)
 ```
 
 - **Spawn and destroy** of networked objects go to every client (with the prefab or the components, as the scene format
   writes them, so the format is shared with files and the live link).
-- **Snapshots:** every tick the host sends the changed synced fields of each object, delta-encoded against the last
-  snapshot the client acknowledged, quantized (positions to 1 mm, rotations to smallest-three 10 bits), on the sequenced
-  channel; spawns, destroys and RPCs on the reliable one.
+- **Snapshots (as built):** at `net.send_rate` the host sends, per client, the parts of each object that changed since
+  that client was last told (position in whole millimetres, rotation as four 16-bit numbers, scale, synced fields), in a
+  binary form on the sequenced channel, within `net.bandwidth` (what does not fit waits, oldest first). A full key frame
+  each second repairs whatever a lost state left wrong (instead of acknowledgements per snapshot: simpler, and a client is
+  never wrong for longer than a second). Spawns and destroys go on the reliable channel.
 - **Interpolation** on clients: 100 ms behind the newest snapshot (`net.interpolation`), extrapolation for one missed tick.
 - **Prediction:** the owner of an object (its player) moves it at once from its own input; the host's state corrects it
   (reconciliation: replay of the inputs the host had not seen). The character controller and physics bodies support it.

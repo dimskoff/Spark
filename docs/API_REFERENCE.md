@@ -620,6 +620,11 @@ net.on(name: string, handler: ((peer: number, data: any) -> ())?)
 net.peers() -> { number }
 net.kick(peer: number)
 net.close()
+net.send_rate: number
+net.bandwidth: number
+net.interpolation: number
+net.replicate(obj: Object, options: { sync: { string }? }?)
+net.replicated(obj: Object) -> boolean
 net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, bytes_received: number }?
 ```
 
@@ -632,6 +637,11 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 - `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
 - `send`: "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
 - `on`: One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
+- `send_rate`: Replication: states per second (1..120, default 20)
+- `bandwidth`: Replication: bytes per second per client (default 65536)
+- `interpolation`: Replication: seconds clients show objects in the past (0..1, default 0.1)
+- `replicate`: Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step
+- `replicated`: Whether the object is replicated (host: sent; client: received)
 - `stats`: Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer
 
 ### `discord`

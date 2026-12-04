@@ -625,13 +625,26 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
 /// node id of each (assigned now for objects that had none). Runtime-only parts are kept as handles
 /// (`runtime:...` assets, [`MeshSource::RuntimeOnly`] meshes) so that a save can name them instead of dropping them.
 pub fn capture(world: &mut World) -> SceneFile {
-    let mut file = SceneFile::new(FileKind::Scene);
+    let roots: Vec<ObjectId> = world.scene.roots();
+    let mut file = capture_roots(world, &roots);
     file.environment = Environment::of(&world.scene);
     file.sky_cubemap = world.scene.sky.and_then(|s| s.cubemap).and_then(|c| world.assets.cubemap_path(c));
     // A handle that has a path is the path.
     if let (Some(_), Some(sky)) = (&file.sky_cubemap, &mut file.environment.sky) {
         sky.cubemap = None;
     }
+    file
+}
+
+/// The subtrees of `roots` as a document (no environment): what a host sends to clients when it spawns a networked
+/// object, in the same format as files. A root keeps its parent's node id (the receiver attaches it there when it has
+/// that node). Transient objects are left out, as in [`capture`].
+pub fn capture_subtrees(world: &mut World, roots: &[ObjectId]) -> SceneFile {
+    capture_roots(world, roots)
+}
+
+fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
+    let mut file = SceneFile::new(FileKind::Scene);
     // Live prefab instances: world node id -> (instance root, node in the prefab), and the path of each root.
     let mut member_of: HashMap<NodeId, PrefabMember> = HashMap::new();
     let mut prefab_path: HashMap<NodeId, String> = HashMap::new();
@@ -643,8 +656,7 @@ pub fn capture(world: &mut World) -> SceneFile {
             }
         }
     }
-    let roots: Vec<ObjectId> = world.scene.roots();
-    let mut stack: Vec<ObjectId> = roots.into_iter().rev().filter(|r| !world.scene[*r].transient).collect();
+    let mut stack: Vec<ObjectId> = roots.iter().rev().copied().filter(|r| world.scene.get(*r).is_some_and(|o| !o.transient)).collect();
     while let Some(oid) = stack.pop() {
         let id = world.node_id(oid).expect("the object is alive");
         let obj = world.scene[oid].clone();
