@@ -539,10 +539,18 @@ scene.save("levels/arena.scene")                                     -- ...is sa
 - `scene.save(path)` -> list of warnings. Writes every object and the environment; a prefab instance is written as
   `prefab = "..."` plus only what differs from a fresh instance (`[node.overrides]`), so a property set back to the prefab's
   value disappears from the file. Not available in a packed game (`spark build`); an object that cannot be saved (a mesh from
-  `Mesh.custom`, a texture handle) is an error that names it. The warnings list prefab changes a v1 file cannot hold: a removed
+  `Mesh.custom`, a texture handle) is an error that names it. The warnings list prefab changes a file cannot hold: a removed
   or reparented prefab object, a removed component.
 - Paths are relative to the game folder and cannot leave it. A missing or invalid file raises an error with the path (and the
-  line, for a file that does not parse). A prefab cannot contain another prefab yet.
+  line, for a file that does not parse).
+- Nested prefabs (format v2): a prefab may contain instances of other prefabs, to any depth. A node inside nested instances is
+  addressed by the path of node ids through the instances (`"d1/handle/knob/material.color"` as an override key,
+  `parent = "h1/d1/handle/knob"` for an added child). A prefab that contains itself is an error that shows the chain; instances
+  nest at most 256 deep and expand to at most 200000 nodes. `spawn` and `scene.load` errors name the file, the node and the
+  chain of instances.
+- Hot reload: when a prefab file that the game read changes on disk, every live instance that uses it, directly or inside other
+  prefabs, is rebuilt in place (same node ids; scene overrides, run-time changes and added children are kept; its objects are
+  new). A file that does not parse, or no longer has a node an override names, is logged and the instances keep running.
 
 ## 3D models and animation (glTF)
 

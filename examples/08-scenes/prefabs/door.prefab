@@ -1,6 +1,6 @@
 # A door: a frame and a leaf. Instances in a scene can change the leaf's color, position, ...
 [prefab]
-format_version = 1
+format_version = 2
 name = "Door"
 
 [[node]]

@@ -10,13 +10,10 @@
 //! (shipped) game; writing does not: `scene.save` is for games run from their folder.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use mlua::{Lua, Table, Value};
-use spark_core::doc::SceneFile;
-use spark_scene::{FsLoader, PrefabSource, finish_replacing, load_scene_staged, save_scene_as, spawn_prefab};
+use spark_scene::{FsLoader, finish_replacing, load_scene_staged, save_scene_as, spawn_prefab};
 
 use crate::convert::*;
 use crate::types::{Obj, apply_props};
@@ -29,39 +26,38 @@ pub(crate) fn is_prefab_path(s: &str) -> bool {
     s.to_ascii_lowercase().ends_with(".prefab")
 }
 
-/// Parsed prefab files of this game, re-read when the file on disk changes.
-#[derive(Default)]
-struct PrefabFiles {
-    root: PathBuf,
-    files: HashMap<String, (Option<SystemTime>, SceneFile)>,
-}
-
-impl PrefabSource for PrefabFiles {
-    fn prefab(&mut self, path: &str) -> Result<SceneFile, String> {
-        let loader = FsLoader::new(&self.root, true);
-        let stamp = loader.resolve(path).ok().and_then(|p| spark_core::vfs::modified(&p));
-        if let Some((seen, file)) = self.files.get(path)
-            && *seen == stamp
-        {
-            return Ok(file.clone());
-        }
-        let file = loader.read(path)?;
-        self.files.insert(path.to_string(), (stamp, file.clone()));
-        Ok(file)
+/// Runs `f` with the prefab files of the game folder of `world`: parsed once and read again when the file on disk
+/// changes (a nested prefab is a file of its own, so it is watched like the others).
+fn with_files<R>(lua: &Lua, f: impl FnOnce(&mut spark_core::World, &mut FsLoader) -> LuaResult<R>) -> LuaResult<R> {
+    if lua.app_data_ref::<RefCell<FsLoader>>().is_none() {
+        lua.set_app_data(RefCell::new(FsLoader::new(PathBuf::new(), true)));
     }
-}
-
-/// Runs `f` with the prefab files of the game folder of `world`.
-fn with_files<R>(lua: &Lua, f: impl FnOnce(&mut spark_core::World, &mut PrefabFiles) -> LuaResult<R>) -> LuaResult<R> {
-    if lua.app_data_ref::<RefCell<PrefabFiles>>().is_none() {
-        lua.set_app_data(RefCell::new(PrefabFiles::default()));
-    }
-    let cell = lua.app_data_ref::<RefCell<PrefabFiles>>().ok_or_else(|| rt("scene: prefab cache is not available"))?;
+    let cell = lua.app_data_ref::<RefCell<FsLoader>>().ok_or_else(|| rt("scene: prefab cache is not available"))?;
     let mut files = cell.try_borrow_mut().map_err(|_| rt("scene: prefab files are busy (nested call)"))?;
     with(lua, |w| {
-        files.root = w.assets.root.clone();
+        files.set_root(&w.assets.root);
         f(w, &mut files)
     })
+}
+
+/// Hot reload of prefabs: when a prefab file that this game read (a prefab it spawned or that a scene it loaded uses,
+/// directly or through other prefabs) changed on disk, the live instances that depend on it are rebuilt in place.
+/// Errors are logged and the previous instances keep running. Nothing happens until the game read a prefab.
+pub(crate) fn reload_prefabs(lua: &Lua) -> LuaResult<()> {
+    if lua.app_data_ref::<RefCell<FsLoader>>().is_none() {
+        return Ok(());
+    }
+    let report = with_files(lua, |w, files| Ok(crate::untimed(|| spark_scene::reload_prefabs(w, files))))?;
+    if !report.files.is_empty() {
+        log::info!("prefab reloaded: {} ({} instance(s) rebuilt)", report.files.join(", "), report.instances.len());
+    }
+    for m in &report.warnings {
+        log::warn!("prefab reload: {m}");
+    }
+    for m in &report.errors {
+        log::error!("prefab reload: {m}");
+    }
+    Ok(())
 }
 
 fn want_scene(what: &str, path: &str) -> LuaResult<()> {
@@ -158,7 +154,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             let loaded = with_files(lua, |w, files| {
                 // A level may load many models: like `Model.load`, that time is not charged to the script watchdog.
                 crate::untimed(|| {
-                    let file = FsLoader::new(&files.root, true).read(&path).map_err(|e| rt(format!("scene.load: {e}")))?;
+                    let file = files.read(&path).map_err(|e| rt(format!("scene.load: {e}")))?;
                     let loaded = load_scene_staged(w, &file, files, replace).map_err(|e| rt(format!("scene.load(\"{path}\"): {e}")))?;
                     w.note_scene_loaded(&path, replace);
                     Ok(loaded)
@@ -185,7 +181,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             let saved = with_files(lua, |w, files| {
                 let full = w.assets.resolve(&path).map_err(|e| rt(format!("scene.save: {e}")))?;
                 // The name and comment of the file that is being replaced stay.
-                let old = FsLoader::new(&files.root, true).read(&path).ok();
+                let old = files.read(&path).ok();
                 let (name, comment) = old.map(|f| (f.name, f.comment)).unwrap_or_default();
                 let saved = save_scene_as(w, files, &name, &comment).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
                 // The durable write (fsync) can take long on a busy disk; it is not a script that hangs.

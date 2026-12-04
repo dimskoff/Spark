@@ -2008,7 +2008,7 @@ mod tests {
         std::fs::create_dir_all(root.join("scenes")).unwrap();
         std::fs::write(root.join("game.toml"), "title = \"T\"\nspark = \"0.1\"\n").unwrap();
         std::fs::write(root.join("main.luau"), "-- one\n").unwrap();
-        std::fs::write(root.join("scenes/main.scene"), "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a1\"\nname = \"A\"\n").unwrap();
+        std::fs::write(root.join("scenes/main.scene"), "[scene]\nformat_version = 2\n\n[[node]]\nid = \"a1\"\nname = \"A\"\n").unwrap();
         let project = spark_project::detect(&root).unwrap();
         let root = project.root.clone();
         let (mut settings, mut toasts) = (Settings::default(), Toasts::default());
@@ -2093,7 +2093,7 @@ mod tests {
         edit_both(&mut ws, &root);
         let path = root.join("scenes/main.scene");
         let second = root.join("scenes/two.scene");
-        std::fs::write(&second, "[scene]\nformat_version = 1\n").unwrap();
+        std::fs::write(&second, "[scene]\nformat_version = 2\n").unwrap();
         block(&path);
         ws.handle(Action::SaveAndOpenScene(second.clone()), &mut settings, &mut toasts);
         let doc = ws.scene.as_ref().unwrap();
@@ -2156,7 +2156,7 @@ mod tests {
     fn outside_edits_of_the_scene_are_followed_or_asked_about() {
         let (root, mut ws, mut settings, mut toasts) = workspace("outside");
         let path = root.join("scenes/main.scene");
-        let outside = "[scene]\nformat_version = 1\n\n[[node]]\nid = \"b1\"\nname = \"Outside\"\n";
+        let outside = "[scene]\nformat_version = 2\n\n[[node]]\nid = \"b1\"\nname = \"Outside\"\n";
         // Clean: follows the disk.
         std::fs::write(&path, outside).unwrap();
         ws.scene_files_changed(&[path.clone()].into(), &mut toasts);

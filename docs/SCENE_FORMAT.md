@@ -12,7 +12,7 @@ canonical gives back the same bytes. The design is in [`dev/adr/0003-scene-and-p
 ```toml
 # Arena: first test level
 [scene]
-format_version = 1
+format_version = 2
 name = "Arena"
 
 [environment]
@@ -149,8 +149,13 @@ name = "Knob"
   in the order of the prefab's nodes), so a property set back to the prefab's value disappears from the file. Nodes added to an
   instance are saved as normal nodes with `parent = "<instance id>"` or `"<instance id>/<node id>"`. The ids of the prefab's
   nodes in a running scene are derived from the instance, they are not written.
-- **v1 limits**: property overrides and added children only. A prefab cannot contain an instance of another prefab (it is an
-  error naming the node). Removing a prefab node, moving it to another parent, removing one of its components or showing an
+- **Nested prefabs (format v2)**: a prefab may contain instances (`prefab = "..."` nodes with their own components and
+  `[node.overrides]`), to any depth. A node inside nested instances is addressed by the path of node ids through the instances:
+  `"d1/handle/knob/material.color" = "#ff0000"` in a scene overrides the `knob` of the prefab that the node `handle` of
+  `door.prefab` stands for, and `parent = "d1/handle/knob"` attaches a child to it. A prefab that contains itself is an error that
+  shows the chain; instances nest at most 256 deep (the hierarchy depth limit) and expand to at most 200000 nodes. Errors name the
+  file, the node and the chain of instances. Prefab files that change on disk update every live instance that uses them.
+- **Limits**: Removing a prefab node, moving it to another parent, removing one of its components or showing an
   instance whose prefab root is hidden cannot be written: when a game saves such a change the save reports it as a warning and the file keeps
   the prefab's version. A prefab must have exactly one root.
 
@@ -183,7 +188,7 @@ Use a primitive or a model for the mesh to make the node saveable.
 
 ## Versions and `spark migrate`
 
-`format_version` is the version of this format (currently **1**). A file with an older version still loads: Spark upgrades
+`format_version` is the version of this format (currently **2**; 2 added nested prefabs, a version 1 file is a valid version 2 file and `spark migrate` only changes the number). A file with an older version still loads: Spark upgrades
 it in memory and says so. A file with a newer version than your Spark is refused with the version it needs ("update Spark").
 
 ```

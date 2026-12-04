@@ -308,28 +308,60 @@ fn check_scenes(dir: &Path, report: &mut Report) {
     files_with_ext(dir, dir, &["scene", "prefab"], &mut files);
     for rel in files {
         let name = rel.to_string_lossy().replace('\\', "/");
-        if let Err((line, message)) = check_scene(dir, &rel, &name, report) {
-            report.errors.push(Problem { file: name, line, code: "SPK-1200", message, node: None });
+        if let Err(e) = check_scene(dir, &rel, &name, report) {
+            let file = e.file.unwrap_or_else(|| name.clone());
+            let p = Problem { file, line: e.line, code: "SPK-1200", message: e.message, node: e.node };
+            // The same broken prefab is found from every file that uses it: say it once per chain.
+            if !report.errors.iter().any(|o| o.file == p.file && o.line == p.line && o.message == p.message) {
+                report.errors.push(p);
+            }
         }
     }
 }
 
-fn check_scene(dir: &Path, rel: &Path, name: &str, report: &mut Report) -> Result<(), (Option<u32>, String)> {
-    use spark_scene::{FileKind, FsLoader, load_scene, parse};
-    let text = engine::vfs::read_string(&dir.join(rel)).map_err(|e| (None, format!("cannot read: {e}")))?;
-    let loaded = parse(&text).map_err(|e| (e.line.map(|l| l as u32), e.to_string()))?;
+/// What is wrong with a scene or prefab file: the file to open (`None` = the one that was checked), the line in it,
+/// the message (with the chain of prefab instances that leads to the problem) and the instance node.
+struct SceneProblem {
+    file: Option<String>,
+    line: Option<u32>,
+    message: String,
+    node: Option<String>,
+}
+
+impl SceneProblem {
+    fn new(line: Option<u32>, message: String) -> Self {
+        Self { file: None, line, message, node: None }
+    }
+}
+
+/// A broken (nested) prefab as a problem: the file that holds the instance node or the override, with the line of it.
+fn prefab_problem(dir: &Path, name: &str, e: &spark_scene::PrefabError) -> SceneProblem {
+    let file = e.file.clone().unwrap_or_else(|| name.to_string());
+    let line = e.line.or_else(|| {
+        let text = engine::vfs::read_string(&dir.join(&file)).ok()?;
+        spark_scene::locate_node(&text, e.node.as_ref()?.as_str(), e.key.as_deref())
+    });
+    SceneProblem { file: Some(file), line: line.map(|l| l as u32), message: e.to_string(), node: e.node.as_ref().map(|n| n.to_string()) }
+}
+
+fn check_scene(dir: &Path, rel: &Path, name: &str, report: &mut Report) -> Result<(), SceneProblem> {
+    use spark_scene::{FileKind, FsLoader, expand_named, load_scene, parse};
+    let text = engine::vfs::read_string(&dir.join(rel)).map_err(|e| SceneProblem::new(None, format!("cannot read: {e}")))?;
+    let loaded = parse(&text).map_err(|e| SceneProblem::new(e.line.map(|l| l as u32), e.to_string()))?;
     if loaded.version != spark_scene::FORMAT_VERSION {
         report.notes.push(format!("{name} is in format version {} (spark migrate updates it)", loaded.version));
     }
     let mut world = World::new();
     world.assets.root = dir.to_path_buf();
     world.assets.confine = true;
+    let mut loader = FsLoader::new(dir, true);
+    // Nested prefabs: cycles, missing files, overrides of nodes that are not there, with the chain of instances.
+    let expanded = expand_named(&loaded.file, name, &mut loader, &|_| false).map_err(|e| prefab_problem(dir, name, &e))?;
     let warnings = match loaded.file.kind {
         FileKind::Scene => {
-            let mut loader = FsLoader::new(dir, true);
-            load_scene(&mut world, &loaded.file, &mut loader, true).map_err(|e| (None, e.to_string()))?.warnings
+            load_scene(&mut world, &loaded.file, &mut loader, true).map_err(|e| SceneProblem::new(None, e.to_string()))?.warnings
         }
-        FileKind::Prefab => engine::doc::instantiate(&loaded.file, &mut world).map_err(|e| (None, e.to_string()))?.warnings,
+        FileKind::Prefab => engine::doc::instantiate(&expanded, &mut world).map_err(|e| SceneProblem::new(None, e.to_string()))?.warnings,
     };
     report.notes.extend(warnings.into_iter().map(|w| format!("{name}: {w}")));
     let scripts: Vec<(String, String)> =
@@ -337,12 +369,11 @@ fn check_scene(dir: &Path, rel: &Path, name: &str, report: &mut Report) -> Resul
     for (object, script) in scripts {
         let found = engine::vfs::jail(dir, &script).is_ok_and(|p| p.is_file());
         if !found {
-            return Err((None, format!("object '{object}': its script '{script}' does not exist in the game folder")));
+            return Err(SceneProblem::new(None, format!("object '{object}': its script '{script}' does not exist in the game folder")));
         }
     }
     Ok(())
 }
-
 /// `--types`: type-checks the game with luau-lsp against `docs/spark.d.luau` (wrong API names, arguments and
 /// field types that only fail at runtime otherwise). Asked for explicitly, so a check that could not run is an error.
 fn check_types(path: &Path, report: &mut Report) {
@@ -680,6 +711,56 @@ mod tests {
         assert!(r.errors.iter().any(|e| e.code == "SPK-1300" && e.message.contains("not installed")), "{:?}", r.errors);
         spark_project::packages::install(&dir).unwrap();
         assert!(check(&dir, 2).ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_nested_prefabs_are_spk_1200_with_file_line_and_chain() {
+        let head = "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"root\"\n";
+        let door = format!(
+            "{head}\n[[node]]\nid = \"handle\"\nparent = \"root\"\nprefab = \"prefabs/handle.prefab\"\n\n[node.overrides]\n\"knob/material.color\" = \"#ff0000\"\n"
+        );
+        let handle = format!("{head}\n[[node]]\nid = \"knob\"\nparent = \"root\"\n");
+        let level = "[scene]\nformat_version = 2\n\n[[node]]\nid = \"d\"\nprefab = \"prefabs/door.prefab\"\n";
+        let dir = game(&[
+            ("main.luau", "function start() end\n"),
+            ("prefabs/door.prefab", &door),
+            ("prefabs/handle.prefab", &handle),
+            ("levels/a.scene", level),
+        ]);
+        let r = check(&dir, 3);
+        assert!(r.ok(), "{:?}", r.errors);
+
+        // The override names a node the handle does not have: the door is the file to fix, at the key's line.
+        std::fs::write(dir.join("prefabs/door.prefab"), door.replace("knob/material", "nob/material")).unwrap();
+        let r = check(&dir, 3);
+        let e = r.errors.iter().find(|e| e.file == "prefabs/door.prefab").unwrap_or_else(|| panic!("{:?}", r.errors));
+        assert_eq!((e.code, e.line), ("SPK-1200", Some(13)), "{e:?}");
+        assert!(e.message.contains("no node 'nob'") && e.message.contains("knob"), "{e:?}");
+        let from_level = r.errors.iter().find(|e| e.message.contains("levels/a.scene node 'd' -> prefabs/door.prefab")).unwrap();
+        assert_eq!(from_level.file, "prefabs/door.prefab", "{from_level:?}");
+
+        // A cycle shows the chain.
+        std::fs::write(dir.join("prefabs/door.prefab"), &door).unwrap();
+        std::fs::write(
+            dir.join("prefabs/handle.prefab"),
+            format!("{head}\n[[node]]\nid = \"back\"\nparent = \"root\"\nprefab = \"prefabs/door.prefab\"\n"),
+        )
+        .unwrap();
+        let r = check(&dir, 3);
+        assert!(r.errors.iter().all(|e| e.code == "SPK-1200"), "{:?}", r.errors);
+        assert!(
+            r.errors
+                .iter()
+                .any(|e| e.message.contains("prefab cycle: prefabs/door.prefab -> prefabs/handle.prefab -> prefabs/door.prefab")),
+            "{:?}",
+            r.errors
+        );
+
+        // A syntax error in the nested prefab: its own file and line.
+        std::fs::write(dir.join("prefabs/handle.prefab"), "[prefab]\nformat_version = 2\nnonsense\n").unwrap();
+        let r = check(&dir, 3);
+        assert!(r.errors.iter().any(|e| e.file == "prefabs/handle.prefab" && e.line == Some(3) && e.code == "SPK-1200"), "{:?}", r.errors);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

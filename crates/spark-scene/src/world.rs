@@ -17,7 +17,7 @@ use crate::write::to_string;
 /// Why a scene could not be loaded, spawned or saved. The world is unchanged by a failed load.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorldError {
-    Prefab(PrefabError),
+    Prefab(Box<PrefabError>),
     Instantiate(InstantiateError),
     /// Something in the world cannot be written to a file (a mesh made by code, texture handles).
     Save(SaveError),
@@ -39,7 +39,7 @@ impl std::error::Error for WorldError {}
 
 impl From<PrefabError> for WorldError {
     fn from(e: PrefabError) -> Self {
-        WorldError::Prefab(e)
+        WorldError::Prefab(Box::new(e))
     }
 }
 

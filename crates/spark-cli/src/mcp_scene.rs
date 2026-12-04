@@ -613,9 +613,9 @@ mod tests {
         std::fs::create_dir_all(dir.join("levels")).unwrap();
         std::fs::create_dir_all(dir.join("prefabs")).unwrap();
         std::fs::write(dir.join("main.luau"), "").unwrap();
-        std::fs::write(dir.join("prefabs/door.prefab"), "[prefab]\nformat_version = 1\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n")
+        std::fs::write(dir.join("prefabs/door.prefab"), "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n")
             .unwrap();
-        let text = "# keep me\n# and me\n\n[scene]\nformat_version = 1\nname = \"Arena\"\n\n[[node]]\nid = \"d1\"\nprefab = \"prefabs/door.prefab\"\n";
+        let text = "# keep me\n# and me\n\n[scene]\nformat_version = 2\nname = \"Arena\"\n\n[[node]]\nid = \"d1\"\nprefab = \"prefabs/door.prefab\"\n";
         let mut made = Vec::new();
         for file in ["levels/one.scene", "levels/two.scene"] {
             let path = dir.join(file);

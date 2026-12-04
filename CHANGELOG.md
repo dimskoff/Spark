@@ -6,6 +6,12 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+### Nested prefabs (scene and prefab format v2)
+- A `.prefab` may contain instances of other prefabs, to any depth. Overrides and added children inside nested instances use a path of node ids (`"d1/handle/knob/material.color"`, `parent = "h1/d1/handle/knob"`). Cycles are an error that shows the chain; nesting is limited to 256 levels (the hierarchy depth limit) and 200000 expanded nodes.
+- `format_version` is now **2**. Version 1 files still load; `spark migrate` rewrites them (only the version changes). Spark writes version 2, so older Spark versions cannot open files saved by this one.
+- Errors name the file, the line and the chain of instances; `spark check` reports broken nested prefabs as `SPK-1200`.
+- Hot reload: a prefab file that changes on disk rebuilds every live instance that uses it, also through nested prefabs (node ids, scene overrides and run-time changes are kept).
+
 ### Behavior changes (stricter validation; check your game if it relied on the old leniency)
 - **Numbers must be finite.** `NaN`, `inf` and values that overflow a float now raise an error naming the argument
   (before: `every(0/0, fn)` fired 1000 times per frame, `Mesh.cube(0/0)` made a broken mesh, `camera.fov = 0/0` blanked the screen).
