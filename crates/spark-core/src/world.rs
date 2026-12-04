@@ -46,6 +46,15 @@ pub struct Level {
     pub generation: u64,
 }
 
+/// What `spark serve` tells the game.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServeSettings {
+    /// Overrides the port the game asks `net.host` for.
+    pub port: Option<u16>,
+    /// Listen on every address (other machines can join).
+    pub public: bool,
+}
+
 /// Everything the game can touch. Pure data: renderer, window and scripts read/write it.
 #[derive(Debug, Default)]
 pub struct World {
@@ -69,6 +78,8 @@ pub struct World {
     pub nav: crate::nav::Nav,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
+    /// Set by `spark serve` (a dedicated server): `net.host` listens on this port and on every address.
+    pub serve: Option<ServeSettings>,
     /// Debug overlay (FPS, GPU, scene stats). Toggle with F1 in the runner.
     pub debug: crate::debug::DebugOverlay,
     /// Immediate-mode UI state (buttons, sliders, panels).

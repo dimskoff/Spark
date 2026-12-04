@@ -143,6 +143,7 @@ struct Hub {
 /// In-process transport: endpoints made by one [`LoopbackNet`] talk to each other with the [`LinkConditioner`]. Reliable
 /// packets are never lost and keep their order (as the real reliable channel guarantees); the others are lost,
 /// delayed, duplicated and reordered as configured.
+#[derive(Clone)]
 pub struct LoopbackNet {
     hub: Arc<Mutex<Hub>>,
     conditioner: LinkConditioner,
@@ -171,11 +172,31 @@ impl LoopbackNet {
 
     /// Connects two endpoints: both get `Connected`.
     pub fn connect(&self, a: &Loopback, b: &Loopback) {
+        self.connect_ids(a.id, b.id);
+    }
+
+    /// [`LoopbackNet::connect`] by endpoint ids (one of them may be owned by someone else, e.g. a host).
+    pub fn connect_ids(&self, a: PeerId, b: PeerId) {
         let mut h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
-        h.links.entry(a.id).or_default().push(b.id);
-        h.links.entry(b.id).or_default().push(a.id);
-        h.events.entry(a.id).or_default().push_back(TransportEvent::Connected(b.id));
-        h.events.entry(b.id).or_default().push_back(TransportEvent::Connected(a.id));
+        h.links.entry(a).or_default().push(b);
+        h.links.entry(b).or_default().push(a);
+        h.events.entry(a).or_default().push_back(TransportEvent::Connected(b));
+        h.events.entry(b).or_default().push_back(TransportEvent::Connected(a));
+    }
+
+    /// Breaks the link between two endpoints as the network would: both get `Disconnected(reason)` (`"timeout"` for a
+    /// link that died), what was in flight between them is lost.
+    pub fn cut(&self, a: PeerId, b: PeerId, reason: &str) {
+        let mut h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+        for (x, y) in [(a, b), (b, a)] {
+            if let Some(l) = h.links.get_mut(&x) {
+                l.retain(|p| *p != y);
+            }
+            if let Some(m) = h.boxes.get_mut(&x) {
+                m.retain(|p| p.from != y);
+            }
+            h.events.entry(x).or_default().push_back(TransportEvent::Disconnected(y, reason.to_string()));
+        }
     }
 }
 

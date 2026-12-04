@@ -64,6 +64,7 @@ const USAGE: &str = "Usage:
   spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
+  spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
   spark add <name> --path DIR | --git URL add a package (shared Luau code) to packages/; require(\"@pkg/<name>\")
   spark remove <name>                     remove a package
   spark install                           vendor the packages of game.toml again (git ones at the commit of spark.lock)
@@ -117,6 +118,7 @@ fn main() {
             return;
         }
         Some("migrate") => std::process::exit(migrate::run(rest)),
+        Some("serve") => std::process::exit(serve(&rest)),
         Some("add") => std::process::exit(packages::add(rest)),
         Some("remove") => std::process::exit(packages::remove(rest)),
         Some("install") => std::process::exit(packages::install(rest)),
@@ -156,6 +158,31 @@ fn main() {
     let dir = path.canonicalize().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let path = dir.join(path.file_name().unwrap_or_default());
     run(app, path, dir, false);
+}
+
+/// `spark serve path/to/game [--port N] [--public] [flags]`: the game as a dedicated server (no window, GPU or sound;
+/// see `--serve` of the runner). Runs this executable again with `--serve`, its output passed through.
+fn serve(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "usage: spark serve path/to/game [--port N] [--public] [--fixed-dt S] [--timeout S]\n\
+                  Runs the game without a window until it calls quit(); net.host listens on --port (and on every address with --public)."
+        );
+        return util::EXIT_OK;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("spark serve: cannot find the spark executable");
+        return util::EXIT_USAGE;
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args).arg("--serve");
+    match cmd.status() {
+        Ok(s) => s.code().unwrap_or(util::EXIT_FAILED),
+        Err(e) => {
+            eprintln!("spark serve: {e}");
+            util::EXIT_USAGE
+        }
+    }
 }
 
 /// Runs the game packed in this executable (no hot reload: the files can't change).

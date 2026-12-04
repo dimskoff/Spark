@@ -1,6 +1,6 @@
 # ADR 0009: network architecture (transports, sessions, replication, online services)
 
-Status: accepted (stage G); steps 1 and 2 done. Extends ADR 0008, which stays as layer 3 below. Replaces its "TCP is the transport".
+Status: accepted (stage G); steps 1 to 3 done. Extends ADR 0008, which stays as layer 3 below. Replaces its "TCP is the transport".
 
 ## How the big engines do it
 

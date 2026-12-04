@@ -610,6 +610,8 @@ net.id: number?
 net.is_host: boolean
 net.connected: boolean
 net.joining: boolean
+net.reconnecting: boolean
+net.tick: number?
 net.port: number?
 net.host(options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number
 net.join(address: string, options: { password: string? }?)
@@ -623,6 +625,8 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 
 - `id`: This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
 - `joining`: A client that sent its hello and waits for the host's answer
+- `reconnecting`: A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)
+- `tick`: Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected
 - `port`: Port the host listens on (a client: the host's port)
 - `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused.
 - `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s

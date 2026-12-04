@@ -83,7 +83,7 @@ pub use shader::{Param, ParamType, ShaderData, ShaderId, ShaderKind};
 pub use text::{FontId, Fonts};
 pub use time::Time;
 pub use ui::{Rect, Ui, UiStyle};
-pub use world::{Level, ScriptFailure, WindowSettings, World};
+pub use world::{Level, ScriptFailure, ServeSettings, WindowSettings, World};
 
 /// Engine version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

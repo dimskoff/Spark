@@ -5648,6 +5648,20 @@
         },
         {
           "Field": {
+            "name": "reconnecting",
+            "ty": "boolean",
+            "doc": "A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)"
+          }
+        },
+        {
+          "Field": {
+            "name": "tick",
+            "ty": "number?",
+            "doc": "Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected"
+          }
+        },
+        {
+          "Field": {
             "name": "port",
             "ty": "number?",
             "doc": "Port the host listens on (a client: the host's port)"

@@ -15,7 +15,7 @@ Version 0.1.0, not released from this state. `main` holds everything up to `3579
 | UI | immediate mode: buttons, sliders, text fields, scroll, focus by keyboard and gamepad |
 | Other systems | rebindable actions, localization, scene snapshots, particles, navigation grid, tile maps, bus effects, fallback fonts |
 | Packages (stage G) | done: `spark add/remove/install/packages`, `require("@pkg/..")`, `spark.lock` ([ADR 0007](adr/0007-packages.md)) |
-| Networking (stage G) | messages over UDP with reliable / unreliable / sequenced channels, swappable transport, loopback with simulated loss ([ADR 0008](adr/0008-networking.md), [0009](adr/0009-network-architecture.md) steps 1-2); no replication or encryption yet |
+| Networking (stage G) | messages over UDP with reliable / unreliable / sequenced channels, swappable transport, loopback with simulated loss ([ADR 0008](adr/0008-networking.md), [0009](adr/0009-network-architecture.md) steps 1-3: reconnect, host tick, `spark serve`); no replication or encryption yet |
 | Web, mobile (stage G) | not started: see [ROADMAP.md](ROADMAP.md) section 9 |
 
 ## Audit progress

@@ -15,6 +15,7 @@ spark check path/to/game      # finds script errors without a window / GPU (see 
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
 spark update [0.2.0]          # installs the latest (or given) Spark release over this spark executable
+spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
 spark add NAME --path DIR     # adds a package (shared Luau code), see "Packages"; also: install, remove, packages
 spark --version
 ```
@@ -1158,14 +1159,17 @@ end
 ```
 
 - **Peers** are numbers: the host is `1`, clients `2, 3, ...` in join order. `net.id`, `net.is_host`, `net.connected`,
-  `net.joining` (a client waiting for the answer), `net.peers()`, `net.kick(peer)`, `net.close()`,
+  `net.joining` (a client waiting for the answer), `net.reconnecting`, `net.tick` (the host's count of fixed steps;
+  on a client the host's tick now, estimated: the shared time of a match), `net.peers()`, `net.kick(peer)`, `net.close()`,
   `net.stats(peer)` (`rtt` in seconds, `loss` 0..1, `bytes_sent`, `bytes_received`).
 - **Channels** (`net.send(to, name, data, { channel = ... })`): `"reliable"` (default: arrives once, in order, resent
   when lost; menus, chat, events), `"unreliable"` (may be lost; effects), `"sequenced"` (may be lost, an older one is
   never handed out after a newer one; positions and other state that is sent again and again).
 - **Handlers** (`net.on(name, fn)`, one per name; `nil` removes it) run at the start of the frame, before
   `fixed_update`, in the order the messages arrived. `"join"` gets the peer, `"leave"` the peer and a reason:
-  `"closed"`, `"kicked"`, `"flood"`, `"timeout"` (nothing heard for 10 s) or, while joining, why the host refused.
+  `"closed"`, `"kicked"`, `"flood"`, `"timeout"` or, while joining, why the host refused.
+- **Lost links come back:** a client whose link dies (Wi-Fi drop) dials the host again for 10 s and keeps its number;
+  reliable messages sent meanwhile, both ways, wait and arrive. Only after that it is a `"timeout"` leave on both sides.
 - **Data:** nil, booleans, numbers, strings, vectors and tables of them (as in `save`), at most 64 KiB per message.
   Anything else (a function, an object, a cycle) is an error at `net.send`. Names: letters, digits, `_ - . :`.
 - **Same game only:** a client of another game (`title` in game.toml, else the folder name), another Spark network
@@ -1176,8 +1180,13 @@ end
 - `restart()` and saving `main.luau` close the connections (a new game starts). The editor's preview (Edit mode) has
   no network: `net.host` / `net.join` are an error there until you press Play.
 
-Testing a multiplayer game headless: run two copies on one machine (`spark . --headless` twice), the host on
-`127.0.0.1`.
+**Dedicated server:** `spark serve path/to/game --port 7777 --public` runs the game in real time without a window,
+GPU or sound until it calls `quit()`; `net.host` listens on `--port` (whatever port the game asks for) and, with
+`--public`, on every address. A packed game does the same with `game.exe --serve --port 7777 --public`. A script error
+ends the server with exit code 1 (let a supervisor restart it).
+
+Testing a multiplayer game on one machine: `spark serve server_game --port 7777` and the client in a window (or a second
+`spark serve` that calls `quit()` when it is done).
 
 ## Discord Rich Presence
 

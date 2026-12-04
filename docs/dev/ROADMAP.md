@@ -69,12 +69,12 @@ measurement, and the docs no longer say "not supported" about it.
 ## G. Network (ADR 0009)
 
 The architecture of Godot and Unreal: a swappable transport under one API, platform services outside the core.
-G1 (transport trait, loopback, link conditioner) and G2 (UDP with three channels; TCP removed) are done. Steps in the order of [ADR 0009](adr/0009-network-architecture.md); each with tests on the loopback transport and the link
+G1 (transport trait, loopback, link conditioner), G2 (UDP with three channels; TCP removed) and G3 (tick clock, reconnect
+with the same player number, `spark serve`) are done. Steps in the order of [ADR 0009](adr/0009-network-architecture.md); each with tests on the loopback transport and the link
 conditioner (latency, loss, reordering), no second machine needed.
 
 | Step | Done when |
 |---|---|
-| G3 Session: tick clock, reconnect, `spark serve` (dedicated server) | a client that drops for 5 s comes back with the same peer id; `spark serve` runs headless |
 | G4 Encryption (ChaCha20-Poly1305, X25519) and connect tokens | a changed or replayed packet is dropped; **owner decides on the two crates** |
 | G5 Replication: networked spawn / destroy, synced fields, delta snapshots, interpolation | 100 moving objects to 8 clients under 64 KiB/s each; smooth at 10 % loss |
 | G6 RPCs on objects, client prediction with reconciliation, relevance, bandwidth budget | a predicted character shows no correction under 100 ms latency without loss |

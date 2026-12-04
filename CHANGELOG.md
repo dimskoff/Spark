@@ -87,8 +87,9 @@ read the entries below for your old version and the new one, fix the code, then 
   host and its clients, handled at the start of the frame; joins, leaves with a reason, kicks, a password, the same game only,
   flood limits, `net.stats`. Over UDP with three channels (`reliable`, `unreliable`, `sequenced`), fragmentation, resends,
   RTT, heartbeat and a congestion window; a swappable transport (loopback with simulated loss and latency for tests).
-  `net.join` returns at once (`net.on("join")` / `net.on("leave", reason)`). Not yet: object replication, encryption, NAT
-  traversal, a web transport.
+  `net.join` returns at once (`net.on("join")` / `net.on("leave", reason)`). A lost link is dialed again for 10 s and keeps the
+  player number (reliable messages wait); `net.tick` is the host's tick on every side. `spark serve` (and `--serve`, `--port`,
+  `--public`) runs a game as a dedicated server. Not yet: object replication, encryption, NAT traversal, a web transport.
 - **Physics:** collision layers (`body = { layer = ... }`, `physics.layers_collide`), joints (`physics.joint`: fixed, hinge,
   slider, ball, rope, spring; limits and motors), `physics.raycast_all` / `overlap` / `sweep`, query options
   (`layers`, `sensors`). Scenes with many resting bodies cost less per step.

@@ -72,7 +72,7 @@ fn host_and_clients_talk_in_order() {
     let seen = run(&mut [&mut h, &mut b], |s| !messages(&s[1], "state").is_empty());
     assert!(seen[1].iter().any(|e| matches!(e, Event::Message { from: HOST, channel: Channel::Unreliable, .. })));
     assert!(a.send(Target::Peer(b.id()), "x", &json!(1), Channel::Reliable).unwrap_err().contains("host only"));
-    assert!(h.send(Target::Peer(9), "x", &json!(1), Channel::Reliable).unwrap_err().contains("no peer 9"));
+    assert!(h.send(Target::Peer(9), "x", &json!(1), Channel::Reliable).unwrap_err().contains("no player 9"));
     let b_id = b.id();
     drop(b);
     let seen = run(&mut [&mut h], |s| left(&s[0], b_id).is_some());
@@ -135,8 +135,8 @@ fn a_flooding_client_is_disconnected() {
     let (server, client) = (link.endpoint(), link.endpoint());
     let server_id = server.id();
     link.connect(&server, &client);
-    let mut h = Net::host_on(Box::new(server), cfg(2, None), 0);
-    let mut a = Net::join_on(Box::new(client), server_id, "test", None, 0);
+    let mut h = Net::host_on(Box::new(server), cfg(2, None), 0).unwrap();
+    let mut a = Net::join_on(Box::new(client), server_id, "test", None, 0, None);
     run(&mut [&mut h, &mut a], |s| s[1].contains(&Event::Join(server_id)));
     let id = a.id();
     for i in 0..(MAX_QUEUED + 50) {
@@ -179,8 +179,8 @@ fn a_lossy_loopback_link_keeps_the_reliable_channel_whole() {
     let (server, client) = (link.endpoint(), link.endpoint());
     let server_id = server.id();
     link.connect(&server, &client);
-    let mut h = Net::host_on(Box::new(server), cfg(2, None), 0);
-    let mut c = Net::join_on(Box::new(client), server_id, "test", None, 0);
+    let mut h = Net::host_on(Box::new(server), cfg(2, None), 0).unwrap();
+    let mut c = Net::join_on(Box::new(client), server_id, "test", None, 0, None);
     run(&mut [&mut h, &mut c], |s| s[1].contains(&Event::Join(server_id)));
     for i in 0..300 {
         c.send(Target::Peer(server_id), "r", &json!(i), Channel::Reliable).unwrap();
@@ -191,4 +191,79 @@ fn a_lossy_loopback_link_keeps_the_reliable_channel_whole() {
     assert_eq!(r, (0..300).collect::<Vec<_>>());
     let s: Vec<i64> = messages(&seen[0], "s").iter().map(|v| v.as_i64().unwrap()).collect();
     assert!(s.windows(2).all(|w| w[0] < w[1]) && s.len() < 300, "{} sequenced", s.len());
+}
+
+/// A client whose link dies comes back with the same number; reliable messages sent meanwhile (both ways) arrive, and
+/// the host reports neither a leave nor a new join.
+#[test]
+fn a_lost_link_reconnects_with_the_same_player_number() {
+    let link = LoopbackNet::new(LinkConditioner::default());
+    let (server, client) = (link.endpoint(), link.endpoint());
+    let (server_id, first_client) = (server.id(), client.id());
+    link.connect(&server, &client);
+    let mut h = Net::host_on(Box::new(server), cfg(2, None), 0).unwrap();
+    let again = link.clone();
+    let dial: Dial = Box::new(move || {
+        let e = again.endpoint();
+        again.connect_ids(e.id(), server_id);
+        Ok((Box::new(e) as Box<dyn Transport>, server_id))
+    });
+    let mut c = Net::join_on(Box::new(client), server_id, "test", None, 0, Some(dial));
+    run(&mut [&mut h, &mut c], |s| s[1].contains(&Event::Join(server_id)));
+    let id = c.id();
+    h.set_tick(600, 60.0);
+    link.cut(server_id, first_client, "timeout");
+    // The host does not know yet whether it comes back: the player stays, messages wait.
+    let seen = run(&mut [&mut h], |_| true);
+    assert!(seen[0].is_empty(), "{seen:?}");
+    assert_eq!(h.peers(), vec![id]);
+    for i in 0..3 {
+        h.send(Target::Peer(id), "while_lost", &json!(i), Channel::Reliable).unwrap();
+    }
+    c.send(Target::All, "from_client", &json!("x"), Channel::Reliable).unwrap();
+    let seen = run(&mut [&mut h, &mut c], |s| messages(&s[1], "while_lost").len() == 3 && !messages(&s[0], "from_client").is_empty());
+    assert_eq!(messages(&seen[1], "while_lost"), vec![json!(0), json!(1), json!(2)]);
+    assert!(!seen[0].iter().any(|e| matches!(e, Event::Join(_) | Event::Leave(..))), "{:?}", seen[0]);
+    assert!(!seen[1].iter().any(|e| matches!(e, Event::Join(_) | Event::Leave(..))), "{:?}", seen[1]);
+    assert_eq!(c.id(), id);
+    assert!(!c.is_reconnecting());
+    // The clock came with the welcome: about 600 ticks.
+    assert!((c.tick() - 600.0).abs() < 30.0, "{}", c.tick());
+}
+
+/// Without a way to dial again, a lost link ends the session on both sides (the host after RECONNECT).
+#[test]
+fn a_link_that_stays_lost_ends_the_session() {
+    let link = LoopbackNet::new(LinkConditioner::default());
+    let (server, client) = (link.endpoint(), link.endpoint());
+    let (server_id, client_id) = (server.id(), client.id());
+    link.connect(&server, &client);
+    let mut h = Net::host_on(Box::new(server), cfg(2, None), 0).unwrap();
+    let mut c = Net::join_on(Box::new(client), server_id, "test", None, 0, None);
+    run(&mut [&mut h, &mut c], |s| s[1].contains(&Event::Join(server_id)));
+    let id = c.id();
+    link.cut(server_id, client_id, "timeout");
+    let seen = run(&mut [&mut c], |s| left(&s[0], server_id).is_some() || left(&s[0], HOST).is_some());
+    assert!(seen[0].iter().any(|e| matches!(e, Event::Leave(_, r) if r == "timeout")), "{seen:?}");
+    let start = Instant::now();
+    let seen = run(&mut [&mut h], |s| left(&s[0], id).is_some());
+    assert_eq!(left(&seen[0], id).as_deref(), Some("timeout"));
+    assert!(start.elapsed() >= RECONNECT - Duration::from_millis(500));
+}
+
+#[test]
+fn the_host_clock_reaches_clients() {
+    let mut h = host(2);
+    let mut a = Net::join(&addr(&h), "test", None).unwrap();
+    run(&mut [&mut h, &mut a], |s| s[1].contains(&Event::Join(HOST)));
+    h.set_tick(1000, 60.0);
+    // A clock message goes out every CLOCK_EVERY; the client then knows the tick (and counts on by itself).
+    let start = Instant::now();
+    while a.tick() < 990.0 {
+        h.poll();
+        a.poll();
+        assert!(start.elapsed() < Duration::from_secs(3), "{}", a.tick());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(a.tick() < 1100.0, "{}", a.tick());
 }

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use spark_core::branding::{SPARK_URL, Splash, splash_frame};
 use spark_core::{Game, ImageData, VERSION, World, run_frame};
@@ -37,6 +37,7 @@ Spark Engine flags:
   --no-splash           skip the splash even if the game enables it
   --fullscreen          start in borderless fullscreen
   --windowed            start in a window even if the game asks for fullscreen
+  --serve               dedicated server: no window, GPU or sound, real time until quit(); with --port N, --public
   --devtools ADDR       live link to Spark Editor (stats, scene, pause / step / reload); set by the editor
   --licenses            print the third-party license notices and exit
   --help                this text
@@ -78,6 +79,12 @@ pub struct RunArgs {
     pub help: bool,
     /// --licenses: print the third-party notices and exit.
     pub licenses: bool,
+    /// `--serve`: a dedicated server (no window, no GPU, real time; see [`run_server`]).
+    pub serve: bool,
+    /// `--port N` of `--serve`: the port of `net.host`.
+    pub port: Option<u16>,
+    /// `--public` of `--serve`: listen on every address.
+    pub public: bool,
     /// Arguments Spark does not know (e.g. a script path).
     pub rest: Vec<String>,
 }
@@ -146,6 +153,9 @@ impl RunArgs {
                     check_loopback_addr(&v)?;
                     out.devtools = Some(v);
                 }
+                "--serve" => out.serve = true,
+                "--port" => out.port = Some(value("--port")?.parse().map_err(|_| "--port: expected 0 to 65535".to_string())?),
+                "--public" => out.public = true,
                 "--help" | "-h" => out.help = true,
                 "--licenses" => out.licenses = true,
                 // A mistyped flag must not silently open a window (`--headles`): fail with a suggestion.
@@ -170,6 +180,9 @@ fn check_loopback_addr(addr: &str) -> Result<(), String> {
 }
 
 const FLAGS: &[&str] = &[
+    "--serve",
+    "--port",
+    "--public",
     "--headless",
     "--bench",
     "--frames",
@@ -336,7 +349,13 @@ impl App {
         if spark_core::paths::game_name().is_none() {
             spark_core::paths::set_game_name(&self.title);
         }
-        let result = if self.args.headless { run_headless(self, game) } else { run_windowed(self, game) };
+        let result = if self.args.serve {
+            run_server(self, game)
+        } else if self.args.headless {
+            run_headless(self, game)
+        } else {
+            run_windowed(self, game)
+        };
         if let Err(e) = result {
             log::error!("{e}");
             report_fatal(&e.to_string());
@@ -422,7 +441,11 @@ fn open_url(url: &str) {
 fn new_world(args: &RunArgs) -> World {
     let mut world = World::new();
     world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    if args.serve {
+        world.serve = Some(spark_core::ServeSettings { port: args.port, public: args.public });
+    }
     if !args.headless
+        && !args.serve
         && !args.mute
         && let Some(audio) = spark_audio::KiraBackend::new()
     {
@@ -649,6 +672,43 @@ impl Drop for Watchdog {
             let _ = tx.send(());
         }
     }
+}
+
+/// A dedicated server: the game runs in real time without a window, a GPU or sound until it calls `quit()` (or the
+/// process is stopped). Every frame takes `--fixed-dt` (1/60 s by default); a slow frame is not caught up, the next
+/// one simply starts. A script error ends the run with exit code 1 (a supervisor restarts it).
+fn run_server<G: Game>(app: App, mut game: G) -> Result<(), String> {
+    let _watchdog = Watchdog::start(app.args.timeout);
+    let started = Instant::now();
+    let mut world = new_world(&app.args);
+    log::info!("Spark {VERSION} server (no window, no GPU)");
+    game.start(&mut world);
+    let dt = app.args.fixed_dt.unwrap_or(1.0 / 60.0);
+    let frame = Duration::from_secs_f32(dt);
+    let mut next = Instant::now();
+    loop {
+        if let Some(e) = game.error() {
+            return Err(format!("script error: {e}"));
+        }
+        if let Some(limit) = app.args.timeout
+            && started.elapsed().as_secs_f32() > limit
+        {
+            return Err(format!("--timeout: the run took longer than {limit} s (frame {})", world.time.frame));
+        }
+        if app.args.frames.is_some_and(|n| world.time.frame >= n) || world.quit_requested() {
+            break;
+        }
+        run_frame(&mut game, &mut world, dt);
+        next += frame;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else {
+            next = now;
+        }
+    }
+    log::info!("server stopped after {} frames", world.time.frame);
+    Ok(())
 }
 
 fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {

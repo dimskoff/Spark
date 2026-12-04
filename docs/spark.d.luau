@@ -1024,6 +1024,10 @@ declare net: {
     connected: boolean,
     -- A client that sent its hello and waits for the host's answer
     joining: boolean,
+    -- A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)
+    reconnecting: boolean,
+    -- Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected
+    tick: number?,
     -- Port the host listens on (a client: the host's port)
     port: number?,
     -- Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused.

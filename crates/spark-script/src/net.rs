@@ -47,6 +47,9 @@ impl UserData for NetRef {
             Ok(state(lua)?.borrow().net.as_ref().is_some_and(|n| !n.is_closed() && !n.is_joining()))
         });
         f.add_field_method_get("joining", |lua, _| Ok(state(lua)?.borrow().net.as_ref().is_some_and(Net::is_joining)));
+        f.add_field_method_get("reconnecting", |lua, _| Ok(state(lua)?.borrow().net.as_ref().is_some_and(Net::is_reconnecting)));
+        // Host: its fixed-step tick. Client: the host's tick now (estimated), the shared time base of a match.
+        f.add_field_method_get("tick", |lua, _| Ok(state(lua)?.borrow().net.as_ref().map(Net::tick)));
         f.add_field_method_get("port", |lua, _| Ok(state(lua)?.borrow().net.as_ref().map(Net::port)));
     }
 
@@ -71,6 +74,13 @@ impl UserData for NetRef {
                 return Err(rt("net.host: already hosting or joined; call net.close() first"));
             }
             cfg.game = s.game.clone();
+            // `spark serve --port N --public` decides where a dedicated server listens.
+            if let Some(serve) = with(lua, |w| Ok(w.serve))? {
+                if let Some(p) = serve.port {
+                    cfg.port = p;
+                }
+                cfg.public |= serve.public;
+            }
             let net = Net::host(cfg).map_err(|e| net_err("net.host", e))?;
             let port = net.port();
             s.net = Some(net);
@@ -155,7 +165,23 @@ impl UserData for NetRef {
             Ok(Value::Table(t))
         });
         m.add_meta_method(MetaMethod::Index, |_, _, k: String| -> LuaResult<Value> {
-            let known = ["id", "is_host", "connected", "joining", "port", "host", "join", "send", "on", "peers", "kick", "close", "stats"];
+            let known = [
+                "id",
+                "is_host",
+                "connected",
+                "joining",
+                "reconnecting",
+                "tick",
+                "port",
+                "host",
+                "join",
+                "send",
+                "on",
+                "peers",
+                "kick",
+                "close",
+                "stats",
+            ];
             Err(rt(format!("net has no member '{k}'{}", hint(&k, &known))))
         });
     }
@@ -221,13 +247,23 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 
 /// Hands what arrived to the handlers of `net.on`. A message nobody handles is dropped with a one-time warning.
 pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
-    let events = match lua.app_data_ref::<RefCell<State>>() {
-        Some(s) => match s.borrow_mut().net.as_mut() {
-            Some(n) => n.poll(),
-            None => return Ok(()),
-        },
+    let Some(s) = lua.app_data_ref::<RefCell<State>>() else { return Ok(()) };
+    if s.borrow().net.is_none() {
+        return Ok(());
+    }
+    // The host's tick is its count of fixed steps (game time / fixed_dt).
+    let (tick, rate) = with(lua, |w| {
+        let dt = f64::from(w.time.fixed_dt.max(1e-4));
+        Ok(((w.time.elapsed / dt) as u64, 1.0 / dt))
+    })?;
+    let events = match s.borrow_mut().net.as_mut() {
+        Some(n) => {
+            n.set_tick(tick, rate);
+            n.poll()
+        }
         None => return Ok(()),
     };
+    drop(s);
     if events.is_empty() {
         return Ok(());
     }
