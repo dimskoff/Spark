@@ -430,6 +430,16 @@ pub fn health(game: &Path) -> Result<BTreeMap<String, Health>, String> {
 
 /// Rewrites the `[dependencies]` table of `game.toml` (other keys, comments and their order stay as they are).
 pub fn set_dependency(game: &Path, name: &str, source: Option<&Source>) -> Result<(), String> {
+    let text = dependency_document(game, name, source)?;
+    let path = game.join(crate::manifest::FILE);
+    let tmp = game.join(format!(".game.toml.{}.spark-tmp", std::process::id()));
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+fn dependency_document(game: &Path, name: &str, source: Option<&Source>) -> Result<String, String> {
     let path = game.join(crate::manifest::FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -463,52 +473,57 @@ pub fn set_dependency(game: &Path, name: &str, source: Option<&Source>) -> Resul
     if empty {
         doc.remove("dependencies");
     }
-    let tmp = game.join(format!(".game.toml.{}.spark-tmp", std::process::id()));
-    std::fs::write(&tmp, doc.to_string()).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })
+    Ok(doc.to_string())
 }
 
 /// `spark add`: declares, vendors and locks one package.
 pub fn add(game: &Path, name: &str, source: Source) -> Result<Locked, String> {
-    let _guard = InstallGuard::acquire(game)?;
-    if !valid_name(name) {
-        return Err(name_error(name));
-    }
     // A path is written with '/' so the game works on every system.
     let source = match source {
         Source::Path(p) => Source::Path(p.replace('\\', "/")),
         other => other,
     };
-    let dep = Dependency { name: name.to_string(), source: source.clone() };
-    // Reject corrupt metadata before replacing any installed files.
-    declared(game)?;
-    let mut lock = read_lock(game)?;
-    let locked = install_one(game, &dep, None)?;
-    set_dependency(game, name, Some(&source))?;
-    lock.retain(|l| l.name != name);
-    lock.push(locked.clone());
-    write_lock(game, &lock)?;
-    Ok(locked)
+    edit_package(game, name, Some(source))?.ok_or_else(|| format!("package '{name}' was not prepared"))
 }
 
 /// `spark remove`: the package leaves `game.toml`, `spark.lock` and `packages/`.
 pub fn remove(game: &Path, name: &str) -> Result<(), String> {
+    edit_package(game, name, None).map(|_| ())
+}
+
+fn edit_package(game: &Path, name: &str, source: Option<Source>) -> Result<Option<Locked>, String> {
+    if !valid_name(name) {
+        return Err(name_error(name));
+    }
     let _guard = InstallGuard::acquire(game)?;
     let declared = declared(game)?;
     let mut lock = read_lock(game)?;
-    let dir = game.join(DIR).join(name);
-    if !declared.iter().any(|d| d.name == name) && !lock.iter().any(|l| l.name == name) && !dir.exists() {
+    let package = Path::new(DIR).join(name);
+    if source.is_none() && !declared.iter().any(|d| d.name == name) && !lock.iter().any(|l| l.name == name) && !game.join(&package).exists()
+    {
         return Err(format!("no package '{name}' in this game"));
     }
-    set_dependency(game, name, None)?;
+    let manifest = dependency_document(game, name, source.as_ref())?;
+    let adding = source.is_some();
+    let stage = create_stage(game)?;
+    let incoming = stage.join("incoming");
+    let prepared = (|| {
+        std::fs::write(incoming.join(crate::manifest::FILE), manifest).map_err(|e| format!("{}: {e}", incoming.display()))?;
+        source
+            .map(|source| {
+                std::fs::create_dir_all(game.join(DIR)).map_err(|e| format!("{}: {e}", game.join(DIR).display()))?;
+                install_into(game, &incoming.join(DIR), &Dependency { name: name.to_string(), source }, None)
+            })
+            .transpose()
+    })();
+    let locked = finish_preparation(&stage, prepared)?;
     lock.retain(|l| l.name != name);
-    write_lock(game, &lock)?;
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if let Some(entry) = &locked {
+        lock.push(entry.clone());
     }
-    Ok(())
+    let changes = [(package.as_path(), adding), (Path::new(crate::manifest::FILE), true)];
+    commit_changes(game, &stage, changes, || write_lock(game, &lock))?;
+    Ok(locked)
 }
 
 /// `spark install`: vendors every declared package again (git ones at the locked commit), drops undeclared ones and
@@ -540,13 +555,10 @@ fn install_with_lock(game: &Path, strict: bool) -> Result<Vec<Locked>, String> {
         }
     }
     // Resolve, copy and hash every dependency before touching the working package tree.
-    let stage = game.join(format!(".spark-install-{}-{}", std::process::id(), unique()));
+    let stage = create_stage(game)?;
     let incoming = stage.join("incoming");
-    let backup = stage.join("backup");
-    std::fs::create_dir(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
     let prepared = (|| {
-        std::fs::create_dir_all(&incoming).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(game.join(DIR)).map_err(|e| format!("{}: {e}", game.join(DIR).display()))?;
         let mut locked = Vec::new();
         for d in &declared {
             let pinned = match &d.source {
@@ -555,7 +567,7 @@ fn install_with_lock(game: &Path, strict: bool) -> Result<Vec<Locked>, String> {
                 }
                 Source::Path(_) => None,
             };
-            let installed = install_into(game, &incoming, d, pinned.as_deref()).map_err(|e| format!("{}: {e}", d.name))?;
+            let installed = install_into(game, &incoming.join(DIR), d, pinned.as_deref()).map_err(|e| format!("{}: {e}", d.name))?;
             if strict && !old.contains(&installed) {
                 return Err(format!(
                     "package '{}': content differs from spark.lock; restore the locked source or run spark install to refresh",
@@ -564,53 +576,18 @@ fn install_with_lock(game: &Path, strict: bool) -> Result<Vec<Locked>, String> {
             }
             locked.push(installed);
         }
-        Ok::<_, String>(locked)
+        Ok(locked)
     })();
-    let locked = match prepared {
-        Ok(locked) => locked,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&stage);
-            return Err(e);
-        }
-    };
-    let packages = game.join(DIR);
-    let mut moved: Vec<(&str, bool, bool)> = Vec::new();
-    let commit = (|| {
-        std::fs::create_dir_all(&packages).map_err(|e| e.to_string())?;
-        for d in &declared {
-            let target = packages.join(&d.name);
-            let had = target.exists();
-            if had {
-                std::fs::rename(&target, backup.join(&d.name)).map_err(|e| format!("{}: {e}", target.display()))?;
-            }
-            moved.push((&d.name, had, false));
-            std::fs::rename(incoming.join(&d.name), &target).map_err(|e| format!("{}: {e}", target.display()))?;
-            if let Some(last) = moved.last_mut() {
-                last.2 = true;
-            }
-        }
-        if strict { Ok(()) } else { write_lock(game, &locked) }
-    })();
-    if let Err(e) = commit {
-        for (name, had, installed) in moved.into_iter().rev() {
-            let target = packages.join(name);
-            let rollback = (|| {
-                if installed {
-                    std::fs::rename(&target, incoming.join(name))?;
-                }
-                if had {
-                    std::fs::rename(backup.join(name), target)?;
-                }
-                Ok::<_, std::io::Error>(())
-            })();
-            if let Err(rollback) = rollback {
-                return Err(format!("{e}; rollback failed: {rollback}; recover packages from {}", stage.display()));
-            }
-        }
-        let _ = std::fs::remove_dir_all(&stage);
-        return Err(e);
-    }
-    let _ = std::fs::remove_dir_all(&stage);
+    let locked = finish_preparation(&stage, prepared)?;
+    let paths: Vec<_> = declared.iter().map(|d| Path::new(DIR).join(&d.name)).collect();
+    commit_changes(
+        game,
+        &stage,
+        paths.iter().map(|path| (path.as_path(), true)),
+        || {
+            if strict { Ok(()) } else { write_lock(game, &locked) }
+        },
+    )?;
     if let Ok(entries) = std::fs::read_dir(game.join(DIR)) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -620,6 +597,77 @@ fn install_with_lock(game: &Path, strict: bool) -> Result<Vec<Locked>, String> {
         }
     }
     Ok(locked)
+}
+
+fn create_stage(game: &Path) -> Result<PathBuf, String> {
+    let stage = game.join(format!(".spark-install-{}-{}", std::process::id(), unique()));
+    std::fs::create_dir(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
+    finish_preparation(&stage, std::fs::create_dir(stage.join("incoming")).map_err(|e| format!("{}: {e}", stage.display())))?;
+    Ok(stage)
+}
+
+fn finish_preparation<T>(stage: &Path, result: Result<T, String>) -> Result<T, String> {
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(stage);
+    }
+    result
+}
+
+/// Moves prepared replacements and removals, then commits the lock. Backups keep their paths relative to the game.
+fn commit_changes<'a>(
+    game: &Path,
+    stage: &Path,
+    paths: impl IntoIterator<Item = (&'a Path, bool)>,
+    write_metadata: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let incoming = stage.join("incoming");
+    let backup = stage.join("backup");
+    let mut moved = Vec::new();
+    let commit = (|| {
+        for (path, replace) in paths {
+            let target = game.join(path);
+            let had_original = match std::fs::symlink_metadata(&target) {
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(format!("{}: {e}", target.display())),
+            };
+            if had_original {
+                let saved = backup.join(path);
+                std::fs::create_dir_all(backup.join(path.parent().unwrap_or(Path::new(""))))
+                    .and_then(|()| std::fs::rename(&target, saved))
+                    .map_err(|e| format!("{}: {e}", target.display()))?;
+            }
+            moved.push((path, had_original, false));
+            if replace {
+                std::fs::rename(incoming.join(path), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+                moved.last_mut().expect("change recorded before installing").2 = true;
+            }
+        }
+        write_metadata()
+    })();
+    if let Err(ref error) = commit {
+        let mut errors = Vec::new();
+        for (path, had_original, replaced) in moved.into_iter().rev() {
+            let target = game.join(path);
+            let restore = (|| {
+                if replaced {
+                    std::fs::rename(&target, incoming.join(path))?;
+                }
+                if had_original {
+                    std::fs::rename(backup.join(path), &target)?;
+                }
+                Ok::<_, std::io::Error>(())
+            })();
+            if let Err(e) = restore {
+                errors.push(format!("{}: {e}", target.display()));
+            }
+        }
+        if !errors.is_empty() {
+            return Err(format!("{error}; rollback failed: {}; backups remain in {}", errors.join(", "), backup.display()));
+        }
+    }
+    let _ = std::fs::remove_dir_all(stage);
+    commit
 }
 
 #[cfg(test)]
@@ -714,6 +762,34 @@ mod tests {
         assert!(install(&g).is_err());
         assert_eq!(std::fs::read_to_string(g.join(DIR).join("first/init.luau")).unwrap(), "return 1");
         assert_eq!(std::fs::read(g.join(LOCK)).unwrap(), lock);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_lock_write_rolls_back_add_remove_and_install() {
+        let root = temp("lock-write");
+        let (g, p, replacement) = (root.join("game"), root.join("kit"), root.join("replacement"));
+        std::fs::create_dir_all(&g).unwrap();
+        game(&g);
+        package(&p, "ui-kit", "1.0.0", "return 1");
+        package(&replacement, "ui-kit", "2.0.0", "return 2");
+        add(&g, "ui-kit", Source::Path("../kit".into())).unwrap();
+        let manifest = std::fs::read(g.join(crate::manifest::FILE)).unwrap();
+        let lock = std::fs::read(g.join(LOCK)).unwrap();
+        std::fs::create_dir(g.join(format!(".{LOCK}.{}.spark-tmp", std::process::id()))).unwrap();
+        std::fs::write(p.join("init.luau"), "return 99").unwrap();
+
+        let assert_previous = || {
+            assert_eq!(std::fs::read(g.join(crate::manifest::FILE)).unwrap(), manifest);
+            assert_eq!(std::fs::read(g.join(LOCK)).unwrap(), lock);
+            assert_eq!(std::fs::read_to_string(g.join("packages/ui-kit/init.luau")).unwrap(), "return 1");
+        };
+        assert!(install(&g).is_err());
+        assert_previous();
+        assert!(add(&g, "ui-kit", Source::Path("../replacement".into())).is_err());
+        assert_previous();
+        assert!(remove(&g, "ui-kit").is_err());
+        assert_previous();
         let _ = std::fs::remove_dir_all(&root);
     }
 
