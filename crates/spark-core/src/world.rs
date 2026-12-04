@@ -202,7 +202,7 @@ impl World {
         self.input.lock_mouse = false;
         self.input.actions.clear();
         self.window.title = None;
-        self.scene = Scene::new();
+        self.scene.reset();
         self.nodes.clear();
         self.prefabs.clear();
         self.script_failures.clear();
@@ -226,6 +226,21 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_invalidates_every_previous_object_handle() {
+        let mut w = World::new();
+        let first = w.spawn_empty();
+        let second = w.spawn_empty();
+        w.scene.destroy(first);
+        let reused = w.spawn_empty();
+        w.reset();
+        let fresh = [w.spawn_empty(), w.spawn_empty(), w.spawn_empty()];
+        for old in [first, second, reused] {
+            assert!(!w.scene.contains(old));
+        }
+        assert!(fresh.iter().all(|id| w.scene.contains(*id)));
+    }
 
     #[test]
     fn a_reset_starts_from_a_clean_state() {

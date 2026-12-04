@@ -581,6 +581,20 @@ impl Scene {
         }
     }
 
+    /// Resets scene settings and objects without recycling live or previously issued handles.
+    pub(crate) fn reset(&mut self) {
+        self.clear_objects();
+        let defaults = Self::new();
+        self.camera = defaults.camera;
+        self.sun = defaults.sun;
+        self.ambient = defaults.ambient;
+        self.background = defaults.background;
+        self.fog = defaults.fog;
+        self.sky = defaults.sky;
+        self.script_props_changed.clear();
+        self.root_seq = 0;
+    }
+
     fn next_root_seq(&mut self) -> u64 {
         self.root_seq += 1;
         self.root_seq
