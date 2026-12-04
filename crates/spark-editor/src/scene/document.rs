@@ -1309,6 +1309,50 @@ mod tests {
         assert_eq!(doc.revision(), r + 1);
     }
 
+    /// Persistent node ids stay valid across undo/redo of a delete; a node that undo removed cannot be edited through
+    /// its old id (an error, no change); a reload drops the history and the ids of nodes that are gone.
+    #[test]
+    fn node_ids_follow_undo_and_a_reload_drops_dead_ones() {
+        let game = Game::new(&[("prefabs/door.prefab", DOOR)]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
+        let keep = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        doc.save().unwrap();
+        let gone = doc.create(&NewNode::cube(), None, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        doc.rename(&gone, "Gone").unwrap();
+
+        // Delete and undo: the same id names the same node again.
+        doc.delete(std::slice::from_ref(&gone)).unwrap();
+        assert_eq!(doc.name(&gone), "");
+        doc.undo().unwrap();
+        assert_eq!(doc.name(&gone), "Gone");
+
+        // Undo the rename and the creation: the id is dead; edits through it fail and change nothing.
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        let (nodes, revision) = (doc.node_count(), doc.revision());
+        assert_eq!(doc.name(&gone), "");
+        assert!(doc.rename(&gone, "Zombie").is_err());
+        // Bulk edits skip ids that are gone: a no-op, not an error.
+        doc.set_property(std::slice::from_ref(&gone), "material.color", Value::Color([1.0, 0.0, 0.0, 1.0]), false).unwrap();
+        doc.reparent(std::slice::from_ref(&gone), Some(&keep), None).unwrap();
+        assert_eq!((doc.node_count(), doc.revision()), (nodes, revision));
+        assert_eq!(doc.name(&gone), "");
+
+        // Redo brings the node back under the same id.
+        doc.redo().unwrap();
+        doc.redo().unwrap();
+        assert_eq!(doc.name(&gone), "Gone");
+
+        // A reload (the file changed outside) forgets the unsaved node: its id is dead and the history is empty.
+        doc.set_selection(vec![keep.clone(), gone.clone()]);
+        doc.reload().unwrap();
+        assert_eq!(doc.name(&gone), "");
+        assert_eq!(doc.selection(), std::slice::from_ref(&keep));
+        assert!(!doc.can_undo());
+        assert!(doc.rename(&gone, "Zombie").is_err());
+        assert_eq!(doc.name(&keep), "Cube");
+    }
+
     #[test]
     fn a_drag_is_one_undo_step_for_all_the_selected_nodes() {
         let game = Game::new(&[]);
