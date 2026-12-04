@@ -29,6 +29,13 @@ struct State {
     game: String,
     /// Replicated objects (ADR 0009 step G5).
     rep: crate::replicate::Replication,
+    /// Byte counters of each peer at the last overlay update (rates in the F1 overlay).
+    counters: std::collections::BTreeMap<u32, (u64, u64)>,
+    /// When the overlay rates were last measured, and the rates (in, out bytes per second) per peer.
+    rates_at: Option<std::time::Instant>,
+    rates: std::collections::BTreeMap<u32, (f64, f64)>,
+    /// `spark test` with several players: host and join go through this in-process network instead of UDP.
+    lab: Option<spark_net::NetLab>,
 }
 
 fn state(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, RefCell<State>>> {
@@ -115,7 +122,13 @@ impl UserData for NetRef {
                 }
                 cfg.public |= serve.public;
             }
-            let net = Net::host(cfg).map_err(|e| net_err("net.host", e))?;
+            // The old (closed) session goes first: in the lab its port is free again.
+            s.net = None;
+            let net = match &s.lab {
+                Some(lab) => lab.host(cfg),
+                None => Net::host(cfg),
+            }
+            .map_err(|e| net_err("net.host", e))?;
             let port = net.port();
             s.net = Some(net);
             Ok(port)
@@ -134,7 +147,12 @@ impl UserData for NetRef {
             }
             let game = s.game.clone();
             // Returns at once: net.on("join") runs when the host welcomed us, net.on("leave") with the reason when it did not.
-            let net = Net::join(&addr, &game, password.as_deref()).map_err(|e| net_err("net.join", e))?;
+            s.net = None;
+            let net = match &s.lab {
+                Some(lab) => lab.join(&addr, &game, password.as_deref()),
+                None => Net::join(&addr, &game, password.as_deref()),
+            }
+            .map_err(|e| net_err("net.join", e))?;
             s.net = Some(net);
             Ok(())
         });
@@ -323,10 +341,12 @@ fn game_name(root: &std::path::Path) -> String {
     title.unwrap_or_else(|| root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "game".into()))
 }
 
-/// Turns `net.host` / `net.join` on or off (the editor's frozen preview).
-pub(crate) fn allow(lua: &Lua, on: bool) {
+/// Turns `net.host` / `net.join` on or off (the editor's frozen preview), and puts them on an in-process network.
+pub(crate) fn configure(lua: &Lua, on: bool, lab: Option<spark_net::NetLab>) {
     if let Some(s) = lua.app_data_ref::<RefCell<State>>() {
-        s.borrow_mut().allowed = on;
+        let mut s = s.borrow_mut();
+        s.allowed = on;
+        s.lab = lab;
     }
 }
 
@@ -341,7 +361,14 @@ fn check_allowed(lua: &Lua, what: &str) -> LuaResult<()> {
 /// Installs `net`.
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let game = with(lua, |w| Ok(game_name(&w.assets.root)))?;
-    lua.set_app_data(RefCell::new(State { net: None, allowed: true, game, rep: crate::replicate::Replication::new() }));
+    lua.set_app_data(RefCell::new(State {
+        net: None,
+        allowed: true,
+        game,
+        rep: crate::replicate::Replication::new(),
+        lab: None,
+        ..Default::default()
+    }));
     lua.set_named_registry_value(HANDLERS, lua.create_table()?)?;
     g.set("net", NetRef)
 }
@@ -429,7 +456,8 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
             },
         }
     }
-    replication_frame(lua)
+    replication_frame(lua)?;
+    overlay(lua)
 }
 
 /// Takes the replication state out (game code is about to run), leaving a placeholder with the same settings.
@@ -464,4 +492,61 @@ fn replication_frame(lua: &Lua) -> LuaResult<()> {
     let (tick, rate) = (n.tick(), n.tick_rate());
     crate::replicate::client_send_owned(lua, rep, n)?;
     crate::replicate::client_frame(lua, rep, tick, rate)
+}
+
+/// The network section of the debug overlay (F1): role, tick, and per peer the round trip, loss and bytes per second
+/// both ways (measured over the last second).
+fn overlay(lua: &Lua) -> LuaResult<()> {
+    if !with(lua, |w| Ok(w.debug.enabled()))? {
+        return Ok(());
+    }
+    let s = state(lua)?;
+    let mut st = s.borrow_mut();
+    let State { net, counters, rates_at, rates, rep, .. } = &mut *st;
+    let Some(n) = net.as_ref().filter(|n| !n.is_closed()) else { return Ok(()) };
+    let now = std::time::Instant::now();
+    let peers = n.peers();
+    let due = rates_at.is_none_or(|t| now.duration_since(t).as_secs_f64() >= 1.0);
+    if due {
+        let secs = rates_at.map_or(1.0, |t| now.duration_since(t).as_secs_f64().max(1e-3));
+        rates.clear();
+        for &p in &peers {
+            let Some(l) = n.stats(p) else { continue };
+            let (rx, tx) = counters.get(&p).copied().unwrap_or((l.bytes_received, l.bytes_sent));
+            rates.insert(p, ((l.bytes_received.saturating_sub(rx)) as f64 / secs, (l.bytes_sent.saturating_sub(tx)) as f64 / secs));
+            counters.insert(p, (l.bytes_received, l.bytes_sent));
+        }
+        counters.retain(|p, _| peers.contains(p));
+        *rates_at = Some(now);
+    }
+    let role = if n.is_host() {
+        format!("host :{}", n.port())
+    } else if n.is_joining() {
+        "joining".into()
+    } else if n.is_reconnecting() {
+        "reconnecting".into()
+    } else {
+        "client".into()
+    };
+    let mut lines =
+        vec![format!("net: {role}, player {}, tick {:.0}, {} peer(s), {} replicated", n.id(), n.tick(), peers.len(), rep.len())];
+    for p in peers {
+        let Some(l) = n.stats(p) else { continue };
+        let (rx, tx) = rates.get(&p).copied().unwrap_or_default();
+        lines.push(format!(
+            "  peer {p}: rtt {:.0} ms, loss {:.1}%, in {:.1} KiB/s, out {:.1} KiB/s",
+            l.rtt.as_secs_f64() * 1000.0,
+            l.loss * 100.0,
+            rx / 1024.0,
+            tx / 1024.0
+        ));
+    }
+    drop(st);
+    with(lua, |w| {
+        let cyan = spark_core::Color::rgb(0.5, 0.9, 1.0);
+        for l in lines {
+            w.debug.add_line(l, cyan);
+        }
+        Ok(())
+    })
 }

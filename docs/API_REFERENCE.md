@@ -554,10 +554,14 @@ test.sees(s: string) -> boolean
 test.expect_script_error(text: string)
 test.expect_text(s: string, msg: string?)
 test.wait_text(s: string, timeout: number?)
+test.player: number
+test.players: number
+test.sync(name: string, timeout: number?)
 ```
 
 - `texts`: every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
 - `sees`: true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
+- `player`: multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players
 
 ### `save`
 

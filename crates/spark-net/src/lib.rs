@@ -9,8 +9,11 @@
 //! limits, and the messages.
 #![forbid(unsafe_code)]
 
+mod lab;
 pub mod transport;
 pub mod udp;
+
+pub use lab::NetLab;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};

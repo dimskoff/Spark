@@ -5304,6 +5304,40 @@
             "ret": "()",
             "doc": ""
           }
+        },
+        {
+          "Field": {
+            "name": "player",
+            "ty": "number",
+            "doc": "multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players"
+          }
+        },
+        {
+          "Field": {
+            "name": "players",
+            "ty": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "sync",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "timeout",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
         }
       ],
       "doc": "Exists only in files under tests/ run by `spark test`."

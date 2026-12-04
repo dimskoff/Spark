@@ -146,6 +146,9 @@ A test is a .luau file in tests/. It runs next to the game like a player would:
   test.expect_script_error(\"boom\")   an object script is meant to fail with this text (otherwise a failure fails the test)
   test.snapshot(\"after_door\", { flags = my_flags })   compare the world with tests/snapshots/
   Game globals are visible: call your own checkpoint helpers (e.g. goto_chapter(3)).
+Multiplayer: `-- players: 3` at the top runs the test on 3 instances of the game on one in-process network
+  (net.host / net.join by port, no sockets). test.player is 1..3, test.players is 3,
+  test.sync(\"joined\") waits until every player got there; snapshots are per player (p2.name).
   Any script error of the game, or of a script on an object, fails the test.";
 
 fn rel(dir: &Path, f: &Path) -> String {
@@ -164,55 +167,127 @@ fn test_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// `tests/ch3/bridge.luau` -> `ch3.bridge`.
+fn test_stem(test: &str) -> String {
+    test.trim_start_matches("tests/").trim_end_matches(".luau").replace('/', ".")
+}
+
 /// `tests/ch3/bridge.luau` + `after` -> `tests/snapshots/ch3.bridge.after.snap`.
 fn snapshot_path(dir: &Path, test: &str, snap: &str) -> PathBuf {
-    let stem = test.trim_start_matches("tests/").trim_end_matches(".luau").replace('/', ".");
+    let stem = test_stem(test);
     let safe: String = snap.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
     dir.join("tests").join(SNAP_DIR).join(format!("{stem}.{safe}.snap"))
 }
+
+/// `-- players: N` among the comment lines at the top of a test: the test runs on N instances of the game at once.
+fn players(file: &Path) -> Result<u32, String> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() {
+            continue;
+        }
+        let Some(c) = line.strip_prefix("--") else { break };
+        if let Some(n) = c.trim().strip_prefix("players:") {
+            return match n.trim().parse::<u32>() {
+                Ok(n) if (1..=MAX_TEST_PLAYERS).contains(&n) => Ok(n),
+                _ => Err(format!("'-- players: {}': a number of players from 1 to {MAX_TEST_PLAYERS}", n.trim())),
+            };
+        }
+    }
+    Ok(1)
+}
+
+const MAX_TEST_PLAYERS: u32 = 16;
 
 pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
     let name = rel(dir, file);
     let started = Instant::now();
     let error_log = dir.join("error.log");
     let had_error_log = error_log.exists();
-    let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false).seed(Some(opts.seed.unwrap_or(0))).test(file, name.clone());
-    let mut world = World::new();
-    world.physics.set_backend(Box::new(engine::physics::RapierBackend::new()));
-    game.start(&mut world);
+    let fail = |message: String| TestResult {
+        name: name.clone(),
+        ok: false,
+        error: Some(Problem { node: None, file: name.clone(), line: None, code: "SPK-1000", message }),
+        step: None,
+        diffs: Vec::new(),
+        written: Vec::new(),
+        missing: Vec::new(),
+        game_seconds: 0.0,
+        real_seconds: 0.0,
+    };
+    let count = match players(file) {
+        Ok(n) => n,
+        Err(e) => return fail(e),
+    };
+    // Several players: one game per player, all on one in-process network, stepped together frame by frame.
+    let lab = engine::script::NetLab::new(engine::script::LinkConditioner::default());
+    let sync = testing::SyncPoints::default();
+    let mut runs: Vec<(ScriptGame, World)> = (1..=count)
+        .map(|player| {
+            let mut game = ScriptGame::new(dir.join("main.luau"))
+                .hot_reload(false)
+                .seed(Some(opts.seed.unwrap_or(0)))
+                .net_lab(lab.clone())
+                .test(file, name.clone())
+                .test_player(player, count, sync.clone());
+            let mut world = World::new();
+            world.physics.set_backend(Box::new(engine::physics::RapierBackend::new()));
+            game.start(&mut world);
+            (game, world)
+        })
+        .collect();
     let max_frames = (opts.max_time / DT).ceil() as u64;
     let mut timeout = false;
     let mut quit_early = false;
+    let finished = |g: &ScriptGame| matches!(g.test_status(), Some(TaskStatus::Done | TaskStatus::Failed | TaskStatus::Cancelled));
     loop {
-        if game.error().is_some() || matches!(game.test_status(), Some(TaskStatus::Done | TaskStatus::Failed | TaskStatus::Cancelled)) {
+        // The first error stops everything; otherwise all players run until every test task ended.
+        if runs.iter().any(|(g, _)| g.error().is_some()) || runs.iter().all(|(g, _)| finished(g)) {
             break;
         }
-        if world.quit_requested() {
+        if runs.iter().any(|(_, w)| w.quit_requested()) {
             quit_early = true;
             break;
         }
-        if world.time.frame >= max_frames {
+        if runs[0].1.time.frame >= max_frames {
             timeout = true;
             break;
         }
-        for i in game.take_test_input() {
-            i.apply(&mut world);
+        for (game, world) in &mut runs {
+            for i in game.take_test_input() {
+                i.apply(world);
+            }
+            run_frame(game, world, DT);
         }
-        run_frame(&mut game, &mut world, DT);
     }
     if !had_error_log {
         let _ = std::fs::remove_file(&error_log);
     }
+    // The player that failed (or the first) is the one reported.
+    let at = runs
+        .iter()
+        .position(|(g, _)| g.error().is_some())
+        .or_else(|| runs.iter().position(|(g, _)| g.test_status() != Some(TaskStatus::Done)))
+        .unwrap_or(0);
+    let who = |i: usize| if count > 1 { format!("player {}: ", i + 1) } else { String::new() };
     let mut r = TestResult {
         name: name.clone(),
         ok: false,
         error: None,
-        step: game.test_step(),
+        step: runs[at].0.test_step(),
         diffs: Vec::new(),
         written: Vec::new(),
         missing: Vec::new(),
-        game_seconds: world.time.frame as f32 * DT,
+        game_seconds: runs[0].1.time.frame as f32 * DT,
         real_seconds: started.elapsed().as_secs_f32(),
+    };
+    let game = &runs[at].0;
+    let problem = |message: String| Problem {
+        node: None,
+        file: name.clone(),
+        line: None,
+        code: "SPK-1000",
+        message: format!("{}{message}", who(at)),
     };
     if let Some(e) = game.error() {
         let mut p = parse_error(e, &name);
@@ -221,104 +296,100 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
         if !failed_check {
             p.message = format!("game error: {}", p.message);
         }
+        p.message = format!("{}{}", who(at), p.message);
         r.error = Some(p);
         return r;
     }
     if timeout {
-        r.error = Some(Problem {
-            node: None,
-            file: name,
-            line: None,
-            code: "SPK-1000",
-            message: format!("the test did not finish within {} s of game time (stuck? raise --max-time)", opts.max_time),
-        });
+        r.error = Some(problem(format!("the test did not finish within {} s of game time (stuck? raise --max-time)", opts.max_time)));
         return r;
     }
     if quit_early && game.test_status() != Some(TaskStatus::Done) {
-        r.error = Some(Problem {
-            node: None,
-            file: name,
-            line: None,
-            code: "SPK-1000",
-            message: "the game called quit() before the test finished".into(),
-        });
+        r.error = Some(problem("the game called quit() before the test finished".into()));
         return r;
     }
     if game.test_status() == Some(TaskStatus::Cancelled) {
-        r.error = Some(Problem { node: None, file: name, line: None, code: "SPK-1000", message: "the test task was cancelled".into() });
+        r.error = Some(problem("the test task was cancelled".into()));
         return r;
     }
-    // A failed object script does not stop the game (its object is skipped), but it is an error of the game all the same.
-    let mut expected = game.test_expected_failures();
-    for f in world.script_failures() {
-        match expected.iter().position(|e| f.message.contains(e.as_str())) {
-            Some(i) => {
-                expected.swap_remove(i);
-            }
-            None => {
-                let mut p = object_failure(f);
-                p.message = format!("object script failed: {}", short_trace(&p.message, false));
-                r.error = Some(p);
-                return r;
+    for (i, (game, world)) in runs.iter().enumerate() {
+        // A failed object script does not stop the game (its object is skipped), but it is an error of the game all the same.
+        let mut expected = game.test_expected_failures();
+        for f in world.script_failures() {
+            match expected.iter().position(|e| f.message.contains(e.as_str())) {
+                Some(k) => {
+                    expected.swap_remove(k);
+                }
+                None => {
+                    let mut p = object_failure(f);
+                    p.message = format!("{}object script failed: {}", who(i), short_trace(&p.message, false));
+                    r.error = Some(p);
+                    return r;
+                }
             }
         }
+        if let Some(e) = expected.first() {
+            r.error = Some(Problem {
+                node: None,
+                file: name.clone(),
+                line: None,
+                code: "SPK-1000",
+                message: format!("{}test.expect_script_error({}): no object script failed with that text", who(i), js(e)),
+            });
+            return r;
+        }
     }
-    if let Some(e) = expected.first() {
-        r.error = Some(Problem {
-            node: None,
-            file: name,
-            line: None,
-            code: "SPK-1000",
-            message: format!("test.expect_script_error({}): no object script failed with that text", js(e)),
-        });
-        return r;
-    }
-    // Snapshots.
-    for (snap, text) in game.test_snapshots() {
-        let path = snapshot_path(dir, &name, &snap);
-        match std::fs::read_to_string(&path) {
-            Ok(old) => {
-                let changes = testing::diff(&old, &text);
-                if changes.is_empty() {
-                    continue;
+    // Snapshots; with several players each has its own: `p2.after_join`.
+    for (i, (game, _)) in runs.iter().enumerate() {
+        for (snap, text) in game.test_snapshots() {
+            let path = snapshot_path(dir, &name, &snap);
+            let (path, snap) = if count > 1 {
+                // `duel.end.snap` -> `duel.p2.end.snap`: the player before the snapshot's own (cleaned) name.
+                let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                let stem = test_stem(&name);
+                let own = file.strip_prefix(&format!("{stem}.")).unwrap_or(&file).to_string();
+                (path.with_file_name(format!("{stem}.p{}.{own}", i + 1)), format!("p{}.{snap}", i + 1))
+            } else {
+                (path, snap)
+            };
+            let cannot_write = |e: std::io::Error| Problem {
+                node: None,
+                file: rel(dir, &path),
+                line: None,
+                code: "SPK-1000",
+                message: format!("cannot write: {e}"),
+            };
+            match std::fs::read_to_string(&path) {
+                Ok(old) => {
+                    let changes = testing::diff(&old, &text);
+                    if changes.is_empty() {
+                        continue;
+                    }
+                    if opts.update {
+                        if let Err(e) = std::fs::write(&path, &text) {
+                            r.error = Some(cannot_write(e));
+                            return r;
+                        }
+                        r.written.push(snap);
+                    } else {
+                        r.diffs.push((snap, changes.iter().map(|c| c.to_string()).collect()));
+                    }
                 }
-                if opts.update {
-                    if let Err(e) = std::fs::write(&path, &text) {
-                        r.error = Some(Problem {
-                            node: None,
-                            file: rel(dir, &path),
-                            line: None,
-                            code: "SPK-1000",
-                            message: format!("cannot write: {e}"),
-                        });
+                Err(_) if opts.ci && !opts.update => r.missing.push(snap),
+                Err(_) => {
+                    let written = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, &text));
+                    if let Err(e) = written {
+                        r.error = Some(cannot_write(e));
                         return r;
                     }
                     r.written.push(snap);
-                } else {
-                    r.diffs.push((snap, changes.iter().map(|c| c.to_string()).collect()));
                 }
-            }
-            Err(_) if opts.ci && !opts.update => r.missing.push(snap),
-            Err(_) => {
-                let written = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, &text));
-                if let Err(e) = written {
-                    r.error = Some(Problem {
-                        node: None,
-                        file: rel(dir, &path),
-                        line: None,
-                        code: "SPK-1000",
-                        message: format!("cannot write: {e}"),
-                    });
-                    return r;
-                }
-                r.written.push(snap);
             }
         }
     }
     r.ok = r.diffs.is_empty() && r.missing.is_empty();
     r
 }
-
 /// Failed checks: no traceback (the location says it all). Game errors: only the game's own frames.
 fn short_trace(msg: &str, failed_check: bool) -> String {
     let Some((head, trace)) = msg.split_once("stack traceback:") else { return msg.trim().to_string() };
@@ -549,6 +620,49 @@ end
         assert!(run(good, check).ok);
         let r = run(good, &format!("test.expect_script_error('boom')\n{check}"));
         assert!(!r.ok && r.error.unwrap().message.contains("no object script failed"));
+    }
+
+    const DUEL_GAME: &str = r#"
+score = 0
+net.on("join", function(peer) end)
+net.on("hit", function(peer, d) score += d.n end)
+"#;
+
+    const DUEL_TEST: &str = r#"-- A host and a client in one test.
+-- players: 2
+if test.player == 1 then net.host({ port = 7777 }) end
+test.sync("hosting")
+if test.player == 2 then net.join("127.0.0.1:7777") end
+test.wait_until(function() return net.connected end, 5, "connected")
+test.sync("connected")
+test.eq(test.players, 2)
+if test.player == 2 then net.send(1, "hit", { n = 3 }) end
+if test.player == 1 then test.wait_until(function() return score == 3 end, 5, "the hit") end
+test.sync("done")
+test.snapshot("end", { score = score, id = net.id })
+"#;
+
+    /// `-- players: 2`: two instances on one in-process network, meeting at `test.sync`; each has its snapshots.
+    #[test]
+    fn a_test_runs_on_several_players() {
+        let dir = game(&[("main.luau", DUEL_GAME), ("tests/duel.luau", DUEL_TEST)]);
+        let r = run_test(&dir, &dir.join("tests/duel.luau"), &opts());
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.written, vec!["p1.end".to_string(), "p2.end".to_string()]);
+        let host = std::fs::read_to_string(dir.join("tests/snapshots/duel.p1.end.snap")).unwrap();
+        let client = std::fs::read_to_string(dir.join("tests/snapshots/duel.p2.end.snap")).unwrap();
+        assert!(host.contains("state.score = 3") && host.contains("state.id = 1"), "{host}");
+        assert!(client.contains("state.score = 0") && client.contains("state.id = 2"), "{client}");
+        // A failed check says which player failed.
+        std::fs::write(dir.join("tests/duel.luau"), DUEL_TEST.replace("score == 3", "score == 4")).unwrap();
+        let r = run_test(&dir, &dir.join("tests/duel.luau"), &opts());
+        let e = r.error.unwrap();
+        assert!(e.message.starts_with("player 1: timed out after 5 s waiting for the hit"), "{e:?}");
+        // A bad count is an error of the test file.
+        std::fs::write(dir.join("tests/duel.luau"), "-- players: 0\n").unwrap();
+        let r = run_test(&dir, &dir.join("tests/duel.luau"), &opts());
+        assert!(r.error.unwrap().message.contains("from 1 to 16"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

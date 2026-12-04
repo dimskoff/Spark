@@ -974,6 +974,10 @@ declare test: {
     expect_script_error: (text: string) -> (),
     expect_text: (s: string, msg: string?) -> (),
     wait_text: (s: string, timeout: number?) -> (),
+    -- multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players
+    player: number,
+    players: number,
+    sync: (name: string, timeout: number?) -> (),
 }
 
 -- ===================================================================== saving, window, misc

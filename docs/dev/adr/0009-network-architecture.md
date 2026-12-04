@@ -1,6 +1,6 @@
 # ADR 0009: network architecture (transports, sessions, replication, online services)
 
-Status: accepted (stage G); steps 1, 2, 3, 5 and 6 done (step 4 waits for the owner's decision on the crates). Extends ADR 0008, which stays as layer 3 below. Replaces its "TCP is the transport".
+Status: accepted (stage G); steps 1, 2, 3, 5, 6 and 7 done (step 4 waits for the owner's decision on the crates). Extends ADR 0008, which stays as layer 3 below. Replaces its "TCP is the transport".
 
 ## How the big engines do it
 
@@ -128,6 +128,8 @@ The core never links a platform SDK.
 4. Encryption (after the owner agrees to the two crates).
 5. Replication: networked spawn / destroy, synced fields, snapshots with deltas, interpolation.
 6. RPCs, prediction and reconciliation, relevance, bandwidth budget.
-7. Multi-instance `spark test`, network overlay.
+7. Multi-instance `spark test`, network overlay. Done: `-- players: N` runs a test on N instances stepped together on a `NetLab` (loopback by port, no sockets), `test.player` / `test.players` / `test.sync`, per-player snapshots; the F1 overlay lists
+   role, tick and rtt / loss / bytes per second of every peer. The link conditioner times delays in real time, so lag in a
+   `spark test` is not reproducible yet (the test runs faster than real time); the editor's network panel comes with the editor.
 8. WebSocket transport (with the web build).
 9. `online` interface; `spark-steam` and others as optional crates (owner: SDK and terms).

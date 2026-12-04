@@ -170,6 +170,11 @@ impl LoopbackNet {
         }
     }
 
+    /// Whether the endpoint `id` still exists (it was not dropped).
+    pub fn is_open(&self, id: PeerId) -> bool {
+        self.hub.lock().unwrap_or_else(|e| e.into_inner()).boxes.contains_key(&id)
+    }
+
     /// Connects two endpoints: both get `Connected`.
     pub fn connect(&self, a: &Loopback, b: &Loopback) {
         self.connect_ids(a.id, b.id);
@@ -302,6 +307,11 @@ impl Drop for Loopback {
         for p in self.peers() {
             self.disconnect(p, "closed");
         }
+        // The endpoint is gone: nothing more arrives for it ([`LoopbackNet::is_open`] says so).
+        let mut h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+        h.boxes.remove(&self.id);
+        h.events.remove(&self.id);
+        h.links.remove(&self.id);
     }
 }
 

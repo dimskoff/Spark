@@ -357,3 +357,42 @@ end
     host.world.input.key_event(spark_core::Key::N, true);
     until(&mut host, &mut client, |_, c| (y_of(c, "far") - 7.0).abs() < 0.01 && x_of(c, "far").is_some_and(|x| (x - 2.0).abs() < 0.01));
 }
+
+/// The F1 overlay has a network section: role, player, tick and the link of every peer. Two games on one in-process
+/// network (`ScriptGame::net_lab`, as `spark test` runs them): no socket is opened.
+#[test]
+fn the_debug_overlay_shows_the_network() {
+    let lab = spark_script::NetLab::new(spark_script::LinkConditioner::default());
+    let mk = |main: &str| {
+        let dir =
+            std::env::temp_dir().join(format!("spark-net-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.luau"), main).unwrap();
+        std::fs::write(dir.join("game.toml"), "title = \"overlay\"\n").unwrap();
+        let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false).net_lab(lab.clone());
+        let mut world = World::new();
+        game.start(&mut world);
+        // F1 (a game start resets the overlay).
+        world.debug.set_enabled(true);
+        assert!(game.error().is_none(), "{:?}", game.error());
+        (game, world, dir)
+    };
+    let (mut hg, mut hw, hd) = mk("net.host({ port = 4000 })\n");
+    let (mut cg, mut cw, cd) = mk("net.join('127.0.0.1:4000')\n");
+    let lines = |w: &World| w.debug.build_lines("", 0, 0, 0, 0).into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    let start = Instant::now();
+    let (mut host_text, mut client_text) = (String::new(), String::new());
+    while !(host_text.contains("peer 2:") && client_text.contains("net: client, player 2")) {
+        assert!(start.elapsed() < Duration::from_secs(5), "host:\n{host_text}\nclient:\n{client_text}\n{:?} {:?}", hg.error(), cg.error());
+        run_frame(&mut hg, &mut hw, 1.0 / 60.0);
+        host_text = lines(&hw);
+        run_frame(&mut cg, &mut cw, 1.0 / 60.0);
+        client_text = lines(&cw);
+        hw.debug.clear_lines();
+        cw.debug.clear_lines();
+    }
+    assert!(host_text.contains("net: host :4000, player 1"), "{host_text}");
+    assert!(client_text.contains("peer 1: rtt"), "{client_text}");
+    let _ = std::fs::remove_dir_all(hd);
+    let _ = std::fs::remove_dir_all(cd);
+}

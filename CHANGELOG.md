@@ -99,7 +99,10 @@ read the entries below for your old version and the new one, fix the code, then 
   every client (later joiners too), with its transform and synced fields in a compact binary form within a bandwidth
   budget, interpolated on clients; destroy follows. Objects a player owns (`owner = peer`) move on that client at once and
   the host follows (`validate` may refuse a move: the owner is corrected; `net.correct`); `net.rpc(obj, "rpc_x", ...)` calls
-  `rpc_` methods of object scripts on the other side; `net.relevance` leaves far objects out. Not yet: encryption, NAT
+  `rpc_` methods of object scripts on the other side; `net.relevance` leaves far objects out. **Multiplayer tests:**
+  `-- players: N` at the top of a `spark test` file runs it on N instances of the game on an in-process network (no sockets),
+  `test.player` / `test.players` / `test.sync(name)`, snapshots per player. F1 overlay: a network section (role, tick, rtt,
+  loss and bytes per second of every peer). Not yet: encryption, NAT
   traversal, a web transport, input replay on the host.
 - **Physics:** collision layers (`body = { layer = ... }`, `physics.layers_collide`), joints (`physics.joint`: fixed, hinge,
   slider, ball, rope, spring; limits and motors), `physics.raycast_all` / `overlap` / `sweep`, query options

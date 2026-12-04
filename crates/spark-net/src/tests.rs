@@ -267,3 +267,26 @@ fn the_host_clock_reaches_clients() {
     }
     assert!(a.tick() < 1100.0, "{}", a.tick());
 }
+
+/// The in-process network of `spark test`: hosting and joining by port, a port taken twice is an error, a closed
+/// host frees its port, and joining a port nobody hosts fails like an unreachable address.
+#[test]
+fn a_net_lab_hosts_and_joins_by_port() {
+    let lab = NetLab::new(LinkConditioner::default());
+    let mut h = lab.host(HostConfig { port: 7777, ..cfg(4, None) }).unwrap();
+    assert_eq!(h.port(), 7777);
+    assert!(lab.host(HostConfig { port: 7777, ..cfg(4, None) }).unwrap_err().contains("already in use"));
+    let mut c = lab.join("127.0.0.1:7777", "test", None).unwrap();
+    let seen = run(&mut [&mut h, &mut c], |s| s[1].contains(&Event::Join(HOST)));
+    assert!(seen[0].contains(&Event::Join(2)), "{seen:?}");
+    c.send(Target::Peer(HOST), "hi", &json!({ "n": 1 }), Channel::Reliable).unwrap();
+    let seen = run(&mut [&mut h, &mut c], |s| !messages(&s[0], "hi").is_empty());
+    assert_eq!(messages(&seen[0], "hi"), vec![json!({ "n": 1 })]);
+    drop(h);
+    let h2 = lab.host(HostConfig { port: 7777, ..cfg(4, None) }).unwrap();
+    assert_eq!(h2.port(), 7777, "the port of a dropped host is free again");
+    assert!(lab.join("nowhere", "test", None).is_err(), "no port");
+    let mut lost = lab.join("127.0.0.1:9", "test", None).unwrap();
+    let seen = run(&mut [&mut lost], |s| left(&s[0], HOST).is_some());
+    assert!(left(&seen[0], HOST).is_some());
+}

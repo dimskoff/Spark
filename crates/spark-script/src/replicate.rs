@@ -148,6 +148,11 @@ impl Default for Replication {
 }
 
 impl Replication {
+    /// How many objects are replicated (host: sent, client: received).
+    pub(crate) fn len(&self) -> usize {
+        self.sent.len().max(self.received.len())
+    }
+
     /// An empty replication with the same settings: what stands in while the real one is out (game code that runs
     /// meanwhile may read or change the settings; [`Replication::take_settings`] brings the changes back).
     pub(crate) fn placeholder(&self) -> Self {

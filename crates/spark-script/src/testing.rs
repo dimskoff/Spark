@@ -54,7 +54,15 @@ pub struct TestState {
     pub step: Option<String>,
     /// Object script failures the test announced with `test.expect_script_error(text)` (parts of their messages).
     pub expected_failures: Vec<String>,
+    /// This instance's number (1 for a test with one player) and how many instances run the test together.
+    pub player: u32,
+    pub players: u32,
+    /// Meeting points of `test.sync`, shared by the instances of one multiplayer test.
+    pub sync: SyncPoints,
 }
+
+/// `test.sync(name)`: who arrived at which meeting point.
+pub type SyncPoints = Rc<RefCell<std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>>>;
 
 pub(crate) type SharedTest = Rc<RefCell<TestState>>;
 
@@ -63,6 +71,7 @@ pub const FAIL_PREFIX: &str = "test failed: ";
 
 const PRELUDE: &str = r#"
 local t = test
+local arrive, arrived = ...
 local function fail(msg, level) error("test failed: " .. msg, (level or 1) + 1) end
 local function show(v)
     if type(v) == "string" then return string.format("%q", v) end
@@ -120,6 +129,11 @@ function t.expect_text(s, msg)
 end
 function t.wait_text(s, timeout)
     t.wait_until(function() return t.sees(s) end, timeout or 5, "text " .. show(s) .. " on screen")
+end
+function t.sync(name, timeout)
+    arrive(name)
+    local ok = wait_until(function() return arrived(name) end, timeout or 10)
+    if not ok then fail("timed out after " .. (timeout or 10) .. " s at test.sync('" .. name .. "'): not every player got there", 2) end
 end
 function t.find(name, timeout)
     local o
@@ -193,8 +207,25 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
             Ok(())
         })?,
     )?;
+    {
+        let st = state(lua)?;
+        let st = st.borrow();
+        t.set("player", st.player.max(1))?;
+        t.set("players", st.players.max(1))?;
+    }
+    let arrive = lua.create_function(|lua, name: String| {
+        let st = state(lua)?;
+        let st = st.borrow();
+        st.sync.borrow_mut().entry(name).or_default().insert(st.player.max(1));
+        Ok(())
+    })?;
+    let arrived = lua.create_function(|lua, name: String| {
+        let st = state(lua)?;
+        let st = st.borrow();
+        Ok(st.sync.borrow().get(&name).map_or(0, |s| s.len()) >= st.players.max(1) as usize)
+    })?;
     lua.globals().set("test", t)?;
-    lua.load(PRELUDE).set_name("=test").exec()?;
+    lua.load(PRELUDE).set_name("=test").call::<()>((arrive, arrived))?;
     Ok(())
 }
 

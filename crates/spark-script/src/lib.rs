@@ -57,6 +57,7 @@ pub use names::{classify, clean_error, hint};
 pub use object_scripts::OBJECT_CALLBACKS;
 pub use runtime::TaskStatus;
 pub use save::default_save_path;
+pub use spark_net::{LinkConditioner, NetLab};
 #[doc(hidden)]
 pub use types::object_member_names;
 
@@ -107,6 +108,8 @@ pub struct ScriptGame {
     hot_reload: bool,
     /// `net.host` / `net.join` work (off in the editor's frozen preview, see [`ScriptGame::network`]).
     network: bool,
+    /// In-process network for multiplayer `spark test` runs (see [`ScriptGame::net_lab`]).
+    lab: Option<spark_net::NetLab>,
     /// Last `world.time.frame` for which the frame start (timers advance + input events) ran.
     frame_started: u64,
     /// File behind the `save` global (`None` = memory only).
@@ -169,6 +172,7 @@ impl ScriptGame {
             strict: false,
             hot_reload: true,
             network: true,
+            lab: None,
             frame_started: 0,
             save_path: None,
             shader_mtimes: HashMap::new(),
@@ -203,6 +207,18 @@ impl ScriptGame {
     /// `name` is how the file shows up in errors (e.g. `tests/bridge.luau`).
     pub fn test(mut self, path: impl Into<PathBuf>, name: impl Into<String>) -> Self {
         self.test = Some(TestRun { path: path.into(), name: name.into(), shared: Rc::default(), status: None });
+        self
+    }
+
+    /// The test runs on several instances at once: this one is `player` of `players` (`test.player`, `test.players`),
+    /// and `test.sync` meets the others at the points in `sync`. Call after [`Self::test`].
+    pub fn test_player(self, player: u32, players: u32, sync: testing::SyncPoints) -> Self {
+        if let Some(t) = &self.test {
+            let mut s = t.shared.borrow_mut();
+            s.player = player;
+            s.players = players;
+            s.sync = sync;
+        }
         self
     }
 
@@ -248,6 +264,13 @@ impl ScriptGame {
     /// game that hosts in `start()` must not open a port while it is only being edited.
     pub fn network(mut self, on: bool) -> Self {
         self.network = on;
+        self
+    }
+
+    /// `net.host` / `net.join` go through `lab`, an in-process network shared with other instances (`spark test` with
+    /// several players), instead of UDP. Ports are the lab's own: nothing is opened on the machine.
+    pub fn net_lab(mut self, lab: spark_net::NetLab) -> Self {
+        self.lab = Some(lab);
         self
     }
 
@@ -386,9 +409,10 @@ impl ScriptGame {
         let test_shared = self.test.as_ref().map(|t| t.shared.clone());
         let seed = self.seed;
         let network = self.network;
+        let lab = self.lab.clone();
         self.run(world, |lua| {
             api::install(lua)?;
-            net::allow(lua, network);
+            net::configure(lua, network, lab);
             if let Some(seed) = seed {
                 lua.globals().get::<mlua::Table>("math")?.get::<Function>("randomseed")?.call::<()>(luau_seed(seed))?;
             }

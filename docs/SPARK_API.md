@@ -1090,7 +1090,22 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.expect_text(s, msg?)` / `test.wait_text(s, timeout?)` | check the screen shows `s` now / wait up to `timeout` s (default 5) for it |
 | `test.step(name)` | name of the current step, printed on failure |
 | `test.snapshot(name, state?)` | compare the world (+ `state` table) with `tests/snapshots/<test>.<name>.snap` |
+| `test.player` / `test.players` | this instance's number and how many run the test (1 and 1 unless `-- players: N`) |
+| `test.sync(name, timeout?)` | wait until every player reached `test.sync(name)` (default 10 s) |
 
+**Multiplayer tests.** `-- players: N` (1 to 16) among the comment lines at the top of a test runs it on N instances of
+the game at once, stepped frame by frame together on one in-process network: `net.host` and `net.join` work by port as over
+UDP, but no socket is opened. Each player runs the same test file; branch on `test.player`. Snapshots are per player
+(`tests/snapshots/<test>.p2.<name>.snap`), a failure names the player (`player 2: ...`).
+
+```lua
+-- tests/duel.luau
+-- players: 2
+if test.player == 1 then net.host({ port = 7777 }) end
+test.sync("hosting")
+if test.player == 2 then net.join("127.0.0.1:7777") end
+test.wait_until(function() return net.connected end, 5, "connected")
+```
 Tests need no GPU, so they cannot see pixels, shaders or post effects: for looks use `spark . --headless --frames N --screenshot shot.png`
 (that one needs a GPU or software Vulkan). 2D games and UI are testable through what they draw: `test.sees("Score: 3")`.
 
