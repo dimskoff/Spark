@@ -1,6 +1,6 @@
 # ADR 0010: independent replication deltas and ordering
 
-Status: proposed, pending implementation and tests. Builds on ADR 0009.
+Status: implementation in progress, acceptance tests pending. Builds on ADR 0009.
 
 ## Problem
 

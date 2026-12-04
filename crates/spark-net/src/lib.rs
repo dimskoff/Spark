@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 pub use transport::{Channel, LinkConditioner, LinkStats, PeerId, Transport, TransportEvent};
 
 /// Version of the session protocol; both sides must have the same.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 const MAGIC: &str = "SPKNET";
 /// Largest data of one message, in bytes of its JSON.
 pub const MAX_MESSAGE: usize = 64 * 1024;
@@ -421,8 +421,7 @@ impl Net {
         let mut packet = Vec::with_capacity(bytes.len() + 1);
         packet.push(RAW);
         packet.extend_from_slice(bytes);
-        let _ = self.transport.send(link, channel, &packet);
-        Ok(())
+        self.transport.send(link, channel, &packet).map_err(|e| e.to_string())
     }
 
     /// Disconnects one client (host only); it hears `"kicked"`.
@@ -589,10 +588,13 @@ impl Net {
         let hello: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
         let field = |k: &str| hello.get(k).and_then(Value::as_str);
         let resume = hello.get("resume").and_then(Value::as_u64);
+        let peer_protocol = hello.get("v").and_then(Value::as_u64);
+        let mut reply = json!({ "t": "refuse" });
         let refusal = if hello.get("t").and_then(Value::as_str) != Some("hello") || field("magic") != Some(MAGIC) {
             Some("not a Spark game".to_string())
-        } else if hello.get("v").and_then(Value::as_u64) != Some(u64::from(PROTOCOL)) {
-            let v = hello.get("v").and_then(Value::as_u64).unwrap_or(0);
+        } else if peer_protocol != Some(u64::from(PROTOCOL)) {
+            reply["diagnostic"] = json!({ "code": "protocol_mismatch", "expected": PROTOCOL, "received": peer_protocol });
+            let v = peer_protocol.unwrap_or(0);
             Some(format!("network protocol {v}, the host speaks {PROTOCOL} (use the same Spark version)"))
         } else if field("game") != Some(game.as_str()) {
             Some(format!("this host runs the game '{game}', not '{}'", field("game").unwrap_or("")))
@@ -606,7 +608,8 @@ impl Net {
             None
         };
         if let Some(reason) = refusal {
-            let _ = self.transport.send(link, Channel::Reliable, &encode(&json!({ "t": "refuse", "reason": reason })));
+            reply["reason"] = json!(reason);
+            let _ = self.transport.send(link, Channel::Reliable, &encode(&reply));
             // The refusal must arrive before the disconnect; the client closes when it reads it.
             self.refused.push((link, Instant::now()));
             return;

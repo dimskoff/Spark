@@ -13,8 +13,8 @@ core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by
 
 | ID | Severity | Evidence | Defect and acceptance test |
 |---|---|---|---|
-| NET-03 | Medium | read | split delta messages share sequenced channel; reordering discards independent updates. Test recovery under reordering; proposed ADR 0010. |
-| PKG-01 | High | preparation regression passes; commit failure, crash recovery and atomic add/remove open | installation replaces packages before lock commit; partial failure leaves inconsistent tree. Stage changes and test rollback. |
+| NET-03 | Medium | implementation in progress | Independent chunks, per-group sequencing and incarnations are implemented; validate reconnect, correction and conditioned transport acceptance before closure. |
+| PKG-01 | High | ordinary lock-write failure regression passes | Add, remove and install roll back on ordinary commit failure. Crash recovery and atomic cleanup of undeclared packages remain open. |
 | EDITOR-01 | Medium | deletion and explicit recovery pass on Windows; unreadable file coverage pending | save misses external deletion because conflict requires now.is_some(). Test deletion and unreadable files. |
 | MCP-01 | Medium | verified | Earlier tasklist access denial was not reproduced in the focused Windows rerun at 3e0ec10; the MCP child process shutdown test passed. |
 

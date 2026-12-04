@@ -100,6 +100,32 @@ fn wrong_game_password_and_full_games_are_refused() {
 }
 
 #[test]
+fn mismatched_protocol_is_refused_with_versions() {
+    let link = LoopbackNet::new(LinkConditioner::default());
+    let (server, mut client) = (link.endpoint(), link.endpoint());
+    let server_id = server.id();
+    link.connect(&server, &client);
+    let mut host = Net::host_on(Box::new(server), cfg(2, None), 0).unwrap();
+    host.poll();
+    let old = PROTOCOL - 1;
+    let hello = json!({ "t": "hello", "magic": MAGIC, "v": old, "game": "test" });
+    client.send(server_id, Channel::Reliable, &encode(&hello)).unwrap();
+    assert!(host.poll().is_empty());
+    let mut events = Vec::new();
+    client.poll(&mut events);
+    let reply = events
+        .into_iter()
+        .find_map(|event| match event {
+            TransportEvent::Packet(_, Channel::Reliable, bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(reply["t"], "refuse");
+    assert_eq!(reply["diagnostic"], json!({ "code": "protocol_mismatch", "expected": PROTOCOL, "received": old }));
+    assert!(host.peers().is_empty());
+}
+
+#[test]
 fn a_silent_address_times_out() {
     let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = free.local_addr().unwrap().port();

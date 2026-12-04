@@ -8,6 +8,9 @@ The first audit (December 2026, [AUDIT.md](AUDIT.md)) is closed: every finding f
 
 Current execution order: [PHASE_0_1.md](PHASE_0_1.md).
 
+Gate 0 follow-up: finish replication ordering acceptance, including owner-state chunking and reconnect,
+and implement crash recovery for package transactions. Ordinary package commit failures now roll back.
+
 ## H. Finish what is only a first version
 
 Parts that work but are smaller than what a game needs. Each row is done when the "done when" is a passing test or a

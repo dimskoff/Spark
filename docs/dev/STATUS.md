@@ -4,6 +4,10 @@ Version 0.1.0, not released from this state. `main` holds everything up to `3579
 
 ## Current development cycle
 
+Follow-up work: package add and remove now roll back ordinary lock-write failures (23 project tests passed).
+Protocol 4 replication ordering passed 35 script unit tests and 10 network integration tests before the
+owner-state chunking follow-up. NET-03 and crash recovery remain open in AUDIT.
+
 See [PHASE_0_1.md](PHASE_0_1.md) for the engineering gates and [AUDIT.md](AUDIT.md) for open defects.
 Gate 0 is in progress. CORE-01 (stale object identity after restart) reproduced with a Rust probe and a failing
 regression test, then fixed by retaining scene slot generations across reset. Windows:

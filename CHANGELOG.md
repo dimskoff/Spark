@@ -7,6 +7,8 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Package add and remove restore previous files and metadata when the lock commit fails.
+- Replication validates complete state chunks before applying them. Protocol 4 uses independent state chunks, field-group sequence numbers and object incarnations; peers using older protocols are refused.
 - Restart no longer revives stale object handles: scene slot generations survive world reset.
 - Scene editor saves detect external file deletion and unreadable files rather than silently replacing them.
 - Package installation rejects invalid or incompatible engine versions declared in package.toml.

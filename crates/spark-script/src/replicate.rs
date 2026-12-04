@@ -10,8 +10,8 @@
 //!   files, so prefabs, meshes, materials, bodies, scripts and tags all come along), with a short number for the states.
 //!   A client that joins later gets every replicated object first. Destroying the object on the host destroys it on
 //!   every client.
-//! - **State:** `net.send_rate` times a second (20 by default) the host sends, in a compact binary form on the sequenced
-//!   channel, what changed of each replicated object for each client: position (to 1 mm), rotation, scale, synced fields.
+//! - **State:** `net.send_rate` times a second (20 by default) the host sends independently delivered binary chunks
+//!   with changes to position (to 1 mm), rotation, scale and synced fields. Each group tracks freshness separately.
 //!   Each client has a byte budget per second (`net.bandwidth`, 64 KiB by default); what does not fit waits for the next
 //!   send, oldest first. Once a second a client gets everything again (a key frame), so a lost state never leaves it
 //!   wrong for long.
@@ -40,8 +40,9 @@ const KEY_FRAME: Duration = Duration::from_secs(1);
 const HISTORY: usize = 16;
 /// Largest binary state message (a send is split into several when it has more).
 const STATE_BYTES: usize = 16 * 1024;
-// State header (11), index/mask (3), transform (32), field length (2).
-const MAX_FIELD_BYTES: usize = STATE_BYTES - 48;
+const STATE_HEADER_BYTES: usize = 15;
+// Header, index/incarnation/mask (7), transform (32), field length (2).
+const MAX_FIELD_BYTES: usize = STATE_BYTES - STATE_HEADER_BYTES - 41;
 /// Most objects replicated at once (their numbers are 16 bits).
 pub(crate) const MAX_REPLICATED: usize = 65_535;
 
@@ -89,6 +90,8 @@ struct Sent {
     node: NodeId,
     oid: ObjectId,
     index: u16,
+    incarnation: u32,
+    last_owned_sequence: Option<u32>,
     sync: Vec<String>,
     /// The player who moves it (`HOST`: the host itself).
     owner: u32,
@@ -106,12 +109,32 @@ struct Sent {
 /// A replicated object on a client.
 struct Received {
     oid: ObjectId,
+    incarnation: u32,
     /// (host tick, pose), oldest first.
     history: VecDeque<(f64, Pose)>,
     /// The last full pose (a state may carry only the parts that changed).
     last: Pose,
+    freshness: Freshness,
     /// This client owns it: it moves it and sends the moves to the host; the host's states do not move it here.
     owned: bool,
+}
+
+#[derive(Default)]
+struct Freshness {
+    pos: Option<u32>,
+    rot: Option<u32>,
+    scale: Option<u32>,
+    fields: Option<u32>,
+    newest_pose: Option<u32>,
+}
+
+fn advance_sequence(previous: &mut Option<u32>, sequence: u32) -> bool {
+    if previous.is_none_or(|old| (1..(1 << 31)).contains(&sequence.wrapping_sub(old))) {
+        *previous = Some(sequence);
+        true
+    } else {
+        false
+    }
 }
 
 /// What one client still has to get.
@@ -139,6 +162,8 @@ pub(crate) struct Replication {
     /// Host: in replication order (parents before children).
     sent: Vec<Sent>,
     next_index: u16,
+    next_incarnation: u32,
+    next_sequence: u32,
     /// Host: players that have every spawn.
     clients: BTreeMap<u32, Client>,
     last_send: Option<Instant>,
@@ -192,6 +217,8 @@ impl Replication {
         Self {
             sent: Vec::new(),
             next_index: 0,
+            next_incarnation: 0,
+            next_sequence: 0,
             clients: BTreeMap::new(),
             last_send: None,
             received: HashMap::new(),
@@ -258,7 +285,9 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
         .find(|i| !rep.sent.iter().any(|s| s.index == *i))
         .expect("fewer than 65535 replicated");
     rep.next_index = index.wrapping_add(1);
-    let (node, mut msg) = spawn_message(lua, oid, index)?;
+    let incarnation = rep.next_incarnation;
+    rep.next_incarnation = incarnation.wrapping_add(1);
+    let (node, mut msg) = spawn_message(lua, oid, index, incarnation)?;
     msg["owner"] = json!(owner);
     for peer in rep.clients.keys().copied().collect::<Vec<_>>() {
         net.send(spark_net::Target::Peer(peer), SPAWN, &msg, spark_net::Channel::Reliable)
@@ -272,6 +301,8 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
         node,
         oid,
         index,
+        incarnation,
+        last_owned_sequence: None,
         sync,
         owner,
         validate,
@@ -285,7 +316,7 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
 }
 
 /// The spawn message of a subtree: its node id, its parent's node id, its number and the scene document.
-fn spawn_message(lua: &Lua, oid: ObjectId, index: u16) -> LuaResult<(NodeId, Json)> {
+fn spawn_message(lua: &Lua, oid: ObjectId, index: u16, incarnation: u32) -> LuaResult<(NodeId, Json)> {
     with(lua, |w| {
         let node = w.node_id(oid).ok_or_else(dead)?;
         let parent = w.scene.get(oid).and_then(|o| o.parent()).and_then(|p| w.node_id(p));
@@ -303,7 +334,7 @@ fn spawn_message(lua: &Lua, oid: ObjectId, index: u16) -> LuaResult<(NodeId, Jso
                 "net.replicate: the object cannot be sent ({e}); objects made of files, primitives (Mesh.cube, ...) and prefabs can, meshes and textures made by code cannot"
             ))
         })?;
-        let msg = json!({ "node": node.as_str(), "index": index, "parent": parent.map(|p| p.as_str().to_string()), "scene": text });
+        let msg = json!({ "node": node.as_str(), "index": index, "incarnation": incarnation, "parent": parent.map(|p| p.as_str().to_string()), "scene": text });
         Ok((node, msg))
     })
 }
@@ -362,7 +393,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
             continue;
         }
         for s in &rep.sent {
-            let (_, mut msg) = spawn_message(lua, s.oid, s.index)?;
+            let (_, mut msg) = spawn_message(lua, s.oid, s.index, s.incarnation)?;
             msg["owner"] = json!(s.owner);
             net.send(spark_net::Target::Peer(p), SPAWN, &msg, spark_net::Channel::Reliable).map_err(|e| rt(format!("net: {e}")))?;
         }
@@ -433,7 +464,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
             }
         }
         // Round-robin order and saved credit ensure even large entries eventually fit.
-        let mut message = state_header(tick);
+        let mut message = state_header(STATE_TAG, tick, rep.next_sequence);
         let mut count = 0u16;
         let mut spent = 0usize;
         let mut done = Vec::new();
@@ -457,17 +488,20 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
                 }
             }
             let entry = encode_entry(s, mask);
-            if spent + entry.len() > budget {
+            let split = message.len() + entry.len() > STATE_BYTES;
+            let header = if count == 0 || split { STATE_HEADER_BYTES } else { 0 };
+            if spent + header + entry.len() > budget {
                 cursor = index;
                 break;
             }
-            if message.len() + entry.len() > STATE_BYTES {
+            if split {
                 finish_state(&mut message, count);
-                net.send_raw(peer, &message, spark_net::Channel::Sequenced).map_err(|e| rt(format!("net: {e}")))?;
-                message = state_header(tick);
+                net.send_raw(peer, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))?;
+                rep.next_sequence = rep.next_sequence.wrapping_add(1);
+                message = state_header(STATE_TAG, tick, rep.next_sequence);
                 count = 0;
             }
-            spent += entry.len();
+            spent += header + entry.len();
             cursor = index.wrapping_add(1);
             message.extend_from_slice(&entry);
             count += 1;
@@ -475,7 +509,8 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         }
         if count > 0 {
             finish_state(&mut message, count);
-            net.send_raw(peer, &message, spark_net::Channel::Sequenced).map_err(|e| rt(format!("net: {e}")))?;
+            net.send_raw(peer, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))?;
+            rep.next_sequence = rep.next_sequence.wrapping_add(1);
         }
         c.cursor = cursor;
         c.credit -= spent as f64;
@@ -486,60 +521,73 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
     Ok(())
 }
 
-/// `S`, tick (f64), count (u16, filled in by [`finish_state`]).
-fn state_header(tick: f64) -> Vec<u8> {
+/// Tag, tick (f64), sequence (u32), count (u16, filled in by [`finish_state`]).
+fn state_header(tag: u8, tick: f64, sequence: u32) -> Vec<u8> {
     let mut m = Vec::with_capacity(1024);
-    m.push(STATE_TAG);
+    m.push(tag);
     m.extend_from_slice(&tick.to_le_bytes());
+    m.extend_from_slice(&sequence.to_le_bytes());
     m.extend_from_slice(&0u16.to_le_bytes());
     m
 }
 
 fn finish_state(m: &mut [u8], count: u16) {
-    m[9..11].copy_from_slice(&count.to_le_bytes());
+    m[STATE_HEADER_BYTES - 2..STATE_HEADER_BYTES].copy_from_slice(&count.to_le_bytes());
 }
 
-/// number (u16), parts (u8), then the parts: position 3 x i32 (mm), rotation 4 x i16, scale 3 x f32, fields (u16
+/// Index (u16), incarnation (u32), parts (u8), then position 3 x i32 (mm), rotation 4 x i16, scale 3 x f32, fields (u16
 /// length + JSON).
 fn encode_entry(s: &Sent, mask: u8) -> Vec<u8> {
     let mut e = Vec::with_capacity(32);
-    e.extend_from_slice(&s.index.to_le_bytes());
+    encode_entry_header(&mut e, s.index, s.incarnation, mask);
+    encode_transform(&mut e, mask, s.pos, s.rot, s.scale);
+    if mask & FIELDS != 0 {
+        e.extend_from_slice(&(s.fields.len() as u16).to_le_bytes());
+        e.extend_from_slice(&s.fields);
+    }
+    e
+}
+
+fn encode_entry_header(e: &mut Vec<u8>, index: u16, incarnation: u32, mask: u8) {
+    e.extend_from_slice(&index.to_le_bytes());
+    e.extend_from_slice(&incarnation.to_le_bytes());
     e.push(mask);
+}
+
+fn encode_transform(e: &mut Vec<u8>, mask: u8, pos: [i32; 3], rot: [i16; 4], scale: Vec3) {
     if mask & POS != 0 {
-        for v in s.pos {
+        for v in pos {
             e.extend_from_slice(&v.to_le_bytes());
         }
     }
     if mask & ROT != 0 {
-        for v in s.rot {
+        for v in rot {
             e.extend_from_slice(&v.to_le_bytes());
         }
     }
     if mask & SCALE != 0 {
-        for v in s.scale.to_array() {
+        for v in scale.to_array() {
             e.extend_from_slice(&v.to_le_bytes());
         }
     }
-    if mask & FIELDS != 0 {
-        let len = s.fields.len();
-        e.extend_from_slice(&(len as u16).to_le_bytes());
-        e.extend_from_slice(&s.fields[..len]);
-    }
-    e
 }
 
 /// Client: an engine message from the host (spawn, despawn).
 pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data: &Json, my_id: u32) -> LuaResult<()> {
     match name {
         SPAWN => {
-            let (Some(node), Some(text), Some(index)) = (
+            let (Some(node), Some(text), Some(index), Some(incarnation)) = (
                 data.get("node").and_then(Json::as_str),
                 data.get("scene").and_then(Json::as_str),
                 data.get("index").and_then(Json::as_u64),
+                data.get("incarnation").and_then(Json::as_u64),
             ) else {
                 return Ok(());
             };
-            let (Ok(node), Ok(index)) = (NodeId::new(node), u16::try_from(index)) else { return Ok(()) };
+            let (Ok(node), Ok(index), Ok(incarnation)) = (NodeId::new(node), u16::try_from(index), u32::try_from(incarnation)) else {
+                return Ok(());
+            };
+            rep.numbers.retain(|old_node, old_index| *old_index != index || *old_node == node);
             for old in
                 [rep.received.remove(&index).map(|r| r.oid), rep.numbers.remove(&node).and_then(|i| rep.received.remove(&i)).map(|r| r.oid)]
                     .into_iter()
@@ -572,7 +620,8 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
             })?;
             rep.numbers.insert(node, index);
             let owned = data.get("owner").and_then(Json::as_u64).is_some_and(|o| o as u32 == my_id);
-            rep.received.insert(index, Received { oid, history: VecDeque::new(), last: pose, owned });
+            rep.received
+                .insert(index, Received { oid, incarnation, history: VecDeque::new(), last: pose, freshness: Freshness::default(), owned });
         }
         DESPAWN => {
             if let Some(node) = data.get("node").and_then(Json::as_str)
@@ -611,32 +660,44 @@ impl Reader<'_> {
 
 struct StateEntry {
     index: u16,
+    incarnation: u32,
     pos: Option<Vec3>,
     rot: Option<Quat>,
     scale: Option<Vec3>,
     fields: Option<serde_json::Map<String, Json>>,
 }
 
-fn read_state(bytes: &[u8]) -> Option<(bool, f64, Vec<StateEntry>)> {
-    if bytes.len() > STATE_BYTES {
-        return None;
-    }
+struct StateChunk {
+    tag: u8,
+    tick: f64,
+    sequence: u32,
+    entries: Vec<StateEntry>,
+}
+
+fn read_state(bytes: &[u8]) -> Option<StateChunk> {
     let mut r = Reader(bytes);
-    let correction = match r.take::<1>()? {
-        [STATE_TAG] => false,
-        [CORRECTION_TAG] => true,
+    let [tag] = r.take()?;
+    let (limit, required_mask) = match tag {
+        STATE_TAG => (STATE_BYTES, None),
+        CORRECTION_TAG => (STATE_BYTES, Some(POS | ROT | SCALE)),
+        OWNED_TAG => (spark_net::MAX_MESSAGE, Some(POS | ROT)),
         _ => return None,
     };
+    if bytes.len() > limit {
+        return None;
+    }
     let tick = f64::from_le_bytes(r.take()?);
+    let sequence = u32::from_le_bytes(r.take()?);
     let count = u16::from_le_bytes(r.take()?);
-    if !tick.is_finite() || tick < 0.0 || count == 0 || (correction && count != 1) {
+    if !tick.is_finite() || tick < 0.0 || count == 0 || (tag == CORRECTION_TAG && count != 1) {
         return None;
     }
     let mut entries = Vec::new();
     for _ in 0..count {
         let index = u16::from_le_bytes(r.take()?);
+        let incarnation = u32::from_le_bytes(r.take()?);
         let [mask] = r.take()?;
-        if mask == 0 || mask & !ALL != 0 || (correction && mask != POS | ROT | SCALE) {
+        if mask == 0 || mask & !ALL != 0 || required_mask.is_some_and(|required| mask != required) {
             return None;
         }
         let mut pos = None;
@@ -670,52 +731,63 @@ fn read_state(bytes: &[u8]) -> Option<(bool, f64, Vec<StateEntry>)> {
             if len > MAX_FIELD_BYTES {
                 return None;
             }
-            if len != 0 {
-                fields = Some(serde_json::from_slice(r.bytes(len)?).ok()?);
-            }
+            fields = Some(if len == 0 { serde_json::Map::new() } else { serde_json::from_slice(r.bytes(len)?).ok()? });
         }
-        entries.push(StateEntry { index, pos, rot, scale, fields });
+        entries.push(StateEntry { index, incarnation, pos, rot, scale, fields });
     }
-    r.0.is_empty().then_some((correction, tick, entries))
+    r.0.is_empty().then_some(StateChunk { tag, tick, sequence, entries })
 }
 
 /// Client: validate the whole chunk before changing any replica.
 pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> LuaResult<()> {
-    let Some((correction, tick, entries)) = read_state(bytes) else { return Ok(()) };
-    for StateEntry { index, pos, rot, scale, fields } in entries {
+    let Some(StateChunk { tag, tick, sequence, entries }) = read_state(bytes) else { return Ok(()) };
+    if tag == OWNED_TAG {
+        return Ok(());
+    }
+    let correction = tag == CORRECTION_TAG;
+    for StateEntry { index, incarnation, pos, rot, scale, fields } in entries {
         let Some(obj) = rep.received.get_mut(&index) else { continue };
-        if obj.owned && !correction {
+        if obj.incarnation != incarnation || obj.owned != correction {
             continue;
         }
-        let pose = Pose { pos: pos.unwrap_or(obj.last.pos), rot: rot.unwrap_or(obj.last.rot), scale: scale.unwrap_or(obj.last.scale) };
-        obj.last = pose;
         if correction {
             // The host overrides the owner: it jumps there.
             let oid = obj.oid;
             with(lua, |w| {
                 if let Some(o) = w.scene.get_mut(oid) {
-                    o.transform.position = pose.pos;
-                    o.transform.rotation = pose.rot;
-                    o.transform.scale = pose.scale;
+                    o.transform.position = pos.unwrap_or(o.transform.position);
+                    o.transform.rotation = rot.unwrap_or(o.transform.rotation);
+                    o.transform.scale = scale.unwrap_or(o.transform.scale);
                 }
                 Ok(())
             })?;
             continue;
         }
+        let pos = pos.filter(|_| advance_sequence(&mut obj.freshness.pos, sequence));
+        let rot = rot.filter(|_| advance_sequence(&mut obj.freshness.rot, sequence));
+        let scale = scale.filter(|_| advance_sequence(&mut obj.freshness.scale, sequence));
         if pos.is_some() || rot.is_some() || scale.is_some() {
-            if obj.history.back().is_some_and(|(t, _)| tick < *t) {
-                // An older state than one already here (a later send arrived first): only newer ones count.
-            } else {
+            obj.last = Pose { pos: pos.unwrap_or(obj.last.pos), rot: rot.unwrap_or(obj.last.rot), scale: scale.unwrap_or(obj.last.scale) };
+            if advance_sequence(&mut obj.freshness.newest_pose, sequence) {
+                if obj.history.back().is_some_and(|(t, _)| tick < *t) {
+                    // A newer transmission moved the simulation clock backwards.
+                    obj.history.clear();
+                }
                 if obj.history.back().is_some_and(|(t, _)| *t == tick) {
                     obj.history.pop_back();
                 }
-                obj.history.push_back((tick, pose));
-                while obj.history.len() > HISTORY {
+                obj.history.push_back((tick, obj.last));
+                if obj.history.len() > HISTORY {
                     obj.history.pop_front();
                 }
+            } else if let Some((_, pose)) = obj.history.back_mut() {
+                // Merge a late group's values into the newest pose without rewinding the interpolation clock.
+                *pose = obj.last;
             }
         }
-        if let Some(m) = fields {
+        if let Some(m) = fields
+            && advance_sequence(&mut obj.freshness.fields, sequence)
+        {
             let ud = lua.create_userdata(Obj(obj.oid))?;
             for (k, v) in m {
                 let v = decode_field(lua, &v)?;
@@ -734,60 +806,49 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
     if rep.last_own_send.is_some_and(|t| now.duration_since(t).as_secs_f64() < 1.0 / rep.send_rate.max(0.5)) {
         return Ok(());
     }
-    let owned: Vec<(u16, ObjectId)> = rep.received.iter().filter(|(_, r)| r.owned).map(|(i, r)| (*i, r.oid)).collect();
+    let owned: Vec<_> = rep.received.iter().filter(|(_, r)| r.owned).collect();
     if owned.is_empty() {
         return Ok(());
     }
     rep.last_own_send = Some(now);
-    let mut m = state_header(net.tick());
-    m[0] = OWNED_TAG;
+    let tick = net.tick();
+    let sequence = rep.next_sequence;
+    rep.next_sequence = rep.next_sequence.wrapping_add(1);
+    let mut m = state_header(OWNED_TAG, tick, sequence);
+    let mut messages = Vec::new();
     let mut count = 0u16;
     with(lua, |w| {
-        for (index, oid) in &owned {
-            let Some(o) = w.scene.get(*oid) else { continue };
-            m.extend_from_slice(&index.to_le_bytes());
-            m.push(POS | ROT);
-            for v in mm(o.transform.position) {
-                m.extend_from_slice(&v.to_le_bytes());
+        for (&index, replica) in owned {
+            let Some(o) = w.scene.get(replica.oid) else { continue };
+            if m.len() + 27 > STATE_BYTES {
+                finish_state(&mut m, count);
+                messages.push(std::mem::replace(&mut m, state_header(OWNED_TAG, tick, sequence)));
+                count = 0;
             }
-            for v in quat16(o.transform.rotation) {
-                m.extend_from_slice(&v.to_le_bytes());
-            }
+            encode_entry_header(&mut m, index, replica.incarnation, POS | ROT);
+            encode_transform(&mut m, POS | ROT, mm(o.transform.position), quat16(o.transform.rotation), Vec3::ONE);
             count += 1;
         }
         Ok(())
     })?;
-    finish_state(&mut m, count);
-    net.send_raw(spark_net::HOST, &m, spark_net::Channel::Sequenced).map_err(|e| rt(format!("net: {e}")))
+    if count > 0 {
+        finish_state(&mut m, count);
+        messages.push(m);
+    }
+    for message in messages {
+        net.send_raw(spark_net::HOST, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))?;
+    }
+    Ok(())
 }
 
 /// Host: the moves of an owner. Objects it does not own are ignored; `validate` may refuse a move, and the owner then
 /// gets a correction (the host's pose).
 pub(crate) fn host_owned(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net, from: u32, bytes: &[u8]) -> LuaResult<()> {
-    let mut r = Reader(bytes);
-    if r.take::<1>() != Some([OWNED_TAG]) {
-        return Ok(());
-    }
-    let (Some(_tick), Some(count)) = (r.take::<8>(), r.take::<2>().map(u16::from_le_bytes)) else { return Ok(()) };
-    for _ in 0..count.min(4096) {
-        let (Some(index), Some([mask])) = (r.take::<2>().map(u16::from_le_bytes), r.take::<1>()) else { return Ok(()) };
-        if mask != POS | ROT {
-            return Ok(());
-        }
-        let mut p = [0i32; 3];
-        for v in &mut p {
-            let Some(b) = r.take::<4>() else { return Ok(()) };
-            *v = i32::from_le_bytes(b);
-        }
-        let mut q = [0f32; 4];
-        for v in &mut q {
-            let Some(b) = r.take::<2>() else { return Ok(()) };
-            *v = f32::from(i16::from_le_bytes(b)) / 32767.0;
-        }
-        let Some(s) = rep.sent.iter().find(|s| s.index == index && s.owner == from) else { continue };
-        let pos = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 1000.0;
-        let rot = Quat::from_array(q).normalize();
-        if !pos.is_finite() || !rot.is_finite() {
+    let Some(StateChunk { tag: OWNED_TAG, sequence, entries, .. }) = read_state(bytes) else { return Ok(()) };
+    for StateEntry { index, incarnation, pos, rot, .. } in entries {
+        let (Some(pos), Some(rot)) = (pos, rot) else { continue };
+        let Some(s) = rep.sent.iter_mut().find(|s| s.index == index && s.incarnation == incarnation && s.owner == from) else { continue };
+        if !advance_sequence(&mut s.last_owned_sequence, sequence) {
             continue;
         }
         let ok = match &s.validate {
@@ -835,11 +896,10 @@ pub(crate) fn correct(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net
     else {
         return Ok(());
     };
-    let s = &mut rep.sent[i];
-    (s.pos, s.rot, s.scale) = (pos, rot, scale);
-    let mut m = state_header(net.tick());
-    m[0] = CORRECTION_TAG;
-    m.extend(encode_entry(s, POS | ROT | SCALE));
+    let s = &rep.sent[i];
+    let mut m = state_header(CORRECTION_TAG, net.tick(), 0);
+    encode_entry_header(&mut m, s.index, s.incarnation, POS | ROT | SCALE);
+    encode_transform(&mut m, POS | ROT | SCALE, pos, rot, scale);
     finish_state(&mut m, 1);
     net.send_raw(owner, &m, spark_net::Channel::Reliable).map_err(|e| rt(format!("net: {e}")))
 }
@@ -1046,13 +1106,15 @@ mod tests {
     }
 
     /// The wire keeps positions to a millimetre and rotations to about 1/30000; an entry of a moving object without
-    /// fields is 15 bytes.
+    /// fields is 19 bytes.
     #[test]
     fn entries_are_small_and_precise() {
         let s = Sent {
             node: NodeId::new("a").unwrap(),
             oid: ObjectId::from_bits(0),
             index: 7,
+            incarnation: 2,
+            last_owned_sequence: None,
             sync: Vec::new(),
             owner: spark_net::HOST,
             validate: None,
@@ -1062,15 +1124,25 @@ mod tests {
             scale: Vec3::splat(2.0),
             fields: br#"{"hp":3}"#.to_vec(),
         };
-        assert_eq!(encode_entry(&s, POS).len(), 15);
-        let mut m = state_header(42.0);
+        assert_eq!(encode_entry(&s, POS).len(), 19);
+        let mut m = state_header(STATE_TAG, 42.0, 0);
         m.extend(encode_entry(&s, ALL));
         finish_state(&mut m, 1);
         let mut rep = Replication::new();
-        rep.received.insert(7, Received { oid: ObjectId::from_bits(0), history: VecDeque::new(), last: pose(0.0), owned: false });
+        rep.received.insert(
+            7,
+            Received {
+                oid: ObjectId::from_bits(0),
+                incarnation: 2,
+                history: VecDeque::new(),
+                last: pose(0.0),
+                freshness: Freshness::default(),
+                owned: false,
+            },
+        );
         let lua = Lua::new();
         // Fields need a world; check the transform part only.
-        let mut no_fields = state_header(42.0);
+        let mut no_fields = state_header(STATE_TAG, 42.0, 0);
         no_fields.extend(encode_entry(&s, POS | ROT | SCALE));
         finish_state(&mut no_fields, 1);
         client_states(&lua, &mut rep, &no_fields).unwrap();
@@ -1085,7 +1157,7 @@ mod tests {
         client_states(&lua, &mut rep, &[]).unwrap();
 
         // A valid first entry in a truncated chunk must not touch the object.
-        let mut partial = state_header(43.0);
+        let mut partial = state_header(STATE_TAG, 43.0, 1);
         partial.extend(encode_entry(&s, POS));
         finish_state(&mut partial, 2);
         client_states(&lua, &mut rep, &partial).unwrap();
@@ -1095,8 +1167,8 @@ mod tests {
     #[test]
     fn invalid_state_entries_are_rejected() {
         let chunk = |mask, data: &[u8]| {
-            let mut chunk = state_header(42.0);
-            chunk.extend([7, 0, mask]);
+            let mut chunk = state_header(STATE_TAG, 42.0, 0);
+            chunk.extend([7, 0, 2, 0, 0, 0, mask]);
             chunk.extend(data);
             finish_state(&mut chunk, 1);
             chunk
@@ -1113,5 +1185,124 @@ mod tests {
         let mut bad_tick = chunk(POS, &[0; 12]);
         bad_tick[1..9].copy_from_slice(&f64::NAN.to_le_bytes());
         assert!(read_state(&bad_tick).is_none());
+    }
+
+    #[test]
+    fn reordered_chunks_merge_by_replica_and_field_across_wrap() {
+        let lua = Lua::new();
+        let mut rep = Replication::new();
+        let deliver = |rep: &mut Replication, index: u16, incarnation: u32, sequence, tick, mask, data: &[u8]| {
+            let mut chunk = state_header(STATE_TAG, tick, sequence);
+            chunk.extend(index.to_le_bytes());
+            chunk.extend(incarnation.to_le_bytes());
+            chunk.push(mask);
+            chunk.extend(data);
+            finish_state(&mut chunk, 1);
+            client_states(&lua, rep, &chunk).unwrap();
+        };
+        let position = |x: i32| [x, 0, 0].into_iter().flat_map(i32::to_le_bytes).collect::<Vec<_>>();
+        let replica = |incarnation| Received {
+            oid: ObjectId::from_bits(0),
+            incarnation,
+            history: VecDeque::new(),
+            last: pose(0.0),
+            freshness: Freshness::default(),
+            owned: false,
+        };
+        deliver(&mut rep, 7, 2, 0, 42.0, POS, &position(1000));
+        rep.received.insert(7, replica(2));
+        rep.received.insert(8, replica(3));
+        assert!(rep.received[&7].history.is_empty());
+
+        deliver(&mut rep, 7, 2, 0, 42.0, POS, &position(2000));
+        deliver(&mut rep, 8, 3, u32::MAX, 42.0, POS, &position(1000));
+        deliver(&mut rep, 7, 2, u32::MAX, 42.0, POS, &position(1000));
+        let scale = 2.0_f32.to_le_bytes().repeat(3);
+        deliver(&mut rep, 7, 2, u32::MAX, 41.0, SCALE, &scale);
+        assert_eq!(rep.received[&8].last.pos.x, 1.0);
+        assert_eq!(rep.received[&7].history[0].0, 42.0);
+        assert_eq!(rep.received[&7].history[0].1.pos.x, 2.0);
+        assert_eq!(rep.received[&7].history[0].1.scale, Vec3::splat(2.0));
+
+        // Same simulation tick after a pause, then a tick reset.
+        deliver(&mut rep, 7, 2, 1, 42.0, POS, &position(3000));
+        assert_eq!(rep.received[&7].history.len(), 1);
+        assert_eq!(rep.received[&7].history[0].1.pos.x, 3.0);
+        deliver(&mut rep, 7, 2, 2, 0.0, POS, &position(4000));
+        assert_eq!(rep.received[&7].history[0].0, 0.0);
+        assert_eq!(rep.received[&7].history[0].1.pos.x, 4.0);
+
+        rep.received.insert(7, replica(4));
+        deliver(&mut rep, 7, 2, 2, 42.0, POS, &position(4000));
+        assert!(rep.received[&7].history.is_empty());
+        deliver(&mut rep, 7, 4, 3, 0.0, POS, &position(5000));
+        assert_eq!(rep.received[&7].last.pos.x, 5.0);
+        assert!(!advance_sequence(&mut Some(0), 1 << 31));
+    }
+
+    #[test]
+    fn fragmented_states_converge_over_conditioned_udp() {
+        use spark_net::udp::{SERVER, Udp};
+
+        let link = spark_net::LinkConditioner {
+            latency: Duration::from_millis(20),
+            jitter: Duration::from_millis(20),
+            loss: 0.06,
+            duplicate: 0.1,
+            seed: 351,
+        };
+        let socket = Udp::host("127.0.0.1:0", 2).unwrap().with_conditioner(link);
+        let addr = socket.local_addr().unwrap();
+        let cfg = spark_net::HostConfig { port: 0, max_players: 2, public: false, game: "replication".into(), password: None };
+        let mut host = spark_net::Net::host_on(Box::new(socket), cfg, addr.port()).unwrap();
+        let socket = Udp::connect(&addr.to_string()).unwrap().with_conditioner(spark_net::LinkConditioner { seed: 352, ..link });
+        let mut client = spark_net::Net::join_on(Box::new(socket), SERVER, "replication", None, addr.port(), None);
+        let lua_with_world = || {
+            let lua = Lua::new();
+            lua.set_app_data(Shared(Default::default()));
+            lua
+        };
+        let (host_lua, client_lua) = (lua_with_world(), lua_with_world());
+        let (mut sent, mut received) = (Replication::new(), Replication::new());
+        sent.bandwidth = 512.0 * 1024.0;
+        let ids = (0..2).map(|_| with(&host_lua, |w| Ok(w.spawn_empty())).unwrap()).collect::<Vec<_>>();
+        for &id in &ids {
+            let opts = Options { sync: vec!["name".into()], owner: spark_net::HOST, validate: None, always: false };
+            replicate(&host_lua, &mut sent, &mut host, &Obj(id), opts).unwrap();
+        }
+        let start = Instant::now();
+        let wanted = ["a".repeat(8500), "b".repeat(8500)];
+        let mut changed = false;
+        loop {
+            host.poll();
+            host_frame(&host_lua, &mut sent, &mut host).unwrap();
+            for event in client.poll() {
+                match event {
+                    spark_net::Event::Message { name, data, .. } => {
+                        client_message(&client_lua, &mut received, &name, &data, client.id()).unwrap();
+                    }
+                    spark_net::Event::Raw { bytes, channel, .. } => {
+                        assert_eq!(channel, spark_net::Channel::Unreliable);
+                        client_states(&client_lua, &mut received, &bytes).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            if !changed && received.len() == 2 {
+                with(&host_lua, |w| {
+                    for (&id, name) in ids.iter().zip(&wanted) {
+                        w.scene[id].name.clone_from(name);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                changed = true;
+            }
+            if with(&client_lua, |w| Ok(wanted.iter().all(|name| w.scene.find(name).is_some()))).unwrap() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "replicas did not converge");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 }

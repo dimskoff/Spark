@@ -21,6 +21,10 @@ impl Run {
 
     /// A game with more files next to main.luau.
     fn new_with(title: &str, main: &str, files: &[(&str, &str)]) -> Self {
+        Self::start(title, main, files, None)
+    }
+
+    fn start(title: &str, main: &str, files: &[(&str, &str)], lab: Option<spark_script::NetLab>) -> Self {
         let dir =
             std::env::temp_dir().join(format!("spark-net-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).unwrap();
@@ -30,6 +34,9 @@ impl Run {
             std::fs::write(dir.join(name), text).unwrap();
         }
         let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false).timeout(Some(Duration::from_secs(10)));
+        if let Some(lab) = lab {
+            game = game.net_lab(lab);
+        }
         let mut world = World::new();
         game.start(&mut world);
         assert!(game.error().is_none(), "{:?}", game.error());
@@ -286,6 +293,43 @@ end
     let per_second = bytes as f64 / start.elapsed().as_secs_f64();
     eprintln!("100 moving objects: {per_second:.0} bytes/s to the client");
     assert!(per_second < 64.0 * 1024.0, "{per_second:.0} bytes/s");
+}
+
+#[test]
+fn conditioned_replication_moves_and_converges_for_every_object() {
+    let lab = spark_script::NetLab::new(spark_script::LinkConditioner {
+        latency: Duration::from_millis(55),
+        jitter: Duration::from_millis(50),
+        loss: 0.15,
+        duplicate: 0.1,
+        seed: 493,
+    });
+    let mut host = Run::start(
+        "Conditioned replication",
+        r#"
+net.host({ port = 7777 })
+net.bandwidth = 8192
+local objects = {}
+for i = 1, 100 do
+    local obj = spawn(Mesh.cube(), "red", { name = "object" .. i })
+    net.replicate(obj)
+    objects[i] = obj
+end
+local moving = true
+local distance = 0
+function update(dt)
+    if input.pressed("m") then moving = false end
+    if moving then distance += dt end
+    for i, obj in objects do obj.position = vec3(i, if moving then distance else -i, 0) end
+end
+"#,
+        &[],
+        Some(lab.clone()),
+    );
+    let mut client = Run::start("Conditioned replication", "net.join('127.0.0.1:7777')", &[], Some(lab));
+    until(&mut host, &mut client, |_, c| (1..=100).all(|i| y_of(c, &format!("object{i}")) > 0.0));
+    host.world.input.key_event(spark_core::Key::M, true);
+    until(&mut host, &mut client, |_, c| (1..=100).all(|i| (y_of(c, &format!("object{i}")) + i as f32).abs() < 0.01));
 }
 
 fn y_of(run: &Run, name: &str) -> f32 {
