@@ -13,7 +13,7 @@ core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by
 
 | ID | Severity | Evidence | Defect and acceptance test |
 |---|---|---|---|
-| NET-03 | Medium | implementation in progress | Independent chunks, per-group sequencing and incarnations are implemented. Windows tests cover owner corrections, session replacement, reconnect, and 100 moving objects on conditioned loopback and UDP. Each of the seven ADR 0010 acceptance items now has a test on Windows (loopback conditioner and UDP); NET-03 stays open until the Linux/macOS runs and a soak run with combined loss, reordering and reconnect. |
+| NET-03 | Medium | implementation in progress | Independent chunks, per-group sequencing and incarnations are implemented. Windows tests cover owner corrections, session replacement, reconnect, and 100 moving objects on conditioned loopback and UDP. Each of the seven ADR 0010 acceptance items now has a test on Windows (loopback conditioner and UDP); NET-03 stays open until the Linux/macOS runs (the Windows soak with loss, reordering and a cut link passes). |
 | PKG-01 | High | simulated interrupted commit and process-kill recovery pass on Windows | Add, remove and install restore journaled transactions using OS locking. Legacy stale markers need manual verification; power-loss durability remains open. |
 | MCP-01 | Medium | verified | Earlier tasklist access denial was not reproduced in the focused Windows rerun at 3e0ec10; the MCP child process shutdown test passed. |
 

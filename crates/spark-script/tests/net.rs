@@ -480,6 +480,50 @@ end
     until(&mut host, &mut client, |_, c| (1..=100).all(|i| (y_of(c, &format!("object{i}")) + i as f32).abs() < 0.01));
 }
 
+/// ADR 0010 soak: loss, duplication and jitter together with a link cut while 100 objects are moving; after traffic
+/// settles every replica converges to the final host state.
+#[test]
+fn replication_survives_loss_reordering_and_a_cut_link_together() {
+    let lab = spark_script::NetLab::new(spark_script::LinkConditioner {
+        latency: Duration::from_millis(40),
+        jitter: Duration::from_millis(60),
+        loss: 0.2,
+        duplicate: 0.15,
+        seed: 20_261_205,
+    });
+    let mut host = Run::start(
+        "Soak replication",
+        r#"
+net.host({ port = 7777 })
+net.bandwidth = 8192
+local objects = {}
+for i = 1, 100 do
+    local obj = spawn(Mesh.cube(), "red", { name = "soak" .. i })
+    net.replicate(obj)
+    objects[i] = obj
+end
+local moving = true
+local distance = 0
+function update(dt)
+    if input.pressed("m") then moving = false end
+    if moving then distance += dt end
+    for i, obj in objects do obj.position = vec3(i, if moving then distance else -i, 0) end
+end
+"#,
+        &[],
+        Some(lab.clone()),
+    );
+    let mut client = Run::start("Soak replication", "net.join('127.0.0.1:7777')\nnet.interpolation = 0", &[], Some(lab.clone()));
+    until(&mut host, &mut client, |_, c| (1..=100).all(|i| y_of(c, &format!("soak{i}")) > 0.0));
+    lab.loopback().cut(1, 2, "timeout");
+    for _ in 0..120 {
+        host.frame();
+        client.frame();
+    }
+    host.world.input.key_event(spark_core::Key::M, true);
+    until(&mut host, &mut client, |_, c| (1..=100).all(|i| (y_of(c, &format!("soak{i}")) + i as f32).abs() < 0.01));
+}
+
 fn y_of(run: &Run, name: &str) -> f32 {
     run.world.scene.find(name).map(|id| run.world.scene[id].transform.position.y).unwrap_or(f32::NAN)
 }
