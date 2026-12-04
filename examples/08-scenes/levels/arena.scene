@@ -1,6 +1,6 @@
 # Arena: the level of the scenes example
 [scene]
-format_version = 1
+format_version = 2
 
 [environment]
 ambient = "#59616f"

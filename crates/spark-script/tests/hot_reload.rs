@@ -262,3 +262,30 @@ fn a_misspelled_on_reload_in_an_object_script_is_reported() {
     assert_eq!(f.len(), 1, "{f:?}");
     assert!(f[0].message.contains("'on_relaod'") && f[0].message.contains("did you mean 'on_reload'?"), "{}", f[0].message);
 }
+
+const HANDLE: &str = "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"grip\"\nname = \"Grip\"\n\n[[node]]\nid = \"knob\"\nparent = \"grip\"\nname = \"Knob\"\n";
+const DOOR: &str = "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n\n[[node]]\nid = \"handle\"\nparent = \"root\"\nprefab = \"prefabs/handle.prefab\"\n";
+const HALL_MAIN: &str = "function start() spawn(\"prefabs/door.prefab\", { position = vec3(3, 0, 0) }) end\n";
+
+/// A prefab file that a nested instance comes from changes while the game runs: the instance is rebuilt in place, the
+/// game does not restart and what the game changed stays.
+#[test]
+fn a_nested_prefab_change_rebuilds_the_instances_that_use_it() {
+    let mut r = Run::new(&[("main.luau", HALL_MAIN), ("prefabs/door.prefab", DOOR), ("prefabs/handle.prefab", HANDLE)]);
+    r.frames(3);
+    assert!(r.world.scene.find("Knob").is_some());
+    assert_eq!(r.x("Door"), 3.0);
+    let epoch = r.world.resets();
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(r.dir.join("prefabs/handle.prefab"), HANDLE.replace("Knob", "Bolt")).unwrap();
+    let t = Instant::now();
+    while r.world.scene.find("Bolt").is_none() {
+        assert!(t.elapsed() < Duration::from_secs(5), "the change was not noticed");
+        r.frames(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(r.world.resets(), epoch, "no restart");
+    assert!(r.world.scene.find("Knob").is_none());
+    assert_eq!(r.world.scene.len(), 3);
+    assert_eq!(r.x("Door"), 3.0, "the instance stays where the game put it");
+}

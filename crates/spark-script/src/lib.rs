@@ -524,6 +524,8 @@ impl ScriptGame {
             self.reload_modules(world, changed);
             return;
         }
+        // Prefab files (a nested prefab is one): the live instances that use a changed one are rebuilt in place.
+        self.run(world, scene_api::reload_prefabs);
         let files: Vec<(PathBuf, spark_core::ShaderId)> = world.assets.shader_files().map(|(p, id)| (p.to_path_buf(), id)).collect();
         for (path, id) in files {
             let m = modified(&path);

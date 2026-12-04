@@ -1123,7 +1123,7 @@ mod tests {
         }
     }
 
-    const DOOR: &str = "[prefab]\nformat_version = 1\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n\n[[node]]\nid = \"leaf\"\nparent = \"root\"\nname = \"Leaf\"\n\n[node.mesh]\nprimitive = \"box\"\nsize = [1, 2, 0.1]\n\n[node.material]\ncolor = \"#a67c52\"\n";
+    const DOOR: &str = "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n\n[[node]]\nid = \"leaf\"\nparent = \"root\"\nname = \"Leaf\"\n\n[node.mesh]\nprimitive = \"box\"\nsize = [1, 2, 0.1]\n\n[node.material]\ncolor = \"#a67c52\"\n";
 
     fn names(doc: &SceneDocument) -> String {
         fn walk(doc: &SceneDocument, id: &NodeId, out: &mut Vec<String>) {
@@ -1171,7 +1171,7 @@ mod tests {
         doc.save().unwrap();
         assert!(!doc.is_dirty());
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("[scene]\nformat_version = 1\n"), "{text}");
+        assert!(text.starts_with("[scene]\nformat_version = 2\n"), "{text}");
         assert!(text.contains("name = \"Crate\"") && text.contains("color = \"#ff0000\"") && text.contains("intensity = 2.0"), "{text}");
 
         let mut again = SceneDocument::open(&game.0, &path).unwrap();
@@ -1374,7 +1374,7 @@ mod tests {
     fn a_prefab_file_is_edited_like_a_scene_and_keeps_its_header() {
         let text = format!(
             "# The door of every level\n{}",
-            DOOR.replace("[prefab]\nformat_version = 1\n", "[prefab]\nformat_version = 1\nname = \"Door\"\n")
+            DOOR.replace("[prefab]\nformat_version = 2\n", "[prefab]\nformat_version = 2\nname = \"Door\"\n")
         );
         let game = Game::new(&[("prefabs/door.prefab", &text)]);
         let path = game.path("prefabs/door.prefab");
@@ -1386,7 +1386,7 @@ mod tests {
         doc.save().unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(
-            saved.starts_with("# The door of every level\n[prefab]\nformat_version = 1\nname = \"Door\"\n")
+            saved.starts_with("# The door of every level\n[prefab]\nformat_version = 2\nname = \"Door\"\n")
                 && saved.contains("[node.light]"),
             "{saved}"
         );
@@ -1398,7 +1398,7 @@ mod tests {
 
     #[test]
     fn a_file_with_a_mistake_reports_the_line() {
-        let game = Game::new(&[("bad.scene", "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a\"\n\n[node.bodyy]\nmass = 1.0\n")]);
+        let game = Game::new(&[("bad.scene", "[scene]\nformat_version = 2\n\n[[node]]\nid = \"a\"\n\n[node.bodyy]\nmass = 1.0\n")]);
         let e = SceneDocument::open(&game.0, &game.path("bad.scene")).err().unwrap();
         assert!(e.contains("bad.scene") && e.contains("line 7") && e.contains("body"), "{e}");
         assert!(SceneDocument::open(&game.0, &game.path("missing.scene")).is_err());

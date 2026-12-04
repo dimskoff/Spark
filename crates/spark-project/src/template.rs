@@ -400,7 +400,7 @@ return Spinner
 
 const MAIN_SCENE_FILE: &str = r##"# The first level. Edit it in Spark Editor (spark editor .) or as text; `spark check .` validates it.
 [scene]
-format_version = 1
+format_version = 2
 
 [environment]
 ambient = "#4a5068"

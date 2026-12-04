@@ -120,8 +120,9 @@ pub struct FileNode {
     /// components and `overrides` are what differs from the prefab; after expanding (`spark_scene::expand`) it is the
     /// root of the instance with everything applied, and its [`FileNode::member`] is set.
     pub prefab: Option<String>,
-    /// A child added in a scene that attaches inside a prefab instance: `parent` is the instance and this is the id of
-    /// the node of the prefab (`parent = "door1/leaf"` in the file). `None` = attaches to `parent` itself.
+    /// A child added in a scene that attaches inside a prefab instance: `parent` is the instance and this is the key of
+    /// the node of the prefab (`parent = "door1/leaf"` in the file; a path of ids through nested instances,
+    /// `"door1/handle/knob"`, for a node of a nested prefab, see [`NodeId::path`]). `None` = attaches to `parent` itself.
     pub parent_in: Option<NodeId>,
     /// Set on the nodes of an expanded prefab instance (and by [`capture`] on the live ones): which instance and which
     /// node of the prefab this is. Never written to a file.
@@ -132,7 +133,8 @@ pub struct FileNode {
     /// complete values (every field there), in canonical order ([`component_rank`]). The mesh is a recipe:
     /// a [`MeshSource`] value that may carry a `lod` list (see [`mesh_to_value`]).
     pub components: Vec<(String, Value)>,
-    /// Prefab overrides: `"<node in the prefab>/<component>.<field>"` -> value in the same form as the component's
+    /// Prefab overrides: `"<node in the prefab>/<component>.<field>"` (the node is an id of the prefab, or a path of
+    /// ids through nested instances: `"handle/knob/material.color"`) -> value in the same form as the component's
     /// fields (a color is a `Color`, a rotation is in degrees, ...), or `"<node>/<component>"` -> the whole component.
     /// `<component>` may be `node` for the `name` and `visible` of a prefab node. Applied by `spark_scene::expand`.
     pub overrides: Vec<(String, Value)>,
@@ -143,7 +145,8 @@ pub struct FileNode {
 pub struct PrefabMember {
     /// Id (in the document or the world) of the instance's root node.
     pub instance: NodeId,
-    /// Id of the node inside the prefab file.
+    /// Key of the node inside the prefab: its id in the prefab file, or for a node that belongs to a nested instance the
+    /// path of ids through the instances (`"handle/knob"`, see [`NodeId::path`]). The prefab's root is its own id.
     pub node: NodeId,
 }
 
@@ -728,6 +731,19 @@ pub fn instantiate(doc: &SceneFile, world: &mut World) -> Result<Instantiated, I
 /// same all-or-nothing step: when the document cannot be instantiated the old objects are still there. The ids of the
 /// deleted nodes are free for the document to use.
 pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[NodeId]) -> Result<Instantiated, InstantiateError> {
+    instantiate_replacing_at(doc, world, replace, None, None)
+}
+
+/// [`instantiate_replacing`] that puts the roots of `doc` under `parent` (a node of the world; `None` = the scene's
+/// roots) starting at position `first_index` among its children (`None` = at the end). This is how a reloaded prefab instance
+/// takes the place of the old one.
+pub fn instantiate_replacing_at(
+    doc: &SceneFile,
+    world: &mut World,
+    replace: &[NodeId],
+    parent: Option<&NodeId>,
+    first_index: Option<usize>,
+) -> Result<Instantiated, InstantiateError> {
     if let Some(issue) = doc.check_structure().into_iter().next() {
         return Err(InstantiateError::Structure(issue.error));
     }
@@ -775,7 +791,11 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
     root_docs.reverse();
     let root_ids: Vec<NodeId> = root_docs.iter().filter_map(|d| d.id.clone()).collect();
     let mut steps: Vec<Command> = replace.iter().map(|n| Command::Delete { node: n.clone() }).collect();
-    steps.extend(root_docs.into_iter().map(|d| Command::Spawn { subtree: SceneDoc::new(d), parent: None, index: None }));
+    steps.extend(root_docs.into_iter().enumerate().map(|(k, d)| Command::Spawn {
+        subtree: SceneDoc::new(d),
+        parent: parent.cloned(),
+        index: first_index.map(|i| i + k),
+    }));
     let applied = world.apply(&Command::Batch(steps)).map_err(InstantiateError::Spawn)?;
     if doc.kind == FileKind::Scene {
         doc.environment.apply_to(&mut world.scene);

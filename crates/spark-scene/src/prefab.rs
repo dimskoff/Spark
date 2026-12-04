@@ -1,37 +1,55 @@
-//! Prefab instances (ADR 0003, rule 7): [`expand`] a scene so that every instance becomes the nodes of its prefab with
-//! the overrides applied, and [`collapse`] a captured world back, writing only what differs from a fresh instance.
+//! Prefab instances (ADR 0003, rule 7 and the section on format v2): [`expand`] a scene so that every instance becomes
+//! the nodes of its prefab with the overrides applied, and [`collapse`] a captured world back, writing only what differs
+//! from a fresh instance.
 //!
 //! In a file an instance is one node, `prefab = "prefabs/door.prefab"`:
 //!
 //! - the components written on the instance node replace the ones of the prefab's root (a whole component each);
 //! - `[node.overrides]` changes the nodes of the prefab, keys `"<node id in the prefab>/<component>.<field>"`
 //!   (`"leaf/material.color" = "#8a3b2f"`); `"<node>/<component>"` replaces or adds a whole component, `<component>` may be
-//!   `node` for the `name` and `visible` of a prefab node;
+//!   `node` for the `name`, `visible` and `tags` of a prefab node;
 //! - children added in the scene use `parent = "<instance id>"`, or `"<instance id>/<node id>"` to attach inside it.
 //!
-//! v1 has property overrides and added children only. A prefab with an instance inside it (nesting) is an error, and
-//! so is anything that would remove or reparent a prefab node when saving: those are reported as warnings by
-//! [`collapse`] and the prefab's version stays.
+//! Since format v2 a prefab may contain instances of other prefabs (nested prefabs), to any depth. A node inside a
+//! nested instance is addressed by the **path of node ids through the instances**: when the prefab `door.prefab` has an
+//! instance node `handle` of `handle.prefab`, which has a node `knob`, a scene overrides it with
+//! `"handle/knob/material.color"` and attaches a child to it with `parent = "door1/handle/knob"`. The instance node
+//! `handle` itself is the root of the nested prefab (`"handle/transform.position"`). Inside the prefab `door.prefab`
+//! the instance node `handle` has its own components and `[node.overrides]` for `handle.prefab`, exactly like an
+//! instance in a scene (`"knob/material.color"`).
 //!
-//! There is no override bookkeeping: [`collapse`] diffs the live nodes against the prefab, so a value set back to the
-//! prefab's value disappears from the file.
+//! A prefab that contains itself, directly or through other prefabs, is an error that shows the chain; so is a chain of
+//! instances nested more than [`MAX_DEPTH`] levels or an expansion of more than [`MAX_EXPANDED_NODES`] nodes.
+//!
+//! There is no override bookkeeping: [`collapse`] diffs the live nodes against the (fully expanded) prefab, so a value
+//! set back to the prefab's value disappears from the file. Changes that a file cannot hold (removing or reparenting a
+//! prefab node, removing a component) are reported as warnings by [`collapse`] and the prefab's version stays.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::SystemTime;
 
-use spark_core::doc::{FileKind, FileNode, PrefabMember, RESERVED_COMPONENTS, SceneFile, asset_path, mesh_from_value, normalize_component};
+use spark_core::doc::{
+    FileKind, FileNode, MAX_DEPTH, PrefabMember, RESERVED_COMPONENTS, SceneFile, asset_path, mesh_from_value, normalize_component,
+};
 use spark_core::registry::registry;
 use spark_core::{MeshSource, NodeId};
 use spark_reflect::{FieldFlags, Value};
 
 use crate::read::parse;
 
+/// Most nodes one [`expand`] may produce (a prefab that instances prefabs that instance prefabs multiplies quickly:
+/// ten levels of ten instances is ten billion nodes).
+pub const MAX_EXPANDED_NODES: usize = 200_000;
+
 // ---------------------------------------------------------------------------------------------------------
 // Override keys
 
-/// `"leaf/material.color"` taken apart.
+/// `"leaf/material.color"` or `"handle/knob/material.color"` taken apart.
 pub(crate) struct OverrideKey<'a> {
+    /// The node: an id of the prefab, or a path of ids through nested instances (`handle/knob`).
     pub node: &'a str,
     pub component: &'a str,
     pub field: Option<&'a str>,
@@ -39,7 +57,7 @@ pub(crate) struct OverrideKey<'a> {
 
 /// What an override's component name is.
 pub(crate) enum Target {
-    /// `node`: the `name` and `visible` of a prefab node.
+    /// `node`: the `name`, `visible` and `tags` of a prefab node.
     Node,
     /// A registry component.
     Registry,
@@ -49,9 +67,9 @@ pub(crate) enum Target {
 }
 
 pub(crate) fn split_override_key(k: &str) -> Result<OverrideKey<'_>, String> {
-    let shape = "\"<node id in the prefab>/<component>.<field>\", e.g. \"leaf/material.color\"";
-    let (node, rest) = k.split_once('/').ok_or_else(|| format!("the override key `{k}` must look like {shape}"))?;
-    NodeId::new(node).map_err(|e| format!("the override key `{k}`: {e}"))?;
+    let shape = "\"<node id in the prefab>/<component>.<field>\", e.g. \"leaf/material.color\" (a node of a nested prefab: \"<instance id>/<node id>/<component>.<field>\")";
+    let (node, rest) = k.rsplit_once('/').ok_or_else(|| format!("the override key `{k}` must look like {shape}"))?;
+    NodeId::path(node).map_err(|e| format!("the override key `{k}`: {e}"))?;
     let (component, field) = match rest.split_once('.') {
         Some((c, f)) => (c, Some(f)),
         None => (rest, None),
@@ -82,19 +100,60 @@ pub(crate) fn override_target(k: &OverrideKey<'_>) -> Target {
 // ---------------------------------------------------------------------------------------------------------
 // Errors and prefab files
 
+/// One step of the chain of instances that leads to a problem: the instance node `node`, written in `file`, stands for
+/// the prefab `prefab`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainLink {
+    /// The file the instance node is written in (`""` = the file that was expanded, whose name was not given).
+    pub file: String,
+    pub node: NodeId,
+    /// The prefab the node instances (`""` when the step is not an instance).
+    pub prefab: String,
+}
+
 /// A prefab could not be used. The message names the prefab file and, where there is one, the instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrefabError {
-    /// The instance node of the scene (or the node of the prefab) the problem is about.
+    /// The instance node (written in `file`) the problem is about.
     pub node: Option<NodeId>,
     /// The prefab file as written in the scene.
     pub prefab: Option<String>,
     pub message: String,
+    /// The file to open to fix it: the file that holds the instance node, or the prefab itself when its own text is
+    /// wrong (then `line` says where). `None` = the file that was expanded, whose name was not given.
+    pub file: Option<String>,
+    /// The line in `file`, when the problem is a syntax or value error of a prefab file that was read.
+    pub line: Option<usize>,
+    /// The override key the problem is about (`"handle/knob/material.color"`), when it is one.
+    pub key: Option<String>,
+    /// The instances that lead to it, outermost first: scene -> prefab -> nested prefab.
+    pub chain: Vec<ChainLink>,
 }
 
 impl PrefabError {
     fn new(node: Option<&NodeId>, prefab: Option<&str>, message: impl Into<String>) -> Self {
-        Self { node: node.cloned(), prefab: prefab.map(str::to_string), message: message.into() }
+        Self {
+            node: node.cloned(),
+            prefab: prefab.map(str::to_string),
+            message: message.into(),
+            file: None,
+            line: None,
+            key: None,
+            chain: Vec::new(),
+        }
+    }
+
+    /// `levels/a.scene node 'door1' -> prefabs/door.prefab node 'handle' -> prefabs/handle.prefab`.
+    pub fn chain_text(&self) -> String {
+        let mut parts: Vec<String> = self
+            .chain
+            .iter()
+            .map(|l| if l.file.is_empty() { format!("node '{}'", l.node) } else { format!("{} node '{}'", l.file, l.node) })
+            .collect();
+        if let Some(last) = self.chain.last().filter(|l| !l.prefab.is_empty()) {
+            parts.push(last.prefab.clone());
+        }
+        parts.join(" -> ")
     }
 }
 
@@ -106,7 +165,11 @@ impl fmt::Display for PrefabError {
         if let Some(p) = &self.prefab {
             write!(f, "prefab '{p}': ")?;
         }
-        f.write_str(&self.message)
+        f.write_str(&self.message)?;
+        if self.chain.len() > 1 || self.chain.first().is_some_and(|l| !l.file.is_empty()) {
+            write!(f, " (instance chain: {})", self.chain_text())?;
+        }
+        Ok(())
     }
 }
 
@@ -124,18 +187,56 @@ impl<F: FnMut(&str) -> Result<SceneFile, String>> PrefabSource for F {
     }
 }
 
-/// Reads prefab files from a game folder (the pack of a shipped game or the disk) and keeps them parsed.
+#[derive(Debug)]
+struct Cached {
+    stamp: Option<SystemTime>,
+    file: SceneFile,
+}
+
+/// What [`FsLoader::refresh`] found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Refreshed {
+    /// Files (as they were asked for) that changed on disk and were read again.
+    pub changed: Vec<String>,
+    /// Files that changed but cannot be read now: `(path, message)`. The previous version stays in use. Each broken
+    /// version is reported once.
+    pub errors: Vec<(String, String)>,
+}
+
+/// Reads prefab files from a game folder (the pack of a shipped game or the disk) and keeps them parsed. A file is read
+/// again when its modification time changes, so a prefab edited on disk (and every prefab or scene that uses it,
+/// directly or through other prefabs) is seen by the next [`expand`]; [`crate::reload_prefabs`] updates the live
+/// instances.
 #[derive(Debug)]
 pub struct FsLoader {
     root: PathBuf,
     confine: bool,
-    cache: HashMap<String, SceneFile>,
+    cache: HashMap<String, Cached>,
+    /// The version a file had before it was read again, until [`FsLoader::forget_previous`].
+    retired: HashMap<String, SceneFile>,
+    /// A broken version of a file, by its modification time: not read or reported again until it changes.
+    broken: HashMap<String, Option<SystemTime>>,
 }
 
 impl FsLoader {
     /// `root` is the game folder; with `confine` a path must stay inside it (what game scripts get).
     pub fn new(root: impl Into<PathBuf>, confine: bool) -> Self {
-        Self { root: root.into(), confine, cache: HashMap::new() }
+        Self { root: root.into(), confine, cache: HashMap::new(), retired: HashMap::new(), broken: HashMap::new() }
+    }
+
+    /// The game folder.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    /// Moves to another game folder (the files read so far are forgotten).
+    pub fn set_root(&mut self, root: &std::path::Path) {
+        if self.root != root {
+            self.root = root.to_path_buf();
+            self.cache.clear();
+            self.retired.clear();
+            self.broken.clear();
+        }
     }
 
     /// The file a game path names.
@@ -153,64 +254,342 @@ impl FsLoader {
         let text = spark_core::vfs::read_string(&full)?;
         parse(&text).map(|l| l.file).map_err(|e| format!("'{path}': {e}"))
     }
+
+    fn stamp(&self, path: &str) -> Option<SystemTime> {
+        self.resolve(path).ok().and_then(|p| spark_core::vfs::modified(&p))
+    }
+
+    /// Looks at every file read so far and reads again the ones that changed on disk. A file that cannot be read now
+    /// keeps its previous version and is reported once in [`Refreshed::errors`].
+    pub fn refresh(&mut self) -> Refreshed {
+        let mut out = Refreshed::default();
+        let mut paths: Vec<String> = self.cache.keys().cloned().collect();
+        paths.sort();
+        for path in paths {
+            let stamp = self.stamp(&path);
+            if self.cache.get(&path).is_some_and(|c| c.stamp == stamp) || self.broken.get(&path) == Some(&stamp) {
+                continue;
+            }
+            match self.read(&path) {
+                Ok(file) => {
+                    self.broken.remove(&path);
+                    if let Some(old) = self.cache.insert(path.clone(), Cached { stamp, file }) {
+                        self.retired.entry(path.clone()).or_insert(old.file);
+                    }
+                    out.changed.push(path);
+                }
+                Err(e) => {
+                    self.broken.insert(path.clone(), stamp);
+                    out.errors.push((path, e));
+                }
+            }
+        }
+        out
+    }
+
+    /// The files as they were before the last [`FsLoader::refresh`] (and the files that did not change): what live
+    /// instances were made from.
+    pub fn previous(&self) -> PreviousFiles<'_> {
+        PreviousFiles { loader: self }
+    }
+
+    /// Drops the previous versions kept for [`FsLoader::previous`].
+    pub fn forget_previous(&mut self) {
+        self.retired.clear();
+    }
+}
+
+/// The prefab files as they were before the last [`FsLoader::refresh`] (see [`FsLoader::previous`]). It reads nothing
+/// from disk.
+pub struct PreviousFiles<'a> {
+    loader: &'a FsLoader,
+}
+
+impl PrefabSource for PreviousFiles<'_> {
+    fn prefab(&mut self, path: &str) -> Result<SceneFile, String> {
+        let l = self.loader;
+        match l.retired.get(path).or_else(|| l.cache.get(path).map(|c| &c.file)) {
+            Some(f) => Ok(f.clone()),
+            None => Err(format!("'{path}' was not loaded")),
+        }
+    }
 }
 
 impl PrefabSource for FsLoader {
     fn prefab(&mut self, path: &str) -> Result<SceneFile, String> {
-        if let Some(f) = self.cache.get(path) {
-            return Ok(f.clone());
+        let stamp = self.stamp(path);
+        if let Some(c) = self.cache.get(path)
+            && c.stamp == stamp
+        {
+            return Ok(c.file.clone());
         }
-        let f = self.read(path)?;
-        self.cache.insert(path.to_string(), f.clone());
-        Ok(f)
+        let file = self.read(path)?;
+        self.broken.remove(path);
+        if let Some(old) = self.cache.insert(path.to_string(), Cached { stamp, file: file.clone() }) {
+            self.retired.entry(path.to_string()).or_insert(old.file);
+        }
+        Ok(file)
     }
 }
 
-/// A checked prefab: the file and the index of its root.
+/// A prefab file that has been checked: it is a prefab with exactly one root node.
 struct Checked {
     file: SceneFile,
-    root: usize,
 }
 
-fn fetch(source: &mut dyn PrefabSource, path: &str, instance: &NodeId) -> Result<Checked, PrefabError> {
-    let err = |m: String| PrefabError::new(Some(instance), Some(path), m);
-    let file = source.prefab(path).map_err(err)?;
-    if file.kind != FileKind::Prefab {
-        return Err(err("this is a scene ([scene] header), not a prefab: a prefab file has a [prefab] header".into()));
-    }
-    let roots: Vec<usize> = file.nodes.iter().enumerate().filter(|(_, n)| n.parent.is_none()).map(|(i, _)| i).collect();
-    let [root] = roots[..] else {
-        return Err(err(format!("a prefab has exactly one root node (a [[node]] without `parent`), this one has {}", roots.len())));
-    };
-    for n in &file.nodes {
-        if let Some(inner) = &n.prefab {
-            return Err(err(format!(
-                "node '{}' is an instance of '{inner}': nested prefabs are not supported yet (prefab format v1 has property overrides and added children only)",
-                n.id
-            )));
-        }
-        if !n.overrides.is_empty() || n.parent_in.is_some() {
-            return Err(err(format!(
-                "node '{}': `overrides` and `parent = \"a/b\"` belong to prefab instances, which a prefab cannot contain yet",
-                n.id
-            )));
-        }
-    }
-    Ok(Checked { file, root })
+fn node_list(nodes: &[FileNode]) -> String {
+    nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>().join(", ")
 }
 
-fn node_list(file: &SceneFile) -> String {
-    file.nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>().join(", ")
+/// The path of a prefab as the cycle check compares it (`./a\b.prefab` is `a/b.prefab`).
+pub(crate) fn normalize_path(p: &str) -> String {
+    let p = p.replace('\\', "/");
+    let mut p = p.as_str();
+    while let Some(rest) = p.strip_prefix("./") {
+        p = rest;
+    }
+    p.to_string()
+}
+
+/// The line number a prefab source error carries (`'prefabs/a.prefab': line 7, column 1: ...`).
+fn line_of(message: &str) -> Option<usize> {
+    let rest = message.split_once("': ").map(|(_, r)| r).unwrap_or(message);
+    let digits: String = rest.strip_prefix("line ")?.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The expansion of one prefab
+
+/// What the expansion works with: the source, the chain of instances being expanded and what was read.
+struct Ctx<'a> {
+    source: &'a mut dyn PrefabSource,
+    /// The instance nodes (outermost first) whose prefab is being expanded.
+    frames: Vec<ChainLink>,
+    /// The prefabs being expanded now, outermost first (normalized paths): meeting one again is a cycle.
+    visiting: Vec<String>,
+    cache: HashMap<String, Rc<Checked>>,
+    /// Nodes produced by every instance so far (see [`MAX_EXPANDED_NODES`]).
+    produced: usize,
+}
+
+/// The nodes of one expanded instance: the prefab's nodes (keyed by their ids in the prefab, or by the path of ids
+/// through nested instances) with the instance's components and overrides applied. The root is first.
+struct Group {
+    prefab: String,
+    /// Key of the root: the id of the prefab's root node.
+    root: NodeId,
+    nodes: Vec<FileNode>,
+}
+
+impl Group {
+    fn has(&self, key: &str) -> bool {
+        self.nodes.iter().any(|n| n.id.as_str() == key)
+    }
+}
+
+/// The key of a node of `group` seen from the file that holds the instance node `instance`: the root is the instance
+/// node itself, the others are paths below it.
+fn key_in(instance: &NodeId, root: &NodeId, key: &NodeId) -> NodeId {
+    if key == root { instance.clone() } else { instance.join(key) }
+}
+
+impl<'a> Ctx<'a> {
+    fn new(source: &'a mut dyn PrefabSource) -> Self {
+        Self { source, frames: Vec::new(), visiting: Vec::new(), cache: HashMap::new(), produced: 0 }
+    }
+
+    /// An error about the instance being expanded now.
+    fn error(&self, message: impl Into<String>) -> PrefabError {
+        let last = self.frames.last();
+        let mut e = PrefabError::new(last.map(|l| &l.node), last.map(|l| l.prefab.as_str()), message);
+        e.file = last.map(|l| l.file.clone()).filter(|f| !f.is_empty());
+        e.chain = self.frames.clone();
+        e
+    }
+
+    /// An error about the node `node` written in `file` (not an instance being expanded).
+    fn error_at(&self, file: &str, node: &NodeId, message: impl Into<String>) -> PrefabError {
+        let mut e = PrefabError::new(Some(node), None, message);
+        e.file = Some(file.to_string()).filter(|f| !f.is_empty());
+        e.chain = self.frames.clone();
+        e.chain.push(ChainLink { file: file.to_string(), node: node.clone(), prefab: String::new() });
+        e
+    }
+
+    /// Reads and checks a prefab file (once per expansion).
+    fn fetch(&mut self, path: &str) -> Result<Rc<Checked>, PrefabError> {
+        let key = normalize_path(path);
+        if let Some(c) = self.cache.get(&key) {
+            return Ok(c.clone());
+        }
+        let file = match self.source.prefab(path) {
+            Ok(f) => f,
+            Err(m) => {
+                let mut e = self.error(m.clone());
+                e.line = line_of(&m);
+                if e.line.is_some() {
+                    e.file = Some(path.to_string());
+                }
+                return Err(e);
+            }
+        };
+        if file.kind != FileKind::Prefab {
+            return Err(self.error("this is a scene ([scene] header), not a prefab: a prefab file has a [prefab] header"));
+        }
+        let roots: Vec<usize> = file.nodes.iter().enumerate().filter(|(_, n)| n.parent.is_none()).map(|(i, _)| i).collect();
+        let [_root] = roots[..] else {
+            return Err(
+                self.error(format!("a prefab has exactly one root node (a [[node]] without `parent`), this one has {}", roots.len()))
+            );
+        };
+        let checked = Rc::new(Checked { file });
+        self.cache.insert(key, checked.clone());
+        Ok(checked)
+    }
+
+    /// Expands the instance node `n` (written in `file`): its prefab with the instance's own components and overrides.
+    fn instance(&mut self, n: &FileNode, file: &str) -> Result<Group, PrefabError> {
+        let path = n.prefab.as_deref().expect("an instance has a prefab");
+        self.frames.push(ChainLink { file: file.to_string(), node: n.id.clone(), prefab: path.to_string() });
+        let r = self.instance_inner(n, path);
+        self.frames.pop();
+        r
+    }
+
+    fn instance_inner(&mut self, n: &FileNode, path: &str) -> Result<Group, PrefabError> {
+        let norm = normalize_path(path);
+        if let Some(at) = self.visiting.iter().position(|p| *p == norm) {
+            let mut cycle: Vec<String> = self.visiting[at..].to_vec();
+            cycle.push(norm);
+            return Err(self.error(format!(
+                "prefab cycle: {} (a prefab cannot contain itself, directly or through other prefabs)",
+                cycle.join(" -> ")
+            )));
+        }
+        if self.frames.len() > MAX_DEPTH {
+            return Err(self.error(format!(
+                "prefabs are nested more than {MAX_DEPTH} levels deep (the limit of the hierarchy depth: nodes may be at most {MAX_DEPTH} levels deep)"
+            )));
+        }
+        let pf = self.fetch(path)?;
+        self.visiting.push(norm);
+        let flat = self.flatten(&pf, path);
+        self.visiting.pop();
+        let mut nodes = flat?;
+        let root = nodes[0].id.clone();
+
+        // The instance node's own components replace the root's.
+        {
+            let m = &mut nodes[0];
+            if !n.name.is_empty() {
+                m.name = n.name.clone();
+            }
+            m.visible = m.visible && n.visible;
+            if !n.tags.is_empty() {
+                m.tags = n.tags.clone();
+            }
+            for (name, v) in &n.components {
+                m.set_component(name, v.clone());
+            }
+        }
+        for (k, v) in &n.overrides {
+            let fail = |this: &Self, m: String| {
+                let mut e = this.error(format!("override `{k}`: {m}"));
+                e.key = Some(k.clone());
+                e
+            };
+            let key = split_override_key(k).map_err(|m| {
+                let mut e = self.error(m);
+                e.key = Some(k.clone());
+                e
+            })?;
+            let listing = node_list(&nodes);
+            let Some(target) = nodes.iter_mut().find(|g| g.id.as_str() == key.node) else {
+                return Err(fail(self, format!("the prefab has no node '{}' (its nodes: {listing})", key.node)));
+            };
+            apply_override(target, &key, v).map_err(|m| fail(self, m))?;
+        }
+        Ok(Group { prefab: path.to_string(), root, nodes })
+    }
+
+    /// The nodes of the prefab `pf` (read from `file`), instances inside it expanded; the root is first. Keys: a node's
+    /// id, an inner instance's root is the instance node's id, the other nodes of an inner instance `<instance>/<key>`.
+    fn flatten(&mut self, pf: &Checked, file: &str) -> Result<Vec<FileNode>, PrefabError> {
+        let nodes = &pf.file.nodes;
+        let mut groups: HashMap<NodeId, Group> = HashMap::new();
+        for n in nodes {
+            if n.prefab.is_some() {
+                groups.insert(n.id.clone(), self.instance(n, file)?);
+            } else if !n.overrides.is_empty() {
+                return Err(self.error_at(
+                    file,
+                    &n.id,
+                    "`overrides` belong to prefab instances (a node with `prefab = \"...\"`); this node is not one",
+                ));
+            }
+        }
+        let mut out: Vec<FileNode> = Vec::with_capacity(nodes.len());
+        for n in nodes {
+            let parent = self.parent_key(file, n, &groups, true)?;
+            match groups.get(&n.id) {
+                None => {
+                    let mut c = n.clone();
+                    c.parent = parent;
+                    c.parent_in = None;
+                    out.push(c);
+                }
+                Some(g) => {
+                    for (i, m) in g.nodes.iter().enumerate() {
+                        let mut m = m.clone();
+                        m.parent = if i == 0 { parent.clone() } else { m.parent.map(|p| key_in(&n.id, &g.root, &p)) };
+                        m.id = key_in(&n.id, &g.root, &m.id);
+                        out.push(m);
+                    }
+                }
+            }
+        }
+        self.produced += out.len();
+        if self.produced > MAX_EXPANDED_NODES {
+            return Err(self.error(format!(
+                "the instances expand to more than {MAX_EXPANDED_NODES} nodes (prefabs that contain prefabs multiply: check for an instance that is not meant to be there)"
+            )));
+        }
+        if let Some(r) = out.iter().position(|n| n.parent.is_none())
+            && r != 0
+        {
+            let root = out.remove(r);
+            out.insert(0, root);
+        }
+        Ok(out)
+    }
+
+    /// The parent of `n` as a key of the expanded file (`nested`: keys of the file that holds the instances, else
+    /// the keys of the group, the caller maps them to ids).
+    fn parent_key(&self, file: &str, n: &FileNode, groups: &HashMap<NodeId, Group>, nested: bool) -> Result<Option<NodeId>, PrefabError> {
+        let (Some(p), Some(inner)) = (&n.parent, &n.parent_in) else { return Ok(n.parent.clone()) };
+        let Some(g) = groups.get(p) else {
+            return Err(self.error_at(
+                file,
+                &n.id,
+                format!("`parent = \"{p}/{inner}\"` needs '{p}' to be a prefab instance (a node with `prefab = \"...\"`)"),
+            ));
+        };
+        if *inner != g.root && !g.has(inner.as_str()) {
+            let mut e = self.error_at(
+                file,
+                &n.id,
+                format!("`parent = \"{p}/{inner}\"`: the prefab has no node '{inner}' (its nodes: {})", node_list(&g.nodes)),
+            );
+            e.prefab = Some(g.prefab.clone());
+            return Err(e);
+        }
+        Ok(Some(if nested { key_in(p, &g.root, inner) } else { inner.clone() }))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------
 // expand
-
-struct InstanceIds {
-    path: String,
-    /// Prefab node id -> id in the expanded scene.
-    ids: HashMap<NodeId, NodeId>,
-}
 
 /// FNV-1a of `instance/node#salt` as 8 hex digits, probed until it is free: the ids of a prefab's nodes in a scene
 /// are the same on every load, and never clash with the ids of the file or (`taken`) of the world.
@@ -234,103 +613,107 @@ fn derive_id(instance: &NodeId, node: &NodeId, used: &mut HashSet<NodeId>, taken
 ///
 /// The instance root keeps the id of the instance node; the other nodes get derived ids (unique in the file and not
 /// `taken`). Every expanded node carries a [`PrefabMember`], which is what [`spark_core::doc::instantiate`] uses to
-/// remember the instance. Nodes that are not instances are copied; a node whose `parent` is `"door1/leaf"` is attached
-/// to that node of the instance. A file without instances comes back unchanged.
+/// remember the instance; for a node of a nested prefab its `node` is the path of ids through the instances. Nodes that
+/// are not instances are copied; a node whose `parent` is `"door1/leaf"` is attached to that node of the instance. A
+/// file without instances comes back unchanged.
+///
+/// Errors name the instance, the prefab and the chain of instances that leads to it ([`PrefabError::chain`]).
 pub fn expand(file: &SceneFile, source: &mut dyn PrefabSource, taken: &dyn Fn(&NodeId) -> bool) -> Result<SceneFile, PrefabError> {
+    expand_named(file, "", source, taken)
+}
+
+/// [`expand`] of a file whose game path is `name` (`"levels/arena.scene"`): errors name it, and a prefab that contains
+/// itself is found when the chain comes back to `name`.
+pub fn expand_named(
+    file: &SceneFile,
+    name: &str,
+    source: &mut dyn PrefabSource,
+    taken: &dyn Fn(&NodeId) -> bool,
+) -> Result<SceneFile, PrefabError> {
     let is_instance = |n: &FileNode| n.prefab.is_some() && n.member.is_none();
     if !file.nodes.iter().any(is_instance) {
         return Ok(file.clone());
     }
+    let mut ctx = Ctx::new(source);
+    if file.kind == FileKind::Prefab && !name.is_empty() {
+        ctx.visiting.push(normalize_path(name));
+    }
     let mut used: HashSet<NodeId> = file.nodes.iter().map(|n| n.id.clone()).collect();
-    let mut prefabs: HashMap<String, Checked> = HashMap::new();
-    let mut instances: HashMap<NodeId, InstanceIds> = HashMap::new();
+    // The instances, and for each the id every one of its nodes has in the expanded file.
+    let mut groups: HashMap<NodeId, Group> = HashMap::new();
+    let mut ids: HashMap<NodeId, HashMap<NodeId, NodeId>> = HashMap::new();
     for n in file.nodes.iter().filter(|n| is_instance(n)) {
-        let path = n.prefab.as_deref().expect("an instance has a prefab");
-        if !prefabs.contains_key(path) {
-            prefabs.insert(path.to_string(), fetch(source, path, &n.id)?);
+        let g = ctx.instance(n, name)?;
+        let mut map = HashMap::new();
+        for m in &g.nodes {
+            let id = if m.id == g.root { n.id.clone() } else { derive_id(&n.id, &m.id, &mut used, taken) };
+            map.insert(m.id.clone(), id);
         }
-        let pf = &prefabs[path];
-        let mut ids = HashMap::new();
-        for (i, pn) in pf.file.nodes.iter().enumerate() {
-            let id = if i == pf.root { n.id.clone() } else { derive_id(&n.id, &pn.id, &mut used, taken) };
-            ids.insert(pn.id.clone(), id);
-        }
-        instances.insert(n.id.clone(), InstanceIds { path: path.to_string(), ids });
+        ids.insert(n.id.clone(), map);
+        groups.insert(n.id.clone(), g);
     }
 
     let mut out = file.clone();
     out.nodes.clear();
     for n in &file.nodes {
-        let parent = resolve_parent(n, &instances, &prefabs)?;
-        if !is_instance(n) {
+        let parent = match ctx.parent_key(name, n, &groups, false)? {
+            Some(inner) if n.parent_in.is_some() => n.parent.as_ref().and_then(|p| ids.get(p)).and_then(|m| m.get(&inner)).cloned(),
+            other => other,
+        };
+        let Some(g) = groups.get(&n.id) else {
             let mut c = n.clone();
             c.parent = parent;
             c.parent_in = None;
             out.nodes.push(c);
             continue;
+        };
+        let map = &ids[&n.id];
+        for (i, m) in g.nodes.iter().enumerate() {
+            let mut m = m.clone();
+            m.member = Some(PrefabMember { instance: n.id.clone(), node: m.id.clone() });
+            m.id = map[&m.id].clone();
+            m.parent = if i == 0 { parent.clone() } else { m.parent.as_ref().map(|p| map[p].clone()) };
+            m.parent_in = None;
+            m.overrides.clear();
+            m.prefab = (i == 0).then(|| g.prefab.clone());
+            out.nodes.push(m);
         }
-        let path = n.prefab.as_deref().expect("an instance has a prefab");
-        let pf = &prefabs[path];
-        let ids = &instances[&n.id].ids;
-        let mut group: Vec<FileNode> = Vec::with_capacity(pf.file.nodes.len());
-        for (i, pn) in pf.file.nodes.iter().enumerate() {
-            let mut m = pn.clone();
-            m.id = ids[&pn.id].clone();
-            m.member = Some(PrefabMember { instance: n.id.clone(), node: pn.id.clone() });
-            if i == pf.root {
-                m.parent = parent.clone();
-                if !n.name.is_empty() {
-                    m.name = n.name.clone();
-                }
-                m.visible = pn.visible && n.visible;
-                if !n.tags.is_empty() {
-                    m.tags = n.tags.clone();
-                }
-                for (name, v) in &n.components {
-                    m.set_component(name, v.clone());
-                }
-                m.prefab = Some(path.to_string());
-                group.insert(0, m);
-            } else {
-                m.parent = pn.parent.as_ref().map(|p| ids[p].clone());
-                group.push(m);
-            }
-        }
-        for (k, v) in &n.overrides {
-            let fail = |m: String| PrefabError::new(Some(&n.id), Some(path), format!("override `{k}`: {m}"));
-            let key = split_override_key(k).map_err(|m| PrefabError::new(Some(&n.id), Some(path), m))?;
-            let target = group
-                .iter_mut()
-                .find(|g| g.member.as_ref().is_some_and(|m| m.node.as_str() == key.node))
-                .ok_or_else(|| fail(format!("the prefab has no node '{}' (its nodes: {})", key.node, node_list(&pf.file))))?;
-            apply_override(target, &key, v).map_err(fail)?;
-        }
-        out.nodes.extend(group);
     }
+    check_depth(&out.nodes, &ctx)?;
     Ok(out)
 }
 
-/// The parent of `n` in the expanded scene (`parent` and `parent_in` resolved).
-fn resolve_parent(
-    n: &FileNode,
-    instances: &HashMap<NodeId, InstanceIds>,
-    prefabs: &HashMap<String, Checked>,
-) -> Result<Option<NodeId>, PrefabError> {
-    let (Some(p), Some(inner)) = (&n.parent, &n.parent_in) else { return Ok(n.parent.clone()) };
-    let Some(inst) = instances.get(p) else {
-        return Err(PrefabError::new(
-            Some(&n.id),
-            None,
-            format!("`parent = \"{p}/{inner}\"` needs '{p}' to be a prefab instance (a node with `prefab = \"...\"`)"),
-        ));
-    };
-    inst.ids.get(inner).cloned().map(Some).ok_or_else(|| {
-        PrefabError::new(
-            Some(&n.id),
-            Some(&inst.path),
-            format!("`parent = \"{p}/{inner}\"`: the prefab has no node '{inner}' (its nodes: {})", node_list(&prefabs[&inst.path].file)),
-        )
-    })
+/// The hierarchy of the expanded file must stay within [`MAX_DEPTH`] levels (the instances add levels).
+fn check_depth(nodes: &[FileNode], ctx: &Ctx<'_>) -> Result<(), PrefabError> {
+    let index: HashMap<&NodeId, usize> = nodes.iter().enumerate().map(|(i, n)| (&n.id, i)).collect();
+    let parent_of: Vec<Option<usize>> = nodes.iter().map(|n| n.parent.as_ref().and_then(|p| index.get(p).copied())).collect();
+    let mut depth = vec![0usize; nodes.len()];
+    for i in 0..nodes.len() {
+        let mut pending = Vec::new();
+        let mut cur = Some(i);
+        while let Some(c) = cur {
+            if depth[c] != 0 {
+                break;
+            }
+            pending.push(c);
+            cur = parent_of[c];
+            if pending.len() > nodes.len() {
+                return Ok(()); // a cycle: the structure check of the instantiation reports it
+            }
+        }
+        let mut d = cur.map_or(0, |c| depth[c]);
+        for c in pending.into_iter().rev() {
+            d += 1;
+            depth[c] = d;
+            if d > MAX_DEPTH {
+                let mut e =
+                    ctx.error_at("", &nodes[c].id, format!("the instances expand to a hierarchy more than {MAX_DEPTH} levels deep"));
+                e.chain.clear();
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Applies one override to the expanded node it names.
@@ -397,13 +780,21 @@ pub struct Collapsed {
     /// The document to write: instances are one node again, with the components and overrides that differ from the
     /// prefab; nodes added to an instance are normal nodes that name their parent.
     pub file: SceneFile,
-    /// Changes to prefab instances that a v1 file cannot hold (a removed or reparented prefab node, a removed component,
+    /// Changes to prefab instances that a file cannot hold (a removed or reparented prefab node, a removed component,
     /// a mesh made by code). The prefab's version stays; nothing is dropped without a line here.
     pub warnings: Vec<String>,
 }
 
+/// A prefab with its instances expanded, by key.
+struct Flat {
+    nodes: Vec<FileNode>,
+    index: HashMap<NodeId, usize>,
+}
+
 /// The inverse of [`expand`] for a captured world ([`spark_core::doc::capture`]): the nodes of every live instance are
-/// compared with their prefab and replaced by one instance node with the differences.
+/// compared with their prefab (fully expanded: nested instances included) and replaced by one instance node with the
+/// differences. A change to a node of a nested prefab becomes an override with the path of ids
+/// (`"handle/knob/material.color"`).
 pub fn collapse(captured: &SceneFile, source: &mut dyn PrefabSource) -> Result<Collapsed, PrefabError> {
     let mut warnings = Vec::new();
     let is_root = |n: &FileNode| n.prefab.is_some() && n.member.as_ref().is_some_and(|m| m.instance == n.id);
@@ -413,33 +804,39 @@ pub fn collapse(captured: &SceneFile, source: &mut dyn PrefabSource) -> Result<C
     // Captured node id -> (instance root, node in the prefab), and back.
     let mut member_of: HashMap<&NodeId, &PrefabMember> = HashMap::new();
     let mut by_prefab: HashMap<(&NodeId, &NodeId), &FileNode> = HashMap::new();
+    let mut by_id: HashMap<&NodeId, &FileNode> = HashMap::new();
     for n in &captured.nodes {
+        by_id.insert(&n.id, n);
         if let Some(m) = &n.member {
             member_of.insert(&n.id, m);
             by_prefab.insert((&m.instance, &m.node), n);
         }
     }
-    let mut prefabs: HashMap<String, Checked> = HashMap::new();
+    let mut ctx = Ctx::new(source);
+    let mut prefabs: HashMap<String, Flat> = HashMap::new();
     let mut out = captured.clone();
     out.nodes.clear();
     for n in &captured.nodes {
-        match &n.member {
-            Some(m) if !is_root(n) => {
-                // A prefab node below the root: part of its instance node. Its parent must still be the prefab's.
-                let Some(pf) = captured.node(&m.instance).and_then(|r| r.prefab.as_deref()).and_then(|p| prefabs.get(p)) else {
-                    continue;
-                };
-                let expected =
-                    pf.file.node(&m.node).and_then(|pn| pn.parent.as_ref()).and_then(|pp| by_prefab.get(&(&m.instance, pp))).map(|c| &c.id);
-                if n.parent.as_ref() != expected {
-                    warnings.push(format!(
-                        "node '{}' ('{}' of instance '{}'): it was moved out of its place in the prefab; reparenting a prefab's nodes is not saved (prefab format v1)",
-                        n.id, m.node, m.instance
-                    ));
-                }
+        if let Some(m) = &n.member
+            && !is_root(n)
+        {
+            // A prefab node below the root: part of its instance node. Its parent must still be the prefab's.
+            let Some(flat) = by_id.get(&m.instance).and_then(|r| r.prefab.as_deref()).and_then(|p| prefabs.get(p)) else {
                 continue;
+            };
+            let expected = flat
+                .index
+                .get(&m.node)
+                .and_then(|&i| flat.nodes[i].parent.as_ref())
+                .and_then(|pp| by_prefab.get(&(&m.instance, pp)))
+                .map(|c| &c.id);
+            if n.parent.as_ref() != expected {
+                warnings.push(format!(
+                    "node '{}' ('{}' of instance '{}'): it was moved out of its place in the prefab; reparenting a prefab's nodes is not saved",
+                    n.id, m.node, m.instance
+                ));
             }
-            _ => {}
+            continue;
         }
         let parent = collapsed_parent(n, &member_of);
         let mut c = n.clone();
@@ -452,33 +849,43 @@ pub fn collapse(captured: &SceneFile, source: &mut dyn PrefabSource) -> Result<C
         }
         let path = n.prefab.as_deref().expect("a root has a prefab").to_string();
         if !prefabs.contains_key(&path) {
-            prefabs.insert(path.clone(), fetch(source, &path, &n.id)?);
+            let flat = flat_prefab(&mut ctx, &path, &n.id)?;
+            prefabs.insert(path.clone(), flat);
         }
-        let pf = &prefabs[&path];
+        let flat = &prefabs[&path];
         let mut inst = FileNode::new(n.id.clone());
         inst.components.clear();
         inst.parent = c.parent;
         inst.parent_in = c.parent_in;
         inst.prefab = Some(path.clone());
         let mut w = |msg: String| warnings.push(format!("instance '{}' of '{path}': {msg}", n.id));
-        for (i, pn) in pf.file.nodes.iter().enumerate() {
+        for (i, pn) in flat.nodes.iter().enumerate() {
             let Some(live) = by_prefab.get(&(&n.id, &pn.id)) else {
-                w(format!(
-                    "the prefab's node '{}' was removed; removing prefab nodes is not saved (prefab format v1), it comes back on load",
-                    pn.id
-                ));
+                w(format!("the prefab's node '{}' was removed; removing prefab nodes is not saved, it comes back on load", pn.id));
                 continue;
             };
-            let at = if i == pf.root { String::new() } else { format!("{}/", pn.id) };
-            diff_node(live, pn, i == pf.root, &at, &mut inst, &mut w);
+            let at = if i == 0 { String::new() } else { format!("{}/", pn.id) };
+            diff_node(live, pn, i == 0, &at, &mut inst, &mut w);
         }
         out.nodes.push(inst);
     }
     Ok(Collapsed { file: out, warnings })
 }
 
+/// The prefab `path` with every nested instance expanded, keyed like the members of a live instance.
+fn flat_prefab(ctx: &mut Ctx<'_>, path: &str, instance: &NodeId) -> Result<Flat, PrefabError> {
+    ctx.frames.push(ChainLink { file: String::new(), node: instance.clone(), prefab: path.to_string() });
+    ctx.visiting.push(normalize_path(path));
+    let r = ctx.fetch(path).and_then(|pf| ctx.flatten(&pf, path));
+    ctx.visiting.pop();
+    ctx.frames.pop();
+    let nodes = r?;
+    let index = nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect();
+    Ok(Flat { nodes, index })
+}
+
 /// `(parent, parent_in)` of a node that is not part of an instance: a node added under a prefab node attaches to the
-/// instance (`"door1"` for its root, `"door1/leaf"` for another node).
+/// instance (`"door1"` for its root, `"door1/leaf"` or `"door1/handle/knob"` for another node).
 fn collapsed_parent(n: &FileNode, member_of: &HashMap<&NodeId, &PrefabMember>) -> (Option<NodeId>, Option<NodeId>) {
     let Some(p) = &n.parent else { return (None, None) };
     match member_of.get(p) {
@@ -568,7 +975,7 @@ fn diff_node(live: &FileNode, prefab: &FileNode, root: bool, at: &str, inst: &mu
     }
     for (name, _) in &prefab.components {
         if live.component(name).is_none() {
-            warn(describe(format!("the component '{name}' was removed; removing a prefab's components is not saved (prefab format v1)")));
+            warn(describe(format!("the component '{name}' was removed; removing a prefab's components is not saved")));
         }
     }
 }
