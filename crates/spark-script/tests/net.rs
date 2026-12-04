@@ -180,6 +180,11 @@ local crate = spawn(Mesh.cube(), "red", {{ name = "crate", body = {{ kind = "dyn
 crate.position = vec3(0, 5, 0)
 net.replicate(crate, {{ sync = {{ "color" }} }})
 assert(net.replicated(crate))
+local parent = spawn(Mesh.cube(), "red", {{ name = "network_parent" }})
+local child = spawn(Mesh.cube(), "red", {{ parent = parent, name = "network_child" }})
+net.replicate(child)
+local parent_ok, parent_error = pcall(net.replicate, parent)
+assert(not parent_ok and string.find(tostring(parent_error), "descendant is replicated already", 1, true))
 local ok, err = pcall(net.replicate, crate)
 assert(not ok and string.find(tostring(err), "replicated already", 1, true))
 local ok2, err2 = pcall(net.replicate, crate, {{ sync = {{ "colour" }} }})
@@ -215,6 +220,149 @@ end
     host.world.input.key_event(spark_core::Key::D, true);
     until(&mut host, &mut client, |_, c| !c.has("crate"));
     until(&mut host, &mut late, |_, l| !l.has("crate"));
+}
+
+#[test]
+fn closing_and_rehosting_clears_the_previous_replication_session() {
+    let port = free_port();
+    let _host = Run::new(
+        "Net Test",
+        &format!(
+            r#"
+net.host({{ port = {port} }})
+local obj = spawn(Mesh.cube(), "red", {{ name = "persistent" }})
+net.replicate(obj)
+assert(net.replicated(obj))
+net.close()
+assert(not net.replicated(obj))
+net.host({{ port = {port} }})
+net.replicate(obj)
+assert(net.replicated(obj))
+"#
+        ),
+    );
+}
+
+#[test]
+fn closing_and_rejoining_removes_old_client_replicas() {
+    let port = free_port();
+    let mut host = Run::new(
+        "Net Test",
+        &format!(
+            r#"
+net.host({{ port = {port} }})
+local obj = spawn(Mesh.cube(), "red", {{ name = "shared" }})
+net.replicate(obj)
+net.on("leave", function(peer)
+    spawn(Mesh.cube(), "red", {{ name = "left" .. peer }})
+end)
+"#
+        ),
+    );
+    let mut client = Run::new(
+        "Net Test",
+        &format!(
+            r#"
+net.join("127.0.0.1:{port}")
+function update()
+    if input.pressed("q") then net.close() end
+    if input.pressed("r") then net.join("127.0.0.1:{port}") end
+end
+"#
+        ),
+    );
+    until(&mut host, &mut client, |_, c| c.has("shared"));
+    client.world.input.key_event(spark_core::Key::Q, true);
+    client.frame();
+    assert!(!client.has("shared"));
+    client.world.input.key_event(spark_core::Key::Q, false);
+    until(&mut host, &mut client, |h, _| h.has("left2"));
+    client.world.input.key_event(spark_core::Key::R, true);
+    until(&mut host, &mut client, |_, c| c.has("shared"));
+}
+
+#[test]
+fn replicas_converge_after_a_timed_out_link_reconnects() {
+    let lab = spark_script::NetLab::new(spark_script::LinkConditioner::default());
+    let mut host = Run::start(
+        "Reconnect replication",
+        r#"
+net.host({ port = 7777 })
+local item = spawn(Mesh.cube(), "red", { name = "reconnected" })
+net.replicate(item)
+function update()
+    if input.pressed("m") then item.position = vec3(7, 0, 0) end
+end
+"#,
+        &[],
+        Some(lab.clone()),
+    );
+    let mut client = Run::start("Reconnect replication", "net.join('127.0.0.1:7777')\nnet.interpolation = 0", &[], Some(lab.clone()));
+    until(&mut host, &mut client, |_, c| c.has("reconnected"));
+    lab.loopback().cut(1, 2, "timeout");
+    host.world.input.key_event(spark_core::Key::M, true);
+    until(&mut host, &mut client, |_, c| x_of(c, "reconnected").is_some_and(|x| (x - 7.0).abs() < 0.01));
+}
+
+#[test]
+fn owner_is_visible_to_other_clients_and_returns_to_host_on_leave() {
+    let port = free_port();
+    let mut host = Run::new(
+        "Net Test",
+        &format!(
+            r#"
+net.host({{ port = {port} }})
+net.on("join", function(peer)
+    if peer == 2 then
+        local player = spawn(Mesh.cube(), "red", {{ name = "owned" }})
+        net.replicate(player, {{ owner = peer }})
+    end
+end)
+"#
+        ),
+    );
+    let mut owner = Run::new(
+        "Net Test",
+        &format!(
+            r#"
+net.join("127.0.0.1:{port}")
+function update()
+    if input.pressed("q") then net.close() end
+end
+"#
+        ),
+    );
+    until(&mut host, &mut owner, |_, c| c.has("owned"));
+    let mut observer = Run::new(
+        "Net Test",
+        &format!(
+            r#"
+net.join("127.0.0.1:{port}")
+local previous = 0
+function update()
+    local obj = find("owned")
+    if obj then
+        local current = net.owner(obj)
+        if current ~= previous then
+            previous = current
+            spawn(Mesh.cube(), "red", {{ name = "owner" .. current }})
+        end
+    end
+end
+"#
+        ),
+    );
+    let start = Instant::now();
+    while !observer.has("owner2") {
+        host.frame();
+        owner.frame();
+        observer.frame();
+        assert!(start.elapsed() < Duration::from_secs(5), "observer did not see owner 2");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    owner.world.input.key_event(spark_core::Key::Q, true);
+    owner.frame();
+    until(&mut host, &mut observer, |_, c| c.has("owner1"));
 }
 
 /// A field bigger than one send's credit must not permanently block later objects.

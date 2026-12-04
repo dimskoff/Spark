@@ -29,6 +29,8 @@ struct State {
     game: String,
     /// Replicated objects (ADR 0009 step G5).
     rep: crate::replicate::Replication,
+    /// Changes when a session is explicitly replaced or closed.
+    session_epoch: u64,
     /// Byte counters of each peer at the last overlay update (rates in the F1 overlay).
     counters: std::collections::BTreeMap<u32, (u64, u64)>,
     /// When the overlay rates were last measured, and the rates (in, out bytes per second) per peer.
@@ -40,6 +42,10 @@ struct State {
 
 fn state(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, RefCell<State>>> {
     lua.app_data_ref::<RefCell<State>>().ok_or_else(|| rt("net is not available"))
+}
+
+pub(crate) fn session_epoch(lua: &Lua) -> LuaResult<u64> {
+    Ok(state(lua)?.borrow().session_epoch)
 }
 
 fn net_err(what: &str, e: String) -> mlua::Error {
@@ -130,7 +136,12 @@ impl UserData for NetRef {
             }
             .map_err(|e| net_err("net.host", e))?;
             let port = net.port();
+            s.session_epoch = s.session_epoch.wrapping_add(1);
+            let placeholder = s.rep.placeholder();
+            let previous = std::mem::replace(&mut s.rep, placeholder);
             s.net = Some(net);
+            drop(s);
+            previous.clear_received(lua)?;
             Ok(port)
         });
         m.add_function("join", |lua, (addr, opts): (String, Option<Table>)| {
@@ -153,7 +164,12 @@ impl UserData for NetRef {
                 None => Net::join(&addr, &game, password.as_deref()),
             }
             .map_err(|e| net_err("net.join", e))?;
+            s.session_epoch = s.session_epoch.wrapping_add(1);
+            let placeholder = s.rep.placeholder();
+            let previous = std::mem::replace(&mut s.rep, placeholder);
             s.net = Some(net);
+            drop(s);
+            previous.clear_received(lua)?;
             Ok(())
         });
         m.add_function("send", |lua, (to, name, data, opts): (Value, String, Value, Option<Table>)| {
@@ -215,8 +231,7 @@ impl UserData for NetRef {
         m.add_function("owner", |lua, obj: mlua::UserDataRef<crate::types::Obj>| {
             let s = state(lua)?;
             let st = s.borrow();
-            let me = st.net.as_ref().map(Net::id).unwrap_or(0);
-            Ok(crate::replicate::owner(&st.rep, obj.0, me))
+            Ok(crate::replicate::owner(&st.rep, obj.0))
         });
         m.add_function("correct", |lua, obj: mlua::UserDataRef<crate::types::Obj>| {
             let s = state(lua)?;
@@ -259,10 +274,17 @@ impl UserData for NetRef {
             net.kick(whole(peer, 1, u32::MAX, "net.kick: peer")?).map_err(|e| net_err("net.kick", e))
         });
         m.add_function("close", |lua, ()| {
-            if let Some(mut n) = state(lua)?.borrow_mut().net.take() {
+            let s = state(lua)?;
+            let mut s = s.borrow_mut();
+            s.session_epoch = s.session_epoch.wrapping_add(1);
+            let placeholder = s.rep.placeholder();
+            let previous = std::mem::replace(&mut s.rep, placeholder);
+            let net = s.net.take();
+            drop(s);
+            if let Some(mut n) = net {
                 n.close();
             }
-            Ok(())
+            previous.clear_received(lua)
         });
         m.add_function("stats", |lua, peer: f64| {
             let peer = whole(peer, 1, u32::MAX, "net.stats: peer")?;
@@ -384,6 +406,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
         let dt = f64::from(w.time.fixed_dt.max(1e-4));
         Ok(((w.time.elapsed / dt) as u64, 1.0 / dt))
     })?;
+    let epoch = s.borrow().session_epoch;
     let events = match s.borrow_mut().net.as_mut() {
         Some(n) => {
             n.set_tick(tick, rate);
@@ -394,12 +417,15 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
     drop(s);
     let handlers: Table = lua.named_registry_value(HANDLERS)?;
     for e in events {
+        if session_epoch(lua)? != epoch {
+            break;
+        }
         match e {
             // Replication (spawns, states, despawns): only from the host, never seen by the game's handlers.
             Event::Message { from, name, data, .. } if name.starts_with("spark:") => {
                 let s = state(lua)?;
                 let (is_host, me) = s.borrow().net.as_ref().map(|n| (n.is_host(), n.id())).unwrap_or((false, 0));
-                let mut rep = take_rep(&s);
+                let (mut rep, epoch) = take_rep(&s);
                 drop(s);
                 let r = if name == crate::replicate::RPC {
                     crate::replicate::run_rpc(lua, &rep, from, &data)
@@ -408,7 +434,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 } else {
                     Ok(())
                 };
-                restore_rep(lua, rep)?;
+                restore_rep(lua, rep, epoch)?;
                 r?;
             }
             Event::Raw { from, bytes, .. } => {
@@ -416,25 +442,31 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 let is_host = s.borrow().net.as_ref().is_some_and(Net::is_host);
                 if is_host {
                     // The moves of an owner; validate runs game code, so the state is not borrowed meanwhile.
-                    let mut rep = take_rep(&s);
+                    let (mut rep, epoch) = take_rep(&s);
                     let mut net = s.borrow_mut().net.take();
                     drop(s);
                     let r = match net.as_mut() {
                         Some(n) => crate::replicate::host_owned(lua, &mut rep, n, from, &bytes),
                         None => Ok(()),
                     };
-                    state(lua)?.borrow_mut().net = net;
-                    restore_rep(lua, rep)?;
+                    {
+                        let s = state(lua)?;
+                        let mut st = s.borrow_mut();
+                        if st.session_epoch == epoch {
+                            st.net = net;
+                        }
+                    }
+                    restore_rep(lua, rep, epoch)?;
                     r?;
                     continue;
                 }
                 if from != spark_net::HOST {
                     continue;
                 }
-                let mut rep = take_rep(&s);
+                let (mut rep, epoch) = take_rep(&s);
                 drop(s);
                 let r = crate::replicate::client_states(lua, &mut rep, &bytes);
-                restore_rep(lua, rep)?;
+                restore_rep(lua, rep, epoch)?;
                 r?;
             }
             Event::Join(peer) => {
@@ -443,6 +475,20 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 }
             }
             Event::Leave(peer, reason) => {
+                let previous = {
+                    let s = state(lua)?;
+                    let mut st = s.borrow_mut();
+                    if peer == spark_net::HOST && st.net.as_ref().is_some_and(|n| !n.is_host() && n.is_closed()) {
+                        st.session_epoch = st.session_epoch.wrapping_add(1);
+                        let placeholder = st.rep.placeholder();
+                        Some(std::mem::replace(&mut st.rep, placeholder))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(rep) = previous {
+                    rep.clear_received(lua)?;
+                }
                 if let Some(f) = handlers.raw_get::<Option<Function>>("leave")? {
                     f.call::<()>((peer, reason)).map_err(|e| e.context("in net.on(\"leave\")"))?;
                 }
@@ -461,20 +507,25 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
 }
 
 /// Takes the replication state out (game code is about to run), leaving a placeholder with the same settings.
-fn take_rep(s: &RefCell<State>) -> crate::replicate::Replication {
+fn take_rep(s: &RefCell<State>) -> (crate::replicate::Replication, u64) {
     let mut st = s.borrow_mut();
     let placeholder = st.rep.placeholder();
-    std::mem::replace(&mut st.rep, placeholder)
+    let epoch = st.session_epoch;
+    (std::mem::replace(&mut st.rep, placeholder), epoch)
 }
 
 /// Puts the replication state back after a step that ran game code (scripts of spawned or destroyed objects).
-fn restore_rep(lua: &Lua, mut rep: crate::replicate::Replication) -> LuaResult<()> {
+fn restore_rep(lua: &Lua, mut rep: crate::replicate::Replication, epoch: u64) -> LuaResult<()> {
     let s = state(lua)?;
     let mut st = s.borrow_mut();
     // Settings changed meanwhile (by that game code) win.
-    rep.take_settings(&st.rep);
-    st.rep = rep;
-    Ok(())
+    if st.session_epoch == epoch {
+        rep.take_settings(&st.rep);
+        st.rep = rep;
+        return Ok(());
+    }
+    drop(st);
+    rep.clear_received(lua)
 }
 
 /// Host: send spawns, despawns and states. Client: move replicated objects to where the host had them.

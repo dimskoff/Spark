@@ -499,7 +499,13 @@ impl Udp {
                         return;
                     }
                     let stale = channel == Channel::Sequenced && c.newest_sequenced.is_some_and(|n| !newer(msg, n));
-                    if !stale && let Some(whole) = c.other_parts.entry(key).or_insert_with(|| Partial::new(count, now)).add(frag, payload) {
+                    if !stale && !c.other_parts.contains_key(&key) && c.other_parts.len() >= MAX_REORDER {
+                        bad = true;
+                    }
+                    if !bad
+                        && !stale
+                        && let Some(whole) = c.other_parts.entry(key).or_insert_with(|| Partial::new(count, now)).add(frag, payload)
+                    {
                         c.other_parts.remove(&key);
                         if channel == Channel::Sequenced {
                             // Only newer than what was handed out (an older one finished late is dropped).

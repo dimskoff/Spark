@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 pub use transport::{Channel, LinkConditioner, LinkStats, PeerId, Transport, TransportEvent};
 
 /// Version of the session protocol; both sides must have the same.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 const MAGIC: &str = "SPKNET";
 /// Largest data of one message, in bytes of its JSON.
 pub const MAX_MESSAGE: usize = 64 * 1024;

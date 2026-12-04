@@ -34,6 +34,7 @@ use crate::types::Obj;
 /// Engine message names (games cannot send or handle names that start with `spark:`).
 pub(crate) const SPAWN: &str = "spark:spawn";
 pub(crate) const DESPAWN: &str = "spark:despawn";
+pub(crate) const OWNER: &str = "spark:owner";
 pub(crate) const RPC: &str = "spark:rpc";
 const KEY_FRAME: Duration = Duration::from_secs(1);
 /// States kept per object for interpolation.
@@ -115,6 +116,7 @@ struct Received {
     /// The last full pose (a state may carry only the parts that changed).
     last: Pose,
     freshness: Freshness,
+    owner: u32,
     /// This client owns it: it moves it and sends the moves to the host; the host's states do not move it here.
     owned: bool,
 }
@@ -193,6 +195,20 @@ impl Replication {
         self.sent.len().max(self.received.len())
     }
 
+    /// Remove client-side copies when their session ends. Host objects belong to the game.
+    pub(crate) fn clear_received(self, lua: &Lua) -> LuaResult<()> {
+        let mut received: Vec<_> = self.received.into_iter().collect();
+        received.sort_by_key(|(index, _)| *index);
+        for (_, replica) in received {
+            if !with(lua, |w| Ok(w.scene.contains(replica.oid)))? {
+                continue;
+            }
+            crate::object_scripts::before_destroy(lua, replica.oid)?;
+            with(lua, |w| Ok(w.scene.destroy(replica.oid)))?;
+        }
+        Ok(())
+    }
+
     /// An empty replication with the same settings: what stands in while the real one is out (game code that runs
     /// meanwhile may read or change the settings; [`Replication::take_settings`] brings the changes back).
     pub(crate) fn placeholder(&self) -> Self {
@@ -267,6 +283,21 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
     })?;
     if inside {
         return Err(rt("net.replicate: a child of a replicated object is replicated with it already"));
+    }
+    let contains_replicated = with(lua, |w| {
+        for sent in &rep.sent {
+            let mut parent = w.scene.get(sent.oid).and_then(|object| object.parent());
+            while let Some(id) = parent {
+                if id == oid {
+                    return Ok(true);
+                }
+                parent = w.scene.get(id).and_then(|object| object.parent());
+            }
+        }
+        Ok(false)
+    })?;
+    if contains_replicated {
+        return Err(rt("net.replicate: a descendant is replicated already; replicate the parent before its children"));
     }
     // Every sync field must be readable now: a typo is an error here, not a silent nothing on the clients.
     let ud = lua.create_userdata(Obj(oid))?;
@@ -374,6 +405,13 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
     // An owner that left: the host moves its objects from now on.
     for s in &mut rep.sent {
         if s.owner != spark_net::HOST && !peers.contains(&s.owner) {
+            net.send(
+                spark_net::Target::All,
+                OWNER,
+                &json!({ "index": s.index, "incarnation": s.incarnation, "owner": spark_net::HOST }),
+                spark_net::Channel::Reliable,
+            )
+            .map_err(|e| rt(format!("net: {e}")))?;
             s.owner = spark_net::HOST;
         }
     }
@@ -381,7 +419,8 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
     let gone: Vec<(NodeId, u16)> =
         with(lua, |w| Ok(rep.sent.iter().filter(|s| !w.scene.contains(s.oid)).map(|s| (s.node.clone(), s.index)).collect()))?;
     for (node, index) in &gone {
-        let _ = net.send(spark_net::Target::All, DESPAWN, &json!({ "node": node.as_str() }), spark_net::Channel::Reliable);
+        net.send(spark_net::Target::All, DESPAWN, &json!({ "node": node.as_str() }), spark_net::Channel::Reliable)
+            .map_err(|e| rt(format!("net: {e}")))?;
         for c in rep.clients.values_mut() {
             c.dirty.remove(index);
         }
@@ -406,16 +445,18 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
     }
     let elapsed = rep.last_send.map_or(interval, |t| now.duration_since(t).as_secs_f64());
     rep.last_send = Some(now);
-    // What changed since the clients were last told.
+    // Read every field before advancing any cached state. A serialization error
+    // on one object must not silently consume changes to earlier objects.
+    let mut snapshots = Vec::with_capacity(rep.sent.len());
+    for s in &rep.sent {
+        let fields = fields_of(lua, s)?;
+        let transform =
+            with(lua, |w| Ok(w.scene.get(s.oid).map(|o| (mm(o.transform.position), quat16(o.transform.rotation), o.transform.scale))))?;
+        snapshots.push((transform, fields));
+    }
     let mut changes: Vec<(u16, u8)> = Vec::new();
-    for i in 0..rep.sent.len() {
-        let fields = fields_of(lua, &rep.sent[i])?;
-        let s = &mut rep.sent[i];
-        let Some((pos, rot, scale)) =
-            with(lua, |w| Ok(w.scene.get(s.oid).map(|o| (mm(o.transform.position), quat16(o.transform.rotation), o.transform.scale))))?
-        else {
-            continue;
-        };
+    for (s, (transform, fields)) in rep.sent.iter_mut().zip(snapshots) {
+        let Some((pos, rot, scale)) = transform else { continue };
         let mut mask = 0;
         if pos != s.pos {
             mask |= POS;
@@ -452,8 +493,9 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         }
         Ok(v)
     })?;
-    for (&peer, c) in &mut rep.clients {
-        let budget = c.replenish(replenishment, capacity);
+    // Record changes for every client before attempting any sends. A failure for one
+    // peer must not make later peers miss updates after the host's cache advances.
+    for c in rep.clients.values_mut() {
         for &(index, mask) in &changes {
             *c.dirty.entry(index).or_insert(0) |= mask;
         }
@@ -463,6 +505,9 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
                 c.dirty.insert(s.index, ALL);
             }
         }
+    }
+    for (&peer, c) in &mut rep.clients {
+        let budget = c.replenish(replenishment, capacity);
         // Round-robin order and saved credit ensure even large entries eventually fit.
         let mut message = state_header(STATE_TAG, tick, rep.next_sequence);
         let mut count = 0u16;
@@ -619,9 +664,24 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
                 Ok((oid, Pose { pos: t.position, rot: t.rotation, scale: t.scale }))
             })?;
             rep.numbers.insert(node, index);
-            let owned = data.get("owner").and_then(Json::as_u64).is_some_and(|o| o as u32 == my_id);
-            rep.received
-                .insert(index, Received { oid, incarnation, history: VecDeque::new(), last: pose, freshness: Freshness::default(), owned });
+            let owner = data.get("owner").and_then(Json::as_u64).and_then(|o| u32::try_from(o).ok()).unwrap_or(spark_net::HOST);
+            let owned = owner == my_id;
+            rep.received.insert(
+                index,
+                Received { oid, incarnation, history: VecDeque::new(), last: pose, freshness: Freshness::default(), owner, owned },
+            );
+        }
+        OWNER => {
+            let index = data.get("index").and_then(Json::as_u64).and_then(|v| u16::try_from(v).ok());
+            let incarnation = data.get("incarnation").and_then(Json::as_u64).and_then(|v| u32::try_from(v).ok());
+            let owner = data.get("owner").and_then(Json::as_u64).and_then(|v| u32::try_from(v).ok());
+            if let (Some(index), Some(incarnation), Some(owner)) = (index, incarnation, owner)
+                && let Some(obj) = rep.received.get_mut(&index)
+                && obj.incarnation == incarnation
+            {
+                obj.owner = owner;
+                obj.owned = owner == my_id;
+            }
         }
         DESPAWN => {
             if let Some(node) = data.get("node").and_then(Json::as_str)
@@ -845,6 +905,7 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
 /// gets a correction (the host's pose).
 pub(crate) fn host_owned(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net, from: u32, bytes: &[u8]) -> LuaResult<()> {
     let Some(StateChunk { tag: OWNED_TAG, sequence, entries, .. }) = read_state(bytes) else { return Ok(()) };
+    let epoch = crate::net::session_epoch(lua)?;
     for StateEntry { index, incarnation, pos, rot, .. } in entries {
         let (Some(pos), Some(rot)) = (pos, rot) else { continue };
         let Some(s) = rep.sent.iter_mut().find(|s| s.index == index && s.incarnation == incarnation && s.owner == from) else { continue };
@@ -866,6 +927,9 @@ pub(crate) fn host_owned(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
             }
             None => true,
         };
+        if crate::net::session_epoch(lua)? != epoch {
+            return Ok(());
+        }
         let oid = s.oid;
         if ok {
             with(lua, |w| {
@@ -905,11 +969,11 @@ pub(crate) fn correct(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net
 }
 
 /// The owner of a replicated object (`None`: not replicated). On a client: the host's word at spawn.
-pub(crate) fn owner(rep: &Replication, oid: ObjectId, my_id: u32) -> Option<u32> {
+pub(crate) fn owner(rep: &Replication, oid: ObjectId) -> Option<u32> {
     if let Some(s) = rep.sent.iter().find(|s| s.oid == oid) {
         return Some(s.owner);
     }
-    rep.received.values().find(|r| r.oid == oid).map(|r| if r.owned { my_id } else { spark_net::HOST })
+    rep.received.values().find(|r| r.oid == oid).map(|r| r.owner)
 }
 
 /// The node id of a replicated object, for an RPC.
@@ -1137,6 +1201,7 @@ mod tests {
                 history: VecDeque::new(),
                 last: pose(0.0),
                 freshness: Freshness::default(),
+                owner: spark_net::HOST,
                 owned: false,
             },
         );
@@ -1207,6 +1272,7 @@ mod tests {
             history: VecDeque::new(),
             last: pose(0.0),
             freshness: Freshness::default(),
+            owner: spark_net::HOST,
             owned: false,
         };
         deliver(&mut rep, 7, 2, 0, 42.0, POS, &position(1000));
@@ -1264,16 +1330,18 @@ mod tests {
         };
         let (host_lua, client_lua) = (lua_with_world(), lua_with_world());
         let (mut sent, mut received) = (Replication::new(), Replication::new());
-        sent.bandwidth = 512.0 * 1024.0;
-        let ids = (0..2).map(|_| with(&host_lua, |w| Ok(w.spawn_empty())).unwrap()).collect::<Vec<_>>();
-        for &id in &ids {
-            let opts = Options { sync: vec!["name".into()], owner: spark_net::HOST, validate: None, always: false };
+        sent.bandwidth = 64.0 * 1024.0;
+        let ids = (0..100).map(|_| with(&host_lua, |w| Ok(w.spawn_empty())).unwrap()).collect::<Vec<_>>();
+        for (index, &id) in ids.iter().enumerate() {
+            let sync = if index < 2 { vec!["name".into()] } else { Vec::new() };
+            let opts = Options { sync, owner: spark_net::HOST, validate: None, always: false };
             replicate(&host_lua, &mut sent, &mut host, &Obj(id), opts).unwrap();
         }
         let start = Instant::now();
         let wanted = ["a".repeat(8500), "b".repeat(8500)];
-        let mut changed = false;
+        let mut moving_since = None;
         loop {
+            host.set_tick((start.elapsed().as_secs_f64() * 60.0) as u64, 60.0);
             host.poll();
             host_frame(&host_lua, &mut sent, &mut host).unwrap();
             for event in client.poll() {
@@ -1288,20 +1356,29 @@ mod tests {
                     _ => {}
                 }
             }
-            if !changed && received.len() == 2 {
+            if received.len() == 100 {
+                let elapsed = moving_since.get_or_insert_with(Instant::now).elapsed();
+                let moving = elapsed < Duration::from_secs(1);
+                let offset = if moving { elapsed.as_secs_f32() } else { 1.0 };
                 with(&host_lua, |w| {
-                    for (&id, name) in ids.iter().zip(&wanted) {
-                        w.scene[id].name.clone_from(name);
+                    for (index, &id) in ids.iter().enumerate() {
+                        w.scene[id].transform.position.x = index as f32 + offset;
+                        if index < wanted.len() {
+                            w.scene[id].name.clone_from(&wanted[index]);
+                        }
                     }
                     Ok(())
                 })
                 .unwrap();
-                changed = true;
+                let names_arrived = with(&client_lua, |w| Ok(wanted.iter().all(|name| w.scene.find(name).is_some()))).unwrap();
+                let all_arrived = (0..100).all(|index| {
+                    received.received.get(&(index as u16)).is_some_and(|object| (object.last.pos.x - (index as f32 + 1.0)).abs() < 0.01)
+                });
+                if !moving && names_arrived && all_arrived {
+                    break;
+                }
             }
-            if with(&client_lua, |w| Ok(wanted.iter().all(|name| w.scene.find(name).is_some()))).unwrap() {
-                break;
-            }
-            assert!(start.elapsed() < Duration::from_secs(8), "replicas did not converge");
+            assert!(start.elapsed() < Duration::from_secs(12), "replicas did not converge");
             std::thread::sleep(Duration::from_millis(2));
         }
     }
