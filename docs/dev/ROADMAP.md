@@ -9,8 +9,8 @@ The first audit (December 2026, [AUDIT.md](AUDIT.md)) is closed: every finding f
 Current execution order: [PHASE_0_1.md](PHASE_0_1.md).
 
 Gate 0 follow-up: finish replication ordering acceptance, including owner-state chunking and reconnect,
-and implement crash recovery for package transactions. Ordinary package commit failures now roll back.
-Retained transaction backups now block further package mutations until recovery.
+and finish crash recovery for package transactions. Journaled transactions roll back after a stale marker is cleared;
+automatic stale-marker detection, process-kill tests and power-loss durability remain open.
 
 ## H. Finish what is only a first version
 

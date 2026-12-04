@@ -7,6 +7,7 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Package transactions journal replacements and restore the previous package tree, game manifest and lock after an interrupted commit.
 - Package operations reject malformed lock entries and refuse to proceed when an unfinished transaction has retained backups.
 - UDP rejects inconsistent fragment counts and invalid fragment lengths.
 - Package add and remove restore previous files and metadata when the lock commit fails.

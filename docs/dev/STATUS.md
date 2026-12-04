@@ -8,6 +8,9 @@ Follow-up work: package add and remove now roll back ordinary lock-write failure
 Install also rolls back cleanup of undeclared packages if its lock commit fails (23 project tests passed).
 Follow-up validation rejects malformed lock entries and protects retained transaction backups; UDP validates fragment
 sizes and counts. Windows verification: 24 project and 20 network tests passed.
+Package transactions now journal planned replacements and restore the pre-transaction files after interruption.
+The operation marker still requires manual removal after verifying that its process has exited. Windows: 25 project
+tests passed, including a simulated interrupted commit. Process termination and power-loss recovery are not yet verified.
 Protocol 4 replication ordering passed 35 script unit tests and 10 network integration tests before the
 owner-state chunking follow-up. NET-03 and crash recovery remain open in AUDIT.
 

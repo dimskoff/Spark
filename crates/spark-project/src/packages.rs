@@ -287,11 +287,16 @@ impl InstallGuard {
         let entries = std::fs::read_dir(game).map_err(|e| format!("{}: {e}", game.display()))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("{}: {e}", game.display()))?;
-            if entry.file_name().to_string_lossy().starts_with(".spark-install-") && entry.path().join("backup").exists() {
-                return Err(format!(
-                    "unfinished package transaction at {}; restore its backups before starting another package operation",
-                    entry.path().display()
-                ));
+            if entry.file_name().to_string_lossy().starts_with(".spark-install-") {
+                let stage = entry.path();
+                if stage.join("transaction.toml").is_file() {
+                    recover_transaction(game, &stage)?;
+                } else if stage.join("backup").exists() {
+                    return Err(format!(
+                        "unfinished package transaction at {}; restore its backups before starting another package operation",
+                        stage.display()
+                    ));
+                }
             }
         }
         Ok(guard)
@@ -679,6 +684,69 @@ fn finish_preparation<T>(stage: &Path, result: Result<T, String>) -> Result<T, S
     result
 }
 
+/// Roll back a journaled transaction. The journal and backups are kept until every restore succeeds.
+fn recover_transaction(game: &Path, stage: &Path) -> Result<(), String> {
+    let journal = stage.join("transaction.toml");
+    let text = std::fs::read_to_string(&journal).map_err(|e| format!("{}: {e}", journal.display()))?;
+    let plan: toml::Table = text.parse().map_err(|e| format!("{}: {e}", journal.display()))?;
+    if plan.get("format").and_then(toml::Value::as_integer) != Some(1) {
+        return Err(format!("{}: unsupported transaction journal", journal.display()));
+    }
+    if stage.join("committed").is_file() {
+        return std::fs::remove_dir_all(stage).map_err(|e| format!("{}: {e}", stage.display()));
+    }
+    let entries = match plan.get("change") {
+        None => &[][..],
+        Some(entries) => entries.as_array().map(Vec::as_slice).ok_or_else(|| format!("{}: invalid changes", journal.display()))?,
+    };
+    for entry in entries.iter().rev() {
+        let name = entry.get("path").and_then(toml::Value::as_str).ok_or_else(|| format!("{}: missing path", journal.display()))?;
+        let path = Path::new(name);
+        let parts: Vec<_> = path.components().collect();
+        let valid = matches!(parts.as_slice(), [std::path::Component::Normal(name)] if *name == crate::manifest::FILE)
+            || matches!(parts.as_slice(), [std::path::Component::Normal(dir), std::path::Component::Normal(_)] if *dir == DIR);
+        if !valid {
+            return Err(format!("{}: invalid transaction path {name:?}", journal.display()));
+        }
+        let had =
+            entry.get("original").and_then(toml::Value::as_bool).ok_or_else(|| format!("{}: missing original flag", journal.display()))?;
+        let replace = entry
+            .get("replace")
+            .and_then(toml::Value::as_bool)
+            .ok_or_else(|| format!("{}: missing replacement flag", journal.display()))?;
+        let target = game.join(path);
+        let saved = stage.join("backup").join(path);
+        let incoming = stage.join("incoming").join(path);
+        let backup_exists = saved.symlink_metadata().is_ok();
+        if backup_exists || (!had && replace && incoming.symlink_metadata().is_err()) {
+            if target.symlink_metadata().is_ok() {
+                if incoming.symlink_metadata().is_ok() {
+                    return Err(format!("{}: both installed and incoming files exist; recovery stopped", target.display()));
+                }
+                if let Some(parent) = incoming.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                }
+                std::fs::rename(&target, &incoming).map_err(|e| format!("{}: {e}", target.display()))?;
+            }
+            if backup_exists {
+                std::fs::rename(&saved, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+            }
+        }
+    }
+    let lock_existed =
+        plan.get("lock_existed").and_then(toml::Value::as_bool).ok_or_else(|| format!("{}: missing lock flag", journal.display()))?;
+    let lock = game.join(LOCK);
+    if lock_existed {
+        let temporary = stage.join("restore-lock");
+        std::fs::copy(stage.join("original-lock"), &temporary)
+            .and_then(|_| std::fs::rename(&temporary, &lock))
+            .map_err(|e| format!("{}: {e}", lock.display()))?;
+    } else if lock.symlink_metadata().is_ok() {
+        std::fs::remove_file(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
+    }
+    std::fs::remove_dir_all(stage).map_err(|e| format!("{}: {e}", stage.display()))
+}
+
 /// Moves prepared replacements and removals, then commits the lock. Backups keep their paths relative to the game.
 fn commit_changes<'a>(
     game: &Path,
@@ -688,7 +756,30 @@ fn commit_changes<'a>(
 ) -> Result<(), String> {
     let incoming = stage.join("incoming");
     let backup = stage.join("backup");
-    let mut moved = Vec::new();
+    let paths: Vec<_> = paths.into_iter().collect();
+    let lock = game.join(LOCK);
+    let lock_existed = match std::fs::symlink_metadata(&lock) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("{}: {e}", lock.display())),
+    };
+    if lock_existed {
+        std::fs::copy(&lock, stage.join("original-lock")).map_err(|e| format!("{}: {e}", lock.display()))?;
+    }
+    let mut journal = format!("format = 1\nlock_existed = {lock_existed}\n");
+    for (path, replace) in &paths {
+        let name = path.to_str().ok_or_else(|| format!("{}: transaction path is not UTF-8", path.display()))?.replace('\\', "/");
+        let original = match std::fs::symlink_metadata(game.join(path)) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(format!("{}: {e}", game.join(path).display())),
+        };
+        journal.push_str(&format!("\n[[change]]\npath = {}\noriginal = {original}\nreplace = {replace}\n", toml_edit::Value::from(name)));
+    }
+    use std::io::Write;
+    let journal_path = stage.join("transaction.toml");
+    let mut file = std::fs::File::create(&journal_path).map_err(|e| format!("{}: {e}", journal_path.display()))?;
+    file.write_all(journal.as_bytes()).and_then(|()| file.sync_all()).map_err(|e| format!("{}: {e}", journal_path.display()))?;
     let commit = (|| {
         for (path, replace) in paths {
             let target = game.join(path);
@@ -703,34 +794,20 @@ fn commit_changes<'a>(
                     .and_then(|()| std::fs::rename(&target, saved))
                     .map_err(|e| format!("{}: {e}", target.display()))?;
             }
-            moved.push((path, had_original, false));
             if replace {
                 std::fs::rename(incoming.join(path), &target).map_err(|e| format!("{}: {e}", target.display()))?;
-                moved.last_mut().expect("change recorded before installing").2 = true;
             }
         }
-        write_metadata()
+        write_metadata()?;
+        let marker = stage.join("committed");
+        let temporary = stage.join("committed.tmp");
+        let file = std::fs::File::create(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
+        file.sync_all().and_then(|()| std::fs::rename(&temporary, &marker)).map_err(|e| format!("{}: {e}", marker.display()))
     })();
-    if let Err(ref error) = commit {
-        let mut errors = Vec::new();
-        for (path, had_original, replaced) in moved.into_iter().rev() {
-            let target = game.join(path);
-            let restore = (|| {
-                if replaced {
-                    std::fs::rename(&target, incoming.join(path))?;
-                }
-                if had_original {
-                    std::fs::rename(backup.join(path), &target)?;
-                }
-                Ok::<_, std::io::Error>(())
-            })();
-            if let Err(e) = restore {
-                errors.push(format!("{}: {e}", target.display()));
-            }
-        }
-        if !errors.is_empty() {
-            return Err(format!("{error}; rollback failed: {}; backups remain in {}", errors.join(", "), backup.display()));
-        }
+    if let Err(ref error) = commit
+        && let Err(rollback) = recover_transaction(game, stage)
+    {
+        return Err(format!("{error}; rollback failed: {rollback}; backups remain in {}", backup.display()));
     }
     let _ = std::fs::remove_dir_all(stage);
     commit
@@ -767,6 +844,47 @@ mod tests {
         assert!(InstallGuard::acquire(&root).is_err());
         drop(guard);
         assert!(InstallGuard::acquire(&root).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn interrupted_transaction_restores_packages_manifest_and_lock() {
+        let root = temp("recover");
+        game(&root);
+        std::fs::create_dir_all(root.join("packages/kit")).unwrap();
+        std::fs::write(root.join("packages/kit/init.luau"), "old").unwrap();
+        std::fs::write(root.join(LOCK), "old lock").unwrap();
+        let stage = create_stage(&root).unwrap();
+        std::fs::create_dir_all(stage.join("backup/packages")).unwrap();
+        std::fs::create_dir_all(stage.join("incoming/packages")).unwrap();
+        std::fs::copy(root.join(LOCK), stage.join("original-lock")).unwrap();
+        std::fs::write(
+            stage.join("transaction.toml"),
+            r#"format = 1
+lock_existed = true
+[[change]]
+path = "packages/kit"
+original = true
+replace = true
+[[change]]
+path = "game.toml"
+original = true
+replace = true
+"#,
+        )
+        .unwrap();
+        std::fs::rename(root.join("packages/kit"), stage.join("backup/packages/kit")).unwrap();
+        std::fs::create_dir(root.join("packages/kit")).unwrap();
+        std::fs::write(root.join("packages/kit/init.luau"), "new").unwrap();
+        std::fs::rename(root.join("game.toml"), stage.join("backup/game.toml")).unwrap();
+        std::fs::write(root.join("game.toml"), "new manifest").unwrap();
+        std::fs::write(root.join(LOCK), "new lock").unwrap();
+        let guard = InstallGuard::acquire(&root).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("packages/kit/init.luau")).unwrap(), "old");
+        assert!(std::fs::read_to_string(root.join("game.toml")).unwrap().contains("Test"));
+        assert_eq!(std::fs::read_to_string(root.join(LOCK)).unwrap(), "old lock");
+        assert!(!stage.exists());
+        drop(guard);
         let _ = std::fs::remove_dir_all(&root);
     }
 
