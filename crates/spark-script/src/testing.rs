@@ -117,6 +117,20 @@ function t.click(x, y, button)
     if x then t.mouse(x, y) wait_frames(1) end
     t.button(button, true) wait_frames(1) t.button(button, false) wait_frames(1)
 end
+-- The interactive widgets of the last frame by the id the game gave them: `test.widget("save")`, `test.click_widget("save")`.
+function t.widget(id)
+    id = tostring(id)
+    for _, w in ipairs(t.widgets()) do
+        if w.id == id then return w end
+    end
+    local names = {}
+    for _, w in ipairs(t.widgets()) do table.insert(names, w.kind .. " " .. w.id) end
+    fail("no widget with id " .. show(id) .. " on screen (widgets: " .. (#names > 0 and table.concat(names, ", ") or "none") .. ")", 2)
+end
+function t.click_widget(id)
+    local w = t.widget(id)
+    t.click(w.x + w.w / 2, w.y + w.h / 2)
+end
 function t.type(text) t.text(text) wait_frames(1) end
 function t.sees(s)
     for _, x in ipairs(t.texts()) do
@@ -171,6 +185,26 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
     )?;
     t.set("mouse", lua.create_function(|lua, (Num(x), Num(y)): (Num, Num)| push(lua, TestInput::Move(x, y)))?)?;
     t.set("text", lua.create_function(|lua, s: String| push(lua, TestInput::Text(s)))?)?;
+    // The named widgets of the last frame: { id, kind, x, y, w, h, text }.
+    t.set(
+        "widgets",
+        lua.create_function(|lua, ()| {
+            let list = with(lua, |w| Ok(w.ui.last_widgets().to_vec()))?;
+            let out = lua.create_table()?;
+            for info in list {
+                let e = lua.create_table()?;
+                e.set("id", info.name)?;
+                e.set("kind", info.kind)?;
+                e.set("x", info.rect.x)?;
+                e.set("y", info.rect.y)?;
+                e.set("w", info.rect.w)?;
+                e.set("h", info.rect.h)?;
+                e.set("text", info.text)?;
+                out.push(e)?;
+            }
+            Ok(out)
+        })?,
+    )?;
     // Strings the game drew (draw.text, ui.label, ...) in the last frame, in draw order.
     t.set("texts", lua.create_function(|lua, ()| with(lua, |w| Ok(w.canvas.drawn_texts().to_vec())))?)?;
     t.set(

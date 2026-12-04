@@ -204,6 +204,11 @@
       "name": "WidgetId",
       "def": "string | number",
       "doc": ""
+    },
+    {
+      "name": "TestWidget",
+      "def": "{ id: string, kind: string, x: number, y: number, w: number, h: number, text: string }",
+      "doc": ""
     }
   ],
   "classes": [
@@ -5004,6 +5009,45 @@
             ],
             "ret": "()",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "widgets",
+            "generics": "",
+            "params": [],
+            "ret": "{ TestWidget }",
+            "doc": "the interactive widgets drawn last frame, by the id the game gave them (ui.button\"save\", ...)"
+          }
+        },
+        {
+          "Function": {
+            "name": "widget",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              }
+            ],
+            "ret": "TestWidget",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "click_widget",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "clicks the middle of the widget"
           }
         },
         {

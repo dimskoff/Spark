@@ -945,6 +945,8 @@ declare time: {
 
 -- ===================================================================== scenario tests (spark test only)
 
+type TestWidget = { id: string, kind: string, x: number, y: number, w: number, h: number, text: string }
+
 -- Exists only in files under tests/ run by `spark test`.
 declare test: {
     press: (key: Key) -> (),
@@ -956,6 +958,11 @@ declare test: {
     click: (x: number?, y: number?, button: string?) -> (),
     text: (s: string) -> (),
     type: (s: string) -> (),
+    -- the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
+    widgets: () -> { TestWidget },
+    widget: (id: WidgetId) -> TestWidget,
+    -- clicks the middle of the widget
+    click_widget: (id: WidgetId) -> (),
     wait: (seconds: number?) -> number,
     frames: (n: number?) -> (),
     wait_until: (condition: () -> boolean, timeout: number?, what: string?) -> (),

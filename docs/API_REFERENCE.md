@@ -538,6 +538,9 @@ test.button(name: string, down: boolean)
 test.click(x: number?, y: number?, button: string?)
 test.text(s: string)
 test.type(s: string)
+test.widgets() -> { TestWidget }
+test.widget(id: WidgetId) -> TestWidget
+test.click_widget(id: WidgetId)
 test.wait(seconds: number?) -> number
 test.frames(n: number?)
 test.wait_until(condition: () -> boolean, timeout: number?, what: string?)
@@ -559,6 +562,8 @@ test.players: number
 test.sync(name: string, timeout: number?)
 ```
 
+- `widgets`: the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
+- `click_widget`: clicks the middle of the widget
 - `texts`: every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
 - `sees`: true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
 - `player`: multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players
@@ -1317,5 +1322,11 @@ type VignetteSettings = { strength: number?, inner: number?, outer: number?, col
 
 ```luau
 type WidgetId = string | number
+```
+
+### `TestWidget`
+
+```luau
+type TestWidget = { id: string, kind: string, x: number, y: number, w: number, h: number, text: string }
 ```
 

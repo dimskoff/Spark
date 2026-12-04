@@ -559,12 +559,18 @@ test.step("the empty list")
 test.wait_text("0 open of 0")
 
 test.step("a task is typed and added")
--- The text field is the left cell of the row at y = 64 (see render in main.luau).
-test.click(200, 86)
+-- Widgets are found by the id the game gave them (see render in main.luau), not by coordinates.
+test.click_widget("draft")
 test.type("Buy milk")
-test.tap("enter")
+test.click_widget("add")
 test.frames(2)
 test.expect_text("Buy milk")
 test.expect_text("1 open of 1")
 test.eq(#tasks, 1)
+
+test.step("the task is ticked off")
+test.click_widget("task1")
+test.frames(2)
+test.expect(tasks[1].done, "the checkbox should mark the task done")
+test.expect_text("0 open of 1")
 "##########;

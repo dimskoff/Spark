@@ -33,6 +33,16 @@ fn widget_id(v: &Value, what: &str) -> LuaResult<u64> {
     Ok(h.finish())
 }
 
+/// The name of a widget id as the game wrote it (what tests and tools look it up by).
+fn widget_name(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.to_string_lossy().to_string(),
+        Value::Integer(i) => i.to_string(),
+        Value::Number(n) => (*n as i64).to_string(),
+        _ => String::new(),
+    }
+}
+
 fn color_or(v: &Value, default: spark_core::Color, what: &str) -> LuaResult<spark_core::Color> {
     if v.is_nil() { Ok(default) } else { to_color(v, what) }
 }
@@ -54,8 +64,12 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     ui.set(
         "button",
         lua.create_function(|lua, (id, Num(x), Num(y), Num(width), Num(height), text): (Value, Num, Num, Num, Num, String)| {
+            let name = widget_name(&id);
             let id = widget_id(&id, "ui.button")?;
-            with(lua, |w| Ok(w.ui.button(&mut w.canvas, id, Rect::new(x, y, width, height), &text)))
+            with(lua, |w| {
+                w.ui.note_widget(name, "button", Rect::new(x, y, width, height), &text);
+                Ok(w.ui.button(&mut w.canvas, id, Rect::new(x, y, width, height), &text))
+            })
         })?,
     )?;
 
@@ -95,9 +109,13 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                 ONum,
                 ONum,
             )| {
+                let name = widget_name(&id);
                 let id = widget_id(&id, "ui.slider")?;
                 let (min, max) = (min.unwrap_or(0.0), max.unwrap_or(1.0));
-                with(lua, |w| Ok(w.ui.slider(&mut w.canvas, id, Rect::new(x, y, width, height), value, min, max).unwrap_or(value)))
+                with(lua, |w| {
+                    w.ui.note_widget(name, "slider", Rect::new(x, y, width, height), "");
+                    Ok(w.ui.slider(&mut w.canvas, id, Rect::new(x, y, width, height), value, min, max).unwrap_or(value))
+                })
             },
         )?,
     )?;
@@ -105,8 +123,12 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     ui.set(
         "checkbox",
         lua.create_function(|lua, (id, Num(x), Num(y), Num(size), checked): (Value, Num, Num, Num, bool)| {
+            let name = widget_name(&id);
             let id = widget_id(&id, "ui.checkbox")?;
-            with(lua, |w| Ok(w.ui.checkbox(&mut w.canvas, id, Rect::new(x, y, size, size), checked).unwrap_or(checked)))
+            with(lua, |w| {
+                w.ui.note_widget(name, "checkbox", Rect::new(x, y, size, size), if checked { "checked" } else { "" });
+                Ok(w.ui.checkbox(&mut w.canvas, id, Rect::new(x, y, size, size), checked).unwrap_or(checked))
+            })
         })?,
     )?;
 
@@ -125,6 +147,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
         "text_field",
         lua.create_function(
             |lua, (id, Num(x), Num(y), Num(width), Num(height), text, opts): (Value, Num, Num, Num, Num, String, Option<Table>)| {
+                let name = widget_name(&id);
                 let id = widget_id(&id, "ui.text_field")?;
                 let (mut hint, mut max) = (String::new(), 1000.0);
                 for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
@@ -136,6 +159,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                     }
                 }
                 with(lua, |w| {
+                    w.ui.note_widget(name, "text_field", Rect::new(x, y, width, height), &text);
                     let e = w.ui.text_field(&mut w.canvas, id, Rect::new(x, y, width, height), &text, &hint, max as usize);
                     Ok((e.changed.unwrap_or(text), e.submitted))
                 })
@@ -147,8 +171,13 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
         "scroll",
         lua.create_function(
             |lua, (id, Num(x), Num(y), Num(width), Num(height), Num(content), body): (Value, Num, Num, Num, Num, Num, Function)| {
+                let name = widget_name(&id);
                 let id = widget_id(&id, "ui.scroll")?;
                 let rect = Rect::new(x, y, width, height);
+                with(lua, |w| {
+                    w.ui.note_widget(name, "scroll", rect, "");
+                    Ok(())
+                })?;
                 let offset = with(lua, |w| Ok(w.ui.begin_scroll(&mut w.canvas, id, rect, content)))?;
                 let r = body.call::<()>(y - offset);
                 with(lua, |w| Ok(w.ui.end_scroll(&mut w.canvas)))?;

@@ -1090,6 +1090,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.texts()` / `test.sees(s)` | strings the game drew last frame (`draw.text`, `ui.label`, ...) / whether one contains `s` |
 | `test.expect_script_error(text)` | a script on an object is meant to fail with this text; any other failure of an object script fails the test |
 | `test.expect_text(s, msg?)` / `test.wait_text(s, timeout?)` | check the screen shows `s` now / wait up to `timeout` s (default 5) for it |
+| `test.widgets()` / `test.widget(id)` / `test.click_widget(id)` | the buttons, sliders, checkboxes, text fields and scroll areas drawn last frame, by the id the game gave them (`{id, kind, x, y, w, h, text}`); a wrong id lists the ones on screen. A UI reaction shows one frame after the click: `test.frames(1)` first |
 | `test.step(name)` | name of the current step, printed on failure |
 | `test.snapshot(name, state?)` | compare the world (+ `state` table) with `tests/snapshots/<test>.<name>.snap` |
 | `test.player` / `test.players` | this instance's number and how many run the test (1 and 1 unless `-- players: N`) |

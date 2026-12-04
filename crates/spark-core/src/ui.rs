@@ -90,6 +90,18 @@ impl Default for UiStyle {
     }
 }
 
+/// An interactive widget as the game drew it: what an agent or a test needs to find and press it by name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WidgetInfo {
+    /// The id the game gave it (`"save"` in `ui.button("save", ...)`; numbers are written as text).
+    pub name: String,
+    /// `button`, `slider`, `checkbox`, `text_field` or `scroll`.
+    pub kind: &'static str,
+    pub rect: Rect,
+    /// Button caption or the text of a field; empty otherwise.
+    pub text: String,
+}
+
 /// Immediate-mode UI state, kept across frames in [`crate::World::ui`].
 #[derive(Clone, Debug, Default)]
 pub struct Ui {
@@ -116,6 +128,9 @@ pub struct Ui {
     /// Focusable widgets drawn this frame, in order, and those of the previous frame.
     focusable: Vec<(u64, Rect)>,
     focusable_prev: Vec<(u64, Rect)>,
+    /// Named widgets drawn this frame, and those of the last finished frame ([`Ui::last_widgets`]).
+    widgets: Vec<WidgetInfo>,
+    widgets_prev: Vec<WidgetInfo>,
     /// The focus moved by itself this frame (a scroll area brings it into view).
     focus_moved: bool,
     /// The text field that had the focus when it was last drawn.
@@ -210,6 +225,7 @@ impl Ui {
         self.stick = stick;
         self.wheel = input.wheel;
         self.focusable_prev = std::mem::take(&mut self.focusable);
+        self.widgets_prev = std::mem::take(&mut self.widgets);
         self.focus_moved = false;
         self.scrolling.clear();
         // Areas made from changing ids (a list per item) are forgotten once they have not been drawn for a minute.
@@ -241,6 +257,18 @@ impl Ui {
             self.active = None;
         }
         self.mouse_pressed = false;
+    }
+
+    /// Records a widget under the name the game gave it (every `ui.*` widget with an id calls this).
+    pub fn note_widget(&mut self, name: String, kind: &'static str, rect: Rect, text: &str) {
+        if self.widgets.len() < 4096 {
+            self.widgets.push(WidgetInfo { name, kind, rect, text: text.to_string() });
+        }
+    }
+
+    /// The named widgets of the last finished frame, in draw order.
+    pub fn last_widgets(&self) -> &[WidgetInfo] {
+        &self.widgets_prev
     }
 
     /// True when the cursor is over UI drawn this frame or the previous one: lets the game ignore

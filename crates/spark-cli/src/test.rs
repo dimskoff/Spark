@@ -651,6 +651,29 @@ end
         assert!(!r.ok && r.error.unwrap().message.contains("no object script failed"));
     }
 
+    /// Widgets are found and pressed by the id the game gave them; a wrong id lists the ones on screen.
+    #[test]
+    fn widgets_are_found_and_clicked_by_id() {
+        let main = "clicks = 0\nfunction render()\n    if ui.button(\"save\", 100, 50, 120, 40, \"Save\") then clicks += 1 end\n    ui.checkbox(7, 100, 120, 24, false)\nend\n";
+        let dir = game(&[
+            ("main.luau", main),
+            (
+                "tests/ok.luau",
+                "test.wait_text(\"Save\")\nlocal w = test.widget(\"save\")\ntest.eq(w.kind, \"button\")\ntest.eq(w.text, \"Save\")\ntest.eq(test.widget(7).kind, \"checkbox\")\ntest.click_widget(\"save\")\ntest.frames(1)\ntest.eq(clicks, 1)\n",
+            ),
+            ("tests/bad.luau", "test.wait_text(\"Save\")\ntest.click_widget(\"saev\")\n"),
+        ]);
+        let r = run_test(&dir, &dir.join("tests/ok.luau"), &opts());
+        assert!(r.ok, "{r:?}");
+        let r = run_test(&dir, &dir.join("tests/bad.luau"), &opts());
+        let message = r.error.expect("a wrong id fails").message;
+        assert!(
+            message.contains("no widget with id \"saev\"") && message.contains("button save") && message.contains("checkbox 7"),
+            "{message}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     const DUEL_GAME: &str = r#"
 score = 0
 net.on("join", function(peer) end)

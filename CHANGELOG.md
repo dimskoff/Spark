@@ -7,6 +7,7 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Scenario tests find UI by meaning: `test.widgets()`, `test.widget(id)` and `test.click_widget(id)` use the id the game gave a widget instead of pixel coordinates. The `app` template's test uses them.
 - `spark new --template` adds genre starters: `platformer`, `topdown`, `puzzle`, `fps`, `multiplayer` and `app` (desktop UI with saved data). Each has a scenario test that `spark test` runs green.
 - Replication paces its sends by game time instead of the wall clock, so scenario tests (which step frames faster than real time) see replicated moves.
 - `spark check` errors: `Color.rgb` channels above 1 and global `on_collision` / `on_destroy` / `on_reload`; note: angles that look like degrees. `spark new|docs|api|migrate|update --help` print their usage.
