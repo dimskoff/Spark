@@ -1218,7 +1218,7 @@ crate:destroy()                                 -- gone on every client too
 - The object and its children are sent as a scene document (meshes from files or primitives, prefabs, materials, bodies,
   scripts, tags). Meshes and textures made by code cannot be sent: `net.replicate` says so.
 - The transform (position to 1 mm, rotation, scale) always follows; `sync` lists other fields (`color`, script props
-  ...). A field that does not exist is an error at `net.replicate`. Sync fields together must fit in 16,336 JSON bytes; send larger payloads separately.
+  ...). A field that does not exist is an error at `net.replicate`. Sync fields together must fit in 16,328 JSON bytes; send larger payloads separately.
 - `net.send_rate` (20 per second), `net.bandwidth` (64 KiB per second per client; what does not fit waits) and
   `net.interpolation` (0.1 s: clients show objects that much in the past, smoothly, also when states are lost).
   The state budget carries over between sends (bounded burst); the dirty queue rotates between objects.
@@ -1226,6 +1226,7 @@ crate:destroy()                                 -- gone on every client too
 - The host decides: on clients replicated bodies are kinematic and what a client writes to a replicated transform is
   overwritten. Scripts on replicated objects run everywhere: check `net.is_host`. `net.replicated(obj)` tells whether an
   object is replicated (on the host or a client).
+- Closing or losing a client session destroys its replicated copies. A subsequent session recreates its own copies.
 - Message names that start with `spark:` belong to the engine.
 
 **Objects a player moves** (its character): `net.replicate(obj, { owner = peer })`. That client moves the object itself,

@@ -2,14 +2,17 @@
 
 Status: implementation in progress, acceptance tests pending. Builds on ADR 0009.
 
+Protocol 5 reports ownership changes reliably and resets replication state when a session is explicitly replaced.
+Changes are queued for all peers before sends and serialization is completed before advancing the host cache.
+
 ## Problem
 
-The current host state stream sends independent chunks through one sequenced channel. A later chunk
+The previous host state stream sent independent chunks through one sequenced channel. A later chunk
 can arrive first, causing an earlier chunk for unrelated objects to be discarded. A lost delta also
 means that later deltas using unchanged-field omission may be interpreted against stale data. Periodic
 key frames repair some loss but must not be relied on as the sole ordering mechanism.
 
-A second issue is that client state currently updates last pose before it tests history timestamps,
+A second issue was that client state updated last pose before it tested history timestamps,
 so merely switching to an unordered transport would allow older packets to overwrite newer fields.
 The simulation tick is a presentation/interpolation clock, not necessarily a unique transmission counter.
 

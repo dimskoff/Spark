@@ -8,9 +8,22 @@ Follow-up work: package add and remove now roll back ordinary lock-write failure
 Install also rolls back cleanup of undeclared packages if its lock commit fails (23 project tests passed).
 Follow-up validation rejects malformed lock entries and protects retained transaction backups; UDP validates fragment
 sizes and counts. Windows verification: 24 project and 20 network tests passed.
-Package transactions now journal planned replacements and restore the pre-transaction files after interruption.
-The operation marker still requires manual removal after verifying that its process has exited. Windows: 25 project
-tests passed, including a simulated interrupted commit. Process termination and power-loss recovery are not yet verified.
+Package transactions journal planned replacements and restore the pre-transaction files after interruption.
+An OS file lock detects termination and permits recovery of journaled transactions and marked preparation directories.
+Legacy or incompletely written markers still require manual verification. Windows: 26 project tests passed, including
+recovery after killing a child process. Power-loss durability is not yet verified.
+Windows follow-up: 20 network, 26 project and 35 script unit tests passed, plus 13 network integration tests and 93
+editor tests. Editor coverage includes an unreadable external scene; network coverage includes closing and rejoining,
+remote ownership and transfer to the host.
+Subsequent network verification passed 35 script unit tests and 14 network integration tests. These cover timed-out
+link reconnection and 100 moving objects with latency, loss and reordering over conditioned UDP.
+Before the subsequent network stress-test expansion, Windows `cargo test --locked --workspace -j 1` passed
+792 tests with 7 ignored.
+`cargo clippy --locked --workspace --all-targets -- -D warnings` passed.
+The debug CLI checked 11 example games, passed all 11 golden comparisons, and passed the end-to-end template,
+build and MCP scenarios. An ignored `examples/showcase/screenshots` directory was excluded because it is not a game.
+GitHub CI run 18 on main failed before any Linux job steps were reported; the job log was unavailable. WSL is not
+installed on this Windows machine, so the Linux and macOS verification gates remain open.
 Protocol 4 replication ordering passed 35 script unit tests and 10 network integration tests before the
 owner-state chunking follow-up. NET-03 and crash recovery remain open in AUDIT.
 
@@ -18,7 +31,7 @@ See [PHASE_0_1.md](PHASE_0_1.md) for the engineering gates and [AUDIT.md](AUDIT.
 Gate 0 is in progress. CORE-01 (stale object identity after restart) reproduced with a Rust probe and a failing
 regression test, then fixed by retaining scene slot generations across reset. Windows:
 cargo test --locked -p spark-core --lib -j 1: 164 passed, 0 failed.
-Fresh workspace tests are not yet verified: earlier runs hit linker failures (LNK1201 / STATUS_STACK_BUFFER_OVERRUN).
+Earlier workspace runs hit linker failures (LNK1201 / STATUS_STACK_BUFFER_OVERRUN); the newer run is recorded above.
 - spark-project: 21 passed with git_packages_are_pinned_by_the_lock skipped (the earlier run failed because bundled Git
   could not create a signal pipe, Win32 error 5). Includes staged installation/rollback preparation, locked content,
   compatibility, malformed lock, source mismatch and concurrent operation marker regressions.

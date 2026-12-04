@@ -13,13 +13,12 @@ core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by
 
 | ID | Severity | Evidence | Defect and acceptance test |
 |---|---|---|---|
-| NET-03 | Medium | implementation in progress | Independent chunks, per-group sequencing and incarnations are implemented; validate reconnect, correction and conditioned transport acceptance before closure. |
-| PKG-01 | High | journal rollback and interrupted-commit regression pass on Windows | Add, remove and install restore interrupted journaled transactions once the stale operation marker has been removed. Automatic stale-marker detection, process-kill tests and power-loss durability remain open. |
-| EDITOR-01 | Medium | deletion and explicit recovery pass on Windows; unreadable file coverage pending | save misses external deletion because conflict requires now.is_some(). Test deletion and unreadable files. |
+| NET-03 | Medium | implementation in progress | Independent chunks, per-group sequencing and incarnations are implemented. Windows tests cover owner corrections, session replacement, reconnect, and 100 moving objects on conditioned loopback and UDP. The complete ADR 0010 acceptance matrix remains open. |
+| PKG-01 | High | simulated interrupted commit and process-kill recovery pass on Windows | Add, remove and install restore journaled transactions using OS locking. Legacy stale markers need manual verification; power-loss durability remains open. |
 | MCP-01 | Medium | verified | Earlier tasklist access denial was not reproduced in the focused Windows rerun at 3e0ec10; the MCP child process shutdown test passed. |
 
-Earlier findings are historical. Full independent workspace test rerun encountered MSVC LNK1201 and
-STATUS_STACK_BUFFER_OVERRUN; the reported 762 successes are not independently reverified.
+Earlier findings are historical. The newer Windows workspace run passed 792 tests with 7 ignored after earlier
+MSVC linker failures. Linux and macOS verification remain open.
 
 
 Fixed since the audit, with tests that failed before (the two CI rows cannot be tested here: the workflows have not run): zero scale, IK

@@ -7,12 +7,16 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Package operations use an operating-system lock and recover journaled transactions after a terminated process.
+- Replication preserves updates when another object cannot be serialized or another peer's send fails. Session changes clear stale replication state, and ownership changes are sent to clients.
+- Ending a client session removes its replicated scene copies, so reconnecting to a new session can recreate the same nodes.
+- Replicating a parent whose descendant is already replicated is rejected before clients receive conflicting scene trees.
 - Package transactions journal replacements and restore the previous package tree, game manifest and lock after an interrupted commit.
 - Package operations reject malformed lock entries and refuse to proceed when an unfinished transaction has retained backups.
 - UDP rejects inconsistent fragment counts and invalid fragment lengths.
 - Package add and remove restore previous files and metadata when the lock commit fails.
 - Package installation rolls back removal of undeclared packages if the lock commit fails and reports directory-reading failures.
-- Replication validates complete state chunks before applying them. Protocol 4 uses independent state chunks, field-group sequence numbers and object incarnations; peers using older protocols are refused.
+- Replication validates complete state chunks before applying them. Protocol 5 uses independent state chunks, field-group sequence numbers and object incarnations; peers using older protocols are refused.
 - Restart no longer revives stale object handles: scene slot generations survive world reset.
 - Scene editor saves detect external file deletion and unreadable files rather than silently replacing them.
 - Package installation rejects invalid or incompatible engine versions declared in package.toml.

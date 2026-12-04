@@ -45,7 +45,12 @@ Inside a package `./` and `../` work, but cannot leave the package folder; `@gam
 package does not know the game that uses it). Assets of a package are loaded with their game path
 (`packages/ui-kit/assets/button.png`). Hot reload, the cache and the time limits are those of every module.
 
-Path sources are mutable: install refreshes their bytes and lock hashes. Git sources use the locked commit. Use spark install --locked to require the exact dependency set, sources, commits, versions and content hashes without rewriting the lock. All dependencies are prepared before replacing the installed tree; ordinary commit errors attempt rollback, but crash recovery and atomic add/remove across manifest and lock remain open. A marker .spark-packages.lock serializes cooperating package commands; a stale marker after a crash requires checking that no operation is active before removal.
+Path sources are mutable: install refreshes their bytes and lock hashes. Git sources use the locked commit.
+Use `spark install --locked` to require the exact dependency set, sources, commits, versions and content hashes.
+Package mutations stage changes and record a recovery journal before replacing files. An OS lock serializes current
+versions of the package commands and is released on process termination. The next operation recovers an interrupted
+journal. Legacy markers without a protocol version need manual verification before removal. Power-loss durability
+is not yet verified. Generated projects ignore the guard, marker and transaction directories in Git.
 
 **No dependencies of dependencies** in this version: a package that needs another one says so in its README and the game
 adds both. Version ranges, a registry and transitive resolution are later work with their own ADR; the lock format has a
