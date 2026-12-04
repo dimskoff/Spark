@@ -6,6 +6,8 @@ Version 0.1.0, not released from this state. `main` holds everything up to `3579
 
 Follow-up work: package add and remove now roll back ordinary lock-write failures (23 project tests passed).
 Install also rolls back cleanup of undeclared packages if its lock commit fails (23 project tests passed).
+Follow-up validation rejects malformed lock entries and protects retained transaction backups; UDP validates fragment
+sizes and counts. Windows verification: 24 project and 20 network tests passed.
 Protocol 4 replication ordering passed 35 script unit tests and 10 network integration tests before the
 owner-state chunking follow-up. NET-03 and crash recovery remain open in AUDIT.
 

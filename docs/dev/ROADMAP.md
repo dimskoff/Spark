@@ -10,6 +10,7 @@ Current execution order: [PHASE_0_1.md](PHASE_0_1.md).
 
 Gate 0 follow-up: finish replication ordering acceptance, including owner-state chunking and reconnect,
 and implement crash recovery for package transactions. Ordinary package commit failures now roll back.
+Retained transaction backups now block further package mutations until recovery.
 
 ## H. Finish what is only a first version
 

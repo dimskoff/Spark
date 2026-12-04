@@ -7,6 +7,8 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Package operations reject malformed lock entries and refuse to proceed when an unfinished transaction has retained backups.
+- UDP rejects inconsistent fragment counts and invalid fragment lengths.
 - Package add and remove restore previous files and metadata when the lock commit fails.
 - Package installation rolls back removal of undeclared packages if the lock commit fails and reports directory-reading failures.
 - Replication validates complete state chunks before applying them. Protocol 4 uses independent state chunks, field-group sequence numbers and object incarnations; peers using older protocols are refused.
