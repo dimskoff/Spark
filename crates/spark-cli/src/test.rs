@@ -116,6 +116,9 @@ pub fn run(args: &[String]) -> i32 {
     if files.is_empty() {
         return usage(format!("no tests in {} (create tests/<name>.luau)\n\n{HELP}", dir.join("tests").display()));
     }
+    if let Err(e) = unique_test_stems(&dir, &files) {
+        return usage(e);
+    }
     let selected: Vec<PathBuf> =
         files.into_iter().filter(|f| opts.filters.is_empty() || opts.filters.iter().any(|q| rel(&dir, f).contains(q.as_str()))).collect();
     if selected.is_empty() {
@@ -172,10 +175,36 @@ fn test_stem(test: &str) -> String {
     test.trim_start_matches("tests/").trim_end_matches(".luau").replace('/', ".")
 }
 
+/// Snapshot filenames must be unique even on a case-insensitive filesystem.
+fn unique_test_stems(dir: &Path, files: &[PathBuf]) -> Result<(), String> {
+    let mut seen = std::collections::BTreeMap::new();
+    let mut multiplayer = Vec::new();
+    for file in files {
+        let name = rel(dir, file);
+        let stem = test_stem(&name).to_lowercase();
+        if let Ok(n) = players(file)
+            && n > 1
+        {
+            multiplayer.push((stem.clone(), name.clone(), n));
+        }
+        if let Some(other) = seen.insert(stem, name.clone()) {
+            return Err(format!("tests '{other}' and '{name}' share a snapshot filename prefix; rename one"));
+        }
+    }
+    for (stem, name, count) in multiplayer {
+        for p in 1..=count {
+            if let Some(other) = seen.get(&format!("{stem}.p{p}")) {
+                return Err(format!("tests '{name}' and '{other}' share a multiplayer snapshot filename prefix; rename one"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `tests/ch3/bridge.luau` + `after` -> `tests/snapshots/ch3.bridge.after.snap`.
 fn snapshot_path(dir: &Path, test: &str, snap: &str) -> PathBuf {
     let stem = test_stem(test);
-    let safe: String = snap.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    let safe = testing::snapshot_file_name(snap);
     dir.join("tests").join(SNAP_DIR).join(format!("{stem}.{safe}.snap"))
 }
 
@@ -673,6 +702,31 @@ test.snapshot("end", { score = score, id = net.id })
         let e = r.error.unwrap();
         assert!(e.message.contains("timed out after 0.5 s waiting for door to open"), "{e:?}");
         assert!(r.game_seconds < 1.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_colliding_snapshot_names() {
+        let dir = game(&[("main.luau", ""), ("tests/t.luau", "test.snapshot('after door')\ntest.snapshot('after_door')")]);
+        let result = run_test(&dir, &dir.join("tests/t.luau"), &opts());
+        assert!(!result.ok);
+        assert!(result.error.unwrap().message.contains("share a snapshot filename"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_colliding_multiplayer_snapshot_prefixes() {
+        let dir = game(&[("main.luau", ""), ("tests/arena.luau", "-- players: 2"), ("tests/arena.p2.luau", "")]);
+        let err = unique_test_stems(&dir, &test_files(&dir)).unwrap_err();
+        assert!(err.contains("multiplayer snapshot filename"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_colliding_test_snapshot_stems() {
+        let dir = game(&[("main.luau", ""), ("tests/ch3/bridge.luau", ""), ("tests/ch3.bridge.luau", "")]);
+        let err = unique_test_stems(&dir, &test_files(&dir)).unwrap_err();
+        assert!(err.contains("ch3/bridge.luau") && err.contains("ch3.bridge.luau"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -203,6 +203,10 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
             if st.snapshots.iter().any(|(n, _)| *n == name) {
                 return Err(rt(format!("test.snapshot: name '{name}' is used twice in this test")));
             }
+            let filename = snapshot_file_name(&name).to_lowercase();
+            if let Some((other, _)) = st.snapshots.iter().find(|(n, _)| snapshot_file_name(n).to_lowercase() == filename) {
+                return Err(rt(format!("test.snapshot: names '{other}' and '{name}' share a snapshot filename; rename one")));
+            }
             st.snapshots.push((name, text));
             Ok(())
         })?,
@@ -236,6 +240,11 @@ fn num(n: f32) -> String {
 
 fn vec3(v: Vec3) -> String {
     format!("({}, {}, {})", num(v.x), num(v.y), num(v.z))
+}
+
+/// Safe filename segment for a scenario snapshot; the CLI and runtime use the same mapping.
+pub fn snapshot_file_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
 }
 
 /// The world as `key = value` lines (sorted, rounded): named objects in full, unnamed ones counted.
