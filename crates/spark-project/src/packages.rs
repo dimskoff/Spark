@@ -579,23 +579,39 @@ fn install_with_lock(game: &Path, strict: bool) -> Result<Vec<Locked>, String> {
         Ok(locked)
     })();
     let locked = finish_preparation(&stage, prepared)?;
-    let paths: Vec<_> = declared.iter().map(|d| Path::new(DIR).join(&d.name)).collect();
-    commit_changes(
-        game,
-        &stage,
-        paths.iter().map(|path| (path.as_path(), true)),
-        || {
-            if strict { Ok(()) } else { write_lock(game, &locked) }
-        },
-    )?;
-    if let Ok(entries) = std::fs::read_dir(game.join(DIR)) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if e.path().is_dir() && !name.starts_with('.') && !declared.iter().any(|d| d.name == name) {
-                let _ = std::fs::remove_dir_all(e.path());
+    let packages = game.join(DIR);
+    let entries = match std::fs::read_dir(&packages) {
+        Ok(entries) => entries,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(format!("{}: {e}", packages.display()));
+        }
+    };
+    let mut paths: Vec<_> = declared.iter().map(|d| (Path::new(DIR).join(&d.name), true)).collect();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&stage);
+                return Err(format!("{}: {e}", packages.display()));
             }
+        };
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy();
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&stage);
+                return Err(format!("{}: {e}", entry.path().display()));
+            }
+        };
+        if file_type.is_dir() && !name_text.starts_with('.') && !declared.iter().any(|d| d.name == name_text) {
+            paths.push((Path::new(DIR).join(name), false));
         }
     }
+    commit_changes(game, &stage, paths.iter().map(|(path, replace)| (path.as_path(), *replace)), || {
+        if strict { Ok(()) } else { write_lock(game, &locked) }
+    })?;
     Ok(locked)
 }
 
@@ -776,6 +792,8 @@ mod tests {
         add(&g, "ui-kit", Source::Path("../kit".into())).unwrap();
         let manifest = std::fs::read(g.join(crate::manifest::FILE)).unwrap();
         let lock = std::fs::read(g.join(LOCK)).unwrap();
+        std::fs::create_dir(g.join("packages/unused")).unwrap();
+        std::fs::write(g.join("packages/unused/data"), "preserve").unwrap();
         std::fs::create_dir(g.join(format!(".{LOCK}.{}.spark-tmp", std::process::id()))).unwrap();
         std::fs::write(p.join("init.luau"), "return 99").unwrap();
 
@@ -786,10 +804,14 @@ mod tests {
         };
         assert!(install(&g).is_err());
         assert_previous();
+        assert_eq!(std::fs::read_to_string(g.join("packages/unused/data")).unwrap(), "preserve");
         assert!(add(&g, "ui-kit", Source::Path("../replacement".into())).is_err());
         assert_previous();
         assert!(remove(&g, "ui-kit").is_err());
         assert_previous();
+        std::fs::remove_dir(g.join(format!(".{LOCK}.{}.spark-tmp", std::process::id()))).unwrap();
+        install(&g).unwrap();
+        assert!(!g.join("packages/unused").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
