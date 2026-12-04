@@ -67,7 +67,7 @@ const USAGE: &str = "Usage:
   spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
   spark add <name> --path DIR | --git URL add a package (shared Luau code) to packages/; require(\"@pkg/<name>\")
   spark remove <name>                     remove a package
-  spark install                           vendor the packages of game.toml again (git ones at the commit of spark.lock)
+  spark install [--locked]                vendor the packages of game.toml again (git ones at the commit of spark.lock)
   spark packages [--json]                 list the packages and whether they match spark.lock
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark mcp                               Model Context Protocol server on stdio (for AI agents)

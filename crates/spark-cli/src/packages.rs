@@ -12,7 +12,7 @@ use crate::util::*;
 
 const ADD_USAGE: &str = "usage: spark add <name> (--path DIR | --git URL [--rev REV]) [--game DIR] [--json]";
 const REMOVE_USAGE: &str = "usage: spark remove <name> [--game DIR] [--json]";
-const INSTALL_USAGE: &str = "usage: spark install [--game DIR] [--json]";
+const INSTALL_USAGE: &str = "usage: spark install [--locked] [--game DIR] [--json]";
 const LIST_USAGE: &str = "usage: spark packages [--game DIR] [--json]";
 
 fn usage(command: &str, json: bool, text: &str, usage: &str) -> i32 {
@@ -122,13 +122,15 @@ pub fn install(mut args: Vec<String>) -> i32 {
         return EXIT_OK;
     }
     let json = take_flag(&mut args, "--json");
+    let strict = take_flag(&mut args, "--locked");
     let game = match game_folder(&mut args)
         .and_then(|g| if args.is_empty() { Ok(g) } else { Err(format!("unexpected argument '{}'", args[0])) })
     {
         Ok(g) => g,
         Err(e) => return usage("install", json, &e, INSTALL_USAGE),
     };
-    match packages::install(&game) {
+    let result = if strict { packages::install_locked(&game) } else { packages::install(&game) };
+    match result {
         Ok(locked) => {
             if json {
                 print_json(&json!({ "command": "install", "ok": true, "packages": locked.iter().map(locked_json).collect::<Vec<_>>() }));

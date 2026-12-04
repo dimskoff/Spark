@@ -45,6 +45,8 @@ Inside a package `./` and `../` work, but cannot leave the package folder; `@gam
 package does not know the game that uses it). Assets of a package are loaded with their game path
 (`packages/ui-kit/assets/button.png`). Hot reload, the cache and the time limits are those of every module.
 
+Path sources are mutable: install refreshes their bytes and lock hashes. Git sources use the locked commit. Use spark install --locked to require the exact dependency set, sources, commits, versions and content hashes without rewriting the lock. All dependencies are prepared before replacing the installed tree; ordinary commit errors attempt rollback, but crash recovery and atomic add/remove across manifest and lock remain open. A marker .spark-packages.lock serializes cooperating package commands; a stale marker after a crash requires checking that no operation is active before removal.
+
 **No dependencies of dependencies** in this version: a package that needs another one says so in its README and the game
 adds both. Version ranges, a registry and transitive resolution are later work with their own ADR; the lock format has a
 `format = 1` field so they can be added without breaking it.
@@ -56,6 +58,7 @@ adds both. Version ranges, a registry and transitive resolution are later work w
 | `spark add <name> --path DIR` / `--git URL [--rev REV]` | writes the dependency into `game.toml`, vendors it, updates `spark.lock` |
 | `spark remove <name>` | removes it from all three |
 | `spark install` | vendors every dependency of `game.toml` again (from the lock's commits when there is one) |
+| `spark install --locked` | refuses missing or mismatched lock entries and source content before changing installed packages |
 | `spark packages [--json]` | lists the packages and whether their files match the lock |
 
 `git` sources run the `git` program (clone, checkout of the exact commit); the CLI never talks to the network itself.

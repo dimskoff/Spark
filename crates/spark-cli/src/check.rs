@@ -290,7 +290,7 @@ fn check_packages(dir: &Path, report: &mut Report) {
             Health::Ok => continue,
             Health::Missing => format!("package \"{name}\" is declared but not installed (run `spark install`)"),
             Health::Changed => format!(
-                "package \"{name}\": its files in packages/{name}/ differ from spark.lock (run `spark install` to restore it, or `spark add` it again to accept the change)"
+                "package \"{name}\": its declared source or files in packages/{name}/ differ from spark.lock (run `spark install` to restore it, or `spark add` it again to accept the change)"
             ),
             Health::Unused => {
                 report.notes.push(format!("packages/{name} is not declared in game.toml (`spark install` removes it)"));
