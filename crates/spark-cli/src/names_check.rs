@@ -24,6 +24,8 @@ const STRING_METHODS: &[&str] = &[
 enum Tok {
     Ident(String),
     Punct(char),
+    /// A decimal number literal (its sign is a separate `-`).
+    Num(f64),
     /// `==`, `~=`, `<=`, `>=` and other tokens that must not read as an assignment.
     Other,
 }
@@ -97,10 +99,12 @@ fn lex(src: &str) -> Vec<Token> {
                 out.push(Token { tok: Tok::Ident(c[start..i].iter().collect()), line });
             }
             ch if ch.is_ascii_digit() => {
+                let start = i;
                 while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '.' && c.get(i + 1) != Some(&'.')) {
                     i += 1;
                 }
-                out.push(Token { tok: Tok::Other, line });
+                let text: String = c[start..i].iter().filter(|&&x| x != '_').collect();
+                out.push(Token { tok: text.parse::<f64>().map_or(Tok::Other, Tok::Num), line });
             }
             '=' | '~' | '<' | '>' if c.get(i + 1) == Some(&'=') => {
                 i += 2;
@@ -230,6 +234,66 @@ fn problem(file: &str, line: u32, message: String) -> Problem {
     Problem { file: file.to_string(), line: Some(line), code: "SPK-1102", message, node: None }
 }
 
+/// The number literals of an argument list starting at `from` (just after `(`), up to `)`; `None` for an argument that
+/// is anything but a (negated) number. Stops at the first non-literal argument.
+fn literal_args(tokens: &[Token], from: usize) -> Vec<Option<f64>> {
+    let mut out = Vec::new();
+    let mut j = from;
+    loop {
+        let neg = is(tokens.get(j), '-');
+        if neg {
+            j += 1;
+        }
+        let Some(Tok::Num(v)) = tokens.get(j).map(|t| &t.tok) else {
+            out.push(None);
+            return out;
+        };
+        out.push(Some(if neg { -v } else { *v }));
+        j += 1;
+        if is(tokens.get(j), ',') {
+            j += 1;
+        } else {
+            return out;
+        }
+    }
+}
+
+/// Hints that are not errors: an angle written in degrees where radians are expected (`SPK` notes of `spark check`).
+pub fn notes(files: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (file, src) in files {
+        let tokens = lex(src);
+        let hidden = declared(&tokens);
+        for (i, t) in tokens.iter().enumerate() {
+            let Some(name) = ident(t) else { continue };
+            // `o.rotation = vec3(0, 90, 0)` and `o:rotate_y(90)`
+            let args =
+                if name == "rotation" && is(tokens.get(i + 1), '=') && ident_is(tokens.get(i + 2), "vec3") && is(tokens.get(i + 3), '(') {
+                    literal_args(&tokens, i + 4)
+                } else if matches!(name, "rotate_x" | "rotate_y" | "rotate_z")
+                    && i > 0
+                    && is(tokens.get(i - 1), ':')
+                    && is(tokens.get(i + 1), '(')
+                {
+                    literal_args(&tokens, i + 2)
+                } else {
+                    continue;
+                };
+            if hidden.contains("vec3") {
+                continue;
+            }
+            if let Some(big) = args.into_iter().flatten().find(|v| v.abs() > std::f64::consts::TAU + 0.01) {
+                out.push(format!("{file}:{}: {name} takes radians, {big} looks like degrees (use math.rad({big}))", t.line));
+            }
+        }
+    }
+    out
+}
+
+fn ident_is(t: Option<&Token>, name: &str) -> bool {
+    t.and_then(ident) == Some(name)
+}
+
 /// Checks the scripts `(name, source)` of one game.
 pub fn check(api: &Api, files: &[(String, String)]) -> Vec<Problem> {
     let lexed: Vec<(&String, Vec<Token>)> = files.iter().map(|(n, s)| (n, lex(s))).collect();
@@ -254,17 +318,40 @@ pub fn check(api: &Api, files: &[(String, String)]) -> Vec<Problem> {
                 && let Some(ns) = api.namespace(name)
                 && let Some(member) = tokens.get(i + 2).and_then(ident)
             {
-                if ns.members.iter().any(|m| m.name() == member) {
-                    continue;
-                }
+                let known = ns.members.iter().any(|m| m.name() == member);
                 let assigned = is(tokens.get(i + 3), '=');
                 let near = engine::names::closest(member, ns.members.iter().map(Member::name));
                 // Setting a new key on a namespace is only reported when it looks like a typo of a real one.
-                if assigned && near.is_none() {
-                    continue;
+                if !known && !(assigned && near.is_none()) {
+                    let hint = near.map(|n| format!(" (did you mean '{n}'?)")).unwrap_or_default();
+                    out.push(problem(file, tokens[i + 2].line, format!("'{name}.{member}' is not part of the Spark API{hint}")));
                 }
-                let hint = near.map(|n| format!(" (did you mean '{n}'?)")).unwrap_or_default();
-                out.push(problem(file, tokens[i + 2].line, format!("'{name}.{member}' is not part of the Spark API{hint}")));
+            }
+            // `Color.rgb(255, 0, 0)`: channels are 0..1 and larger values are clipped silently.
+            if name == "Color"
+                && !after_dot
+                && !hidden.contains(name)
+                && is(tokens.get(i + 1), '.')
+                && matches!(tokens.get(i + 2).and_then(ident), Some("rgb" | "rgba"))
+                && is(tokens.get(i + 3), '(')
+                && let Some(big) = literal_args(tokens, i + 4).into_iter().flatten().find(|v| v.abs() > 1.0)
+            {
+                out.push(problem(
+                    file,
+                    t.line,
+                    format!("Color channels are 0..1, got {big}: use Color.hex(\"#rrggbb\") or divide by 255 (brighter than 1 only through `emissive`)"),
+                ));
+            }
+            // `function on_collision(`: a global with the name of an object-script callback is never called.
+            if name == "function"
+                && let Some(cb @ ("on_collision" | "on_destroy" | "on_reload")) = tokens.get(i + 1).and_then(ident)
+                && is(tokens.get(i + 2), '(')
+            {
+                out.push(problem(
+                    file,
+                    t.line,
+                    format!("a global '{cb}' is never called: it is a callback of object scripts (`function Script:{cb}(...)` in a module returned by an attached script); game scripts use start, update, fixed_update, late_update and render"),
+                ));
             }
             // `value:method(`
             if i > 0
@@ -316,6 +403,28 @@ mod tests {
             run("-- physics.raycats\nlocal s = \"physics.raycats\"\nlocal l = [[ physics.raycats ]]\n--[[ physics.raycats ]]\n").is_empty()
         );
         assert!(run("local t = {}\nlocal _ = t.physics.raycats\n").is_empty());
+    }
+
+    #[test]
+    fn color_channels_above_one_and_global_object_callbacks_are_errors() {
+        let found = run("local c = Color.rgb(255, 128, 0)\nlocal ok = Color.rgb(1, 0.5, 0)\nlocal neg = Color.rgba(0, 0, 0, 0.5)\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("1:") && found[0].contains("0..1"), "{found:?}");
+        // A non-literal channel cannot be judged.
+        assert!(run("local c = Color.rgb(r * 255, 0, 0)\n").is_empty());
+        let found = run("function on_collision(a, b) end\nfunction Door:on_collision(other) end\nfunction update(dt) end\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("1:") && found[0].contains("never called"), "{found:?}");
+    }
+
+    #[test]
+    fn degrees_where_radians_are_expected_are_a_note() {
+        let n = |src: &str| notes(&[("main.luau".into(), src.into())]);
+        let found =
+            n("o.rotation = vec3(0, 90, 0)\no:rotate_y(math.rad(90))\no:rotate_x(180)\no:rotate_z(-3.14)\no.rotation = vec3(0, 1.5, 0)\n");
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].starts_with("main.luau:1:") && found[0].contains("math.rad(90)"), "{found:?}");
+        assert!(found[1].starts_with("main.luau:3:"), "{found:?}");
     }
 
     #[test]

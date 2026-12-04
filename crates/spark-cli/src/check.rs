@@ -193,6 +193,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     }
     // 1a. Names of the API in every script, whether the run reaches them or not.
     report.errors.extend(crate::names_check::check(&spark_api::api(), &sources));
+    report.notes.extend(crate::names_check::notes(&sources));
     // 1b. Assets, whether a script loads them in the first N frames or not: WGSL shaders compile and validate,
     // images and glTF models decode. (The GPU itself is not used, so pipeline-level failures still need a render.)
     check_assets(&dir, &mut report);
