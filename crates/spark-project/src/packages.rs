@@ -238,13 +238,16 @@ fn fetch_git(url: &str, rev: Option<&str>, commit: Option<&str>) -> Result<(Path
     let _ = std::fs::remove_dir_all(&tmp);
     let tmp_s = tmp.to_string_lossy().into_owned();
     // The files exactly as committed (no line-ending conversion): the lock hash must be the same on every machine.
-    git(&["-c", "core.autocrlf=false", "-c", "core.eol=lf", "clone", "--quiet", "--no-checkout", "--", url, &tmp_s], None)?;
-    git(&["config", "core.autocrlf", "false"], Some(&tmp))?;
     let target = commit.or(rev).unwrap_or("HEAD");
     if target.starts_with('-') {
         return Err(format!("git rev '{target}' is not a revision"));
     }
-    let checkout = git(&["checkout", "--quiet", "--detach", target], Some(&tmp)).and_then(|_| git(&["rev-parse", "HEAD"], Some(&tmp)));
+    let checkout = (|| {
+        git(&["-c", "core.autocrlf=false", "-c", "core.eol=lf", "clone", "--quiet", "--no-checkout", "--", url, &tmp_s], None)?;
+        git(&["config", "core.autocrlf", "false"], Some(&tmp))?;
+        git(&["checkout", "--quiet", "--detach", target], Some(&tmp))?;
+        git(&["rev-parse", "HEAD"], Some(&tmp))
+    })();
     match checkout {
         Ok(c) => Ok((tmp, c)),
         Err(e) => {
@@ -278,7 +281,20 @@ impl InstallGuard {
             let _ = std::fs::remove_file(&path);
             return Err(format!("{}: {e}", path.display()));
         }
-        Ok(Self { path })
+        let guard = Self { path };
+        // A previous rollback may have left the original packages in its backup directory.
+        // Do not allow another operation to overwrite the remaining recovery evidence.
+        let entries = std::fs::read_dir(game).map_err(|e| format!("{}: {e}", game.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{}: {e}", game.display()))?;
+            if entry.file_name().to_string_lossy().starts_with(".spark-install-") && entry.path().join("backup").exists() {
+                return Err(format!(
+                    "unfinished package transaction at {}; restore its backups before starting another package operation",
+                    entry.path().display()
+                ));
+            }
+        }
+        Ok(guard)
     }
 }
 
@@ -344,16 +360,38 @@ pub fn read_lock(game: &Path) -> Result<Vec<Locked>, String> {
         return Err(format!("{}: format = {LOCK_FORMAT} expected (made by a newer Spark?)", path.display()));
     }
     let mut out = Vec::new();
-    for p in t.get("package").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or_default() {
+    let packages = match t.get("package") {
+        None => &[][..],
+        Some(value) => {
+            value.as_array().map(Vec::as_slice).ok_or_else(|| format!("{}: package must be an array of tables", path.display()))?
+        }
+    };
+    for p in packages {
         let s = |k: &str| p.get(k).and_then(|v| v.as_str()).map(str::to_string);
         let need = |k: &str| s(k).ok_or_else(|| format!("{}: a [[package]] without {k}", path.display()));
-        out.push(Locked {
-            name: need("name")?,
-            version: need("version")?,
-            source: need("source")?,
-            commit: s("commit"),
-            hash: need("hash")?,
-        });
+        let entry =
+            Locked { name: need("name")?, version: need("version")?, source: need("source")?, commit: s("commit"), hash: need("hash")? };
+        let hex = |s: &str| s.bytes().all(|c| c.is_ascii_hexdigit());
+        if !valid_name(&entry.name) || out.iter().any(|existing: &Locked| existing.name == entry.name) {
+            return Err(format!("{}: invalid or duplicate package name '{}'", path.display(), entry.name));
+        }
+        if crate::manifest::parse_version(&entry.version).is_none() {
+            return Err(format!("{}: invalid version for package '{}'", path.display(), entry.name));
+        }
+        if entry.hash.len() != 64 || !hex(&entry.hash) {
+            return Err(format!("{}: invalid hash for package '{}'", path.display(), entry.name));
+        }
+        let source_valid = if let Some(source) = entry.source.strip_prefix("path:") {
+            !source.is_empty() && entry.commit.is_none()
+        } else if let Some(source) = entry.source.strip_prefix("git:") {
+            !source.is_empty() && entry.commit.as_ref().is_some_and(|c| matches!(c.len(), 40 | 64) && hex(c))
+        } else {
+            false
+        };
+        if !source_valid {
+            return Err(format!("{}: invalid source or commit for package '{}'", path.display(), entry.name));
+        }
+        out.push(entry);
     }
     Ok(out)
 }
@@ -419,9 +457,21 @@ pub fn health(game: &Path) -> Result<BTreeMap<String, Health>, String> {
         };
         out.insert(d.name.clone(), state);
     }
-    let vendored = std::fs::read_dir(game.join(DIR))
-        .map(|r| r.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let directory = game.join(DIR);
+    let mut vendored = Vec::new();
+    match std::fs::read_dir(&directory) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("{}: {e}", directory.display()))?;
+                let kind = entry.file_type().map_err(|e| format!("{}: {e}", entry.path().display()))?;
+                if kind.is_dir() {
+                    vendored.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", directory.display())),
+    }
     for name in lock.iter().map(|l| l.name.clone()).chain(vendored.into_iter().filter(|n| !n.starts_with('.'))) {
         out.entry(name).or_insert(Health::Unused);
     }
@@ -759,6 +809,22 @@ mod tests {
         let root = temp("bad-lock");
         std::fs::write(root.join(LOCK), [0xff, 0xfe]).unwrap();
         assert!(read_lock(&root).unwrap_err().contains(LOCK));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn malformed_lock_and_unfinished_backup_block_mutation() {
+        let root = temp("invalid-lock");
+        game(&root);
+        std::fs::write(root.join(LOCK), "format = 1\npackage = 1\n").unwrap();
+        assert!(read_lock(&root).unwrap_err().contains("array of tables"));
+        let entry = format!("[[package]]\nname = \"kit\"\nversion = \"1.0.0\"\nsource = \"path:kit\"\nhash = \"{}\"\n", "a".repeat(64));
+        std::fs::write(root.join(LOCK), format!("format = 1\n{entry}{entry}")).unwrap();
+        assert!(read_lock(&root).unwrap_err().contains("duplicate"));
+        std::fs::create_dir_all(root.join(".spark-install-old/backup/packages/kit")).unwrap();
+        assert!(install(&root).unwrap_err().contains("unfinished package transaction"));
+        assert!(root.join(".spark-install-old/backup/packages/kit").is_dir());
+        assert!(!root.join(".spark-packages.lock").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
