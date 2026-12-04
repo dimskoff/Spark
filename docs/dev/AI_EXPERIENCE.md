@@ -7,6 +7,30 @@ written from the guide. **Nobody has run the agent benchmark of 20 tasks; "good 
 What works: the game ran on the first try. Unknown globals, callbacks, object fields, option keys, actions, events and paths are errors that
 name the right word. Runs are headless and repeatable, every command has `--json`, `AGENTS.md` and the docs come with each game.
 
+## Phase 0.1 follow-up: agent-facing contracts
+
+An agent needs to know more than function signatures. At each API boundary document: identity lifetime,
+units, local/world coordinate space, execution phase, authority, availability and error behavior.
+The scene reflection layer uses degrees for rotations while Luau object transforms use radians.
+NodeId is document identity; ObjectId is a runtime handle, not a persistent reference.
+
+Measure these cross-system tasks in the benchmark:
+
+| Scenario | Agent can get a plausible but wrong result | Acceptance |
+|---|---|---|
+| Level restart and prefab reload | cached handle targets a different object | stale handles rejected; persistent IDs resolve deliberately |
+| Editor and MCP modify same scene | a successful save erases external changes | explicit conflict and user recovery |
+| Install dependencies | lock looks authoritative while package bytes differ | transactional install, compatibility diagnostics, explicit mutable path semantics |
+| Multiplayer movement | host/client disagree silently | inspect authority, tick, dirty queues, bandwidth, dropped/corrected updates |
+| UI layout | check passes but controls outside viewport or hidden | semantic IDs, inspect hit regions, deterministic click and screenshot |
+| Resource rename | string paths break without context | dependency graph and actionable broken-reference listing |
+| Frame lifecycle | update runs before the relevant state exists | documented order, callback contracts and regression test |
+| Large scene | headless checks pass but rendering stalls | timed GPU/CPU reports, named benchmark hardware and visual evidence |
+
+Existing test.press, test.click (coordinates), test.wait_until and test.find are useful; do not duplicate them.
+Extend them with semantic widget targeting, visual assertions, resource and performance inspection.
+The execution order and acceptance gates live in [PHASE_0_1.md](PHASE_0_1.md).
+
 ## Silent mistakes (worst: the agent believes `ok: true`)
 
 | # | Input | Result | Fix |

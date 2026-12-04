@@ -6,6 +6,16 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+### Correctness
+- Restart no longer revives stale object handles: scene slot generations survive world reset.
+- Scene editor saves detect external file deletion and unreadable files rather than silently replacing them.
+- Package installation rejects invalid or incompatible engine versions declared in package.toml.
+- Package health detects changed dependency sources, and invalid UTF-8 manifest/lock files are not treated as missing.
+- spark install --locked verifies the exact dependency set and content hashes before installation without rewriting spark.lock.
+- Package installation stages all dependencies before replacing installed ones and rolls back ordinary commit failures.
+- Replication rejects oversized JSON fields; unused state bandwidth accumulates and dirty objects rotate fairly.
+- Scenario tests reject colliding snapshot filename prefixes and snapshot names within a test.
+
 ### Nested prefabs (scene and prefab format v2)
 - A `.prefab` may contain instances of other prefabs, to any depth. Overrides and added children inside nested instances use a path of node ids (`"d1/handle/knob/material.color"`, `parent = "h1/d1/handle/knob"`). Cycles are an error that shows the chain; nesting is limited to 256 levels (the hierarchy depth limit) and 200000 expanded nodes.
 - `format_version` is now **2**. Version 1 files still load; `spark migrate` rewrites them (only the version changes). Spark writes version 2, so older Spark versions cannot open files saved by this one.

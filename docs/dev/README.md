@@ -2,6 +2,7 @@
 
 | File | What it is | Changes when |
 |---|---|---|
+| [PHASE_0_1.md](PHASE_0_1.md) | Current execution order and measurable engineering gates | priorities or gates change |
 | [STATUS.md](STATUS.md) | What exists, what was really run, what waits for the owner | a stage or check is done |
 | [ROADMAP.md](ROADMAP.md) | The order of work, with a measurable end for every step | priorities change |
 | [AUDIT.md](AUDIT.md) | Known bugs and weak places with file, trigger and fix | one is found or fixed |

@@ -1,6 +1,6 @@
 # Architecture
 
-About 63,000 lines of Rust in 16 crates (December 2026).
+17 crates at the Phase 0.1 baseline (4 December 2026). See STATUS for the current verification state.
 
 ## Crates
 
@@ -20,6 +20,7 @@ spark-devtools JSON protocol over TCP       on core
 spark-project  game.toml, templates         on core
 spark-api      Luau API registry            on core
 spark-discord  rich presence                stands alone
+spark-net      transport, UDP, loopback     used by spark-script
 ```
 
 | Crate | Lines | Holds |
@@ -33,7 +34,7 @@ spark-discord  rich presence                stands alone
 | the rest | 9.5k | see [README.md](../../README.md#architecture) |
 
 Rules: `spark-core` knows no GPU, window or sound device; those plug in through `PhysicsBackend` and `AudioBackend` or read the world (renderer).
-Nothing below `spark` depends on Luau. Everything a game reads goes through `spark_core::vfs` (path jail, packed games).
+The core and backend crates do not depend on Luau; spark-script is the scripting integration. Everything a game reads goes through `spark_core::vfs` (path jail, packed games).
 
 ## A frame
 
@@ -46,6 +47,25 @@ Nothing below `spark` depends on Luau. Everything a game reads goes through `spa
 5. `late_update`, camera node sync, particles
 6. `draw` (Luau `render()`), UI and input end of frame
 7. audio commands to the backend; then the renderer draws the world
+
+### Cross-system contracts (current behavior and requirements)
+
+The first script fixed_update or update in a frame calls ensure_frame_started: restart/file reload is handled,
+runtime frame begins and network messages/replication are dispatched once. This means network dispatch precedes
+that frame's gameplay changes; it is not a post-physics commit. Object scripts synchronize before each script stage.
+Collision events are dispatched before global fixed_update/update; timers and deferred callbacks run after update.
+This is the current contract, not an assertion that all combinations are already covered by integration tests.
+
+ObjectId is a scene-local transient handle (index plus generation). Reset keeps slot generations; NodeId is persistent
+document identity. Neither numeric ObjectId bits nor a handle from a different World is a portable reference.
+A subsystem holding a handle across destruction must validate it. Persistent references should resolve NodeId anew.
+Asset indices have different lifetime rules and need a separate stable identity/import design.
+
+Before introducing a parallel scheduler or more components, define ownership, mutation phase, serialization and
+cleanup for each component. The editor, MCP, scene loader and runtime must agree about component values and units.
+Regression tests should include reentrant object callbacks, undo/redo, restart, prefab reload, scene replacement,
+network authority changes and physics hierarchy transforms. Avoid a wholesale ECS rewrite until measured
+requirements justify it.
 
 ## Scripts
 

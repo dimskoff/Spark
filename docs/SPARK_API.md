@@ -215,6 +215,7 @@ same sandbox as the game.
 ```
 spark add ui-kit --path ../shared/ui-kit      # or: --git https://host/ui-kit.git [--rev v1.2.0]
 spark install                                  # vendor every package of game.toml again (git: the commit of spark.lock)
+spark install --locked                         # require exact locked sources and hashes; no lock rewrite
 spark packages                                 # list them, and whether their files match spark.lock
 spark remove ui-kit
 ```
@@ -1217,10 +1218,11 @@ crate:destroy()                                 -- gone on every client too
 - The object and its children are sent as a scene document (meshes from files or primitives, prefabs, materials, bodies,
   scripts, tags). Meshes and textures made by code cannot be sent: `net.replicate` says so.
 - The transform (position to 1 mm, rotation, scale) always follows; `sync` lists other fields (`color`, script props
-  ...). A field that does not exist is an error at `net.replicate`.
+  ...). A field that does not exist is an error at `net.replicate`. Sync fields together must fit in 16,336 JSON bytes; send larger payloads separately.
 - `net.send_rate` (20 per second), `net.bandwidth` (64 KiB per second per client; what does not fit waits) and
   `net.interpolation` (0.1 s: clients show objects that much in the past, smoothly, also when states are lost).
-  100 objects moving every frame take about 38 KiB/s per client.
+  The state budget carries over between sends (bounded burst); the dirty queue rotates between objects.
+  Earlier baseline: 100 objects moving every frame took about 38 KiB/s per client; remeasure after scheduling changes.
 - The host decides: on clients replicated bodies are kinematic and what a client writes to a replicated transform is
   overwritten. Scripts on replicated objects run everywhere: check `net.is_host`. `net.replicated(obj)` tells whether an
   object is replicated (on the host or a client).

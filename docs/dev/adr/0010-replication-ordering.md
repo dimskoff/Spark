@@ -1,0 +1,44 @@
+# ADR 0010: independent replication deltas and ordering
+
+Status: proposed, pending implementation and tests. Builds on ADR 0009.
+
+## Problem
+
+The current host state stream sends independent chunks through one sequenced channel. A later chunk
+can arrive first, causing an earlier chunk for unrelated objects to be discarded. A lost delta also
+means that later deltas using unchanged-field omission may be interpreted against stale data. Periodic
+key frames repair some loss but must not be relied on as the sole ordering mechanism.
+
+A second issue is that client state currently updates last pose before it tests history timestamps,
+so merely switching to an unordered transport would allow older packets to overwrite newer fields.
+The simulation tick is a presentation/interpolation clock, not necessarily a unique transmission counter.
+
+## Proposed contract
+
+- Keep reliable spawn/despawn and RPC semantics separate from state deltas.
+- Send state chunks independently; assign a monotonically increasing transmission sequence, independent
+  of simulation tick, and compare freshness per entity and per field group (position, rotation, scale,
+  reflected fields). Keep interpolation history ordered by simulation tick.
+- Handle wrap-around explicitly; include entity generation or spawn incarnation to reject old packets
+  for a reused replication index. Preserve reliable authority transfer and correction semantics separately.
+- Parse/validate a complete chunk before applying effects; reject invalid lengths, masks, numbers and
+  malformed JSON, without updating freshness or pose. Limit per-object field payload; never truncate JSON.
+- Keep bounded bandwidth credit and round-robin scheduling. Account for message headers and measure
+  transport overhead separately; key frames do not reset scheduling fairness.
+- Define late join: a state arriving before its reliable spawn is ignored, and a subsequent refresh
+  supplies a complete state. Test delayed spawn and despawn followed by index reuse.
+- Bump the protocol version when changing the wire contract and reject incompatible peers with a
+  structured diagnostic. No silent dual-format interpretation.
+
+## Acceptance
+
+1. Reorder independent state chunks for different objects: both are applied.
+2. Reorder deltas for the same object/field: stale data never replaces fresh data.
+3. Drop a position-only packet, then receive rotation-only: the next full refresh converges.
+4. Deliver a state from an old incarnation after despawn/index reuse: it cannot mutate the new object.
+5. Send malformed lengths, JSON, masks and non-finite values: no partial mutation or panic.
+6. Stress 100 moving objects with bounded bandwidth, latency, loss and reordering; all objects progress
+   and converge after traffic settles.
+7. Test clocks across pause, reconnect, tick reset and counter wrap. Retain authoritative correction tests.
+
+Do not mark NET-03 complete until these tests pass on the loopback conditioner and UDP transport.

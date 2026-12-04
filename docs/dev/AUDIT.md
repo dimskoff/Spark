@@ -2,14 +2,25 @@
 
 Audit of 3 December 2026. Sources: reading of the code by one agent in two passes, checks by a second reader, and probes with the built
 `spark`. Marks: **run** = reproduced with `spark`; **read** = the code path was read, nothing was run; **suspicion** = not followed to the end.
-Counts: 0 high, 0 medium, 0 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
+Historical audit counts at closure: 0 high, 0 medium, 0 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
 
 Not read: 15 editor files (gizmo, hierarchy, inspector, assets, documents, explorer and others), `spark-reflect`, `tools/`, several small
 core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by search; unit tests.
 
 ## Worst first
 
-Nothing open: every finding of the audit is fixed.
+### Follow-up audit of 7c0b8b4 (4 December)
+
+| ID | Severity | Evidence | Defect and acceptance test |
+|---|---|---|---|
+| NET-03 | Medium | read | split delta messages share sequenced channel; reordering discards independent updates. Test recovery under reordering; proposed ADR 0010. |
+| PKG-01 | High | preparation regression passes; commit failure, crash recovery and atomic add/remove open | installation replaces packages before lock commit; partial failure leaves inconsistent tree. Stage changes and test rollback. |
+| EDITOR-01 | Medium | fix pending test | save misses external deletion because conflict requires now.is_some(). Test deletion and unreadable files. |
+| MCP-01 | Medium | run | CLI test the_end_of_the_server_stops_the_attached_game failed at initial running(pid) assertion; tasklist separately returns access denied; retry on a host that permits the process probe before assigning a product defect. |
+
+Earlier findings are historical. Full independent workspace test rerun encountered MSVC LNK1201 and
+STATUS_STACK_BUFFER_OVERRUN; the reported 762 successes are not independently reverified.
+
 
 Fixed since the audit, with tests that failed before (the two CI rows cannot be tested here: the workflows have not run): zero scale, IK
 panic, layers of characters, sound of a destroyed object, mesh growth, `spawn` with a table, time limit of object scripts, paused game

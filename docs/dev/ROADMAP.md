@@ -6,6 +6,8 @@ What is finished moves to [STATUS.md](STATUS.md) and disappears here. Every stag
 The first audit (December 2026, [AUDIT.md](AUDIT.md)) is closed: every finding fixed with a test. Stage G so far: packages
 ([ADR 0007](adr/0007-packages.md)) and the message layer of the network ([ADR 0008](adr/0008-networking.md)).
 
+Current execution order: [PHASE_0_1.md](PHASE_0_1.md).
+
 ## H. Finish what is only a first version
 
 Parts that work but are smaller than what a game needs. Each row is done when the "done when" is a passing test or a
@@ -15,7 +17,7 @@ measurement, and the docs no longer say "not supported" about it.
 |---|---|---|
 | **Editor** | an MVP: hierarchy, gizmos, inspector, undo, prefabs, drafts, live link | the scenario of `crates/spark-editor/README.md` covers models, particles, audio, joints, animation machines, nav, render settings; asset and model pickers, animation and particle preview, project settings form, command palette, Luau completion from `api.json`; split `workspace/mod.rs`, `document.rs`, `inspector.rs` |
 | **Scene components** | particles, audio sources, joints, animation machines, nav settings, render settings and post effects exist only in Luau | each is a component: saved, undoable, in the inspector and the live link |
-| **Prefabs** | no nested prefabs (format v1) | prefab format v2 with nested instances and overrides at any depth; migration of v1 |
+| **Prefabs** | nested prefabs and v1 migration implemented (format v2) | integration tests with live reload, undo, failed loads and nested overrides |
 | **Meshes in the registry** | read-only (runtime handles) | mesh recipes (C-11): a mesh in a scene is data, editable and saved |
 | **Animation** | CPU skinning | GPU skinning and morph targets: 100 characters at 60 FPS (with rendering step 1) |
 | **Navigation** | a grid | a navigation mesh (Recast-style bake from the level), links, areas with costs, crowd avoidance; the grid stays for 2D |

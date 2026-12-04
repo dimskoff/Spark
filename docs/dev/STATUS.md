@@ -1,6 +1,21 @@
-# Status (3 December 2026)
+# Status (4 December 2026)
 
 Version 0.1.0, not released from this state. `main` holds everything up to `3579482` (pull request 2).
+
+## Current development cycle
+
+See [PHASE_0_1.md](PHASE_0_1.md) for the engineering gates and [AUDIT.md](AUDIT.md) for open defects.
+Gate 0 is in progress. CORE-01 (stale object identity after restart) reproduced with a Rust probe and a failing
+regression test, then fixed by retaining scene slot generations across reset. Windows:
+cargo test --locked -p spark-core --lib -j 1: 164 passed, 0 failed.
+Fresh workspace tests are not yet verified: earlier runs hit linker failures (LNK1201 / STATUS_STACK_BUFFER_OVERRUN).
+- spark-project: 21 passed with git_packages_are_pinned_by_the_lock skipped (the earlier run failed because bundled Git
+  could not create a signal pipe, Win32 error 5). Includes staged installation/rollback preparation, locked content,
+  compatibility, malformed lock, source mismatch and concurrent operation marker regressions.
+- spark-script: 32 library tests passed, including five replication tests (budget, round-robin, field limits, encoding and interpolation).
+- CLI: 65 passed with the MCP process liveness assertion excluded (tasklist denied access). All three snapshot collision regressions passed.
+- Network integration: 9 passed (including constrained-budget large field, 100 moving objects, owner moves and RPCs).
+- Editor save conflict test deferred: editor build was interrupted to prioritize smaller crates.
 
 ## What exists
 
