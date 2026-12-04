@@ -459,7 +459,13 @@ impl Udp {
         let frag = u16::from_le_bytes(rest[5..7].try_into().expect("2 bytes")) as usize;
         let count = u16::from_le_bytes(rest[7..9].try_into().expect("2 bytes")) as usize;
         let payload = &rest[9..];
-        if count == 0 || frag >= count || count > MAX_PAYLOAD.div_ceil(FRAGMENT) {
+        if count == 0
+            || frag >= count
+            || count > MAX_PAYLOAD.div_ceil(FRAGMENT)
+            || payload.len() > FRAGMENT
+            || (frag + 1 < count && payload.len() != FRAGMENT)
+            || frag * FRAGMENT + payload.len() > MAX_PAYLOAD
+        {
             return;
         }
         let mut deliver = Vec::new();
@@ -467,6 +473,9 @@ impl Udp {
         if let Some(c) = self.conns.get_mut(&peer) {
             match channel {
                 Channel::Reliable => {
+                    if c.reliable_parts.get(&msg).is_some_and(|partial| partial.parts.len() != count) {
+                        return;
+                    }
                     c.acks.push((msg, frag as u16));
                     // Already handed out (a resend whose acknowledgement was lost): acknowledged again, nothing else.
                     let behind = msg != c.next_deliver && !newer(msg, c.next_deliver);
@@ -486,6 +495,9 @@ impl Udp {
                 }
                 Channel::Unreliable | Channel::Sequenced => {
                     let key = (channel_byte(channel), msg);
+                    if c.other_parts.get(&key).is_some_and(|partial| partial.parts.len() != count) {
+                        return;
+                    }
                     let stale = channel == Channel::Sequenced && c.newest_sequenced.is_some_and(|n| !newer(msg, n));
                     if !stale && let Some(whole) = c.other_parts.entry(key).or_insert_with(|| Partial::new(count, now)).add(frag, payload) {
                         c.other_parts.remove(&key);
