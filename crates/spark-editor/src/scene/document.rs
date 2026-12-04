@@ -1273,6 +1273,20 @@ mod tests {
     }
 
     #[test]
+    fn save_preserves_an_unreadable_external_scene() {
+        let game = Game::new(&[]);
+        let path = game.path("a.scene");
+        let mut doc = SceneDocument::new_scene(&game.0, &path);
+        doc.save().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("contents"), "external data").unwrap();
+        assert!(doc.save().is_err());
+        assert!(doc.conflict);
+        assert_eq!(std::fs::read_to_string(path.join("contents")).unwrap(), "external data");
+    }
+
+    #[test]
     fn dirty_follows_undo_and_redo_back_to_the_saved_state() {
         let game = Game::new(&[]);
         let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
