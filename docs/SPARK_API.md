@@ -1203,6 +1203,21 @@ crate:destroy()                                 -- gone on every client too
   object is replicated (on the host or a client).
 - Message names that start with `spark:` belong to the engine.
 
+**Objects a player moves** (its character): `net.replicate(obj, { owner = peer })`. That client moves the object itself,
+without waiting for the host (no lag), and sends the moves; the host applies them and passes them to the others.
+`validate = function(peer, position, rotation) return ok end` lets the host refuse a move (too fast, through a wall):
+the owner then jumps back to where the host has it. `net.correct(obj)` sends that jump at any time (a teleport, a respawn).
+`net.owner(obj)` is the owner (1 = the host). When the owner leaves, the host owns its objects.
+
+**RPCs:** `net.rpc(obj, "rpc_open", args...)` calls `rpc_open(self, peer, args...)` of the object's script on the other
+side: from a client on the host, from the host on every client. Only methods whose names start with `rpc_` can be
+called over the network, so a client cannot call anything else; `peer` says who called (check it, e.g.
+`if peer ~= net.owner(self.object) then return end`).
+
+**Relevance:** `net.relevance = 50` (metres): a client gets no states of objects farther than that from its first owned
+object (they wait and are sent when they come near); `always = true` in `net.replicate` sends an object to everybody
+whatever the distance.
+
 **Dedicated server:** `spark serve path/to/game --port 7777 --public` runs the game in real time without a window,
 GPU or sound until it calls `quit()`; `net.host` listens on `--port` (whatever port the game asks for) and, with
 `--public`, on every address. A packed game does the same with `game.exe --serve --port 7777 --public`. A script error

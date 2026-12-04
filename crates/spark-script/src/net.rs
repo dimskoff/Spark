@@ -69,6 +69,14 @@ impl UserData for NetRef {
             state(lua)?.borrow_mut().rep.bandwidth = v;
             Ok(())
         });
+        f.add_field_method_get("relevance", |lua, _| Ok(state(lua)?.borrow().rep.relevance));
+        f.add_field_method_set("relevance", |lua, _, v: Option<f64>| {
+            if v.is_some_and(|r| !(r > 0.0 && r.is_finite())) {
+                return Err(rt("net.relevance: metres (more than 0), or nil for no limit"));
+            }
+            state(lua)?.borrow_mut().rep.relevance = v;
+            Ok(())
+        });
         f.add_field_method_get("interpolation", |lua, _| Ok(state(lua)?.borrow().rep.interpolation));
         f.add_field_method_set("interpolation", |lua, _, v: f64| {
             if !(0.0..=1.0).contains(&v) {
@@ -170,6 +178,13 @@ impl UserData for NetRef {
         });
         m.add_function("replicate", |lua, (obj, opts): (mlua::UserDataRef<crate::types::Obj>, Option<Table>)| {
             let sync = crate::replicate::sync_option(opts.as_ref())?;
+            let owner = match opts.as_ref().map(|t| t.get::<Option<f64>>("owner")).transpose()?.flatten() {
+                Some(o) => whole(o, 1, u32::MAX, "net.replicate: owner")?,
+                None => spark_net::HOST,
+            };
+            let validate = opts.as_ref().map(|t| t.get::<Option<Function>>("validate")).transpose()?.flatten();
+            let always = opts.as_ref().map(|t| t.get::<Option<bool>>("always")).transpose()?.flatten().unwrap_or(false);
+            let opts = crate::replicate::Options { sync, owner, validate, always };
             let s = state(lua)?;
             let mut st = s.borrow_mut();
             let State { net, rep, .. } = &mut *st;
@@ -177,7 +192,43 @@ impl UserData for NetRef {
                 .as_mut()
                 .filter(|n| n.is_host() && !n.is_closed())
                 .ok_or_else(|| rt("net.replicate: only the host replicates (net.host first)"))?;
-            crate::replicate::replicate(lua, rep, net, &obj, sync)
+            crate::replicate::replicate(lua, rep, net, &obj, opts)
+        });
+        m.add_function("owner", |lua, obj: mlua::UserDataRef<crate::types::Obj>| {
+            let s = state(lua)?;
+            let st = s.borrow();
+            let me = st.net.as_ref().map(Net::id).unwrap_or(0);
+            Ok(crate::replicate::owner(&st.rep, obj.0, me))
+        });
+        m.add_function("correct", |lua, obj: mlua::UserDataRef<crate::types::Obj>| {
+            let s = state(lua)?;
+            let mut st = s.borrow_mut();
+            let State { net, rep, .. } = &mut *st;
+            let net = net.as_mut().filter(|n| n.is_host() && !n.is_closed()).ok_or_else(|| rt("net.correct: only the host corrects"))?;
+            crate::replicate::correct(lua, rep, net, obj.0)
+        });
+        m.add_function("rpc", |lua, (obj, method, args): (mlua::UserDataRef<crate::types::Obj>, String, mlua::Variadic<Value>)| {
+            if !method.starts_with("rpc_") {
+                return Err(rt(format!("net.rpc: \"{method}\" must start with rpc_ (only rpc_ methods can be called over the network)")));
+            }
+            if crate::object_scripts::method(lua, obj.0, &method)?.is_none() {
+                return Err(rt(format!("net.rpc: the object's script has no method \"{method}\"")));
+            }
+            let a = crate::replicate::rpc_args(&args)?;
+            let s = state(lua)?;
+            let mut st = s.borrow_mut();
+            let State { net, rep, .. } = &mut *st;
+            let node = crate::replicate::node_of(lua, rep, obj.0)?
+                .ok_or_else(|| rt("net.rpc: the object is not replicated (net.replicate it on the host)"))?;
+            let net = net.as_mut().filter(|n| !n.is_closed() && !n.is_joining()).ok_or_else(|| rt("net.rpc: not connected"))?;
+            // The host calls it on every client; a client on the host.
+            net.send(
+                Target::All,
+                crate::replicate::RPC,
+                &serde_json::json!({ "node": node.as_str(), "m": method, "a": a }),
+                Channel::Reliable,
+            )
+            .map_err(|e| net_err("net.rpc", e))
         });
         m.add_function("replicated", |lua, obj: mlua::UserDataRef<crate::types::Obj>| {
             Ok(crate::replicate::is_replicated(&state(lua)?.borrow().rep, obj.0))
@@ -320,23 +371,40 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
             // Replication (spawns, states, despawns): only from the host, never seen by the game's handlers.
             Event::Message { from, name, data, .. } if name.starts_with("spark:") => {
                 let s = state(lua)?;
-                let is_host = s.borrow().net.as_ref().is_some_and(Net::is_host);
-                if is_host || from != spark_net::HOST {
-                    continue;
-                }
-                let mut rep = std::mem::take(&mut s.borrow_mut().rep);
+                let (is_host, me) = s.borrow().net.as_ref().map(|n| (n.is_host(), n.id())).unwrap_or((false, 0));
+                let mut rep = take_rep(&s);
                 drop(s);
-                let r = crate::replicate::client_message(lua, &mut rep, &name, &data);
+                let r = if name == crate::replicate::RPC {
+                    crate::replicate::run_rpc(lua, &rep, from, &data)
+                } else if !is_host && from == spark_net::HOST {
+                    crate::replicate::client_message(lua, &mut rep, &name, &data, me)
+                } else {
+                    Ok(())
+                };
                 restore_rep(lua, rep)?;
                 r?;
             }
             Event::Raw { from, bytes, .. } => {
                 let s = state(lua)?;
                 let is_host = s.borrow().net.as_ref().is_some_and(Net::is_host);
-                if is_host || from != spark_net::HOST {
+                if is_host {
+                    // The moves of an owner; validate runs game code, so the state is not borrowed meanwhile.
+                    let mut rep = take_rep(&s);
+                    let mut net = s.borrow_mut().net.take();
+                    drop(s);
+                    let r = match net.as_mut() {
+                        Some(n) => crate::replicate::host_owned(lua, &mut rep, n, from, &bytes),
+                        None => Ok(()),
+                    };
+                    state(lua)?.borrow_mut().net = net;
+                    restore_rep(lua, rep)?;
+                    r?;
                     continue;
                 }
-                let mut rep = std::mem::take(&mut s.borrow_mut().rep);
+                if from != spark_net::HOST {
+                    continue;
+                }
+                let mut rep = take_rep(&s);
                 drop(s);
                 let r = crate::replicate::client_states(lua, &mut rep, &bytes);
                 restore_rep(lua, rep)?;
@@ -364,14 +432,19 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
     replication_frame(lua)
 }
 
+/// Takes the replication state out (game code is about to run), leaving a placeholder with the same settings.
+fn take_rep(s: &RefCell<State>) -> crate::replicate::Replication {
+    let mut st = s.borrow_mut();
+    let placeholder = st.rep.placeholder();
+    std::mem::replace(&mut st.rep, placeholder)
+}
+
 /// Puts the replication state back after a step that ran game code (scripts of spawned or destroyed objects).
 fn restore_rep(lua: &Lua, mut rep: crate::replicate::Replication) -> LuaResult<()> {
     let s = state(lua)?;
     let mut st = s.borrow_mut();
     // Settings changed meanwhile (by that game code) win.
-    rep.send_rate = st.rep.send_rate;
-    rep.interpolation = st.rep.interpolation;
-    rep.bandwidth = st.rep.bandwidth;
+    rep.take_settings(&st.rep);
     st.rep = rep;
     Ok(())
 }
@@ -389,5 +462,6 @@ fn replication_frame(lua: &Lua) -> LuaResult<()> {
         return Ok(());
     }
     let (tick, rate) = (n.tick(), n.tick_rate());
+    crate::replicate::client_send_owned(lua, rep, n)?;
     crate::replicate::client_frame(lua, rep, tick, rate)
 }

@@ -16,11 +16,19 @@ struct Run {
 
 impl Run {
     fn new(title: &str, main: &str) -> Self {
+        Self::new_with(title, main, &[])
+    }
+
+    /// A game with more files next to main.luau.
+    fn new_with(title: &str, main: &str, files: &[(&str, &str)]) -> Self {
         let dir =
             std::env::temp_dir().join(format!("spark-net-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("main.luau"), main).unwrap();
         std::fs::write(dir.join("game.toml"), format!("title = \"{title}\"\n")).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
         let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false).timeout(Some(Duration::from_secs(10)));
         let mut world = World::new();
         game.start(&mut world);
@@ -252,4 +260,100 @@ end
 
 fn y_of(run: &Run, name: &str) -> f32 {
     run.world.scene.find(name).map(|id| run.world.scene[id].transform.position.y).unwrap_or(f32::NAN)
+}
+
+/// Step G6: a client moves the object it owns at once and the host follows; a move the host's `validate` refuses is
+/// corrected on the client; RPCs run `rpc_` methods of object scripts on the other side, other methods cannot be called.
+#[test]
+fn owners_move_their_objects_and_rpcs_call_scripts() {
+    let port = free_port();
+    let door = "local Door = {}\n\
+                function Door:rpc_open(peer, n) spawn(Mesh.cube(), 'red', { name = 'opened_by_' .. peer .. '_' .. n }) end\n\
+                function Door:rpc_ring(peer) spawn(Mesh.cube(), 'red', { name = 'rang_from_' .. peer }) end\n\
+                function Door:secret() end\n\
+                return Door\n";
+    let host_src = format!(
+        r#"
+net.host({{ port = {port} }})
+local door = spawn(Mesh.cube(), "gray", {{ name = "door" }})
+door:attach_script("door.luau")
+net.replicate(door)
+net.on("join", function(peer)
+    local p = spawn(Mesh.cube(), "red", {{ name = "player" .. peer }})
+    net.replicate(p, {{ owner = peer, validate = function(who, pos, rot) return pos.x < 10 end }})
+    assert(net.owner(p) == peer)
+end)
+function update()
+    if input.pressed("r") then net.rpc(door, "rpc_ring") end
+end
+"#
+    );
+    let mut host = Run::new_with("Net Test", &host_src, &[("door.luau", door)]);
+    let client_src = format!(
+        r#"
+net.join("127.0.0.1:{port}")
+local ok, err
+function update()
+    local me = find("player" .. tostring(net.id))
+    local door = find("door")
+    if me and input.pressed("m") then me.position = vec3(3, 0, 0) end
+    if me and input.pressed("f") then me.position = vec3(20, 0, 0) end
+    if door and input.pressed("o") then
+        net.rpc(door, "rpc_open", 5)
+        ok, err = pcall(net.rpc, door, "secret")
+        if not ok and string.find(tostring(err), "must start with rpc_", 1, true) then spawn(Mesh.cube(), "red", {{ name = "refused_secret" }}) end
+    end
+end
+"#
+    );
+    // The same game on both sides: the client has the script file too.
+    let mut client = Run::new_with("Net Test", &client_src, &[("door.luau", door)]);
+    until(&mut host, &mut client, |_, c| c.has("player2") && c.has("door"));
+    // The owner moves it; the host follows.
+    client.world.input.key_event(spark_core::Key::M, true);
+    until(&mut host, &mut client, |h, _| x_of(h, "player2").is_some_and(|x| (x - 3.0).abs() < 0.01));
+    client.world.input.key_event(spark_core::Key::M, false);
+    // A move validate refuses: the host stays, the client is put back.
+    client.world.input.key_event(spark_core::Key::F, true);
+    until(&mut host, &mut client, |_, c| x_of(c, "player2").is_some_and(|x| (x - 3.0).abs() < 0.01));
+    assert!(x_of(&host, "player2").is_some_and(|x| (x - 3.0).abs() < 0.01));
+    client.world.input.key_event(spark_core::Key::F, false);
+    // RPCs both ways.
+    client.world.input.key_event(spark_core::Key::O, true);
+    until(&mut host, &mut client, |h, c| h.has("opened_by_2_5") && c.has("refused_secret"));
+    host.world.input.key_event(spark_core::Key::R, true);
+    until(&mut host, &mut client, |_, c| c.has("rang_from_1"));
+}
+
+/// net.relevance: an object far from a player's own object gets no states there; when it comes near, it is sent.
+#[test]
+fn far_objects_get_no_states_until_they_come_near() {
+    let port = free_port();
+    let host_src = format!(
+        r#"
+net.host({{ port = {port} }})
+net.relevance = 10
+local far = spawn(Mesh.cube(), "red", {{ name = "far", position = vec3(50, 0, 0) }})
+net.replicate(far)
+net.on("join", function(peer) net.replicate(spawn(Mesh.cube(), "red", {{ name = "me" .. peer }}), {{ owner = peer }}) end)
+function update()
+    if input.pressed("u") then far.position = vec3(50, 7, 0) end
+    if input.pressed("n") then far.position = vec3(2, 7, 0) end
+end
+"#
+    );
+    let mut host = Run::new("Net Test", &host_src);
+    let mut client = Run::new("Net Test", &format!("net.join('127.0.0.1:{port}')\n"));
+    until(&mut host, &mut client, |_, c| c.has("far") && c.has("me2"));
+    host.world.input.key_event(spark_core::Key::U, true);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(500) {
+        host.frame();
+        client.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(y_of(&client, "far").abs() < 0.01, "a far object got a state: y = {}", y_of(&client, "far"));
+    host.world.input.key_event(spark_core::Key::U, false);
+    host.world.input.key_event(spark_core::Key::N, true);
+    until(&mut host, &mut client, |_, c| (y_of(c, "far") - 7.0).abs() < 0.01 && x_of(c, "far").is_some_and(|x| (x - 2.0).abs() < 0.01));
 }

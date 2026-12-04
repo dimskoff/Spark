@@ -1047,8 +1047,18 @@ declare net: {
     bandwidth: number,
     -- Replication: seconds clients show objects in the past (0..1, default 0.1)
     interpolation: number,
-    -- Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step
-    replicate: (obj: Object, options: { sync: { string }? }?) -> (),
+    -- Replication: clients get no states of objects farther than this (metres) from their first owned object; nil = no limit
+    relevance: number?,
+    -- Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step.
+    -- owner: the player who moves it (default 1, the host); validate(peer, position, rotation) may refuse its moves;
+    -- always: sent whatever the distance (net.relevance)
+    replicate: (obj: Object, options: { sync: { string }?, owner: number?, validate: ((peer: number, position: vector, rotation: vector) -> boolean)?, always: boolean? }?) -> (),
+    -- The player who moves a replicated object (1 = the host); nil when not replicated
+    owner: (obj: Object) -> number?,
+    -- Host: the owner jumps to where the host has the object
+    correct: (obj: Object) -> (),
+    -- Calls rpc_<name>(self, peer, ...) of the object's script on the other side (client -> host, host -> every client)
+    rpc: (obj: Object, method: string, ...any) -> (),
     -- Whether the object is replicated (host: sent; client: received)
     replicated: (obj: Object) -> boolean,
     -- Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer

@@ -5807,6 +5807,13 @@
           }
         },
         {
+          "Field": {
+            "name": "relevance",
+            "ty": "number?",
+            "doc": "Replication: clients get no states of objects farther than this (metres) from their first owned object; nil = no limit"
+          }
+        },
+        {
           "Function": {
             "name": "replicate",
             "generics": "",
@@ -5818,12 +5825,67 @@
               },
               {
                 "name": "options",
-                "ty": "{ sync: { string }? }?",
+                "ty": "{ sync: { string }?, owner: number?, validate: ((peer: number, position: vector, rotation: vector) -> boolean)?, always: boolean? }?",
                 "optional": true
               }
             ],
             "ret": "()",
-            "doc": "Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step"
+            "doc": "Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step.\nowner: the player who moves it (default 1, the host); validate(peer, position, rotation) may refuse its moves;\nalways: sent whatever the distance (net.relevance)"
+          }
+        },
+        {
+          "Function": {
+            "name": "owner",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "number?",
+            "doc": "The player who moves a replicated object (1 = the host); nil when not replicated"
+          }
+        },
+        {
+          "Function": {
+            "name": "correct",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "Host: the owner jumps to where the host has the object"
+          }
+        },
+        {
+          "Function": {
+            "name": "rpc",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "method",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "",
+                "ty": "...any",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "Calls rpc_<name>(self, peer, ...) of the object's script on the other side (client -> host, host -> every client)"
           }
         },
         {

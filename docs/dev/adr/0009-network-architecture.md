@@ -1,6 +1,6 @@
 # ADR 0009: network architecture (transports, sessions, replication, online services)
 
-Status: accepted (stage G); steps 1, 2, 3 and 5 done (step 4 waits for the owner's decision on the crates). Extends ADR 0008, which stays as layer 3 below. Replaces its "TCP is the transport".
+Status: accepted (stage G); steps 1, 2, 3, 5 and 6 done (step 4 waits for the owner's decision on the crates). Extends ADR 0008, which stays as layer 3 below. Replaces its "TCP is the transport".
 
 ## How the big engines do it
 
@@ -90,8 +90,14 @@ door:rpc("open")                                    -- runs on the host (authori
   each second repairs whatever a lost state left wrong (instead of acknowledgements per snapshot: simpler, and a client is
   never wrong for longer than a second). Spawns and destroys go on the reliable channel.
 - **Interpolation** on clients: 100 ms behind the newest snapshot (`net.interpolation`), extrapolation for one missed tick.
-- **Prediction:** the owner of an object (its player) moves it at once from its own input; the host's state corrects it
-  (reconciliation: replay of the inputs the host had not seen). The character controller and physics bodies support it.
+- **Prediction (as built):** the owner of an object (its player) moves it at once and sends the moves; the host applies
+  them, runs the game's `validate(peer, position, rotation)` on each, and answers a refused move with a correction the
+  owner jumps to (also `net.correct(obj)`). This is owner authority with host validation (as in many shipped games and
+  Godot's authority model), not input replay: the host does not re-simulate the owner's inputs. Input replay with
+  rewind (Unreal's character movement) needs a deterministic step of the game's own movement code and is a later step
+  with its own ADR; the API (`owner`, `validate`) stays.
+- **RPCs (as built):** `net.rpc(obj, "rpc_name", ...)` calls `rpc_name(self, peer, ...)` of the object's script on the
+  other side; only `rpc_` methods can be called, and a call to anything else is refused by both sides.
 - **Relevance:** objects farther than `net.relevance` from a client's camera or player are not sent (interest management),
   per object `always_relevant`.
 - **Bandwidth budget** per client per tick; the most important (nearest, changed most) first.

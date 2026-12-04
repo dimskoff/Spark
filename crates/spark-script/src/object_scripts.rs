@@ -1003,6 +1003,25 @@ pub(crate) fn on_collision(lua: &Lua, me: ObjectId, other: ObjectId, info: &Tabl
     Ok(())
 }
 
+/// The `self` table of the running script of an object, and its method `name`. `None`: no running script, or no
+/// such method.
+pub(crate) fn method(lua: &Lua, id: ObjectId, name: &str) -> LuaResult<Option<(Table, mlua::Function)>> {
+    let Some(st) = shared(lua) else { return Ok(None) };
+    let this = {
+        let s = st.borrow();
+        s.by_object.get(&id).copied().and_then(|n| {
+            let i = s.instances.get(n)?;
+            (i.state == State::Running && i.id == id).then_some(())?;
+            i.this.clone()
+        })
+    };
+    let Some(this) = this else { return Ok(None) };
+    match this.get::<Value>(name)? {
+        Value::Function(f) => Ok(Some((this, f))),
+        _ => Ok(None),
+    }
+}
+
 /// `obj:destroy()`: the scripts of the object and its descendants get `on_destroy` while the object still exists.
 pub(crate) fn before_destroy(lua: &Lua, id: ObjectId) -> LuaResult<()> {
     let Some(st) = shared(lua) else { return Ok(()) };
