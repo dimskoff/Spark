@@ -403,8 +403,15 @@ impl SceneDocument {
     /// Writes the file (through a temporary file and a rename: a crash leaves the old file or the new one).
     pub fn save(&mut self) -> Result<(), String> {
         let (text, warnings) = self.file_text()?;
-        let now = std::fs::read_to_string(&self.path).ok();
-        self.conflict = now.is_some() && now != self.disk;
+        let now = match std::fs::read_to_string(&self.path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                self.conflict = true;
+                return Err(format!("{}: {e}", self.path.display()));
+            }
+        };
+        self.conflict = now != self.disk;
         if self.conflict {
             return Err(format!("{}: {}", self.game_path(), crate::i18n::t("editor.conflict")));
         }
@@ -1248,6 +1255,21 @@ mod tests {
         assert_eq!(names(&again), "Plane Cube(Spot Light) Crate Camera");
         assert_eq!(again.file_text().unwrap().0, text, "open -> save gives the same bytes");
         assert_eq!(again.world.scene.sun.intensity, 2.0);
+    }
+
+    #[test]
+    fn save_detects_external_deletion_and_allows_explicit_recovery() {
+        let game = Game::new(&[]);
+        let path = game.path("a.scene");
+        let mut doc = SceneDocument::new_scene(&game.0, &path);
+        doc.save().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(doc.changed_on_disk());
+        assert!(doc.save().is_err());
+        assert!(doc.conflict && !path.exists());
+        doc.keep_mine();
+        doc.save().unwrap();
+        assert!(path.is_file() && !doc.conflict);
     }
 
     #[test]
