@@ -66,7 +66,7 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 | **Events** | events with priorities, one-shot listeners, per-object events, deferred events, collision events |
 | **Physics** | rapier3d: dynamic / kinematic / static bodies, collision layers, joints, character controller, raycasts, overlap and sweep queries, collision events, picking against rendered meshes, navigation (walkable grid, paths, agents) |
 | **Ship** | `spark build` packs the game into **one executable** (+ zip). Save files, fullscreen, window icon, splash |
-| **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --template 3d\|2d\|empty\|scene`, `spark screenshot / inspect / golden / bench`, `spark mcp` (tools for AI agents), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
+| **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --template 3d\|2d\|empty\|scene\|platformer\|topdown\|puzzle\|fps\|multiplayer\|app`, `spark screenshot / inspect / golden / bench`, `spark mcp` (tools for AI agents), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
 
 ## Install
 
@@ -202,7 +202,7 @@ After updating the engine, `spark docs mygame` refreshes the API reference insid
 ```
 spark path/to/game [flags]           run a game (folder with main.luau)
 spark editor [path/to/game]          open Spark Editor (a separate program, see above)
-spark new path/to/game [--template 3d|2d|empty|scene]   new game: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
+spark new path/to/game [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   new game: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
 spark docs path/to/game              refresh docs/ (API reference, spark.d.luau) and AGENTS.md
 spark check path/to/game [--frames N] [--json] [--types]   headless error check, no GPU; exit code 1 on errors
 spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   scenario tests (tests/*.luau)

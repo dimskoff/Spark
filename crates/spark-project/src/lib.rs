@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod detect;
+mod genres;
 pub mod manifest;
 pub mod packages;
 mod sha256;

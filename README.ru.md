@@ -68,7 +68,7 @@ SPARK не пытается тягаться с Unity, Unreal Engine или Godo
 | **Events** | события с приоритетами, одноразовые подписчики, события объектов, отложенные события, столкновения |
 | **Physics** | rapier3d: динамические / кинематические / статические тела, слои столкновений, соединения, контроллер персонажа, рейкасты, запросы перекрытия и протягивания формы, события столкновений, пикинг по отрисованным мешам, навигация (сетка проходимости, пути, агенты) |
 | **Ship** | `spark build` упаковывает игру в **один exe** (+ zip). Сохранения, полноэкранный режим, иконка окна, сплэш |
-| **Tools** | `spark check` (headless-отчёт об ошибках, `--json`), `spark test` (сценарные тесты со снимками), `spark new --template 3d\|2d\|empty\|scene`, `spark screenshot / inspect / golden / bench`, `spark mcp` (инструменты для ИИ-агентов), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
+| **Tools** | `spark check` (headless-отчёт об ошибках, `--json`), `spark test` (сценарные тесты со снимками), `spark new --template 3d\|2d\|empty\|scene\|platformer\|topdown\|puzzle\|fps\|multiplayer\|app`, `spark screenshot / inspect / golden / bench`, `spark mcp` (инструменты для ИИ-агентов), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
 
 ## Установка
 
@@ -202,7 +202,7 @@ cargo run -p hello                        # то же самое на чисто
 ```
 spark path/to/game [флаги]          запустить игру (папка с main.luau)
 spark editor [path/to/game]          открыть Spark Editor (отдельная программа, см. выше)
-spark new path/to/game [--template 3d|2d|empty|scene]   новая игра: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
+spark new path/to/game [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   новая игра: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
 spark docs path/to/game              обновить docs/ (справка по API, spark.d.luau) и AGENTS.md
 spark check path/to/game [--frames N] [--json] [--types]   проверка ошибок без окна и GPU; код выхода 1 при ошибках
 spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   сценарные тесты (tests/*.luau)

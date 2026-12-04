@@ -304,17 +304,38 @@ pub enum Template {
     Empty,
     /// A level in a scene file (`scenes/main.scene`, edited in Spark Editor or as text) with a script on an object.
     Scene,
+    /// A 2D platformer (own AABB physics, drawn with draw.*).
+    Platformer,
+    /// A top-down shooter in 2D.
+    TopDown,
+    /// A Sokoban puzzle on a grid with undo.
+    Puzzle,
+    /// A first-person shooter: mouse look, WASD, ray shots.
+    Fps,
+    /// A host/client game with replicated player cubes.
+    Multiplayer,
+    /// A desktop application: ui.* widgets, a scrolling list and saved data.
+    App,
 }
 
 impl Template {
-    /// `3d`, `2d`, `empty` or `scene` (the values of `spark new --template`).
+    /// The values of spark new --template.
+    pub const NAMES: &[&str] = &["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app"];
+
+    /// A template name of `spark new --template` (see [`Template::NAMES`]).
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "3d" => Ok(Self::D3),
             "2d" => Ok(Self::D2),
             "empty" => Ok(Self::Empty),
             "scene" => Ok(Self::Scene),
-            other => Err(format!("unknown template '{other}' (use 3d, 2d, empty or scene)")),
+            "platformer" => Ok(Self::Platformer),
+            "topdown" => Ok(Self::TopDown),
+            "puzzle" => Ok(Self::Puzzle),
+            "fps" => Ok(Self::Fps),
+            "multiplayer" => Ok(Self::Multiplayer),
+            "app" => Ok(Self::App),
+            other => Err(format!("unknown template '{other}' (use {})", Self::NAMES.join(", "))),
         }
     }
 }
@@ -502,6 +523,20 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
             ("tests/smoke.luau", TEST_SCENE.into()),
             (".gitignore", GITIGNORE.into()),
         ],
+        genre => {
+            let genre_files = match genre {
+                Template::Platformer => crate::genres::platformer(),
+                Template::TopDown => crate::genres::topdown(),
+                Template::Puzzle => crate::genres::puzzle(),
+                Template::Fps => crate::genres::fps(),
+                Template::Multiplayer => crate::genres::multiplayer(),
+                _ => crate::genres::app(),
+            };
+            let mut v: Vec<(&str, String)> = genre_files.into_iter().map(|(p, text)| (p, text.replace("{TITLE}", &t))).collect();
+            v.push(("game.toml", toml));
+            v.push((".gitignore", GITIGNORE.into()));
+            v
+        }
     };
     for (rel, text) in files {
         let p = dir.join(rel);

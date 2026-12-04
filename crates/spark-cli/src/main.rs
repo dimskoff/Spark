@@ -49,7 +49,7 @@ const USAGE: &str = "Usage:
   spark path/to/game [flags]              run a game (folder with main.luau, or the .luau file)
   spark editor [path/to/game]             open Spark Editor (the game, or the welcome screen)
   spark new path/to/game                  create a new game with the recommended layout
-    [--template 3d|2d|empty|scene]        3d (default): small 3D game in code, 2d: draw.* game, empty: only the skeleton,
+    [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   3d (default): small 3D game in code, 2d: draw.* game, empty: only the skeleton,
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
   spark check path/to/game [--frames N]   find script errors without a window or GPU (default 60 frames)
@@ -65,6 +65,7 @@ const USAGE: &str = "Usage:
   spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
+                [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
   spark add <name> --path DIR | --git URL add a package (shared Luau code) to packages/; require(\"@pkg/<name>\")
   spark remove <name>                     remove a package
@@ -91,6 +92,11 @@ fn main() {
     match raw.first().map(String::as_str) {
         Some("--help" | "-h" | "help") => {
             println!("{USAGE}\n\n{HELP}");
+            return;
+        }
+        Some(cmd @ ("new" | "docs" | "api" | "migrate" | "update")) if rest.iter().any(|a| a == "--help" || a == "-h") => {
+            // Their usage is a block of the overview: the line of the command and the indented lines after it.
+            println!("{}", command_help(cmd));
             return;
         }
         Some("build") if rest.iter().any(|a| a == "--json") => {
@@ -159,6 +165,25 @@ fn main() {
     let dir = path.canonicalize().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let path = dir.join(path.file_name().unwrap_or_default());
     run(app, path, dir, false);
+}
+
+/// The part of the overview that describes one command: its line and the indented continuation lines.
+fn command_help(cmd: &str) -> String {
+    let overview = format!("{USAGE}\n\n{HELP}");
+    let head = format!("  spark {cmd}");
+    let mut out: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for line in overview.lines() {
+        if line.starts_with(&head) && line[head.len()..].chars().next().is_none_or(|c| c == ' ') {
+            inside = true;
+            out.push(line.trim_start());
+        } else if inside && line.starts_with("                ") {
+            out.push(line);
+        } else {
+            inside = false;
+        }
+    }
+    if out.is_empty() { format!("usage: spark {cmd} ... (see `spark --help`)") } else { out.join("\n") }
 }
 
 /// `spark serve path/to/game [--port N] [--public] [flags]`: the game as a dedicated server (no window, GPU or sound;
@@ -235,4 +260,20 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
             .seed(seed)
             .log_dir(engine::paths::log_dir(&game_name)),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `--help` of a command prints its own block of the overview (and exits 0), not an "unknown flag" error.
+    #[test]
+    fn every_command_has_its_own_help() {
+        for cmd in ["new", "docs", "api", "migrate", "update"] {
+            let help = command_help(cmd);
+            assert!(help.starts_with(&format!("spark {cmd}")), "{cmd}: {help}");
+        }
+        assert!(command_help("migrate").contains("--check"), "continuation lines belong to the command");
+        assert!(!command_help("new").contains("spark docs"), "the next command does not leak in");
+    }
 }

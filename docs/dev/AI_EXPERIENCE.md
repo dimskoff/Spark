@@ -35,10 +35,6 @@ The execution order and acceptance gates live in [PHASE_0_1.md](PHASE_0_1.md).
 
 | # | Input | Result | Fix |
 |---|---|---|---|
-| A2 | misspelled name in a branch that did not run | `check` says ok | static name check in `check` (no luau-lsp needed): globals, API tables, locals |
-| A3 | color channels above 1 | clipped | error for tables / `Color.rgb` with a channel above a limit (HDR through `emissive`) |
-| A4 | degrees in `rotation` | taken as radians | note from `check` when an angle is beyond 2 pi in a literal |
-| A5 | global `on_collision` | never called | treat object-script callbacks as misspelled global callbacks |
 | A6 | queries in the frame of the spawn (`nav.bake` is right) | nothing found | sync bodies before the first query, or an error that says so |
 | A7 | `velocity` on a kinematic body | ignored | error, or move by it |
 | A8 | position writes on a dynamic body every frame | teleports through walls | one-time warning |
@@ -70,10 +66,9 @@ The execution order and acceptance gates live in [PHASE_0_1.md](PHASE_0_1.md).
 | C4 | `spark_guide guide` returns 79 KB at once; no reading by section |
 | C5 | Most entries of the API have no description (about 400 of 471) |
 | C6 | `bench`, `diff`, `migrate` are missing from MCP |
-| C7 | Help is uneven: `new`, `migrate`, `docs`, `api` treat `--help` as an unknown argument; `doctor --help` runs |
 | C8 | No models, sounds or textures to build with; no sound synthesis |
 | C9 | Templates only 3d / 2d / empty / scene; examples cover none of: animation, IK, navigation, particles, joints, actions, tile maps, localization, scenario tests |
 | C10 | `--types` needs luau-lsp, which is not shipped; `spark.d.luau` was never checked with it |
 | C11 | No profile by Luau function, no recording of a play session into a test, no list of widgets or sounds for tests |
 
-Fixed since: `spawn` takes props as the second argument and refuses tables that are no color (was A1); descriptions in `API_REFERENCE.md`, `api.json` and `spark api` were shifted by one entry inside tables.
+Fixed since: static name check for unreachable code (`SPK-1102`, was A2), `Color.rgb` channels above 1 (A3), degrees note (A4), global object-script callbacks (A5), `--help` of every command (C7), genre templates platformer / topdown / puzzle / fps / multiplayer / app (part of C9); `spawn` takes props as the second argument and refuses tables that are no color (was A1); descriptions in `API_REFERENCE.md`, `api.json` and `spark api` were shifted by one entry inside tables.

@@ -22,7 +22,7 @@
 //!   run on every side: check `net.is_host` where only the host may decide.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mlua::{AnyUserData, Lua, ObjectLike, Table, Value};
 use serde_json::{Value as Json, json};
@@ -144,7 +144,7 @@ fn advance_sequence(previous: &mut Option<u32>, sequence: u32) -> bool {
 struct Client {
     /// Parts (POS, ROT, ...) of each object (by number) not sent yet.
     dirty: BTreeMap<u16, u8>,
-    last_key: Option<Instant>,
+    last_key: Option<f64>,
     credit: f64,
     cursor: u16,
 }
@@ -168,7 +168,7 @@ pub(crate) struct Replication {
     next_sequence: u32,
     /// Host: players that have every spawn.
     clients: BTreeMap<u32, Client>,
-    last_send: Option<Instant>,
+    last_send: Option<f64>,
     /// Client: by the host's number.
     received: HashMap<u16, Received>,
     /// Client: node id -> number (despawns name the node).
@@ -180,7 +180,7 @@ pub(crate) struct Replication {
     /// Objects farther than this from a client's first owned object get no states (`None`: all of them do).
     pub relevance: Option<f64>,
     /// Client: when its owned objects were last sent.
-    last_own_send: Option<Instant>,
+    last_own_send: Option<f64>,
 }
 
 impl Default for Replication {
@@ -438,12 +438,12 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         }
         rep.clients.insert(p, Client::default());
     }
-    let now = Instant::now();
+    let now = clock(lua)?;
     let interval = 1.0 / rep.send_rate.max(0.5);
-    if rep.last_send.is_some_and(|t| now.duration_since(t).as_secs_f64() < interval) || rep.sent.is_empty() || rep.clients.is_empty() {
+    if rep.last_send.is_some_and(|t| now - t < interval) || rep.sent.is_empty() || rep.clients.is_empty() {
         return Ok(());
     }
-    let elapsed = rep.last_send.map_or(interval, |t| now.duration_since(t).as_secs_f64());
+    let elapsed = rep.last_send.map_or(interval, |t| now - t);
     rep.last_send = Some(now);
     // Read every field before advancing any cached state. A serialization error
     // on one object must not silently consume changes to earlier objects.
@@ -499,7 +499,7 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
         for &(index, mask) in &changes {
             *c.dirty.entry(index).or_insert(0) |= mask;
         }
-        if c.last_key.is_none_or(|t| now.duration_since(t) >= KEY_FRAME) {
+        if c.last_key.is_none_or(|t| now - t >= KEY_FRAME.as_secs_f64()) {
             c.last_key = Some(now);
             for s in &rep.sent {
                 c.dirty.insert(s.index, ALL);
@@ -860,10 +860,15 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
     Ok(())
 }
 
+/// The clock replication paces itself by: game time that does not depend on how fast frames run (a scenario test steps frames faster than real time).
+fn clock(lua: &Lua) -> LuaResult<f64> {
+    with(lua, |w| Ok(w.time.unscaled_elapsed))
+}
+
 /// Client: sends the moves of the objects it owns to the host, at the send rate.
 pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spark_net::Net) -> LuaResult<()> {
-    let now = Instant::now();
-    if rep.last_own_send.is_some_and(|t| now.duration_since(t).as_secs_f64() < 1.0 / rep.send_rate.max(0.5)) {
+    let now = clock(lua)?;
+    if rep.last_own_send.is_some_and(|t| now - t < 1.0 / rep.send_rate.max(0.5)) {
         return Ok(());
     }
     let owned: Vec<_> = rep.received.iter().filter(|(_, r)| r.owned).collect();
@@ -1397,10 +1402,15 @@ mod tests {
             let opts = Options { sync, owner: spark_net::HOST, validate: None, always: false };
             replicate(&host_lua, &mut sent, &mut host, &Obj(id), opts).unwrap();
         }
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         let wanted = ["a".repeat(8500), "b".repeat(8500)];
         let mut moving_since = None;
         loop {
+            with(&host_lua, |w| {
+                w.time.unscaled_elapsed = start.elapsed().as_secs_f64();
+                Ok(())
+            })
+            .unwrap();
             host.set_tick((start.elapsed().as_secs_f64() * 60.0) as u64, 60.0);
             host.poll();
             host_frame(&host_lua, &mut sent, &mut host).unwrap();
@@ -1417,7 +1427,7 @@ mod tests {
                 }
             }
             if received.len() == 100 {
-                let elapsed = moving_since.get_or_insert_with(Instant::now).elapsed();
+                let elapsed = moving_since.get_or_insert_with(std::time::Instant::now).elapsed();
                 let moving = elapsed < Duration::from_secs(1);
                 let offset = if moving { elapsed.as_secs_f32() } else { 1.0 };
                 with(&host_lua, |w| {

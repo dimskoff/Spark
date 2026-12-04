@@ -7,6 +7,9 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- `spark new --template` adds genre starters: `platformer`, `topdown`, `puzzle`, `fps`, `multiplayer` and `app` (desktop UI with saved data). Each has a scenario test that `spark test` runs green.
+- Replication paces its sends by game time instead of the wall clock, so scenario tests (which step frames faster than real time) see replicated moves.
+- `spark check` errors: `Color.rgb` channels above 1 and global `on_collision` / `on_destroy` / `on_reload`; note: angles that look like degrees. `spark new|docs|api|migrate|update --help` print their usage.
 - The scene dump (`spark inspect`, `--dump-scene-json`) adds `in_view` (the object's bounds touch the camera frustum at 16:9; `null` without bounds), `tags` and `script` per object.
 - `spark check` finds wrong API names statically (`SPK-1102`): an unknown `Namespace.member` or a mistyped `:method()` is an error with line and suggestion even in branches no frame reaches. Property typos on objects still need `--types`.
 - Regression test: node ids across undo, redo and reload.
