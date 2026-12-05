@@ -122,6 +122,20 @@ pub enum PrefabRole {
     Member(NodeId),
 }
 
+/// What [`SceneDocument::disk_change`] decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskChange {
+    Nothing,
+    /// Read the file again (the document has no edits).
+    Reload,
+    /// Its own file changed under edits: the user chooses.
+    Conflict,
+    /// A prefab changed under edits: the user saves and reopens.
+    PrefabChanged,
+    /// A texture, model or shader of the view changed under edits: reloaded after the next save.
+    AssetChanged,
+}
+
 /// An open `.scene` / `.prefab`.
 pub struct SceneDocument {
     path: PathBuf,
@@ -140,6 +154,11 @@ pub struct SceneDocument {
     disk: Option<String>,
     /// The file changed on disk and the user has not decided yet which version to keep.
     pub conflict: bool,
+    /// A texture, model or shader the view shows changed on disk while the document had edits: it is reloaded once
+    /// it has none (after a save).
+    pub stale_assets: bool,
+    /// Members of prefab instances -> their root, for the revision it was built at ([`SceneDocument::prefab_role`]).
+    member_of: std::cell::RefCell<(Option<u64>, HashMap<NodeId, NodeId>)>,
     selection: Vec<NodeId>,
     /// Every prefab instance this document has seen, by root id: an undo that brings an instance back finds its
     /// registration here (the world forgets instances whose root is gone).
@@ -173,6 +192,8 @@ impl SceneDocument {
             saved_state: 0,
             disk: None,
             conflict: false,
+            stale_assets: false,
+            member_of: Default::default(),
             selection: Vec::new(),
             instances: HashMap::new(),
             revision: 0,
@@ -300,6 +321,47 @@ impl SceneDocument {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
+    /// The view shows something loaded from `path` (a texture, model or shader file).
+    pub fn uses_file(&self, path: &Path) -> bool {
+        self.world.assets.uses_file(path)
+    }
+
+    /// What to do about files that changed on disk (an agent, git, another editor). A document without edits follows
+    /// the disk; one with edits asks about its own file and reloads for a changed prefab or asset only after a save.
+    /// A changed prefab reloads a clean scene too, because its instances were expanded from the old file; a changed
+    /// texture, model or shader does, because the world keeps what it loaded by path.
+    pub fn disk_change(&mut self, changes: &std::collections::HashSet<PathBuf>) -> DiskChange {
+        let own = changes.iter().any(|c| c == &self.path);
+        // Only a prefab this scene has (or had, for undo) instances of.
+        let prefab = changes.iter().any(|c| {
+            c != &self.path
+                && c.extension().is_some_and(|e| e.eq_ignore_ascii_case("prefab"))
+                && self.instances.values().any(|i| self.root.join(&i.path).as_path() == c.as_path())
+        });
+        let assets = changes.iter().any(|c| self.uses_file(c));
+        if self.stale_assets && !self.is_dirty() {
+            // Saved since an asset changed: now the view can follow it.
+            return DiskChange::Reload;
+        }
+        if !prefab && !assets && !(own && self.changed_on_disk()) {
+            return DiskChange::Nothing;
+        }
+        if !self.is_dirty() {
+            if own && !self.path.is_file() {
+                return DiskChange::Nothing; // removed: the document stays open and can be saved again
+            }
+            return DiskChange::Reload;
+        }
+        if own && self.changed_on_disk() {
+            return DiskChange::Conflict;
+        }
+        if assets {
+            self.stale_assets = true;
+            return DiskChange::AssetChanged;
+        }
+        if prefab { DiskChange::PrefabChanged } else { DiskChange::Nothing }
+    }
+
     /// The document differs from the file on disk.
     pub fn is_dirty(&self) -> bool {
         self.history.state_id() != self.saved_state
@@ -341,8 +403,15 @@ impl SceneDocument {
     /// Writes the file (through a temporary file and a rename: a crash leaves the old file or the new one).
     pub fn save(&mut self) -> Result<(), String> {
         let (text, warnings) = self.file_text()?;
-        let now = std::fs::read_to_string(&self.path).ok();
-        self.conflict = now.is_some() && now != self.disk;
+        let now = match std::fs::read_to_string(&self.path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                self.conflict = true;
+                return Err(format!("{}: {e}", self.path.display()));
+            }
+        };
+        self.conflict = now != self.disk;
         if self.conflict {
             return Err(format!("{}: {}", self.game_path(), crate::i18n::t("editor.conflict")));
         }
@@ -603,11 +672,18 @@ impl SceneDocument {
         if let Some(inst) = self.world.prefab_instance(id) {
             return Some(PrefabRole::Root(inst.path.clone()));
         }
-        self.world
-            .prefab_instances()
-            .into_iter()
-            .find(|(_, inst)| inst.members.iter().any(|(_, world_id)| world_id == id))
-            .map(|(root, _)| PrefabRole::Member(root.clone()))
+        // Member -> instance root, built once per revision (panels ask for every row).
+        let mut cache = self.member_of.borrow_mut();
+        if cache.0 != Some(self.revision) {
+            let mut map = HashMap::new();
+            for (root, inst) in self.world.prefab_instances() {
+                for (_, world_id) in &inst.members {
+                    map.entry(world_id.clone()).or_insert_with(|| root.clone());
+                }
+            }
+            *cache = (Some(self.revision), map);
+        }
+        cache.1.get(id).map(|root| PrefabRole::Member(root.clone()))
     }
 
     /// A name no node of the scene has yet: `base`, else `base 2`, `base 3`, ...
@@ -986,15 +1062,14 @@ impl SceneDocument {
             let world = &self.world;
             expand(&file, &mut loader, &|c| world.find_node(c).is_some()).map_err(|e| e.to_string())?
         };
+        // Expanded at the root, captured, and taken out again: the instance then goes in as one `Spawn` under its
+        // parent, which checks the depth and is all-or-nothing like every other edit.
         let done = instantiate(&expanded, &mut self.world).map_err(|e| e.to_string())?;
         let Some(oid) = self.world.find_node(&id) else {
+            let _ = self.world.apply(&done.undo);
             return Err(format!("prefab '{prefab}': the instance was not created"));
         };
-        // Position and parent are set before the step is recorded, so the recorded spawn already has them.
         self.world.scene[oid].transform.position = position;
-        if let Some(p) = parent_oid {
-            self.world.scene.set_parent(oid, Some(p)).map_err(|e| e.to_string())?;
-        }
         if self.world.scene[oid].name.is_empty() {
             let stem = Path::new(prefab).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Prefab".into());
             self.world.scene[oid].name = stem;
@@ -1002,16 +1077,17 @@ impl SceneDocument {
         let unique = self.unique_name_except(&self.world.scene[oid].name.clone(), oid);
         self.world.scene[oid].name = unique;
         let subtree = self.world.capture(oid);
-        let mut changed = Vec::new();
-        collect_ids(&subtree, &mut changed);
-        let forward = Command::Spawn { subtree: SceneDoc::new(subtree), parent: parent.cloned(), index: None };
-        self.history.seal();
-        self.history.record(forward.clone(), engine::Applied { inverse: Command::Delete { node: id.clone() }, changed, resolved: None });
-        self.history.seal();
-        self.applied.push(forward);
-        self.warnings.extend(done.warnings);
+        // The registration of the instance is kept by the document; the spawn below brings it back.
         self.remember_instances();
-        self.after_change();
+        self.world.apply(&done.undo).map_err(|e| e.to_string())?;
+        if let Some(p) = parent_oid
+            && !self.world.scene.contains(p)
+        {
+            return Err(format!("prefab '{prefab}': the parent is gone"));
+        }
+        self.apply(Command::Spawn { subtree: SceneDoc::new(subtree), parent: parent.cloned(), index: None })
+            .map_err(|e| format!("prefab '{prefab}': {e}"))?;
+        self.warnings.extend(done.warnings);
         self.selection = vec![id.clone()];
         Ok(id)
     }
@@ -1123,7 +1199,7 @@ mod tests {
         }
     }
 
-    const DOOR: &str = "[prefab]\nformat_version = 1\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n\n[[node]]\nid = \"leaf\"\nparent = \"root\"\nname = \"Leaf\"\n\n[node.mesh]\nprimitive = \"box\"\nsize = [1, 2, 0.1]\n\n[node.material]\ncolor = \"#a67c52\"\n";
+    const DOOR: &str = "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n\n[[node]]\nid = \"leaf\"\nparent = \"root\"\nname = \"Leaf\"\n\n[node.mesh]\nprimitive = \"box\"\nsize = [1, 2, 0.1]\n\n[node.material]\ncolor = \"#a67c52\"\n";
 
     fn names(doc: &SceneDocument) -> String {
         fn walk(doc: &SceneDocument, id: &NodeId, out: &mut Vec<String>) {
@@ -1171,7 +1247,7 @@ mod tests {
         doc.save().unwrap();
         assert!(!doc.is_dirty());
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("[scene]\nformat_version = 1\n"), "{text}");
+        assert!(text.starts_with("[scene]\nformat_version = 2\n"), "{text}");
         assert!(text.contains("name = \"Crate\"") && text.contains("color = \"#ff0000\"") && text.contains("intensity = 2.0"), "{text}");
 
         let mut again = SceneDocument::open(&game.0, &path).unwrap();
@@ -1179,6 +1255,35 @@ mod tests {
         assert_eq!(names(&again), "Plane Cube(Spot Light) Crate Camera");
         assert_eq!(again.file_text().unwrap().0, text, "open -> save gives the same bytes");
         assert_eq!(again.world.scene.sun.intensity, 2.0);
+    }
+
+    #[test]
+    fn save_detects_external_deletion_and_allows_explicit_recovery() {
+        let game = Game::new(&[]);
+        let path = game.path("a.scene");
+        let mut doc = SceneDocument::new_scene(&game.0, &path);
+        doc.save().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(doc.changed_on_disk());
+        assert!(doc.save().is_err());
+        assert!(doc.conflict && !path.exists());
+        doc.keep_mine();
+        doc.save().unwrap();
+        assert!(path.is_file() && !doc.conflict);
+    }
+
+    #[test]
+    fn save_preserves_an_unreadable_external_scene() {
+        let game = Game::new(&[]);
+        let path = game.path("a.scene");
+        let mut doc = SceneDocument::new_scene(&game.0, &path);
+        doc.save().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("contents"), "external data").unwrap();
+        assert!(doc.save().is_err());
+        assert!(doc.conflict);
+        assert_eq!(std::fs::read_to_string(path.join("contents")).unwrap(), "external data");
     }
 
     #[test]
@@ -1202,6 +1307,50 @@ mod tests {
         let r = doc.revision();
         doc.redo().unwrap();
         assert_eq!(doc.revision(), r + 1);
+    }
+
+    /// Persistent node ids stay valid across undo/redo of a delete; a node that undo removed cannot be edited through
+    /// its old id (an error, no change); a reload drops the history and the ids of nodes that are gone.
+    #[test]
+    fn node_ids_follow_undo_and_a_reload_drops_dead_ones() {
+        let game = Game::new(&[("prefabs/door.prefab", DOOR)]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("a.scene"));
+        let keep = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        doc.save().unwrap();
+        let gone = doc.create(&NewNode::cube(), None, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        doc.rename(&gone, "Gone").unwrap();
+
+        // Delete and undo: the same id names the same node again.
+        doc.delete(std::slice::from_ref(&gone)).unwrap();
+        assert_eq!(doc.name(&gone), "");
+        doc.undo().unwrap();
+        assert_eq!(doc.name(&gone), "Gone");
+
+        // Undo the rename and the creation: the id is dead; edits through it fail and change nothing.
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        let (nodes, revision) = (doc.node_count(), doc.revision());
+        assert_eq!(doc.name(&gone), "");
+        assert!(doc.rename(&gone, "Zombie").is_err());
+        // Bulk edits skip ids that are gone: a no-op, not an error.
+        doc.set_property(std::slice::from_ref(&gone), "material.color", Value::Color([1.0, 0.0, 0.0, 1.0]), false).unwrap();
+        doc.reparent(std::slice::from_ref(&gone), Some(&keep), None).unwrap();
+        assert_eq!((doc.node_count(), doc.revision()), (nodes, revision));
+        assert_eq!(doc.name(&gone), "");
+
+        // Redo brings the node back under the same id.
+        doc.redo().unwrap();
+        doc.redo().unwrap();
+        assert_eq!(doc.name(&gone), "Gone");
+
+        // A reload (the file changed outside) forgets the unsaved node: its id is dead and the history is empty.
+        doc.set_selection(vec![keep.clone(), gone.clone()]);
+        doc.reload().unwrap();
+        assert_eq!(doc.name(&gone), "");
+        assert_eq!(doc.selection(), std::slice::from_ref(&keep));
+        assert!(!doc.can_undo());
+        assert!(doc.rename(&gone, "Zombie").is_err());
+        assert_eq!(doc.name(&keep), "Cube");
     }
 
     #[test]
@@ -1371,10 +1520,47 @@ mod tests {
     }
 
     #[test]
+    fn a_prefab_too_deep_for_the_scene_is_refused_and_leaves_nothing() {
+        let game = Game::new(&[("prefabs/door.prefab", DOOR)]);
+        let mut doc = SceneDocument::new_scene(&game.0, &game.path("level.scene"));
+        let mut parent = doc.create(&NewNode::Empty, None, Vec3::ZERO).unwrap();
+        for _ in 1..engine::doc::MAX_DEPTH - 1 {
+            parent = doc.create(&NewNode::Empty, Some(&parent), Vec3::ZERO).unwrap();
+        }
+        let (nodes, can_undo) = (doc.node_count(), doc.history.undo_steps().len());
+        // The door has two levels: under a node at depth 255 it would reach 257.
+        let e = doc.instantiate_prefab("prefabs/door.prefab", Some(&parent), Vec3::ZERO).unwrap_err();
+        assert!(e.contains("nested more than"), "{e}");
+        assert_eq!((doc.node_count(), doc.history.undo_steps().len()), (nodes, can_undo));
+        // One level higher it fits, as one undo step.
+        let up = doc.parent(&parent).unwrap();
+        let door = doc.instantiate_prefab("prefabs/door.prefab", Some(&up), Vec3::ZERO).unwrap();
+        assert_eq!(doc.prefab_role(&door), Some(PrefabRole::Root("prefabs/door.prefab".into())));
+        assert_eq!(doc.prefab_role(&doc.children(&door)[0]), Some(PrefabRole::Member(door.clone())));
+        doc.undo().unwrap();
+        assert_eq!(doc.node_count(), nodes);
+        doc.redo().unwrap();
+        assert_eq!(doc.prefab_role(&door), Some(PrefabRole::Root("prefabs/door.prefab".into())));
+    }
+
+    #[test]
+    fn only_a_prefab_the_scene_uses_reloads_it() {
+        let game = Game::new(&[("prefabs/door.prefab", DOOR), ("prefabs/lamp.prefab", DOOR)]);
+        let path = game.path("level.scene");
+        let mut doc = SceneDocument::new_scene(&game.0, &path);
+        doc.instantiate_prefab("prefabs/door.prefab", None, Vec3::ZERO).unwrap();
+        doc.save().unwrap();
+        let lamp: std::collections::HashSet<PathBuf> = [game.0.join("prefabs").join("lamp.prefab")].into();
+        let door: std::collections::HashSet<PathBuf> = [game.0.join("prefabs").join("door.prefab")].into();
+        assert_eq!(doc.disk_change(&lamp), DiskChange::Nothing, "the scene has no lamp: its undo history stays");
+        assert_eq!(doc.disk_change(&door), DiskChange::Reload);
+    }
+
+    #[test]
     fn a_prefab_file_is_edited_like_a_scene_and_keeps_its_header() {
         let text = format!(
             "# The door of every level\n{}",
-            DOOR.replace("[prefab]\nformat_version = 1\n", "[prefab]\nformat_version = 1\nname = \"Door\"\n")
+            DOOR.replace("[prefab]\nformat_version = 2\n", "[prefab]\nformat_version = 2\nname = \"Door\"\n")
         );
         let game = Game::new(&[("prefabs/door.prefab", &text)]);
         let path = game.path("prefabs/door.prefab");
@@ -1386,7 +1572,7 @@ mod tests {
         doc.save().unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(
-            saved.starts_with("# The door of every level\n[prefab]\nformat_version = 1\nname = \"Door\"\n")
+            saved.starts_with("# The door of every level\n[prefab]\nformat_version = 2\nname = \"Door\"\n")
                 && saved.contains("[node.light]"),
             "{saved}"
         );
@@ -1397,8 +1583,33 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_texture_reloads_a_clean_scene_and_waits_for_the_save_of_an_edited_one() {
+        let scene = "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a\"\nname = \"Box\"\n\n[node.mesh]\nprimitive = \"box\"\n\n[node.material]\ntexture = \"tex/wood.png\"\n";
+        let game = Game::new(&[("a.scene", scene)]);
+        engine::assets::ImageData::solid(engine::Color::RED).save_png(&game.path("tex/wood.png")).unwrap();
+        let path = game.path("a.scene");
+        let mut doc = SceneDocument::open(&game.0, &path).unwrap();
+        let tex: std::collections::HashSet<PathBuf> = [game.0.join("tex").join("wood.png")].into();
+        let other: std::collections::HashSet<PathBuf> = [game.path("tex/other.png")].into();
+        assert!(doc.uses_file(&game.0.join("tex").join("wood.png")));
+        assert_eq!(doc.disk_change(&other), DiskChange::Nothing);
+        assert_eq!(doc.disk_change(&tex), DiskChange::Reload);
+        // With edits: said once, and the reload comes with the save.
+        let a = doc.roots()[0].clone();
+        doc.rename(&a, "Crate").unwrap();
+        assert_eq!(doc.disk_change(&tex), DiskChange::AssetChanged);
+        assert_eq!(doc.disk_change(&other), DiskChange::Nothing, "still unsaved");
+        doc.save().unwrap();
+        let saved: std::collections::HashSet<PathBuf> = [path.clone()].into();
+        assert_eq!(doc.disk_change(&saved), DiskChange::Reload);
+        doc.reload().unwrap();
+        assert!(!doc.stale_assets);
+        assert_eq!(doc.disk_change(&saved), DiskChange::Nothing);
+    }
+
+    #[test]
     fn a_file_with_a_mistake_reports_the_line() {
-        let game = Game::new(&[("bad.scene", "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a\"\n\n[node.bodyy]\nmass = 1.0\n")]);
+        let game = Game::new(&[("bad.scene", "[scene]\nformat_version = 2\n\n[[node]]\nid = \"a\"\n\n[node.bodyy]\nmass = 1.0\n")]);
         let e = SceneDocument::open(&game.0, &game.path("bad.scene")).err().unwrap();
         assert!(e.contains("bad.scene") && e.contains("line 7") && e.contains("body"), "{e}");
         assert!(SceneDocument::open(&game.0, &game.path("missing.scene")).is_err());

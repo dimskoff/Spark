@@ -41,11 +41,15 @@ pub trait Game {
 /// Runs one frame of game logic (steps 2-7). Used by every runner so they behave identically.
 pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32) {
     world.time.advance(real_dt);
+    // As it was when the frame began: the key that ends the pause belongs to the pause.
+    let paused = world.time.scale <= 0.0;
     let (w, h) = world.canvas.output_size();
     let internal = world.render.internal_size(w, h);
     world.canvas.begin_frame(internal);
     world.branding.begin_frame();
-    world.physics.events.clear();
+    // `time.frame` still counts the frame that ended: the events belong to it.
+    let ended = world.time.frame.saturating_sub(1);
+    world.physics.end_frame_events(ended);
     let steps = world.time.fixed_steps();
     let fixed = world.time.fixed_dt;
     for i in 0..steps {
@@ -71,5 +75,51 @@ pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32
     game.draw(world);
     world.ui.end();
     world.input.end_frame();
+    if paused {
+        world.input.drop_carried();
+    }
     crate::audio::flush(world);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::Key;
+
+    /// Counts the presses `fixed_update` sees; Escape ends the pause.
+    #[derive(Default)]
+    struct Count {
+        space: u32,
+        escape: u32,
+    }
+
+    impl Game for Count {
+        fn fixed_update(&mut self, world: &mut World, _: f32) {
+            self.space += u32::from(world.input.pressed(Key::Space));
+            self.escape += u32::from(world.input.pressed(Key::Escape));
+        }
+        fn update(&mut self, world: &mut World, _: f32) {
+            if world.input.pressed(Key::Escape) {
+                world.time.scale = 1.0;
+            }
+        }
+    }
+
+    #[test]
+    fn presses_of_a_pause_do_not_reach_fixed_update() {
+        let (mut g, mut w) = (Count::default(), World::new());
+        let mut tap = |w: &mut World, key| {
+            w.input.key_event(key, true);
+            w.input.key_event(key, false);
+            run_frame(&mut g, w, 1.0 / 60.0);
+            (g.space, g.escape)
+        };
+        assert_eq!(tap(&mut w, Key::Space), (1, 0));
+        w.time.scale = 0.0;
+        tap(&mut w, Key::Space);
+        assert_eq!(tap(&mut w, Key::Escape), (1, 0));
+        assert_eq!(w.time.scale, 1.0);
+        assert_eq!(tap(&mut w, Key::A), (1, 0), "nothing of the pause is left");
+        assert_eq!(tap(&mut w, Key::Space), (2, 0));
+    }
 }

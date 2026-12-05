@@ -29,6 +29,7 @@ mod culling;
 mod gpu_util;
 mod init;
 mod lighting;
+mod mips;
 mod post;
 mod renderer;
 mod resources;

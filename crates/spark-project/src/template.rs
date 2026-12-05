@@ -141,9 +141,9 @@ test.expect(camera.position.x > start_x + 3, "the camera should follow the playe
 "##;
 
 /// Claude Code reads CLAUDE.md; the rules live in AGENTS.md.
-const CLAUDE: &str = "# CLAUDE.md\n\nRead `AGENTS.md` first: it has the layout, the check / test loop and the conventions for this game.\nThe API is in `docs/API_REFERENCE.md` (signatures) and `docs/SPARK_API.md` (guide); `spark api search <word>` finds a name.\nWorking loop: write, `spark check . --json`, `spark test . --json`, look at `spark screenshot .`, fix.\n";
+const CLAUDE: &str = "# CLAUDE.md\n\nRead `AGENTS.md` and `docs/AI_GUIDE.md` first: the layout, the check / test loop, the conventions and what is easy to get wrong.\nThe API is in `docs/API_REFERENCE.md` (signatures) and `docs/SPARK_API.md` (guide); `spark api search <word>` finds a name.\nWorking loop: write, `spark check . --json`, `spark test . --json`, look at `spark screenshot .`, fix.\n";
 
-const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n";
+const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-install-*/\n";
 
 const AGENTS: &str = r##"# AGENTS.md - working on this game
 
@@ -153,6 +153,8 @@ prefabs" in `docs/SPARK_API.md`) that both you and Spark Editor edit; `scene.loa
 
 ## Read first
 
+- `docs/AI_GUIDE.md` - start here: the loop, what is easy to get wrong (some mistakes give **no error**), how things are called
+  compared to Roblox / Unity / LÖVE, recipes that run.
 - `docs/SPARK_API.md` - the complete Luau API of the engine version this game was made with.
   Use only what is listed there: unknown functions, options and keys raise errors that name the allowed ones.
 - `docs/API_REFERENCE.md` - every function, table and class with its signature (generated from `docs/spark.d.luau`).
@@ -181,6 +183,7 @@ spark . --headless --frames 60 --dump-scene            # every object: position,
 ```
 
 `spark check` and a headless run exit with code 1 on the first script error and print `file:line`, the message and a hint.
+Only code that ran is checked: what waits for a key, a collision or a later moment needs a test (or more `--frames`).
 Fix every error before moving on. `print(...)` goes to the log.
 
 Every command has `--json` (stable fields, exit codes: 0 ok, 1 the game or a test failed, 2 bad usage or environment).
@@ -221,6 +224,7 @@ colors as `"#rrggbb"` strings or `Color`.
 
 /// Engine docs shipped into every game, so the AI agent always has the API of this exact version.
 const DOCS: &[(&str, &str)] = &[
+    ("docs/AI_GUIDE.md", include_str!("../../../docs/AI_GUIDE.md")),
     ("docs/SPARK_API.md", include_str!("../../../docs/SPARK_API.md")),
     ("docs/SPARK_SHADERS.md", include_str!("../../../docs/SPARK_SHADERS.md")),
     ("docs/spark.d.luau", include_str!("../../../docs/spark.d.luau")),
@@ -300,17 +304,38 @@ pub enum Template {
     Empty,
     /// A level in a scene file (`scenes/main.scene`, edited in Spark Editor or as text) with a script on an object.
     Scene,
+    /// A 2D platformer (own AABB physics, drawn with draw.*).
+    Platformer,
+    /// A top-down shooter in 2D.
+    TopDown,
+    /// A Sokoban puzzle on a grid with undo.
+    Puzzle,
+    /// A first-person shooter: mouse look, WASD, ray shots.
+    Fps,
+    /// A host/client game with replicated player cubes.
+    Multiplayer,
+    /// A desktop application: ui.* widgets, a scrolling list and saved data.
+    App,
 }
 
 impl Template {
-    /// `3d`, `2d`, `empty` or `scene` (the values of `spark new --template`).
+    /// The values of spark new --template.
+    pub const NAMES: &[&str] = &["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app"];
+
+    /// A template name of `spark new --template` (see [`Template::NAMES`]).
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "3d" => Ok(Self::D3),
             "2d" => Ok(Self::D2),
             "empty" => Ok(Self::Empty),
             "scene" => Ok(Self::Scene),
-            other => Err(format!("unknown template '{other}' (use 3d, 2d, empty or scene)")),
+            "platformer" => Ok(Self::Platformer),
+            "topdown" => Ok(Self::TopDown),
+            "puzzle" => Ok(Self::Puzzle),
+            "fps" => Ok(Self::Fps),
+            "multiplayer" => Ok(Self::Multiplayer),
+            "app" => Ok(Self::App),
+            other => Err(format!("unknown template '{other}' (use {})", Self::NAMES.join(", "))),
         }
     }
 }
@@ -400,7 +425,7 @@ return Spinner
 
 const MAIN_SCENE_FILE: &str = r##"# The first level. Edit it in Spark Editor (spark editor .) or as text; `spark check .` validates it.
 [scene]
-format_version = 1
+format_version = 2
 
 [environment]
 ambient = "#4a5068"
@@ -498,6 +523,20 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
             ("tests/smoke.luau", TEST_SCENE.into()),
             (".gitignore", GITIGNORE.into()),
         ],
+        genre => {
+            let genre_files = match genre {
+                Template::Platformer => crate::genres::platformer(),
+                Template::TopDown => crate::genres::topdown(),
+                Template::Puzzle => crate::genres::puzzle(),
+                Template::Fps => crate::genres::fps(),
+                Template::Multiplayer => crate::genres::multiplayer(),
+                _ => crate::genres::app(),
+            };
+            let mut v: Vec<(&str, String)> = genre_files.into_iter().map(|(p, text)| (p, text.replace("{TITLE}", &t))).collect();
+            v.push(("game.toml", toml));
+            v.push((".gitignore", GITIGNORE.into()));
+            v
+        }
     };
     for (rel, text) in files {
         let p = dir.join(rel);

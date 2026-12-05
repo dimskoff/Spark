@@ -14,6 +14,10 @@ use crate::resources::*;
 use crate::stats::*;
 use crate::uniforms::*;
 
+/// A camera that moves farther than this in one frame (metres) or turns more than about 45 degrees has cut to another shot.
+const CAMERA_CUT_DISTANCE: f32 = 10.0;
+const CAMERA_CUT_COS: f32 = 0.7;
+
 /// Moves the image by a part of a pixel (clip space).
 fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
     let halton = |mut i: u64, base: u64| {
@@ -43,6 +47,18 @@ impl Renderer {
         let cam = &scene.camera;
         let aspect = self.width as f32 / self.height as f32;
         let (view, plain_proj) = (cam.view(), cam.render_projection(aspect));
+        // A new level or a restart: shadow cubes and the temporal history show the old one. A camera cut: the history.
+        let forward = view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or_zero();
+        let level = world.level().generation;
+        let cut = self.last_camera.is_some_and(|(p, f)| p.distance(cam.position) > CAMERA_CUT_DISTANCE || f.dot(forward) < CAMERA_CUT_COS);
+        if level != self.seen_level {
+            self.seen_level = level;
+            self.light_slots = [None; MAX_SHADOWED];
+            self.forget_history();
+        } else if cut {
+            self.forget_history();
+        }
+        self.last_camera = Some((cam.position, forward));
         // Temporal antialiasing: a sub-pixel shift that changes every frame (Halton points).
         let shift = if rs.postfx.taa { taa_shift(world.time.frame, internal) } else { Mat4::IDENTITY };
         let proj = shift * plain_proj;

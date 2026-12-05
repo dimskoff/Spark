@@ -27,7 +27,7 @@ use naga::{ScalarKind, TypeInner, VectorSize};
 use crate::assets::TextureId;
 
 /// Handle to a shader in [`crate::Assets`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ShaderId(pub u32);
 
 /// What a shader draws.

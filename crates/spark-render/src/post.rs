@@ -50,6 +50,13 @@ impl Renderer {
             chain.push((ShaderRef::Copy, output));
         }
         let n = chain.len();
+        // With TAA the 2D "scene" layer goes after the temporal pass; if that pass did not make it into the chain (its
+        // pipeline failed), it goes into the scene image as without TAA.
+        let taa_runs = chain.iter().take(n - 1).any(|c| c.0 == taa);
+        if world.render.postfx.taa && !taa_runs {
+            let view = self.scene_target.as_ref().expect("scene target").color_view.clone();
+            self.draw_scene_layer_into(encoder, world, &view);
+        }
         let game_passes = chain.iter().filter(|c| c.0 != ShaderRef::Copy).count() as u32;
 
         // Intermediate images and per-pass info buffers.
@@ -137,6 +144,8 @@ impl Renderer {
                 let from = self.post_targets[i]._texture.as_image_copy();
                 encoder.copy_texture_to_texture(from, h.texture.as_image_copy(), extent(h.size));
                 h.frame = Some(world.time.frame);
+                // The history holds the 3D image only; the 2D layer is drawn over it for the passes that follow.
+                self.draw_scene_layer_into(encoder, world, &self.post_targets[i].view);
             }
             input_size = size;
         }
@@ -181,11 +190,29 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[2]) },
                 ],
             });
-            self.taa = Some(TaaHistory { size, texture, resources, frame: None });
+            self.taa = Some(TaaHistory { size, texture, resources, frame: None, decided: None });
         }
-        let last = self.taa.as_ref().and_then(|h| h.frame);
-        if !last.is_some_and(|l| l == frame || l + 1 == frame) {
+        let h = self.taa.as_mut().expect("made above");
+        let usable = match h.decided {
+            Some((f, usable)) if f == frame => usable,
+            _ => {
+                let usable = h.frame.is_some_and(|l| l == frame || l + 1 == frame);
+                h.decided = Some((frame, usable));
+                usable
+            }
+        };
+        if !usable {
             *params = vec![("blend", vec![1.0])];
         }
+    }
+
+    /// Forgets the temporal history (TAA image and the previous camera): after a level change, a restart or a camera
+    /// cut the last frame shows something else, and mixing it in leaves a ghost image and a motion streak.
+    pub(crate) fn forget_history(&mut self) {
+        if let Some(h) = &mut self.taa {
+            h.frame = None;
+            h.decided = None;
+        }
+        self.camera_history = None;
     }
 }

@@ -95,6 +95,14 @@ destroy(obj: Object)
 dump_scene() -> string
 ```
 
+### `asset`
+
+```luau
+asset(id: string) -> string
+```
+
+The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset("a0001"))`. Renaming the file keeps the id, so the game does not break. Raises an error for an unknown id.
+
 ### `sun`
 
 ```luau
@@ -270,9 +278,12 @@ Mesh.custom(positions: { vector }, indices: { number }, uvs: { number }?, normal
 
 ```luau
 Texture.load(path: string) -> Texture
+Texture.load_async(path: string) -> Loading
 Texture.checker(a: ColorLike?, b: ColorLike?, cells: number?, size: number?) -> Texture
 Texture.solid(color: ColorLike) -> Texture
 ```
+
+- `load_async`: reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
 
 ### `Material`
 
@@ -310,7 +321,10 @@ Color.SKY: Color
 
 ```luau
 Model.load(path: string) -> Model
+Model.load_async(path: string) -> Loading
 ```
+
+- `load_async`: reads the file on a worker thread and builds the model on the frame thread, one model per frame
 
 ### `Shader`
 
@@ -337,8 +351,9 @@ scene.snapshot() -> string
 scene.restore(text: string) -> { Object }
 ```
 
-- `load`: Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first and applies the file's sun / ambient / background / fog / sky; the default adds to the scene. Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to prefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error.
-- `save`: The current scene as text, e.g. for `save.set("slot1", scene.snapshot())`; `restore` replaces the scene with it.
+- `load`: Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first and applies the file's sun / ambient / background / fog / sky; the default adds to the scene.
+- `save`: Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to prefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error.
+- `snapshot`: The current scene as text, e.g. for `save.set("slot1", scene.snapshot())`; `restore` replaces the scene with it.
 
 ### `graphics`
 
@@ -373,9 +388,9 @@ graphics.film_grain: FilmGrainSettings?
 graphics.vignette: VignetteSettings?
 ```
 
-- `shader`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
-- `post`: built-in post effects: nil / false = off, true = defaults, table = settings
-- `fxaa`: temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
+- `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
+- `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
+- `taa`: temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
 
 ### `physics`
 
@@ -422,40 +437,71 @@ draw.camera(x: number, y: number, zoom: number?, rotation: number?)
 draw.spark_badge(opts: { align: Align?, margin: number?, width: number?, alpha: number?, x: number?, y: number? }?) -> (boolean, boolean)
 ```
 
-- `tilemap`: what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
+- `camera`: what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
 
 ### `ui`
 
 ```luau
+ui.theme(options: UiTheme?)
+ui.mount(id: WidgetId, root: UiViewNode)
+ui.unmount(id: WidgetId)
+ui.view(id: WidgetId, x: number, y: number, w: number, h: number) -> { UiViewEvent }
+ui.view_value(id: WidgetId, node: string, value: UiViewValue?) -> UiViewValue?
+ui.anchor(x: number, y: number, w: number, h: number, left: number, top: number, right: number, bottom: number, offsets: UiAnchor?) -> UiRect
+ui.describe(id: WidgetId, label: string)
 ui.button(id: WidgetId, x: number, y: number, w: number, h: number, text: string) -> boolean
 ui.slider(id: WidgetId, x: number, y: number, w: number, h: number, value: number, min: number?, max: number?) -> number
 ui.checkbox(id: WidgetId, x: number, y: number, size: number, checked: boolean) -> boolean
 ui.panel(x: number, y: number, w: number, h: number, color: ColorLike?, border: ColorLike?) -> boolean
 ui.label(x: number, y: number, text: string, size: number?, color: ColorLike?)
+ui.measure(text: string, size: number?) -> (number, number)
+ui.rich_text(x: number, y: number, spans: { UiSpan }, size: number?) -> number
 ui.image(x: number, y: number, w: number, h: number, texture: Texture | string)
 ui.progress(x: number, y: number, w: number, h: number, t: number, color: ColorLike?)
 ui.text_field(id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean)
+ui.text_area(id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean)
 ui.scroll(id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ())
-ui.split(x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { { x: number, y: number, w: number, h: number } }
+ui.split(x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { UiRect }
+ui.grid(x: number, y: number, w: number, h: number, columns: { number | string }, rows: { number | string }, column_gap: number?, row_gap: number?) -> { { UiRect } }
+ui.tabs(id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number, accent: ColorLike?) -> number
+ui.dropdown(id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?, placeholder: string?) -> number?
+ui.modal(id: WidgetId, w: number, h: number, title: string, body: (x: number, y: number, w: number, h: number) -> (), close_text: string?) -> boolean
+ui.confirm(id: WidgetId, title: string, message: string, ok_text: string?, cancel_text: string?) -> ("ok" | "cancel")?
+ui.list(id: WidgetId, x: number, y: number, w: number, h: number, count: number, row_height: number, row: (index: number, y: number, w: number) -> ()) -> number
+ui.table(id: WidgetId, x: number, y: number, w: number, h: number, columns: { { title: string, width: (number | string)?, color: ColorLike? } }, count: number, row_height: number, cell: (row: number, column: number, x: number, y: number, w: number, h: number) -> ()) -> number
+ui.tree(id: WidgetId, x: number, y: number, w: number, row_height: number, nodes: { { label: string, id: string?, children: { any }? } }) -> (string?, number)
 ui.navigation(on: boolean?) -> boolean
 ui.focus(id: WidgetId?)
 ui.focused(id: WidgetId?) -> boolean
 ui.hovered() -> boolean
 ```
 
-- `progress`: the text (changed by typing), and true on the frame Enter was pressed in it
-- `text_field`: calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
-- `scroll`: cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
-- `split`: arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
+- `theme`: sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
+- `mount`: mounts a copy of the widget tree and owns its control values across frames
+- `view`: draws a mounted tree and returns control events in drawing order
+- `describe`: assigns a screen reader label to a widget just drawn this frame
+- `text_field`: the text (changed by typing), and true on the frame Enter was pressed in it
+- `text_area`: Enter inserts a line break and Ctrl+Enter submits
+- `scroll`: calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
+- `split`: cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
+- `grid`: grid[row][column]; sizes are pixels or shares, as in ui.split
+- `tabs`: a row of tab buttons; returns the number of the selected tab (1-based)
+- `dropdown`: a button that opens a list of options below it; returns the number of the selected option
+- `modal`: a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape)
+- `confirm`: a yes/no dialog on ui.modal; returns "ok" or "cancel" (Close, Escape) on the frame it is answered, nil while it is open
+- `list`: a scrolling list of rows of one height; row(index, y, width) is called only for visible rows (1-based); returns how many it drew
+- `table`: a table with a header and a virtual list of rows; columns width is pixels or "*" / "2*"; cell(row, column, x, y, w, h) draws a cell; returns how many rows it drew
+- `tree`: nodes { label, id?, children? } one row each; "+" / "-" open nodes; returns the path of the node clicked this frame ("/Root/Child") and the height used
+- `navigation`: arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
 
 ### `Tilemap`
 
 ```luau
-Tilemap.new(opts: { texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { [string]: { number } }?, }) -> Tilemap
+Tilemap.new(opts: { texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { { name: string, data: { number } } }?, }) -> Tilemap
 Tilemap.load(path: string) -> Tilemap
 ```
 
-- `new`: a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)
+- `load`: a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)
 
 ### `screen`
 
@@ -503,12 +549,12 @@ input.axis(minus: string, plus: string) -> number
 input.captured() -> string?
 ```
 
-- `released`: went down or auto-repeated this frame (key held): menus, text fields
-- `repeated`: text typed this frame (keyboard layout and IME aware, no control characters); "" if none
-- `any_pressed`: Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
-- `action_released`: 0..1 (how far a stick or trigger is pressed)
-- `strength`: strength(plus) - strength(minus): -1..1
-- `axis`: what was pressed this frame, as a binding (a "press a key" menu); nil if nothing
+- `repeated`: went down or auto-repeated this frame (key held): menus, text fields
+- `text`: text typed this frame (keyboard layout and IME aware, no control characters); "" if none
+- `bind`: Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
+- `strength`: 0..1 (how far a stick or trigger is pressed)
+- `axis`: strength(plus) - strength(minus): -1..1
+- `captured`: what was pressed this frame, as a binding (a "press a key" menu); nil if nothing
 
 ### `time`
 
@@ -537,6 +583,9 @@ test.button(name: string, down: boolean)
 test.click(x: number?, y: number?, button: string?)
 test.text(s: string)
 test.type(s: string)
+test.widgets() -> { TestWidget }
+test.widget(id: WidgetId) -> TestWidget
+test.click_widget(id: WidgetId)
 test.wait(seconds: number?) -> number
 test.frames(n: number?)
 test.wait_until(condition: () -> boolean, timeout: number?, what: string?)
@@ -553,10 +602,16 @@ test.sees(s: string) -> boolean
 test.expect_script_error(text: string)
 test.expect_text(s: string, msg: string?)
 test.wait_text(s: string, timeout: number?)
+test.player: number
+test.players: number
+test.sync(name: string, timeout: number?)
 ```
 
-- `snapshot`: every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
-- `texts`: true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
+- `widgets`: the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
+- `click_widget`: clicks the middle of the widget
+- `texts`: every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
+- `sees`: true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
+- `player`: multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players
 
 ### `save`
 
@@ -598,7 +653,58 @@ locale.has(key: string) -> boolean
 ```
 
 - `language`: "en" until changed; "pt-BR" falls back to "pt", then to `fallback`
-- `fallback`: A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
+- `load`: A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
+
+### `net`
+
+Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
+
+```luau
+net.id: number?
+net.is_host: boolean
+net.connected: boolean
+net.joining: boolean
+net.reconnecting: boolean
+net.tick: number?
+net.port: number?
+net.host(options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number
+net.join(address: string, options: { password: string? }?)
+net.send(to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?)
+net.on(name: string, handler: ((peer: number, data: any) -> ())?)
+net.peers() -> { number }
+net.kick(peer: number)
+net.close()
+net.send_rate: number
+net.bandwidth: number
+net.interpolation: number
+net.relevance: number?
+net.replicate(obj: Object, options: { sync: { string }?, owner: number?, validate: ((peer: number, position: vector, rotation: vector) -> boolean)?, always: boolean? }?)
+net.owner(obj: Object) -> number?
+net.correct(obj: Object)
+net.rpc(obj: Object, method: string, ...any)
+net.replicated(obj: Object) -> boolean
+net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, bytes_received: number }?
+```
+
+- `id`: This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
+- `joining`: A client that sent its hello and waits for the host's answer
+- `reconnecting`: A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)
+- `tick`: Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected
+- `port`: Port the host listens on (a client: the host's port)
+- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused.
+- `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
+- `send`: "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
+- `on`: One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
+- `send_rate`: Replication: states per second (1..120, default 20)
+- `bandwidth`: Replication: bytes per second per client (default 65536)
+- `interpolation`: Replication: seconds clients show objects in the past (0..1, default 0.1)
+- `relevance`: Replication: clients get no states of objects farther than this (metres) from their first owned object; nil = no limit
+- `replicate`: Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step. owner: the player who moves it (default 1, the host); validate(peer, position, rotation) may refuse its moves; always: sent whatever the distance (net.relevance)
+- `owner`: The player who moves a replicated object (1 = the host); nil when not replicated
+- `correct`: Host: the owner jumps to where the host has the object
+- `rpc`: Calls rpc_<name>(self, peer, ...) of the object's script on the other side (client -> host, host -> every client)
+- `replicated`: Whether the object is replicated (host: sent; client: received)
+- `stats`: Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer
 
 ### `discord`
 
@@ -610,6 +716,45 @@ discord.shutdown()
 discord.status() -> "off" | "connecting" | "connected"
 ```
 
+### `jobs`
+
+Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time).
+
+```luau
+jobs.read_text(path: string) -> Loading
+jobs.compute(source: string, input: any?) -> Loading
+jobs.fetch(url: string) -> Loading
+```
+
+- `read_text`: a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text
+- `compute`: runs a Luau chunk in a fresh bounded VM; the chunk receives input as ... and returns plain data
+- `fetch`: UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }
+
+### `storage`
+
+```luau
+storage.read_text(name: string) -> Loading
+storage.write_text(name: string, text: string) -> Loading
+storage.list() -> Loading
+storage.remove(name: string) -> Loading
+```
+
+### `dialogs`
+
+```luau
+dialogs.open_text(title: string?) -> Loading
+dialogs.save_text(text: string, title: string?) -> Loading
+```
+
+### `clipboard`
+
+The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected).
+
+```luau
+clipboard.get() -> string
+clipboard.set(text: string)
+```
+
 ### `window`
 
 ```luau
@@ -617,7 +762,12 @@ window.fullscreen: boolean
 window.title: string?
 window.width: number
 window.height: number
+window.resize(self: any, width: number, height: number)
+window.min_size(self: any, width: number?, height: number?)
 ```
+
+- `resize`: request a content size in logical pixels (the window manager may adjust it)
+- `min_size`: platform minimum in logical pixels; omit both dimensions to clear
 
 ### `debug`
 
@@ -659,12 +809,40 @@ color:with_alpha(a: number) -> Color
 ### `Mesh`
 
 ```luau
+mesh:free()
 ```
+
+- `free`: drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing
+
+### `Loading`
+
+A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`).
+
+```luau
+loading.ready: boolean
+loading.progress: number
+loading.failed: boolean
+loading.cancelled: boolean
+loading.error: string?
+loading.path: string
+loading.kind: "texture" | "model" | "text" | "compute" | "https" | "storage" | "dialog"
+loading:cancel() -> boolean
+loading:get() -> any
+```
+
+- `ready`: true when `get()` returns the asset
+- `progress`: 0 when queued, 1 when ready
+- `error`: why it failed (also "cancelled")
+- `cancel`: stops a job that has not finished; true when it was stopped
+- `get`: the loaded Texture or Model; an error while it is loading or after it failed
 
 ### `Texture`
 
 ```luau
+texture:free()
 ```
+
+- `free`: drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again
 
 ### `Material`
 
@@ -705,7 +883,10 @@ model.name: string
 model.animations: { string }
 model.size: vector
 model:duration(clip: string) -> number
+model:free()
 ```
+
+- `free`: drops the model with its meshes and textures (a level is left); an error while objects of the scene use it
 
 ### `Shader`
 
@@ -1252,5 +1433,59 @@ type VignetteSettings = { strength: number?, inner: number?, outer: number?, col
 
 ```luau
 type WidgetId = string | number
+```
+
+### `UiRect`
+
+```luau
+type UiRect = { x: number, y: number, w: number, h: number }
+```
+
+### `UiSpan`
+
+```luau
+type UiSpan = { text: string?, text_key: string?, color: ColorLike? }
+```
+
+### `UiAnchor`
+
+```luau
+type UiAnchor = { x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }
+```
+
+### `UiViewStyle`
+
+```luau
+type UiViewStyle = { pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }
+```
+
+### `UiViewValue`
+
+```luau
+type UiViewValue = string | number | boolean
+```
+
+### `UiViewNode`
+
+```luau
+type UiViewNode = { kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area", id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }
+```
+
+### `UiViewEvent`
+
+```luau
+type UiViewEvent = { id: string, kind: "click" | "change" | "submit", value: UiViewValue }
+```
+
+### `UiTheme`
+
+```luau
+type UiTheme = { panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?, border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?, check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?, }
+```
+
+### `TestWidget`
+
+```luau
+type TestWidget = { id: string, kind: string, x: number, y: number, w: number, h: number, text: string }
 ```
 

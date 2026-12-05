@@ -40,6 +40,27 @@ fn fail(command: &str, json: bool, code: i32, msg: &str) -> i32 {
     code
 }
 
+/// `--name F` as a number from 0 to 1, or `default`; a value that is not one is a usage error, not the default.
+fn fraction(args: &mut Vec<String>, name: &str, default: f64) -> Result<f64, String> {
+    match take_value(args, name)? {
+        None => Ok(default),
+        Some(v) => {
+            v.parse::<f64>().ok().filter(|f| (0.0..=1.0).contains(f)).ok_or(format!("{name}: expected a number from 0 to 1, got '{v}'"))
+        }
+    }
+}
+
+/// What is left after the options: at most `max` plain arguments, no unknown options.
+fn leftover(args: &[String], max: usize) -> Result<(), String> {
+    if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
+        return Err(format!("unexpected option '{a}'"));
+    }
+    if args.len() > max {
+        return Err(format!("unexpected argument '{}'", args[max]));
+    }
+    Ok(())
+}
+
 /// Renders `frames` frames headless and saves the last one to `out`. Returns the child's stderr tail on failure.
 fn render(dir: &Path, frames: u32, size: &str, out: &Path) -> Result<(), String> {
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -78,6 +99,7 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
             .unwrap_or(30);
         let size = take_value(args, "--size")?.unwrap_or_else(|| "1280x720".into());
         let out = take_value(args, "--out")?;
+        leftover(args, 1)?;
         Ok((frames.max(1), size, out))
     };
     let (frames, size, out) = match parse(&mut args) {
@@ -108,8 +130,16 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
         return code;
     }
     let json = take_flag(&mut args, "--json");
-    let frames = match take_value(&mut args, "--frames") {
-        Ok(v) => v.and_then(|n| n.parse::<u32>().ok()).unwrap_or(60).max(1),
+    let frames = (|| -> Result<u32, String> {
+        let f = match take_value(&mut args, "--frames")? {
+            Some(v) => v.parse::<u32>().map_err(|_| format!("--frames: expected a whole number, got '{v}'"))?,
+            None => 60,
+        };
+        leftover(&args, 1)?;
+        Ok(f.max(1))
+    })();
+    let frames = match frames {
+        Ok(f) => f,
         Err(e) => return fail("inspect", json, EXIT_USAGE, &e),
     };
     let dir = game_dir(args.first());
@@ -156,7 +186,9 @@ pub fn bench(mut args: Vec<String>) -> i32 {
             Some(v) => v.parse::<u32>().ok().filter(|n| *n > 0).ok_or("--frames: expected a whole number above 0")?,
             None => 300,
         };
-        Ok((frames, take_value(args, "--size")?.unwrap_or_else(|| "1280x720".into())))
+        let size = take_value(args, "--size")?.unwrap_or_else(|| "1280x720".into());
+        leftover(args, 1)?;
+        Ok((frames, size))
     };
     let (frames, size) = match parse(&mut args) {
         Ok(v) => v,
@@ -195,6 +227,12 @@ pub fn bench(mut args: Vec<String>) -> i32 {
             );
         }
         println!("update = scripts, physics, animation; record = preparing the frame; gpu = until the GPU is done with it");
+        println!(
+            "  all {} frames: max {:.3} ms; {} exceeded the 60 Hz frame budget",
+            r["total_frames"],
+            r["all_frame_ms"]["max"].as_f64().unwrap_or_default(),
+            r["frames_over_60hz_budget"]
+        );
     }
     EXIT_OK
 }
@@ -238,13 +276,17 @@ pub fn diff(mut args: Vec<String>) -> i32 {
         return code;
     }
     let json = take_flag(&mut args, "--json");
-    let (tol, max_bad, out) =
-        match (take_value(&mut args, "--tolerance"), take_value(&mut args, "--max-bad"), take_value(&mut args, "--out")) {
-            (Ok(t), Ok(b), Ok(o)) => {
-                (t.and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.01), b.and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.02), o)
-            }
-            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return fail("diff", json, EXIT_USAGE, &e),
-        };
+    let opts = (|| -> Result<(f64, f64, Option<String>), String> {
+        let t = fraction(&mut args, "--tolerance", 0.01)?;
+        let b = fraction(&mut args, "--max-bad", 0.02)?;
+        let o = take_value(&mut args, "--out")?;
+        leftover(&args, 2)?;
+        Ok((t, b, o))
+    })();
+    let (tol, max_bad, out) = match opts {
+        Ok(v) => v,
+        Err(e) => return fail("diff", json, EXIT_USAGE, &e),
+    };
     let [a, b] = args.as_slice() else {
         return fail("diff", json, EXIT_USAGE, DIFF_USAGE);
     };
@@ -294,8 +336,9 @@ pub fn golden(mut args: Vec<String>) -> i32 {
             .transpose()?
             .unwrap_or(30);
         let size = take_value(&mut args, "--size")?.unwrap_or_else(|| "640x360".into());
-        let tol = take_value(&mut args, "--tolerance")?.and_then(|v| v.parse().ok()).unwrap_or(0.02);
-        let bad = take_value(&mut args, "--max-bad")?.and_then(|v| v.parse().ok()).unwrap_or(0.05);
+        let tol = fraction(&mut args, "--tolerance", 0.02)?;
+        let bad = fraction(&mut args, "--max-bad", 0.05)?;
+        leftover(&args, 1)?;
         Ok((frames.max(1), size, tol, bad))
     })();
     let (frames, size, tol, max_bad) = match opts {

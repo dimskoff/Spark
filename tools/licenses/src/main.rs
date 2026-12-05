@@ -126,6 +126,11 @@ const SHIPPED: &[(&str, &str, &str)] = &[
     ("OFL-1.1", "SIL Open Font License 1.1", "SIL OPEN FONT LICENSE Version 1.1"),
     ("Ubuntu-font-1.0", "Ubuntu Font License 1.0", "UBUNTU FONT LICENCE"),
     ("CC0-1.0", "CC0 1.0 Universal", "CC0 1.0 Universal"),
+    (
+        "CDLA-Permissive-2.0",
+        "Community Data License Agreement – Permissive – Version 2.0",
+        "Community Data License Agreement - Permissive - Version 2.0",
+    ),
 ];
 
 fn repo_root() -> PathBuf {

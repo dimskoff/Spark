@@ -35,6 +35,7 @@ struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) tangent: vec4<f32>,
 };
 
 // Vertex shader output = fragment shader input.
@@ -45,6 +46,7 @@ struct Fragment {
     @location(2) uv: vec2<f32>,           // already multiplied by the material tiling
     @location(3) custom: vec4<f32>,       // free for your shader (0 by default)
     @location(4) @interpolate(flat) spark_instance: u32,  // engine-managed, leave as is
+    @location(5) tangent: vec4<f32>,
 };
 
 fn default_vertex(v: VertexInput) -> Fragment {
@@ -55,6 +57,11 @@ fn default_vertex(v: VertexInput) -> Fragment {
     f.normal = (object.normal_matrix * vec4<f32>(v.normal, 0.0)).xyz;
     f.uv = v.uv * object.info.xy;
     f.custom = vec4<f32>(0.0);
+    let parity = sign(dot(cross(object.model[0].xyz, object.model[1].xyz), object.model[2].xyz));
+    f.tangent = vec4<f32>(
+        (object.model * vec4<f32>(v.tangent.xyz * sign(object.info.x), 0.0)).xyz,
+        v.tangent.w * parity * sign(object.info.x * object.info.y),
+    );
     return f;
 }
 
@@ -291,7 +298,15 @@ override SPARK_ALPHA_CUTOFF: f32 = 0.3;
 
 fn default_fragment(f: Fragment) -> vec4<f32> {
     let base = surface_color(f.uv);
-    let n = surface_normal(f.world_pos, f.normal, f.uv);
+    var n = surface_normal(f.world_pos, f.normal, f.uv);
+    let map = textureSample(normal_texture, base_sampler, f.uv).rgb * 2.0 - 1.0;
+    let geometric = normalize(f.normal);
+    let axis = f.tangent.xyz - geometric * dot(f.tangent.xyz, geometric);
+    if object.pbr.z >= 0.5 && abs(f.tangent.w) > 0.5 && dot(axis, axis) > 1e-20 {
+        let t = normalize(axis);
+        let b = cross(geometric, t) * sign(f.tangent.w);
+        n = normalize(t * map.x + b * map.y + geometric * map.z);
+    }
     let glow = object.emissive.rgb * textureSample(emissive_texture, base_sampler, f.uv).rgb;
     if (base.a < object.emissive.a) {
         discard;

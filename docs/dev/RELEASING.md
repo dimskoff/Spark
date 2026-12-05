@@ -1,9 +1,11 @@
 # Releasing Spark
 
 1. Update `version` in `Cargo.toml` (`[workspace.package]`) and the `CHANGELOG.md` section; commit; tag `vX.Y.Z`; push the tag.
-2. On GitHub: Releases > Draft a new release for that tag > Publish. `.github/workflows/release.yml` builds the archives
+2. The tag starts `.github/workflows/release.yml`: the tests of `ci.yml`, a check that the tag is the version of `Cargo.toml`, the archives
    (Windows x64 zip, Linux x64 tar.gz, macOS arm64 tar.gz, each with `spark` and `spark-editor`), a `.sha256` per archive, one
-   `SHA256SUMS`, the installers (`install.sh`, `install.ps1`) and, when a signing key is configured, `SHA256SUMS.minisig`.
+   `SHA256SUMS`, the installers (`install.sh`, `install.ps1`) and, when a signing key is configured, `SHA256SUMS.minisig`. They go to a
+   draft release (one prepared by hand for the tag is used, with its notes), which is published last. When a job fails nothing is published:
+   run the failed jobs again. **This workflow has not run yet** (CI does not start at present).
 3. `spark update` and the one-line installers download the installer **of that release** (not from `main`), then the archive,
    and refuse to install when the SHA-256 does not match (or no SHA-256 tool exists).
 

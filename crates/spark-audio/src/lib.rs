@@ -15,8 +15,9 @@ use std::time::Duration;
 
 use kira::effect::filter::{FilterBuilder, FilterHandle};
 use kira::effect::reverb::{ReverbBuilder, ReverbHandle};
-use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
+use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
+use kira::sound::{FromFileError, PlaybackState};
 use kira::track::{TrackBuilder, TrackHandle};
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Mix, Panning, PlaybackRate, Tween};
 use spark_core::{AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, SoundId};
@@ -24,13 +25,66 @@ use spark_core::{AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, Soun
 /// Distinct decoded sound files kept in memory before the cache is flushed.
 const MAX_CACHED_SOUNDS: usize = 256;
 
+/// Files larger than this (as stored, usually compressed) are streamed: decoded bit by bit on the audio thread while
+/// they play, instead of whole on the frame thread (music, ambience). Smaller ones are decoded once and cached.
+const STREAM_BYTES: u64 = 512 * 1024;
+
+/// Whether a sound file of `len` bytes is streamed.
+fn streams(len: u64) -> bool {
+    len > STREAM_BYTES
+}
+
+/// A playing sound, decoded whole or streamed.
+enum Handle {
+    Static(StaticSoundHandle),
+    Streaming(StreamingSoundHandle<FromFileError>),
+}
+
+impl Handle {
+    fn state(&self) -> PlaybackState {
+        match self {
+            Self::Static(h) => h.state(),
+            Self::Streaming(h) => h.state(),
+        }
+    }
+    fn stop(&mut self, t: Tween) {
+        match self {
+            Self::Static(h) => h.stop(t),
+            Self::Streaming(h) => h.stop(t),
+        }
+    }
+    fn set_volume(&mut self, v: Decibels, t: Tween) {
+        match self {
+            Self::Static(h) => h.set_volume(v, t),
+            Self::Streaming(h) => h.set_volume(v, t),
+        }
+    }
+    fn set_playback_rate(&mut self, r: PlaybackRate, t: Tween) {
+        match self {
+            Self::Static(h) => h.set_playback_rate(r, t),
+            Self::Streaming(h) => h.set_playback_rate(r, t),
+        }
+    }
+    fn set_panning(&mut self, p: Panning, t: Tween) {
+        match self {
+            Self::Static(h) => h.set_panning(p, t),
+            Self::Streaming(h) => h.set_panning(p, t),
+        }
+    }
+}
+
 /// Linear volume (0..) to decibels.
 fn db(volume: f32) -> Decibels {
     if volume <= 0.001 { Decibels::SILENCE } else { Decibels((20.0 * volume.log10()).max(-60.0)) }
 }
 
+/// Longest fade (one hour): `Duration::from_secs_f32` panics on huge and infinite values.
+const MAX_FADE: f32 = 3600.0;
+
 fn tween(seconds: f32) -> Tween {
-    Tween { duration: Duration::from_secs_f32(seconds.max(0.0)), ..Default::default() }
+    // NaN and negative values are no fade, anything huge is the longest one.
+    let s = if seconds > 0.0 { seconds.min(MAX_FADE) } else { 0.0 };
+    Tween { duration: Duration::from_secs_f32(s), ..Default::default() }
 }
 
 /// A bus: its track and the handles of its effects.
@@ -45,7 +99,7 @@ pub struct KiraBackend {
     manager: AudioManager<DefaultBackend>,
     /// Decoded sounds by path, with the file's modification time when decoded.
     cache: HashMap<PathBuf, (Option<std::time::SystemTime>, Option<StaticSoundData>)>,
-    sounds: HashMap<SoundId, (StaticSoundHandle, Option<BusId>)>,
+    sounds: HashMap<SoundId, (Handle, Option<BusId>)>,
     /// One kira sub-track per bus, created on first use.
     buses: HashMap<BusId, Bus>,
 }
@@ -88,22 +142,54 @@ impl KiraBackend {
         data
     }
 
+    /// A long file as a stream (its bytes are read now; decoding happens on the audio thread while it plays).
+    fn stream(path: &Path) -> Option<StreamingSoundData<FromFileError>> {
+        match spark_core::vfs::read(path).and_then(|b| StreamingSoundData::from_cursor(std::io::Cursor::new(b)).map_err(|e| e.to_string()))
+        {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log::error!("can't load sound {}: {e}", path.display());
+                None
+            }
+        }
+    }
+
     fn play(&mut self, id: SoundId, path: &Path, p: PlayParams) {
-        let Some(data) = self.load(path) else { return };
-        let mut data =
-            data.volume(db(p.volume)).playback_rate(PlaybackRate(p.pitch.max(0.01) as f64)).panning(Panning(p.pan.clamp(-1.0, 1.0)));
-        if p.looped {
-            data = data.loop_region(..);
-        }
-        if p.fade_in > 0.0 {
-            data = data.fade_in_tween(tween(p.fade_in));
-        }
-        let played = match p.bus {
-            None => self.manager.play(data).map_err(|e| e.to_string()),
-            Some(bus) => match self.track(bus) {
-                Some(bus) => bus.track.play(data).map_err(|e| e.to_string()),
-                None => return,
-            },
+        let rate = PlaybackRate(p.pitch.max(0.01) as f64);
+        let pan = Panning(p.pan.clamp(-1.0, 1.0));
+        let long = spark_core::vfs::size(path).is_some_and(streams);
+        let played = if long {
+            let Some(data) = Self::stream(path) else { return };
+            let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan);
+            if p.looped {
+                data = data.loop_region(..);
+            }
+            if p.fade_in > 0.0 {
+                data = data.fade_in_tween(tween(p.fade_in));
+            }
+            match p.bus {
+                None => self.manager.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
+                Some(bus) => match self.track(bus) {
+                    Some(bus) => bus.track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
+                    None => return,
+                },
+            }
+        } else {
+            let Some(data) = self.load(path) else { return };
+            let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan);
+            if p.looped {
+                data = data.loop_region(..);
+            }
+            if p.fade_in > 0.0 {
+                data = data.fade_in_tween(tween(p.fade_in));
+            }
+            match p.bus {
+                None => self.manager.play(data).map(Handle::Static).map_err(|e| e.to_string()),
+                Some(bus) => match self.track(bus) {
+                    Some(bus) => bus.track.play(data).map(Handle::Static).map_err(|e| e.to_string()),
+                    None => return,
+                },
+            }
         };
         match played {
             Ok(handle) => {
@@ -200,5 +286,25 @@ impl AudioBackend for KiraBackend {
 
     fn is_playing(&self, id: SoundId) -> bool {
         self.sounds.get(&id).is_some_and(|(h, _)| !matches!(h.state(), PlaybackState::Stopped | PlaybackState::Stopping))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_fade_length_is_a_tween() {
+        for s in [f32::INFINITY, f32::MAX, 1e30, f32::NAN, -1.0, f32::NEG_INFINITY] {
+            let t = tween(s);
+            assert!(t.duration <= Duration::from_secs(3600), "{s}");
+        }
+        assert_eq!(tween(0.5).duration, Duration::from_millis(500));
+    }
+
+    #[test]
+    fn long_files_are_streamed_short_ones_decoded() {
+        assert!(!streams(40 * 1024), "a shot");
+        assert!(streams(4 * 1024 * 1024), "a song");
     }
 }

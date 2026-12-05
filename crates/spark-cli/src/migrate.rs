@@ -144,7 +144,7 @@ fn process(path: &Path, check: bool) -> Status {
         return Status::NeedsMigration { from: version, to };
     }
     match spark_scene::migrate_text(&text) {
-        Ok(m) => match std::fs::write(path, m.text) {
+        Ok(m) => match crate::util::write_atomic(path, m.text.as_bytes()) {
             Ok(()) => Status::Migrated { from: m.from, to: m.to },
             Err(e) => Status::Error(format!("cannot write the file: {e}")),
         },
@@ -153,18 +153,13 @@ fn process(path: &Path, check: bool) -> Status {
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        let p = e.path();
-        let name = e.file_name().to_string_lossy().into_owned();
-        if p.is_dir() {
-            if !name.starts_with('.') && name != "target" && name != "node_modules" {
-                collect(&p, out);
-            }
-        } else if matches!(p.extension().and_then(|x| x.to_str()), Some("scene" | "prefab")) {
-            out.push(p);
-        }
-    }
+    // Links are not followed: a migration must never rewrite files outside the folder.
+    crate::util::walk_files(
+        dir,
+        &|name| !name.starts_with('.') && name != "target" && name != "node_modules",
+        &|p, _| matches!(p.extension().and_then(|x| x.to_str()), Some("scene" | "prefab")),
+        out,
+    );
 }
 
 fn usage(json: bool, msg: &str) -> i32 {
@@ -188,7 +183,7 @@ mod tests {
     }
 
     const V0: &str = "[scene]\nformat_version = 0\n\n[[node]]\nid = \"a\"\n\n[node.light]\nkind = { kind = \"spot\" }\n";
-    const V1: &str = "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a\"\n";
+    const V1: &str = "[scene]\nformat_version = 2\n\n[[node]]\nid = \"a\"\n";
 
     #[test]
     fn check_reports_and_does_not_write() {
@@ -197,8 +192,8 @@ mod tests {
         std::fs::write(d.join("new.scene"), V1).unwrap();
         assert_eq!(run(vec!["--check".into(), d.display().to_string()]), EXIT_FAILED);
         assert_eq!(std::fs::read_to_string(d.join("old.scene")).unwrap(), V0, "--check never writes");
-        assert_eq!(process(&d.join("old.scene"), true), Status::NeedsMigration { from: 0, to: 1 });
-        assert_eq!(process(&d.join("new.scene"), true), Status::Current { version: 1 });
+        assert_eq!(process(&d.join("old.scene"), true), Status::NeedsMigration { from: 0, to: 2 });
+        assert_eq!(process(&d.join("new.scene"), true), Status::Current { version: 2 });
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -209,11 +204,11 @@ mod tests {
         std::fs::create_dir_all(d.join(".hidden")).unwrap();
         std::fs::write(d.join("levels").join("old.scene"), V0).unwrap();
         std::fs::write(d.join(".hidden").join("skipped.scene"), V0).unwrap();
-        let messy = "[scene]\nformat_version=1\n";
+        let messy = "[scene]\nformat_version=2\n";
         std::fs::write(d.join("current.scene"), messy).unwrap();
         assert_eq!(run(vec![d.display().to_string()]), EXIT_OK);
         let migrated = std::fs::read_to_string(d.join("levels").join("old.scene")).unwrap();
-        assert!(migrated.contains("format_version = 1") && migrated.contains("type = \"spot\""), "{migrated}");
+        assert!(migrated.contains("format_version = 2") && migrated.contains("type = \"spot\""), "{migrated}");
         assert_eq!(std::fs::read_to_string(d.join("current.scene")).unwrap(), messy, "a current file is not rewritten");
         assert_eq!(std::fs::read_to_string(d.join(".hidden").join("skipped.scene")).unwrap(), V0);
         // Now everything is current: --check passes.

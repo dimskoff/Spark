@@ -75,7 +75,7 @@ impl World {
         // World matrices + visibility of everything in one O(n) pass.
         let (mut mats, mut vis) = (Vec::new(), Vec::new());
         self.scene.compute_world_transforms(1.0, &mut mats, &mut vis);
-        for (id, o) in self.scene.iter() {
+        for (id, o) in self.scene.objects() {
             if o.mesh.is_none() || !vis[id.index() as usize] {
                 continue;
             }

@@ -329,7 +329,7 @@ pub fn parse(src: &str) -> Result<Api, ParseError> {
                     l.at += 1;
                     let (code, comment) = split_comment(raw);
                     let trimmed = code.trim();
-                    if trimmed.is_empty() && cur.is_empty() {
+                    if trimmed.is_empty() && cur.trim().is_empty() {
                         match comment {
                             Some(c) if !c.is_empty() => pending.push(c.to_string()),
                             _ => pending.clear(),

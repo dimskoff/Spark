@@ -129,8 +129,10 @@ fn shape_opts(opts: &Option<Table>, what: &str, default_align: Align) -> LuaResu
     Ok((align, line))
 }
 
-fn sprite(lua: &Lua, (tex, x, y, opts): (Value, f32, f32, Option<Table>)) -> LuaResult<()> {
+fn sprite(lua: &Lua, (tex, x, y, opts): (Value, Value, Value, Option<Table>)) -> LuaResult<()> {
     let what = "draw.sprite";
+    // NaN or infinity would draw garbage: an error names the argument.
+    let (x, y) = (to_num(&x, "draw.sprite x")?, to_num(&y, "draw.sprite y")?);
     with(lua, |w| {
         let id = texture_of(w, &tex, what)?;
         let size = w.assets.texture(id).map(|t| (t.width, t.height)).unwrap_or((1, 1));
@@ -181,6 +183,9 @@ fn sprite(lua: &Lua, (tex, x, y, opts): (Value, f32, f32, Option<Table>)) -> Lua
             what,
             SPRITE_KEYS,
         )?;
+        if fps.is_some() && grid.is_none() {
+            return Err(rt(format!("{what}: fps animates the frames of a sprite sheet: give grid = {{ columns, rows }} too")));
+        }
         if let (Some(fps), Some((cols, rows))) = (fps, grid) {
             // Plays the listed frames (or all of them) in a loop, by game time.
             let n = if frames.is_empty() { (cols * rows) as usize } else { frames.len() };
@@ -489,7 +494,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, path: String| {
             with(lua, |w| {
                 let full = w.assets.resolve(&path).map_err(|e| rt(format!("Font.load: {e}")))?;
-                w.canvas.fonts.load(&full).map(LuaFont).map_err(rt)
+                // Reading and parsing a font file is file work, not script time (the watchdog).
+                crate::untimed(|| w.canvas.fonts.load(&full)).map(LuaFont).map_err(rt)
             })
         })?,
     )?;

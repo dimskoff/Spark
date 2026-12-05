@@ -8,7 +8,7 @@
 use toml::{Table, Value};
 
 /// The version this Spark reads natively and always writes.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// One migration: turns a file of version `from` into version `from + 1`.
 pub struct Step {
@@ -18,7 +18,14 @@ pub struct Step {
 }
 
 /// Every step, in order: `STEPS[i].from == i`.
-pub const STEPS: &[Step] = &[Step { from: 0, name: "enum tables name their variant with `type` (was `kind`)", run: v0_to_v1 }];
+pub const STEPS: &[Step] = &[
+    Step { from: 0, name: "enum tables name their variant with `type` (was `kind`)", run: v0_to_v1 },
+    Step {
+        from: 1,
+        name: "prefabs may contain prefab instances (override keys and `parent` are paths through the instances)",
+        run: v1_to_v2,
+    },
+];
 
 /// The header table (`[scene]` or `[prefab]`) of a raw file.
 pub(crate) fn header_mut(t: &mut Table) -> Option<&mut Table> {
@@ -58,6 +65,19 @@ fn v0_to_v1(t: &mut Table) -> Result<(), String> {
             }
         }
     }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// v1 -> v2
+
+/// v2 is v1 plus nested prefabs: a prefab file may contain nodes with `prefab = "..."`, an override key may name a path
+/// of node ids through the instances (`"handle/knob/material.color"`) and `parent` may be such a path
+/// (`parent = "door1/handle/knob"`). Everything v1 could say keeps its meaning in v2 (a v1 file has no instance in a
+/// prefab, and its keys and parents are the one-segment case of the paths), so the step changes nothing but the version
+/// that [`migrate_table`] records. It exists because a v1 reader must refuse a v2 file (it would read a path key as
+/// something else), and so that `spark migrate` can say which files are written by a Spark that reads v2.
+fn v1_to_v2(_: &mut Table) -> Result<(), String> {
     Ok(())
 }
 
@@ -102,6 +122,22 @@ mod tests {
         assert_eq!(t["node"][0]["body"]["kind"].as_str(), Some("static"), "a field called kind is not touched");
         assert_eq!(t["node"][0]["body"]["shape"]["type"].as_str(), Some("box"));
         assert_eq!(t["scene"]["format_version"].as_integer(), Some(1));
+    }
+
+    #[test]
+    fn v1_to_v2_changes_only_the_version() {
+        let text = "[prefab]\nformat_version = 1\nname = \"Door\"\n\n[[node]]\nid = \"root\"\n\n[[node]]\nid = \"leaf\"\nparent = \"root\"\n\n[node.overrides]\n\"x/material.color\" = \"#ff0000\"\n";
+        let before = table(text);
+        let mut t = before.clone();
+        migrate_table(&mut t, 1, STEPS, 2).unwrap();
+        assert_eq!(t["prefab"]["format_version"].as_integer(), Some(2));
+        t["prefab"].as_table_mut().unwrap().insert("format_version".into(), Value::Integer(1));
+        assert_eq!(t, before, "nothing else changes");
+        // Version 0 files go through both steps.
+        let mut old = table("[scene]\nformat_version = 0\n[[node]]\nid = \x27a\x27\n[node.light]\nkind = { kind = \x27spot\x27 }\n");
+        migrate_table(&mut old, 0, STEPS, FORMAT_VERSION).unwrap();
+        assert_eq!(old["scene"]["format_version"].as_integer(), Some(i64::from(FORMAT_VERSION)));
+        assert_eq!(old["node"][0]["light"]["kind"]["type"].as_str(), Some("spot"));
     }
 
     #[test]

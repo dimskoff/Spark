@@ -260,14 +260,7 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
                 format!("{}: the file changed while the commands were applied; read it again", path.display()),
             ));
         }
-        let tmp = path.with_extension(format!("scene.{}.spark-tmp", std::process::id()));
-        let written = std::fs::File::create(&tmp).and_then(|mut f| {
-            use std::io::Write;
-            f.write_all(saved.text.as_bytes())?;
-            f.sync_all()
-        });
-        if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
-            let _ = std::fs::remove_file(&tmp);
+        if let Err(e) = crate::util::write_atomic(&path, saved.text.as_bytes()) {
             return Ok(fail("cannot_write", format!("{}: {e}", path.display())));
         }
     }
@@ -292,6 +285,23 @@ struct Session {
     paused: bool,
     script_error: Option<String>,
     next_request: u64,
+}
+
+/// A game started by `attach` never outlives its session (a paused one would stay frozen for good).
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(c) = &mut self.child
+            && c.try_wait().ok().flatten().is_none()
+        {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// The MCP server ends (the agent closed it): the attached game is asked to quit, then stopped.
+pub fn end() {
+    let _ = detach();
 }
 
 impl Session {
@@ -500,8 +510,22 @@ fn game_control(a: &Value) -> Result<Value, String> {
                 s.wait(Duration::from_secs(2), |m| matches!(m, GameMessage::Paused { paused } if *paused == want).then_some(()));
             }
             "step" => {
+                // The answer comes when all the frames ran, not after the first stats message (a following scene_read
+                // must not see an intermediate state).
+                let start = s.wait(Duration::from_secs(2), |m| match m {
+                    GameMessage::Stats(st) => Some(st.frame),
+                    _ => None,
+                });
                 send(s, EditorCommand::Step { frames });
                 s.wait(Duration::from_secs(2), |m| matches!(m, GameMessage::Paused { paused: true }).then_some(()));
+                if let Some(start) = start {
+                    let target = start + u64::from(frames);
+                    let limit = Duration::from_secs(2) + Duration::from_millis(50) * frames.min(1200);
+                    let done = s.wait(limit, |m| matches!(m, GameMessage::Stats(st) if st.frame >= target).then_some(()));
+                    if done.is_none() {
+                        return Err(fail("step_timeout", format!("the game did not reach frame {target} in {} s", limit.as_secs())));
+                    }
+                }
             }
             "reload" => send(s, EditorCommand::Reload),
             "overlay" => send(s, EditorCommand::Overlay { on }),
@@ -589,9 +613,9 @@ mod tests {
         std::fs::create_dir_all(dir.join("levels")).unwrap();
         std::fs::create_dir_all(dir.join("prefabs")).unwrap();
         std::fs::write(dir.join("main.luau"), "").unwrap();
-        std::fs::write(dir.join("prefabs/door.prefab"), "[prefab]\nformat_version = 1\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n")
+        std::fs::write(dir.join("prefabs/door.prefab"), "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n")
             .unwrap();
-        let text = "# keep me\n# and me\n\n[scene]\nformat_version = 1\nname = \"Arena\"\n\n[[node]]\nid = \"d1\"\nprefab = \"prefabs/door.prefab\"\n";
+        let text = "# keep me\n# and me\n\n[scene]\nformat_version = 2\nname = \"Arena\"\n\n[[node]]\nid = \"d1\"\nprefab = \"prefabs/door.prefab\"\n";
         let mut made = Vec::new();
         for file in ["levels/one.scene", "levels/two.scene"] {
             let path = dir.join(file);
@@ -829,5 +853,38 @@ mod tests {
         assert_eq!(d["was_attached"], true);
         game.join().unwrap();
         assert_eq!(detach().unwrap()["was_attached"], false);
+    }
+
+    fn running(pid: u32) -> bool {
+        #[cfg(windows)]
+        let out = Proc::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+        #[cfg(not(windows))]
+        let out = Proc::new("ps").args(["-p", &pid.to_string(), "-o", "pid="]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).split_whitespace().any(|w| w == pid.to_string())
+    }
+
+    #[test]
+    fn the_end_of_the_server_stops_the_attached_game() {
+        #[cfg(windows)]
+        let child = Proc::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        #[cfg(not(windows))]
+        let child = Proc::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+        let session = Session {
+            server: None,
+            link: None,
+            child: Some(child),
+            token: String::new(),
+            addr: String::new(),
+            hello: None,
+            stats: None,
+            paused: false,
+            script_error: None,
+            next_request: 0,
+        };
+        SESSION.with(|s| *s.borrow_mut() = Some(session));
+        assert!(running(pid));
+        end();
+        assert!(!running(pid), "the game outlived the MCP server");
     }
 }

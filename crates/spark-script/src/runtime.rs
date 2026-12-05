@@ -21,7 +21,7 @@ pub(crate) enum Job {
 
 #[derive(Clone, Copy)]
 pub(crate) enum ResumeKind {
-    /// `wait(s)`: resume with the real elapsed game time since `start`.
+    /// Resume with the elapsed time measured by the scheduler that fired this job.
     Elapsed(f64),
     /// `wait_frames(n)`: resume with nothing.
     Nothing,
@@ -62,24 +62,86 @@ struct TaskState {
     token: u64,
     status: Rc<Cell<TaskStatus>>,
     timers: Vec<TimerId>,
+    unscaled_timer: Option<TimerId>,
     listener: Option<ListenerId>,
+}
+
+/// A listener or timer that belongs to an object (`owner`, `obj:on`, `obj:after`, ...).
+#[derive(Clone, Copy)]
+enum Owned {
+    Listener(ListenerId),
+    Timer(TimerId),
 }
 
 #[derive(Default)]
 pub(crate) struct Runtime {
     pub sched: Scheduler<Job>,
+    unscaled_sched: Scheduler<Job>,
     pub bus: EventBus<Handler, Vec<Value>>,
     tasks: HashMap<u64, TaskState>,
     next_task: u64,
+    /// What objects own: removed at the start of the frame after the object is gone ([`drop_dead_owners`]), so a
+    /// destroyed object leaves no listener or timer (with its closure) behind.
+    owned: Vec<(ObjectId, Owned)>,
 }
 
 impl Runtime {
     /// Drops every Lua reference (call before dropping the Lua state).
     pub fn clear(&mut self) {
         self.sched.clear();
+        self.unscaled_sched.clear();
         self.bus.clear();
         self.tasks.clear();
+        self.owned.clear();
     }
+
+    /// Adds a listener that belongs to `owner` (if any).
+    pub fn listen(&mut self, name: &str, priority: i32, once: bool, f: Function, owner: Option<ObjectId>) -> ListenerId {
+        let id = self.bus.on(name, priority, once, Handler::Call { f, owner });
+        if let Some(o) = owner {
+            self.owned.push((o, Owned::Listener(id)));
+        }
+        id
+    }
+
+    /// Notes that timer `id` belongs to `owner` (if any); returns `id`.
+    pub fn own_timer(&mut self, id: TimerId, owner: Option<ObjectId>) -> TimerId {
+        if let Some(o) = owner {
+            self.owned.push((o, Owned::Timer(id)));
+        }
+        id
+    }
+
+    fn is_live(&self, what: Owned) -> bool {
+        match what {
+            Owned::Listener(l) => self.bus.is_active(l),
+            Owned::Timer(t) => self.sched.exists(t),
+        }
+    }
+}
+
+/// Removes the listeners and timers of destroyed objects (once per frame), and forgets the ones already gone.
+pub(crate) fn drop_dead_owners(lua: &Lua) -> LuaResult<()> {
+    let rtc = runtime(lua)?;
+    let owned = std::mem::take(&mut rtc.borrow_mut().owned);
+    if owned.is_empty() {
+        return Ok(());
+    }
+    let (keep, dead): (Vec<_>, Vec<_>) = with(lua, |w| Ok(owned.into_iter().partition(|(o, _)| w.scene.contains(*o))))?;
+    let mut r = rtc.borrow_mut();
+    for (_, what) in dead {
+        match what {
+            Owned::Listener(l) => {
+                r.bus.off(l);
+            }
+            Owned::Timer(t) => {
+                r.sched.cancel(t);
+            }
+        }
+    }
+    let keep = keep.into_iter().filter(|(_, what)| r.is_live(*what)).collect();
+    r.owned = keep;
+    Ok(())
 }
 
 pub(crate) type SharedRuntime = Rc<RefCell<Runtime>>;
@@ -111,7 +173,8 @@ pub(crate) fn spawn_task(lua: &Lua, f: Function, args: MultiValue) -> LuaResult<
         let mut r = rtc.borrow_mut();
         r.next_task += 1;
         let id = r.next_task;
-        r.tasks.insert(id, TaskState { thread, token: 0, status: status.clone(), timers: Vec::new(), listener: None });
+        r.tasks
+            .insert(id, TaskState { thread, token: 0, status: status.clone(), timers: Vec::new(), unscaled_timer: None, listener: None });
         id
     };
     resume_task(lua, id, args)?;
@@ -126,6 +189,9 @@ pub(crate) fn cancel_task(lua: &Lua, id: u64) -> LuaResult<bool> {
     let Some(t) = r.tasks.remove(&id) else { return Ok(false) };
     for tm in t.timers {
         r.sched.cancel(tm);
+    }
+    if let Some(tm) = t.unscaled_timer {
+        r.unscaled_sched.cancel(tm);
     }
     if let Some(l) = t.listener {
         r.bus.off(l);
@@ -155,6 +221,9 @@ fn resume_task(lua: &Lua, id: u64, args: MultiValue) -> LuaResult<()> {
         t.token += 1;
         for tm in t.timers.drain(..) {
             r.sched.cancel(tm);
+        }
+        if let Some(tm) = t.unscaled_timer.take() {
+            r.unscaled_sched.cancel(tm);
         }
         if let Some(l) = t.listener.take() {
             r.bus.off(l);
@@ -186,20 +255,27 @@ fn schedule_wait(lua: &Lua, id: u64, values: MultiValue) -> LuaResult<()> {
     };
     let a = it.next().unwrap_or(Value::Nil);
     let b = it.next().unwrap_or(Value::Nil);
+    let (kind, unscaled) = kind.strip_prefix("test_").map_or((kind.as_str(), false), |kind| (kind, true));
     let timeout = if b.is_nil() { None } else { Some(to_num(&b, &format!("{kind} timeout"))? as f64) };
 
     let rtc = runtime(lua)?;
     let mut guard = rtc.borrow_mut();
-    let Runtime { sched, bus, tasks, .. } = &mut *guard;
+    let Runtime { sched, unscaled_sched, bus, tasks, .. } = &mut *guard;
     // Cancelled while running (task:cancel() from inside itself): just stop.
     let Some(t) = tasks.get_mut(&id) else { return Ok(()) };
     let token = t.token;
     t.status.set(TaskStatus::Waiting);
-    match kind.as_str() {
+    match kind {
         "time" => {
             let s = if a.is_nil() { 0.0 } else { to_num(&a, "wait")? as f64 };
-            let start = sched.now();
-            t.timers.push(sched.after(s, Job::Resume { task: id, token, kind: ResumeKind::Elapsed(start) }));
+            let clock = if unscaled { &mut *unscaled_sched } else { &mut *sched };
+            let job = Job::Resume { task: id, token, kind: ResumeKind::Elapsed(clock.now()) };
+            let timer = clock.after(s, job);
+            if unscaled {
+                t.unscaled_timer = Some(timer);
+            } else {
+                t.timers.push(timer);
+            }
         }
         "frames" => {
             let n = if a.is_nil() { 1.0 } else { to_num(&a, "wait_frames")? };
@@ -218,7 +294,12 @@ fn schedule_wait(lua: &Lua, id: u64, values: MultiValue) -> LuaResult<()> {
         other => return Err(rt(format!("task yielded unknown wait kind '{other}'"))),
     }
     if let Some(s) = timeout {
-        t.timers.push(sched.after(s, Job::Resume { task: id, token, kind: ResumeKind::Timeout }));
+        let job = Job::Resume { task: id, token, kind: ResumeKind::Timeout };
+        if unscaled {
+            t.unscaled_timer = Some(unscaled_sched.after(s, job));
+        } else {
+            t.timers.push(sched.after(s, job));
+        }
     }
     Ok(())
 }
@@ -226,8 +307,14 @@ fn schedule_wait(lua: &Lua, id: u64, values: MultiValue) -> LuaResult<()> {
 // ---------------------------------------------------------------- frame steps
 
 /// Starts a new scheduler batch (once per frame, before anything else).
-pub(crate) fn begin_frame(lua: &Lua, dt: f64) -> LuaResult<()> {
-    runtime(lua)?.borrow_mut().sched.advance(dt);
+pub(crate) fn begin_frame(lua: &Lua, dt: f64, unscaled_dt: f64) -> LuaResult<()> {
+    drop_dead_owners(lua)?;
+    {
+        let rtc = runtime(lua)?;
+        let mut r = rtc.borrow_mut();
+        r.sched.advance(dt);
+        r.unscaled_sched.advance(unscaled_dt);
+    }
     // Engine input events, in a fixed order: keys (enum order), mouse buttons, wheel.
     let (pressed, released, mouse_down, mouse_up, wheel, mouse) = with(lua, |w| {
         let i = &w.input;
@@ -266,8 +353,17 @@ pub(crate) fn begin_frame(lua: &Lua, dt: f64) -> LuaResult<()> {
 pub(crate) fn run_timers(lua: &Lua) -> LuaResult<()> {
     let rtc = runtime(lua)?;
     loop {
-        let fired = rtc.borrow_mut().sched.pop_due();
-        let Some(fired) = fired else { break };
+        let (fired, now) = {
+            let mut r = rtc.borrow_mut();
+            // Apply this frame's game timers before resuming the scenario.
+            if let Some(fired) = r.sched.pop_due() {
+                (fired, r.sched.now())
+            } else if let Some(fired) = r.unscaled_sched.pop_due() {
+                (fired, r.unscaled_sched.now())
+            } else {
+                break;
+            }
+        };
         match fired.callback {
             Job::Call { f, owner } => {
                 if !alive(lua, owner)? {
@@ -281,10 +377,7 @@ pub(crate) fn run_timers(lua: &Lua) -> LuaResult<()> {
                     continue;
                 }
                 let args = match kind {
-                    ResumeKind::Elapsed(start) => {
-                        let now = rtc.borrow().sched.now();
-                        MultiValue::from_vec(vec![Value::Number(now - start)])
-                    }
+                    ResumeKind::Elapsed(start) => MultiValue::from_vec(vec![Value::Number(now - start)]),
                     ResumeKind::Nothing => MultiValue::new(),
                     ResumeKind::Timeout => MultiValue::from_vec(vec![Value::Nil]),
                 };

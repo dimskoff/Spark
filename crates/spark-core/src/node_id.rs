@@ -43,6 +43,32 @@ impl NodeId {
         if ok { Ok(Self(Arc::from(s))) } else { Err(InvalidNodeId(s.to_string())) }
     }
 
+    /// A path of node ids through prefab instances: `"inner/leaf"` is the node `leaf` of the prefab that the instance
+    /// node `inner` stands for (prefab format v2). Every segment is a valid id; the whole path has no length limit. A
+    /// path is the *key* of a node inside an expanded prefab ([`crate::doc::PrefabMember::node`]); it is never the id of
+    /// a node of a world.
+    pub fn path(s: &str) -> Result<Self, InvalidNodeId> {
+        for seg in s.split('/') {
+            Self::new(seg).map_err(|_| InvalidNodeId(s.to_string()))?;
+        }
+        Ok(Self(Arc::from(s)))
+    }
+
+    /// `self/inner`: the node `inner` (an id or a path) inside the prefab that the instance node `self` stands for.
+    pub fn join(&self, inner: &NodeId) -> NodeId {
+        Self(Arc::from(format!("{}/{}", self.0, inner.0)))
+    }
+
+    /// The ids of a path, outermost instance first (one for a plain id).
+    pub fn segments(&self) -> impl Iterator<Item = &str> {
+        self.0.split('/')
+    }
+
+    /// True for a path with more than one segment.
+    pub fn is_path(&self) -> bool {
+        self.0.contains('/')
+    }
+
     /// The reserved address of the scene environment (sun, ambient, background, fog, sky). It is not a node: only
     /// `SetProperty` accepts it. [`NodeId::new`] never produces it, so no node can have it as an id.
     pub const ENVIRONMENT: &'static str = "@environment";
@@ -177,6 +203,18 @@ mod tests {
         }
         assert!(NodeId::address("@environment").unwrap().is_environment());
         assert!(NodeId::address("@a").is_err());
+    }
+
+    #[test]
+    fn paths_join_ids_of_nested_instances() {
+        let p = NodeId::path("inner/leaf").unwrap();
+        assert!(p.is_path() && !NodeId::new("inner").unwrap().is_path());
+        assert_eq!(p.segments().collect::<Vec<_>>(), ["inner", "leaf"]);
+        assert_eq!(NodeId::new("inner").unwrap().join(&NodeId::new("leaf").unwrap()), p);
+        assert_eq!(NodeId::path("a").unwrap(), NodeId::new("a").unwrap());
+        for bad in ["", "a/", "/a", "a//b", "a/B", "a b/c"] {
+            assert!(NodeId::path(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

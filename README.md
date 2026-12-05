@@ -40,20 +40,19 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 
 ## Built for AI agents
 
-- **Small, imperative API with one way to do things.** The whole Luau API fits in one file:
-  [docs/SPARK_API.md](docs/SPARK_API.md). Give it to your model.
+- **Small, imperative API with one way to do things.** [docs/AI_GUIDE.md](docs/AI_GUIDE.md) is the short start for a
+  model (the loop, what is easy to get wrong, recipes), [docs/SPARK_API.md](docs/SPARK_API.md) the whole Luau API.
 - **Every project carries its own docs.** `spark new` writes `AGENTS.md` and the API reference of the exact engine
   version into the game folder, so any coding agent (Claude Code, Codex, Cursor, ...) knows the rules without setup.
 - **The agent can see what it made.** Headless runs render frames to PNG and dump the scene as text
   (`--headless --frames N --screenshot shot.png --dump-scene`) - no window, no human needed.
 - **Errors that say how to fix them.** Unknown keys, options and names fail loudly with `file:line`, the allowed
   values and a hint. A headless run with an error exits with code 1.
-- **Hot reload.** Save any `.luau` file or shader and the game restarts instantly.
+- **Hot reload.** Save a module or a shader and it is swapped in the running game; saving `main.luau` restarts the game.
 - **Scenario tests.** `spark test` plays the game headless with scripted input (`test.tap`, `test.wait`,
   `test.find`, snapshots of the world), so an agent proves a bug and its fix instead of guessing.
-- **Code-first.** No scene editor, no scene files, no hidden state: the scene, logic, UI and assets are all code.
-  The optional [Spark Editor](#spark-editor) is a project manager, code editor, runner and live debugger - it never
-  owns your scene.
+- **Code or scenes.** A game can be all code, or keep its levels in text files (`.scene`, `.prefab`) that the agent, git and the
+  [Spark Editor](#spark-editor) read and write alike.
 
 ## Features
 
@@ -67,7 +66,7 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 | **Events** | events with priorities, one-shot listeners, per-object events, deferred events, collision events |
 | **Physics** | rapier3d: dynamic / kinematic / static bodies, collision layers, joints, character controller, raycasts, overlap and sweep queries, collision events, picking against rendered meshes, navigation (walkable grid, paths, agents) |
 | **Ship** | `spark build` packs the game into **one executable** (+ zip). Save files, fullscreen, window icon, splash |
-| **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --template 3d\|2d\|empty`, `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
+| **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --template 3d\|2d\|empty\|scene\|platformer\|topdown\|puzzle\|fps\|multiplayer\|app`, `spark screenshot / inspect / golden / bench / assets`, `spark mcp` (tools for AI agents), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
 
 ## Install
 
@@ -138,9 +137,12 @@ target/release/spark new mygame
 
 ## Spark Editor
 
-An optional desktop app for working on a game, built with egui. It is **not** a scene editor: the game stays plain
-code, the editor helps you work with it.
+An optional desktop app for working on a game, built with egui.
 
+![Scene editor](docs/assets/scene-editor.png)
+
+- scene editor for `.scene` / `.prefab`: hierarchy, gizmos, inspector, prefabs with overrides, undo, drafts after a crash; edits reach the
+  running game ([crates/spark-editor/README.md](crates/spark-editor/README.md))
 - project manager (recent projects, new game from a template, open folder), English and Russian UI
 - dockable panels: file explorer, code editor with Luau highlighting, console, problems (`spark check`), debugger,
   scene tree and a viewport that draws the game on the editor's GPU (fly camera, Play / Pause / Step / Stop)
@@ -177,20 +179,20 @@ end
 Examples in this repo (see [examples/README.md](examples/README.md); agents: `spark api search <word>`, `spark mcp`, `spark doctor`):
 
 ```
-target/release/spark examples/demo        # 3D: physics, custom shaders, sound
+target/release/spark examples/showcase/playground        # 3D: physics, custom shaders
 cargo run -p hello                        # the same idea in pure Rust
 ```
 
 ## Working with an AI agent
 
 1. `spark new mygame` and open the folder in your agent.
-2. Describe the game. The agent reads `AGENTS.md` and `docs/SPARK_API.md` (inside the game folder; the same file lives in this repo as
-   [docs/SPARK_API.md](docs/SPARK_API.md)) and writes the code.
+2. Describe the game. The agent reads `AGENTS.md`, `docs/AI_GUIDE.md` and `docs/SPARK_API.md` inside the game folder (the same
+   files are in [docs/](docs/README.md)) and writes the code. Tools over MCP: `spark mcp`.
 3. It checks itself with `spark check . --json` (errors as `file:line`),
    `spark test .` (scenario tests: reproduce a bug first, then fix it) and
    `spark . --headless --frames 120 --screenshot shot.png` (looks at the picture).
    Editors with luau-lsp type-check the code against `docs/spark.d.luau`.
-4. You play with `spark .` - every save reloads the game.
+4. You play with `spark .` - saving reloads the game.
 5. `spark build .` gives you one `.exe` to send to friends or upload to itch.io.
 
 After updating the engine, `spark docs mygame` refreshes the API reference inside the game.
@@ -200,10 +202,17 @@ After updating the engine, `spark docs mygame` refreshes the API reference insid
 ```
 spark path/to/game [flags]           run a game (folder with main.luau)
 spark editor [path/to/game]          open Spark Editor (a separate program, see above)
-spark new path/to/game [--template 3d|2d|empty]   new game: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
+spark new path/to/game [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   new game: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
 spark docs path/to/game              refresh docs/ (API reference, spark.d.luau) and AGENTS.md
 spark check path/to/game [--frames N] [--json] [--types]   headless error check, no GPU; exit code 1 on errors
 spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   scenario tests (tests/*.luau)
+spark api search <word> | show <name> | list      look the API up
+spark screenshot | inspect | golden | bench path/to/game   a picture, the scene, a comparison, frame times (all headless)
+spark diff a.png b.png               compare two images
+spark migrate <path>...              bring .scene / .prefab files to the current format
+spark doctor [path/to/game]          check this machine and the game's docs
+spark mcp                            Model Context Protocol server on stdio
+spark licenses                       third-party notices
 spark build path/to/game [--out DIR] [--loose] [--no-zip] [--app]
 spark update [VERSION]               install the latest (or given) release over this spark executable
 spark --version
@@ -229,18 +238,23 @@ In a window: F1 = debug overlay, F12 = screenshot, F11 / Alt+Enter = fullscreen.
 | `spark-audio` | kira audio backend |
 | `spark-physics` | rapier3d backend |
 | `spark-script` | the Luau API, modules, hot reload (`ScriptGame`), `spark test` scenario runtime |
+| `spark-scene` | `.scene` / `.prefab` files: reading, canonical writing, prefabs with overrides, migrations |
+| `spark-reflect`, `spark-reflect-derive` | the type registry behind the inspector, scene files, commands and the generated docs |
+| `spark-api` | the Luau API registry: parses `docs/spark.d.luau`, generates the reference, `api.json`, `llms.txt`, search |
 | `spark-discord` | Discord Rich Presence over local IPC, on its own thread (optional `discord` feature of `spark-script`, on by default) |
 | `spark-project` | game projects shared by the CLI and the editor: `game.toml` manifest, "is this a Spark game?" detection, the `spark new` templates and the docs written into every game |
 | `spark-devtools` | the live link between a running game and Spark Editor: JSON lines over localhost TCP, versioned protocol |
 | `spark-editor` | Spark Editor, the `spark-editor` executable (egui / eframe; Rust 1.95+) |
-| `spark-cli` | the `spark` executable: run, editor (launcher), new, docs, check, test, build, update |
+| `spark-cli` | the `spark` executable: everything under "Command line", and the MCP server |
+
+More: [docs/dev/ARCHITECTURE.md](docs/dev/ARCHITECTURE.md). Plans and known problems: [docs/dev/](docs/dev/README.md).
 
 Conventions: Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, radians (FOV in degrees), sRGB colors.
 
 ## Status
 
 Early version (0.1). Windows 10/11 x64 is the main and most played platform; Linux (X11 / Wayland) and macOS
-are built and tested by CI on every commit (headless tests), but have seen less real play. The API can still change between versions - `spark docs` keeps a game's docs in sync, [CHANGELOG.md](CHANGELOG.md) lists what changed and `spark check` warns about a version mismatch.
+are supported by the code and have CI jobs, but are not regularly tested (see [docs/dev/STATUS.md](docs/dev/STATUS.md)). The API can still change between versions - `spark docs` keeps a game's docs in sync, [CHANGELOG.md](CHANGELOG.md) lists what changed and `spark check` warns about a version mismatch.
 
 ## License
 

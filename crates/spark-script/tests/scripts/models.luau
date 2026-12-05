@@ -86,12 +86,58 @@ function start()
     save.delete("x")
     assert(not save.has("x") and save.path() == nil)
     assert(not pcall(save.set, "f", function() end), "functions cannot be saved")
+    save.set("gaps", { [1] = "a", [3] = "b", [10.5] = "c", name = "d", inner = { [-2] = true } })
+    local gaps = save.get("gaps")
+    assert(gaps[1] == "a" and gaps[3] == "b" and gaps[10.5] == "c" and gaps.name == "d", "number keys stay numbers")
+    assert(gaps["1"] == nil and gaps.inner[-2] == true, "and are not texts")
+    save.set("marks", { ["$pairs"] = { { 1, 2 } } })
+    assert(save.get("marks")["$pairs"][1][2] == 2, "a table that looks like the marks of the file")
+    save.set("marks", { ["$vec"] = { 1, 2, 3 } })
+    assert(type(save.get("marks")) == "table", "not a vector")
+    save.set("texts", { ["1"] = "a" })
+    assert(save.get("texts")["1"] == "a" and save.get("texts")[1] == nil, "text keys stay texts")
+    assert(not pcall(save.set, "n", vec3(0, 0, 0) / 0), "NaN in a vector")
+    save.clear()
 
     -- models
+    do
+        local kit = Model.load(FIGURE)
+        local one = spawn(kit, "red")
+        local ok, err = pcall(function() kit:free() end)
+        assert(not ok and string.find(tostring(err), "still use"), "in use: " .. tostring(err))
+        one:destroy()
+        kit:free()
+        assert(not pcall(function() kit:free() end), "freed already")
+        assert(not pcall(spawn, kit), "a freed model cannot be spawned")
+        assert(#Model.load(FIGURE).animations == 3, "loaded again")
+        local t = Texture.solid("red")
+        t:free()
+        assert(tostring(Texture.solid("red")) ~= tostring(t), "a freed texture is made again")
+    end
     local m = Model.load(FIGURE)
     assert(#m.animations == 3, "clip count " .. #m.animations)
     assert(m:duration("walk") > 1)
     assert(m.size.y > 2.3, "model size")
+    do
+        -- one table for several spawns of one node: `node` stays in it
+        local props = { node = "head", position = vec3(-5, 0, 0) }
+        local a = spawn(m, props)
+        assert(props.node == "head", "the caller's table was changed")
+        local b = spawn(m, props)
+        assert(#b:children() == #a:children(), "the second spawn made the whole model")
+        a:destroy()
+        b:destroy()
+        -- a destroyed object says so instead of answering as if it were idle
+        for name, call in {
+            stop = function() b:stop() end, is_playing = function() return b:is_playing() end,
+            find = function() return b:find("head") end, children = function() return b:children() end,
+            paint = function() b:paint("red") end, emit = function() b:emit("hit") end,
+            after = function() b:after(1, function() end) end,
+        } do
+            local ok, err = pcall(call)
+            assert(not ok and string.find(tostring(err), "destroyed"), name .. ": " .. tostring(err))
+        end
+    end
     local f = spawn(m, "black", { position = vec3(1, 0, 0) })
     local head = f:find("head")
     assert(head, "head bone")

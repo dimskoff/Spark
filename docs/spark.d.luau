@@ -276,9 +276,31 @@ declare extern type Color with
 end
 
 declare extern type Mesh with
+    -- drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing
+    function free(self): ()
+end
+
+-- A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`).
+declare extern type Loading with
+    -- true when `get()` returns the asset
+    ready: boolean
+    -- 0 when queued, 1 when ready
+    progress: number
+    failed: boolean
+    cancelled: boolean
+    -- why it failed (also "cancelled")
+    error: string?
+    path: string
+    kind: "texture" | "model" | "text" | "compute" | "https" | "storage" | "dialog"
+    -- stops a job that has not finished; true when it was stopped
+    function cancel(self): boolean
+    -- the loaded Texture or Model; an error while it is loading or after it failed
+    function get(self): any
 end
 
 declare extern type Texture with
+    -- drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again
+    function free(self): ()
 end
 
 declare extern type Material with
@@ -316,6 +338,8 @@ declare extern type Model with
     animations: { string }
     size: vector
     function duration(self, clip: string): number
+    -- drops the model with its meshes and textures (a level is left); an error while objects of the scene use it
+    function free(self): ()
 end
 
 declare extern type Shader with
@@ -653,6 +677,8 @@ declare Mesh: {
 
 declare Texture: {
     load: (path: string) -> Texture,
+    -- reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
+    load_async: (path: string) -> Loading,
     checker: (a: ColorLike?, b: ColorLike?, cells: number?, size: number?) -> Texture,
     solid: (color: ColorLike) -> Texture,
 }
@@ -676,6 +702,8 @@ declare Color: {
 
 declare Model: {
     load: (path: string) -> Model,
+    -- reads the file on a worker thread and builds the model on the frame thread, one model per frame
+    load_async: (path: string) -> Loading,
 }
 
 declare Shader: {
@@ -699,6 +727,9 @@ declare function find_all(name: string): { Object }
 declare function find_all_tagged(tag: string): { Object }
 declare function destroy(obj: Object): ()
 declare function dump_scene(): string
+-- The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset("a0001"))`.
+-- Renaming the file keeps the id, so the game does not break. Raises an error for an unknown id.
+declare function asset(id: string): string
 
 -- Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn("prefabs/door.prefab", props)` makes
 -- an instance of a prefab: the second argument is the props table.
@@ -845,21 +876,69 @@ declare draw: {
 }
 
 type WidgetId = string | number
+type UiRect = { x: number, y: number, w: number, h: number }
+type UiSpan = { text: string?, text_key: string?, color: ColorLike? }
+type UiAnchor = { x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }
+type UiViewStyle = { pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }
+type UiViewValue = string | number | boolean
+type UiViewNode = {
+    kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area",
+    id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?,
+    columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?,
+    value: UiViewValue?, label: string?, min: number?, max: number?,
+}
+type UiViewEvent = { id: string, kind: "click" | "change" | "submit", value: UiViewValue }
+type UiTheme = {
+    panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?,
+    border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?,
+    check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?,
+}
 
 declare ui: {
+    -- sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
+    theme: (options: UiTheme?) -> (),
+    -- mounts a copy of the widget tree and owns its control values across frames
+    mount: (id: WidgetId, root: UiViewNode) -> (),
+    unmount: (id: WidgetId) -> (),
+    -- draws a mounted tree and returns control events in drawing order
+    view: (id: WidgetId, x: number, y: number, w: number, h: number) -> { UiViewEvent },
+    view_value: (id: WidgetId, node: string, value: UiViewValue?) -> UiViewValue?,
+    anchor: (x: number, y: number, w: number, h: number, left: number, top: number, right: number, bottom: number, offsets: UiAnchor?) -> UiRect,
+    -- assigns a screen reader label to a widget just drawn this frame
+    describe: (id: WidgetId, label: string) -> (),
     button: (id: WidgetId, x: number, y: number, w: number, h: number, text: string) -> boolean,
     slider: (id: WidgetId, x: number, y: number, w: number, h: number, value: number, min: number?, max: number?) -> number,
     checkbox: (id: WidgetId, x: number, y: number, size: number, checked: boolean) -> boolean,
     panel: (x: number, y: number, w: number, h: number, color: ColorLike?, border: ColorLike?) -> boolean,
     label: (x: number, y: number, text: string, size: number?, color: ColorLike?) -> (),
+    measure: (text: string, size: number?) -> (number, number),
+    rich_text: (x: number, y: number, spans: { UiSpan }, size: number?) -> number,
     image: (x: number, y: number, w: number, h: number, texture: Texture | string) -> (),
     progress: (x: number, y: number, w: number, h: number, t: number, color: ColorLike?) -> (),
     -- the text (changed by typing), and true on the frame Enter was pressed in it
     text_field: (id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean),
+    -- Enter inserts a line break and Ctrl+Enter submits
+    text_area: (id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean),
     -- calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
     scroll: (id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ()) -> (),
     -- cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
-    split: (x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { { x: number, y: number, w: number, h: number } },
+    split: (x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { UiRect },
+    -- grid[row][column]; sizes are pixels or shares, as in ui.split
+    grid: (x: number, y: number, w: number, h: number, columns: { number | string }, rows: { number | string }, column_gap: number?, row_gap: number?) -> { { UiRect } },
+    -- a row of tab buttons; returns the number of the selected tab (1-based)
+    tabs: (id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number, accent: ColorLike?) -> number,
+    -- a button that opens a list of options below it; returns the number of the selected option
+    dropdown: (id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?, placeholder: string?) -> number?,
+    -- a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape)
+    modal: (id: WidgetId, w: number, h: number, title: string, body: (x: number, y: number, w: number, h: number) -> (), close_text: string?) -> boolean,
+    -- a yes/no dialog on ui.modal; returns "ok" or "cancel" (Close, Escape) on the frame it is answered, nil while it is open
+    confirm: (id: WidgetId, title: string, message: string, ok_text: string?, cancel_text: string?) -> ("ok" | "cancel")?,
+    -- a scrolling list of rows of one height; row(index, y, width) is called only for visible rows (1-based); returns how many it drew
+    list: (id: WidgetId, x: number, y: number, w: number, h: number, count: number, row_height: number, row: (index: number, y: number, w: number) -> ()) -> number,
+    -- a table with a header and a virtual list of rows; columns width is pixels or "*" / "2*"; cell(row, column, x, y, w, h) draws a cell; returns how many rows it drew
+    table: (id: WidgetId, x: number, y: number, w: number, h: number, columns: { { title: string, width: (number | string)?, color: ColorLike? } }, count: number, row_height: number, cell: (row: number, column: number, x: number, y: number, w: number, h: number) -> ()) -> number,
+    -- nodes { label, id?, children? } one row each; "+" / "-" open nodes; returns the path of the node clicked this frame ("/Root/Child") and the height used
+    tree: (id: WidgetId, x: number, y: number, w: number, row_height: number, nodes: { { label: string, id: string?, children: { any }? } }) -> (string?, number),
     -- arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
     navigation: (on: boolean?) -> boolean,
     focus: (id: WidgetId?) -> (),
@@ -870,7 +949,7 @@ declare ui: {
 declare Tilemap: {
     new: (opts: {
         texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?,
-        data: { number }?, layers: { [string]: { number } }?,
+        data: { number }?, layers: { { name: string, data: { number } } }?,
     }) -> Tilemap,
     -- a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)
     load: (path: string) -> Tilemap,
@@ -939,6 +1018,8 @@ declare time: {
 
 -- ===================================================================== scenario tests (spark test only)
 
+type TestWidget = { id: string, kind: string, x: number, y: number, w: number, h: number, text: string }
+
 -- Exists only in files under tests/ run by `spark test`.
 declare test: {
     press: (key: Key) -> (),
@@ -950,6 +1031,11 @@ declare test: {
     click: (x: number?, y: number?, button: string?) -> (),
     text: (s: string) -> (),
     type: (s: string) -> (),
+    -- the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
+    widgets: () -> { TestWidget },
+    widget: (id: WidgetId) -> TestWidget,
+    -- clicks the middle of the widget
+    click_widget: (id: WidgetId) -> (),
     wait: (seconds: number?) -> number,
     frames: (n: number?) -> (),
     wait_until: (condition: () -> boolean, timeout: number?, what: string?) -> (),
@@ -968,6 +1054,10 @@ declare test: {
     expect_script_error: (text: string) -> (),
     expect_text: (s: string, msg: string?) -> (),
     wait_text: (s: string, timeout: number?) -> (),
+    -- multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players
+    player: number,
+    players: number,
+    sync: (name: string, timeout: number?) -> (),
 }
 
 -- ===================================================================== saving, window, misc
@@ -1010,6 +1100,55 @@ declare locale: {
 -- The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
 declare function tr(key: string, params: { [string]: any }?): string
 
+-- Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame.
+declare net: {
+    -- This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected
+    id: number?,
+    is_host: boolean,
+    connected: boolean,
+    -- A client that sent its hello and waits for the host's answer
+    joining: boolean,
+    -- A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)
+    reconnecting: boolean,
+    -- Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected
+    tick: number?,
+    -- Port the host listens on (a client: the host's port)
+    port: number?,
+    -- Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused.
+    host: (options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number,
+    -- Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
+    join: (address: string, options: { password: string? }?) -> (),
+    -- "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
+    send: (to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?) -> (),
+    -- One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
+    on: (name: string, handler: ((peer: number, data: any) -> ())?) -> (),
+    peers: () -> { number },
+    kick: (peer: number) -> (),
+    close: () -> (),
+    -- Replication: states per second (1..120, default 20)
+    send_rate: number,
+    -- Replication: bytes per second per client (default 65536)
+    bandwidth: number,
+    -- Replication: seconds clients show objects in the past (0..1, default 0.1)
+    interpolation: number,
+    -- Replication: clients get no states of objects farther than this (metres) from their first owned object; nil = no limit
+    relevance: number?,
+    -- Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step.
+    -- owner: the player who moves it (default 1, the host); validate(peer, position, rotation) may refuse its moves;
+    -- always: sent whatever the distance (net.relevance)
+    replicate: (obj: Object, options: { sync: { string }?, owner: number?, validate: ((peer: number, position: vector, rotation: vector) -> boolean)?, always: boolean? }?) -> (),
+    -- The player who moves a replicated object (1 = the host); nil when not replicated
+    owner: (obj: Object) -> number?,
+    -- Host: the owner jumps to where the host has the object
+    correct: (obj: Object) -> (),
+    -- Calls rpc_<name>(self, peer, ...) of the object's script on the other side (client -> host, host -> every client)
+    rpc: (obj: Object, method: string, ...any) -> (),
+    -- Whether the object is replicated (host: sent; client: received)
+    replicated: (obj: Object) -> boolean,
+    -- Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer
+    stats: (peer: number) -> { rtt: number, loss: number, bytes_sent: number, bytes_received: number }?,
+}
+
 declare discord: {
     connect: (app_id: string) -> (),
     set: (presence: {
@@ -1028,11 +1167,43 @@ declare discord: {
     status: () -> "off" | "connecting" | "connected",
 }
 
+-- Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time).
+declare jobs: {
+    -- a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text
+    read_text: (path: string) -> Loading,
+    -- runs a Luau chunk in a fresh bounded VM; the chunk receives input as ... and returns plain data
+    compute: (source: string, input: any?) -> Loading,
+    -- UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }
+    fetch: (url: string) -> Loading,
+}
+
+declare storage: {
+    read_text: (name: string) -> Loading,
+    write_text: (name: string, text: string) -> Loading,
+    list: () -> Loading,
+    remove: (name: string) -> Loading,
+}
+
+declare dialogs: {
+    open_text: (title: string?) -> Loading,
+    save_text: (text: string, title: string?) -> Loading,
+}
+
+-- The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected).
+declare clipboard: {
+    get: () -> string,
+    set: (text: string) -> (),
+}
+
 declare window: {
     fullscreen: boolean,
     title: string?,
     width: number,
     height: number,
+    -- request a content size in logical pixels (the window manager may adjust it)
+    resize: (self: any, width: number, height: number) -> (),
+    -- platform minimum in logical pixels; omit both dimensions to clear
+    min_size: (self: any, width: number?, height: number?) -> (),
 }
 
 -- Spark's debug overlay merged with the standard Luau debug library.

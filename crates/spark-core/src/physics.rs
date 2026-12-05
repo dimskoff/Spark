@@ -266,7 +266,7 @@ impl Joint {
             if o.body.is_none() {
                 return Err("joint: both objects need a body".into());
             }
-            let (_, rot, pos) = world.scene.world_matrix(id).to_scale_rotation_translation();
+            let (_, rot, pos) = world.scene.world_parts(id);
             let inv = rot.inverse();
             Ok((inv * (anchor - pos), (inv * turn).normalize()))
         };
@@ -278,10 +278,15 @@ impl Joint {
 }
 
 /// A physics engine plugged into the world (see `spark-physics`).
-pub trait PhysicsBackend {
+/// `Send`: a world (and its backends) may be built on one thread and used on another (the editor builds its preview off
+/// the UI thread).
+pub trait PhysicsBackend: Send {
     /// Syncs bodies from the scene, simulates `dt` seconds, writes transforms/velocities back and
     /// pushes collision events into `world.physics.events`.
     fn step(&mut self, world: &mut World, dt: f32);
+    /// Brings bodies and colliders in line with the scene for queries, without simulating (nothing moves, no events, forces
+    /// and impulses stay for the next step).
+    fn sync(&mut self, _world: &mut World) {}
     /// Casts a ray against the state of the last step. `dir` doesn't need to be normalized.
     fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32, ignore: Option<ObjectId>) -> Option<RayHit>;
     /// [`PhysicsBackend::raycast`] with options.
@@ -318,6 +323,9 @@ pub struct CharacterMove {
     pub grounded: bool,
 }
 
+/// How many past collisions [`Physics::recent`] keeps.
+pub const RECENT_COLLISIONS: usize = 64;
+
 /// Physics settings, events and the backend.
 pub struct Physics {
     pub gravity: Vec3,
@@ -325,6 +333,9 @@ pub struct Physics {
     pub enabled: bool,
     /// Collisions from the steps of the current frame. Cleared at the start of every frame.
     pub events: Vec<Collision>,
+    /// The last [`RECENT_COLLISIONS`] collisions of earlier frames with the frame they happened in (for inspection:
+    /// `events` is empty again at the start of every frame).
+    pub recent: std::collections::VecDeque<(u64, Collision)>,
     /// Joints by number; joints of destroyed objects are removed at the next step.
     joints: BTreeMap<u64, Joint>,
     next_joint: u64,
@@ -339,6 +350,7 @@ impl Default for Physics {
             gravity: Vec3::new(0.0, -9.81, 0.0),
             enabled: true,
             events: Vec::new(),
+            recent: std::collections::VecDeque::new(),
             joints: BTreeMap::new(),
             next_joint: 0,
             ignored: BTreeSet::new(),
@@ -359,6 +371,16 @@ impl std::fmt::Debug for Physics {
 }
 
 impl Physics {
+    /// Moves the collisions of the frame that just ended into [`Physics::recent`] and clears `events` (frame runner).
+    pub(crate) fn end_frame_events(&mut self, frame: u64) {
+        for e in self.events.drain(..) {
+            if self.recent.len() == RECENT_COLLISIONS {
+                self.recent.pop_front();
+            }
+            self.recent.push_back((frame, e));
+        }
+    }
+
     pub fn set_backend(&mut self, backend: Box<dyn PhysicsBackend>) {
         self.backend = Some(backend);
     }
@@ -450,6 +472,46 @@ impl Physics {
     }
 }
 
+/// Most collision layers: one bit each in the backend's groups.
+pub const MAX_LAYERS: usize = 32;
+
+/// The collision layers of the world: `"default"`, those of bodies, and those named by `layers_collide`.
+pub fn collision_layers(world: &crate::World) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = ["default".to_string()].into();
+    for (_, o) in world.scene.iter() {
+        if let Some(b) = &o.body {
+            out.insert(layer_name(&b.layer).to_string());
+        }
+    }
+    for (a, b) in world.physics.ignored_layers() {
+        out.insert(a.clone());
+        out.insert(b.clone());
+    }
+    out
+}
+
+/// A query may only name layers that exist: a misspelled one would find nothing, silently.
+pub fn check_query_layers(world: &crate::World, names: &[String]) -> Result<(), String> {
+    let known = collision_layers(world);
+    for n in names {
+        if !known.contains(layer_name(n)) {
+            let list: Vec<&str> = known.iter().map(String::as_str).collect();
+            let hint = crate::names::closest(n, list.iter().copied()).map(|c| format!(" (did you mean '{c}'?)")).unwrap_or_default();
+            return Err(format!("no body is on layer '{n}'{hint}; layers: {}", list.join(", ")));
+        }
+    }
+    Ok(())
+}
+
+/// A body may go on `layer` unless it would be layer 33 (the backend has 32 bits).
+pub fn check_new_layer(world: &crate::World, layer: &str) -> Result<(), String> {
+    let known = collision_layers(world);
+    if known.contains(layer_name(layer)) || known.len() < MAX_LAYERS {
+        return Ok(());
+    }
+    Err(format!("layer '{layer}' would be the {}th collision layer; the most is {MAX_LAYERS}", known.len() + 1))
+}
+
 /// The name of a layer (empty = `"default"`).
 pub fn layer_name(layer: &str) -> &str {
     if layer.is_empty() { "default" } else { layer }
@@ -458,6 +520,14 @@ pub fn layer_name(layer: &str) -> &str {
 fn layer_pair(a: &str, b: &str) -> (String, String) {
     let (a, b) = (layer_name(a).to_string(), layer_name(b).to_string());
     if a <= b { (a, b) } else { (b, a) }
+}
+
+/// Lets queries see what was spawned, moved or destroyed since the last step.
+pub fn sync(world: &mut World) {
+    if let Some(mut backend) = world.physics.backend.take() {
+        backend.sync(world);
+        world.physics.backend = Some(backend);
+    }
 }
 
 /// Runs one physics step of `dt` seconds (no-op without a backend or when disabled).

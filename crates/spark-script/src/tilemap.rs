@@ -10,6 +10,10 @@ use crate::convert::*;
 
 /// Most tiles of a map.
 const MAX_TILES: usize = 4_000_000;
+/// Half-tile steps of one `tilemap:move` (a move of 5000 tiles).
+const MAX_MOVE_STEPS: f32 = 10_000.0;
+/// Steps times tiles under the box of one `tilemap:move`.
+const MAX_MOVE_WORK: f32 = 2_000_000.0;
 
 /// One grid of tiles; 0 is empty, `n` is the n-th tile of the set (from 1, row by row).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,10 +56,18 @@ impl Tiles {
     }
 
     /// Moves a box (top-left `at`) by `by`, one axis after the other, and stops at solid tiles.
-    fn slide(&self, at: Vec2, size: Vec2, by: Vec2) -> (Vec2, Hits) {
+    fn slide(&self, at: Vec2, size: Vec2, by: Vec2) -> Result<(Vec2, Hits), String> {
         let (mut p, mut hits) = (at, Hits::default());
-        // Never further than half a tile at once: nothing is skipped.
-        let steps = ((by.abs() / self.tile).max_element() * 2.0).ceil().clamp(1.0, 10_000.0);
+        // Never further than half a tile at once: nothing is skipped. A move of thousands of tiles in one call (or a box
+        // of thousands of tiles) is a mistake, not something to do slowly or to cut short.
+        let steps = ((by.abs() / self.tile).max_element() * 2.0).ceil().max(1.0);
+        let cells = ((size / self.tile).ceil() + 1.0).element_product();
+        if steps > MAX_MOVE_STEPS || steps * cells > MAX_MOVE_WORK {
+            return Err(format!(
+                "tilemap:move: moving {} x {} by ({}, {}) on tiles of {} x {} is too much for one call; move less at once",
+                size.x, size.y, by.x, by.y, self.tile.x, self.tile.y
+            ));
+        }
         let d = by / steps;
         for _ in 0..steps as usize {
             let x = Vec2::new(p.x + d.x, p.y);
@@ -90,7 +102,7 @@ impl Tiles {
                 p = y;
             }
         }
-        (p, hits)
+        Ok((p, hits))
     }
 
     /// A map of the Tiled editor, exported as JSON (`.tmj` / `.json`) with plain (CSV) layer data and one tile set.
@@ -101,9 +113,22 @@ impl Tiles {
         if columns.saturating_mul(rows) > MAX_TILES || columns * rows == 0 || tile.min_element() <= 0.0 {
             return Err("the size of the map is not usable".into());
         }
+        // What is not supported is refused with what to do, never drawn wrong.
+        if json.get("infinite").and_then(Json::as_bool) == Some(true) {
+            return Err("infinite maps are not supported: make the map fixed-size (Tiled: Map > Map Properties > Infinite)".into());
+        }
+        let sets = json.get("tilesets").and_then(Json::as_array).map_or(0, Vec::len);
+        if sets > 1 {
+            return Err(format!("the map has {sets} tile sets; one is supported: merge them into one image"));
+        }
         let set = json.get("tilesets").and_then(|s| s.get(0)).ok_or("the map has no tile set")?;
         if set.get("source").is_some() {
             return Err("the tile set is a file of its own: embed it in the map (Tiled: Map > Embed Tilesets)".into());
+        }
+        for k in ["margin", "spacing"] {
+            if set.get(k).and_then(Json::as_u64).unwrap_or(0) != 0 {
+                return Err(format!("the tile set has a {k}: only tile sets without margin and spacing are supported"));
+            }
         }
         let first = num(set, "firstgid")? as u32;
         let mut solid = HashSet::new();
@@ -116,8 +141,14 @@ impl Tiles {
         }
         let mut layers = Vec::new();
         for l in json.get("layers").and_then(Json::as_array).into_iter().flatten() {
-            if l.get("type").and_then(Json::as_str) != Some("tilelayer") {
-                continue;
+            match l.get("type").and_then(Json::as_str) {
+                Some("tilelayer") => {}
+                Some("group") => {
+                    let name = l.get("name").and_then(Json::as_str).unwrap_or_default();
+                    return Err(format!("layer '{name}' is a group: groups are not supported, move its layers out of it"));
+                }
+                // Object and image layers carry no tiles.
+                _ => continue,
             }
             let name = l.get("name").and_then(Json::as_str).unwrap_or_default().to_string();
             let data = l.get("data").and_then(Json::as_array).ok_or_else(|| format!("layer '{name}': save the map with CSV layer data"))?;
@@ -194,7 +225,7 @@ impl UserData for LuaTilemap {
         });
         m.add_method("move", |lua, t, (Num(x), Num(y), Num(w), Num(h), Num(dx), Num(dy)): (Num, Num, Num, Num, Num, Num)| {
             let size = Vec2::new(positive(w, "tilemap:move: width")?, positive(h, "tilemap:move: height")?);
-            let (p, hits) = t.tiles.slide(Vec2::new(x, y), size, Vec2::new(dx, dy));
+            let (p, hits) = t.tiles.slide(Vec2::new(x, y), size, Vec2::new(dx, dy)).map_err(rt)?;
             let out = lua.create_table()?;
             for (k, v) in [("left", hits.left), ("right", hits.right), ("up", hits.up), ("down", hits.down)] {
                 out.set(k, v)?;
@@ -203,6 +234,40 @@ impl UserData for LuaTilemap {
         });
         m.add_meta_method(MetaMethod::ToString, |_, t, ()| Ok(format!("Tilemap({} x {})", t.tiles.columns, t.tiles.rows)));
     }
+}
+
+/// `layers = { { name = "ground", data = {...} }, { name = "walls", data = {...} } }`: drawn in this order. The form
+/// `{ ground = {...} }` is accepted for one layer only (a table of names has no order).
+fn layer_list(l: &Table) -> LuaResult<Vec<(String, Table)>> {
+    let list = l.raw_len();
+    if list > 0 {
+        let mut out = Vec::with_capacity(list);
+        for (i, v) in l.clone().sequence_values::<Value>().enumerate() {
+            let Value::Table(t) = v? else {
+                return Err(rt(format!("Tilemap.new: layers[{}] must be {{ name = \"...\", data = {{...}} }}", i + 1)));
+            };
+            let name: Option<String> = t.get("name")?;
+            let data: Option<Table> = t.get("data")?;
+            match (name, data) {
+                (Some(n), Some(d)) => out.push((n, d)),
+                _ => return Err(rt(format!("Tilemap.new: layers[{}] needs a name and data", i + 1))),
+            }
+        }
+        return Ok(out);
+    }
+    let mut out = Vec::new();
+    for pair in l.pairs::<String, Table>() {
+        out.push(pair?);
+    }
+    if out.len() > 1 {
+        let names: Vec<&str> = out.iter().map(|o| o.0.as_str()).collect();
+        return Err(rt(format!(
+            "Tilemap.new: layers {{ {} = ... }} have no order; give them as a list: layers = {{ {{ name = \"{}\", data = ... }}, ... }}",
+            names.join(", "),
+            names[0]
+        )));
+    }
+    Ok(out)
 }
 
 fn new(lua: &Lua, opts: Table) -> LuaResult<LuaTilemap> {
@@ -218,16 +283,11 @@ fn new(lua: &Lua, opts: Table) -> LuaResult<LuaTilemap> {
             ("set_columns", v) => t.set_columns = positive(to_num(&v, &at)?, &at)? as usize,
             ("solid", Value::Table(s)) => t.solid = s.sequence_values::<u32>().collect::<LuaResult<_>>()?,
             ("data", Value::Table(d)) => data = Some(d),
-            ("layers", Value::Table(l)) => {
-                for pair in l.pairs::<String, Table>() {
-                    layers.push(pair?);
-                }
-            }
+            ("layers", Value::Table(l)) => layers = layer_list(&l)?,
             (k, _) => return Err(rt(format!("Tilemap.new: bad option '{k}' (texture, tile, columns, set_columns, solid, data, layers)"))),
         }
     }
     let texture = texture.ok_or_else(|| rt("Tilemap.new: needs a texture"))?;
-    layers.sort_by(|a, b| a.0.cmp(&b.0));
     if let Some(d) = data {
         layers.insert(0, ("main".into(), d));
     }
@@ -270,12 +330,14 @@ fn load(lua: &Lua, path: String) -> LuaResult<LuaTilemap> {
             p => parts.push(p),
         }
     }
-    let texture = with(lua, |w| crate::untimed(|| w.assets.load_texture(&parts.join("/"))).map_err(err))?;
+    let texture = with(lua, |w| crate::pinned_texture(w, &parts.join("/")).map_err(err))?;
     Ok(LuaTilemap { tiles, texture })
 }
 
 /// `draw.tilemap(map, x, y, { scale, layer, color, filter })`: only the tiles on the screen are drawn.
-fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, f32, f32, Option<Table>)) -> LuaResult<()> {
+fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Value, Option<Table>)) -> LuaResult<()> {
+    // A NaN position would put every tile on the screen.
+    let (x, y) = (to_num(&x, "draw.tilemap x")?, to_num(&y, "draw.tilemap y")?);
     let mut p = SpriteParams { align: Align::TOP_LEFT, ..Default::default() };
     let (mut scale, mut layer) = (1.0, None);
     for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
@@ -360,20 +422,22 @@ mod tests {
     fn boxes_stop_flush_at_tiles_and_slide() {
         let m = map(&["....", "...#", "####"]);
         let size = Vec2::splat(8.0);
-        let (p, h) = m.slide(Vec2::new(1.0, 0.0), size, Vec2::new(0.0, 50.0));
+        let (p, h) = m.slide(Vec2::new(1.0, 0.0), size, Vec2::new(0.0, 50.0)).unwrap();
         assert_eq!((p, h), (Vec2::new(1.0, 12.0), Hits { down: true, ..Default::default() }));
         // Along the floor against the wall.
-        let (p, h) = m.slide(p, size, Vec2::new(100.0, 3.0));
+        let (p, h) = m.slide(p, size, Vec2::new(100.0, 3.0)).unwrap();
         assert_eq!(p, Vec2::new(22.0, 12.0));
         assert!(h.right && h.down && !h.left && !h.up);
-        let (p, h) = m.slide(p, size, Vec2::new(-5.0, -5.0));
+        let (p, h) = m.slide(p, size, Vec2::new(-5.0, -5.0)).unwrap();
         assert_eq!((p, h), (Vec2::new(17.0, 7.0), Hits::default()));
         // Fast: nothing is skipped.
-        assert!(m.slide(Vec2::new(1.0, -500.0), size, Vec2::new(0.0, 5000.0)).1.down);
-        assert_eq!(m.slide(Vec2::new(1.0, 5.0), size, Vec2::ZERO), (Vec2::new(1.0, 5.0), Hits::default()));
+        assert!(m.slide(Vec2::new(1.0, -500.0), size, Vec2::new(0.0, 5000.0)).unwrap().1.down);
+        assert_eq!(m.slide(Vec2::new(1.0, 5.0), size, Vec2::ZERO).unwrap(), (Vec2::new(1.0, 5.0), Hits::default()));
+        // Thousands of tiles in one call: an error, not a cut-short move that skips walls.
+        assert!(m.slide(Vec2::ZERO, size, Vec2::new(1e7, 0.0)).unwrap_err().contains("too much"));
         // Up against a ceiling.
         let m = map(&["####", "...."]);
-        assert_eq!(m.slide(Vec2::new(1.0, 11.5), size, Vec2::new(0.0, -5.0)).0, Vec2::new(1.0, 10.0));
+        assert_eq!(m.slide(Vec2::new(1.0, 11.5), size, Vec2::new(0.0, -5.0)).unwrap().0, Vec2::new(1.0, 10.0));
     }
 
     #[test]
@@ -395,5 +459,18 @@ mod tests {
         bad = json;
         bad["tilesets"][0] = serde_json::json!({ "firstgid": 1, "source": "a.tsj" });
         assert!(Tiles::from_tiled(&bad).unwrap_err().contains("Embed"));
+        // What is not supported is refused, never drawn wrong.
+        let mut two = serde_json::json!({ "width": 1, "height": 1, "tilewidth": 16, "tileheight": 16,
+            "layers": [{ "type": "tilelayer", "name": "g", "data": [1] }],
+            "tilesets": [{ "firstgid": 1, "columns": 1, "image": "a.png" }, { "firstgid": 2, "columns": 1, "image": "b.png" }] });
+        assert!(Tiles::from_tiled(&two).unwrap_err().contains("2 tile sets"));
+        two["tilesets"] = serde_json::json!([{ "firstgid": 1, "columns": 1, "image": "a.png", "margin": 2 }]);
+        assert!(Tiles::from_tiled(&two).unwrap_err().contains("margin"));
+        two["tilesets"] = serde_json::json!([{ "firstgid": 1, "columns": 1, "image": "a.png" }]);
+        two["layers"] = serde_json::json!([{ "type": "group", "name": "walls", "layers": [] }]);
+        assert!(Tiles::from_tiled(&two).unwrap_err().contains("group"));
+        two["layers"] = serde_json::json!([{ "type": "tilelayer", "name": "g", "data": [1] }]);
+        two["infinite"] = serde_json::json!(true);
+        assert!(Tiles::from_tiled(&two).unwrap_err().contains("infinite"));
     }
 }

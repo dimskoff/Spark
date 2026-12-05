@@ -227,6 +227,12 @@ impl Object {
         }
     }
 
+    /// Made by the engine for this run (the drawn particles of an emitter): not the game's object. It is not found by
+    /// name or tag, not picked, not listed by tools and not saved.
+    pub fn is_transient(&self) -> bool {
+        self.transient
+    }
+
     /// The camera component, if the object is a camera node.
     pub fn camera(&self) -> Option<&CameraNode> {
         self.camera.as_ref()
@@ -575,6 +581,20 @@ impl Scene {
         }
     }
 
+    /// Resets scene settings and objects without recycling live or previously issued handles.
+    pub(crate) fn reset(&mut self) {
+        self.clear_objects();
+        let defaults = Self::new();
+        self.camera = defaults.camera;
+        self.sun = defaults.sun;
+        self.ambient = defaults.ambient;
+        self.background = defaults.background;
+        self.fog = defaults.fog;
+        self.sky = defaults.sky;
+        self.script_props_changed.clear();
+        self.root_seq = 0;
+    }
+
     fn next_root_seq(&mut self) -> u64 {
         self.root_seq += 1;
         self.root_seq
@@ -641,13 +661,30 @@ impl Scene {
         }
     }
 
+    /// World scale, rotation and position. A zero (or tiny) scale has no rotation in the matrix: it comes from the chain of
+    /// parents then, never NaN.
+    pub fn world_parts(&self, id: ObjectId) -> (Vec3, Quat, Vec3) {
+        let m = self.world_matrix(id);
+        let axes = [m.x_axis, m.y_axis, m.z_axis].map(|a| a.truncate().length());
+        if axes.iter().all(|l| *l > 1e-6) {
+            return m.to_scale_rotation_translation();
+        }
+        let mut rotation = Quat::IDENTITY;
+        let mut cur = Some(id);
+        while let Some(o) = cur.and_then(|c| self.get(c)) {
+            rotation = o.transform.rotation * rotation;
+            cur = o.parent;
+        }
+        (Vec3::from_array(axes), rotation.normalize(), m.w_axis.truncate())
+    }
+
     /// World position and rotation of an object (its scale is ignored).
     fn world_pose(&self, id: ObjectId) -> (Vec3, Quat) {
         let Some(o) = self.get(id) else { return (Vec3::ZERO, Quat::IDENTITY) };
         if o.parent.is_none() {
             return (o.transform.position, o.transform.rotation);
         }
-        let (_, rotation, position) = self.world_matrix(id).to_scale_rotation_translation();
+        let (_, rotation, position) = self.world_parts(id);
         (position, rotation)
     }
 
@@ -679,7 +716,7 @@ impl Scene {
             None => (cam.position, cam.rotation),
             Some(p) => {
                 let parent = self.world_matrix(p);
-                let (_, parent_rotation, _) = parent.to_scale_rotation_translation();
+                let (_, parent_rotation, _) = self.world_parts(p);
                 (parent.inverse().transform_point3(cam.position), (parent_rotation.inverse() * cam.rotation).normalize())
             }
         };
@@ -889,9 +926,15 @@ impl Scene {
             .filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId { index: i as u32, generation: s.generation }, o)))
     }
 
-    /// First object with this name.
+    /// The objects of the game: [`Scene::iter`] without the engine's own helpers ([`Object::is_transient`]). Use
+    /// it for anything a game or a tool lists, finds or picks.
+    pub fn objects(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
+        self.iter().filter(|(_, o)| !o.transient)
+    }
+
+    /// First object of the game with this name (engine helpers are not found).
     pub fn find(&self, name: &str) -> Option<ObjectId> {
-        self.iter().find(|(_, o)| o.name == name).map(|(id, _)| id)
+        self.objects().find(|(_, o)| o.name == name).map(|(id, _)| id)
     }
 
     pub fn children(&self, id: ObjectId) -> Vec<ObjectId> {
@@ -1088,13 +1131,17 @@ impl Scene {
         );
         let (mut mats, mut vis) = (Vec::new(), Vec::new());
         self.compute_world_transforms(1.0, &mut mats, &mut vis);
-        for (n, (id, o)) in self.iter().enumerate() {
+        let view_proj = c.projection(16.0 / 9.0) * c.view();
+        for (n, (id, o)) in self.objects().enumerate() {
             let i = id.index() as usize;
             let b = o.local_bounds.transform(&mats[i]);
             let e = o.euler();
+            let in_view = if b.is_empty() { "null".to_string() } else { (vis[i] && bounds_in_view(&view_proj, &b)).to_string() };
+            let tags = o.tags.iter().map(|t| format!("\"{}\"", esc(t))).collect::<Vec<_>>().join(",");
+            let script = o.script.as_ref().map_or("null".into(), |s| format!("\"{}\"", esc(&s.path)));
             let _ = write!(
                 out,
-                "{}{{\"id\":{},\"node_id\":{},\"name\":\"{}\",\"parent\":{},\"mesh\":{},\"position\":{},\"world_position\":{},\"rotation_deg\":{},\"scale\":{},\"visible\":{},\"bounds\":{},\"body\":{},\"light\":{}}}",
+                "{}{{\"id\":{},\"node_id\":{},\"name\":\"{}\",\"parent\":{},\"mesh\":{},\"position\":{},\"world_position\":{},\"rotation_deg\":{},\"scale\":{},\"visible\":{},\"bounds\":{},\"body\":{},\"light\":{},\"in_view\":{},\"tags\":[{}],\"script\":{}}}",
                 if n > 0 { "," } else { "" },
                 id.index(),
                 o.node_id.as_ref().map_or("null".into(), |n| format!("\"{n}\"")),
@@ -1108,7 +1155,10 @@ impl Scene {
                 vis[i],
                 if b.is_empty() { "null".into() } else { format!("[{},{}]", v(b.min), v(b.max)) },
                 o.body.as_ref().map_or("null".into(), |b| format!("{{\"kind\":\"{}\",\"velocity\":{}}}", b.kind.name(), v(b.velocity))),
-                o.light.is_some()
+                o.light.is_some(),
+                in_view,
+                tags,
+                script
             );
         }
         out.push_str("]}");
@@ -1165,6 +1215,18 @@ impl Scene {
             let _ = writeln!(out, "{indent}  light: {kind} range {:.1} intensity {:.2}", l.range, l.intensity);
         }
     }
+}
+
+/// Whether a world-space box touches the view frustum: false when all its corners lie outside one clip plane.
+fn bounds_in_view(view_proj: &Mat4, b: &Aabb) -> bool {
+    let clip: Vec<glam::Vec4> = b.corners().iter().map(|c| *view_proj * c.extend(1.0)).collect();
+    let outside = |f: fn(glam::Vec4) -> f32| clip.iter().all(|&p| f(p) < 0.0);
+    !(outside(|p| p.x + p.w)
+        || outside(|p| p.w - p.x)
+        || outside(|p| p.y + p.w)
+        || outside(|p| p.w - p.y)
+        || outside(|p| p.z)
+        || outside(|p| p.w - p.z))
 }
 
 fn fmt_v(v: Vec3) -> String {
@@ -1238,6 +1300,39 @@ mod tests {
         assert!(json.starts_with("{\"camera\"") && json.ends_with("]}"));
         assert!(s.destroy(other));
         assert!(s.is_empty());
+    }
+
+    /// The dump tells an agent what the camera sees: in front, behind and far to the side, plus tags and scripts.
+    #[test]
+    fn the_dump_reports_camera_visibility_tags_and_scripts() {
+        let mut s = Scene::new();
+        s.camera.position = Vec3::ZERO;
+        s.camera.rotation = Quat::IDENTITY; // looks along -Z
+        let mut add = |name: &str, at: Vec3| {
+            let mut o = Object::empty();
+            o.name = name.into();
+            o.transform.position = at;
+            o.local_bounds = Aabb { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) };
+            if name == "ahead" {
+                o.add_tag("target").unwrap();
+            }
+            s.add(o)
+        };
+        add("ahead", Vec3::new(0.0, 0.0, -5.0));
+        add("behind", Vec3::new(0.0, 0.0, 5.0));
+        add("aside", Vec3::new(-100.0, 0.0, -5.0));
+        let hidden = add("hidden", Vec3::new(0.0, 0.0, -5.0));
+        s[hidden].visible = false;
+        s.add(Object::empty());
+        let json: serde_json::Value = serde_json::from_str(&s.dump_json()).unwrap();
+        let by = |n: &str| json["objects"].as_array().unwrap().iter().find(|o| o["name"] == n).unwrap().clone();
+        assert_eq!(by("ahead")["in_view"], true);
+        assert_eq!(by("behind")["in_view"], false);
+        assert_eq!(by("aside")["in_view"], false);
+        assert_eq!(by("hidden")["in_view"], false, "an invisible object is not in view");
+        assert_eq!(by("")["in_view"], serde_json::Value::Null, "no bounds, no answer");
+        assert_eq!(by("ahead")["tags"], serde_json::json!(["target"]));
+        assert_eq!(by("behind")["script"], serde_json::Value::Null);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use spark_core::{Material, MeshData};
 /// `GPU_TEST_TIMEOUT` instead of hanging CI forever.
 const GPU_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
-struct GpuGuard {
+pub(crate) struct GpuGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
     done: std::sync::mpsc::Sender<()>,
 }
@@ -26,7 +26,7 @@ impl Drop for GpuGuard {
     }
 }
 
-fn gpu_guard() -> GpuGuard {
+pub(crate) fn gpu_guard() -> GpuGuard {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let name = std::thread::current().name().unwrap_or("?").to_string();
@@ -150,6 +150,37 @@ fn faint_alpha_material_is_still_drawn() {
     let image = r.screenshot(&world).expect("screenshot");
     let center = image.pixel(32, 32);
     assert!(center[0] > 20 && center[0] < 200, "alpha 0.2 should give a dim cube, got {center:?}");
+}
+
+/// A mesh edited in place with another vertex count is uploaded again (it was silently kept as it was).
+#[test]
+fn a_mesh_edit_with_another_vertex_count_is_drawn() {
+    let _gpu = gpu_guard();
+    let mut r = match Renderer::new_headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    let mut away = MeshData::cube(2.0);
+    for v in &mut away.vertices {
+        v.position[0] += 100.0;
+    }
+    let mesh = world.add_mesh(away);
+    let obj = world.spawn(mesh, Material::unlit(Color::WHITE));
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    assert!(r.screenshot(&world).unwrap().pixel(32, 32)[0] < 30);
+    let mut here = MeshData::cube(2.0).vertices;
+    here.push(here[0]);
+    world.assets.update_mesh_vertices(mesh, here);
+    world.set_mesh(obj, mesh); // the object takes the new bounds
+
+    let center = r.screenshot(&world).unwrap().pixel(32, 32);
+    assert!(center[0] > 200, "the edited mesh was not uploaded: {center:?}");
 }
 
 fn test_world() -> World {
@@ -419,6 +450,45 @@ fn reloads_keep_unchanged_textures_on_the_gpu() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A freed texture is replaced on the GPU (also where a material map or a shader is bound to it); the file can be loaded again.
+#[test]
+fn freed_textures_leave_the_gpu() {
+    let mut r = match Renderer::new_headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("spark-render-free-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    spark_core::ImageData::new(64, 64, [0, 0, 0, 255].repeat(64 * 64)).save_png(&dir.join("black.png")).unwrap();
+    let mut world = World::default();
+    world.assets.root = dir.clone();
+    world.scene.background = Color::BLACK;
+    let black = world.assets.load_texture("black.png").unwrap();
+    let cube = world.add_mesh(MeshData::cube(2.0));
+    let mut m = Material::unlit(Color::WHITE);
+    m.texture = Some(black);
+    m.orm_map = Some(black);
+    world.spawn(cube, m);
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    assert!(r.screenshot(&world).expect("screenshot").pixel(32, 32)[0] < 20);
+    assert_eq!(r.textures[0].texture.width(), 64);
+
+    assert!(world.assets.free_texture(black));
+    assert!(r.screenshot(&world).expect("screenshot").pixel(32, 32)[0] > 200, "drawn without the texture");
+    assert_eq!(r.textures[0].texture.width(), 1);
+    assert!(r.data_textures.values().all(|v| v.texture().width() == 1));
+    let again = world.assets.load_texture("black.png").unwrap();
+    assert_ne!(again, black);
+    let uploads = r.uploads();
+    r.screenshot(&world).expect("screenshot");
+    assert_eq!(r.uploads(), uploads + 1, "only the new one");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Normal and ORM maps are numbers: their mips are plain averages (normals renormalized), not sRGB blends.
 #[test]
 fn data_mips_are_linear() {
@@ -602,4 +672,40 @@ fn taa_smooths_edges_over_frames() {
     // The edge did not move: the mean brightness is the same.
     let mean = |i: &spark_core::ImageData| i.pixels.as_chunks::<4>().0.iter().map(|p| f64::from(p[0])).sum::<f64>() / 4096.0;
     assert!((mean(&image) - mean(&hard)).abs() < 6.0, "{} {}", mean(&image), mean(&hard));
+}
+
+/// The 2D "scene" layer under temporal antialiasing: a rectangle stays sharp while the 3D camera turns (it is not jittered,
+/// so mixing it with the 3D history smeared it).
+#[test]
+fn taa_leaves_the_2d_scene_layer_sharp() {
+    use spark_core::{Align, Layer, Vec2};
+    let _gpu = gpu_guard();
+    let Ok(mut r) = Renderer::new_headless(64, 64) else {
+        eprintln!("skipping GPU test");
+        return;
+    };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.render.msaa = 1;
+    world.render.postfx.taa = true;
+    let mut image = None;
+    for f in 0..30 {
+        world.time.advance(1.0 / 60.0);
+        world.scene.camera.position = Vec3::new(f as f32 * 0.3, 0.0, 4.0);
+        world.scene.camera.look_at(Vec3::new(f as f32 * 0.3 + 1.0, 0.0, 0.0));
+        world.canvas.begin_frame((64, 64));
+        world.canvas.set_layer(Layer::Scene);
+        let size = world.canvas.size();
+        world.canvas.rect(Vec2::ZERO, Vec2::new(size.x * 0.5, size.y), Color::WHITE, Align::TOP_LEFT);
+        // A line one pixel wide: the finest thing TAA can blur.
+        world.canvas.rect(Vec2::new(size.x * 48.0 / 64.0, 0.0), Vec2::new(size.x / 64.0, size.y), Color::WHITE, Align::TOP_LEFT);
+        image = Some(r.screenshot(&world).unwrap());
+    }
+    let image = image.unwrap();
+    for y in [8, 32, 56] {
+        assert!(image.pixel(30, y)[0] > 240, "inside: {:?}", image.pixel(30, y));
+        assert!(image.pixel(34, y)[0] < 10, "outside, smeared: {:?}", image.pixel(34, y));
+        assert!(image.pixel(48, y)[0] > 240, "thin line blurred: {:?}", image.pixel(48, y));
+        assert!(image.pixel(47, y)[0] < 10 && image.pixel(49, y)[0] < 10, "thin line smeared");
+    }
 }

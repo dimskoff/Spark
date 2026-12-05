@@ -197,6 +197,8 @@ pub struct Particles {
     emitters: BTreeMap<ObjectId, Emitter>,
     made: u64,
     shader: Option<ShaderId>,
+    /// Meshes of emitters that are gone or have grown, with their size in quads: used again.
+    spare: Vec<(MeshId, usize)>,
 }
 
 impl Particles {
@@ -229,10 +231,16 @@ pub fn attach(world: &mut World, owner: ObjectId, spec: ParticleSpec) {
 /// Removes the emitter of an object with its particles.
 pub fn remove(world: &mut World, owner: ObjectId) -> bool {
     let Some(e) = world.particles.emitters.remove(&owner) else { return false };
-    if let Some((id, _)) = e.drawn {
+    if let Some((id, mesh)) = e.drawn {
         world.scene.destroy(id);
+        keep_spare(world, mesh);
     }
     true
+}
+
+fn keep_spare(world: &mut World, mesh: MeshId) {
+    let quads = world.assets.mesh(mesh).map_or(0, |m| m.vertices.len() / 4);
+    world.particles.spare.push((mesh, quads));
 }
 
 /// `count` particles at once.
@@ -247,8 +255,7 @@ pub fn burst(world: &mut World, owner: ObjectId, count: usize) -> bool {
 
 /// Forgets every emitter (the objects go with the scene).
 pub fn clear(world: &mut World) {
-    world.particles.emitters.clear();
-    world.particles.shader = None;
+    world.particles = Particles::default();
 }
 
 /// Moves, adds and removes particles and rebuilds their meshes. Runs every frame after the camera has moved.
@@ -307,10 +314,9 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
     let [cols, rows] = e.spec.grid.map(|n| n.max(1));
     let quads = e.alive.len();
     // The vertex count only grows (in steps), so that the mesh keeps its buffers.
-    let (mesh_id, object) = match e.drawn.filter(|(id, _)| world.scene.contains(*id)) {
-        Some((id, m)) => (Some(m), Some(id)),
-        None => (None, None),
-    };
+    // The object may be gone with its scene; the mesh is still there.
+    let mesh_id = e.drawn.map(|d| d.1);
+    let object = e.drawn.map(|d| d.0).filter(|id| world.scene.contains(*id));
     let have = mesh_id.and_then(|m| world.assets.mesh(m)).map_or(0, |m| m.vertices.len() / 4);
     let room = if quads <= have { have } else { quads.next_power_of_two().max(32) };
     let mut vertices = Vec::with_capacity(room * 4);
@@ -331,16 +337,24 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
                 position: (center + x * dx + y * dy).to_array(),
                 normal: [rgb[0], rgb[1], rgb[2]],
                 uv: [uv.x + size.x * u + alpha, uv.y + size.y * v],
+                tangent: [0.0; 4],
             });
         }
     }
     let spot = vertices.last().map_or([0.0; 3], |v| v.position);
-    vertices.resize(room * 4, Vertex { position: spot, ..Default::default() });
+    let grown = room != have;
     let spec = e.spec.clone();
     let shader = world.particles.shader.or_else(|| world.assets.add_shader("spark particles", SHADER).map_err(|m| log::error!("{m}")).ok());
     world.particles.shader = shader;
-    let grown = room != have;
-    let mesh = match mesh_id.filter(|_| !grown) {
+    if grown && let Some(m) = mesh_id {
+        keep_spare(world, m);
+    }
+    // A mesh of another emitter that is large enough, when this one has to grow.
+    let reuse = if grown { world.particles.spare.iter().position(|s| s.1 >= room) } else { None };
+    let reused = reuse.map(|i| world.particles.spare.swap_remove(i));
+    let room = reused.map_or(room, |r| r.1);
+    vertices.resize(room * 4, Vertex { position: spot, ..Default::default() });
+    let mesh = match reused.map(|r| r.0).or(mesh_id.filter(|_| !grown)) {
         Some(m) => {
             world.assets.update_mesh_vertices(m, vertices);
             m
@@ -446,5 +460,37 @@ mod tests {
         }
         assert_eq!(w.scene.iter().count(), 2);
         assert_eq!(crate::doc::capture(&mut w).nodes.len(), 1);
+    }
+
+    #[test]
+    fn the_drawn_particles_are_not_an_object_of_the_game() {
+        let (mut w, id) = world(ParticleSpec::default());
+        w.scene[id].name = "fx".into();
+        for _ in 0..10 {
+            update(&mut w, 0.1);
+        }
+        assert_eq!(w.scene.iter().count(), 2);
+        assert_eq!(w.scene.objects().map(|(o, _)| o).collect::<Vec<_>>(), [id]);
+        assert_eq!(w.scene.find("(particles)"), None);
+        assert!(!w.scene.dump_json().contains("(particles)"));
+        // A ray through the particle quads hits nothing: the emitter itself has no mesh.
+        let (drawn, _) = w.particles.get(id).unwrap().drawn.unwrap();
+        let c = w.scene[drawn].local_bounds.center();
+        assert!(w.pick(c + Vec3::Z * 10.0, -Vec3::Z, 100.0, None).is_none());
+    }
+
+    #[test]
+    fn meshes_are_used_again() {
+        let mut w = World::new();
+        for _ in 0..20 {
+            let id = w.spawn_empty();
+            attach(&mut w, id, ParticleSpec { rate: 0.0, ..Default::default() });
+            burst(&mut w, id, 10);
+            update(&mut w, 0.01);
+            burst(&mut w, id, 300);
+            update(&mut w, 0.01);
+            assert!(remove(&mut w, id));
+        }
+        assert!(w.assets.mesh_count() <= 3, "{} meshes", w.assets.mesh_count());
     }
 }

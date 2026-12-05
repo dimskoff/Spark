@@ -159,6 +159,9 @@ pub(crate) struct TaaHistory {
     pub(crate) resources: wgpu::BindGroup,
     /// Frame the image is from; `None` = nothing in it yet.
     pub(crate) frame: Option<u64>,
+    /// (frame, history usable) decided by the first `draw_post` of a frame: a capture draws the post chain twice before
+    /// one submit, and both draws must use the same parameters (the buffer write of the second wins for both).
+    pub(crate) decided: Option<(u64, bool)>,
 }
 
 pub(crate) struct Capture {

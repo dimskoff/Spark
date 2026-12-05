@@ -277,7 +277,13 @@ impl Worker {
                     self.shown = Some(None);
                     set_status(Status::Connected);
                 }
-                Err(e) => {
+                Err(Handshake::Refused) => {
+                    // A wrong application id stays wrong: said once (in `handshake`), not retried every 15 s.
+                    self.app_id = None;
+                    set_status(Status::Off);
+                    return;
+                }
+                Err(Handshake::Unavailable(e)) => {
                     log::debug!("discord: not available ({e}), retrying in {}s", RETRY.as_secs());
                     self.retry_at = now + RETRY;
                     set_status(Status::Connecting);
@@ -325,19 +331,27 @@ impl Worker {
 /// `DiscordIpc::connect` reads the handshake reply but ignores it, so a wrong application id would look like a
 /// working connection that silently shows nothing. Discord answers a good handshake with READY (op 1) and a bad one
 /// with CLOSE (op 2) plus the reason.
-fn handshake(app_id: &str) -> Result<DiscordIpcClient, String> {
+/// Why a handshake did not give a client.
+enum Handshake {
+    /// Discord is not running (yet): try again later.
+    Unavailable(String),
+    /// Discord answered CLOSE: the application id is wrong; trying again cannot help.
+    Refused,
+}
+
+fn handshake(app_id: &str) -> Result<DiscordIpcClient, Handshake> {
     let mut c = DiscordIpcClient::new(app_id);
-    c.connect_ipc().map_err(|e| e.to_string())?;
+    c.connect_ipc().map_err(|e| Handshake::Unavailable(e.to_string()))?;
     let reply = c.send(json!({ "v": 1, "client_id": app_id }), 0).and_then(|()| c.recv());
     match reply {
         Ok((1, r)) if r["evt"] == "READY" => Ok(c),
         Ok((_, r)) => {
             let _ = c.close();
             let why = r["message"].as_str().unwrap_or("handshake refused").to_string();
-            log::warn!("discord: application {app_id} refused: {why}");
-            Err(why)
+            log::warn!("discord: application {app_id} refused: {why} (presence is off until discord.connect with another id)");
+            Err(Handshake::Refused)
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(Handshake::Unavailable(e.to_string())),
     }
 }
 

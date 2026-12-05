@@ -262,3 +262,56 @@ fn a_misspelled_on_reload_in_an_object_script_is_reported() {
     assert_eq!(f.len(), 1, "{f:?}");
     assert!(f[0].message.contains("'on_relaod'") && f[0].message.contains("did you mean 'on_reload'?"), "{}", f[0].message);
 }
+
+/// A package (ADR 0007) is loaded with `require("@pkg/name")`, its own relative requires stay inside it, it cannot read
+/// game modules, and saving a file of it reloads it like any module.
+#[test]
+fn packages_are_required_and_reloaded() {
+    let mut run = Run::new(&[
+        (
+            "main.luau",
+            "local kit = require('@pkg/ui-kit')\nlocal o = spawn(Mesh.cube(), 'red', { name = 'kit' })\n\
+             function update() o.position = vec3(kit.value(), 0, 0) end\n\
+             local ok, err = pcall(require, '@pkg/ui-kit/escape')\n\
+             if not ok and string.find(tostring(err), 'cannot reach into the game', 1, true) then spawn(Mesh.cube(), 'red', { name = 'refused' }) end\n",
+        ),
+        ("config.luau", "return { secret = 1 }\n"),
+        ("packages/ui-kit/package.toml", "name = \"ui-kit\"\nversion = \"1.0.0\"\n"),
+        ("packages/ui-kit/init.luau", "local util = require('./util')\nlocal M = {}\nfunction M.value() return util.n end\nreturn M\n"),
+        ("packages/ui-kit/util.luau", "return { n = 1 }\n"),
+        ("packages/ui-kit/escape.luau", "return require('@game/config')\n"),
+    ]);
+    run.frames(1);
+    assert_eq!(run.x("kit"), 1.0);
+    assert!(run.world.scene.find("refused").is_some(), "a package reading @game/ is refused");
+    run.save("packages/ui-kit/util.luau", "return { n = 2 }\n");
+    run.frames(1);
+    assert_eq!(run.x("kit"), 2.0);
+}
+
+const HANDLE: &str = "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"grip\"\nname = \"Grip\"\n\n[[node]]\nid = \"knob\"\nparent = \"grip\"\nname = \"Knob\"\n";
+const DOOR: &str = "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n\n[[node]]\nid = \"handle\"\nparent = \"root\"\nprefab = \"prefabs/handle.prefab\"\n";
+const HALL_MAIN: &str = "function start() spawn(\"prefabs/door.prefab\", { position = vec3(3, 0, 0) }) end\n";
+
+/// A prefab file that a nested instance comes from changes while the game runs: the instance is rebuilt in place, the
+/// game does not restart and what the game changed stays.
+#[test]
+fn a_nested_prefab_change_rebuilds_the_instances_that_use_it() {
+    let mut r = Run::new(&[("main.luau", HALL_MAIN), ("prefabs/door.prefab", DOOR), ("prefabs/handle.prefab", HANDLE)]);
+    r.frames(3);
+    assert!(r.world.scene.find("Knob").is_some());
+    assert_eq!(r.x("Door"), 3.0);
+    let epoch = r.world.resets();
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(r.dir.join("prefabs/handle.prefab"), HANDLE.replace("Knob", "Bolt")).unwrap();
+    let t = Instant::now();
+    while r.world.scene.find("Bolt").is_none() {
+        assert!(t.elapsed() < Duration::from_secs(5), "the change was not noticed");
+        r.frames(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(r.world.resets(), epoch, "no restart");
+    assert!(r.world.scene.find("Knob").is_none());
+    assert_eq!(r.world.scene.len(), 3);
+    assert_eq!(r.x("Door"), 3.0, "the instance stays where the game put it");
+}

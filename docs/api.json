@@ -204,6 +204,51 @@
       "name": "WidgetId",
       "def": "string | number",
       "doc": ""
+    },
+    {
+      "name": "UiRect",
+      "def": "{ x: number, y: number, w: number, h: number }",
+      "doc": ""
+    },
+    {
+      "name": "UiSpan",
+      "def": "{ text: string?, text_key: string?, color: ColorLike? }",
+      "doc": ""
+    },
+    {
+      "name": "UiAnchor",
+      "def": "{ x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }",
+      "doc": ""
+    },
+    {
+      "name": "UiViewStyle",
+      "def": "{ pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }",
+      "doc": ""
+    },
+    {
+      "name": "UiViewValue",
+      "def": "string | number | boolean",
+      "doc": ""
+    },
+    {
+      "name": "UiViewNode",
+      "def": "{ kind: \"row\" | \"column\" | \"grid\" | \"overlay\" | \"scroll\" | \"panel\" | \"label\" | \"rich_text\" | \"button\" | \"checkbox\" | \"slider\" | \"text_field\" | \"text_area\", id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }",
+      "doc": ""
+    },
+    {
+      "name": "UiViewEvent",
+      "def": "{ id: string, kind: \"click\" | \"change\" | \"submit\", value: UiViewValue }",
+      "doc": ""
+    },
+    {
+      "name": "UiTheme",
+      "def": "{ panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?, border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?, check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?, }",
+      "doc": ""
+    },
+    {
+      "name": "TestWidget",
+      "def": "{ id: string, kind: string, x: number, y: number, w: number, h: number, text: string }",
+      "doc": ""
     }
   ],
   "classes": [
@@ -269,13 +314,86 @@
     {
       "name": "Mesh",
       "fields": [],
-      "methods": [],
+      "methods": [
+        {
+          "name": "free",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing"
+        }
+      ],
       "doc": ""
+    },
+    {
+      "name": "Loading",
+      "fields": [
+        {
+          "name": "ready",
+          "ty": "boolean",
+          "doc": "true when `get()` returns the asset"
+        },
+        {
+          "name": "progress",
+          "ty": "number",
+          "doc": "0 when queued, 1 when ready"
+        },
+        {
+          "name": "failed",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "cancelled",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "error",
+          "ty": "string?",
+          "doc": "why it failed (also \"cancelled\")"
+        },
+        {
+          "name": "path",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "kind",
+          "ty": "\"texture\" | \"model\" | \"text\" | \"compute\" | \"https\" | \"storage\" | \"dialog\"",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "cancel",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "stops a job that has not finished; true when it was stopped"
+        },
+        {
+          "name": "get",
+          "generics": "",
+          "params": [],
+          "ret": "any",
+          "doc": "the loaded Texture or Model; an error while it is loading or after it failed"
+        }
+      ],
+      "doc": "A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`)."
     },
     {
       "name": "Texture",
       "fields": [],
-      "methods": [],
+      "methods": [
+        {
+          "name": "free",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again"
+        }
+      ],
       "doc": ""
     },
     {
@@ -593,6 +711,13 @@
           ],
           "ret": "number",
           "doc": ""
+        },
+        {
+          "name": "free",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "drops the model with its meshes and textures (a level is left); an error while objects of the scene use it"
         }
       ],
       "doc": ""
@@ -2432,6 +2557,21 @@
         },
         {
           "Function": {
+            "name": "load_async",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": "reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`"
+          }
+        },
+        {
+          "Function": {
             "name": "checker",
             "generics": "",
             "params": [
@@ -2793,6 +2933,21 @@
             "ret": "Model",
             "doc": ""
           }
+        },
+        {
+          "Function": {
+            "name": "load_async",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": "reads the file on a worker thread and builds the model on the frame thread, one model per frame"
+          }
         }
       ],
       "doc": ""
@@ -2894,7 +3049,7 @@
               }
             ],
             "ret": "{ Object }",
-            "doc": "Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first\nand applies the file's sun / ambient / background / fog / sky; the default adds to the scene.\nWrites every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to\nprefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error."
+            "doc": "Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first\nand applies the file's sun / ambient / background / fog / sky; the default adds to the scene."
           }
         },
         {
@@ -2909,7 +3064,7 @@
               }
             ],
             "ret": "{ string }",
-            "doc": "The current scene as text, e.g. for `save.set(\"slot1\", scene.snapshot())`; `restore` replaces the scene with it."
+            "doc": "Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to\nprefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error."
           }
         },
         {
@@ -2918,7 +3073,7 @@
             "generics": "",
             "params": [],
             "ret": "string",
-            "doc": ""
+            "doc": "The current scene as text, e.g. for `save.set(\"slot1\", scene.snapshot())`; `restore` replaces the scene with it."
           }
         },
         {
@@ -3051,35 +3206,35 @@
           "Field": {
             "name": "shader",
             "ty": "Shader?",
-            "doc": "Shader, list of Shaders / { shader = s, size = \"screen\" | \"scene\" }, or nil"
+            "doc": ""
           }
         },
         {
           "Field": {
             "name": "post",
             "ty": "any",
-            "doc": "built-in post effects: nil / false = off, true = defaults, table = settings"
+            "doc": "Shader, list of Shaders / { shader = s, size = \"screen\" | \"scene\" }, or nil"
           }
         },
         {
           "Field": {
             "name": "tonemap",
             "ty": "\"off\" | \"aces\" | \"reinhard\" | \"hejl\"",
-            "doc": ""
+            "doc": "built-in post effects: nil / false = off, true = defaults, table = settings"
           }
         },
         {
           "Field": {
             "name": "fxaa",
             "ty": "boolean",
-            "doc": "temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)"
+            "doc": ""
           }
         },
         {
           "Field": {
             "name": "taa",
             "ty": "boolean",
-            "doc": ""
+            "doc": "temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)"
           }
         },
         {
@@ -3735,7 +3890,7 @@
               }
             ],
             "ret": "()",
-            "doc": "what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)"
+            "doc": ""
           }
         },
         {
@@ -3765,7 +3920,7 @@
               }
             ],
             "ret": "()",
-            "doc": ""
+            "doc": "what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)"
           }
         },
         {
@@ -3789,6 +3944,191 @@
     {
       "name": "ui",
       "members": [
+        {
+          "Function": {
+            "name": "theme",
+            "generics": "",
+            "params": [
+              {
+                "name": "options",
+                "ty": "UiTheme?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "sets widget colors and label size; omitted fields use defaults, no argument restores the default theme"
+          }
+        },
+        {
+          "Function": {
+            "name": "mount",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "root",
+                "ty": "UiViewNode",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "mounts a copy of the widget tree and owns its control values across frames"
+          }
+        },
+        {
+          "Function": {
+            "name": "unmount",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "view",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "{ UiViewEvent }",
+            "doc": "draws a mounted tree and returns control events in drawing order"
+          }
+        },
+        {
+          "Function": {
+            "name": "view_value",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "node",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "value",
+                "ty": "UiViewValue?",
+                "optional": true
+              }
+            ],
+            "ret": "UiViewValue?",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "anchor",
+            "generics": "",
+            "params": [
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "left",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "top",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "right",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "bottom",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "offsets",
+                "ty": "UiAnchor?",
+                "optional": true
+              }
+            ],
+            "ret": "UiRect",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "describe",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "label",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "assigns a screen reader label to a widget just drawn this frame"
+          }
+        },
         {
           "Function": {
             "name": "button",
@@ -3991,6 +4331,56 @@
         },
         {
           "Function": {
+            "name": "measure",
+            "generics": "",
+            "params": [
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "size",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "(number, number)",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "rich_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "spans",
+                "ty": "{ UiSpan }",
+                "optional": false
+              },
+              {
+                "name": "size",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
             "name": "image",
             "generics": "",
             "params": [
@@ -4061,7 +4451,7 @@
               }
             ],
             "ret": "()",
-            "doc": "the text (changed by typing), and true on the frame Enter was pressed in it"
+            "doc": ""
           }
         },
         {
@@ -4106,7 +4496,52 @@
               }
             ],
             "ret": "(string, boolean)",
-            "doc": "calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls"
+            "doc": "the text (changed by typing), and true on the frame Enter was pressed in it"
+          }
+        },
+        {
+          "Function": {
+            "name": "text_area",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ hint: string?, max: number? }?",
+                "optional": true
+              }
+            ],
+            "ret": "(string, boolean)",
+            "doc": "Enter inserts a line break and Ctrl+Enter submits"
           }
         },
         {
@@ -4151,7 +4586,7 @@
               }
             ],
             "ret": "()",
-            "doc": "cells of a rectangle: pixels, or \"*\" / \"2*\" for shares of the rest"
+            "doc": "calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls"
           }
         },
         {
@@ -4195,8 +4630,378 @@
                 "optional": true
               }
             ],
-            "ret": "{ { x: number, y: number, w: number, h: number } }",
-            "doc": "arrows, Tab and gamepad move the focus; Enter / A presses the focused widget"
+            "ret": "{ UiRect }",
+            "doc": "cells of a rectangle: pixels, or \"*\" / \"2*\" for shares of the rest"
+          }
+        },
+        {
+          "Function": {
+            "name": "grid",
+            "generics": "",
+            "params": [
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "columns",
+                "ty": "{ number | string }",
+                "optional": false
+              },
+              {
+                "name": "rows",
+                "ty": "{ number | string }",
+                "optional": false
+              },
+              {
+                "name": "column_gap",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "row_gap",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "{ { UiRect } }",
+            "doc": "grid[row][column]; sizes are pixels or shares, as in ui.split"
+          }
+        },
+        {
+          "Function": {
+            "name": "tabs",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "names",
+                "ty": "{ string }",
+                "optional": false
+              },
+              {
+                "name": "selected",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "accent",
+                "ty": "ColorLike?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": "a row of tab buttons; returns the number of the selected tab (1-based)"
+          }
+        },
+        {
+          "Function": {
+            "name": "dropdown",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "{ string }",
+                "optional": false
+              },
+              {
+                "name": "selected",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "placeholder",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "number?",
+            "doc": "a button that opens a list of options below it; returns the number of the selected option"
+          }
+        },
+        {
+          "Function": {
+            "name": "modal",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "title",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "body",
+                "ty": "(x: number, y: number, w: number, h: number) -> ()",
+                "optional": false
+              },
+              {
+                "name": "close_text",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": "a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape)"
+          }
+        },
+        {
+          "Function": {
+            "name": "confirm",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "title",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "message",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "ok_text",
+                "ty": "string?",
+                "optional": true
+              },
+              {
+                "name": "cancel_text",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "(\"ok\" | \"cancel\")?",
+            "doc": "a yes/no dialog on ui.modal; returns \"ok\" or \"cancel\" (Close, Escape) on the frame it is answered, nil while it is open"
+          }
+        },
+        {
+          "Function": {
+            "name": "list",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "count",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "row_height",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "row",
+                "ty": "(index: number, y: number, w: number) -> ()",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "a scrolling list of rows of one height; row(index, y, width) is called only for visible rows (1-based); returns how many it drew"
+          }
+        },
+        {
+          "Function": {
+            "name": "table",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "columns",
+                "ty": "{ { title: string, width: (number | string)?, color: ColorLike? } }",
+                "optional": false
+              },
+              {
+                "name": "count",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "row_height",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "cell",
+                "ty": "(row: number, column: number, x: number, y: number, w: number, h: number) -> ()",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "a table with a header and a virtual list of rows; columns width is pixels or \"*\" / \"2*\"; cell(row, column, x, y, w, h) draws a cell; returns how many rows it drew"
+          }
+        },
+        {
+          "Function": {
+            "name": "tree",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "row_height",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "nodes",
+                "ty": "{ { label: string, id: string?, children: { any }? } }",
+                "optional": false
+              }
+            ],
+            "ret": "(string?, number)",
+            "doc": "nodes { label, id?, children? } one row each; \"+\" / \"-\" open nodes; returns the path of the node clicked this frame (\"/Root/Child\") and the height used"
           }
         },
         {
@@ -4211,7 +5016,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": ""
+            "doc": "arrows, Tab and gamepad move the focus; Enter / A presses the focused widget"
           }
         },
         {
@@ -4266,12 +5071,12 @@
             "params": [
               {
                 "name": "opts",
-                "ty": "{ texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { [string]: { number } }?, }",
+                "ty": "{ texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { { name: string, data: { number } } }?, }",
                 "optional": false
               }
             ],
             "ret": "Tilemap",
-            "doc": "a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)"
+            "doc": ""
           }
         },
         {
@@ -4286,7 +5091,7 @@
               }
             ],
             "ret": "Tilemap",
-            "doc": ""
+            "doc": "a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)"
           }
         }
       ],
@@ -4396,7 +5201,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": "went down or auto-repeated this frame (key held): menus, text fields"
+            "doc": ""
           }
         },
         {
@@ -4411,7 +5216,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": "text typed this frame (keyboard layout and IME aware, no control characters); \"\" if none"
+            "doc": "went down or auto-repeated this frame (key held): menus, text fields"
           }
         },
         {
@@ -4420,7 +5225,7 @@
             "generics": "",
             "params": [],
             "ret": "string",
-            "doc": ""
+            "doc": "text typed this frame (keyboard layout and IME aware, no control characters); \"\" if none"
           }
         },
         {
@@ -4649,14 +5454,14 @@
             "generics": "",
             "params": [],
             "ret": "boolean",
-            "doc": "Actions: names bound to keys (\"space\"), \"mouse:left\", \"pad:a\", \"pad:left_x+\". Replaces the old bindings."
+            "doc": ""
           }
         },
         {
           "Field": {
             "name": "bind",
             "ty": "((action: string, bindings: string | { string }) -> ()) & ((all: { [string]: string | { string } }) -> ())",
-            "doc": ""
+            "doc": "Actions: names bound to keys (\"space\"), \"mouse:left\", \"pad:a\", \"pad:left_x+\". Replaces the old bindings."
           }
         },
         {
@@ -4708,7 +5513,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": "0..1 (how far a stick or trigger is pressed)"
+            "doc": ""
           }
         },
         {
@@ -4723,7 +5528,7 @@
               }
             ],
             "ret": "number",
-            "doc": "strength(plus) - strength(minus): -1..1"
+            "doc": "0..1 (how far a stick or trigger is pressed)"
           }
         },
         {
@@ -4743,7 +5548,7 @@
               }
             ],
             "ret": "number",
-            "doc": "what was pressed this frame, as a binding (a \"press a key\" menu); nil if nothing"
+            "doc": "strength(plus) - strength(minus): -1..1"
           }
         },
         {
@@ -4752,7 +5557,7 @@
             "generics": "",
             "params": [],
             "ret": "string?",
-            "doc": ""
+            "doc": "what was pressed this frame, as a binding (a \"press a key\" menu); nil if nothing"
           }
         }
       ],
@@ -4985,6 +5790,45 @@
         },
         {
           "Function": {
+            "name": "widgets",
+            "generics": "",
+            "params": [],
+            "ret": "{ TestWidget }",
+            "doc": "the interactive widgets drawn last frame, by the id the game gave them (ui.button\"save\", ...)"
+          }
+        },
+        {
+          "Function": {
+            "name": "widget",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              }
+            ],
+            "ret": "TestWidget",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "click_widget",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "clicks the middle of the widget"
+          }
+        },
+        {
+          "Function": {
             "name": "wait",
             "generics": "",
             "params": [
@@ -5200,7 +6044,7 @@
               }
             ],
             "ret": "()",
-            "doc": "every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once"
+            "doc": ""
           }
         },
         {
@@ -5209,7 +6053,7 @@
             "generics": "",
             "params": [],
             "ret": "{ string }",
-            "doc": "true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)"
+            "doc": "every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once"
           }
         },
         {
@@ -5224,7 +6068,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": ""
+            "doc": "true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)"
           }
         },
         {
@@ -5269,6 +6113,40 @@
             "params": [
               {
                 "name": "s",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "timeout",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "player",
+            "ty": "number",
+            "doc": "multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players"
+          }
+        },
+        {
+          "Field": {
+            "name": "players",
+            "ty": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "sync",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
                 "ty": "string",
                 "optional": false
               },
@@ -5542,7 +6420,7 @@
           "Field": {
             "name": "fallback",
             "ty": "string",
-            "doc": "A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`)."
+            "doc": ""
           }
         },
         {
@@ -5562,7 +6440,7 @@
               }
             ],
             "ret": "()",
-            "doc": ""
+            "doc": "A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`)."
           }
         },
         {
@@ -5591,6 +6469,312 @@
         }
       ],
       "doc": "Texts of the game in several languages."
+    },
+    {
+      "name": "net",
+      "members": [
+        {
+          "Field": {
+            "name": "id",
+            "ty": "number?",
+            "doc": "This side's peer number (the host is 1, clients 2, 3, ...); nil when not connected"
+          }
+        },
+        {
+          "Field": {
+            "name": "is_host",
+            "ty": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "connected",
+            "ty": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "joining",
+            "ty": "boolean",
+            "doc": "A client that sent its hello and waits for the host's answer"
+          }
+        },
+        {
+          "Field": {
+            "name": "reconnecting",
+            "ty": "boolean",
+            "doc": "A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)"
+          }
+        },
+        {
+          "Field": {
+            "name": "tick",
+            "ty": "number?",
+            "doc": "Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected"
+          }
+        },
+        {
+          "Field": {
+            "name": "port",
+            "ty": "number?",
+            "doc": "Port the host listens on (a client: the host's port)"
+          }
+        },
+        {
+          "Function": {
+            "name": "host",
+            "generics": "",
+            "params": [
+              {
+                "name": "options",
+                "ty": "{ port: number?, max_players: number?, public: boolean?, password: string? }?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": "Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused."
+          }
+        },
+        {
+          "Function": {
+            "name": "join",
+            "generics": "",
+            "params": [
+              {
+                "name": "address",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "{ password: string? }?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Starts joining \"host:port\"; net.on(\"join\") runs when welcomed, net.on(\"leave\") with the reason when refused or after 5 s"
+          }
+        },
+        {
+          "Function": {
+            "name": "send",
+            "generics": "",
+            "params": [
+              {
+                "name": "to",
+                "ty": "\"all\" | number",
+                "optional": false
+              },
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "data",
+                "ty": "any",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "{ channel: (\"reliable\" | \"unreliable\" | \"sequenced\")? }?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "\"all\" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB"
+          }
+        },
+        {
+          "Function": {
+            "name": "on",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "handler",
+                "ty": "((peer: number, data: any) -> ())?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "One handler per name: \"join\" (peer), \"leave\" (peer, reason) or a message name (peer, data); nil removes it"
+          }
+        },
+        {
+          "Function": {
+            "name": "peers",
+            "generics": "",
+            "params": [],
+            "ret": "{ number }",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "kick",
+            "generics": "",
+            "params": [
+              {
+                "name": "peer",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "close",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "send_rate",
+            "ty": "number",
+            "doc": "Replication: states per second (1..120, default 20)"
+          }
+        },
+        {
+          "Field": {
+            "name": "bandwidth",
+            "ty": "number",
+            "doc": "Replication: bytes per second per client (default 65536)"
+          }
+        },
+        {
+          "Field": {
+            "name": "interpolation",
+            "ty": "number",
+            "doc": "Replication: seconds clients show objects in the past (0..1, default 0.1)"
+          }
+        },
+        {
+          "Field": {
+            "name": "relevance",
+            "ty": "number?",
+            "doc": "Replication: clients get no states of objects farther than this (metres) from their first owned object; nil = no limit"
+          }
+        },
+        {
+          "Function": {
+            "name": "replicate",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "{ sync: { string }?, owner: number?, validate: ((peer: number, position: vector, rotation: vector) -> boolean)?, always: boolean? }?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step.\nowner: the player who moves it (default 1, the host); validate(peer, position, rotation) may refuse its moves;\nalways: sent whatever the distance (net.relevance)"
+          }
+        },
+        {
+          "Function": {
+            "name": "owner",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "number?",
+            "doc": "The player who moves a replicated object (1 = the host); nil when not replicated"
+          }
+        },
+        {
+          "Function": {
+            "name": "correct",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "Host: the owner jumps to where the host has the object"
+          }
+        },
+        {
+          "Function": {
+            "name": "rpc",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "method",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "",
+                "ty": "...any",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "Calls rpc_<name>(self, peer, ...) of the object's script on the other side (client -> host, host -> every client)"
+          }
+        },
+        {
+          "Function": {
+            "name": "replicated",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "Whether the object is replicated (host: sent; client: received)"
+          }
+        },
+        {
+          "Function": {
+            "name": "stats",
+            "generics": "",
+            "params": [
+              {
+                "name": "peer",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "{ rtt: number, loss: number, bytes_sent: number, bytes_received: number }?",
+            "doc": "Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer"
+          }
+        }
+      ],
+      "doc": "Named messages between a host and its clients (UDP; ADR 0008, 0009). Handlers run at the start of the frame."
     },
     {
       "name": "discord",
@@ -5656,6 +6840,198 @@
       "doc": ""
     },
     {
+      "name": "jobs",
+      "members": [
+        {
+          "Function": {
+            "name": "read_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": "a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text"
+          }
+        },
+        {
+          "Function": {
+            "name": "compute",
+            "generics": "",
+            "params": [
+              {
+                "name": "source",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "input",
+                "ty": "any?",
+                "optional": true
+              }
+            ],
+            "ret": "Loading",
+            "doc": "runs a Luau chunk in a fresh bounded VM; the chunk receives input as ... and returns plain data"
+          }
+        },
+        {
+          "Function": {
+            "name": "fetch",
+            "generics": "",
+            "params": [
+              {
+                "name": "url",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": "UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }"
+          }
+        }
+      ],
+      "doc": "Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time)."
+    },
+    {
+      "name": "storage",
+      "members": [
+        {
+          "Function": {
+            "name": "read_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "write_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "list",
+            "generics": "",
+            "params": [],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "remove",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "dialogs",
+      "members": [
+        {
+          "Function": {
+            "name": "open_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "title",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "save_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "title",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "clipboard",
+      "members": [
+        {
+          "Function": {
+            "name": "get",
+            "generics": "",
+            "params": [],
+            "ret": "string",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "set",
+            "generics": "",
+            "params": [
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected)."
+    },
+    {
       "name": "window",
       "members": [
         {
@@ -5684,6 +7060,56 @@
             "name": "height",
             "ty": "number",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "resize",
+            "generics": "",
+            "params": [
+              {
+                "name": "self",
+                "ty": "any",
+                "optional": false
+              },
+              {
+                "name": "width",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "height",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "request a content size in logical pixels (the window manager may adjust it)"
+          }
+        },
+        {
+          "Function": {
+            "name": "min_size",
+            "generics": "",
+            "params": [
+              {
+                "name": "self",
+                "ty": "any",
+                "optional": false
+              },
+              {
+                "name": "width",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "height",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "platform minimum in logical pixels; omit both dimensions to clear"
           }
         }
       ],
@@ -6068,6 +7494,19 @@
       "params": [],
       "ret": "string",
       "doc": ""
+    },
+    {
+      "name": "asset",
+      "generics": "",
+      "params": [
+        {
+          "name": "id",
+          "ty": "string",
+          "optional": false
+        }
+      ],
+      "ret": "string",
+      "doc": "The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset(\"a0001\"))`.\nRenaming the file keeps the id, so the game does not break. Raises an error for an unknown id."
     },
     {
       "name": "sun",

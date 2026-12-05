@@ -84,7 +84,8 @@ struct RootMotion {
 /// All model instances of the world.
 #[derive(Debug, Default)]
 pub struct Animator {
-    instances: HashMap<ObjectId, Instance>,
+    /// Ordered: instances are updated (and their state machines send their events) in the same order every run.
+    instances: BTreeMap<ObjectId, Instance>,
     /// Deformed mesh copies of destroyed instances, reused by new ones: (model, mesh, prim) -> meshes.
     spare: HashMap<(ModelId, usize, usize), Vec<MeshId>>,
 }
@@ -202,6 +203,9 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
                 };
                 world.set_mesh(target, mesh);
                 world.scene[target].material = material.unwrap_or(p.material);
+                if skinned.is_none() {
+                    world.scene[target].lod.clone_from(&p.lod);
+                }
                 if let Some(skin) = skinned {
                     parts.push(SkinnedPart { object: target, node_object: id, skin, mesh_index: mi, prim: pi, mesh });
                 }
@@ -220,6 +224,36 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
         }
     }
     Some(root)
+}
+
+/// Drops a model that is not needed any more: its meshes, the textures inside it and the copies made for its objects. Refused
+/// while objects of the scene use it. Loading the file again gives a new model.
+pub fn free_model(world: &mut World, id: ModelId) -> Result<(), String> {
+    let model = world.assets.model(id).ok_or("the model was freed already")?;
+    let mut own: std::collections::HashSet<MeshId> = model.mesh_ids().collect();
+    let copies: Vec<MeshId> = {
+        let a = &world.animator;
+        let made = a.instances.values().filter(|i| i.model == id).flat_map(|i| i.parts.iter().map(|p| p.mesh));
+        made.chain(a.spare.iter().filter(|(k, _)| k.0 == id).flat_map(|(_, v)| v.iter().copied())).collect()
+    };
+    own.extend(&copies);
+    let users = world
+        .scene
+        .iter()
+        .filter(|(o, obj)| {
+            obj.mesh.is_some_and(|m| own.contains(&m))
+                || obj.lod.iter().any(|l| own.contains(&l.1))
+                || world.animator.instances.get(o).is_some_and(|i| i.model == id)
+        })
+        .count();
+    if users > 0 {
+        return Err(format!("{users} objects of the scene still use it; destroy them first"));
+    }
+    world.animator.instances.retain(|_, i| i.model != id);
+    world.animator.spare.retain(|k, _| k.0 != id);
+    world.assets.free_copies(copies);
+    world.assets.free_model(id);
+    Ok(())
 }
 
 /// Starts (or cross-fades to) a clip on a model instance.
@@ -275,6 +309,7 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
 
 /// Fades out every clip (the pose stays where it was when weights reach zero... the bind pose shows through).
 pub fn stop(world: &mut World, root: ObjectId, fade: f32) {
+    attach(world, root);
     if let Some(inst) = world.animator.instances.get_mut(&root) {
         inst.machine = None;
         for t in &mut inst.tracks {
@@ -290,6 +325,8 @@ pub fn stop(world: &mut World, root: ObjectId, fade: f32) {
 
 /// Speed multiplier for all clips of an instance (0 freezes the pose).
 pub fn set_speed(world: &mut World, root: ObjectId, speed: f32) {
+    // A model that came from a scene file becomes an instance here too, or the speed would be lost.
+    attach(world, root);
     if let Some(inst) = world.animator.instances.get_mut(&root) {
         inst.speed = speed;
     }
@@ -338,6 +375,14 @@ pub fn update(world: &mut World, dt: f32) {
         let Some(model) = world.assets.model(inst.model) else { continue };
         let speed = inst.speed;
         inst.run_machine(model, dt);
+        // Before this step: does any clip still move the pose? A one-shot that ended at full weight does not, so it is
+        // not posed and skinned again every frame (the step that reaches its end still poses it).
+        let changing = inst.machine.is_some()
+            || inst.tracks.iter().any(|t| {
+                let d = model.clips[t.clip].duration;
+                let ended = if t.speed >= 0.0 { t.time >= d } else { t.time <= 0.0 };
+                t.weight != t.target || (t.speed != 0.0 && (t.looping || !ended))
+            });
         let mut motion = Vec3::ZERO;
         let total: f32 = inst.tracks.iter().map(|t| t.weight).sum();
         for t in &mut inst.tracks {
@@ -365,7 +410,7 @@ pub fn update(world: &mut World, dt: f32) {
             }
         }
         inst.tracks.retain(|t| t.weight > 0.0 || t.target > 0.0);
-        let active = !inst.tracks.is_empty() && speed != 0.0 || !inst.ik.is_empty() || !inst.skinned_once;
+        let active = changing && speed != 0.0 || !inst.ik.is_empty() || !inst.skinned_once;
         let moved = inst.root_motion.map(|rm| {
             let up = up_in_parent(&world.scene, inst, model, root, rm.node);
             let parent = model.nodes[rm.node].parent.map_or(root, |p| inst.nodes[p]);
@@ -428,7 +473,7 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
                                 v.0 -= flat(v.0 - ch.sample(0.0).truncate(), up);
                             }
                         }
-                        Property::Rotation => v.1 = Quat::from_vec4(s).normalize(),
+                        Property::Rotation => v.1 = crate::model::unit_quat(Quat::from_vec4(s)),
                         Property::Scale => v.2 = s.truncate(),
                     }
                 }
@@ -493,6 +538,9 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
             let nrm = normal_transform(&m) * Vec3::from_array(v.normal);
             v.position = pos.truncate().to_array();
             v.normal = nrm.normalize_or(Vec3::Y).to_array();
+            let tangent = glam::Vec4::from_array(v.tangent);
+            let transformed = m.transform_vector3(tangent.truncate()).normalize_or_zero();
+            v.tangent = transformed.extend(tangent.w).to_array();
         }
         jobs.push((p.object, p.mesh, vertices));
     }
@@ -619,7 +667,7 @@ fn ik_bones(ik: &Ik) -> Vec<usize> {
 /// Turns an object by a world-space rotation.
 fn turn(world: &mut World, id: ObjectId, q: Quat) {
     let parent = world.scene.get(id).and_then(|o| o.parent());
-    let parent_rot = parent.map_or(Quat::IDENTITY, |p| world.scene.world_matrix(p).to_scale_rotation_translation().1);
+    let parent_rot = parent.map_or(Quat::IDENTITY, |p| world.scene.world_parts(p).1);
     if let Some(o) = world.scene.get_mut(id) {
         o.transform.rotation = (parent_rot.inverse() * q * parent_rot * o.transform.rotation).normalize();
     }
@@ -654,17 +702,27 @@ pub fn attach(world: &mut World, root: ObjectId) -> bool {
     if world.animator.instances.contains_key(&root) {
         return true;
     }
+    // Every model file the tree has meshes of, the one with the most meshes first: a sword from another file held in
+    // a hand does not decide what the character is.
     let mut stack = vec![root];
-    let mut asset = None;
+    let mut files: Vec<(String, usize)> = Vec::new();
     while let Some(id) = stack.pop() {
         let Some(o) = world.scene.get(id) else { continue };
         if let Some(MeshSource::Asset { asset: path, .. }) = o.mesh.map(|m| world.assets.mesh_source(m)) {
-            asset = Some(path.clone());
-            break;
+            match files.iter_mut().find(|f| f.0 == *path) {
+                Some(f) => f.1 += 1,
+                None => files.push((path.clone(), 1)),
+            }
         }
         stack.extend(world.scene.children(id));
     }
-    let Some(model_id) = asset.and_then(|p| world.assets.load_model(&p).ok()) else { return false };
+    files.sort_by_key(|f| std::cmp::Reverse(f.1));
+    files.into_iter().any(|(path, _)| attach_as(world, root, &path))
+}
+
+/// [`attach`] with the model of one file.
+fn attach_as(world: &mut World, root: ObjectId, path: &str) -> bool {
+    let Ok(model_id) = world.assets.load_model(path) else { return false };
     let Some(model) = world.assets.model(model_id).cloned() else { return false };
     let mut nodes = vec![root; model.nodes.len()];
     let mut found = vec![false; model.nodes.len()];
@@ -807,7 +865,7 @@ fn normal_transform(m: &Mat4) -> glam::Mat3 {
 
 fn nlerp(a: Quat, b: Quat, k: f32) -> Quat {
     let b = if a.dot(b) < 0.0 { -b } else { b };
-    a.lerp(b, k).normalize()
+    crate::model::unit_quat(a.lerp(b, k))
 }
 
 #[cfg(test)]
@@ -827,5 +885,16 @@ mod tests {
         }
         let flat = Mat4::from_scale(Vec3::new(1.0, 0.0, 1.0));
         assert!((normal_transform(&flat) * Vec3::Y).is_finite());
+    }
+
+    #[test]
+    fn instances_are_updated_in_a_fixed_order() {
+        let mut w = World::new();
+        let ids: Vec<ObjectId> = (0..64).map(|_| w.spawn_empty()).collect();
+        for &id in ids.iter().rev() {
+            w.animator.instances.insert(id, Instance::new(ModelId(0)));
+        }
+        // The order of `update` is the order of the ids, whatever the order of spawning the models was.
+        assert_eq!(w.animator.instances.keys().copied().collect::<Vec<_>>(), ids);
     }
 }

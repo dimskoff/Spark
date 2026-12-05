@@ -27,7 +27,7 @@ use crate::app::AppAction;
 use crate::drafts::Drafts;
 use crate::i18n::{self, Lang, t, tf};
 use crate::process::{self, JobKind, Level, editor_line};
-use crate::scene::document::{NewNode, SceneDocument, is_scene_file};
+use crate::scene::document::{DiskChange, NewNode, SceneDocument, is_scene_file};
 use crate::scene::hierarchy::HierarchyPanel;
 use crate::scene::inspector::InspectorPanel;
 use crate::scene::view::SceneView;
@@ -172,6 +172,12 @@ enum Dialog {
     SceneDraft {
         text: String,
     },
+}
+
+/// Whether Escape or a click outside may close the dialog. The draft question must be answered: closed without a choice,
+/// the next edit would overwrite the only copy of the draft.
+fn dismissable(d: &Dialog) -> bool {
+    !matches!(d, Dialog::SceneDraft { .. })
 }
 
 pub struct Workspace {
@@ -587,30 +593,23 @@ impl Workspace {
         }
     }
 
-    /// Files changed on disk (an agent, git, another editor): a scene without edits follows the disk, one with edits
-    /// asks. A changed prefab reloads a clean scene too, because its instances were expanded from the old file.
+    /// Files changed on disk (an agent, git, another editor): see [`SceneDocument::disk_change`].
     fn scene_files_changed(&mut self, changes: &std::collections::HashSet<PathBuf>, toasts: &mut Toasts) {
         let Some(doc) = &mut self.scene else { return };
-        let own = changes.iter().any(|c| c == doc.path());
-        let prefab = changes.iter().any(|c| c != doc.path() && c.extension().is_some_and(|e| e.eq_ignore_ascii_case("prefab")));
-        if !prefab && !(own && doc.changed_on_disk()) {
-            return;
-        }
-        if !doc.is_dirty() {
-            if own && !doc.path().is_file() {
-                return; // removed: the document stays open and can be saved again
-            }
-            match doc.reload() {
+        match doc.disk_change(changes) {
+            DiskChange::Nothing => {}
+            DiskChange::Reload => match doc.reload() {
                 Ok(()) => toasts.info(tf("scene.reloaded", &[("name", &doc.file_name())])),
                 Err(e) => toasts.error(e),
+            },
+            DiskChange::Conflict => {
+                doc.conflict = true;
+                if self.dialog.is_none() {
+                    self.open_dialog(Dialog::SceneConflict);
+                }
             }
-        } else if own {
-            doc.conflict = true;
-            if self.dialog.is_none() {
-                self.open_dialog(Dialog::SceneConflict);
-            }
-        } else {
-            toasts.warning(t("scene.prefab_changed"));
+            DiskChange::PrefabChanged => toasts.warning(t("scene.prefab_changed")),
+            DiskChange::AssetChanged => toasts.warning(t("scene.asset_changed")),
         }
     }
 
@@ -1089,10 +1088,30 @@ impl Workspace {
                             *error = Some(t("dialog.bad_name").into());
                         } else if target == *path {
                             close = true;
-                        } else if target.exists() {
+                        } else if name_taken(path, &target) {
                             *error = Some(tf("dialog.exists", &[("name", &name.trim())]));
                         } else {
-                            match std::fs::rename(&*path, &target) {
+                            let root = &self.project.root;
+                            let rename = (|| {
+                                let old = path.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+                                if let Some(old) = old.filter(|old| path.is_file() && spark_project::assets::kind_of(old).is_some()) {
+                                    let new = target.strip_prefix(root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+                                    let preview = spark_project::assets::rename(root, &old, &new, true)?;
+                                    for (file, _, _, _) in &preview.edits {
+                                        let full = root.join(file);
+                                        let changed = self.docs.get(&full).is_some_and(|doc| doc.is_dirty())
+                                            || self.scene.as_ref().is_some_and(|doc| doc.path() == full && doc.is_dirty());
+                                        if changed {
+                                            return Err(format!("Save changes in '{file}' before renaming this asset."));
+                                        }
+                                    }
+                                    spark_project::assets::rename(root, &old, &new, false)?;
+                                } else {
+                                    std::fs::rename(&*path, &target).map_err(|error| error.to_string())?;
+                                }
+                                Ok(())
+                            })();
+                            match rename {
                                 Ok(()) => {
                                     self.docs.rename(path, &target);
                                     self.assets.rename(path, &target);
@@ -1112,7 +1131,7 @@ impl Workspace {
                                     self.explorer.reveal(&target);
                                     close = true;
                                 }
-                                Err(e) => *error = Some(e.to_string()),
+                                Err(e) => *error = Some(e),
                             }
                         }
                     }
@@ -1288,7 +1307,7 @@ impl Workspace {
                 }
             }
         });
-        if modal.should_close() || close {
+        if (modal.should_close() && self.dialog.as_ref().is_none_or(dismissable)) || close {
             self.dialog = None;
         }
         result
@@ -1439,15 +1458,25 @@ impl Workspace {
                     toasts.error(e);
                 }
             }
-            Action::ForceOpenScene(path) => self.open_scene(&path, toasts),
+            Action::ForceOpenScene(path) => {
+                // The edits of the scene being left were thrown away: its draft goes too.
+                if let Some(doc) = &self.scene {
+                    self.drafts.remove(doc.path());
+                }
+                self.open_scene(&path, toasts)
+            }
             Action::SaveAndOpenScene(path) => {
                 if self.save_scene(toasts) {
                     self.open_scene(&path, toasts);
                 }
             }
             Action::SceneReload => {
-                if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::reload) {
-                    toasts.error(e);
+                if let Some(doc) = &mut self.scene {
+                    // "Reload from disk" throws the edits away: their draft must not come back at the next open.
+                    self.drafts.remove(doc.path());
+                    if let Err(e) = doc.reload() {
+                        toasts.error(e);
+                    }
                 }
             }
             Action::RestoreSceneDraft(text) => {
@@ -1800,7 +1829,7 @@ impl TabViewer for Viewer<'_> {
                     ui.label(RichText::new(t("editor.closed")).color(theme::TEXT_DIM));
                 }
             },
-            Tab::Asset(path) => self.assets.ui(ui, path, self.actions),
+            Tab::Asset(path) => self.assets.ui(ui, self.root, path, self.actions),
             Tab::Console => self.console.ui(ui, self.actions),
             Tab::Problems => self.problems.ui(ui, self.actions),
             Tab::Debug => {
@@ -1938,6 +1967,18 @@ fn create_entry(target: &Path, name: &str, file: bool) -> Result<(), String> {
     }
 }
 
+/// Renaming `from` to `target` would replace another file. A rename that only changes the case of the name (the same
+/// file on Windows and macOS) is not.
+fn name_taken(from: &Path, target: &Path) -> bool {
+    if !target.exists() {
+        return false;
+    }
+    match (std::fs::canonicalize(from), std::fs::canonicalize(target)) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => true,
+    }
+}
+
 /// `p` after `from` was renamed to `to` (unchanged when `p` is not inside `from`).
 fn moved(p: &Path, from: &Path, to: &Path) -> PathBuf {
     match p.strip_prefix(from) {
@@ -1950,6 +1991,20 @@ fn moved(p: &Path, from: &Path, to: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rename_that_only_changes_case_is_allowed() {
+        let dir = std::env::temp_dir().join(format!("spark-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("player.luau"), "").unwrap();
+        std::fs::write(dir.join("enemy.luau"), "").unwrap();
+        assert!(name_taken(&dir.join("player.luau"), &dir.join("enemy.luau")));
+        assert!(!name_taken(&dir.join("player.luau"), &dir.join("boss.luau")));
+        // On a case-insensitive file system it is the same file; elsewhere it does not exist.
+        assert!(!name_taken(&dir.join("player.luau"), &dir.join("Player.luau")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn file_names() {
@@ -1973,7 +2028,7 @@ mod tests {
         std::fs::create_dir_all(root.join("scenes")).unwrap();
         std::fs::write(root.join("game.toml"), "title = \"T\"\nspark = \"0.1\"\n").unwrap();
         std::fs::write(root.join("main.luau"), "-- one\n").unwrap();
-        std::fs::write(root.join("scenes/main.scene"), "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a1\"\nname = \"A\"\n").unwrap();
+        std::fs::write(root.join("scenes/main.scene"), "[scene]\nformat_version = 2\n\n[[node]]\nid = \"a1\"\nname = \"A\"\n").unwrap();
         let project = spark_project::detect(&root).unwrap();
         let root = project.root.clone();
         let (mut settings, mut toasts) = (Settings::default(), Toasts::default());
@@ -2058,7 +2113,7 @@ mod tests {
         edit_both(&mut ws, &root);
         let path = root.join("scenes/main.scene");
         let second = root.join("scenes/two.scene");
-        std::fs::write(&second, "[scene]\nformat_version = 1\n").unwrap();
+        std::fs::write(&second, "[scene]\nformat_version = 2\n").unwrap();
         block(&path);
         ws.handle(Action::SaveAndOpenScene(second.clone()), &mut settings, &mut toasts);
         let doc = ws.scene.as_ref().unwrap();
@@ -2083,6 +2138,8 @@ mod tests {
         assert_eq!(on_disk(&root), before);
         assert_eq!(again.docs.get(&code).unwrap().draft.as_deref(), Some("-- two\n"));
         let Some(Dialog::SceneDraft { text }) = &again.dialog else { panic!("the scene draft is offered") };
+        assert!(!dismissable(again.dialog.as_ref().unwrap()), "the draft question cannot be closed without an answer");
+        assert!(dismissable(&Dialog::SceneConflict));
         let text = text.clone();
         again.handle(Action::RestoreSceneDraft(text), &mut settings, &mut toasts);
         assert!(again.scene.as_ref().unwrap().is_dirty() && again.scene.as_ref().unwrap().node_count() == 2);
@@ -2093,10 +2150,33 @@ mod tests {
     }
 
     #[test]
+    fn thrown_away_scene_edits_leave_no_draft() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("discard");
+        ws.drafts = Drafts::at(Some(root.join("drafts-of-the-test")));
+        let scene = root.join("scenes/main.scene");
+        let second = root.join("scenes/two.scene");
+        std::fs::write(&second, "[scene]\nformat_version = 1\n").unwrap();
+        // "Discard" while switching scenes.
+        edit_both(&mut ws, &root);
+        ws.write_drafts();
+        assert!(ws.drafts.read(&scene).is_some());
+        ws.handle(Action::ForceOpenScene(second.clone()), &mut settings, &mut toasts);
+        assert!(ws.drafts.read(&scene).is_none(), "the discarded edits are not offered again");
+        // "Reload from disk" in a conflict.
+        ws.handle(Action::ForceOpenScene(scene.clone()), &mut settings, &mut toasts);
+        edit_both(&mut ws, &root);
+        ws.write_drafts();
+        assert!(ws.drafts.read(&scene).is_some());
+        ws.handle(Action::SceneReload, &mut settings, &mut toasts);
+        assert!(ws.drafts.read(&scene).is_none() && !ws.scene.as_ref().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn outside_edits_of_the_scene_are_followed_or_asked_about() {
         let (root, mut ws, mut settings, mut toasts) = workspace("outside");
         let path = root.join("scenes/main.scene");
-        let outside = "[scene]\nformat_version = 1\n\n[[node]]\nid = \"b1\"\nname = \"Outside\"\n";
+        let outside = "[scene]\nformat_version = 2\n\n[[node]]\nid = \"b1\"\nname = \"Outside\"\n";
         // Clean: follows the disk.
         std::fs::write(&path, outside).unwrap();
         ws.scene_files_changed(&[path.clone()].into(), &mut toasts);

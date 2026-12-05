@@ -155,6 +155,15 @@ local function check_sound()
     sfx:effects({ lowpass = false })
     expect(not pcall(function() sfx:effects({ echo = 1 } :: any) end), "unknown effect")
     sound.play("physics.luau", { at = vec3(0, 0, 0), occlusion = true, bus = sfx })
+    -- A bus one letter away from one that exists is a typo; other names are new buses.
+    local ok, err = pcall(function() sound.play("physics.luau", { bus = "sxf" }) end)
+    expect(not ok and string.find(tostring(err), "did you mean 'sfx'", 1, true) ~= nil, "bus typo: " .. tostring(err))
+    sound.bus("music")
+    -- Impossible values are errors, not silence or a crash later.
+    expect(not pcall(function() sound.play("physics.luau", { volume = -1 }) end), "negative volume")
+    expect(not pcall(function() sound.play("physics.luau", { pitch = 0 }) end), "zero pitch")
+    expect(not pcall(function() sound.play("physics.luau", { pan = 3 }) end), "pan beyond -1..1")
+    expect(not pcall(function() s:set_volume(0.5, -2) end), "negative fade")
     sound.stop_all()
 end
 
@@ -165,7 +174,20 @@ local function check_layers_queries_and_joints()
     wait_frames(2)
     local from, down = vec3(0, 25, 20), vec3(0, -1, 0)
     expect(raycast(from, down, 100, { layers = "a" }).object == a, "raycast layers")
-    expect(raycast(from, down, 4.6, { layers = { "nobody" } }) == nil, "raycast unknown layer")
+    local ok, err = pcall(function() raycast(from, down, 4.6, { layers = { "aa" } }) end)
+    expect(not ok and string.find(tostring(err), "did you mean 'a'", 1, true) ~= nil, "a query layer no body has is an error: " .. tostring(err))
+    physics.layers_collide("ghosts", "a", false)
+    expect(raycast(from, down, 4.6, { layers = { "ghosts" } }) == nil, "a layer named by layers_collide is known")
+    -- 32 layers at most: the 33rd is refused instead of sharing a bit with another.
+    local many = {}
+    for i = 1, 40 do
+        local ok2 = pcall(function()
+            table.insert(many, spawn(Mesh.cube(), "white", { position = vec3(100 + i, 0, 0), body = { type = "static", layer = "l" .. i } }))
+        end)
+        if not ok2 then break end
+    end
+    expect(#many < 40 and #many >= 28, "the 33rd layer is an error, got " .. #many .. " bodies")
+    for _, o in many do o:destroy() end
     local all = physics.raycast_all(from, down, 10, { sensors = true })
     expect(#all == 2 and all[1].object == a and all[2].object == b, "raycast_all sorted")
     expect(physics.overlap(1, vec3(0, 20, 20))[1] == a, "overlap sphere")
@@ -196,24 +218,31 @@ local function check_layers_queries_and_joints()
     local hinge = physics.joint(frame, door, { type = "hinge", anchor = frame, axis = vec3(0, 1, 0), limits = { -1, 1 }, motor = { speed = 1 } })
     wait(2)
     expect(near(math.abs(door.rotation.y), 1, 0.1), "stops at its limit, " .. door.rotation.y)
+    expect(not pcall(function() hinge:set_motor(1, -5) end), "a negative motor force")
     hinge:set_motor(nil)
     expect(hinge:remove(), "remove")
 
     for _, bad in {
         { type = "glue" }, { wings = 1 }, { type = "ball", motor = { speed = 1 } }, { type = "hinge", limits = { 2, 1 } },
         { type = "rope", length = -1 },
+        -- options of another type are mistakes, not ignored
+        { type = "ball", limits = { -1, 1 } }, { type = "fixed", length = 1 }, { type = "rope", stiffness = 3 },
+        { type = "hinge", motor = { speed = 1, power = 2 } }, { type = "ball", axis = vec3(0, 1, 0) },
     } do
         expect(not pcall(function() physics.joint(frame, door, bad :: any) end), "bad joint")
     end
     expect(not pcall(function() physics.overlap("ball" :: any, vec3(0, 0, 0)) end), "bad shape")
     expect(not pcall(function() raycast(from, down, 1, { layer = "a" } :: any) end), "unknown query option")
+    expect(not pcall(function() raycast(from, down, 0 / 0) end), "NaN as max")
+    expect(not pcall(function() physics.sweep(0.5, from, down, -1) end), "negative max")
+    expect(not pcall(function() pick(from, down, 1, { ignor = a } :: any) end), "unknown pick option")
 end
 
 local function check_nav_and_particles()
     local floor = spawn(Mesh.box(20, 1, 20), "gray", { position = vec3(100, -0.5, 0), body = "static" })
     local wall = spawn(Mesh.box(1, 3, 12), "gray", { position = vec3(100, 1.5, -4), body = "static" })
     local roof = spawn(Mesh.box(4, 0.5, 4), "gray", { position = vec3(106, 3.5, 6), body = "static" })
-    wait_frames(2)
+    -- in the same frame: bodies are there for the grid
     local n = nav.bake({ min = vec3(90, -1, -10), max = vec3(110, 8, 10), cell = 0.5, radius = 0.4 })
     expect(n > 1200 and n < 1700, "walkable places: " .. n)
     local path = nav.path(vec3(95, 0, -5), vec3(105, 0, -5))
@@ -248,6 +277,21 @@ local function check_nav_and_particles()
 end
 
 function start()
+    local at = vec3(100, 2, 0)
+    local origin = vec3(100, 10, 0)
+    local down = vec3(0, -1, 0)
+    local fresh = spawn(Mesh.cube(), "white", { position = at, body = "static" })
+    local hit = raycast(origin, down)
+    expect(hit ~= nil and hit.object == fresh, "raycast sees a new body before the first step")
+    expect(physics.raycast_all(origin, down)[1].object == fresh, "raycast_all sees the new body")
+    expect(physics.overlap(1, at)[1] == fresh, "overlap sees the new body")
+    expect(physics.sweep(0.5, origin, down, 20).object == fresh, "sweep sees the new body")
+    fresh.x += 5
+    expect(raycast(origin, down) == nil, "raycast sees a static body move")
+    fresh.x -= 5
+    expect(raycast(origin, down).object == fresh, "raycast sees a static body return")
+    fresh:destroy()
+    expect(raycast(origin, down) == nil, "raycast drops destroyed bodies immediately")
     check_landing()
     check_velocity_and_impulse()
     check_sensor()

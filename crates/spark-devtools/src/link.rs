@@ -37,7 +37,20 @@ pub struct Link<Out, In> {
     inbox: Receiver<In>,
     alive: Arc<AtomicBool>,
     peer: SocketAddr,
+    /// True while the reader thread runs (read by tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    reading: Arc<AtomicBool>,
     _types: PhantomData<fn(Out) -> In>,
+}
+
+/// Cleared when the reader thread of a link ends (a dropped link must not leave it blocked on a socket the peer keeps
+/// open).
+struct ReaderDone(Arc<AtomicBool>);
+
+impl Drop for ReaderDone {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl<Out, In> Link<Out, In>
@@ -61,6 +74,7 @@ where
         let _ = stream.set_nodelay(true);
         let peer = stream.peer_addr()?;
         let read_half = stream.try_clone()?;
+        read_half.set_read_timeout(Some(Duration::from_millis(250)))?;
         let alive = Arc::new(AtomicBool::new(true));
         let (outbox, out_rx) = mpsc::channel::<Out>();
         let queued = Arc::new(AtomicUsize::new(0));
@@ -77,24 +91,32 @@ where
                     writer_queued.fetch_sub(1, Ordering::SeqCst);
                     if write_line(&mut w, &msg).is_err() {
                         writer_alive.store(false, Ordering::SeqCst);
+                        let _ = w.get_ref().shutdown(std::net::Shutdown::Both);
                         return;
                     }
                     next = out_rx.try_recv().ok();
                 }
                 if w.flush().is_err() {
                     writer_alive.store(false, Ordering::SeqCst);
+                    let _ = w.get_ref().shutdown(std::net::Shutdown::Both);
                     return;
                 }
             }
-            // Our side was dropped: tell the peer we are done.
+            // Our side was dropped (or refused the peer): tell the peer we are done, and close the reading half too,
+            // so the reader thread ends even when the peer keeps its socket open (no thread and socket left behind).
             let _ = w.flush();
-            let _ = w.get_ref().shutdown(std::net::Shutdown::Write);
+            let _ = w.get_ref().shutdown(std::net::Shutdown::Both);
         })?;
 
         let reader_alive = alive.clone();
+        let reading = Arc::new(AtomicBool::new(true));
+        let reader_flag = reading.clone();
         std::thread::Builder::new().name("spark-devtools-read".into()).spawn(move || {
+            let _done = ReaderDone(reader_flag);
             let mut reader = BufReader::new(read_half);
-            while let Some(line) = read_line_limited(&mut reader, MAX_LINE) {
+            let mut partial = Vec::new();
+            let closed = || Arc::strong_count(&reader_alive) == 1 || !reader_alive.load(Ordering::SeqCst);
+            while let Some(line) = read_line_into(&mut reader, MAX_LINE, &mut partial, &closed) {
                 let Ok(line) = line else { break };
                 if line.trim().is_empty() {
                     continue;
@@ -112,7 +134,7 @@ where
             reader_alive.store(false, Ordering::SeqCst);
         })?;
 
-        Ok(Self { outbox, queued, inbox, alive, peer, _types: PhantomData })
+        Ok(Self { outbox, queued, inbox, alive, peer, reading, _types: PhantomData })
     }
 
     /// Queues a message. `false` when the link is closed or the outbox is full (message dropped).
@@ -165,11 +187,32 @@ where
 
 /// One line (without the newline), at most `max` bytes. `None` at end of stream; an `Err` for I/O errors,
 /// invalid UTF-8 and lines that are too long (the connection is dropped then).
+#[cfg(test)]
 fn read_line_limited(r: &mut impl BufRead, max: usize) -> Option<io::Result<String>> {
     let mut buf = Vec::new();
-    match r.take(max as u64 + 1).read_until(b'\n', &mut buf) {
-        Ok(0) => None,
-        Ok(_) => {
+    read_line_into(r, max, &mut buf, &|| false)
+}
+
+/// Reads one line into `buf`, which keeps a partial line across read timeouts; a timeout returns to the loop only to
+/// check `closed` (Windows does not wake a blocked read when the socket is shut down from another thread).
+fn read_line_into(r: &mut impl BufRead, max: usize, buf: &mut Vec<u8>, closed: &dyn Fn() -> bool) -> Option<io::Result<String>> {
+    loop {
+        let room = (max as u64 + 1).saturating_sub(buf.len() as u64);
+        match r.take(room).read_until(b'\n', buf) {
+            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                if closed() {
+                    return None;
+                }
+            }
+            Ok(0) if buf.is_empty() => return None,
+            other => return finish_line(other.map(|_| ()), std::mem::take(buf), max),
+        }
+    }
+}
+
+fn finish_line(read: io::Result<()>, mut buf: Vec<u8>, max: usize) -> Option<io::Result<String>> {
+    match read {
+        Ok(()) => {
             if buf.last() == Some(&b'\n') {
                 buf.pop();
             } else if buf.len() > max {
@@ -405,6 +448,20 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(5), "timed out");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_dropped_link_ends_its_reader_while_the_peer_stays_connected() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (ours, _) = listener.accept().unwrap();
+        let link: Link<GameMessage, EditorCommand> = Link::from_stream(ours).unwrap();
+        let reading = link.reading.clone();
+        assert!(reading.load(Ordering::SeqCst));
+        drop(link);
+        // The peer keeps its socket open and sends nothing: the reader must still end.
+        wait(|| (!reading.load(Ordering::SeqCst)).then_some(()));
+        drop(peer);
     }
 
     #[test]

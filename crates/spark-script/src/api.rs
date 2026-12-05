@@ -13,8 +13,60 @@ use spark_core::{
 use crate::convert::*;
 use crate::types::*;
 
+/// The asset registry of a game (see spark assets).
+const ASSET_REGISTRY: &str = "spark.assets.toml";
+/// True for a stable asset id as `spark assets` writes it (`a0001`).
+pub(crate) fn is_asset_id(s: &str) -> bool {
+    s.len() >= 5 && s.starts_with('a') && s[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The path of the asset with this id in `spark.assets.toml` (an error that names the closest id for a wrong one).
+pub(crate) fn asset_path(w: &mut World, id: &str) -> LuaResult<String> {
+    let full = w.assets.resolve(ASSET_REGISTRY).map_err(|e| rt(format!("asset: {e}")))?;
+    let text = spark_core::vfs::read_string(&full)
+        .map_err(|_| rt(format!("asset(\"{id}\"): this game has no {ASSET_REGISTRY} (create it with `spark assets --update`)")))?;
+    let (mut ids, mut found) = (Vec::new(), None);
+    let mut current: Option<&str> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("id = \"").and_then(|v| v.strip_suffix('"')) {
+            ids.push(v);
+            current = Some(v);
+        } else if let (Some(v), Some(c)) = (line.strip_prefix("path = \"").and_then(|v| v.strip_suffix('"')), current)
+            && c == id
+        {
+            found = Some(v.replace("\\\"", "\"").replace("\\\\", "\\"));
+        }
+    }
+    found.ok_or_else(|| {
+        let near = spark_core::names::closest(id, ids.iter().copied()).map(|n| format!(" (did you mean '{n}'?)")).unwrap_or_default();
+        rt(format!("asset(\"{id}\"): no asset with this id in {ASSET_REGISTRY}{near}; ids look like \"a0001\" (spark assets lists them)"))
+    })
+}
+
 /// Primitive meshes are created once per unique parameter set.
 struct MeshCache(RefCell<HashMap<String, MeshId>>);
+
+/// The same for textures made of colors.
+struct TextureCache(RefCell<HashMap<String, spark_core::TextureId>>);
+
+fn cached_texture(lua: &Lua, key: String, make: impl FnOnce() -> ImageData) -> LuaResult<spark_core::TextureId> {
+    if let Some(id) = lua.app_data_ref::<TextureCache>().and_then(|c| c.0.borrow().get(&key).copied()) {
+        return Ok(id);
+    }
+    let id = with(lua, |w| Ok(w.assets.add_texture(make())))?;
+    if let Some(c) = lua.app_data_ref::<TextureCache>() {
+        c.0.borrow_mut().insert(key, id);
+    }
+    Ok(id)
+}
+
+/// A freed texture is made again by the next call with its colors.
+pub(crate) fn forget_texture(lua: &Lua, id: spark_core::TextureId) {
+    if let Some(c) = lua.app_data_ref::<TextureCache>() {
+        c.0.borrow_mut().retain(|_, t| *t != id);
+    }
+}
 
 /// `Mesh.custom(positions, indices, uvs?, normals?)`.
 type CustomMeshArgs = (Vec<Value>, Vec<u32>, Option<Vec<f32>>, Option<Vec<Value>>);
@@ -218,6 +270,21 @@ fn lerp_values(lua: &Lua, a: &Value, b: &Value, t: f32) -> LuaResult<Value> {
     }
 }
 
+/// A table of properties, not a color (`{ r = 1, g = 0, b = 0 }`, `{ 1, 0, 0 }`).
+fn is_props(t: &Table) -> LuaResult<bool> {
+    let mut any = false;
+    for pair in t.pairs::<Value, Value>() {
+        any = true;
+        let (k, _) = pair?;
+        if let Value::String(s) = &k
+            && !matches!(s.to_string_lossy().as_str(), "r" | "g" | "b" | "a")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(!any)
+}
+
 fn spawn_with(w: &mut World, id: spark_core::ObjectId, props: Option<Table>) -> LuaResult<Obj> {
     if let Err(e) = apply_props(w, id, props) {
         w.scene.destroy(id);
@@ -324,7 +391,8 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
     mesh.set(
         "sphere",
         lua.create_function(|lua, (ONum(r), seg): (ONum, Option<u32>)| {
-            let (r, seg) = (positive(r.unwrap_or(0.5), "Mesh.sphere: radius")?, seg.unwrap_or(24).clamp(3, 256));
+            let (r, seg) =
+                (positive(r.unwrap_or(0.5), "Mesh.sphere: radius")?, whole_in_range(seg.unwrap_or(24), 3, 256, "Mesh.sphere: segments")?);
             cached_mesh(lua, format!("sphere {r} {seg}"), MeshSource::Sphere { radius: r, segments: seg })
         })?,
     )?;
@@ -334,7 +402,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
             let (r, h, seg) = (
                 positive(r.unwrap_or(0.5), "Mesh.cylinder: radius")?,
                 positive(h.unwrap_or(1.0), "Mesh.cylinder: height")?,
-                seg.unwrap_or(24).clamp(3, 256),
+                whole_in_range(seg.unwrap_or(24), 3, 256, "Mesh.cylinder: segments")?,
             );
             cached_mesh(lua, format!("cylinder {r} {h} {seg}"), MeshSource::Cylinder { radius: r, height: h, segments: seg })
         })?,
@@ -402,24 +470,23 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
     let texture = lua.create_table()?;
     texture.set(
         "load",
-        lua.create_function(|lua, path: String| {
-            with(lua, |w| crate::untimed(|| w.assets.load_texture(&path)).map(LuaTexture).map_err(rt))
-        })?,
+        lua.create_function(|lua, path: String| with(lua, |w| crate::pinned_texture(w, &path).map(LuaTexture).map_err(rt)))?,
     )?;
     texture.set(
         "checker",
         lua.create_function(|lua, (a, b, cells, size): (Value, Value, Option<u32>, Option<u32>)| {
             let a = opt_color(&a, Color::WHITE, "Texture.checker")?;
             let b = opt_color(&b, Color::GRAY, "Texture.checker")?;
-            let img = ImageData::checker(size.unwrap_or(64).clamp(2, 4096), cells.unwrap_or(8).max(1), a, b);
-            with(lua, |w| Ok(LuaTexture(w.assets.add_texture(img))))
+            let size = whole_in_range(size.unwrap_or(64), 2, 4096, "Texture.checker: size")?;
+            let cells = whole_in_range(cells.unwrap_or(8), 1, size, "Texture.checker: cells")?;
+            cached_texture(lua, format!("checker {a:?} {b:?} {size} {cells}"), || ImageData::checker(size, cells, a, b)).map(LuaTexture)
         })?,
     )?;
     texture.set(
         "solid",
         lua.create_function(|lua, c: Value| {
-            let img = ImageData::solid(to_color(&c, "Texture.solid")?);
-            with(lua, |w| Ok(LuaTexture(w.assets.add_texture(img))))
+            let c = to_color(&c, "Texture.solid")?;
+            cached_texture(lua, format!("solid {c:?}"), || ImageData::solid(c)).map(LuaTexture)
         })?,
     )?;
     g.set("Texture", texture)?;
@@ -441,7 +508,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
             let tex = match &t {
                 Value::String(s) => {
                     let p = s.to_string_lossy();
-                    with(lua, |w| crate::untimed(|| w.assets.load_texture(&p)).map_err(rt))?
+                    with(lua, |w| crate::pinned_texture(w, &p).map_err(rt))?
                 }
                 Value::UserData(ud) => ud.borrow::<LuaTexture>().map_err(|_| bad())?.0,
                 _ => return Err(bad()),
@@ -454,8 +521,8 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (a, b, ONum(cells)): (Value, Value, ONum)| {
             let a = opt_color(&a, Color::WHITE, "Material.checker")?;
             let b = opt_color(&b, Color::GRAY, "Material.checker")?;
-            let tex = with(lua, |w| Ok(w.assets.add_texture(ImageData::checker(64, 2, a, b))))?;
-            let n = cells.unwrap_or(1.0).max(0.01);
+            let tex = cached_texture(lua, format!("checker {a:?} {b:?} 64 2"), || ImageData::checker(64, 2, a, b))?;
+            let n = positive(cells.unwrap_or(1.0), "Material.checker: cells")?;
             Ok(LuaMaterial(Material::textured(tex).with_tiling(n, n)))
         })?,
     )?;
@@ -504,6 +571,16 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
                 Value::UserData(ud) => ud.borrow::<LuaMesh>().map_err(|_| bad())?.0,
                 _ => return Err(bad()),
             };
+            // `spawn(mesh, { position = ... })`: a table with names that are not those of a color is the properties.
+            let (mat, props) = match (mat, props) {
+                (Value::Table(t), None) if is_props(&t)? => (Value::Nil, Some(t)),
+                (Value::Table(t), Some(_)) if is_props(&t)? => {
+                    return Err(rt(
+                        "spawn: the second argument is the material or color, the third the properties; got two property tables",
+                    ));
+                }
+                other => other,
+            };
             let material = to_material(&mat, "spawn")?;
             with(lua, |w| {
                 let id = w.spawn(mesh, material);
@@ -524,13 +601,13 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set(
         "find_all",
         lua.create_function(|lua, name: String| {
-            with(lua, |w| Ok(w.scene.iter().filter(|(_, o)| o.name == name).map(|(id, _)| Obj(id)).collect::<Vec<_>>()))
+            with(lua, |w| Ok(w.scene.objects().filter(|(_, o)| o.name == name).map(|(id, _)| Obj(id)).collect::<Vec<_>>()))
         })?,
     )?;
     g.set(
         "find_all_tagged",
         lua.create_function(|lua, tag: String| {
-            with(lua, |w| Ok(w.scene.iter().filter(|(_, o)| o.has_tag(&tag)).map(|(id, _)| Obj(id)).collect::<Vec<_>>()))
+            with(lua, |w| Ok(w.scene.objects().filter(|(_, o)| o.has_tag(&tag)).map(|(id, _)| Obj(id)).collect::<Vec<_>>()))
         })?,
     )?;
     g.set(
@@ -547,12 +624,15 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
         "sun",
         lua.create_function(|lua, (dir, c, ONum(intensity)): (Value, Value, ONum)| {
             let dir = to_vec3(&dir, "sun direction")?;
+            // A zero vector has no direction: an error, not a call that quietly keeps the old one.
+            if dir.length_squared() < 1e-12 {
+                return Err(rt("sun: the direction is vec3(0, 0, 0); give where the light shines, e.g. vec3(-1, -2, -1)"));
+            }
+            let intensity = intensity.map(|i| non_negative(i, "sun intensity")).transpose()?;
             let c = if c.is_nil() { None } else { Some(to_color(&c, "sun color")?) };
             with(lua, |w| {
                 let sun = &mut w.scene.sun;
-                if dir != Vec3::ZERO {
-                    sun.direction = dir;
-                }
+                sun.direction = dir;
                 if let Some(c) = c {
                     sun.color = c;
                 }
@@ -588,7 +668,13 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (c, ONum(near), ONum(far)): (Value, ONum, ONum)| {
             let fog = match c {
                 Value::Nil | Value::Boolean(false) => None,
-                _ => Some(Fog { color: to_color(&c, "fog")?, near: near.unwrap_or(10.0), far: far.unwrap_or(60.0) }),
+                _ => {
+                    let (near, far) = (non_negative(near.unwrap_or(10.0), "fog near")?, far.unwrap_or(60.0));
+                    if far <= near {
+                        return Err(rt(format!("fog: far ({far}) must be greater than near ({near})")));
+                    }
+                    Some(Fog { color: to_color(&c, "fog")?, near, far })
+                }
             };
             with(lua, |w| {
                 w.scene.fog = fog;
@@ -607,6 +693,8 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     g.set("dump_scene", lua.create_function(|lua, ()| with(lua, |w| Ok(w.scene.dump())))?)?;
+    // The path of an asset by its stable id in spark.assets.toml: renaming the file does not break the game.
+    g.set("asset", lua.create_function(|lua, id: String| with(lua, |w| asset_path(w, &id)))?)?;
     g.set(
         "quit",
         lua.create_function(|lua, ()| {
@@ -731,11 +819,41 @@ impl mlua::UserData for LuaWindow {
         f.add_field_method_get("width", |lua, _| with(lua, |w| Ok(w.canvas.output_size().0)));
         f.add_field_method_get("height", |lua, _| with(lua, |w| Ok(w.canvas.output_size().1)));
     }
+
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("min_size", |lua, _, (ONum(width), ONum(height)): (ONum, ONum)| {
+            let size = match (width, height) {
+                (None, None) => None,
+                (Some(width), Some(height)) => Some(window_size(width, height, "window:min_size")?),
+                _ => return Err(rt("window:min_size: give both dimensions or omit both to clear the limit")),
+            };
+            with(lua, |w| {
+                w.window.min_size = size;
+                Ok(())
+            })
+        });
+        methods.add_method("resize", |lua, _, (Num(width), Num(height)): (Num, Num)| {
+            let size = window_size(width, height, "window:resize")?;
+            with(lua, |w| {
+                w.window.requested_size = Some(size);
+                Ok(())
+            })
+        });
+    }
+}
+
+fn window_size(width: f32, height: f32, what: &str) -> LuaResult<(u32, u32)> {
+    let valid = |d: f32| (1.0..=65535.0).contains(&d) && d.fract() == 0.0;
+    if !valid(width) || !valid(height) {
+        return Err(rt(format!("{what}: width and height must be integers in 1..65535")));
+    }
+    Ok((width as u32, height as u32))
 }
 
 /// Registers every Spark global in `lua`. `lua` must already have [`Shared`] app data.
 pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     lua.set_app_data(MeshCache(RefCell::new(HashMap::new())));
+    lua.set_app_data(TextureCache(RefCell::default()));
     let g = lua.globals();
     install_math(lua, &g)?;
     install_assets(lua, &g)?;
@@ -749,6 +867,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::model::install(lua, &g)?;
     crate::save::install(lua, &g)?;
     crate::locale::install(lua, &g)?;
+    crate::net::install(lua, &g)?;
     crate::nav::install(lua, &g)?;
     crate::tilemap::install(lua, &g)?;
     crate::scene_api::install(lua, &g)?;
@@ -781,7 +900,10 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
                 sky.cubemap = match &x {
                     Value::Nil | Value::Boolean(false) => None,
                     Value::String(path) => {
-                        Some(crate::untimed(|| w.assets.load_cubemap(&path.to_string_lossy())).map_err(|e| rt(format!("{what}: {e}")))?)
+                        let c =
+                            crate::untimed(|| w.assets.load_cubemap(&path.to_string_lossy())).map_err(|e| rt(format!("{what}: {e}")))?;
+                        w.assets.pin_cubemap(c);
+                        Some(c)
                     }
                     _ => return Err(rt(format!("{what}: expected an image path (a 6:1 strip of +X -X +Y -Y +Z -Z faces)"))),
                 }

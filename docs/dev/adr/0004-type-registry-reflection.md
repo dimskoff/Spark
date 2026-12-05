@@ -1,6 +1,6 @@
 # ADR 0004: an own small reflection crate (`spark-reflect`) with a derive, not `bevy_reflect`
 
-Status: proposed (Stage C). Amends ADR 0001 (see "Relation to ADR 0001"). Roadmap: Stage C; design: `analysis/10-target-architecture.md` 10.1.
+Status: accepted, implemented (Stage C). Amends ADR 0001 (see "Relation to ADR 0001"). Roadmap: Stage C (done).
 
 ## Context
 

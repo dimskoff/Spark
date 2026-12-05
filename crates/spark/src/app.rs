@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use spark_core::branding::{SPARK_URL, Splash, splash_frame};
 use spark_core::{Game, ImageData, VERSION, World, run_frame};
@@ -37,6 +37,7 @@ Spark Engine flags:
   --no-splash           skip the splash even if the game enables it
   --fullscreen          start in borderless fullscreen
   --windowed            start in a window even if the game asks for fullscreen
+  --serve               dedicated server: no window, GPU or sound, real time until quit(); with --port N, --public
   --devtools ADDR       live link to Spark Editor (stats, scene, pause / step / reload); set by the editor
   --licenses            print the third-party license notices and exit
   --help                this text
@@ -78,6 +79,12 @@ pub struct RunArgs {
     pub help: bool,
     /// --licenses: print the third-party notices and exit.
     pub licenses: bool,
+    /// `--serve`: a dedicated server (no window, no GPU, real time; see [`run_server`]).
+    pub serve: bool,
+    /// `--port N` of `--serve`: the port of `net.host`.
+    pub port: Option<u16>,
+    /// `--public` of `--serve`: listen on every address.
+    pub public: bool,
     /// Arguments Spark does not know (e.g. a script path).
     pub rest: Vec<String>,
 }
@@ -146,6 +153,9 @@ impl RunArgs {
                     check_loopback_addr(&v)?;
                     out.devtools = Some(v);
                 }
+                "--serve" => out.serve = true,
+                "--port" => out.port = Some(value("--port")?.parse().map_err(|_| "--port: expected 0 to 65535".to_string())?),
+                "--public" => out.public = true,
                 "--help" | "-h" => out.help = true,
                 "--licenses" => out.licenses = true,
                 // A mistyped flag must not silently open a window (`--headles`): fail with a suggestion.
@@ -170,6 +180,9 @@ fn check_loopback_addr(addr: &str) -> Result<(), String> {
 }
 
 const FLAGS: &[&str] = &[
+    "--serve",
+    "--port",
+    "--public",
     "--headless",
     "--bench",
     "--frames",
@@ -336,7 +349,13 @@ impl App {
         if spark_core::paths::game_name().is_none() {
             spark_core::paths::set_game_name(&self.title);
         }
-        let result = if self.args.headless { run_headless(self, game) } else { run_windowed(self, game) };
+        let result = if self.args.serve {
+            run_server(self, game)
+        } else if self.args.headless {
+            run_headless(self, game)
+        } else {
+            run_windowed(self, game)
+        };
         if let Err(e) = result {
             log::error!("{e}");
             report_fatal(&e.to_string());
@@ -390,8 +409,18 @@ fn install_panic_hook() {
             None => info.payload().downcast_ref::<String>().cloned().unwrap_or_else(|| "unknown panic".into()),
         };
         let at = info.location().map(|l| format!(" ({}:{})", l.file(), l.line())).unwrap_or_default();
-        report_fatal(&format!("internal error: {msg}{at}"));
+        if is_fatal(spark_core::panics::is_caught(), std::thread::current().name()) {
+            report_fatal(&format!("internal error: {msg}{at}"));
+        } else {
+            log::error!("internal error (the game goes on): {msg}{at}");
+        }
     }));
+}
+
+/// Only a panic of the main thread that nobody catches stops the game: a malformed model is turned into an error, and the
+/// game outlives a worker thread (a box there would also block that thread).
+fn is_fatal(caught: bool, thread: Option<&str>) -> bool {
+    !caught && thread == Some("main")
 }
 
 /// Opens a link in the default browser (errors are only logged).
@@ -412,7 +441,11 @@ fn open_url(url: &str) {
 fn new_world(args: &RunArgs) -> World {
     let mut world = World::new();
     world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    if args.serve {
+        world.serve = Some(spark_core::ServeSettings { port: args.port, public: args.public });
+    }
     if !args.headless
+        && !args.serve
         && !args.mute
         && let Some(audio) = spark_audio::KiraBackend::new()
     {
@@ -443,7 +476,7 @@ fn finish(world: &World, renderer: &mut Renderer, args: &RunArgs, always_render:
         println!("{}", world.scene.dump());
     }
     if let Some(path) = &args.dump_scene_json {
-        let json = world.scene.dump_json();
+        let json = world.inspect_json();
         if path.as_os_str() == "-" {
             println!("{json}");
         } else {
@@ -590,7 +623,7 @@ impl Bench {
     fn json(&self, gpu: &spark_render::GpuInfo, stats: spark_render::FrameStats, size: (u32, u32), objects: usize) -> String {
         let skip = (self.update.len() / 10).max(5).min(self.update.len().saturating_sub(1));
         let part = |list: &[f64]| {
-            let mut v = list[skip.min(list.len())..].to_vec();
+            let mut v = list.to_vec();
             v.sort_by(f64::total_cmp);
             let at = |q: f64| v.get(((v.len().saturating_sub(1)) as f64 * q).round() as usize).copied().unwrap_or(0.0);
             format!(r#"{{"p50":{:.3},"p95":{:.3},"max":{:.3}}}"#, at(0.5), at(0.95), at(1.0))
@@ -598,21 +631,93 @@ impl Bench {
         let total: Vec<f64> = (0..self.update.len()).map(|i| self.update[i] + self.record[i] + self.gpu[i]).collect();
         let name: String = gpu.to_string().chars().filter(|c| !matches!(c, '"' | '\\') && !c.is_control()).collect();
         format!(
-            r#"{{"frames":{},"width":{},"height":{},"objects":{objects},"draw_calls":{},"triangles":{},"update_ms":{},"record_ms":{},"gpu_ms":{},"frame_ms":{},"gpu":"{name}"}}"#,
+            r#"{{"frames":{},"width":{},"height":{},"objects":{objects},"draw_calls":{},"triangles":{},"update_ms":{},"record_ms":{},"gpu_ms":{},"frame_ms":{},"all_frame_ms":{},"all_update_ms":{},"total_frames":{},"frames_over_60hz_budget":{},"gpu":"{name}"}}"#,
             self.update.len() - skip,
             size.0,
             size.1,
             stats.draw_calls,
             stats.triangles,
-            part(&self.update),
-            part(&self.record),
-            part(&self.gpu),
+            part(&self.update[skip..]),
+            part(&self.record[skip..]),
+            part(&self.gpu[skip..]),
+            part(&total[skip..]),
             part(&total),
+            part(&self.update),
+            total.len(),
+            total.iter().filter(|&&ms| ms > 1000.0 / 60.0).count(),
         )
     }
 }
 
+/// Ends the process when a `--timeout` run is stuck inside one call (a long `start()`, a frame that never returns),
+/// where the checks between frames cannot see it. Dropped (cancelled) when the run ends normally.
+struct Watchdog(Option<std::sync::mpsc::Sender<()>>);
+
+impl Watchdog {
+    /// The clock starts now: before `start()`, so a slow start counts too.
+    fn start(timeout: Option<f32>) -> Self {
+        let Some(limit) = timeout.filter(|l| l.is_finite() && *l > 0.0) else { return Self(None) };
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        // A little later than the limit: a run that is only slow ends with the normal message between frames.
+        let wait = std::time::Duration::from_secs_f32(limit + 2.0);
+        let spawned = std::thread::Builder::new().name("spark timeout".into()).spawn(move || {
+            if rx.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("error: --timeout: the run took longer than {limit} s and is stuck inside one frame (or start()); stopped");
+                std::process::exit(124);
+            }
+        });
+        Self(spawned.is_ok().then_some(tx))
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// A dedicated server: the game runs in real time without a window, a GPU or sound until it calls `quit()` (or the
+/// process is stopped). Every frame takes `--fixed-dt` (1/60 s by default); a slow frame is not caught up, the next
+/// one simply starts. A script error ends the run with exit code 1 (a supervisor restarts it).
+fn run_server<G: Game>(app: App, mut game: G) -> Result<(), String> {
+    let _watchdog = Watchdog::start(app.args.timeout);
+    let started = Instant::now();
+    let mut world = new_world(&app.args);
+    log::info!("Spark {VERSION} server (no window, no GPU)");
+    game.start(&mut world);
+    let dt = app.args.fixed_dt.unwrap_or(1.0 / 60.0);
+    let frame = Duration::from_secs_f32(dt);
+    let mut next = Instant::now();
+    loop {
+        if let Some(e) = game.error() {
+            return Err(format!("script error: {e}"));
+        }
+        if let Some(limit) = app.args.timeout
+            && started.elapsed().as_secs_f32() > limit
+        {
+            return Err(format!("--timeout: the run took longer than {limit} s (frame {})", world.time.frame));
+        }
+        if app.args.frames.is_some_and(|n| world.time.frame >= n) || world.quit_requested() {
+            break;
+        }
+        run_frame(&mut game, &mut world, dt);
+        next += frame;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else {
+            next = now;
+        }
+    }
+    log::info!("server stopped after {} frames", world.time.frame);
+    Ok(())
+}
+
 fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
+    let _watchdog = Watchdog::start(app.args.timeout);
+    let started = Instant::now();
     let (w, h) = output_size(&app);
     let mut renderer = Renderer::new_headless(w, h)?;
     log::info!("Spark {VERSION} (headless {w}x{h}) | GPU: {}", renderer.info());
@@ -629,7 +734,6 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
         None => Vec::new(),
     };
     let mut next_event = 0;
-    let started = Instant::now();
     let mut bench = Bench::default();
     let shots_base = app.args.screenshot.clone().unwrap_or_else(|| PathBuf::from("frame.png"));
     for _ in 0..app.args.frames.unwrap_or(1) {
@@ -675,15 +779,28 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
     // Always render once so shader / GPU errors show up even without --screenshot.
     finish(&world, &mut renderer, &app.args, true)?;
     if app.args.bench {
-        println!("{}", bench.json(renderer.info(), renderer.last_stats(), (w, h), world.scene.len()));
+        let report = bench.json(renderer.info(), renderer.last_stats(), (w, h), world.scene.len());
+        let (gpu_mesh_bytes, gpu_texture_bytes) = renderer.asset_memory_bytes();
+        let resources = serde_json::json!({
+            "mesh_bytes": world.assets.mesh_bytes(),
+            "texture_bytes": world.assets.texture_bytes(),
+            "gpu_mesh_bytes": gpu_mesh_bytes,
+            "gpu_texture_bytes": gpu_texture_bytes,
+            "assets": world.assets.memory_by_path().into_iter()
+                .map(|(path, bytes)| serde_json::json!({"path": path, "bytes": bytes}))
+                .collect::<Vec<_>>(),
+        });
+        println!("{},\"resources\":{resources}}}", report.trim_end_matches('}'));
     }
     log::info!("headless run done: {} frames, {} objects", world.time.frame, world.scene.len());
     Ok(())
 }
 
 fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
+    let _watchdog = Watchdog::start(app.args.timeout);
     let splash = app.wants_splash().then(Splash::new);
-    let event_loop = EventLoop::new().map_err(|e| format!("cannot start the window system: {e}"))?;
+    let event_loop =
+        EventLoop::<accesskit_winit::Event>::with_user_event().build().map_err(|e| format!("cannot start the window system: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let now = Instant::now();
     let mut world = new_world(&app.args);
@@ -694,9 +811,12 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         splash,
         world,
         window: None,
+        access_proxy: event_loop.create_proxy(),
+        accessibility: None,
         renderer: None,
         applied_fullscreen: false,
         applied_title: None,
+        applied_min_size: None,
         started: false,
         last: now,
         fps_timer: now,
@@ -709,6 +829,7 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         cursor_locked: false,
         pointer: false,
         gamepads: spark_window::Gamepads::new(),
+        clipboard: arboard::Clipboard::new().ok(),
         devtools: None,
         result: Ok(()),
         launched: now,
@@ -726,12 +847,15 @@ struct Runner<G: Game> {
     game: G,
     world: World,
     window: Option<Arc<Window>>,
+    access_proxy: winit::event_loop::EventLoopProxy<accesskit_winit::Event>,
+    accessibility: Option<accesskit_winit::Adapter>,
     renderer: Option<Renderer>,
     /// The startup splash; the game starts when it ends.
     splash: Option<Splash>,
     /// Window state last applied from `world.window`.
     applied_fullscreen: bool,
     applied_title: Option<String>,
+    applied_min_size: Option<(u32, u32)>,
     started: bool,
     last: Instant,
     fps_timer: Instant,
@@ -748,6 +872,7 @@ struct Runner<G: Game> {
     /// Hand cursor shown (over the Spark badge).
     pointer: bool,
     gamepads: spark_window::Gamepads,
+    clipboard: Option<arboard::Clipboard>,
     /// Live link to Spark Editor (`--devtools`).
     devtools: Option<Devtools>,
     result: Result<(), String>,
@@ -755,9 +880,18 @@ struct Runner<G: Game> {
 }
 
 impl<G: Game> Runner<G> {
+    fn update_accessibility(&mut self, initial: bool) {
+        if let Some(adapter) = &mut self.accessibility {
+            let title = self.world.window.title.as_deref().unwrap_or(&self.app.title);
+            adapter.update_if_active(|| crate::accessibility::update(&self.world.ui, title, self.world.canvas.scale(), initial));
+        }
+    }
+
     /// Game logic keeps running while minimized (music, timers, network), nothing is drawn.
     fn tick_minimized(&mut self, event_loop: &ActiveEventLoop) {
         if self.splash.is_some() {
+            // The splash waits for the window, but a CI run must still end.
+            self.check_end(event_loop);
             return;
         }
         let now = Instant::now();
@@ -770,11 +904,12 @@ impl<G: Game> Runner<G> {
         }
         // The editor still hears from a minimized game.
         if let Some(d) = &mut self.devtools {
+            d.refuse_screenshots(self.world.time.frame, "the game window is minimized: nothing is drawn");
             d.end_frame(&mut self.world, spark_render::FrameStats::default(), self.game.error());
         }
-        if self.world.quit_requested() {
-            event_loop.exit();
-        }
+        // A minimized frame counts for `--frames`; the last picture is taken at the renderer's size.
+        self.frames += 1;
+        self.check_end(event_loop);
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
@@ -829,6 +964,22 @@ impl<G: Game> Runner<G> {
             self.applied_title = self.world.window.title.clone();
             window.set_title(self.applied_title.as_deref().unwrap_or(&self.app.title));
         }
+        if self.world.window.min_size != self.applied_min_size {
+            self.applied_min_size = self.world.window.min_size;
+            window.set_min_inner_size(self.applied_min_size.map(|(w, h)| winit::dpi::LogicalSize::new(w, h)));
+        }
+        if let Some((w, h)) = self.world.window.requested_size.take()
+            && let Some(size) = window.request_inner_size(winit::dpi::LogicalSize::new(w, h))
+        {
+            self.resize_renderer(size);
+        }
+    }
+
+    fn resize_renderer(&mut self, size: winit::dpi::PhysicalSize<u32>) {
+        self.minimized = size.width == 0 || size.height == 0;
+        if let Some(renderer) = self.renderer.as_mut().filter(|_| !self.minimized) {
+            renderer.resize(size.width, size.height);
+        }
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -854,13 +1005,38 @@ impl<G: Game> Runner<G> {
             }
             ran_logic = true;
         } else if self.devtools.as_mut().is_none_or(|d| d.begin_frame(&mut self.world)) {
+            if self.world.ui.wants_clipboard_paste(&self.world.input)
+                && let Some(clipboard) = &mut self.clipboard
+            {
+                match clipboard.get_text() {
+                    Ok(text) if text.len() <= 1024 * 1024 => self.world.ui.clipboard = text,
+                    Ok(_) | Err(arboard::Error::ContentNotAvailable) => self.world.ui.clipboard.clear(),
+                    Err(_) => {}
+                }
+            }
             run_frame(&mut self.game, &mut self.world, dt);
+            if let Some(text) = self.world.ui.take_clipboard_write()
+                && let Some(clipboard) = &mut self.clipboard
+                && let Err(error) = clipboard.set_text(text)
+            {
+                log::debug!("system clipboard write failed: {error}");
+            }
+            if let Some(area) = self.world.ui.ime_area
+                && let Some(window) = &self.window
+            {
+                let scale = self.world.canvas.scale();
+                window.set_ime_cursor_area(
+                    winit::dpi::PhysicalPosition::new(area.x * scale, area.y * scale),
+                    winit::dpi::PhysicalSize::new(area.w * scale, area.h * scale),
+                );
+            }
             ran_logic = true;
         }
         // Draw debug overlay on the canvas before rendering (on top of game content). Paused frames keep
         // the previous canvas (it is cleared by run_frame), so the overlay is not drawn twice.
         let (gpu_name, stats) = self.renderer.as_ref().map(|r| (r.info().name.clone(), r.last_stats())).unwrap_or_default();
         if ran_logic {
+            self.update_accessibility(false);
             draw_debug_overlay(&mut self.world, &gpu_name, stats);
         }
         self.apply_cursor_lock();
@@ -871,13 +1047,28 @@ impl<G: Game> Runner<G> {
         let capture = to_file || self.devtools.as_ref().is_some_and(Devtools::wants_screenshot);
         match renderer.render_and_capture_if(&self.world, capture) {
             // Driver reset / GPU removed: rebuild the device once instead of closing the game.
-            Err(e) if renderer.is_device_lost() => match renderer.recover() {
-                Ok(()) => log::warn!("{e}: GPU device recreated"),
-                Err(r) => {
-                    self.fail(event_loop, format!("{e}; recovery failed: {r}"));
+            Err(e) if renderer.is_device_lost() => {
+                // Right after a driver reset the adapter is often not back yet: a few tries, a moment apart.
+                let mut last = String::new();
+                let mut ok = false;
+                for attempt in 0..5 {
+                    match renderer.recover() {
+                        Ok(()) => {
+                            ok = true;
+                            break;
+                        }
+                        Err(r) => {
+                            last = r;
+                            std::thread::sleep(std::time::Duration::from_millis(200 << attempt));
+                        }
+                    }
+                }
+                if !ok {
+                    self.fail(event_loop, format!("{e}; recovery failed after 5 tries: {last}"));
                     return;
                 }
-            },
+                log::warn!("{e}: GPU device recreated");
+            }
             Err(e) => {
                 self.fail(event_loop, e);
                 return;
@@ -910,6 +1101,14 @@ impl<G: Game> Runner<G> {
             }
             Ok(None) => {}
         }
+        if !renderer.presented() {
+            // Occluded or being reconfigured: nothing was shown. The F12 request waits for a drawn frame, the frame
+            // does not count for --frames, and the loop does not spin a core at 100 %.
+            self.screenshot_requested |= to_file;
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            self.check_end(event_loop);
+            return;
+        }
         self.frames += 1;
         self.fps_frames += 1;
         if let Some(d) = &mut self.devtools {
@@ -928,23 +1127,41 @@ impl<G: Game> Runner<G> {
             self.fps_timer = now;
         }
 
-        if let Some(limit) = self.app.args.timeout
-            && self.launched.elapsed().as_secs_f32() > limit
+        self.check_end(event_loop);
+    }
+
+    /// `--timeout`, `--frames` and `quit()`, after every frame: drawn or minimized.
+    fn check_end(&mut self, event_loop: &ActiveEventLoop) {
+        match run_over(&self.app.args, self.frames, self.launched.elapsed().as_secs_f32(), self.world.time.frame) {
+            Some(Err(e)) => self.fail(event_loop, e),
+            Some(Ok(())) => self.finish_run(event_loop),
+            None if self.world.quit_requested() => self.finish_run(event_loop),
+            None => {}
+        }
+    }
+
+    fn finish_run(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(renderer) = self.renderer.as_mut()
+            && let Err(e) = finish(&self.world, renderer, &self.app.args, false)
         {
-            self.fail(event_loop, format!("--timeout: the run took longer than {limit} s (frame {})", self.world.time.frame));
-            return;
+            self.result = Err(e);
         }
-        let done = self.app.args.frames.is_some_and(|n| self.frames >= n);
-        if done || self.world.quit_requested() {
-            if let Err(e) = finish(&self.world, renderer, &self.app.args, false) {
-                self.result = Err(e);
-            }
-            event_loop.exit();
-        }
+        event_loop.exit();
     }
 }
 
-impl<G: Game> ApplicationHandler for Runner<G> {
+/// Whether a windowed run is over after `frames` frames and `elapsed` seconds: `Some(Err)` past `--timeout`, `Some(Ok)` after
+/// `--frames`.
+fn run_over(args: &RunArgs, frames: u64, elapsed: f32, frame: u64) -> Option<Result<(), String>> {
+    if let Some(limit) = args.timeout
+        && elapsed > limit
+    {
+        return Some(Err(format!("--timeout: the run took longer than {limit} s (frame {frame})")));
+    }
+    args.frames.is_some_and(|n| frames >= n).then_some(Ok(()))
+}
+
+impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -955,6 +1172,7 @@ impl<G: Game> ApplicationHandler for Runner<G> {
         self.applied_fullscreen = fullscreen;
         let attributes = Window::default_attributes()
             .with_title(self.app.title.clone())
+            .with_visible(false)
             // Logical size: the same window size on 100 % and 200 % (HiDPI / Retina) displays.
             .with_inner_size(winit::dpi::LogicalSize::new(w, h))
             .with_window_icon(icon)
@@ -963,6 +1181,8 @@ impl<G: Game> ApplicationHandler for Runner<G> {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("cannot create a window: {e}")),
         };
+        self.accessibility = Some(accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, self.access_proxy.clone()));
+        window.set_visible(true);
         let size = window.inner_size();
         let vsync = self.app.vsync && !self.app.args.no_vsync;
         match Renderer::new_windowed(window.clone(), size.width.max(1), size.height.max(1), vsync) {
@@ -991,6 +1211,9 @@ impl<G: Game> ApplicationHandler for Runner<G> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let (Some(adapter), Some(window)) = (&mut self.accessibility, &self.window) {
+            adapter.process_event(window, &event);
+        }
         if let WindowEvent::KeyboardInput { event: key, .. } = &event {
             if key.state.is_pressed() && !key.repeat && key.physical_key == PhysicalKey::Code(KeyCode::F12) {
                 self.screenshot_requested = true;
@@ -1020,13 +1243,34 @@ impl<G: Game> ApplicationHandler for Runner<G> {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                self.minimized = size.width == 0 || size.height == 0;
-                if let Some(r) = self.renderer.as_mut().filter(|_| !self.minimized) {
-                    r.resize(size.width, size.height);
-                }
-            }
+            WindowEvent::Resized(size) => self.resize_renderer(size),
             WindowEvent::RedrawRequested => self.frame(event_loop),
+            _ => {}
+        }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, event: accesskit_winit::Event) {
+        let Some(window) = &self.window else { return };
+        if window.id() != event.window_id {
+            return;
+        }
+        match event.window_event {
+            accesskit_winit::WindowEvent::InitialTreeRequested => self.update_accessibility(true),
+            accesskit_winit::WindowEvent::ActionRequested(request) if request.target_tree == accesskit::TreeId::ROOT => {
+                let id = request.target_node.0;
+                match (request.action, request.data) {
+                    (accesskit::Action::Focus, _) => self.world.ui.semantic_focus(id, false),
+                    (accesskit::Action::Click, _) => self.world.ui.semantic_focus(id, true),
+                    (accesskit::Action::SetValue, Some(accesskit::ActionData::NumericValue(value))) => {
+                        self.world.ui.semantic_set_number(id, value as f32);
+                    }
+                    (accesskit::Action::SetValue, Some(accesskit::ActionData::Value(text))) => {
+                        self.world.ui.semantic_set_text(id, text.into());
+                    }
+                    _ => {}
+                }
+                window.request_redraw();
+            }
             _ => {}
         }
     }
@@ -1069,6 +1313,24 @@ impl<G: Game> ApplicationHandler for Runner<G> {
 #[cfg(test)]
 mod input_script_tests {
     use super::*;
+
+    #[test]
+    fn only_an_uncaught_panic_of_the_main_thread_is_fatal() {
+        assert!(is_fatal(false, Some("main")));
+        assert!(!is_fatal(true, Some("main")), "a malformed model is an error, not a crash");
+        assert!(!is_fatal(false, Some("spark-devtools-read")));
+        assert!(!is_fatal(false, None));
+    }
+
+    #[test]
+    fn a_run_ends_by_frames_or_timeout() {
+        let args = |a: &[&str]| RunArgs::parse(a.iter().map(|s| s.to_string())).unwrap();
+        let a = args(&["--frames", "3", "--timeout", "2"]);
+        assert_eq!(run_over(&a, 2, 0.5, 2), None);
+        assert_eq!(run_over(&a, 3, 0.5, 3), Some(Ok(())));
+        assert!(run_over(&a, 1, 2.5, 1).unwrap().unwrap_err().contains("--timeout"));
+        assert_eq!(run_over(&args(&[]), 1_000_000, 1e6, 0), None);
+    }
 
     #[test]
     fn mistyped_flags_are_errors_with_a_suggestion() {

@@ -91,6 +91,8 @@ pub struct Renderer {
     pub(crate) post_targets: Vec<PostTarget>,
     pub(crate) pass_buffers: Vec<wgpu::Buffer>,
     pub(crate) taa: Option<TaaHistory>,
+    /// Draws the mip chains of uploaded textures (see `mips.rs`).
+    pub(crate) mip_gen: crate::mips::MipGen,
 
     pub(crate) canvas_buffer: wgpu::Buffer,
     pub(crate) canvas_bind_group: wgpu::BindGroup,
@@ -125,6 +127,8 @@ pub struct Renderer {
     pub(crate) assets_generation: u64,
     /// `Assets::mesh_edits` already applied.
     pub(crate) mesh_edits: u64,
+    /// `Assets::texture_edits` already applied.
+    pub(crate) texture_edits: u64,
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) order: Vec<u32>,
     pub(crate) batches: Vec<Batch3>,
@@ -140,8 +144,28 @@ pub struct Renderer {
     /// (frame number, view_proj) of the last drawn frame and the view_proj before it (motion blur).
     pub(crate) camera_history: Option<(u64, Mat4)>,
     pub(crate) prev_view_proj: Mat4,
+    /// `World::level().generation` the shadow slots and the temporal history belong to.
+    pub(crate) seen_level: u64,
+    /// Position and direction of the camera last drawn (camera cuts).
+    pub(crate) last_camera: Option<(spark_core::Vec3, spark_core::Vec3)>,
     /// Numbers about the last frame drawn by [`Renderer::render`] (shown by the debug overlay).
     pub(crate) last_stats: FrameStats,
+    /// The last `render*` call presented a frame (see [`Renderer::presented`]).
+    pub(crate) presented: bool,
+}
+
+/// The device-lost flag of a device that is shared with someone else: made, and the callbacks installed, once per
+/// device. Devices that are dropped leave the list when nothing else holds their flag.
+fn shared_lost_flag(device: &wgpu::Device) -> Arc<AtomicBool> {
+    static SHARED: std::sync::Mutex<Vec<(wgpu::Device, std::sync::Weak<AtomicBool>)>> = std::sync::Mutex::new(Vec::new());
+    let mut list = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|(_, f)| f.strong_count() > 0);
+    if let Some(flag) = list.iter().find(|(d, _)| d == device).and_then(|(_, f)| f.upgrade()) {
+        return flag;
+    }
+    let flag = crate::init::watch_device(device);
+    list.push((device.clone(), Arc::downgrade(&flag)));
+    flag
 }
 
 impl Renderer {
@@ -199,7 +223,10 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Self {
-        Self::build(instance, adapter, device, queue, width.max(1), height.max(1))
+        // A device has one error and one device-lost callback: every renderer on it shares the flag of the first one,
+        // so all of them (not only the last made) know when the device is gone.
+        let lost = shared_lost_flag(&device);
+        Self::build_with(instance, adapter, device, queue, width.max(1), height.max(1), Some(lost))
     }
 
     /// The GPU device (shared with the caller when built by [`Self::from_device`]).
@@ -253,6 +280,12 @@ impl Renderer {
         self.uploads
     }
 
+    /// The last `render*` call put a frame on the window. False when the window was occluded, minimized or its surface
+    /// had to be reconfigured: nothing was drawn, and a frame or screenshot that was asked for did not happen.
+    pub fn presented(&self) -> bool {
+        self.presented
+    }
+
     /// Whether the GPU device was lost (driver crash, TDR, etc.).
     pub fn is_device_lost(&self) -> bool {
         self.device_lost.load(std::sync::atomic::Ordering::SeqCst)
@@ -262,6 +295,14 @@ impl Renderer {
     /// reconfigured). Assets are re-uploaded on the next frame.
     pub fn recover(&mut self) -> Result<(), String> {
         log::info!("attempting GPU device recovery...");
+        // Nothing is taken out of the renderer before the new device exists: a failed attempt (the adapter is often not
+        // back yet right after a driver reset) leaves it as it was, still lost, so it can be tried again.
+        let (adapter, device, queue) = {
+            let surface = self.surface.as_ref().map(|s| &s.surface);
+            let adapter = request_adapter(&self.instance, surface)?;
+            let (device, queue) = request_device(&adapter)?;
+            (adapter, device, queue)
+        };
         self.device_lost.store(false, std::sync::atomic::Ordering::SeqCst);
 
         let surface = self.surface.take();
@@ -272,9 +313,6 @@ impl Renderer {
         // Move the instance out (replace with a dummy that will be discarded on overwrite).
         let dummy = wgpu::Instance::new(with_backend_env(wgpu::InstanceDescriptor::new_without_display_handle_from_env()));
         let instance = std::mem::replace(&mut self.instance, dummy);
-
-        let adapter = request_adapter(&instance, surface.as_ref().map(|s| &s.surface))?;
-        let (device, queue) = request_device(&adapter)?;
 
         let mut new = Self::build(instance, &adapter, device, queue, width, height);
         new.surface = surface;
@@ -312,6 +350,7 @@ impl Renderer {
             return Err("render(): this renderer is headless, use screenshot()".into());
         };
         let view_format = state.view_format;
+        self.presented = false;
         let frame = match state.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
@@ -340,6 +379,7 @@ impl Renderer {
         if !capture {
             self.queue.submit([encoder.finish()]);
             self.queue.present(frame);
+            self.presented = true;
             return Ok((stats, None));
         }
         self.ensure_capture();
@@ -350,6 +390,7 @@ impl Renderer {
         self.capture = Some(target);
         let image = self.read_capture(encoder);
         self.queue.present(frame);
+        self.presented = true;
         Ok((stats, Some(image?)))
     }
 

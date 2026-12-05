@@ -6,6 +6,9 @@ use spark_core::{Color, Light, LightKind, ObjectId};
 use crate::convert::*;
 use crate::types::{Obj, apply_props};
 
+/// Smallest light range, as declared in the registry.
+const MIN_RANGE: f32 = 0.01;
+
 const LIGHT_KEYS: &str = "type, color, intensity, range, angle, softness, shadows";
 
 fn default_light(kind: &str, what: &str) -> LuaResult<Light> {
@@ -31,8 +34,14 @@ pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> Lu
             *l = fresh;
         }
         "color" => l.color = to_color(v, &w)?,
-        "intensity" => l.intensity = to_num(v, &w)?.max(0.0),
-        "range" => l.range = to_num(v, &w)?.max(0.01),
+        "intensity" => l.intensity = non_negative(to_num(v, &w)?, &w)?,
+        "range" => {
+            let r = positive(to_num(v, &w)?, &w)?;
+            if r < MIN_RANGE {
+                return Err(rt(format!("{w}: must be {MIN_RANGE} or more (metres), got {r}")));
+            }
+            l.range = r;
+        }
         "shadows" => l.shadows = to_bool(v, &w)?,
         "angle" | "softness" => {
             let n = to_num(v, &w)?;
@@ -40,9 +49,10 @@ pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> Lu
                 return Err(rt(format!("{w}: only spot lights have '{k}' (set type = \"spot\")")));
             };
             if k == "angle" {
-                *angle = n.clamp(1.0, 179.0).to_radians();
+                // Degrees, like camera.fov (the cone a designer sees); radians given by mistake are below 1.
+                *angle = in_range(n, 1.0, 179.0, &w, " degrees (the full cone of the spot)")?.to_radians();
             } else {
-                *softness = n.clamp(0.0, 1.0);
+                *softness = in_range(n, 0.0, 1.0, &w, "")?;
             }
         }
         _ => return Err(rt(format!("{what}: unknown field '{k}' (allowed: {LIGHT_KEYS})"))),

@@ -7,7 +7,7 @@
 //! `--loose`: the old layout - the exe plus the game files in a folder (easy to mod).
 //! `--app` (macOS): also wraps the executable in `<Name>.app` (Info.plist) so Finder starts it with a double-click.
 //!
-//! Archive: `.zip` on Windows / macOS (bsdtar), `.tar.gz` on Linux (keeps the executable bit).
+//! Archive: `.zip` on Windows / macOS, `.tar.gz` on Linux. Entries use fixed timestamps and stable ordering.
 
 use std::path::{Path, PathBuf};
 
@@ -103,8 +103,22 @@ struct Stage {
     dir: PathBuf,
 }
 
+/// Build folders left by earlier builds: on Windows the old exe of a running game can be moved into the stage but not
+/// deleted, so the stage stays. Removed once they are older than `age` (a build running now is younger); a folder whose
+/// exe is still running is skipped and tried again next time.
+fn remove_stale_stages(out_root: &Path, age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(out_root) else { return };
+    for e in entries.flatten() {
+        let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|d| d >= age);
+        if old && e.file_name().to_string_lossy().starts_with(".spark-build-") && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 impl Stage {
     fn new(out_root: &Path) -> Result<Self, String> {
+        remove_stale_stages(out_root, std::time::Duration::from_secs(3600));
         for n in 0..1000u32 {
             let dir = out_root.join(format!(".spark-build-{}-{n}", std::process::id()));
             match std::fs::create_dir(&dir) {
@@ -289,6 +303,14 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut links = Vec::new();
     // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
     collect(&dir, &dir, &m, &out_real, &mut files, &mut links)?;
+    let shipped: std::collections::BTreeSet<_> = files.iter().filter(|path| !path.starts_with("spark-import")).cloned().collect();
+    files.retain(|path| {
+        let Ok(cache) = path.strip_prefix("spark-import") else { return true };
+        match cache.extension().and_then(|ext| ext.to_str()) {
+            Some("sptex" | "spmdl") => shipped.contains(&cache.with_extension("")),
+            _ => true,
+        }
+    });
     for l in &links {
         log.warn(format!("'{}' is a symbolic link; links are not followed and it is NOT in the build", l.display()));
     }
@@ -313,8 +335,19 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     } else {
         let mut pack = PackWriter::new();
         for rel in &files {
-            let bytes = std::fs::read(dir.join(rel)).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?;
-            pack.add(&rel.to_string_lossy().replace('\\', "/"), &bytes);
+            let full = dir.join(rel);
+            // A file the game could never read is refused before it is read into memory.
+            let len = std::fs::metadata(&full).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?.len();
+            if len > engine::vfs::MAX_FILE_BYTES {
+                return Err(format!(
+                    "'{}' is {} MiB; a game reads at most {} MiB per file",
+                    rel.display(),
+                    len >> 20,
+                    engine::vfs::MAX_FILE_BYTES >> 20
+                ));
+            }
+            let bytes = std::fs::read(&full).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?;
+            pack.add(&rel.to_string_lossy().replace('\\', "/"), &bytes)?;
         }
         let (count, raw_bytes) = (pack.count(), pack.raw_bytes);
         let base = exe.len();
@@ -334,30 +367,13 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         make_app_bundle(&stage.dir, &name, Path::new(&first), &title, loose, icon.as_ref())?;
     }
 
-    // Browsers and chats often block a bare executable download, an archive passes.
-    // Windows 10+ and macOS ship bsdtar, which writes zip files. GNU tar (Linux) can't: .tar.gz there
-    // (it also keeps the executable bit, which zip files extracted by many tools lose).
     if zip {
-        let mut cmd = std::process::Command::new("tar");
-        if linux {
-            cmd.arg("-czf");
-        } else {
-            cmd.arg("-a").arg("-c").arg("-f");
-        }
-        // `--`: a game / file name starting with '-' must never be read as a tar option
-        cmd.arg(&archive).arg("--").arg(&main);
+        let mut entries = vec![main.as_str()];
         if !loose {
-            // The loose layout already has the notice inside its folder.
-            cmd.arg(NOTICE_FILE);
+            entries.push(NOTICE_FILE);
         }
-        let status = cmd.current_dir(&stage.dir).status();
-        if !status.as_ref().is_ok_and(|s| s.success()) || !stage.dir.join(&archive).is_file() {
-            let why = match status {
-                Ok(s) => format!("tar failed ({s})"),
-                Err(e) => format!("cannot start tar: {e}"),
-            };
-            return Err(format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"));
-        }
+        crate::archive::write(&stage.dir, &archive, &entries, linux)
+            .map_err(|why| format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"))?;
     }
 
     stage.publish(&out_real, &names)?;
@@ -553,6 +569,21 @@ fn set_gui_subsystem(exe: &mut [u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_build_folders_are_removed_new_ones_and_others_kept() {
+        let out = std::env::temp_dir().join(format!("spark-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(out.join(".spark-build-1-0")).unwrap();
+        std::fs::write(out.join(".spark-build-1-0/old.exe"), "x").unwrap();
+        std::fs::create_dir_all(out.join("mygame")).unwrap();
+        remove_stale_stages(&out, std::time::Duration::from_secs(3600));
+        assert!(out.join(".spark-build-1-0").is_dir(), "a young stage may belong to a build running now");
+        remove_stale_stages(&out, std::time::Duration::ZERO);
+        assert!(!out.join(".spark-build-1-0").exists());
+        assert!(out.join("mygame").is_dir());
+        let _ = std::fs::remove_dir_all(&out);
+    }
 
     #[test]
     fn names_and_skips() {

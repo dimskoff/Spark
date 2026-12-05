@@ -779,8 +779,8 @@ impl World {
         if d.source == MeshSource::RuntimeOnly {
             return Err(CommandError::Invalid("a runtime-only mesh (made by code) cannot be rebuilt: it has no recipe".into()));
         }
-        if let Some(i) = (0..self.assets.mesh_count()).find(|&i| self.assets.mesh_source(MeshId(i as u32)) == &d.source) {
-            return Ok(MeshId(i as u32));
+        if let Some(id) = self.assets.mesh_with_source(&d.source) {
+            return Ok(id);
         }
         self.assets.add_mesh_from(&d.source).map_err(CommandError::Invalid)
     }

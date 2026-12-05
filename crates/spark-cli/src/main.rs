@@ -16,16 +16,21 @@
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
 mod api_cmd;
+mod archive;
+mod assets_cmd;
 mod check;
 mod dist;
 mod doctor;
 mod editor;
 #[allow(unsafe_code)] // the only unsafe code of this crate: Win32 resource calls (see icon.rs)
 mod icon;
+mod import_cmd;
 mod mcp;
 mod mcp_scene;
 mod migrate;
+mod names_check;
 mod new;
+mod packages;
 mod test;
 mod update;
 mod util;
@@ -47,7 +52,7 @@ const USAGE: &str = "Usage:
   spark path/to/game [flags]              run a game (folder with main.luau, or the .luau file)
   spark editor [path/to/game]             open Spark Editor (the game, or the welcome screen)
   spark new path/to/game                  create a new game with the recommended layout
-    [--template 3d|2d|empty|scene]        3d (default): small 3D game in code, 2d: draw.* game, empty: only the skeleton,
+    [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   3d (default): small 3D game in code, 2d: draw.* game, empty: only the skeleton,
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
   spark check path/to/game [--frames N]   find script errors without a window or GPU (default 60 frames)
@@ -62,7 +67,15 @@ const USAGE: &str = "Usage:
   spark bench path/to/game                frame times over many frames, p50 / p95 / max [--frames N] [--size WxH] [--json]
   spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
+  spark assets [path/to/game]             asset ids, SHA-256, who uses what, broken references [--update] [--check] [--json]
+  spark import [path/to/game]             offline texture and glTF preparation [--bc3] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
+                [--check]                 write nothing; exit 1 when a file needs migration   [--json]
+  spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
+  spark add <name> --path DIR | --git URL add a package (shared Luau code) to packages/; require(\"@pkg/<name>\")
+  spark remove <name>                     remove a package
+  spark install [--locked]                vendor the packages of game.toml again (git ones at the commit of spark.lock)
+  spark packages [--json]                 list the packages and whether they match spark.lock
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark mcp                               Model Context Protocol server on stdio (for AI agents)
   spark licenses                          print the third-party license notices (also shipped as THIRD_PARTY_LICENSES.txt with every build)
@@ -84,6 +97,11 @@ fn main() {
     match raw.first().map(String::as_str) {
         Some("--help" | "-h" | "help") => {
             println!("{USAGE}\n\n{HELP}");
+            return;
+        }
+        Some(cmd @ ("new" | "docs" | "api" | "migrate" | "update")) if rest.iter().any(|a| a == "--help" || a == "-h") => {
+            // Their usage is a block of the overview: the line of the command and the indented lines after it.
+            println!("{}", command_help(cmd));
             return;
         }
         Some("build") if rest.iter().any(|a| a == "--json") => {
@@ -112,6 +130,13 @@ fn main() {
             return;
         }
         Some("migrate") => std::process::exit(migrate::run(rest)),
+        Some("assets") => std::process::exit(assets_cmd::run(rest)),
+        Some("import") => std::process::exit(import_cmd::run(rest)),
+        Some("serve") => std::process::exit(serve(&rest)),
+        Some("add") => std::process::exit(packages::add(rest)),
+        Some("remove") => std::process::exit(packages::remove(rest)),
+        Some("install") => std::process::exit(packages::install(rest)),
+        Some("packages") => std::process::exit(packages::list(rest)),
         Some("mcp") => std::process::exit(mcp::run(rest)),
         Some("screenshot") => std::process::exit(visual::screenshot(rest)),
         Some("inspect") => std::process::exit(visual::inspect(rest)),
@@ -147,6 +172,50 @@ fn main() {
     let dir = path.canonicalize().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let path = dir.join(path.file_name().unwrap_or_default());
     run(app, path, dir, false);
+}
+
+/// The part of the overview that describes one command: its line and the indented continuation lines.
+fn command_help(cmd: &str) -> String {
+    let overview = format!("{USAGE}\n\n{HELP}");
+    let head = format!("  spark {cmd}");
+    let mut out: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for line in overview.lines() {
+        if line.starts_with(&head) && line[head.len()..].chars().next().is_none_or(|c| c == ' ') {
+            inside = true;
+            out.push(line.trim_start());
+        } else if inside && line.starts_with("                ") {
+            out.push(line);
+        } else {
+            inside = false;
+        }
+    }
+    if out.is_empty() { format!("usage: spark {cmd} ... (see `spark --help`)") } else { out.join("\n") }
+}
+
+/// `spark serve path/to/game [--port N] [--public] [flags]`: the game as a dedicated server (no window, GPU or sound;
+/// see `--serve` of the runner). Runs this executable again with `--serve`, its output passed through.
+fn serve(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "usage: spark serve path/to/game [--port N] [--public] [--fixed-dt S] [--timeout S]\n\
+                  Runs the game without a window until it calls quit(); net.host listens on --port (and on every address with --public)."
+        );
+        return util::EXIT_OK;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("spark serve: cannot find the spark executable");
+        return util::EXIT_USAGE;
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args).arg("--serve");
+    match cmd.status() {
+        Ok(s) => s.code().unwrap_or(util::EXIT_FAILED),
+        Err(e) => {
+            eprintln!("spark serve: {e}");
+            util::EXIT_USAGE
+        }
+    }
 }
 
 /// Runs the game packed in this executable (no hot reload: the files can't change).
@@ -195,7 +264,25 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
             .strict(headless)
             .hot_reload(!headless && !packed)
             .save_path(save)
+            .application_services(!headless, manifest.http_hosts)
+            .asset_memory_limit(manifest.asset_memory_limit_kib.map(|kib| kib * 1024))
             .seed(seed)
             .log_dir(engine::paths::log_dir(&game_name)),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `--help` of a command prints its own block of the overview (and exits 0), not an "unknown flag" error.
+    #[test]
+    fn every_command_has_its_own_help() {
+        for cmd in ["new", "docs", "api", "migrate", "update"] {
+            let help = command_help(cmd);
+            assert!(help.starts_with(&format!("spark {cmd}")), "{cmd}: {help}");
+        }
+        assert!(command_help("migrate").contains("--check"), "continuation lines belong to the command");
+        assert!(!command_help("new").contains("spark docs"), "the next command does not leak in");
+    }
 }

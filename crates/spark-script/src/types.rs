@@ -172,6 +172,10 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 let t = to_normal_map(w, &v, &what)?;
                 w.scene.get_mut(id).ok_or_else(dead)?.material.emissive_map = t;
             }
+            "body" => {
+                let body = crate::physics::to_body(&v, &what)?;
+                crate::physics::place_body(w, id, Some(body), &what)?;
+            }
             _ => {
                 let o = w.scene.get_mut(id).ok_or_else(dead)?;
                 // name, position, rotation, scale, visible and the material fields: the registry accessors.
@@ -182,7 +186,6 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 match k.as_str() {
                     "shader" => o.material.shader = crate::shader::to_shader(&v, &what)?,
                     "lod" => o.lod = to_lod(&v, &what)?,
-                    "body" => o.body = Some(crate::physics::to_body(&v, &what)?),
                     "light" => o.light = Some(crate::light::to_light(&v, &what)?),
                     _ => return Err(unknown_property(&k)),
                 }
@@ -406,7 +409,10 @@ impl UserData for Obj {
             let p = to_parent(&v, "set_parent")?;
             with(lua, |w| set_parent(w, this.0, p))
         });
-        m.add_method("children", |lua, this, ()| with(lua, |w| Ok(w.scene.children(this.0).into_iter().map(Obj).collect::<Vec<_>>())));
+        m.add_method("children", |lua, this, ()| {
+            must_exist(lua, this.0)?;
+            with(lua, |w| Ok(w.scene.children(this.0).into_iter().map(Obj).collect::<Vec<_>>()))
+        });
         m.add_method("world_position", |lua, this, ()| read(lua, this.0, |w, _| vv(w.scene.world_position(this.0))));
         m.add_method("forward", |lua, this, ()| read(lua, this.0, |_, o| vv(o.forward())));
         m.add_method("right", |lua, this, ()| read(lua, this.0, |_, o| vv(o.transform.rotation * Vec3::X)));
@@ -469,6 +475,14 @@ pub struct LuaMesh(pub MeshId);
 
 impl UserData for LuaMesh {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("free", |lua, this, ()| {
+            with(lua, |w| {
+                if w.assets.free_mesh(this.0) {
+                    return Ok(());
+                }
+                Err(rt("mesh:free: only meshes made with Mesh.custom can be freed (the others are shared)"))
+            })
+        });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Mesh(#{})", this.0.0)));
     }
 }
@@ -482,6 +496,15 @@ impl UserData for LuaTexture {
         f.add_field_method_get("height", |lua, this| with(lua, |w| Ok(w.assets.texture(this.0).map(|t| t.height).unwrap_or(0))));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("free", |lua, this, ()| {
+            crate::api::forget_texture(lua, this.0);
+            with(lua, |w| {
+                if w.assets.free_texture(this.0) {
+                    return Ok(());
+                }
+                Err(rt("texture:free: this texture is part of a model; free the model (model:free())"))
+            })
+        });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Texture(#{})", this.0.0)));
     }
 }

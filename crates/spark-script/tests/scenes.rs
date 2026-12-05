@@ -6,7 +6,7 @@ use spark_core::{Game, World, run_frame};
 use spark_script::ScriptGame;
 
 const DOOR: &str = r##"[prefab]
-format_version = 1
+format_version = 2
 name = "Door"
 
 [[node]]
@@ -39,7 +39,7 @@ color = "#a67c52"
 "##;
 
 const ARENA: &str = r##"[scene]
-format_version = 1
+format_version = 2
 name = "Arena"
 
 [environment]
@@ -117,6 +117,24 @@ fn run_with(name: &str, files: &[(&str, &str)], script: &str) -> (Game_, World, 
 
 fn read(dir: &Path, file: &str) -> String {
     std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
+}
+
+#[test]
+fn a_restored_snapshot_is_not_the_level_file_any_more() {
+    let (_g, world, error) = run(
+        "restore",
+        r##"
+function start()
+    scene.load("levels/arena.scene", { replace = true })
+    local text = scene.snapshot()
+    scene.restore(text)
+    quit()
+end
+"##,
+    );
+    assert!(error.is_none(), "{error:?}");
+    // The editor applies edits of `levels/arena.scene` only to a game that has it loaded.
+    assert!(!world.level().files.iter().any(|f| f == "levels/arena.scene"), "{:?}", world.level().files);
 }
 
 #[test]
@@ -259,7 +277,7 @@ fn a_broken_file_reports_the_line() {
     let dir = std::env::temp_dir().join(format!("spark-scenes-broken-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("levels")).unwrap();
-    std::fs::write(dir.join("levels/bad.scene"), "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a\"\n\n[node.bodyy]\n").unwrap();
+    std::fs::write(dir.join("levels/bad.scene"), "[scene]\nformat_version = 2\n\n[[node]]\nid = \"a\"\n\n[node.bodyy]\n").unwrap();
     std::fs::write(
         dir.join("main.luau"),
         "function start()\n  local ok, err = pcall(function() scene.load(\"levels/bad.scene\") end)\n  assert(not ok)\n  err = tostring(err)\n  assert(string.find(err, \"levels/bad.scene\", 1, true), err)\n  assert(string.find(err, \"line 7\", 1, true), err)\n  assert(string.find(err, \"did you mean\", 1, true), err)\n  quit()\nend\n",
@@ -283,7 +301,7 @@ fn a_broken_file_reports_the_line() {
 }
 
 const CAM_LEVEL: &str = r##"[scene]
-format_version = 1
+format_version = 2
 
 [[node]]
 id = "cam0"

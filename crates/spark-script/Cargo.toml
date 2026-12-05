@@ -16,7 +16,13 @@ mlua.workspace = true
 log.workspace = true
 spark-reflect.workspace = true
 serde_json = "1"
+spark-net.workspace = true
+# The title of game.toml names the game for the network handshake.
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 spark-discord = { workspace = true, optional = true }
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rfd = "0.17"
 
 [features]
 default = ["discord"]

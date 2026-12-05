@@ -241,6 +241,8 @@ pub struct Input {
     pressed: HashSet<Key>,
     released: HashSet<Key>,
     mouse_down: [bool; MOUSE_BUTTONS],
+    left_mouse_down: bool,
+    touch_pointer: Option<u64>,
     mouse_pressed: [bool; MOUSE_BUTTONS],
     mouse_released: [bool; MOUSE_BUTTONS],
     has_mouse_position: bool,
@@ -259,6 +261,12 @@ pub struct Input {
     fixed_seen: bool,
     /// Text typed this frame (layout- and IME-aware, control characters removed). Cleared by `end_frame`.
     pub text: String,
+    /// IME composition preview, held until the platform updates, commits or cancels it.
+    pub ime_preedit: String,
+    /// UTF-8 byte position of the caret in the composition.
+    pub ime_cursor: Option<usize>,
+    /// A composition was committed this frame. Enter belongs to the IME in this case.
+    pub ime_committed: bool,
     /// Keys that went down or auto-repeated (key held) this frame.
     repeated: HashSet<Key>,
 }
@@ -392,6 +400,16 @@ impl Input {
     }
 
     pub fn mouse_button_event(&mut self, button: MouseButton, is_down: bool) {
+        let is_down = if button == MouseButton::Left {
+            self.left_mouse_down = is_down;
+            is_down || self.touch_pointer.is_some()
+        } else {
+            is_down
+        };
+        self.set_mouse_button(button, is_down);
+    }
+
+    fn set_mouse_button(&mut self, button: MouseButton, is_down: bool) {
         let i = button.index();
         if is_down && !self.mouse_down[i] {
             self.mouse_pressed[i] = true;
@@ -399,6 +417,29 @@ impl Input {
             self.mouse_released[i] = true;
         }
         self.mouse_down[i] = is_down;
+    }
+
+    /// The first active touch controls the UI pointer. Other fingers leave it alone.
+    pub fn touch_start(&mut self, id: u64, position: Vec2) {
+        if self.touch_pointer.is_none() && !self.left_mouse_down && !self.lock_mouse {
+            self.touch_pointer = Some(id);
+            self.mouse_moved(position);
+            self.set_mouse_button(MouseButton::Left, true);
+        }
+    }
+
+    pub fn touch_move(&mut self, id: u64, position: Vec2) {
+        if self.touch_pointer == Some(id) {
+            self.mouse_moved(position);
+        }
+    }
+
+    pub fn touch_end(&mut self, id: u64, position: Option<Vec2>) {
+        if self.touch_pointer == Some(id) {
+            self.touch_pointer = None;
+            self.mouse_moved(position.unwrap_or(Vec2::splat(-1.0)));
+            self.set_mouse_button(MouseButton::Left, self.left_mouse_down);
+        }
     }
 
     /// Raw mouse movement (not limited by the window edge). Used while `lock_mouse` is on.
@@ -490,6 +531,12 @@ impl Input {
         self.actions.fixed = false;
     }
 
+    /// Forgets edges no fixed step has seen (a paused game: presses in a pause menu are not for `fixed_update`).
+    pub fn drop_carried(&mut self) {
+        self.carry = Edges::default();
+        self.note_action_axes(true);
+    }
+
     /// Call after each update: clears per-frame state.
     pub fn end_frame(&mut self) {
         self.note_action_axes(false);
@@ -502,6 +549,7 @@ impl Input {
         self.released.clear();
         self.repeated.clear();
         self.text.clear();
+        self.ime_committed = false;
         self.mouse_pressed = [false; MOUSE_BUTTONS];
         self.mouse_released = [false; MOUSE_BUTTONS];
         for p in &mut self.pads {
@@ -514,6 +562,10 @@ impl Input {
 
     /// Releases everything (e.g. window lost focus).
     pub fn release_all(&mut self) {
+        self.touch_pointer = None;
+        self.ime_preedit.clear();
+        self.ime_cursor = None;
+        self.ime_committed = false;
         let keys: Vec<Key> = self.down.iter().copied().collect();
         for k in keys {
             self.key_event(k, false);
@@ -521,12 +573,32 @@ impl Input {
         for &b in MouseButton::ALL {
             self.mouse_button_event(b, false);
         }
+        // Gamepads too: a held stick or button would keep the player running while the window has no focus.
+        for p in &mut self.pads {
+            for &b in PadButton::ALL {
+                p.button(b, false);
+            }
+            p.axes = [0.0; PAD_AXES];
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn losing_focus_releases_pads_too() {
+        let mut i = Input::default();
+        i.pad_connected(7, "pad");
+        i.pad_button_event(7, PadButton::A, true);
+        i.pad_axis_event(7, PadAxis::LeftX, 1.0);
+        i.end_frame();
+        i.release_all();
+        let p = i.pad(1).unwrap();
+        assert!(!p.down(PadButton::A) && p.released(PadButton::A));
+        assert_eq!(p.axes[PadAxis::LeftX.index()], 0.0);
+    }
 
     #[test]
     fn fixed_steps_see_each_press_once() {

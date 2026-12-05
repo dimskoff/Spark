@@ -180,10 +180,12 @@ pub enum Ik {
 pub fn solve_two_bone(root: Vec3, mid: Vec3, end: Vec3, target: Vec3, pole: Option<Vec3>) -> (Quat, Quat) {
     let (a, b) = (mid.distance(root), end.distance(mid));
     let reach = target - root;
-    if a < 1e-5 || b < 1e-5 || reach.length() < 1e-5 {
+    let (least, most) = ((a - b).abs() + 1e-4, a + b - 1e-4);
+    // Bones too short to bend, or a place that is no number (`<=` is false for NaN): nothing to solve.
+    if !(least <= most && reach.length() >= 1e-5 && reach.is_finite()) {
         return (Quat::IDENTITY, Quat::IDENTITY);
     }
-    let d = reach.length().clamp((a - b).abs() + 1e-4, a + b - 1e-4);
+    let d = reach.length().clamp(least, most);
     let dir = reach.normalize();
     // The direction in which the joint sticks out, at a right angle to the line to the target.
     let out = |p: Vec3| p - dir * p.dot(dir);
@@ -288,6 +290,11 @@ mod tests {
         let new_end = root + u * (mid - root) + l * (end - mid);
         assert!(new_end.is_finite() && new_end.x > 1.9);
         assert_eq!(solve_two_bone(root, root, end, Vec3::ONE, None), (Quat::IDENTITY, Quat::IDENTITY));
+        // A model scaled to almost nothing, and places that are no numbers.
+        let tiny = Vec3::Y * 5e-5;
+        assert_eq!(solve_two_bone(Vec3::ZERO, tiny, tiny * 2.0, Vec3::X, None), (Quat::IDENTITY, Quat::IDENTITY));
+        assert_eq!(solve_two_bone(root, mid, end, Vec3::NAN, None), (Quat::IDENTITY, Quat::IDENTITY));
+        assert_eq!(solve_two_bone(Vec3::NAN, mid, end, Vec3::X, None), (Quat::IDENTITY, Quat::IDENTITY));
     }
 
     #[test]

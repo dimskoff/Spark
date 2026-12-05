@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod application;
 mod audio;
 mod convert;
 mod debug_api;
@@ -23,15 +24,18 @@ mod draw;
 pub mod error_screen;
 mod flow;
 mod light;
+mod loading;
 mod locale;
 mod model;
 mod modules;
 mod names;
 mod nav;
+mod net;
 mod object_scripts;
 mod particles;
 mod physics;
 mod reflect_bind;
+mod replicate;
 mod runtime;
 mod save;
 mod scene_api;
@@ -55,6 +59,7 @@ pub use names::{classify, clean_error, hint};
 pub use object_scripts::OBJECT_CALLBACKS;
 pub use runtime::TaskStatus;
 pub use save::default_save_path;
+pub use spark_net::{LinkConditioner, NetLab};
 #[doc(hidden)]
 pub use types::object_member_names;
 
@@ -75,6 +80,27 @@ pub(crate) fn untimed<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// A stable asset id (`a0001`) names the file of `spark.assets.toml`; anything else is a path as written.
+fn resolve_id(w: &mut World, path: &str) -> Result<String, String> {
+    if api::is_asset_id(path) { api::asset_path(w, path).map_err(|e| e.to_string()) } else { Ok(path.to_string()) }
+}
+
+/// Loads a texture for game code: untimed, and pinned (not unloaded when the level changes; see `Assets::pin_texture`).
+pub(crate) fn pinned_texture(w: &mut World, path: &str) -> Result<spark_core::TextureId, String> {
+    let path = &resolve_id(w, path)?;
+    let t = untimed(|| w.assets.load_texture(path))?;
+    w.assets.pin_texture(t);
+    Ok(t)
+}
+
+/// Loads a model for game code: untimed and pinned, like [`pinned_texture`].
+pub(crate) fn pinned_model(w: &mut World, path: &str) -> Result<spark_core::ModelId, String> {
+    let path = &resolve_id(w, path)?;
+    let m = untimed(|| w.assets.load_model(path))?;
+    w.assets.pin_model(m);
+    Ok(m)
+}
+
 /// Runs a Luau script as a [`Game`].
 ///
 /// Frame order: input events -> (collision events -> `fixed_update(dt)` -> physics step) xN ->
@@ -89,10 +115,16 @@ pub struct ScriptGame {
     error: Option<String>,
     strict: bool,
     hot_reload: bool,
+    /// `net.host` / `net.join` work (off in the editor's frozen preview, see [`ScriptGame::network`]).
+    network: bool,
+    /// In-process network for multiplayer `spark test` runs (see [`ScriptGame::net_lab`]).
+    lab: Option<spark_net::NetLab>,
     /// Last `world.time.frame` for which the frame start (timers advance + input events) ran.
     frame_started: u64,
     /// File behind the `save` global (`None` = memory only).
     save_path: Option<PathBuf>,
+    application: application::Settings,
+    asset_memory_limit: Option<u64>,
     /// Last seen modification time of every `.wgsl` file loaded by the script (hot reload).
     shader_mtimes: HashMap<PathBuf, Option<SystemTime>>,
     /// Compile error of a hot-reloaded shader (the old version keeps running).
@@ -150,8 +182,12 @@ impl ScriptGame {
             error: None,
             strict: false,
             hot_reload: true,
+            network: true,
+            lab: None,
             frame_started: 0,
             save_path: None,
+            application: application::Settings::default(),
+            asset_memory_limit: None,
             shader_mtimes: HashMap::new(),
             shader_error: None,
             modules: None,
@@ -184,6 +220,18 @@ impl ScriptGame {
     /// `name` is how the file shows up in errors (e.g. `tests/bridge.luau`).
     pub fn test(mut self, path: impl Into<PathBuf>, name: impl Into<String>) -> Self {
         self.test = Some(TestRun { path: path.into(), name: name.into(), shared: Rc::default(), status: None });
+        self
+    }
+
+    /// The test runs on several instances at once: this one is `player` of `players` (`test.player`, `test.players`),
+    /// and `test.sync` meets the others at the points in `sync`. Call after [`Self::test`].
+    pub fn test_player(self, player: u32, players: u32, sync: testing::SyncPoints) -> Self {
+        if let Some(t) = &self.test {
+            let mut s = t.shared.borrow_mut();
+            s.player = player;
+            s.players = players;
+            s.sync = sync;
+        }
         self
     }
 
@@ -225,6 +273,20 @@ impl ScriptGame {
         self
     }
 
+    /// Whether `net.host` / `net.join` may connect (default on). The editor turns it off for its frozen preview: a
+    /// game that hosts in `start()` must not open a port while it is only being edited.
+    pub fn network(mut self, on: bool) -> Self {
+        self.network = on;
+        self
+    }
+
+    /// `net.host` / `net.join` go through `lab`, an in-process network shared with other instances (`spark test` with
+    /// several players), instead of UDP. Ports are the lab's own: nothing is opened on the machine.
+    pub fn net_lab(mut self, lab: spark_net::NetLab) -> Self {
+        self.lab = Some(lab);
+        self
+    }
+
     /// Reload the script when the file changes (default on).
     pub fn hot_reload(mut self, on: bool) -> Self {
         self.hot_reload = on;
@@ -234,6 +296,17 @@ impl ScriptGame {
     /// Where `save.set(...)` stores data (see [`default_save_path`]). Default: memory only.
     pub fn save_path(mut self, path: Option<PathBuf>) -> Self {
         self.save_path = path;
+        self
+    }
+
+    /// Capabilities of the hosting desktop application. Standalone interpreters keep these disabled.
+    pub fn application_services(mut self, native_dialogs: bool, http_hosts: Vec<String>) -> Self {
+        self.application = application::Settings { native_dialogs, http_hosts };
+        self
+    }
+
+    pub fn asset_memory_limit(mut self, bytes: Option<u64>) -> Self {
+        self.asset_memory_limit = bytes;
         self
     }
 
@@ -290,6 +363,7 @@ impl ScriptGame {
         std::mem::swap(world, &mut self.shared.borrow_mut());
         self.deadline.set(Instant::now().checked_add(self.timeout));
         LOAD_TIME.with(|c| c.set(std::time::Duration::ZERO));
+        object_scripts::begin_stage(&self.objects);
         let result = f(&lua);
         self.deadline.set(None);
         std::mem::swap(world, &mut self.shared.borrow_mut());
@@ -324,6 +398,7 @@ impl ScriptGame {
         let root = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
         world.assets.root = root.clone();
         world.assets.confine = true;
+        world.assets.asset_memory_limit = self.asset_memory_limit;
         let source = match spark_core::vfs::read_string(&self.path) {
             Ok(s) => s,
             Err(e) => return self.fail(e),
@@ -355,11 +430,17 @@ impl ScriptGame {
         lua.set_app_data(self.objects.clone());
         lua.set_app_data::<SharedRuntime>(Rc::default());
         lua.set_app_data(save::SavePath(self.save_path.clone()));
+        lua.set_app_data(self.application.clone());
         self.lua = Some(lua);
         let test_shared = self.test.as_ref().map(|t| t.shared.clone());
         let seed = self.seed;
+        let network = self.network;
+        let lab = self.lab.clone();
         self.run(world, |lua| {
             api::install(lua)?;
+            loading::install(lua)?;
+            application::install(lua)?;
+            net::configure(lua, network, lab);
             if let Some(seed) = seed {
                 lua.globals().get::<mlua::Table>("math")?.get::<Function>("randomseed")?.call::<()>(luau_seed(seed))?;
             }
@@ -524,6 +605,8 @@ impl ScriptGame {
             self.reload_modules(world, changed);
             return;
         }
+        // Prefab files (a nested prefab is one): the live instances that use a changed one are rebuilt in place.
+        self.run(world, scene_api::reload_prefabs);
         let files: Vec<(PathBuf, spark_core::ShaderId)> = world.assets.shader_files().map(|(p, id)| (p.to_path_buf(), id)).collect();
         for (path, id) in files {
             let m = modified(&path);
@@ -575,7 +658,12 @@ impl ScriptGame {
         }
         self.frame_started = world.time.frame;
         let dt = world.time.dt as f64;
-        self.run(world, |lua| runtime::begin_frame(lua, dt));
+        let unscaled_dt = world.time.unscaled_dt as f64;
+        self.run(world, |lua| {
+            runtime::begin_frame(lua, dt, unscaled_dt)?;
+            // Messages, joins and leaves of the network, in arrival order (ADR 0008).
+            net::dispatch(lua)
+        });
     }
 }
 
@@ -715,6 +803,7 @@ impl Game for ScriptGame {
             if objects {
                 object_scripts::sync(lua)?;
             }
+            loading::pump(lua)?;
             physics::dispatch_collisions(lua)?;
             call_global(lua, "update", dt)?;
             if objects {

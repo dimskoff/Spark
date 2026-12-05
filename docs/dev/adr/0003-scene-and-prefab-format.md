@@ -1,6 +1,6 @@
 # ADR 0003: scene and prefab files are TOML (`.scene`, `.prefab`)
 
-Status: proposed (Stage C). Roadmap: `analysis/11-roadmap.md` Stage C; design: `analysis/10-target-architecture.md` 10.2.
+Status: accepted, implemented (Stage C). Roadmap: Stage C (done).
 
 ## Context
 
@@ -24,7 +24,7 @@ Facts about the tree that matter: `game.toml` already is TOML (parsed by hand in
    - the instance node's own components override the prefab root's;
    - `[node.overrides]` overrides descendants, keys are `"<node id in the prefab>/<component>.<field>"`;
    - children of the instance that are added in the scene use `parent = "<instance id>"` (or `"<instance id>/<node id>"` to attach inside the prefab);
-   - v1 supports property overrides and added children. Removing prefab nodes and nested-prefab overrides are out of scope for v1 (open question).
+   - property overrides and added children are supported; removing prefab nodes is out of scope (open question). Nested prefabs: format v2, see "Format v2" below.
    - On save the engine computes overrides by diffing the live object against a fresh instantiation of the prefab, so there is no override bookkeeping to corrupt, and a property reset to the prefab value disappears from the file.
 8. **Versioning**: `format_version = N` (integer) in the header. The loader parses to a raw TOML table, runs `migrate_N_to_N+1` steps (pure functions on the table, one per version, each with a golden fixture) until the current version, then decodes through the registry. Older files load with a warning; `spark migrate [--check]` rewrites them; a file newer than the engine fails with "update Spark" and the version it needs. Saving always writes the current version.
 9. **Canonical writer, no comment preservation in v1**: `save` produces one deterministic byte sequence, so `load -> save` of a canonical file is byte-identical (the Stage C round-trip test). A leading `# ...` comment block is kept verbatim; other comments are not (open question, see Consequences).
@@ -35,7 +35,7 @@ Facts about the tree that matter: `game.toml` already is TOML (parsed by hand in
 ```toml
 # Arena: first test level
 [scene]
-format_version = 1
+format_version = 2
 name = "Arena"
 
 [environment]
@@ -109,7 +109,7 @@ position = [4, 0, -2]
 
 ```toml
 [prefab]
-format_version = 1
+format_version = 2
 name = "Door"
 
 [[node]]
@@ -173,6 +173,18 @@ Both examples are canonical: they are the golden files of the round-trip test (`
 - The ids of a prefab's nodes in a running scene are derived (`FNV(instance/node)` as 8 hex digits, probed until free), the root keeps the instance's id; the world remembers each instance (`World::prefab_instances`: path and the ids of its nodes), and `capture` marks those nodes (`FileNode::member`). Saving is `capture` -> `collapse` (diff against the prefab, nodes added to an instance are normal nodes with a `parent` / `parent_in`) -> `to_string`.
 - Not representable in v1 and reported as warnings by `collapse` (the prefab's version stays): removing a prefab node, reparenting one, removing a component, showing an instance whose prefab root is hidden, a mesh made by code or a texture handle on a prefab node. Nested prefabs, prefabs without exactly one root and scenes used as prefabs are errors.
 - `load_scene(replace)` deletes the old roots in the same all-or-nothing batch as the new spawns and applies the environment; without `replace` the environment stays and clashing ids are renamed. `.prefab` files cannot be loaded as scenes, and `scene.save` writes only `.scene` files and only outside packed games.
+
+### Format v2: nested prefabs
+
+Format version 2 lets a prefab contain instances of other prefabs, to any depth. v2 only adds; every v1 file is a valid v2 file, so the migration step 1 -> 2 changes the version number and nothing else (`spark migrate` rewrites files; a v1 Spark refuses v2 files because it would read a path key as something else). Spark writes v2.
+
+- **Instance in a prefab**: a `[[node]]` with `prefab = "..."` in a `.prefab` file, exactly as in a scene: its components replace the nested root's, `[node.overrides]` changes nodes of the nested prefab, children use `parent = "<instance>/<node>"`.
+- **Addressing by a path of node ids through the instances.** The key of a node inside nested instances is `<instance id>/<node id>/...`. If `door.prefab` has the instance node `handle` of `handle.prefab`, which has the node `knob`, then a scene overrides the knob with `"d1/handle/knob/material.color" = "#ff0000"` (`d1` is the door instance of the scene) and attaches a child with `parent = "d1/handle/knob"`. The instance node `handle` is the nested root (`"d1/handle/transform.position"`; its id in its own prefab, `grip`, also works inside the instance node's own overrides). Override keys are `<path>/<component>[.<field>]`, split at the last `/`. Precedence, weakest first: the nested prefab, the prefab that contains the instance (instance node and its overrides), the next prefab up, the scene.
+- **Expansion keys.** `PrefabMember::node` (and `PrefabInstance::members`) of a node of a nested instance is that path (`NodeId::path`); the world only registers the outermost instance. Derived ids are `FNV(instance/key#salt)` as before, so v1 files get the same ids.
+- **Saving** diffs the live nodes against the fully expanded prefab, so a change deep in an instance becomes one override with the full path, and a value set back to the prefab's disappears.
+- **Cycles** (`a.prefab` -> `b.prefab` -> `a.prefab`) are an error showing the chain (`prefab cycle: prefabs/a.prefab -> prefabs/b.prefab -> prefabs/a.prefab`). **Limits**: instances may nest at most 256 deep (the hierarchy depth limit, `MAX_DEPTH`), the expanded hierarchy may be at most 256 levels deep, and one expansion at most 200000 nodes; the errors say which limit.
+- **Errors** carry the file, the instance node, the override key and the chain of instances (`levels/a.scene node 'h1' -> prefabs/hall.prefab node 'd1' -> prefabs/door.prefab`); `spark check` reports them as SPK-1200 with the file and line of the node (or key) to fix.
+- **Reload.** Prefab files are read again when their modification time changes. `spark_scene::reload_prefabs` (called by the script host every poll) rebuilds every live instance that depends, directly or through other prefabs, on a changed file: it collapses the instance against the previous versions, expands it against the new ones and replaces it in place in one step, keeping node ids, scene overrides, changes made at run time and children added inside it. A new version that cannot be read, or that no longer has a node an override names, is reported and the instances keep running.
 
 ## Consequences
 

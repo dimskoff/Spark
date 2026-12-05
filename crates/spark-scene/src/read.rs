@@ -62,6 +62,37 @@ pub fn parse(text: &str) -> Result<Loaded, SceneError> {
     Ok(Loaded { file, version })
 }
 
+/// The 1-based line of the node `id` in the text of a scene or prefab (the line of its `id = "..."`), or, when `key` is
+/// given (an override key such as `"handle/knob/material.color"`), the line of that key inside the node's
+/// `[node.overrides]`. `None` when the text has no such node. Used to point errors about prefab instances at the file.
+pub fn locate_node(text: &str, id: &str, key: Option<&str>) -> Option<usize> {
+    let unquote = |v: &str| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+    let mut found: Option<usize> = None;
+    for (i, line) in text.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with("[[node]]") && found.is_some() {
+            break;
+        }
+        if found.is_none() {
+            if let Some(v) = t.strip_prefix("id").map(str::trim_start).and_then(|r| r.strip_prefix('='))
+                && unquote(v) == id
+            {
+                found = Some(i + 1);
+                if key.is_none() {
+                    break;
+                }
+            }
+        } else if let Some(k) = key {
+            let quoted =
+                t.strip_prefix('"').and_then(|r| r.split_once('"')).or_else(|| t.strip_prefix('\'').and_then(|r| r.split_once('\'')));
+            if quoted.is_some_and(|(name, _)| name == k) {
+                return Some(i + 1);
+            }
+        }
+    }
+    found
+}
+
 /// The `format_version` of a file without decoding the rest (cheap; used by `spark migrate --check`).
 pub fn read_version(text: &str) -> Result<u32, SceneError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -548,17 +579,17 @@ impl Reader {
             match e.key.as_str() {
                 "id" => {}
                 "parent" => {
-                    // `"door1/leaf"`: attach inside the prefab instance `door1`, to its node `leaf`.
+                    // `"door1/leaf"`: attach inside the prefab instance `door1`, to its node `leaf`; `"door1/handle/knob"`: to
+                    // the node `knob` of the prefab that the instance node `handle` of `door1`'s prefab stands for.
                     let text = self.string(e).map_err(|x| x.with_context(&ctx))?;
                     let (outer, inner) = match text.split_once('/') {
                         Some((a, b)) => (a, Some(b)),
                         None => (text, None),
                     };
-                    let id = |s: &str| {
-                        NodeId::new(s).map_err(|err| self.err(&e.val.span, ErrorKind::Invalid, err.to_string()).with_context(&ctx))
-                    };
-                    node.parent = Some(id(outer)?);
-                    node.parent_in = inner.map(id).transpose()?;
+                    let bad =
+                        |err: spark_core::InvalidNodeId| self.err(&e.val.span, ErrorKind::Invalid, err.to_string()).with_context(&ctx);
+                    node.parent = Some(NodeId::new(outer).map_err(bad)?);
+                    node.parent_in = inner.map(NodeId::path).transpose().map_err(bad)?;
                     parent_span = e.val.span.clone();
                 }
                 "name" => node.name = self.string(e).map_err(|x| x.with_context(&ctx))?.to_string(),

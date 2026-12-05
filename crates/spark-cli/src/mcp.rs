@@ -8,6 +8,7 @@
 //! see `mcp_scene.rs` and docs/dev/adr/0006-module-hot-reload-and-mcp-scene-tools.md.
 
 use std::io::{BufRead, Write};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -15,6 +16,7 @@ use crate::util::*;
 
 /// The protocol versions this server speaks, newest first (tools over newline-delimited JSON-RPC are the same in all).
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+const AGENTS: &str = include_str!("../../../docs/AI_GUIDE.md");
 const GUIDE: &str = include_str!("../../../docs/SPARK_API.md");
 const REFERENCE: &str = include_str!("../../../docs/API_REFERENCE.md");
 const SHADERS: &str = include_str!("../../../docs/SPARK_SHADERS.md");
@@ -38,7 +40,7 @@ fn base_tools() -> Vec<Value> {
         tool(
             "spark_new",
             "Create a new game folder (main.luau, src/, assets/, game.toml, AGENTS.md, docs/).",
-            json!({ "path": path_prop(), "template": { "type": "string", "enum": ["3d", "2d", "empty"] } }),
+            json!({ "path": path_prop(), "template": { "type": "string", "enum": ["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app"] } }),
             &["path"],
         ),
         tool(
@@ -61,8 +63,20 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_inspect",
-            "Dump the scene after N frames: every object with name, position, rotation, scale, bounds.",
+            "Read the game state after N frames without a window: every object (position, bounds, in_view, tags, script, body), time, the named UI widgets, physics (recent collisions) and resource counts.",
             json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 } }),
+            &["path"],
+        ),
+        tool(
+            "spark_bench",
+            "Run the game headless, draw every frame and report frame times (p50 / p95 / max).",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" } }),
+            &["path"],
+        ),
+        tool(
+            "spark_assets",
+            "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). update=true writes spark.assets.toml; rename_from + rename_to move an asset and rewrite every reference (dry_run=true only lists the edits).",
+            json!({ "path": path_prop(), "update": { "type": "boolean" }, "rename_from": { "type": "string" }, "rename_to": { "type": "string" }, "dry_run": { "type": "boolean" } }),
             &["path"],
         ),
         tool(
@@ -91,7 +105,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_api_search",
-            "Find functions, tables, classes, fields in the Luau API by word (name or doc text).",
+            "Search Luau API names, documentation and gameplay terms such as pathfinding or health bar.",
             json!({ "query": { "type": "string" }, "limit": { "type": "integer", "minimum": 1, "maximum": 50 } }),
             &["query"],
         ),
@@ -102,12 +116,39 @@ fn base_tools() -> Vec<Value> {
             &["name"],
         ),
         tool(
+            "spark_diff",
+            "Compare two PNG screenshots and report the fraction of different pixels.",
+            json!({ "before": path_prop(), "after": path_prop() }),
+            &["before", "after"],
+        ),
+        tool(
+            "spark_migrate",
+            "Check scene and prefab formats. Set apply to true to migrate the files.",
+            json!({ "path": path_prop(), "apply": { "type": "boolean" } }),
+            &["path"],
+        ),
+        tool(
             "spark_guide",
-            "Read the engine documentation: guide (concepts, units, frame order), reference (all signatures) or shaders.",
-            json!({ "topic": { "type": "string", "enum": ["guide", "reference", "shaders"] } }),
+            "Read Spark documentation. Use contents to list guide sections, then guide with a section title to read one.",
+            json!({ "topic": { "type": "string", "enum": ["agents", "guide", "contents", "reference", "shaders"] }, "section": { "type": "string" } }),
             &["topic"],
         ),
     ]
+}
+
+fn guide_sections() -> impl Iterator<Item = (&'static str, &'static str)> {
+    GUIDE
+        .split_inclusive('\n')
+        .scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .filter_map(|(start, line)| {
+            let heading = line.strip_prefix("## ")?.trim_end();
+            let end = GUIDE[start + line.len()..].find("\n## ").map_or(GUIDE.len(), |next| start + line.len() + next + 1);
+            Some((heading, &GUIDE[start..end]))
+        })
 }
 
 fn str_arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
@@ -135,11 +176,26 @@ fn text(s: String) -> Out {
     Out { text: s, image: None, error: false }
 }
 
+/// Longest a tool may run before its child is killed (the server answers one request at a time). A build gets longer.
+const TOOL_LIMIT: Duration = Duration::from_secs(300);
+const BUILD_LIMIT: Duration = Duration::from_secs(1800);
+/// Most frames `spark_check`, `spark_screenshot` and `spark_inspect` run.
+const MAX_FRAMES: u64 = 3600;
+
 fn from_child(command: &[String]) -> Out {
-    match run_self(command, None) {
+    from_child_within(command, TOOL_LIMIT)
+}
+
+fn from_child_within(command: &[String], limit: Duration) -> Out {
+    let run = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}")).and_then(|exe| {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(command);
+        run_limited(cmd, Some(limit))
+    });
+    match run {
         Ok(c) => {
-            let body = if c.stdout.trim().is_empty() {
-                json!({ "ok": c.code == 0, "exit_code": c.code, "stderr": tail(&c.stderr, 40) }).to_string()
+            let body = if c.stdout.trim().is_empty() || c.timed_out {
+                json!({ "ok": c.code == 0, "exit_code": c.code, "timed_out": c.timed_out, "stderr": tail(&c.stderr, 40) }).to_string()
             } else {
                 c.stdout.trim().to_string()
             };
@@ -167,7 +223,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         "spark_check" => {
             let mut args = vec![s("check"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.clamp(1, 3600).to_string()]);
+                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
             }
             if a.get("types").and_then(Value::as_bool) == Some(true) {
                 args.push(s("--types"));
@@ -188,7 +244,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             let out = std::env::temp_dir().join(format!("spark-mcp-shot-{}.png", std::process::id()));
             let mut args = vec![s("screenshot"), path(true)?.unwrap_or_default(), s("--json"), s("--out"), out.display().to_string()];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.to_string()]);
+                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
             }
             if let Some(sz) = str_arg(a, "size").filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X')) {
                 args.extend([s("--size"), sz.to_string()]);
@@ -203,7 +259,33 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         "spark_inspect" => {
             let mut args = vec![s("inspect"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.to_string()]);
+                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
+            }
+            from_child(&args)
+        }
+        "spark_bench" => {
+            let mut args = vec![s("bench"), path(true)?.unwrap_or_default(), s("--json")];
+            if let Some(n) = a.get("frames").and_then(Value::as_u64) {
+                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
+            }
+            if let Some(sz) = str_arg(a, "size").filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X')) {
+                args.extend([s("--size"), sz.to_string()]);
+            }
+            from_child(&args)
+        }
+        "spark_assets" => {
+            let mut args = vec![s("assets"), path(true)?.unwrap_or_default(), s("--json")];
+            if a.get("update").and_then(Value::as_bool) == Some(true) {
+                args.push(s("--update"));
+            }
+            if let (Some(from), Some(to)) = (str_arg(a, "rename_from"), str_arg(a, "rename_to")) {
+                if from.starts_with('-') || to.starts_with('-') {
+                    return Err("paths must not start with '-'".into());
+                }
+                args.extend([s("--rename"), from.to_string(), to.to_string()]);
+                if a.get("dry_run").and_then(Value::as_bool) == Some(true) {
+                    args.push(s("--dry-run"));
+                }
             }
             from_child(&args)
         }
@@ -219,7 +301,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             args.extend(path(false)?);
             from_child(&args)
         }
-        "spark_build" => from_child(&[s("build"), path(true)?.unwrap_or_default(), s("--json")]),
+        "spark_build" => from_child_within(&[s("build"), path(true)?.unwrap_or_default(), s("--json")], BUILD_LIMIT),
         "spark_docs_refresh" => from_child(&[s("docs"), path(true)?.unwrap_or_default(), s("--json")]),
         "spark_api_search" => {
             let q = str_arg(a, "query").ok_or("missing argument: query")?;
@@ -232,11 +314,36 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             let n = str_arg(a, "name").filter(|n| !n.starts_with('-')).ok_or("missing argument: name")?;
             from_child(&[s("api"), s("show"), n.to_string(), s("--json")])
         }
+        "spark_diff" => {
+            let png = |key| {
+                str_arg(a, key)
+                    .filter(|p| !p.is_empty() && !p.starts_with('-'))
+                    .ok_or_else(|| format!("{key} must be a nonempty PNG path without a leading '-'"))
+            };
+            from_child(&[s("diff"), s(png("before")?), s(png("after")?), s("--json")])
+        }
+        "spark_migrate" => {
+            let mut args = vec![s("migrate"), path(true)?.unwrap_or_default(), s("--json")];
+            if a.get("apply").and_then(Value::as_bool) != Some(true) {
+                args.push(s("--check"));
+            }
+            from_child(&args)
+        }
         "spark_guide" => match str_arg(a, "topic") {
-            Some("guide") => text(GUIDE.to_string()),
+            Some("agents") => text(AGENTS.to_string()),
+            Some("guide") => match str_arg(a, "section") {
+                None => text(GUIDE.to_string()),
+                Some(title) => {
+                    let (_, body) = guide_sections()
+                        .find(|(heading, _)| heading.eq_ignore_ascii_case(title.trim()))
+                        .ok_or_else(|| format!("unknown guide section '{title}'; call spark_guide with topic 'contents'"))?;
+                    text(body.trim_end().to_string())
+                }
+            },
+            Some("contents") => text(guide_sections().map(|(heading, _)| heading).collect::<Vec<_>>().join("\n")),
             Some("reference") => text(REFERENCE.to_string()),
             Some("shaders") => text(SHADERS.to_string()),
-            _ => return Err("topic must be guide, reference or shaders".into()),
+            _ => return Err("topic must be agents, guide, contents, reference or shaders".into()),
         },
         other => return Err(format!("unknown tool '{other}'")),
     })
@@ -260,7 +367,7 @@ pub fn handle(req: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "spark", "version": engine::VERSION },
-                "instructions": "Spark game engine. Loop: spark_new -> edit main.luau / src/*.luau -> spark_check -> spark_test -> spark_screenshot (look at it) -> fix. Use spark_api_search / spark_guide instead of guessing names. Numbers must be finite; asset paths stay inside the game folder."
+                "instructions": "Spark game engine. Loop: spark_new -> edit main.luau / src/*.luau -> spark_check -> spark_test -> spark_screenshot (look at it) -> fix. Read spark_guide agents first. Use spark_api_search / spark_guide instead of guessing names. Numbers must be finite; asset paths stay inside the game folder."
             } })
         }
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
@@ -312,6 +419,7 @@ pub fn run(args: Vec<String>) -> i32 {
             break;
         }
     }
+    crate::mcp_scene::end();
     EXIT_OK
 }
 
@@ -342,10 +450,31 @@ mod tests {
             names.contains(&"spark_check")
                 && names.contains(&"spark_screenshot")
                 && names.contains(&"scene_apply")
+                && names.contains(&"spark_diff")
+                && names.contains(&"spark_migrate")
                 && names.contains(&"attach")
         );
         let r = handle(&json!({"jsonrpc":"2.0","id":3,"method":"nope"})).unwrap();
         assert_eq!(r["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn guide_has_a_contents_list_and_individual_sections() {
+        let request = |arguments| {
+            handle(&json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"spark_guide","arguments":arguments}}))
+                .unwrap()["result"]
+                .clone()
+        };
+        let contents = request(json!({"topic":"contents"}));
+        let titles = contents["content"][0]["text"].as_str().unwrap();
+        assert!(titles.lines().any(|title| title == "Physics"));
+        assert!(titles.lines().any(|title| title == "Example"));
+        let section = request(json!({"topic":"guide","section":" physics "}));
+        let body = section["content"][0]["text"].as_str().unwrap();
+        assert_eq!(body.lines().next(), Some("## Physics"));
+        assert!(body.contains("physics.sweep"));
+        assert!(!body.contains("## Navigation (nav)"));
+        assert_eq!(request(json!({"topic":"guide","section":"missing"}))["isError"], true);
     }
 
     #[test]

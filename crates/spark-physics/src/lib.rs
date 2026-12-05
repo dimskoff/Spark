@@ -279,8 +279,8 @@ impl RapierBackend {
         );
     }
 
-    /// Brings rapier in line with the scene (creates / removes / updates bodies, applies impulses).
-    fn sync(&mut self, world: &mut World) {
+    /// Brings rapier in line with the scene (creates / removes / updates bodies; applies impulses when a step follows).
+    fn sync_bodies(&mut self, world: &mut World, step: bool) {
         let ids: Vec<ObjectId> = world.scene.iter().filter(|(_, o)| o.body.is_some()).map(|(id, _)| id).collect();
         // Both lists are in object order.
         if self.entries.len() != ids.len() || self.entries.keys().zip(&ids).any(|(a, b)| a != b) {
@@ -298,7 +298,7 @@ impl RapierBackend {
             let (scale, rot, pos) = match self.entries.get(&id) {
                 // Nobody moved it: the numbers are the ones of the last step.
                 Some(e) if local.is_some() && e.local == local => (e.key.scale, e.rot, e.pos),
-                _ => world.scene.world_matrix(id).to_scale_rotation_translation(),
+                _ => world.scene.world_parts(id),
             };
             let layer = &o.body.as_ref().expect("filtered").layer;
             let bit = match self.layers.iter().position(|l| l == layer_name(layer)) {
@@ -349,7 +349,7 @@ impl RapierBackend {
                     rb.enable_ccd(config.ccd);
                     e.config = config;
                 }
-                let moved = pos.distance(e.pos) > EPS || turned(rot, e.rot);
+                let moved = pos.distance(sv(rb.translation())) > EPS || turned(rot, sq(*rb.rotation()));
                 match body.kind {
                     BodyKind::Kinematic => rb.set_next_kinematic_position(pose(pos, rot)),
                     _ if moved => rb.set_position(pose(pos, rot), true),
@@ -367,7 +367,9 @@ impl RapierBackend {
 
             // One-shot impulses / forces.
             let e = self.entries.get_mut(&id).expect("made above");
-            e.local = local;
+            if !step {
+                continue;
+            }
             e.before = body.velocity;
             let rb = &mut self.world.bodies[e.body];
             if body.kind == BodyKind::Dynamic {
@@ -416,12 +418,16 @@ impl RapierBackend {
                         (t, r.normalize())
                     }
                 };
-                if let Some(o) = world.scene.get_mut(id) {
+                // Below a parent scaled to nothing there is no local place to write.
+                if lpos.is_finite()
+                    && lrot.is_finite()
+                    && let Some(o) = world.scene.get_mut(id)
+                {
                     o.transform.position = lpos;
                     o.transform.rotation = lrot;
                 }
             }
-            let (_, rot, pos) = world.scene.world_matrix(id).to_scale_rotation_translation();
+            let (_, rot, pos) = world.scene.world_parts(id);
             e.local = world.scene.get(id).filter(|o| o.parent().is_none()).map(|o| o.transform);
             e.pos = pos;
             e.rot = rot;
@@ -457,7 +463,7 @@ impl PhysicsBackend for RapierBackend {
         self.world.gravity = rv(world.physics.gravity);
         self.world.integration_parameters.dt = dt;
         // (Relative speeds of impacts are the ones before the solver resolves them: `Entry::before`.)
-        self.sync(world);
+        self.sync_bodies(world, true);
         self.sync_joints(world);
 
         let (collision_send, collision_recv) = mpsc::channel();
@@ -482,6 +488,17 @@ impl PhysicsBackend for RapierBackend {
                 _ => 0.0,
             };
             world.physics.events.push(Collision { a, b, started, sensor: event.sensor(), speed });
+        }
+    }
+
+    fn sync(&mut self, world: &mut World) {
+        self.sync_bodies(world, false);
+        // What a step does for its queries, without the step.
+        self.world.bodies.propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
+        for e in self.entries.values() {
+            if let Some(c) = self.world.colliders.get(e.collider) {
+                self.world.broad_phase.set_aabb(&self.world.integration_parameters, e.collider, c.compute_aabb());
+            }
         }
     }
 
@@ -568,7 +585,8 @@ impl PhysicsBackend for RapierBackend {
         if let Some(offset) = collider.position_wrt_parent() {
             at *= *offset;
         }
-        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(e.body);
+        // What the body does not collide with does not stop it either.
+        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(e.body).groups(collider.collision_groups());
         let queries = self.world.query_pipeline_with_filter(filter);
         let controller = KinematicCharacterController {
             autostep: Some(CharacterAutostep {

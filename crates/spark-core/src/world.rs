@@ -18,6 +18,10 @@ pub struct WindowSettings {
     pub fullscreen: bool,
     /// Window title (`None` = the app's title).
     pub title: Option<String>,
+    /// Minimum content size in logical pixels, or None for the platform default.
+    pub min_size: Option<(u32, u32)>,
+    /// One pending request for a content size in logical pixels.
+    pub requested_size: Option<(u32, u32)>,
 }
 
 /// An object script that failed (ADR 0005, section 4). The game keeps running; the script host reports it here so
@@ -46,6 +50,15 @@ pub struct Level {
     pub generation: u64,
 }
 
+/// What `spark serve` tells the game.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServeSettings {
+    /// Overrides the port the game asks `net.host` for.
+    pub port: Option<u16>,
+    /// Listen on every address (other machines can join).
+    pub public: bool,
+}
+
 /// Everything the game can touch. Pure data: renderer, window and scripts read/write it.
 #[derive(Debug, Default)]
 pub struct World {
@@ -69,6 +82,8 @@ pub struct World {
     pub nav: crate::nav::Nav,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
+    /// Set by `spark serve` (a dedicated server): `net.host` listens on this port and on every address.
+    pub serve: Option<ServeSettings>,
     /// Debug overlay (FPS, GPU, scene stats). Toggle with F1 in the runner.
     pub debug: crate::debug::DebugOverlay,
     /// Immediate-mode UI state (buttons, sliders, panels).
@@ -158,6 +173,95 @@ impl World {
         self.resets
     }
 
+    /// Everything an agent can read without a window (`spark inspect`): the scene dump of [`Scene::dump_json`] plus
+    /// `time`, `ui` (the named widgets of the last frame), `physics` (gravity, bodies, recent collisions) and
+    /// `resources` (how many meshes, textures, cubemaps and shaders are loaded).
+    pub fn inspect_json(&self) -> String {
+        use std::fmt::Write;
+        fn esc(s: &str) -> String {
+            s.chars()
+                .flat_map(|c| match c {
+                    '"' => vec!['\\', '"'],
+                    '\\' => vec!['\\', '\\'],
+                    c if (c as u32) < 0x20 => format!("\\u{:04x}", c as u32).chars().collect(),
+                    c => vec![c],
+                })
+                .collect()
+        }
+        let num = |n: f32| if n.is_finite() { format!("{n:.4}") } else { "null".into() };
+        let who = |id: ObjectId| match self.scene.get(id) {
+            Some(o) => format!("{{\"id\":{},\"name\":\"{}\"}}", id.index(), esc(&o.name)),
+            None => "null".to_string(),
+        };
+        let mut scene = self.scene.dump_json();
+        scene.pop(); // the closing brace: more members follow
+        let t = &self.time;
+        let _ = write!(
+            scene,
+            ",\"time\":{{\"frame\":{},\"elapsed\":{:.4},\"scale\":{},\"fps\":{},\"fixed_dt\":{}}}",
+            t.frame,
+            t.elapsed,
+            num(t.scale),
+            num(t.fps),
+            num(t.fixed_dt)
+        );
+        scene.push_str(",\"ui\":[");
+        for (i, w) in self.ui.last_widgets().iter().enumerate() {
+            let _ = write!(
+                scene,
+                "{}{{\"id\":\"{}\",\"kind\":\"{}\",\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\"}}",
+                if i > 0 { "," } else { "" },
+                esc(&w.name),
+                w.kind,
+                num(w.rect.x),
+                num(w.rect.y),
+                num(w.rect.w),
+                num(w.rect.h),
+                esc(&w.text)
+            );
+        }
+        let g = self.physics.gravity;
+        let bodies = self.scene.objects().filter(|(_, o)| o.body.is_some()).count();
+        let _ = write!(
+            scene,
+            "],\"physics\":{{\"enabled\":{},\"gravity\":[{},{},{}],\"bodies\":{},\"recent_collisions\":[",
+            self.physics.enabled,
+            num(g.x),
+            num(g.y),
+            num(g.z),
+            bodies
+        );
+        for (i, (frame, c)) in self.physics.recent.iter().enumerate() {
+            let _ = write!(
+                scene,
+                "{}{{\"frame\":{},\"a\":{},\"b\":{},\"started\":{},\"sensor\":{},\"speed\":{}}}",
+                if i > 0 { "," } else { "" },
+                frame,
+                who(c.a),
+                who(c.b),
+                c.started,
+                c.sensor,
+                num(c.speed)
+            );
+        }
+        let a = &self.assets;
+        let _ = write!(
+            scene,
+            "]}},\"resources\":{{\"meshes\":{},\"textures\":{},\"cubemaps\":{},\"shaders\":{},\"mesh_bytes\":{},\"texture_bytes\":{},\"assets\":[",
+            a.mesh_count(),
+            a.texture_count(),
+            a.cubemap_count(),
+            a.shader_count(),
+            a.mesh_bytes(),
+            a.texture_bytes()
+        );
+        for (i, (path, bytes)) in a.memory_by_path().iter().enumerate() {
+            let _ = write!(scene, "{}{{\"path\":\"{}\",\"bytes\":{}}}", if i > 0 { "," } else { "" }, esc(path), bytes);
+        }
+        scene.push_str("]}}");
+        scene
+    }
+
     /// The scene files that are loaded now.
     pub fn level(&self) -> &Level {
         &self.level
@@ -191,7 +295,7 @@ impl World {
         self.input.lock_mouse = false;
         self.input.actions.clear();
         self.window.title = None;
-        self.scene = Scene::new();
+        self.scene.reset();
         self.nodes.clear();
         self.prefabs.clear();
         self.script_failures.clear();
@@ -199,6 +303,7 @@ impl World {
         self.physics.gravity = Physics::default().gravity;
         self.physics.enabled = true;
         self.audio.stop_all(0.0);
+        self.audio.reset_mixer();
         self.audio.clear_cache();
         self.assets.reload();
         self.animator.clear();
@@ -215,6 +320,46 @@ impl World {
 mod tests {
     use super::*;
 
+    /// `spark inspect` reads time, widgets, physics and resources next to the scene, as valid JSON.
+    #[test]
+    fn inspect_json_has_time_ui_physics_and_resources() {
+        let mut w = World::new();
+        let a = w.spawn_empty();
+        let b = w.spawn_empty();
+        w.scene[a].name = "ball \"1\"".into();
+        w.physics.events.push(crate::physics::Collision { a, b, started: true, sensor: false, speed: 2.5 });
+        w.time.frame = 7;
+        w.physics.end_frame_events(6);
+        w.ui.note_widget(1, "save".into(), "button", crate::ui::Rect::new(1.0, 2.0, 3.0, 4.0), "Save");
+        w.ui.begin(&w.canvas, &w.input); // the widgets of the frame that just ended become readable
+        let json: serde_json::Value = serde_json::from_str(&w.inspect_json()).expect("valid JSON");
+        assert_eq!(json["objects"].as_array().unwrap().len(), 2);
+        assert_eq!(json["time"]["frame"], 7);
+        assert_eq!(json["ui"][0]["id"], "save");
+        assert_eq!(json["ui"][0]["kind"], "button");
+        let c = &json["physics"]["recent_collisions"][0];
+        assert_eq!((c["frame"].as_u64(), c["started"].as_bool()), (Some(6), Some(true)));
+        assert_eq!(c["a"]["name"], "ball \"1\"");
+        assert!(json["resources"]["texture_bytes"].is_number() && json["resources"]["assets"].is_array());
+        assert!(json["resources"]["meshes"].is_number() && json["physics"]["gravity"][1].as_f64().unwrap() < 0.0);
+        assert!(w.physics.events.is_empty());
+    }
+
+    #[test]
+    fn reset_invalidates_every_previous_object_handle() {
+        let mut w = World::new();
+        let first = w.spawn_empty();
+        let second = w.spawn_empty();
+        w.scene.destroy(first);
+        let reused = w.spawn_empty();
+        w.reset();
+        let fresh = [w.spawn_empty(), w.spawn_empty(), w.spawn_empty()];
+        for old in [first, second, reused] {
+            assert!(!w.scene.contains(old));
+        }
+        assert!(fresh.iter().all(|id| w.scene.contains(*id)));
+    }
+
     #[test]
     fn a_reset_starts_from_a_clean_state() {
         let mut w = World::new();
@@ -223,6 +368,13 @@ mod tests {
         w.input.lock_mouse = true;
         w.window.title = Some("Boss".into());
         w.window.fullscreen = true;
+        let music = w.audio.bus("music");
+        w.audio.set_bus_volume(music, 0.2, 0.0);
+        w.audio.pause_bus(music, true, 0.0);
+        let muffled = crate::audio::BusEffects { lowpass: 400.0, ..Default::default() };
+        w.audio.set_bus_effects(music, muffled, 0.0);
+        w.audio.set_master_volume(0.5);
+        w.canvas.fonts.set_fallbacks(vec![crate::text::FontId(0)]);
         w.note_scene_loaded("./levels\\a.scene", true);
         w.note_scene_loaded("levels/b.scene", false);
         assert_eq!(w.level().files, ["levels/a.scene", "levels/b.scene"]);
@@ -232,5 +384,13 @@ mod tests {
         assert!(!w.input.lock_mouse && w.window.title.is_none());
         assert!(w.window.fullscreen, "the player's choice");
         assert!(w.level().files.is_empty() && w.level().generation > g);
+        assert_eq!((w.audio.bus_volume(music), w.audio.master_volume()), (1.0, 1.0));
+        assert!(!w.audio.bus_paused(music) && w.audio.bus_effects(music) == Default::default());
+        assert_eq!(w.audio.bus("music"), music, "the number stays");
+        use crate::audio::AudioCommand as C;
+        let sent = w.audio.pending();
+        assert!(sent.iter().rev().any(|c| matches!(c, C::BusVolume { volume, .. } if *volume == 1.0)), "the backend is told");
+        assert!(sent.iter().any(|c| matches!(c, C::MasterVolume { volume } if *volume == 1.0)));
+        assert!(w.canvas.fonts.fallbacks().is_empty());
     }
 }

@@ -7,7 +7,7 @@ If something is not listed here, it does not exist.
 
 ```
 spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
-                              #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton)
+                              #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app
 spark docs path/to/game       # (re)writes this reference into the game: docs/SPARK_API.md (+ AGENTS.md if missing)
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
@@ -15,6 +15,8 @@ spark check path/to/game      # finds script errors without a window / GPU (see 
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
 spark update [0.2.0]          # installs the latest (or given) Spark release over this spark executable
+spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
+spark add NAME --path DIR     # adds a package (shared Luau code), see "Packages"; also: install, remove, packages
 spark --version
 ```
 
@@ -34,6 +36,7 @@ Headless testing: `--dump-scene-json PATH|-` (scene as JSON), `--screenshot-ever
 ```
 
 A script callback that runs longer than 5 s (e.g. `while true do end`) is stopped with an error instead of freezing the game.
+Loading files (models, textures, shaders, fonts, levels) does not count toward those 5 s.
 In a window F12 saves a screenshot to `screenshots/`, F11 or Alt+Enter toggles fullscreen.
 
 ### game.toml (optional, next to main.luau)
@@ -51,6 +54,9 @@ save_name = "MyGame"     # folder for save data (default: title)
 build_name = "MyGame"    # exe / folder / zip name of `spark build` (default: title)
 exclude = ["notes"]      # extra files / folders `spark build` leaves out
 splash = false           # show the "POWERED BY SPARK" splash before start() (default: off)
+
+[dependencies]           # packages (see "Packages"); the only table of game.toml
+ui-kit = { path = "../shared/ui-kit" }
 ```
 
 Unknown keys are errors (typos do not pass silently).
@@ -118,13 +124,18 @@ shared by `main.luau`, required modules and tasks, but a global can shadow a bui
 | `SPK-1008` | object script: a prop that is not declared, has the wrong type or is named like an Object member (see "Object scripts") |
 | `SPK-1100` | syntax error |
 | `SPK-1101` | type error from `--types` (luau-lsp) |
+| `SPK-1102` | unknown API name found statically, also in code no frame reaches: `Namespace.member` or a mistyped `:method()` |
+| `SPK-1103` | a string names an asset file that does not exist (with the file that was probably meant) |
 | `SPK-1200` | a `.scene` / `.prefab` file that cannot be loaded (syntax, a missing prefab, model or script), used by the game or not |
+| `SPK-1300` | a package of `game.toml` that is not installed, or whose files in `packages/` differ from `spark.lock` (`spark install`) |
 
 ## Conventions
 
 - Y is up, right-handed, 1 unit = 1 meter. Ground is the XZ plane at y = 0.
 - Objects and the camera look along their local **-Z**.
-- Angles are **radians** (`math.rad(90)`), except `camera.fov` (degrees).
+- Angles are **radians** (`math.rad(90)`), as in Godot, except `camera.fov` and a spot light's `angle` (degrees: the
+  cone you see). A cone, spread, slope or IK limit far above its range in radians (`spread = 30`) is an error that shows
+  `math.rad(30)`; a spot `angle` outside 1 .. 179 degrees is an error too.
 - Rotation as a vector is Euler `vec3(pitch, yaw, roll)` = rotation around X, Y, Z (applied Y, then X, then Z).
 - Colors are sRGB 0..1. Anywhere a color is expected you can pass: `"red"`, `"#ff8800"`, `"#f80"`, `0xff8800`,
   `Color.rgb(1, 0.5, 0)`, `vec3(1, 0.5, 0)` or `{1, 0.5, 0}`. Names: white black gray grey red green blue yellow orange purple pink brown sky.
@@ -180,7 +191,7 @@ function update(dt) player:update(dt) end
 
 - `require("./x")` - next to the calling file; `require("../x")` - one folder up; `require("@game/x")` - from the
   game folder (where main.luau is). `.luau` is added; `require("./src/ui")` also finds `src/ui/init.luau`.
-  A bare name (`require("player")`) is an error with a hint.
+  `require("@pkg/name")` loads a package (see "Packages"). A bare name (`require("player")`) is an error with a hint.
 - A module runs **once**; its return value is cached and shared by every `require` of the same file.
 - **Hot reload of modules.** Saving `main.luau` restarts the game. Saving a required module reloads only that module
   (the scene, objects and loaded assets stay): the file runs again and its returned table is updated **in place**, so
@@ -197,6 +208,39 @@ function update(dt) player:update(dt) end
   (`src/a.luau -> src/b.luau -> src/a.luau`): move the shared part into a third module or require inside a function.
 - Asset paths (`"assets/textures/wall.png"`) are always relative to the game folder, not to the module.
 
+### Packages
+
+Code and assets shared between games (a UI kit, a dialogue system) are packages: a folder with `package.toml`
+(`name`, `version`, optional `spark` and `description`) and `init.luau`. Only Luau and assets: a package runs in the
+same sandbox as the game.
+
+```
+spark add ui-kit --path ../shared/ui-kit      # or: --git https://host/ui-kit.git [--rev v1.2.0]
+spark install                                  # vendor every package of game.toml again (git: the commit of spark.lock)
+spark install --locked                         # require exact locked sources and hashes; no lock rewrite
+spark packages                                 # list them, and whether their files match spark.lock
+spark remove ui-kit
+```
+
+```toml
+# game.toml (written by spark add)
+[dependencies]
+ui-kit = { path = "../shared/ui-kit" }
+dialogue = { git = "https://host/dialogue.git", rev = "v1.4.0" }
+```
+
+```lua
+local Kit = require("@pkg/ui-kit")              -- packages/ui-kit/init.luau
+local Button = require("@pkg/ui-kit/button")    -- packages/ui-kit/button.luau
+```
+
+- Packages are copied into `packages/<name>/` of the game and committed with it: running, building and the editor
+  need no network. `spark.lock` pins each one (git commit, SHA-256 of its files); commit it too.
+- `spark check` fails (`SPK-1300`) when a package is missing or was edited after it was locked.
+- Inside a package `./` and `../` stay in the package and `@game/` is an error (a package does not know its game).
+  Its assets are loaded with their game path: `Texture.load("packages/ui-kit/assets/button.png")`.
+- A package that needs another package says so; the game adds both (no dependencies of dependencies yet).
+
 Rules that keep games easy to change:
 
 - One module = one system (player, world, enemies, ui/menu, audio). It returns a table; no globals.
@@ -211,14 +255,14 @@ see "2D drawing"; the name `draw` is reserved for the drawing table).
 ### Frame order (always exactly this)
 
 1. input events: `key_pressed`, `key_released`, `mouse_pressed`, `mouse_released`, `wheel`
-2. `fixed_update(dt)` 0..N times (N depends on frame time; max 8). `input.pressed/released` inside
+2. `fixed_update(dt)` 0..N times, each followed by `nav` walkers and a physics step (N depends on frame time; max 8). `input.pressed/released` inside
    `fixed_update` report every press exactly once (the first step after it), even at 144 Hz where many
    frames run no fixed step. Physics bodies are drawn interpolated between steps: smooth on any refresh rate.
 3. `update(dt)`
 4. timers and tasks that are due (`after`, `every`, `wait`, `tween`, ...)
 5. events sent with `emit_later`
 6. model animations advance (bones posed, skinned meshes deformed)
-7. `late_update(dt)` (bone objects already have this frame's pose: attach cameras / props here)
+7. `late_update(dt)`, then particles (bone objects already have this frame's pose: attach cameras / props here)
 8. `render()` (2D draw calls; nothing is kept between frames)
 9. GPU render: 3D scene -> 2D `scene` layer -> post effects -> 2D `ui` layer
 
@@ -277,6 +321,8 @@ Rules:
 - A listener added during an emit does not get that emit; one removed during an emit is skipped.
 - `once` runs exactly once, even with nested emits.
 - An emit nested more than 64 levels deep is an error (a handler re-emitting its own event).
+- Listeners and timers with an owner (`owner = obj`, `obj:on`, `obj:after`, ...) go at the start of the frame after the
+  owner is destroyed (`listener.active` / `timer.active` become false), whether their event is emitted or not.
 - Built-in events: `key_pressed(key)`, `key_released(key)`, `mouse_pressed(button, x, y)`, `mouse_released(button, x, y)`, `wheel(amount)`.
 
 ```lua
@@ -313,6 +359,7 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `Mesh.cube(size=1)` | |
 | `Mesh.box(w=1, h=1, d=1)` | |
 | `Mesh.plane(w=10, d=w)` | flat on XZ, facing up |
+| `mesh:free()` | drops a `Mesh.custom` mesh that is not needed any more (games that make meshes all the time) |
 | `Mesh.quad(w=1, h=w)` | vertical on XY, facing +Z |
 | `Mesh.box/plane/quad(..., { tile = 2, cell = 1 })` | optional last arg: `tile` = meters per texture repeat (world-scale UVs, no stretching on long walls), `cell` = subdivide faces into cells of this size (better vertex lighting, less PS1 warping) |
 | `Mesh.sphere(radius=0.5, segments=24)` | |
@@ -322,6 +369,7 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `Texture.load("img.png")` | PNG/JPEG, path relative to the game folder, cached |
 | `Texture.checker(a="white", b="gray", cells=8, size=64)` | |
 | `Texture.solid(color)` | |
+| `texture:free()` | drops the pixels when a level is left; what still uses it is drawn without a texture, `Texture.load` reads the file again |
 | `Material.color(c)` | lit solid color |
 | `Material.unlit(c)` | ignores lighting |
 | `Material.texture(tex_or_path, tint="white")` | |
@@ -352,9 +400,13 @@ local pivot = group({ name = "pivot" })     -- empty object to parent things to
 
 - `spawn(mesh, material_or_color_or_texture = white, props?)` -> Object
 - `group(props?)` -> empty Object
-- props: `name, position, rotation, scale (number or vector), visible, parent, color, body` (see Physics)
+- props: `name, position, rotation (radians), scale (number or vector), visible, parent, body, light` and the material's `color, data,
+  blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, shader, lod, normal_map, orm_map, emissive_map`
+- Without a material the props may be the second argument: `spawn(Mesh.cube(), { position = ... })` (white).
 - `find(name)` -> first Object with that name or `nil`; `find_all(name)` -> list; `destroy(obj)` (also destroys children)
 - `find_all_tagged(tag)` -> list of the Objects that have the tag (see "Tags")
+- What the engine adds by itself (the object that draws the particles of an emitter) is not found by these, not hit by
+  `pick`, and not listed by `spark inspect` or test snapshots.
 
 Object fields (read/write): `name`, `position`, `x`, `y`, `z`, `rotation` (euler vector), `scale`, `visible`,
 `color`, `material`, `mesh`, `parent` (Object or nil). Read-only: `id`.
@@ -440,8 +492,8 @@ In a `.scene` / `.prefab` file the same is `[node.script]` with `path = "src/doo
   The per-frame ones run after the global callback of the same name, one object after the other **in the order the
   scripts were attached** (not slot order), the same on every run. `start` runs once, before the first `update` of the object,
   at the first frame stage after the script was attached (so `door:attach_script(...)` in `start()` works).
-  `on_destroy` runs when the object is destroyed (`obj:destroy()` / `destroy(obj)`: the object still exists; any other
-  removal: it is already gone, only `self` state is usable) or the script is detached or replaced. A game restart or
+  `on_destroy` runs when the object is destroyed (`obj:destroy()` / `destroy(obj)` and `scene.load(..., { replace = true })`:
+  the object still exists; any other removal: it is already gone, only `self` state is usable) or the script is detached or replaced. A game restart or
   a save of `main.luau` recreates everything without calling `on_destroy`. Saving only a script file (or any module it
   requires) keeps the objects and their `self` state and swaps the code (see "Hot reload of modules" above); then
   `on_reload(self, old)` runs once for every running object of that script, the place to fix up `self` for the new
@@ -450,7 +502,8 @@ In a `.scene` / `.prefab` file the same is `[node.script]` with `path = "src/doo
 - **`self`**: a table per object. `self.object` is the `Object`. Reading or writing a member of the Object on `self`
   (`self.position`, `self.visible`, `self:rotate_y(a)`) goes to the object; any other key is your own instance state
   (`self.closed`). Methods of the module are found on `self` too. `self.object:rotate_y(a)` skips the forwarding and is
-  slightly faster in hot loops.
+  slightly faster in hot loops. A name one letter away from a member or a method (`self.positon`, `self.Position`) is an
+  error with the right name; other unknown keys are `nil` as usual.
 - **`props`**: values from the scene file / `attach_script` override the declared defaults and must have the same type
   (number, string, boolean, vector, color, table). In a scene file a vector prop is `[x, y, z]` and a color prop a
   color string (`"#ff8800"`, `"red"`) or `[r, g, b, a]`. A name the script does not declare is an error with a "did
@@ -482,17 +535,25 @@ scene.save("levels/arena.scene")                                     -- ...is sa
 ```
 
 - `scene.load(path, opts?)` -> list of root Objects. `opts.replace = true` deletes every current object first (if the file
-  cannot be loaded, nothing changes) and applies the file's environment (sun, ambient, background, fog, sky). Without it the
+  cannot be loaded, nothing changes; scripts of the old objects get `on_destroy` while those still exist) and applies the file's environment (sun, ambient, background, fog, sky). Without it the
   objects are added, the environment stays and a node id already in use is renamed. A prefab instance in the file counts as
   one root.
 - `spawn("x.prefab", props?)` -> the instance's root Object; `props` are the usual spawn props (`position`, `name`, `parent`, ...).
 - `scene.save(path)` -> list of warnings. Writes every object and the environment; a prefab instance is written as
   `prefab = "..."` plus only what differs from a fresh instance (`[node.overrides]`), so a property set back to the prefab's
   value disappears from the file. Not available in a packed game (`spark build`); an object that cannot be saved (a mesh from
-  `Mesh.custom`, a texture handle) is an error that names it. The warnings list prefab changes a v1 file cannot hold: a removed
+  `Mesh.custom`, a texture handle) is an error that names it. The warnings list prefab changes a file cannot hold: a removed
   or reparented prefab object, a removed component.
 - Paths are relative to the game folder and cannot leave it. A missing or invalid file raises an error with the path (and the
-  line, for a file that does not parse). A prefab cannot contain another prefab yet.
+  line, for a file that does not parse).
+- Nested prefabs (format v2): a prefab may contain instances of other prefabs, to any depth. A node inside nested instances is
+  addressed by the path of node ids through the instances (`"d1/handle/knob/material.color"` as an override key,
+  `parent = "h1/d1/handle/knob"` for an added child). A prefab that contains itself is an error that shows the chain; instances
+  nest at most 256 deep and expand to at most 200000 nodes. `spawn` and `scene.load` errors name the file, the node and the
+  chain of instances.
+- Hot reload: when a prefab file that the game read changes on disk, every live instance that uses it, directly or inside other
+  prefabs, is rebuilt in place (same node ids; scene overrides, run-time changes and added children are kept; its objects are
+  new). A file that does not parse, or no longer has a node an override names, is logged and the instances keep running.
 
 ## 3D models and animation (glTF)
 
@@ -512,7 +573,8 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
   skins (up to 4 bones per vertex, CPU skinning), animations of translation / rotation / scale (step, linear, cubic).
   Not (yet): morph targets, vertex colors, a second UV set (a warning names what was ignored), cameras / lights in the file.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
-  (bind-pose size vector), `model:duration(name)`.
+  (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
+  error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.
 - `spawn(model_or_path, material?, props?)` -> root Object (empty, named after the file); every glTF node becomes a
   child object with the node's name, so bones can be found, moved and used as parents. `spawn("models/x.glb", props)`
   loads and spawns in one go. A `material` replaces every part's material.
@@ -521,7 +583,8 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
   A finished one-shot clip (`loop = false`) holds its last frame.
 - `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,
   `obj:animation_time()` -> seconds, `obj:set_animation_speed(s)` (multiplies every clip; 0 freezes the pose), `obj:animations()` -> names
-- `model.nodes` -> names of all nodes; `spawn("pack.fbx", { node = "Oak_01" })` spawns only that node and its children,
+- `model.nodes` -> names of all nodes; `spawn("pack.fbx", { node = "Oak_01" })` spawns only that node and its children (the table is
+  not changed: it can be used again),
   moved to the origin in X / Z: models that hold a whole kit (a tree pack, a prop sheet) are used one part at a time
 - `obj:find(name)` -> first descendant with that name (any depth) or nil
 - `obj:paint(material_or_color)` - sets the material of the object and all its descendants that have a mesh
@@ -575,8 +638,9 @@ smoke.emitting = false
 spark:particles({ rate = 0, life = 0.4, speed = { 2, 6 }, spread = math.pi, blend = "additive", size = { 0.08, 0 } }):burst(40)
 ```
 
-- `obj:particles(spec)` gives the object an emitter (one per object; the old one is replaced). Ranges are `{ a, b }` or one number:
-  `life` (s), `speed` (m/s), `spin` (rad/s) are picked per particle; `size` and `color` go from birth to death.
+- `obj:particles(spec)` gives the object an emitter (one per object; the old one is replaced). Ranges are `{ a, b }` (exactly two) or
+  one number: `life` (s), `speed` (m/s), `spin` (rad/s) are picked per particle; `size` and `color` go from birth to death.
+  `color = { 1, 0.5, 0 }` is one color; a fade is two colors, `{ "red", "#ff000000" }`.
 - `direction` (object space, up) and `spread` (half angle, radians), `shape` (a radius or a box size), `gravity`, `drag`,
   `texture` + `grid = { columns, rows }` (cells play over the life), `blend` = `alpha` / `additive`, `local = true` (move with the
   object), `max` 1000 (20000 at most), `duration` (s)
@@ -660,7 +724,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at
-  the internal resolution (cheap, pixel-exact retro effects), `"screen"` (default) at window resolution.
+  the internal resolution (cheap, pixel-exact retro effects), `"screen"` (default) at window resolution. Reading
+  `graphics.post` gives the same form back (a scene-size pass as a table), so `graphics.post = graphics.post` keeps it.
 - `Shader.load(path)` -> Shader (path relative to the game folder; hot-reloads on save, compile errors shown on screen),
   `Shader.new(code, name?)` -> Shader from a string. Compile errors are Luau errors with the WGSL line.
 - `shader.<param>` read/write: number / bool (f32, i32, u32), vector (vec2 / vec3), vector / Color / `{x, y, z, w}` (vec4).
@@ -735,7 +800,7 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
   ```
 - Events: `obj:on("collision", fn(other, info))`, `obj:on("collision_end", fn(other, info))`, global `on("collision", fn(a, b, info))`.
   `info.speed` = impact speed, `info.sensor` = true for sensor (trigger) contacts. Sensors detect overlap without pushing.
-- `raycast(origin, dir, max=1000, opts?)` -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
+- `raycast(origin, dir, max=1000, opts?)` (`max`: a finite number, 0 or more) -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
 - Query options (`raycast`, `physics.raycast_all`, `physics.overlap`, `physics.sweep`): `ignore = obj`,
   `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise)
 - `physics.raycast_all(origin, dir, max=1000, opts?)` -> every hit, nearest first
@@ -744,12 +809,13 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
   `{ shape = "capsule", radius = 0.3, height = 1.8 }`; `opts.rotation` = Euler angles (radians).
 - Layers: `body = { layer = "player" }` / `obj.layer` (default `"default"`, at most 32 names). Everything collides until
   `physics.layers_collide("player", "debris", false)`; without the third argument it returns whether they collide.
-- Queries see the bodies as of the last physics step: a body spawned this frame is found from the next step on.
+- Queries synchronize colliders with the scene so they see new and destroyed bodies immediately. Existing kinematic
+  bodies reach their target transforms during the physics step.
 - Joints: `physics.joint(a, b, { type, anchor, axis, ... })` connects two objects with bodies, where they are now:
   `fixed` (default), `ball`, `hinge` / `slider` (`axis` in world space, default up; `limits = { min, max }` in radians / meters;
   `motor = { speed, force = 100 }`), `rope` (`length`), `spring` (`length`, `stiffness` 50, `damping` 2). `anchor` (world point
   or object) defaults to `b`; `rope` / `spring` connect the centers and default to the present distance. `collide = true` lets the
-  two still touch. Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
+  two still touch. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
   away with either object; joints are made by code, they are not saved in scenes.
 - `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
   of every visible mesh object - no bodies needed. Use it for "what am I looking at" (interaction,
@@ -761,14 +827,15 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
 ## Navigation (nav)
 
 ```lua
-nav.bake({ min = vec3(-30, -1, -30), max = vec3(30, 10, 30), cell = 0.5, radius = 0.4, height = 1.8 })   -- after the level is built
+wait_frames(2)      -- bodies spawned this frame exist in physics only after the next step
+nav.bake({ min = vec3(-30, -1, -30), max = vec3(30, 10, 30), cell = 0.5, radius = 0.4, height = 1.8, layers = "level" })
 nav.go(enemy, player, { speed = 3 })
 ```
 
 - `nav.bake(opts)` -> number of walkable places: rays and the agent's capsule are tested against the physics bodies inside
   `min`..`max` (defaults: 20 m around the origin), several floors included. `cell` 0.5 m, `step` 0.4 m, `slope` 50 degrees (in radians).
-  `layers` / `ignore` as in physics queries: leave characters and things that move out. Bodies spawned in the same frame are not
-  there yet: `wait_frames(1)` first. Bake again when the level changes.
+  `layers` / `ignore` as in physics queries: leave characters and things that move out. Bodies spawned, moved or
+  destroyed in the same frame count. Bake again when the level changes.
 - `nav.path(from, to)` -> corners (points) or nil; `nav.nearest(point, reach=5)` -> walkable point or nil
 - `nav.go(obj, target, { speed = 3, radius = 0.4, stop = 0.1, turn = true })` -> false when there is no way. The object walks in
   `fixed_update`, keeps away from other walkers; with a (kinematic) body it moves like `obj:move`. `nav.walking(obj)`,
@@ -830,10 +897,13 @@ Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
 - `draw.camera(x, y, zoom=1, rotation=0)`: what follows is seen with (x, y) in the middle of the screen; wrap it in `draw.push()` / `draw.pop()`
 - Tile maps: `Tilemap.load("maps/level.tmj")` (Tiled, JSON with CSV layers and an embedded tile set; tiles with the property
   `solid = true` block) or `Tilemap.new({ texture = "tiles.png", tile = 16, columns = 20, data = { 1, 1, 0, ... }, solid = { 1 } })`
-  (0 = empty, n = the n-th tile of the texture). `draw.tilemap(map, x, y, { scale, layer, color, filter })` draws what is on the screen.
+  (0 = empty, n = the n-th tile of the texture). Several layers, drawn in this order:
+  `layers = { { name = "ground", data = {...} }, { name = "walls", data = {...} } }`. A Tiled map with more than one tile set,
+  margins or spacing, group layers or an infinite size is an error that says what to change.
+  `draw.tilemap(map, x, y, { scale, layer, color, filter })` draws what is on the screen.
   `map:get(column, row)`, `map:set(column, row, tile)`, `map:cell(x, y)`, `map:solid(column, row)`, `map.width`, `map.height`
 - `local x, y, hit = map:move(x, y, w, h, dx, dy)`: moves a box in map pixels and stops at solid tiles (`hit.down` = on the ground):
-  2D collisions without a physics engine
+  2D collisions without a physics engine. A move of thousands of tiles in one call is an error (move less per frame).
 - `Font.load(path)` -> font for `{ font = f }` (ttf/otf). Built-in font: Noto Sans (Latin, Cyrillic, Greek).
   `Font.fallbacks(japanese, symbols)`: fonts asked for characters that a font does not have (the built-in one comes last).
 - `screen.width`, `screen.height` (read/write), `screen.scale` (real px per virtual px),
@@ -922,7 +992,8 @@ end
   - `input.pads()` -> number connected, `input.pad_name(pad=1)` -> string or nil
 - `input.any_pressed()` -> any key, mouse button or pad button this frame ("press any key")
 - `time.dt`, `time.elapsed` (seconds), `time.frame`, `time.fps`, `time.unscaled_dt`, `time.unscaled_elapsed`
-- `time.scale` (read/write: 1 normal, 0.5 slow motion, 0 pause), `time.fixed_dt` (read/write, default 1/60)
+- `time.scale` (read/write: 1 normal, 0.5 slow motion, 0 pause), `time.fixed_dt` (read/write, default 1/60). Presses made during a
+  pause are seen by `update`, never by `fixed_update` after it
 
 ### Actions (rebindable input)
 
@@ -986,7 +1057,7 @@ For that use scenario tests:
 ## Scenario tests (spark test)
 
 ```
-spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]
+spark test path/to/game [NAME...] [--update] [--ci] [--json] [--max-time SECONDS]
 ```
 
 Every `tests/**/*.luau` file is one test (files starting with `_` are helpers for `require`). For each test the game
@@ -1013,7 +1084,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.tap(key)` / `test.hold(key, seconds)` | press and release (waits) |
 | `test.mouse(x, y)` / `test.button(name, down)` / `test.click(x?, y?, button?)` | mouse (window pixels) |
 | `test.text(s)` / `test.type(s)` | text input |
-| `test.wait(s)` / `test.frames(n)` | let the game run |
+| `test.wait(s)` / `test.frames(n)` | wait for unscaled seconds or a number of frames |
 | `test.wait_until(fn, timeout?, what?)` | wait for a condition, fail after `timeout` s (default 10) |
 | `test.wait_event(name, timeout?)` | wait for an event, fail on timeout; returns its arguments |
 | `test.find(name, timeout?)` | wait for an object by name (default 5 s) |
@@ -1021,27 +1092,130 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.texts()` / `test.sees(s)` | strings the game drew last frame (`draw.text`, `ui.label`, ...) / whether one contains `s` |
 | `test.expect_script_error(text)` | a script on an object is meant to fail with this text; any other failure of an object script fails the test |
 | `test.expect_text(s, msg?)` / `test.wait_text(s, timeout?)` | check the screen shows `s` now / wait up to `timeout` s (default 5) for it |
+| `test.widgets()` / `test.widget(id)` / `test.click_widget(id)` | the buttons, sliders, checkboxes, text fields and scroll areas drawn last frame, by the id the game gave them (`{id, kind, x, y, w, h, text}`); a wrong id lists the ones on screen. A UI reaction shows one frame after the click: `test.frames(1)` first |
 | `test.step(name)` | name of the current step, printed on failure |
 | `test.snapshot(name, state?)` | compare the world (+ `state` table) with `tests/snapshots/<test>.<name>.snap` |
+| `test.player` / `test.players` | this instance's number and how many run the test (1 and 1 unless `-- players: N`) |
+| `test.sync(name, timeout?)` | wait until every player reached `test.sync(name)` (default 10 s) |
 
-Tests need no GPU, so they cannot see pixels, shaders or post effects: for looks use `spark . --headless --frames N --screenshot shot.png`\n(that one needs a GPU or software Vulkan). 2D games and UI are testable through what they draw: `test.sees("Score: 3")`.
+Scenario waits, timeouts, key holds and `spark test --max-time` use unscaled simulation seconds.
+They keep advancing at `time.scale = 0`. Game timers such as `wait()` and `after()` follow `time.scale`.
+
+**Multiplayer tests.** `-- players: N` (1 to 16) among the comment lines at the top of a test runs it on N instances of
+the game at once, stepped frame by frame together on one in-process network: `net.host` and `net.join` work by port as over
+UDP, but no socket is opened. Each player runs the same test file; branch on `test.player`. Snapshots are per player
+(`tests/snapshots/<test>.p2.<name>.snap`), a failure names the player (`player 2: ...`).
+
+```lua
+-- tests/duel.luau
+-- players: 2
+if test.player == 1 then net.host({ port = 7777 }) end
+test.sync("hosting")
+if test.player == 2 then net.join("127.0.0.1:7777") end
+test.wait_until(function() return net.connected end, 5, "connected")
+```
+Tests need no GPU, so they cannot see pixels, shaders or post effects: for looks use `spark . --headless --frames N --screenshot shot.png`
+(that one needs a GPU or software Vulkan). 2D games and UI are testable through what they draw: `test.sees("Score: 3")`.
 
 Snapshots list every **named** object (position, rotation, scale, parent, body, hidden; rounded to 0.01), the camera,
 the number of unnamed objects and the `state` table flattened to `state.key = value` lines. The first run writes the
 file; later runs print what changed, e.g. `~ obj "guard_2": pos (0.00, 0.00, 4.00) -> (0.00, -48.20, 4.00)` or
-`- obj "bridge" = ...   (gone)`. Changes you meant: `spark test . --update`. Commit `tests/snapshots/`.
+`- obj "bridge" = ...   (gone)`. Changes you meant: `spark test . --update`. Commit `tests/snapshots/`: under CI (`--ci`, or the
+`CI` variable CI services set) a missing snapshot fails instead of being written.
 
 Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:line: message` and `at step: ...`;
 `--json`: `{"ok":false,"passed":1,"failed":1,"tests":[{"test":"tests/b.luau","ok":false,"error":{"file","line","message"},"step":"...","diffs":[{"snapshot","changes":[...]}]}]}`.
+
+## Application widgets, text editing and jobs
+
+`ui.tabs`, `ui.dropdown`, `ui.modal`, `ui.confirm`, `ui.list` (virtual: only the visible rows are drawn), `ui.table` and `ui.tree` are
+written in Luau on top of `ui.button` / `ui.scroll` / `ui.split` (source: `crates/spark-script/src/ui_widgets.luau`). Call them every
+frame and keep the value they return. Draw a modal or dropdown after the controls it covers. While open, it receives UI
+pointer and keyboard input ahead of the background controls.
+`ui.grid(x, y, w, h, columns, rows, column_gap?, row_gap?)` returns cells indexed by row and column. Use numbers for
+fixed sizes and `"*"` or `"2*"` for shares of available space. `ui.theme(options)` sets widget colors and button text size.
+Pass no options to restore the default theme. Dropdown placeholders, modal close labels and confirmation labels can use `tr`.
+
+`ui.text_field` selects with Shift+arrows / Home / End or the mouse. Ctrl+Left / Right move by word, and Ctrl+Backspace /
+Delete remove a word. Command also works on macOS.
+Ctrl+A selects all. Windowed games use the system text clipboard on copy, cut and paste when available. `clipboard.get()`
+returns the engine's last copied or pasted text. `clipboard.set(text)` sets it and publishes it to the system clipboard in the
+windowed runner. Headless runs keep the clipboard in memory. An active IME composition is underlined at the caret and becomes
+field text when committed. `jobs.read_text(path)` reads a UTF-8 game file (up to 16 MiB) on a worker thread.
+
+`ui.text_area` edits multiple lines with the same selection, paste and IME behavior. Enter inserts a line break and Ctrl+Enter
+submits. Unicode text shapes with font fallback and bidirectional layout; ship fonts that cover the languages used in the app.
+`ui.rich_text` draws a line of colored spans. Button captions, text controls and sliders appear in the system accessibility
+tree. Use `ui.describe(id, label)` to give controls a localized screen reader label. A primary touch can operate pointer-based
+widgets. `ui.navigation(true)` enables arrows, Tab, and gamepad navigation.
+
+**Retained views.** Mount a tree once with `ui.mount(id, root)` and draw it from `render()` with `ui.view(id, x, y, w, h)`.
+The view owns its control values and returns a list of click, change and submit events. `ui.view_value` reads or changes a
+specific node value. Nodes can use rows, columns, grids, anchored overlays and scrolling containers. Call `ui.unmount(id)`
+when the tree is no longer needed. Retained trees and immediate widgets can share a frame.
+
+```lua
+ui.mount("settings", {
+    kind = "row", style = { gap = 8 }, children = {
+        { kind = "label", text = "Volume", size = 96 },
+        { kind = "slider", id = "volume", value = 0.7, min = 0, max = 1 },
+    },
+})
+-- In render:
+for _, event in ui.view("settings", 16, 16, 360, 42) do
+    print(event.id, event.value)
+end
+```
+
+**Application services.** These calls return a `Loading` handle. Check `ready` and `failed` before calling `:get()`.
+
+- `jobs.compute(source, input?)` runs a Luau chunk in a fresh VM with a 16 MiB memory limit and a 250 ms execution budget.
+  The chunk receives plain data as `...` and returns plain data. It shares no game globals.
+- `jobs.fetch(url)` gets UTF-8 from an HTTPS host declared in `http_hosts` in `game.toml`, returning `{ status, text }`.
+  It uses port 443, public DNS addresses, TLS verification, a 1 MiB body limit and a ten-second request budget.
+- `storage.read_text(name)`, `storage.write_text(name, text)`, `storage.list()` and `storage.remove(name)` use the game's
+  private save directory. Names are case-insensitive ASCII letters, numbers, underscores and hyphens. The quota is
+  1 MiB per file, 32 MiB total and 256 files.
+- `dialogs.open_text(title?)` opens a native picker after an input action and returns `{ name, text }` or nil on dismissal.
+  `dialogs.save_text(text, title?)` lets the user choose a destination. Both limit text to 1 MiB.
+
+## Assets and their ids
+
+`spark assets` lists the files of a game (textures, models, shaders, sounds, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
+(`a0001`) in `spark.assets.toml`; `spark assets --update` writes it, `spark assets --rename OLD NEW` moves a file and rewrites every
+ reference, `spark check` reports a string that names a missing asset (`SPK-1103`). In a script `asset("a0001")` returns the current path of
+ that id, so `Texture.load(asset("a0001"))` keeps working after the file is renamed or moved. An unknown id is an error with the closest
+ id. The registry file is packed into builds like any other game file.
+
+`Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
+
+**Loading in the background.** `Texture.load_async(path)` and `Model.load_async(path)` return a `Loading` handle with
+`ready`, `progress` (0..1), `failed`, `error`, `:cancel()` and `:get()`. The engine reads and decodes on up to four workers.
+It publishes at most one prepared model per frame. GPU uploads can still add time to that frame. The queue holds up to
+256 pending jobs. Cancelling discards the result and an active decode keeps its worker slot until it exits. Check failure as
+well as readiness when polling: `wait_until(function() return handle.ready or handle.failed end)`.
+
+`spark inspect` and `spark bench --json` report CPU vertex/index bytes, CPU texture pixels and per-path totals for
+registered textures and models. Model totals include decoded embedded textures. `spark bench` also reports timings with
+the initial frames included, counts frames over the 60 Hz budget and reports GPU mesh and texture payload bytes.
+Set `asset_memory_limit_kib` in `game.toml` to enforce a per-asset decoded CPU budget for textures, cubemaps and models.
+
+Run `spark import . --bc3 --lod` to bake PNG/JPEG mip chains and glTF/GLB geometry, tangent frames and animation data into
+`spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs. `--lod` simplifies eligible static meshes.
+`--check` checks the same options and source/dependency hashes without writing. `--force` rebuilds the artifacts.
+The loader uses matching artifacts in both directory projects and packed builds. It falls back to original sources when a
+cache entry is missing or stale. `spark build` emits stable archive order, timestamps and permissions.
 
 ## Saving
 
 Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (Windows),
 `~/Library/Application Support/SparkGames/<title>/` (macOS), `~/.local/share/SparkGames/<title>/` (Linux).
-Headless runs keep it in memory only. Changes are written once at the end of the frame (atomically, so a crash
-never leaves a half-written file) and on exit; `save.flush()` writes immediately. A damaged file is kept as `save.json.bak`.
+Headless runs keep it in memory only. Changes are written once at the end of the frame, by a background thread
+(atomically, so a crash never leaves a half-written file; a slow disk does not stall the game), and on exit;
+`save.flush()` writes immediately and waits for the disk. A damaged file is kept as `save.json.bak`.
 
-- `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes
+- `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
+  numbers (also with gaps) and come back as what they were; NaN and infinity are errors
 - `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`
 
 ```lua
@@ -1069,6 +1243,101 @@ The same limits as `scene.save` apply (meshes and textures made by code are erro
   (logged once)
 - `tr("coins", { count = 3 })`: `{count}` in the text is replaced, `count` picks the plural form; `{{` is a brace
 - `locale.languages()`, `locale.has(key)`
+
+## Networking (net)
+
+Multiplayer: one game **hosts**, others **join** it, and they send each other **named messages** with Luau data.
+There is no automatic sync of objects: send what changed and apply it in the handler.
+
+```lua
+-- the host
+net.host({ port = 7777, max_players = 8 })       -- 127.0.0.1 only; public = true lets other machines join
+net.on("join", function(peer) net.send(peer, "welcome", { map = "arena" }) end)
+net.on("move", function(peer, data)
+    players[peer].position = data.position
+    net.send("all", "moved", { peer = peer, position = data.position })   -- pass it on to everybody
+end)
+net.on("leave", function(peer, reason) players[peer]:destroy() end)
+
+-- a client
+net.join("192.168.1.5:7777")                      -- returns at once; "join" when the host welcomed us
+net.on("join", function(host) print("connected") end)
+net.on("leave", function(host, reason) print("not connected:", reason) end)   -- wrong game, full, timeout, ...
+net.on("welcome", function(host, data) load_level(data.map) end)
+function update(dt)
+    if net.connected then net.send("all", "move", { position = me.position }, { channel = "sequenced" }) end
+end
+```
+
+- **Peers** are numbers: the host is `1`, clients `2, 3, ...` in join order. `net.id`, `net.is_host`, `net.connected`,
+  `net.joining` (a client waiting for the answer), `net.reconnecting`, `net.tick` (the host's count of fixed steps;
+  on a client the host's tick now, estimated: the shared time of a match), `net.peers()`, `net.kick(peer)`, `net.close()`,
+  `net.stats(peer)` (`rtt` in seconds, `loss` 0..1, `bytes_sent`, `bytes_received`).
+- **Channels** (`net.send(to, name, data, { channel = ... })`): `"reliable"` (default: arrives once, in order, resent
+  when lost; menus, chat, events), `"unreliable"` (may be lost; effects), `"sequenced"` (may be lost, an older one is
+  never handed out after a newer one; positions and other state that is sent again and again).
+- **Handlers** (`net.on(name, fn)`, one per name; `nil` removes it) run at the start of the frame, before
+  `fixed_update`, in the order the messages arrived. `"join"` gets the peer, `"leave"` the peer and a reason:
+  `"closed"`, `"kicked"`, `"flood"`, `"timeout"` or, while joining, why the host refused.
+- **Lost links come back:** a client whose link dies (Wi-Fi drop) dials the host again for 10 s and keeps its number;
+  reliable messages sent meanwhile, both ways, wait and arrive. Only after that it is a `"timeout"` leave on both sides.
+- **Data:** nil, booleans, numbers, strings, vectors and tables of them (as in `save`), at most 64 KiB per message.
+  Anything else (a function, an object, a cycle) is an error at `net.send`. Names: letters, digits, `_ - . :`.
+- **Same game only:** a client of another game (`title` in game.toml, else the folder name), another Spark network
+  version or a wrong `password` is refused, with the reason on both sides.
+- **Limits:** a peer that sends more than 2048 messages (or 1 MiB) between two frames is disconnected (`"flood"`).
+- **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). Not encrypted
+  yet: for a LAN or a forwarded port. No NAT traversal or relay; the web build will use WebSocket behind the same API.
+- `restart()` and saving `main.luau` close the connections (a new game starts). The editor's preview (Edit mode) has
+  no network: `net.host` / `net.join` are an error there until you press Play.
+
+### Replication
+
+The host's objects can appear on every client and follow it, without messages:
+
+```lua
+-- host
+local crate = spawn(Mesh.cube(), "orange", { name = "crate", body = { kind = "dynamic" } })
+net.replicate(crate, { sync = { "color" } })   -- sent to every client (also to those who join later)
+crate:destroy()                                 -- gone on every client too
+```
+
+- The object and its children are sent as a scene document (meshes from files or primitives, prefabs, materials, bodies,
+  scripts, tags). Meshes and textures made by code cannot be sent: `net.replicate` says so.
+- The transform (position to 1 mm, rotation, scale) always follows; `sync` lists other fields (`color`, script props
+  ...). A field that does not exist is an error at `net.replicate`. Sync fields together must fit in 16,328 JSON bytes; send larger payloads separately.
+- `net.send_rate` (20 per second), `net.bandwidth` (64 KiB per second per client; what does not fit waits) and
+  `net.interpolation` (0.1 s: clients show objects that much in the past, smoothly, also when states are lost).
+  The state budget carries over between sends (bounded burst); the dirty queue rotates between objects.
+  Earlier baseline: 100 objects moving every frame took about 38 KiB/s per client; remeasure after scheduling changes.
+- The host decides: on clients replicated bodies are kinematic and what a client writes to a replicated transform is
+  overwritten. Scripts on replicated objects run everywhere: check `net.is_host`. `net.replicated(obj)` tells whether an
+  object is replicated (on the host or a client).
+- Closing or losing a client session destroys its replicated copies. A subsequent session recreates its own copies.
+- Message names that start with `spark:` belong to the engine.
+
+**Objects a player moves** (its character): `net.replicate(obj, { owner = peer })`. That client moves the object itself,
+without waiting for the host (no lag), and sends the moves; the host applies them and passes them to the others.
+`validate = function(peer, position, rotation) return ok end` lets the host refuse a move (too fast, through a wall):
+the owner then jumps back to where the host has it. `net.correct(obj)` sends that jump at any time (a teleport, a respawn).
+`net.owner(obj)` is the owner (1 = the host). When the owner leaves, the host owns its objects.
+
+**RPCs:** `net.rpc(obj, "rpc_open", args...)` calls `rpc_open(self, peer, args...)` of the object's script on the other
+side: from a client on the host, from the host on every client. Only methods whose names start with `rpc_` can be
+called over the network, so a client cannot call anything else; `peer` says who called (check it, e.g.
+`if peer ~= net.owner(self.object) then return end`).
+
+**Relevance:** `net.relevance = 50` (metres): a client gets no states of objects farther than that from its first owned
+object (they wait and are sent when they come near); `always = true` in `net.replicate` sends an object to everybody
+whatever the distance.
+
+**Dedicated server:** `spark serve path/to/game --port 7777 --public` runs the game in real time without a window,
+GPU or sound until it calls `quit()`; `net.host` listens on `--port` (whatever port the game asks for) and, with
+`--public`, on every address. A packed game does the same with `game.exe --serve --port 7777 --public`. A script error
+ends the server with exit code 1 (let a supervisor restart it).
+
+Testing a multiplayer game on one machine: `spark serve server_game --port 7777` and the client in a window (or a second
+`spark serve` that calls `quit()` when it is done).
 
 ## Discord Rich Presence
 
@@ -1111,6 +1380,8 @@ discord.set({ details = "Main menu", large_image = "logo", start = true })
 ## Window
 
 - `window.fullscreen` (read/write, borderless), `window.title` (read/write; nil = game title), `window.width`, `window.height` (pixels, read-only)
+- `window:resize(width, height)` requests a content size in logical pixels. `window:min_size(width, height)` sets the minimum
+  and `window:min_size()` clears it. The window manager applies these requests.
 
 ## Debug overlay
 
@@ -1131,7 +1402,8 @@ Unknown fields and writes to read-only ones are errors.
 - `print(...)` -> engine log `[script] ...`
 - `dump_scene()` -> text with every object, position, rotation, bounds (same as `--dump-scene`)
 - `quit()`
-- `restart()` - clears the scene and runs `start()` again at the next frame (like a hot reload; works in shipped builds)
+- `restart()` - clears the scene and runs `start()` again at the next frame (like a hot reload; works in shipped builds). Bus and
+  master volumes, effects, pauses and `Font.fallbacks` are as at the first start: apply saved settings in `start()`
 
 ## Example
 

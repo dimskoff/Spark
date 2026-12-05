@@ -25,7 +25,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                     "radius" => s.radius = positive(to_num(&v, &at)?, &at)?,
                     "height" => s.height = positive(to_num(&v, &at)?, &at)?,
                     "step" => s.step = non_negative(to_num(&v, &at)?, &at)?,
-                    "slope" => s.slope = non_negative(to_num(&v, &at)?, &at)?,
+                    "slope" => s.slope = radians(to_num(&v, &at)?, std::f32::consts::FRAC_PI_2, &at)?,
                     "ignore" => s.query.ignore = crate::types::to_parent(&v, &at)?,
                     "layers" => match &v {
                         Value::Table(l) => s.query.layers = l.clone().sequence_values::<String>().collect::<LuaResult<_>>()?,

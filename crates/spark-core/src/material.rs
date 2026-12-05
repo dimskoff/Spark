@@ -6,7 +6,7 @@ use crate::color::Color;
 use crate::shader::ShaderId;
 
 /// How a material is combined with what is behind it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, ReflectEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, ReflectEnum, serde::Serialize, serde::Deserialize)]
 pub enum BlendMode {
     /// `Alpha` when `color.a < 1`, otherwise `Opaque`.
     #[default]
@@ -45,7 +45,7 @@ impl BlendMode {
 }
 
 /// How a mesh looks. Lit by the sun + ambient unless `unlit`.
-#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect, serde::Serialize, serde::Deserialize)]
 pub struct Material {
     /// Base color (multiplied with the texture).
     #[reflect(lua = "color")]

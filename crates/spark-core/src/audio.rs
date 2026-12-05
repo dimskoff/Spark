@@ -150,7 +150,9 @@ struct BusState {
 }
 
 /// Something that can play sounds (see `spark-audio`).
-pub trait AudioBackend {
+/// `Send`: a world (and its backends) may be built on one thread and used on another (the editor builds its preview off
+/// the UI thread).
+pub trait AudioBackend: Send {
     /// Executes the queued commands of this frame (in order).
     fn apply(&mut self, commands: Vec<AudioCommand>);
     /// Is this sound still playing?
@@ -237,6 +239,13 @@ impl Audio {
             // The last bit is the thing that makes the sound.
             let blocked = d > 0.2 && d < s.range && physics.raycast(cam, at - cam, d - 0.1, ignore).is_some();
             s.open = if blocked { BEHIND_WALL } else { 1.0 };
+        }
+    }
+
+    /// Where a 3D sound is now: what it keeps when its object is gone before the next update.
+    pub fn note_position(&mut self, id: SoundId, at: Vec3) {
+        if let Some(s) = self.spatial.iter_mut().find(|s| s.id == id) {
+            s.last_pos = at;
         }
     }
 
@@ -379,6 +388,25 @@ impl Audio {
         self.commands.push(AudioCommand::ClearCache);
     }
 
+    /// The mixer as a game finds it at its start: full volume, no effects, nothing paused. Bus numbers stay valid.
+    pub fn reset_mixer(&mut self) {
+        for i in 0..self.buses.len() {
+            let bus = BusId(i as u32);
+            if self.buses[i].volume != 1.0 {
+                self.set_bus_volume(bus, 1.0, 0.0);
+            }
+            if self.buses[i].paused {
+                self.pause_bus(bus, false, 0.0);
+            }
+            if self.buses[i].effects != BusEffects::default() {
+                self.set_bus_effects(bus, BusEffects::default(), 0.0);
+            }
+        }
+        if self.master_volume() != 1.0 {
+            self.set_master_volume(1.0);
+        }
+    }
+
     pub fn stop_all(&mut self, fade: f32) {
         self.spatial.clear();
         self.commands.push(AudioCommand::StopAll { fade });
@@ -475,6 +503,20 @@ mod tests {
         let free = gain(5.0, false);
         assert!((gain(5.0, true) - free * BEHIND_WALL).abs() < 1e-4);
         assert_eq!(gain(-5.0, true), gain(-5.0, false));
+    }
+
+    #[test]
+    fn a_sound_stays_where_its_object_was() {
+        let mut w = World::new();
+        w.scene.camera.position = Vec3::ZERO;
+        let o = w.spawn_empty();
+        w.scene[o].transform.position = Vec3::new(50.0, 0.0, 0.0);
+        let id = w.audio.play_at("a.wav", PlayParams::default(), SoundSource::Object(o), 10.0);
+        w.audio.note_position(id, w.scene.world_position(o));
+        w.scene.destroy(o);
+        w.audio.update_spatial(&w.scene);
+        let Some(AudioCommand::Play { params, .. }) = w.audio.pending().last() else { panic!("not queued") };
+        assert_eq!(params.volume, 0.0, "far away, not in the ear of the listener");
     }
 
     #[test]

@@ -7,13 +7,14 @@ use crate::mesh::{Aabb, MeshData, Vertex};
 use crate::mesh_source::MeshSource;
 use crate::model::{ModelData, ModelId};
 use crate::shader::{ShaderData, ShaderId};
+use crate::texture_import::{self, TextureMips};
 
 /// Handle to a mesh stored in [`Assets`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct MeshId(pub u32);
 
 /// Handle to a texture stored in [`Assets`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct TextureId(pub u32);
 
 /// Handle to a cubemap (six square faces) stored in [`Assets`].
@@ -30,7 +31,7 @@ pub const MAX_IMAGE_SIDE: u32 = 16384;
 ///
 /// The fields are public for convenience, so every consumer (GPU upload, [`ImageData::save_png`], icons)
 /// calls [`ImageData::validate`] first. Build images with [`ImageData::try_new`] when the size is not trusted.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ImageData {
     pub width: u32,
     pub height: u32,
@@ -148,6 +149,32 @@ impl ImageData {
     }
 }
 
+/// A set of textures, models and cubemaps (who holds them: game code, or the current level).
+#[derive(Clone, Debug, Default)]
+struct Pinned {
+    textures: std::collections::HashSet<TextureId>,
+    models: std::collections::HashSet<ModelId>,
+    cubemaps: std::collections::HashSet<CubemapId>,
+}
+
+/// What [`Assets::level_assets`] returns: the level's assets nobody pinned.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LevelAssets {
+    pub textures: Vec<TextureId>,
+    pub models: Vec<ModelId>,
+    pub cubemaps: Vec<CubemapId>,
+}
+
+/// See [`Assets::mark`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssetMark {
+    meshes: usize,
+    textures: usize,
+    models: usize,
+    cubemaps: usize,
+    shaders: usize,
+}
+
 /// All meshes and textures of a game. Pure data: the renderer uploads new entries automatically.
 #[derive(Debug, Default)]
 pub struct Assets {
@@ -155,12 +182,19 @@ pub struct Assets {
     /// Bumped when a mesh is edited in place (renderer re-uploads it).
     mesh_versions: Vec<u64>,
     mesh_edits: u64,
+    texture_edits: u64,
     /// One recipe per mesh (see [`MeshSource`]).
     mesh_sources: Vec<MeshSource>,
-    models: Vec<ModelData>,
+    /// First mesh per recipe (by its `Debug` text), built on demand: a scene with many meshes loads in linear time.
+    /// `None` after a change other than an added mesh.
+    by_source: std::sync::Mutex<Option<HashMap<String, MeshId>>>,
+    /// `None`: freed.
+    models: Vec<Option<ModelData>>,
     model_paths: HashMap<PathBuf, ModelId>,
     textures: Vec<ImageData>,
     texture_paths: HashMap<PathBuf, TextureId>,
+    texture_mips: HashMap<TextureId, TextureMips>,
+    cache_stamps: HashMap<TextureId, Option<SystemTime>>,
     cubemaps: Vec<[ImageData; 6]>,
     cubemap_paths: HashMap<PathBuf, CubemapId>,
     /// Textures that came inside a model file, as `model.glb#index`.
@@ -174,16 +208,63 @@ pub struct Assets {
     next_uid: u64,
     shaders: Vec<ShaderData>,
     shader_paths: HashMap<PathBuf, ShaderId>,
+    /// What game code holds (`Texture.load`, `Model.load`): never unloaded on its own.
+    pinned: Pinned,
+    /// What the files of the current level loaded: unloaded with the level when nothing else uses it.
+    level: Pinned,
+    /// The assets of a level being replaced, between the new level's objects and the removal of the old ones.
+    pub(crate) retiring: Option<LevelAssets>,
     generation: u64,
     /// Base folder for relative asset paths.
     pub root: PathBuf,
     /// Only paths inside [Assets::root] may be loaded (set for game scripts; see [crate::vfs::game_relative]).
     pub confine: bool,
+    /// Maximum CPU payload bytes for a single file-based asset.
+    pub asset_memory_limit: Option<u64>,
+}
+
+/// Model and its resources, prepared without access to the live game's asset ids.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PreparedModel {
+    #[serde(skip)]
+    pub(crate) path: PathBuf,
+    #[serde(skip)]
+    pub(crate) stamp: Option<SystemTime>,
+    pub(crate) model: ModelData,
+    pub(crate) meshes: Vec<(MeshData, Aabb)>,
+    pub(crate) textures: Vec<ImageData>,
+}
+
+impl PreparedModel {
+    /// Decode geometry, animation and textures on a worker thread.
+    pub fn from_bytes(path: PathBuf, stamp: Option<SystemTime>, bytes: &[u8]) -> Result<Self, String> {
+        Self::from_bytes_cancellable(path, stamp, bytes, &|| false)
+    }
+
+    pub(crate) fn from_bytes_cancellable(
+        path: PathBuf,
+        stamp: Option<SystemTime>,
+        bytes: &[u8],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
+        let mut staging = Assets::new();
+        let model = ModelData::load_bytes_cancellable(&path, bytes, &mut staging, cancelled)?;
+        Ok(Self { path, stamp, model, meshes: staging.meshes, textures: staging.textures })
+    }
 }
 
 impl Assets {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn check_budget(&self, path: &Path, bytes: u64) -> Result<(), String> {
+        if let Some(limit) = self.asset_memory_limit
+            && bytes > limit
+        {
+            return Err(format!("asset '{}' needs {bytes} decoded bytes; the project's per-asset limit is {limit}", self.relative(path)));
+        }
+        Ok(())
     }
 
     /// Adds a mesh with no recipe ([`MeshSource::RuntimeOnly`]); use [`Assets::add_mesh_with_source`] when it has one.
@@ -194,12 +275,44 @@ impl Assets {
     /// Adds a mesh and remembers how it was made (the caller guarantees the recipe rebuilds the same vertices).
     pub fn add_mesh_with_source(&mut self, mesh: MeshData, source: MeshSource) -> MeshId {
         let bounds = mesh.bounds();
+        self.add_prepared_mesh(mesh, bounds, source)
+    }
+
+    fn add_prepared_mesh(&mut self, mesh: MeshData, bounds: Aabb, source: MeshSource) -> MeshId {
         self.meshes.push((mesh, bounds));
         self.mesh_versions.push(0);
         let uid = self.uid();
         self.mesh_uids.push(uid);
+        let id = MeshId(self.meshes.len() as u32 - 1);
+        if source != MeshSource::RuntimeOnly
+            && let Some(index) = self.by_source.get_mut().unwrap_or_else(|e| e.into_inner()).as_mut()
+        {
+            index.entry(format!("{source:?}")).or_insert(id);
+        }
         self.mesh_sources.push(source);
-        MeshId(self.meshes.len() as u32 - 1)
+        id
+    }
+
+    /// The first mesh made from `source` (not for [`MeshSource::RuntimeOnly`]).
+    pub fn mesh_with_source(&self, source: &MeshSource) -> Option<MeshId> {
+        if *source == MeshSource::RuntimeOnly {
+            return None;
+        }
+        let mut index = self.by_source.lock().unwrap_or_else(|e| e.into_inner());
+        let index = index.get_or_insert_with(|| {
+            let mut m = HashMap::new();
+            for (i, s) in self.mesh_sources.iter().enumerate() {
+                if *s != MeshSource::RuntimeOnly {
+                    m.entry(format!("{s:?}")).or_insert(MeshId(i as u32));
+                }
+            }
+            m
+        });
+        index.get(&format!("{source:?}")).copied()
+    }
+
+    fn sources_changed(&mut self) {
+        *self.by_source.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn uid(&mut self) -> u64 {
@@ -238,6 +351,7 @@ impl Assets {
     pub fn set_mesh_source(&mut self, id: MeshId, source: MeshSource) {
         if let Some(s) = self.mesh_sources.get_mut(id.0 as usize) {
             *s = source;
+            self.sources_changed();
         }
     }
 
@@ -260,6 +374,89 @@ impl Assets {
         }
     }
 
+    /// Drops the data of a mesh made by code; objects that still use it draw nothing. The id stays taken. False for meshes
+    /// that others may share (from files, primitives).
+    pub fn free_mesh(&mut self, id: MeshId) -> bool {
+        if self.mesh_source(id) != &MeshSource::RuntimeOnly || self.mesh(id).is_none() {
+            return false;
+        }
+        self.drop_mesh(id);
+        true
+    }
+
+    fn drop_mesh(&mut self, id: MeshId) {
+        let i = id.0 as usize;
+        if i < self.meshes.len() {
+            self.meshes[i] = (MeshData::default(), Aabb::EMPTY);
+            // Nobody finds the empty mesh by its recipe.
+            self.mesh_sources[i] = MeshSource::RuntimeOnly;
+            self.sources_changed();
+            self.mesh_versions[i] += 1;
+            self.mesh_edits += 1;
+        }
+    }
+
+    /// Drops the pixels of a texture: what still uses it is drawn without one (white). The id stays taken; loading the file
+    /// again gives a new id. False for textures inside a model (free the model) and unknown ids.
+    pub fn free_texture(&mut self, id: TextureId) -> bool {
+        if self.texture(id).is_none() || self.embedded.values().any(|t| *t == id) {
+            return false;
+        }
+        self.drop_texture(id);
+        true
+    }
+
+    fn drop_texture(&mut self, id: TextureId) {
+        let i = id.0 as usize;
+        self.textures[i] = ImageData::solid(Color::WHITE);
+        self.texture_mips.remove(&id);
+        self.cache_stamps.remove(&id);
+        self.texture_uids[i] = self.uid();
+        self.texture_edits += 1;
+        let stamps = &mut self.stamps;
+        self.texture_paths.retain(|p, t| {
+            if *t == id {
+                stamps.remove(p);
+            }
+            *t != id
+        });
+    }
+
+    /// Number of textures freed so far (the renderer looks for changed [`Assets::texture_uid`]s).
+    pub fn texture_edits(&self) -> u64 {
+        self.texture_edits
+    }
+
+    /// Drops a model with its meshes and the textures inside it (see [`crate::animation::free_model`], which looks for users).
+    pub(crate) fn free_model(&mut self, id: ModelId) {
+        let Some(model) = self.models.get_mut(id.0 as usize).and_then(Option::take) else { return };
+        for mesh in model.mesh_ids() {
+            self.drop_mesh(mesh);
+        }
+        let paths: Vec<PathBuf> = self.model_paths.iter().filter(|(_, m)| **m == id).map(|(p, _)| p.clone()).collect();
+        for path in paths {
+            let source = self.relative(&path);
+            let inside: Vec<(String, TextureId)> =
+                self.embedded.iter().filter(|(k, _)| embedded_in(k, &source)).map(|(k, t)| (k.clone(), *t)).collect();
+            for (key, t) in inside {
+                self.embedded.remove(&key);
+                // A file the game may have loaded on its own stays.
+                if !self.texture_paths.values().any(|x| *x == t) {
+                    self.drop_texture(t);
+                }
+            }
+            self.model_paths.remove(&path);
+            self.stamps.remove(&path);
+        }
+    }
+
+    /// Drops meshes made for a freed model.
+    pub(crate) fn free_copies(&mut self, meshes: impl IntoIterator<Item = MeshId>) {
+        for m in meshes {
+            self.drop_mesh(m);
+        }
+    }
+
     /// Edit counter of one mesh (see [`Assets::update_mesh_vertices`]).
     pub fn mesh_version(&self, id: MeshId) -> u64 {
         self.mesh_versions.get(id.0 as usize).copied().unwrap_or(0)
@@ -270,17 +467,212 @@ impl Assets {
         self.mesh_edits
     }
 
+    /// Game code holds this texture: it is not unloaded with a level.
+    pub fn pin_texture(&mut self, id: TextureId) {
+        self.pinned.textures.insert(id);
+    }
+
+    /// Game code holds this model: it is not unloaded with a level.
+    pub fn pin_model(&mut self, id: ModelId) {
+        self.pinned.models.insert(id);
+    }
+
+    /// Game code holds this cubemap: it is not unloaded with a level.
+    pub fn pin_cubemap(&mut self, id: CubemapId) {
+        self.pinned.cubemaps.insert(id);
+    }
+
+    /// Everything added since `mark` was loaded by a level file (see [`Assets::take_level_assets`]).
+    pub fn note_level_assets(&mut self, since: AssetMark) {
+        self.level.textures.extend((since.textures..self.textures.len()).map(|i| TextureId(i as u32)));
+        self.level.models.extend((since.models..self.models.len()).map(|i| ModelId(i as u32)));
+        self.level.cubemaps.extend((since.cubemaps..self.cubemaps.len()).map(|i| CubemapId(i as u32)));
+    }
+
+    /// The level's assets that game code did not pin, forgetting the level (a new one starts).
+    pub fn take_level_assets(&mut self) -> LevelAssets {
+        let level = std::mem::take(&mut self.level);
+        let mut out = LevelAssets {
+            textures: level.textures.into_iter().filter(|t| !self.pinned.textures.contains(t)).collect(),
+            models: level.models.into_iter().filter(|m| !self.pinned.models.contains(m)).collect(),
+            cubemaps: level.cubemaps.into_iter().filter(|c| !self.pinned.cubemaps.contains(c)).collect(),
+        };
+        out.textures.sort();
+        out.models.sort();
+        out.cubemaps.sort();
+        out
+    }
+
+    /// Hands assets back to the current level (those that are still in use when the old level was unloaded).
+    pub fn keep_for_level(&mut self, kept: LevelAssets) {
+        self.level.textures.extend(kept.textures);
+        self.level.models.extend(kept.models);
+        self.level.cubemaps.extend(kept.cubemaps);
+    }
+
+    /// Drops the pixels of a cubemap (like [`Assets::free_texture`]).
+    pub fn free_cubemap(&mut self, id: CubemapId) -> bool {
+        let i = id.0 as usize;
+        if i >= self.cubemaps.len() {
+            return false;
+        }
+        self.cubemaps[i] = std::array::from_fn(|_| ImageData::solid(Color::WHITE));
+        self.cubemap_uids[i] = self.uid();
+        self.texture_edits += 1;
+        let stamps = &mut self.stamps;
+        self.cubemap_paths.retain(|p, c| {
+            if *c == id {
+                stamps.remove(p);
+            }
+            *c != id
+        });
+        true
+    }
+
+    /// A point to go back to with [`Assets::rollback`].
+    pub fn mark(&self) -> AssetMark {
+        AssetMark {
+            meshes: self.meshes.len(),
+            textures: self.textures.len(),
+            models: self.models.len(),
+            cubemaps: self.cubemaps.len(),
+            shaders: self.shaders.len(),
+        }
+    }
+
+    /// Removes the meshes, textures, models, cubemaps and shaders added since `mark`, for a load that failed half-way.
+    /// Nothing may use them yet; their ids are given out again (with new uids, so the renderer does not mix them up).
+    pub fn rollback(&mut self, mark: AssetMark) {
+        // Ids from here on are given out again: nobody holds them.
+        for set in [&mut self.pinned, &mut self.level] {
+            set.textures.retain(|t| (t.0 as usize) < mark.textures);
+            set.models.retain(|m| (m.0 as usize) < mark.models);
+            set.cubemaps.retain(|c| (c.0 as usize) < mark.cubemaps);
+        }
+        let stamps = &mut self.stamps;
+        if self.models.len() > mark.models {
+            self.models.truncate(mark.models);
+            self.model_paths.retain(|p, id| {
+                let keep = (id.0 as usize) < mark.models;
+                if !keep {
+                    stamps.remove(p);
+                }
+                keep
+            });
+        }
+        if self.cubemaps.len() > mark.cubemaps {
+            self.cubemaps.truncate(mark.cubemaps);
+            self.cubemap_uids.truncate(mark.cubemaps);
+            self.cubemap_paths.retain(|p, id| {
+                let keep = (id.0 as usize) < mark.cubemaps;
+                if !keep {
+                    stamps.remove(p);
+                }
+                keep
+            });
+        }
+        if self.shaders.len() > mark.shaders {
+            self.shaders.truncate(mark.shaders);
+            self.shader_paths.retain(|_, id| (id.0 as usize) < mark.shaders);
+        }
+        let (m, t) = (mark.meshes, mark.textures);
+        if self.meshes.len() > m {
+            self.meshes.truncate(m);
+            self.mesh_versions.truncate(m);
+            self.mesh_uids.truncate(m);
+            self.mesh_sources.truncate(m);
+            self.sources_changed();
+            self.mesh_edits += 1;
+        }
+        if self.textures.len() > t {
+            self.textures.truncate(t);
+            self.texture_uids.truncate(t);
+            self.texture_mips.retain(|id, _| (id.0 as usize) < t);
+            self.cache_stamps.retain(|id, _| (id.0 as usize) < t);
+            self.texture_edits += 1;
+            let stamps = &mut self.stamps;
+            self.texture_paths.retain(|p, id| {
+                let keep = (id.0 as usize) < t;
+                if !keep {
+                    stamps.remove(p);
+                }
+                keep
+            });
+            self.embedded.retain(|_, id| (id.0 as usize) < t);
+        }
+    }
+
     /// Loads a glTF model (`.glb` / `.gltf`) once; later calls with the same path return the same id.
     pub fn load_model(&mut self, path: &str) -> Result<ModelId, String> {
         let full = self.resolve(path)?;
         if let Some(&id) = self.model_paths.get(&full) {
             return Ok(id);
         }
+        let source_stamp = crate::vfs::modified(&full);
+        if let Some(cache) = crate::model_import::cache_path(&self.root, &full)
+            && let Ok(encoded) = crate::vfs::read(&cache)
+            && let Ok(bytes) = crate::vfs::read(&full)
+            && let Some(prepared) = crate::model_import::decode(&full, source_stamp, &bytes, &encoded)
+        {
+            return self.insert_prepared_model(path, prepared);
+        }
         let before = self.textures.len();
-        let model = ModelData::load(&full, self)?;
+        // A file that fails half-way leaves none of what it had added (also not on the GPU).
+        let mark = self.mark();
+        let model = match ModelData::load(&full, self) {
+            Ok(m) => m,
+            Err(e) => {
+                self.rollback(mark);
+                return Err(e);
+            }
+        };
+        let bytes = model_payload(&self.meshes[mark.meshes..], &self.textures[before..]);
+        if let Err(error) = self.check_budget(&full, bytes) {
+            self.rollback(mark);
+            return Err(error);
+        }
+        let stamp = crate::vfs::modified(&full);
+        Ok(self.store_model(full, stamp, model, before))
+    }
+
+    /// Publish a decoded model. Its local resource ids are rebased onto the live asset arrays.
+    pub fn insert_prepared_model(&mut self, path: &str, prepared: PreparedModel) -> Result<ModelId, String> {
+        let full = self.resolve(path)?;
+        if let Some(&id) = self.model_paths.get(&full) {
+            return Ok(id);
+        }
+        let PreparedModel { path: source, stamp, mut model, meshes, textures } = prepared;
+        if source != full || crate::vfs::modified(&full) != stamp {
+            return Err(format!("model '{path}' changed during loading; start the load again"));
+        }
+        self.check_budget(&full, model_payload(&meshes, &textures))?;
+        let first_mesh = self.meshes.len() as u32;
+        let first_texture = self.textures.len();
+        for (mesh, bounds) in meshes {
+            self.add_prepared_mesh(mesh, bounds, MeshSource::RuntimeOnly);
+        }
+        for texture in textures {
+            self.add_texture(texture);
+        }
+        for primitive in model.meshes.iter_mut().flatten() {
+            primitive.mesh.0 += first_mesh;
+            for (_, mesh) in &mut primitive.lod {
+                mesh.0 += first_mesh;
+            }
+            let material = &mut primitive.material;
+            for id in
+                [&mut material.texture, &mut material.normal_map, &mut material.orm_map, &mut material.emissive_map].into_iter().flatten()
+            {
+                id.0 += first_texture as u32;
+            }
+        }
+        Ok(self.store_model(full, stamp, model, first_texture))
+    }
+
+    fn store_model(&mut self, full: PathBuf, stamp: Option<SystemTime>, model: ModelData, first_texture: usize) -> ModelId {
         let rel = self.relative(&full);
-        for i in before..self.textures.len() {
-            self.embedded.insert(format!("{rel}#{}", i - before), TextureId(i as u32));
+        for i in first_texture..self.textures.len() {
+            self.embedded.insert(format!("{rel}#{}", i - first_texture), TextureId(i as u32));
         }
         for node in &model.nodes {
             let Some(prims) = node.mesh.and_then(|m| model.meshes.get(m)) else { continue };
@@ -290,21 +682,34 @@ impl Assets {
                     let source = MeshSource::Asset { asset: rel.clone(), node: node.name.clone(), primitive: pi as u32 };
                     self.set_mesh_source(p.mesh, source);
                 }
+                for (level, &(_, mesh)) in p.lod.iter().enumerate() {
+                    if self.mesh_source(mesh) == &MeshSource::RuntimeOnly {
+                        self.set_mesh_source(
+                            mesh,
+                            MeshSource::AssetLod { asset: rel.clone(), node: node.name.clone(), primitive: pi as u32, level: level as u32 },
+                        );
+                    }
+                }
             }
         }
-        self.models.push(model);
+        self.models.push(Some(model));
         let id = ModelId(self.models.len() as u32 - 1);
-        self.stamp(&full);
+        self.stamps.insert(full.clone(), stamp);
         self.model_paths.insert(full, id);
-        Ok(id)
+        id
     }
 
     pub fn model(&self, id: ModelId) -> Option<&ModelData> {
-        self.models.get(id.0 as usize)
+        self.models.get(id.0 as usize)?.as_ref()
     }
 
     pub fn mesh_count(&self) -> usize {
         self.meshes.len()
+    }
+
+    /// Bytes in CPU vertex and index arrays (including meshes created at runtime).
+    pub fn mesh_bytes(&self) -> u64 {
+        self.meshes.iter().map(|(mesh, _)| mesh_bytes(mesh)).sum()
     }
 
     pub fn add_texture(&mut self, image: ImageData) -> TextureId {
@@ -329,10 +734,79 @@ impl Assets {
         if let Some(&id) = self.texture_paths.get(&full) {
             return Ok(id);
         }
-        let id = self.add_texture(ImageData::load(&full)?);
+        let bytes = crate::vfs::read(&full)?;
+        let (image, mips) = texture_import::load(&self.root, &full, &bytes)?;
+        self.store_texture(full, image, mips)
+    }
+
+    /// Adds an image that was decoded elsewhere (a loading thread) as the texture of `path`; a texture already loaded
+    /// from that path is returned instead (the image is dropped), like [`Assets::load_texture`].
+    pub fn insert_loaded_texture(&mut self, path: &str, image: ImageData) -> Result<TextureId, String> {
+        self.insert_prepared_texture(path, image, None)
+    }
+
+    pub fn insert_prepared_texture(&mut self, path: &str, image: ImageData, mips: Option<TextureMips>) -> Result<TextureId, String> {
+        let full = self.resolve(path)?;
+        if let Some(&id) = self.texture_paths.get(&full) {
+            return Ok(id);
+        }
+        self.store_texture(full, image, mips)
+    }
+
+    fn store_texture(&mut self, full: PathBuf, image: ImageData, mips: Option<TextureMips>) -> Result<TextureId, String> {
+        image.validate().map_err(|e| format!("cannot load image '{}': {e}", full.display()))?;
+        if mips.as_ref().is_some_and(|mips| !mips.matches(&image)) {
+            return Err(format!("invalid mip byte count for '{}'", full.display()));
+        }
+        self.check_budget(&full, image.pixels.len() as u64 + mips.as_ref().map_or(0, TextureMips::bytes))?;
+        let id = self.add_texture(image);
+        if let Some(mips) = mips {
+            self.texture_mips.insert(id, mips);
+        }
+        let stamp = texture_import::cache_path(&self.root, &full).and_then(|path| crate::vfs::modified(&path));
+        self.cache_stamps.insert(id, stamp);
         self.stamp(&full);
         self.texture_paths.insert(full, id);
         Ok(id)
+    }
+
+    pub fn texture_mips(&self, id: TextureId) -> Option<&TextureMips> {
+        self.texture_mips.get(&id)
+    }
+
+    /// The bytes an asset occupies in memory (pixels of its textures, vertices and indices of its meshes), by project
+    /// path: textures loaded from a file and models. For `spark inspect` and loading budgets.
+    pub fn memory_by_path(&self) -> Vec<(String, u64)> {
+        let mut out: Vec<(String, u64)> = self
+            .texture_paths
+            .iter()
+            .filter_map(|(p, id)| {
+                self.textures
+                    .get(id.0 as usize)
+                    .map(|t| (self.relative(p), t.pixels.len() as u64 + self.texture_mips(*id).map_or(0, TextureMips::bytes)))
+            })
+            .collect();
+        for (p, id) in &self.model_paths {
+            if let Some(m) = self.model(*id) {
+                let mut bytes = 0u64;
+                for mesh in m.mesh_ids().collect::<std::collections::BTreeSet<_>>() {
+                    if let Some(mesh) = self.mesh(mesh) {
+                        bytes += mesh_bytes(mesh);
+                    }
+                }
+                let path = self.relative(p);
+                bytes += self
+                    .embedded
+                    .iter()
+                    .filter(|(key, _)| embedded_in(key, &path))
+                    .filter_map(|(_, id)| self.texture(*id))
+                    .map(|texture| texture.pixels.len() as u64)
+                    .sum::<u64>();
+                out.push((path, bytes));
+            }
+        }
+        out.sort();
+        out
     }
 
     /// The project path of a texture ([`Assets::load_texture`] gives the same texture for it): a file, or
@@ -360,6 +834,11 @@ impl Assets {
 
     pub fn texture(&self, id: TextureId) -> Option<&ImageData> {
         self.textures.get(id.0 as usize)
+    }
+
+    /// Bytes of pixels of every loaded texture.
+    pub fn texture_bytes(&self) -> u64 {
+        self.textures.iter().map(|t| t.pixels.len() as u64).sum::<u64>() + self.texture_mips.values().map(TextureMips::bytes).sum::<u64>()
     }
 
     pub fn texture_count(&self) -> usize {
@@ -393,6 +872,7 @@ impl Assets {
             return Ok(id);
         }
         let strip = ImageData::load(&full)?;
+        self.check_budget(&full, strip.pixels.len() as u64)?;
         let id = self.add_cubemap(split_strip(&strip).map_err(|e| format!("{path}: {e}"))?)?;
         self.stamp(&full);
         self.cubemap_paths.insert(full, id);
@@ -442,6 +922,16 @@ impl Assets {
         self.shader_paths.iter().map(|(p, id)| (p.as_path(), *id))
     }
 
+    /// True when a texture, cubemap, model or shader was loaded from `path` (an editor reloads what shows it when the
+    /// file changes). Compared by path components, so `a/b` and `a\b` are the same file.
+    pub fn uses_file(&self, path: &Path) -> bool {
+        let same = |p: &PathBuf| p.as_path() == path;
+        self.texture_paths.keys().any(same)
+            || self.cubemap_paths.keys().any(same)
+            || self.model_paths.keys().any(same)
+            || self.shader_paths.keys().any(same)
+    }
+
     /// Resolves a path relative to [`Assets::root`]. With [`Assets::confine`] the path must stay inside the root.
     pub fn resolve(&self, path: &str) -> Result<PathBuf, String> {
         if self.confine {
@@ -455,16 +945,26 @@ impl Assets {
     /// did not change stay (renumbered: old ids become invalid), so a restart does not decode and upload them again.
     /// A model that may refer to other files (`.gltf`, `.fbx`) is loaded again.
     pub fn reload(&mut self) {
-        let keep_texture: Vec<(PathBuf, TextureId)> = sorted(&self.texture_paths, |p| self.unchanged(p));
+        let keep_texture: Vec<(PathBuf, TextureId)> = sorted(&self.texture_paths, |p| {
+            let id = &self.texture_paths[p];
+            let stamp = texture_import::cache_path(&self.root, p).and_then(|path| crate::vfs::modified(&path));
+            self.unchanged(p) && self.cache_stamps.get(id).copied().flatten() == stamp
+        });
         let keep_cube: Vec<(PathBuf, CubemapId)> = sorted(&self.cubemap_paths, |p| self.unchanged(p));
-        let keep_model: Vec<(PathBuf, ModelId)> =
-            sorted(&self.model_paths, |p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) && self.unchanged(p));
+        let keep_model: Vec<(PathBuf, ModelId)> = sorted(&self.model_paths, |p| {
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+                && self.unchanged(p)
+                && self.model(self.model_paths[p]).is_some_and(|model| model.dependencies.is_empty())
+                && !crate::model_import::cache_path(&self.root, p).is_some_and(|cache| crate::vfs::is_file(&cache))
+        });
         let mut old = std::mem::take(self);
         self.root = std::mem::take(&mut old.root);
         self.confine = old.confine;
+        self.asset_memory_limit = old.asset_memory_limit;
         self.generation = old.generation + 1;
         self.next_uid = old.next_uid;
         self.mesh_edits = old.mesh_edits;
+        self.texture_edits = old.texture_edits;
         let mut stamps = std::mem::take(&mut old.stamps);
 
         let mut textures: Vec<Option<ImageData>> = std::mem::take(&mut old.textures).into_iter().map(Some).collect();
@@ -477,6 +977,12 @@ impl Assets {
             me.textures.push(image);
             me.texture_uids.push(old.texture_uids[id.0 as usize]);
             let new = TextureId(me.textures.len() as u32 - 1);
+            if let Some(mips) = old.texture_mips.remove(&id) {
+                me.texture_mips.insert(new, mips);
+            }
+            if let Some(stamp) = old.cache_stamps.remove(&id) {
+                me.cache_stamps.insert(new, stamp);
+            }
             moved.insert(id, new);
             Some(new)
         };
@@ -497,15 +1003,23 @@ impl Assets {
             self.cubemap_paths.insert(path, CubemapId(self.cubemaps.len() as u32 - 1));
         }
         for (path, id) in keep_model {
-            let mut model = std::mem::take(&mut old.models[id.0 as usize]);
+            let Some(mut model) = old.models[id.0 as usize].take() else { continue };
+            let mut meshes = HashMap::new();
+            for id in model.mesh_ids() {
+                meshes.entry(id).or_insert_with(|| {
+                    let i = id.0 as usize;
+                    self.meshes.push(std::mem::take(&mut old.meshes[i]));
+                    self.mesh_versions.push(old.mesh_versions[i]);
+                    self.mesh_uids.push(old.mesh_uids[i]);
+                    self.mesh_sources.push(old.mesh_sources[i].clone());
+                    MeshId(self.meshes.len() as u32 - 1)
+                });
+            }
             for p in model.meshes.iter_mut().flatten() {
-                let i = p.mesh.0 as usize;
-                let mesh = std::mem::take(&mut old.meshes[i]);
-                self.meshes.push(mesh);
-                self.mesh_versions.push(old.mesh_versions[i]);
-                self.mesh_uids.push(old.mesh_uids[i]);
-                self.mesh_sources.push(old.mesh_sources[i].clone());
-                p.mesh = MeshId(self.meshes.len() as u32 - 1);
+                p.mesh = meshes[&p.mesh];
+                for (_, mesh) in &mut p.lod {
+                    *mesh = meshes[mesh];
+                }
                 let m = &mut p.material;
                 for slot in [&mut m.texture, &mut m.normal_map, &mut m.orm_map, &mut m.emissive_map] {
                     *slot = slot.and_then(|t| take_texture(self, t));
@@ -520,7 +1034,7 @@ impl Assets {
                     self.embedded.insert(key, new);
                 }
             }
-            self.models.push(model);
+            self.models.push(Some(model));
             self.stamps.insert(path.clone(), stamps.remove(&path).flatten());
             self.model_paths.insert(path, ModelId(self.models.len() as u32 - 1));
         }
@@ -531,10 +1045,16 @@ impl Assets {
         self.meshes.clear();
         self.mesh_versions.clear();
         self.mesh_sources.clear();
+        self.sources_changed();
+        self.pinned = Pinned::default();
+        self.level = Pinned::default();
+        self.retiring = None;
         self.models.clear();
         self.model_paths.clear();
         self.textures.clear();
         self.texture_paths.clear();
+        self.texture_mips.clear();
+        self.cache_stamps.clear();
         self.cubemaps.clear();
         self.cubemap_paths.clear();
         self.shaders.clear();
@@ -563,6 +1083,17 @@ impl Assets {
     pub fn generation(&self) -> u64 {
         self.generation
     }
+}
+
+fn mesh_bytes(mesh: &MeshData) -> u64 {
+    (std::mem::size_of_val(mesh.vertices.as_slice()) + std::mem::size_of_val(mesh.indices.as_slice())) as u64
+}
+
+fn model_payload(meshes: &[(MeshData, Aabb)], textures: &[ImageData]) -> u64 {
+    meshes.iter().map(|(mesh, _)| mesh_bytes(mesh)).sum::<u64>() + textures.iter().map(|texture| texture.pixels.len() as u64).sum::<u64>()
+}
+fn embedded_in(key: &str, path: &str) -> bool {
+    key.rsplit_once('#').is_some_and(|(source, _)| source == path)
 }
 
 /// The entries whose path passes, in path order (a reload renumbers the same way every time).
@@ -628,6 +1159,78 @@ mod reload_tests {
         assert_eq!(a.texture_count(), 1);
         let tb = a.load_texture("b.png").unwrap();
         assert_ne!(a.texture_uid(tb), kept.unwrap().1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_load_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("spark-assets-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ImageData::solid(Color::RED).save_png(&dir.join("a.png")).unwrap();
+        // A glb with a good image chunk but a bad mesh after it is hard to write by hand: a `.gltf` that names a
+        // missing buffer fails after nothing, so test the mark directly, then a model that fails.
+        let mut a = Assets::new();
+        a.root = dir.clone();
+        a.add_mesh(MeshData::cube(1.0));
+        let kept = a.load_texture("a.png").unwrap();
+        let mark = a.mark();
+        a.add_mesh(MeshData::cube(2.0));
+        a.add_texture(ImageData::solid(Color::WHITE));
+        std::fs::copy(dir.join("a.png"), dir.join("b.png")).unwrap();
+        a.load_texture("b.png").unwrap();
+        a.add_shader("s", "fn surface(s: SurfaceInput) -> vec4<f32> { return vec4<f32>(1.0); }").ok();
+        a.rollback(mark);
+        assert_eq!((a.mesh_count(), a.texture_count(), a.shader_count()), (1, 1, 0));
+        assert!(!a.uses_file(&dir.join("b.png")) && a.uses_file(&dir.join("a.png")));
+        assert_eq!(a.load_texture("a.png").unwrap(), kept);
+        // Loading b.png again works and gets a fresh identity.
+        let b = a.load_texture("b.png").unwrap();
+        assert_eq!(b.0, 1);
+        // A model file that is not a model adds nothing.
+        std::fs::write(dir.join("bad.glb"), b"glTF\x02\x00\x00\x00garbage").unwrap();
+        let before = (a.mesh_count(), a.texture_count());
+        assert!(a.load_model("bad.glb").is_err());
+        assert_eq!((a.mesh_count(), a.texture_count()), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn meshes_are_found_by_their_recipe() {
+        let mut a = Assets::new();
+        let cube = |s: f32| MeshSource::Cube { size: s };
+        assert_eq!(a.mesh_with_source(&cube(1.0)), None);
+        let one = a.add_mesh_with_source(MeshData::cube(1.0), cube(1.0));
+        let _again = a.add_mesh_with_source(MeshData::cube(1.0), cube(1.0));
+        let code = a.add_mesh(MeshData::cube(2.0));
+        assert_eq!(a.mesh_with_source(&cube(1.0)), Some(one), "the first one");
+        assert_eq!(a.mesh_with_source(&MeshSource::RuntimeOnly), None);
+        // Added after the index was built.
+        let two = a.add_mesh_with_source(MeshData::cube(2.0), cube(2.0));
+        assert_eq!(a.mesh_with_source(&cube(2.0)), Some(two));
+        // A recipe given later, and a rollback.
+        let mark = a.mark();
+        a.set_mesh_source(code, cube(3.0));
+        assert_eq!(a.mesh_with_source(&cube(3.0)), Some(code));
+        let four = a.add_mesh_with_source(MeshData::cube(4.0), cube(4.0));
+        assert_eq!(a.mesh_with_source(&cube(4.0)), Some(four));
+        a.rollback(mark);
+        assert_eq!(a.mesh_with_source(&cube(4.0)), None);
+    }
+
+    #[test]
+    fn the_files_an_asset_came_from_are_known() {
+        let dir = std::env::temp_dir().join(format!("spark-assets-uses-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ImageData::solid(Color::RED).save_png(&dir.join("tex").join("a.png")).unwrap();
+        let mut a = Assets::new();
+        a.root = dir.clone();
+        a.confine = true;
+        assert!(!a.uses_file(&dir.join("tex").join("a.png")));
+        a.load_texture("tex/a.png").unwrap();
+        // The watcher's path (system separators) and the loader's (`/`) are the same file.
+        assert!(a.uses_file(&dir.join("tex").join("a.png")));
+        assert!(a.uses_file(&dir.join("tex/a.png")));
+        assert!(!a.uses_file(&dir.join("tex").join("b.png")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -41,6 +41,7 @@ impl UserData for LuaModel {
                 Ok(model.clips[c].duration)
             })
         });
+        m.add_method("free", |lua, this, ()| with(lua, |w| animation::free_model(w, this.0).map_err(|e| rt(format!("model:free: {e}")))));
         m.add_meta_method(MetaMethod::ToString, |lua, this, ()| {
             with(lua, |w| Ok(format!("Model(\"{}\")", w.assets.model(this.0).map(|m| m.name.as_str()).unwrap_or("?"))))
         });
@@ -58,11 +59,7 @@ pub(crate) fn to_model(w: &mut World, v: &Value, what: &str) -> LuaResult<Option
         Value::UserData(ud) => Ok(ud.borrow::<LuaModel>().ok().map(|m| m.0)),
         Value::String(s) => {
             let s = s.to_string_lossy();
-            if is_model_path(&s) {
-                crate::untimed(|| w.assets.load_model(&s)).map(Some).map_err(|e| rt(format!("{what}: {e}")))
-            } else {
-                Ok(None)
-            }
+            if is_model_path(&s) { crate::pinned_model(w, &s).map(Some).map_err(|e| rt(format!("{what}: {e}"))) } else { Ok(None) }
         }
         _ => Ok(None),
     }
@@ -75,15 +72,25 @@ pub(crate) fn spawn_model(lua: &Lua, model: ModelId, second: Value, third: Optio
         Value::Table(t) => (None, Some(t)),
         other => (Some(to_material(&other, "spawn")?), third),
     };
-    let only: Option<String> = match &props {
+    // `node` is read here, the rest are object properties. The caller's table stays as it was (it is often reused for
+    // several spawns), so the properties go on in a copy without `node`.
+    let (only, props): (Option<String>, Option<Table>) = match props {
         Some(t) => {
             let n: Option<String> = t.get("node")?;
             if n.is_some() {
-                t.set("node", Value::Nil)?;
+                let copy = lua.create_table()?;
+                for pair in t.pairs::<Value, Value>() {
+                    let (k, v) = pair?;
+                    if !matches!(&k, Value::String(s) if s.as_bytes().as_ref() == b"node") {
+                        copy.raw_set(k, v)?;
+                    }
+                }
+                (n, Some(copy))
+            } else {
+                (None, Some(t))
             }
-            n
         }
-        None => None,
+        None => (None, None),
     };
     with(lua, |w| {
         let id = animation::spawn_model_node(w, model, material, only.as_deref()).ok_or_else(|| {
@@ -274,7 +281,7 @@ fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
             "pole" => pole = Some(to_point(w, &v, &at)?),
             "weight" => weight = to_num(&v, &at)?,
             "axis" => axis = to_vec3(&v, &at)?,
-            "limit" => limit = non_negative(to_num(&v, &at)?, &at)?,
+            "limit" => limit = radians(to_num(&v, &at)?, std::f32::consts::PI, &at)?,
             _ => return Err(unknown_key("ik", &k, "upper, lower, tip, pole (limbs); bone, axis, limit (look at); target, weight")),
         }
     }
@@ -293,15 +300,26 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         with(lua, |w| animation::play(w, this.0, &name, p).map_err(rt))
     });
     m.add_method("stop", |lua, this, ONum(fade): ONum| {
+        must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::stop(w, this.0, fade.unwrap_or(0.2));
             Ok(())
         })
     });
-    m.add_method("is_playing", |lua, this, name: Option<String>| with(lua, |w| Ok(animation::is_playing(w, this.0, name.as_deref()))));
-    m.add_method("animation", |lua, this, ()| with(lua, |w| Ok(animation::current(w, this.0))));
-    m.add_method("animation_time", |lua, this, ()| with(lua, |w| Ok(animation::time(w, this.0))));
+    m.add_method("is_playing", |lua, this, name: Option<String>| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::is_playing(w, this.0, name.as_deref())))
+    });
+    m.add_method("animation", |lua, this, ()| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::current(w, this.0)))
+    });
+    m.add_method("animation_time", |lua, this, ()| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::time(w, this.0)))
+    });
     m.add_method("set_animation_speed", |lua, this, Num(s): Num| {
+        must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::set_speed(w, this.0, s);
             Ok(())
@@ -341,14 +359,19 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         })
     });
     m.add_method("animations", |lua, this, ()| {
+        must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::attach(w, this.0);
             let names = w.animator.instance(this.0).and_then(|i| w.assets.model(i.model)).map(|m| m.clip_names());
             Ok(names.unwrap_or_default())
         })
     });
-    m.add_method("find", |lua, this, name: String| with(lua, |w| Ok(find_in(w, this.0, &name, 0).map(Obj))));
+    m.add_method("find", |lua, this, name: String| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(find_in(w, this.0, &name, 0).map(Obj)))
+    });
     m.add_method("paint", |lua, this, v: Value| {
+        must_exist(lua, this.0)?;
         let mat = to_material(&v, "paint")?;
         with(lua, |w| {
             paint(w, this.0, mat, 0);
@@ -364,7 +387,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
                     "move: the object needs a body, e.g. obj:add_body({ type = \"kinematic\", shape = \"capsule\", radius = 0.3, height = 1.8 })",
                 ));
             }
-            let (_, rot, pos) = w.scene.world_matrix(this.0).to_scale_rotation_translation();
+            let (_, rot, pos) = w.scene.world_parts(this.0);
             let dt = w.time.dt;
             let (t, grounded) = match w.physics.move_character(this.0, pos, rot, d, dt) {
                 Some(m) => (m.translation, m.grounded),
@@ -378,10 +401,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let model = lua.create_table()?;
-    model.set(
-        "load",
-        lua.create_function(|lua, path: String| with(lua, |w| crate::untimed(|| w.assets.load_model(&path)).map(LuaModel).map_err(rt)))?,
-    )?;
+    model.set("load", lua.create_function(|lua, path: String| with(lua, |w| crate::pinned_model(w, &path).map(LuaModel).map_err(rt)))?)?;
     g.set("Model", model)?;
     Ok(())
 }
