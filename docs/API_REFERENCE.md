@@ -452,6 +452,13 @@ ui.progress(x: number, y: number, w: number, h: number, t: number, color: ColorL
 ui.text_field(id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean)
 ui.scroll(id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ())
 ui.split(x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { { x: number, y: number, w: number, h: number } }
+ui.tabs(id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number) -> number
+ui.dropdown(id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?) -> number?
+ui.modal(id: WidgetId, w: number, h: number, title: string, body: (x: number, y: number, w: number, h: number) -> ()) -> boolean
+ui.confirm(id: WidgetId, title: string, message: string, ok_text: string?) -> ("ok" | "cancel")?
+ui.list(id: WidgetId, x: number, y: number, w: number, h: number, count: number, row_height: number, row: (index: number, y: number, w: number) -> ()) -> number
+ui.table(id: WidgetId, x: number, y: number, w: number, h: number, columns: { { title: string, width: (number | string)? } }, count: number, row_height: number, cell: (row: number, column: number, x: number, y: number, w: number, h: number) -> ()) -> number
+ui.tree(id: WidgetId, x: number, y: number, w: number, row_height: number, nodes: { { label: string, id: string?, children: { any }? } }) -> (string?, number)
 ui.navigation(on: boolean?) -> boolean
 ui.focus(id: WidgetId?)
 ui.focused(id: WidgetId?) -> boolean
@@ -461,6 +468,13 @@ ui.hovered() -> boolean
 - `text_field`: the text (changed by typing), and true on the frame Enter was pressed in it
 - `scroll`: calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
 - `split`: cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
+- `tabs`: a row of tab buttons; returns the number of the selected tab (1-based)
+- `dropdown`: a button that opens a list of options below it; returns the number of the selected option. Draw it after the widgets it may cover
+- `modal`: a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape). Skip the widgets below while it is open
+- `confirm`: a yes/no dialog on ui.modal; returns "ok" or "cancel" (Close, Escape) on the frame it is answered, nil while it is open
+- `list`: a scrolling list of rows of one height; row(index, y, width) is called only for visible rows (1-based); returns how many it drew
+- `table`: a table with a header and a virtual list of rows; columns width is pixels or "*" / "2*"; cell(row, column, x, y, w, h) draws a cell; returns how many rows it drew
+- `tree`: nodes { label, id?, children? } one row each; "+" / "-" open nodes; returns the path of the node clicked this frame ("/Root/Child") and the height used
 - `navigation`: arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
 
 ### `Tilemap`
@@ -685,6 +699,25 @@ discord.shutdown()
 discord.status() -> "off" | "connecting" | "connected"
 ```
 
+### `jobs`
+
+Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time).
+
+```luau
+jobs.read_text(path: string) -> Loading
+```
+
+- `read_text`: a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text
+
+### `clipboard`
+
+The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected).
+
+```luau
+clipboard.get() -> string
+clipboard.set(text: string)
+```
+
 ### `window`
 
 ```luau
@@ -750,7 +783,7 @@ loading.failed: boolean
 loading.cancelled: boolean
 loading.error: string?
 loading.path: string
-loading.kind: "texture" | "model"
+loading.kind: "texture" | "model" | "text"
 loading:cancel() -> boolean
 loading:get() -> any
 ```

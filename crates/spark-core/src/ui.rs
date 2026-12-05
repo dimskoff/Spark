@@ -137,6 +137,10 @@ pub struct Ui {
     editing: Option<u64>,
     /// Text cursor (characters) of the focused field.
     caret: usize,
+    /// The other end of the selection in the focused field (the selection is between it and `caret`).
+    sel_anchor: Option<usize>,
+    /// What Ctrl+C / Ctrl+X copied and Ctrl+V pastes. Inside the engine only: the operating system clipboard is not wired.
+    pub clipboard: String,
     /// Scroll areas: offset and the frame it was last drawn by id; the ones being drawn now.
     scroll: std::collections::HashMap<u64, (f32, u64)>,
     /// Frames begun (to forget scroll areas that are not drawn any more).
@@ -161,6 +165,12 @@ struct Keys {
     end: bool,
     backspace: bool,
     delete: bool,
+    /// Ctrl (Cmd on macOS) is held.
+    ctrl: bool,
+    select_all: bool,
+    copy: bool,
+    cut: bool,
+    paste: bool,
     tab: bool,
     shift: bool,
     /// Enter or pad A.
@@ -491,18 +501,67 @@ impl Ui {
                     (0..=chars.len()).map(|n| (n, (width(canvas, n) - x).abs())).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(n, _)| n);
             }
             self.caret = self.caret.min(chars.len());
+            if self.mouse_pressed && hovered {
+                self.sel_anchor = Some(self.caret);
+            } else if self.mouse_down && self.active == Some(id) {
+                // Dragging selects from where the press was.
+                let x = self.mouse_pos.x - rect.x - pad;
+                let width = |canvas: &mut Canvas, n: usize| canvas.measure_text(&chars[..n].iter().collect::<String>(), &params).x;
+                self.caret =
+                    (0..=chars.len()).map(|n| (n, (width(canvas, n) - x).abs())).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(n, _)| n);
+            }
             let before = chars.len();
             let mut edited = false;
-            if k.backspace && self.caret > 0 {
-                self.caret -= 1;
-                chars.remove(self.caret);
-                edited = true;
+            let selected = |anchor: Option<usize>, caret: usize, len: usize| {
+                anchor.map(|a| (a.min(caret).min(len), a.max(caret).min(len))).filter(|(s, e)| s != e)
+            };
+            // Removes the selection; the caret goes to its start.
+            let remove_selection = |chars: &mut Vec<char>, anchor: &mut Option<usize>, caret: &mut usize| -> bool {
+                match selected(*anchor, *caret, chars.len()) {
+                    Some((s, e)) => {
+                        chars.drain(s..e);
+                        *caret = s;
+                        *anchor = None;
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if k.ctrl && k.select_all {
+                self.sel_anchor = Some(0);
+                self.caret = chars.len();
             }
-            if k.delete && self.caret < chars.len() {
-                chars.remove(self.caret);
-                edited = true;
+            if k.ctrl
+                && (k.copy || k.cut)
+                && let Some((s, e)) = selected(self.sel_anchor, self.caret, chars.len())
+            {
+                self.clipboard = chars[s..e].iter().collect();
+                if k.cut {
+                    edited |= remove_selection(&mut chars, &mut self.sel_anchor, &mut self.caret);
+                }
             }
-            for ch in k.text.chars() {
+            if k.backspace || k.delete {
+                if remove_selection(&mut chars, &mut self.sel_anchor, &mut self.caret) {
+                    edited = true;
+                } else if k.backspace && self.caret > 0 {
+                    self.caret -= 1;
+                    chars.remove(self.caret);
+                    edited = true;
+                } else if k.delete && self.caret < chars.len() {
+                    chars.remove(self.caret);
+                    edited = true;
+                }
+            }
+            let mut typed: String = k.text.clone();
+            if k.ctrl && k.paste {
+                // One line: what follows the first line break and control characters are left out.
+                typed
+                    .push_str(self.clipboard.lines().next().unwrap_or("").chars().filter(|c| !c.is_control()).collect::<String>().as_str());
+            }
+            if !typed.is_empty() {
+                edited |= remove_selection(&mut chars, &mut self.sel_anchor, &mut self.caret);
+            }
+            for ch in typed.chars() {
                 if chars.len() < max {
                     chars.insert(self.caret, ch);
                     self.caret += 1;
@@ -510,14 +569,33 @@ impl Ui {
                 }
             }
             if !self.focus_moved {
-                self.caret = match () {
-                    _ if k.home => 0,
-                    _ if k.end => chars.len(),
-                    _ if k.left => self.caret.saturating_sub(1),
-                    _ if k.right => (self.caret + 1).min(chars.len()),
-                    _ => self.caret,
+                let old = self.caret;
+                let to = match () {
+                    _ if k.home => Some(0),
+                    _ if k.end => Some(chars.len()),
+                    _ if k.left => Some(old.saturating_sub(1)),
+                    _ if k.right => Some((old + 1).min(chars.len())),
+                    _ => None,
                 };
+                if let Some(to) = to {
+                    match (k.shift, selected(self.sel_anchor, old, chars.len())) {
+                        (true, _) => {
+                            self.sel_anchor.get_or_insert(old);
+                            self.caret = to;
+                        }
+                        // Left / Right with a selection collapse it to its edge.
+                        (false, Some((s, e))) if k.left || k.right => {
+                            self.caret = if k.left { s } else { e };
+                            self.sel_anchor = None;
+                        }
+                        (false, _) => {
+                            self.caret = to;
+                            self.sel_anchor = None;
+                        }
+                    }
+                }
             }
+            self.sel_anchor = self.sel_anchor.map(|a| a.min(chars.len()));
             if edited || chars.len() != before {
                 out.changed = Some(chars.iter().collect());
             }
@@ -526,6 +604,11 @@ impl Ui {
                 self.focus = None;
             }
         }
+        let selection = if focused {
+            self.sel_anchor.map(|a| (a.min(self.caret).min(chars.len()), a.max(self.caret).min(chars.len()))).filter(|(s, e)| s != e)
+        } else {
+            None
+        };
         let shown: String = chars.iter().collect();
         let caret = focused.then(|| {
             let before: String = chars[..self.caret.min(chars.len())].iter().collect();
@@ -546,6 +629,16 @@ impl Ui {
                 c.text(hint, at, &TextParams { color: hint_color, ..params });
             } else {
                 c.text(&shown, at, &params);
+            }
+            if let Some((s, e)) = selection {
+                let start = c.measure_text(&chars[..s].iter().collect::<String>(), &params).x;
+                let end = c.measure_text(&chars[..e].iter().collect::<String>(), &params).x;
+                c.rect(
+                    Vec2::new(at.x + start, at.y),
+                    Vec2::new((end - start).max(1.0), size * 1.2),
+                    Color::rgba(focus.r, focus.g, focus.b, 0.35),
+                    Align { x: 0.0, y: 0.5 },
+                );
             }
             if let Some(x) = caret {
                 c.rect(Vec2::new(at.x + x, at.y), Vec2::new(1.5, size * 1.2), focus, Align::CENTER);
@@ -632,6 +725,11 @@ impl Keys {
             end: key(Key::End),
             backspace: key(Key::Backspace),
             delete: key(Key::Delete),
+            ctrl: input.down(Key::LCtrl) || input.down(Key::RCtrl) || input.down(Key::LSuper) || input.down(Key::RSuper),
+            select_all: input.pressed(Key::A),
+            copy: input.pressed(Key::C),
+            cut: input.pressed(Key::X),
+            paste: input.pressed(Key::V),
             tab: key(Key::Tab),
             shift: input.down(Key::LShift) || input.down(Key::RShift),
             accept: input.pressed(Key::Enter) || pad(PadButton::A),
@@ -726,6 +824,58 @@ mod tests {
         key_frame(&mut ui, &at, &mut input, &[Key::Escape], "");
         step(&mut ui, &mut text);
         assert_eq!(ui.focus, None);
+    }
+
+    /// Shift+arrows select, typing replaces the selection, Ctrl+A / C / X / V use the in-engine clipboard.
+    #[test]
+    fn text_field_selects_and_uses_the_clipboard() {
+        let mut c = canvas();
+        let (mut ui, mut input) = (Ui::new(), Input::default());
+        let r = Rect::new(100.0, 100.0, 400.0, 30.0);
+        let mut text = String::from("hello");
+        let mut step = |ui: &mut Ui, text: &mut String| {
+            if let Some(t) = ui.text_field(&mut c, 7, r, text, "", 20).changed {
+                *text = t;
+            }
+        };
+        let at = canvas();
+        frame(&mut ui, &at, &mut input, Vec2::new(490.0, 115.0), true);
+        step(&mut ui, &mut text);
+        frame(&mut ui, &at, &mut input, Vec2::new(490.0, 115.0), false);
+        step(&mut ui, &mut text);
+        let mut press = |ui: &mut Ui, keys: &[Key], typed: &str, text: &mut String| {
+            key_frame(ui, &at, &mut input, keys, typed);
+            step(ui, text);
+        };
+        // Shift+Left twice selects "lo"; Ctrl+C copies it; Backspace removes only the selection.
+        press(&mut ui, &[Key::LShift, Key::Left], "", &mut text);
+        press(&mut ui, &[Key::LShift, Key::Left], "", &mut text);
+        press(&mut ui, &[Key::LCtrl, Key::C], "", &mut text);
+        assert_eq!((text.as_str(), ui.clipboard.as_str()), ("hello", "lo"));
+        press(&mut ui, &[Key::Backspace], "", &mut text);
+        assert_eq!(text, "hel");
+        // Ctrl+V pastes at the caret; a second paste adds it again.
+        press(&mut ui, &[Key::LCtrl, Key::V], "", &mut text);
+        assert_eq!(text, "hello");
+        // Typing over a selection replaces it: select all, type "x".
+        press(&mut ui, &[Key::LCtrl, Key::A], "", &mut text);
+        press(&mut ui, &[], "x", &mut text);
+        assert_eq!(text, "x");
+        // Ctrl+A, Ctrl+X cuts; Left after a selection collapses it to its start.
+        press(&mut ui, &[Key::LCtrl, Key::A], "", &mut text);
+        press(&mut ui, &[Key::LCtrl, Key::X], "", &mut text);
+        assert_eq!((text.as_str(), ui.clipboard.as_str()), ("", "x"));
+        press(&mut ui, &[Key::LCtrl, Key::V], "", &mut text);
+        press(&mut ui, &[Key::LCtrl, Key::V], "", &mut text);
+        assert_eq!(text, "xx");
+        press(&mut ui, &[Key::LShift, Key::Home], "", &mut text);
+        press(&mut ui, &[Key::Left], "", &mut text);
+        press(&mut ui, &[], "y", &mut text);
+        assert_eq!(text, "yxx", "Left collapsed the selection to its start, the caret was at 0");
+        // A paste keeps one line and respects the maximum of characters.
+        ui.clipboard = "line one\nline two".into();
+        press(&mut ui, &[Key::LCtrl, Key::V], "", &mut text);
+        assert_eq!(text, "yline onexx");
     }
 
     #[test]

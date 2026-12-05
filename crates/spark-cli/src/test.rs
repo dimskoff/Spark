@@ -674,6 +674,86 @@ end
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    const WIDGET_GAME: &str = r##"
+tab, choice, picked, open_modal = 1, 1, "", false
+drawn_rows, table_rows = 0, 0
+ask, answer = false, ""
+clipboard.set("from the game")
+function render()
+    tab = ui.tabs("tabs", 10, 10, 400, 36, { "One", "Two", "Three" }, tab)
+    if tab == 1 then
+        drawn_rows = ui.list("rows", 10, 60, 300, 200, 100000, 24, function(i, y, w) ui.label(14, y + 4, "Row " .. i, 16) end)
+    elseif tab == 2 then
+        table_rows = ui.table("tbl", 10, 120, 400, 150, { { title = "Name" }, { title = "Size", width = 80 } }, 1000, 24, function(r, c, x, y, w, h)
+            ui.label(x + 6, y + 4, c == 1 and ("file" .. r) or tostring(r * 10), 16)
+        end)
+        choice = ui.dropdown("color", 10, 60, 200, 32, { "Red", "Green", "Blue" }, choice)
+    else
+        picked = ui.tree("files", 10, 60, 300, 26, { { label = "src", children = { { label = "main.luau" } } }, { label = "docs" } }) or picked
+        if ui.button("openm", 10, 220, 120, 32, "Open dialog") then open_modal = true end
+        if ui.button("askb", 150, 220, 120, 32, "Ask") then ask = true end
+    end
+    if open_modal and ui.modal("dlg", 400, 200, "Hello", function(x, y, w, h) ui.label(x, y, "Body text", 18) end) then open_modal = false end
+    if ask then answer = ui.confirm("ask", "Sure?", "Delete everything?") or answer; if answer ~= "" then ask = false end end
+end
+"##;
+
+    const WIDGET_TEST: &str = r#"
+test.wait_text("Row 1")
+test.expect(drawn_rows >= 8 and drawn_rows < 40, "a list of 100000 rows draws only the visible ones, drew " .. drawn_rows)
+
+test.step("tabs switch the page")
+test.click_widget("tabs:2")
+test.frames(2)
+test.eq(tab, 2)
+test.expect_text("file1")
+test.expect(table_rows >= 5 and table_rows < 20, "a table draws only the visible rows, drew " .. table_rows)
+
+test.step("a dropdown opens and picks")
+test.click_widget("color")
+test.frames(2)
+test.click_widget("color:3")
+test.frames(2)
+test.eq(choice, 3)
+test.expect_text("Blue")
+
+test.step("a tree opens a node and picks a leaf")
+test.click_widget("tabs:3")
+test.frames(2)
+test.click_widget("files:t:/src")
+test.frames(2)
+test.click_widget("files:n:/src/main.luau")
+test.frames(2)
+test.eq(picked, "/src/main.luau")
+
+test.step("a modal shows and closes")
+test.click_widget("openm")
+test.frames(2)
+test.expect_text("Body text")
+test.click_widget("dlg:close")
+test.frames(2)
+test.expect(not test.sees("Body text"), "the dialog should be gone")
+
+test.step("a confirm dialog answers once")
+test.click_widget("askb")
+test.frames(2)
+test.expect_text("Delete everything?")
+test.click_widget("ask:ok")
+test.frames(2)
+test.eq(answer, "ok")
+test.expect(not test.sees("Delete everything?"))
+test.eq(clipboard.get(), "from the game")
+"#;
+
+    /// The widgets built on `ui.scroll` and `ui.button`: tabs, dropdown, tree, modal, virtual list and table.
+    #[test]
+    fn tabs_dropdown_tree_modal_list_and_table_work() {
+        let dir = game(&[("main.luau", WIDGET_GAME), ("tests/widgets.luau", WIDGET_TEST)]);
+        let r = run_test(&dir, &dir.join("tests/widgets.luau"), &opts());
+        assert!(r.ok, "{r:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     const DUEL_GAME: &str = r#"
 score = 0
 net.on("join", function(peer) end)

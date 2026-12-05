@@ -291,7 +291,7 @@ declare extern type Loading with
     -- why it failed (also "cancelled")
     error: string?
     path: string
-    kind: "texture" | "model"
+    kind: "texture" | "model" | "text"
     -- stops a job that has not finished; true when it was stopped
     function cancel(self): boolean
     -- the loaded Texture or Model; an error while it is loading or after it failed
@@ -891,6 +891,20 @@ declare ui: {
     scroll: (id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ()) -> (),
     -- cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
     split: (x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { { x: number, y: number, w: number, h: number } },
+    -- a row of tab buttons; returns the number of the selected tab (1-based)
+    tabs: (id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number) -> number,
+    -- a button that opens a list of options below it; returns the number of the selected option. Draw it after the widgets it may cover
+    dropdown: (id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?) -> number?,
+    -- a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape). Skip the widgets below while it is open
+    modal: (id: WidgetId, w: number, h: number, title: string, body: (x: number, y: number, w: number, h: number) -> ()) -> boolean,
+    -- a yes/no dialog on ui.modal; returns "ok" or "cancel" (Close, Escape) on the frame it is answered, nil while it is open
+    confirm: (id: WidgetId, title: string, message: string, ok_text: string?) -> ("ok" | "cancel")?,
+    -- a scrolling list of rows of one height; row(index, y, width) is called only for visible rows (1-based); returns how many it drew
+    list: (id: WidgetId, x: number, y: number, w: number, h: number, count: number, row_height: number, row: (index: number, y: number, w: number) -> ()) -> number,
+    -- a table with a header and a virtual list of rows; columns width is pixels or "*" / "2*"; cell(row, column, x, y, w, h) draws a cell; returns how many rows it drew
+    table: (id: WidgetId, x: number, y: number, w: number, h: number, columns: { { title: string, width: (number | string)? } }, count: number, row_height: number, cell: (row: number, column: number, x: number, y: number, w: number, h: number) -> ()) -> number,
+    -- nodes { label, id?, children? } one row each; "+" / "-" open nodes; returns the path of the node clicked this frame ("/Root/Child") and the height used
+    tree: (id: WidgetId, x: number, y: number, w: number, row_height: number, nodes: { { label: string, id: string?, children: { any }? } }) -> (string?, number),
     -- arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
     navigation: (on: boolean?) -> boolean,
     focus: (id: WidgetId?) -> (),
@@ -1117,6 +1131,18 @@ declare discord: {
     clear: () -> (),
     shutdown: () -> (),
     status: () -> "off" | "connecting" | "connected",
+}
+
+-- Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time).
+declare jobs: {
+    -- a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text
+    read_text: (path: string) -> Loading,
+}
+
+-- The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected).
+declare clipboard: {
+    get: () -> string,
+    set: (text: string) -> (),
 }
 
 declare window: {

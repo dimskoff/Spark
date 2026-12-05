@@ -28,7 +28,12 @@ pub const MAX_WORKERS: usize = 4;
 enum Kind {
     Texture,
     Model,
+    /// A UTF-8 text file (`jobs.read_text`).
+    Text,
 }
+
+/// The largest text file `jobs.read_text` reads.
+pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 struct JobState {
@@ -39,6 +44,7 @@ struct JobState {
     cancelled: bool,
     texture: Option<TextureId>,
     model: Option<ModelId>,
+    text: Option<String>,
 }
 
 type Shared = Rc<RefCell<JobState>>;
@@ -47,6 +53,7 @@ enum Msg {
     /// The file was read (`0..1` of the work of the thread).
     Read,
     Image(ImageData),
+    Text(String),
     Warm,
     Failed(String),
 }
@@ -91,7 +98,13 @@ impl UserData for LuaLoading {
         f.add_field_method_get("cancelled", |_, this| Ok(this.state.borrow().cancelled));
         f.add_field_method_get("error", |_, this| Ok(this.state.borrow().error.clone()));
         f.add_field_method_get("path", |_, this| Ok(this.path.clone()));
-        f.add_field_method_get("kind", |_, this| Ok(if this.kind == Kind::Texture { "texture" } else { "model" }));
+        f.add_field_method_get("kind", |_, this| {
+            Ok(match this.kind {
+                Kind::Texture => "texture",
+                Kind::Model => "model",
+                Kind::Text => "text",
+            })
+        });
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -117,9 +130,10 @@ impl UserData for LuaLoading {
                     s.progress * 100.0
                 )));
             }
-            match (s.texture, s.model) {
-                (Some(t), _) => lua.create_userdata(LuaTexture(t)).map(Value::UserData),
-                (_, Some(m)) => lua.create_userdata(LuaModel(m)).map(Value::UserData),
+            match (s.texture, s.model, &s.text) {
+                (Some(t), _, _) => lua.create_userdata(LuaTexture(t)).map(Value::UserData),
+                (_, Some(m), _) => lua.create_userdata(LuaModel(m)).map(Value::UserData),
+                (_, _, Some(text)) => lua.create_string(text.as_bytes()).map(Value::String),
                 _ => Err(rt("nothing was loaded")),
             }
         });
@@ -165,6 +179,9 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     let globals = lua.globals();
     let texture: mlua::Table = globals.get("Texture")?;
     texture.set("load_async", lua.create_function(|lua, path: String| start(lua, Kind::Texture, path))?)?;
+    let jobs = lua.create_table()?;
+    jobs.set("read_text", lua.create_function(|lua, path: String| start(lua, Kind::Text, path))?)?;
+    globals.set("jobs", jobs)?;
     let model: mlua::Table = globals.get("Model")?;
     model.set("load_async", lua.create_function(|lua, path: String| start(lua, Kind::Model, path))?)?;
     Ok(())
@@ -197,6 +214,13 @@ fn spawn_worker(job: &mut Job) {
             }
             Kind::Model => {
                 let _ = tx.send(Msg::Warm);
+            }
+            Kind::Text => {
+                let _ = tx.send(match String::from_utf8(bytes) {
+                    Ok(text) if text.len() <= MAX_TEXT_BYTES => Msg::Text(text),
+                    Ok(_) => Msg::Failed(format!("'{}' is larger than {} MiB", full.display(), MAX_TEXT_BYTES >> 20)),
+                    Err(_) => Msg::Failed(format!("'{}' is not UTF-8 text", full.display())),
+                });
             }
         }
     });
@@ -235,6 +259,12 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                     Msg::Image(img) => {
                         s.progress = s.progress.max(0.8);
                         job.image = Some(img);
+                        job.finished_thread = true;
+                    }
+                    Msg::Text(text) => {
+                        s.text = Some(text);
+                        s.progress = 1.0;
+                        s.done = true;
                         job.finished_thread = true;
                     }
                     Msg::Warm => {

@@ -6,7 +6,7 @@ use spark_core::{Color, Game, ImageData, World, run_frame};
 use spark_script::ScriptGame;
 
 const MAIN: &str = r#"
-local tex, missing, cancelled, models
+local tex, missing, cancelled, models, text, binary
 local last_ready = 0
 local frames = 0
 
@@ -17,6 +17,9 @@ function start()
     missing = Texture.load_async("nothing.png")
     cancelled = Texture.load_async("t.png")
     assert(cancelled:cancel() == true and cancelled.cancelled and cancelled.error == "cancelled")
+    text = jobs.read_text("data.txt")
+    binary = jobs.read_text("bin.dat")
+    assert(text.kind == "text")
     models = {}
     for i = 1, 6 do models[i] = Model.load_async("rig" .. i .. ".glb") end
 end
@@ -31,7 +34,9 @@ function update(dt)
     -- Building models is spread over frames: never two in one frame.
     assert(ready - last_ready <= 1, "two models were built in one frame")
     last_ready = ready
-    if tex.ready and missing.failed and ready == #models then
+    if tex.ready and missing.failed and text.ready and binary.failed and ready == #models then
+        assert(text:get() == "h\u{e9}llo", "the text file")
+        assert(string.find(binary.error, "not UTF-8", 1, true), tostring(binary.error))
         assert(tex:get().width == 8, "the decoded texture")
         assert(models[1]:get().nodes ~= nil, "the loaded model")
         assert(string.find(missing.error, "nothing.png", 1, true), tostring(missing.error))
@@ -52,6 +57,8 @@ fn background_loading_reports_progress_and_spreads_models_over_frames() {
     for i in 1..=6 {
         common::write_test_rig(&dir.join(format!("rig{i}.glb")));
     }
+    std::fs::write(dir.join("data.txt"), "h\u{e9}llo").unwrap();
+    std::fs::write(dir.join("bin.dat"), [0xff_u8, 0xfe, 0x00, 0x80]).unwrap();
     std::fs::write(dir.join("main.luau"), MAIN).unwrap();
     let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false);
     let mut world = World::new();

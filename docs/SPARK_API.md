@@ -1122,6 +1122,16 @@ file; later runs print what changed, e.g. `~ obj "guard_2": pos (0.00, 0.00, 4.0
 Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:line: message` and `at step: ...`;
 `--json`: `{"ok":false,"passed":1,"failed":1,"tests":[{"test":"tests/b.luau","ok":false,"error":{"file","line","message"},"step":"...","diffs":[{"snapshot","changes":[...]}]}]}`.
 
+## Application widgets, text editing and jobs
+
+`ui.tabs`, `ui.dropdown`, `ui.modal`, `ui.confirm`, `ui.list` (virtual: only the visible rows are drawn), `ui.table` and `ui.tree` are
+written in Luau on top of `ui.button` / `ui.scroll` / `ui.split` (source: `crates/spark-script/src/ui_widgets.luau`). Call them every
+frame and keep the value they return. A modal or an open dropdown does not capture input: skip the widgets below while it is open.
+`ui.text_field` selects with Shift+arrows / Home / End or the mouse; Ctrl+A selects all; Ctrl+C / X / V use `clipboard.get()` /
+`clipboard.set(text)` (inside the engine only: the operating system clipboard is not connected; IME preedit text is not shown, only
+committed text arrives). `jobs.read_text(path)` reads a UTF-8 game file (up to 16 MiB) on a worker thread and returns a `Loading`
+handle like `Texture.load_async`.
+
 ## Assets and their ids
 
 `spark assets` lists the files of a game (textures, models, shaders, sounds, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id

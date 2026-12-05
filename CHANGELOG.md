@@ -7,6 +7,7 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Application UI: `ui.tabs`, `ui.dropdown`, `ui.modal`, `ui.confirm`, `ui.list` (virtual), `ui.table`, `ui.tree` (Luau, on top of the immediate widgets); text fields select (Shift+arrows, mouse drag, Ctrl+A) and use an in-engine clipboard (`clipboard.get/set`, Ctrl+C/X/V); `jobs.read_text` reads a text file on a worker thread. The OS clipboard and IME preedit are not connected.
 - `Texture.load_async` / `Model.load_async` return a `Loading` handle (progress, cancel, error, `get()`): textures decode on worker threads, models are built one per frame. Loaders accept stable asset ids (`Texture.load("a0001")`). `spark inspect` reports texture bytes and the memory of each loaded asset.
 - `asset(id)` in Luau returns the current path of an asset by its stable id from `spark.assets.toml`, so a renamed file does not break the game; an unknown id is an error with the closest id.
 - `spark assets --rename OLD NEW [--dry-run]` moves an asset and rewrites every reference to it (`./x`, `../x` and game-relative styles are kept), keeps the asset's id and refuses a wrong extension, an existing target or a path outside the game. Also MCP `spark_assets` (`rename_from`, `rename_to`, `dry_run`).

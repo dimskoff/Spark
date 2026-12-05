@@ -271,6 +271,24 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
 
     ui.set("hovered", lua.create_function(|lua, ()| with(lua, |w| Ok(w.ui.hovered())))?)?;
 
+    // Tabs, dropdown, modal, virtual list, table and tree are written in Luau on top of the widgets above.
+    lua.load(include_str!("ui_widgets.luau")).set_name("=ui_widgets").call::<()>(&ui)?;
+    // The text Ctrl+C / Ctrl+X of a text field copied, shared with the game (inside the engine only).
+    let clipboard = lua.create_table()?;
+    clipboard.set("get", lua.create_function(|lua, ()| with(lua, |w| Ok(w.ui.clipboard.clone())))?)?;
+    clipboard.set(
+        "set",
+        lua.create_function(|lua, text: String| {
+            if text.len() > 1 << 20 {
+                return Err(rt("clipboard.set: the text is larger than 1 MiB"));
+            }
+            with(lua, |w| {
+                w.ui.clipboard = text;
+                Ok(())
+            })
+        })?,
+    )?;
+    lua.globals().set("clipboard", clipboard)?;
     lua.globals().set("ui", ui)?;
     Ok(())
 }

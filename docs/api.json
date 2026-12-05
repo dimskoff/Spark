@@ -320,7 +320,7 @@
         },
         {
           "name": "kind",
-          "ty": "\"texture\" | \"model\"",
+          "ty": "\"texture\" | \"model\" | \"text\"",
           "doc": ""
         }
       ],
@@ -4316,6 +4316,306 @@
         },
         {
           "Function": {
+            "name": "tabs",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "names",
+                "ty": "{ string }",
+                "optional": false
+              },
+              {
+                "name": "selected",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "a row of tab buttons; returns the number of the selected tab (1-based)"
+          }
+        },
+        {
+          "Function": {
+            "name": "dropdown",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "{ string }",
+                "optional": false
+              },
+              {
+                "name": "selected",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "number?",
+            "doc": "a button that opens a list of options below it; returns the number of the selected option. Draw it after the widgets it may cover"
+          }
+        },
+        {
+          "Function": {
+            "name": "modal",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "title",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "body",
+                "ty": "(x: number, y: number, w: number, h: number) -> ()",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape). Skip the widgets below while it is open"
+          }
+        },
+        {
+          "Function": {
+            "name": "confirm",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "title",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "message",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "ok_text",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "(\"ok\" | \"cancel\")?",
+            "doc": "a yes/no dialog on ui.modal; returns \"ok\" or \"cancel\" (Close, Escape) on the frame it is answered, nil while it is open"
+          }
+        },
+        {
+          "Function": {
+            "name": "list",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "count",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "row_height",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "row",
+                "ty": "(index: number, y: number, w: number) -> ()",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "a scrolling list of rows of one height; row(index, y, width) is called only for visible rows (1-based); returns how many it drew"
+          }
+        },
+        {
+          "Function": {
+            "name": "table",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "columns",
+                "ty": "{ { title: string, width: (number | string)? } }",
+                "optional": false
+              },
+              {
+                "name": "count",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "row_height",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "cell",
+                "ty": "(row: number, column: number, x: number, y: number, w: number, h: number) -> ()",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "a table with a header and a virtual list of rows; columns width is pixels or \"*\" / \"2*\"; cell(row, column, x, y, w, h) draws a cell; returns how many rows it drew"
+          }
+        },
+        {
+          "Function": {
+            "name": "tree",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "row_height",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "nodes",
+                "ty": "{ { label: string, id: string?, children: { any }? } }",
+                "optional": false
+              }
+            ],
+            "ret": "(string?, number)",
+            "doc": "nodes { label, id?, children? } one row each; \"+\" / \"-\" open nodes; returns the path of the node clicked this frame (\"/Root/Child\") and the height used"
+          }
+        },
+        {
+          "Function": {
             "name": "navigation",
             "generics": "",
             "params": [
@@ -6148,6 +6448,57 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "jobs",
+      "members": [
+        {
+          "Function": {
+            "name": "read_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": "a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text"
+          }
+        }
+      ],
+      "doc": "Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time)."
+    },
+    {
+      "name": "clipboard",
+      "members": [
+        {
+          "Function": {
+            "name": "get",
+            "generics": "",
+            "params": [],
+            "ret": "string",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "set",
+            "generics": "",
+            "params": [
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected)."
     },
     {
       "name": "window",
