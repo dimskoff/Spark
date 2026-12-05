@@ -378,8 +378,31 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             Ok(())
         })
     });
-    m.add_method("move", |lua, this, delta: Value| {
+    m.add_method("move", |lua, this, (delta, opts): (Value, Option<Table>)| {
         let d = to_vec3(&delta, "move")?;
+        let mut config = spark_core::physics::CharacterConfig::default();
+        for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
+            let (key, value) = pair?;
+            let what = format!("move option '{key}'");
+            match key.as_str() {
+                "up" => {
+                    config.up = to_vec3(&value, &what)?;
+                    if config.up.length_squared() < 1e-8 { return Err(rt("move: up must be a nonzero vector")); }
+                    config.up = config.up.normalize();
+                }
+                "step_height" => config.step_height = non_negative(to_num(&value, &what)?, &what)?,
+                "step_width" => config.step_width = positive(to_num(&value, &what)?, &what)?,
+                "snap" => config.snap = non_negative(to_num(&value, &what)?, &what)?,
+                "max_slope" | "slide_slope" => {
+                    let angle = non_negative(to_num(&value, &what)?, &what)?;
+                    if angle > std::f32::consts::FRAC_PI_2 { return Err(rt(format!("{what}: expected radians between 0 and pi/2"))); }
+                    if key == "max_slope" { config.max_slope = angle; } else { config.slide_slope = angle; }
+                }
+                "include_dynamic" => config.include_dynamic = to_bool(&value, &what)?,
+                "slide" => config.slide = to_bool(&value, &what)?,
+                _ => return Err(rt(format!("{what}: unknown option (allowed: up, step_height, step_width, snap, max_slope, slide_slope, include_dynamic, slide)"))),
+            }
+        }
         with(lua, |w| {
             let o = w.scene.get(this.0).ok_or_else(dead)?;
             if o.body.is_none() {
@@ -387,12 +410,23 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
                     "move: the object needs a body, e.g. obj:add_body({ type = \"kinematic\", shape = \"capsule\", radius = 0.3, height = 1.8 })",
                 ));
             }
-            let (_, rot, pos) = w.scene.world_parts(this.0);
-            let dt = w.time.dt;
-            let (t, grounded) = match w.physics.move_character(this.0, pos, rot, d, dt) {
-                Some(m) => (m.translation, m.grounded),
-                None => (d, false),
+            let body = o.body.as_ref().expect("checked above");
+            if body.kind != spark_core::BodyKind::Kinematic {
+                return Err(rt("move: character controller requires a kinematic body"));
+            }
+            let compound = !body.colliders.is_empty();
+            if !w.physics.has_backend() { return Err(rt("move: no physics backend is available")); }
+            spark_core::physics::sync(w);
+            let (rot, pos) = if compound {
+                (w.scene.rigid_rotation(this.0), w.scene.world_position(this.0))
+            } else {
+                let (_, rot, pos) = w.scene.world_parts(this.0);
+                (rot, pos)
             };
+            let dt = w.time.dt;
+            let m = w.physics.move_character_configured(this.0, pos, rot, d, dt, &config)
+                .ok_or_else(|| rt("move: the physics backend could not create the character controller"))?;
+            let (t, grounded) = (m.translation, m.grounded);
             w.scene.translate_world(this.0, t);
             Ok((vv(t), grounded))
         })

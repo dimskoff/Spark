@@ -51,6 +51,29 @@ type BodyType = "dynamic" | "static" | "kinematic"
 type BlendMode = "auto" | "opaque" | "alpha" | "additive"
 
 -- @generated components begin
+type ColliderPart = {
+    -- Primitive shape of this part. `auto` is a ball of radius 0.5, independent of the object's mesh.
+    -- Default "box".
+    shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?,
+    -- Full size (width, height, depth).
+    -- Default vec3(1, 1, 1).
+    -- Used by "box".
+    size: (number | vector)?,
+    -- Radius.
+    -- Greater than 0. Default 0.5.
+    -- Used by "sphere", "capsule", "cylinder".
+    radius: number?,
+    -- Total height including the caps.
+    -- Greater than 0. Default 2.
+    -- Used by "capsule", "cylinder".
+    height: number?,
+    -- Offset from the body origin before the object's scale is applied.
+    -- Unit: m. Default vec3(0, 0, 0).
+    position: vector?,
+    -- Local pitch, yaw and roll relative to the body. Scene files use degrees; Luau uses radians.
+    rotation: vector?,
+}
+
 type BodySpec = {
     -- How the body moves.
     -- Default "dynamic".
@@ -61,7 +84,7 @@ type BodySpec = {
     -- Full size (width, height, depth).
     -- Default vec3(1, 1, 1).
     -- Used by "box".
-    size: vector?,
+    size: (number | vector)?,
     -- Radius.
     -- Greater than 0. Default 0.5.
     -- Used by "sphere", "capsule", "cylinder".
@@ -70,6 +93,8 @@ type BodySpec = {
     -- Greater than 0. Default 2.
     -- Used by "capsule", "cylinder".
     height: number?,
+    -- A nonempty list replaces `shape` with one compound collider. Parts share the body's material, layer and sensor flag.
+    colliders: { ColliderPart }?,
     -- Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).
     -- Greater than 0.
     mass: number?,
@@ -630,7 +655,8 @@ declare extern type Object with
     function impulse(self, v: vector): ()
     function force(self, v: vector): ()
     function torque(self, v: vector): ()
-    function move(self, delta: vector): (vector, boolean)
+    -- Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior.
+    function move(self, delta: vector, opts: { up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?): (vector, boolean)
 end
 
 declare extern type Camera with

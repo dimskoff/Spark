@@ -1,14 +1,98 @@
 //! Physics for scripts: bodies on objects, raycasts, gravity, collision events.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::{Body, BodyKind, Joint, JointKind, JointMotor, ObjectId, Quat, QueryOptions, RayHit, Shape, Vec3, World};
+use spark_core::{Body, BodyKind, ColliderPart, Joint, JointKind, JointMotor, ObjectId, Quat, QueryOptions, RayHit, Shape, Vec3, World};
 
 use crate::convert::*;
 use crate::runtime::{self, object_event};
 use crate::types::Obj;
 
-const BODY_KEYS: &str = "type, shape, size, radius, height, mass, friction, bounciness, layer, sensor, lock_rotation, \
+const BODY_KEYS: &str = "type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, \
                          gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity";
+const PART_KEYS: &str = "shape, size, radius, height, position, rotation";
+
+#[derive(Default)]
+struct ShapeSpec {
+    name: Option<String>,
+    size: Option<Vec3>,
+    radius: Option<f32>,
+    height: Option<f32>,
+}
+
+impl ShapeSpec {
+    fn read(&mut self, key: &str, v: &Value, what: &str) -> LuaResult<bool> {
+        match key {
+            "shape" => self.name = Some(to_str(v, what)?),
+            "size" => self.size = Some(to_scale(v, what)?),
+            "radius" => self.radius = Some(positive(to_num(v, what)?, what)?),
+            "height" => self.height = Some(positive(to_num(v, what)?, what)?),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn resolve(self, what: &str, part: bool) -> LuaResult<Shape> {
+        let name = self.name.as_deref().unwrap_or(if part { "box" } else { "auto" });
+        let r = self.radius.unwrap_or(0.5);
+        let shape = match name {
+            "auto" if part => Shape::Auto,
+            "auto" => self.size.map_or(Shape::Auto, |size| Shape::Box { size }),
+            "box" => Shape::Box { size: self.size.unwrap_or(Vec3::ONE) },
+            "sphere" | "ball" => Shape::Sphere { radius: r },
+            "capsule" => Shape::Capsule { radius: r, height: self.height.unwrap_or(2.0) },
+            "cylinder" => Shape::Cylinder { radius: r, height: self.height.unwrap_or(1.0) },
+            other => return Err(rt(format!("{what}.shape: unknown shape '{other}' (use auto, box, sphere, capsule, cylinder)"))),
+        };
+        if part {
+            for (key, unused) in [
+                ("size", self.size.is_some() && !matches!(shape, Shape::Box { .. })),
+                ("radius", self.radius.is_some() && matches!(shape, Shape::Auto | Shape::Box { .. })),
+                ("height", self.height.is_some() && !matches!(shape, Shape::Capsule { .. } | Shape::Cylinder { .. })),
+            ] {
+                if unused {
+                    return Err(rt(format!("{what}.{key}: '{name}' does not use this dimension")));
+                }
+            }
+        }
+        Ok(shape)
+    }
+}
+
+fn collider_parts(v: &Value, what: &str) -> LuaResult<Vec<ColliderPart>> {
+    let not_array = || rt(format!("{what}: expected a dense array of collider parts starting at index 1"));
+    let Value::Table(t) = v else { return Err(not_array()) };
+    let len = t.raw_len();
+    for pair in t.pairs::<Value, Value>() {
+        let (key, _) = pair?;
+        if !matches!(key, Value::Integer(i) if i > 0 && i as usize <= len) {
+            return Err(not_array());
+        }
+    }
+    (1..=len)
+        .map(|i| match t.raw_get::<Value>(i)? {
+            Value::Nil => Err(not_array()),
+            Value::Table(t) => collider_part(&t, &format!("{what}[{i}]")),
+            _ => Err(rt(format!("{what}[{i}]: expected a collider part table"))),
+        })
+        .collect()
+}
+
+fn collider_part(t: &Table, what: &str) -> LuaResult<ColliderPart> {
+    let mut part = ColliderPart::default();
+    let mut shape = ShapeSpec::default();
+    for pair in t.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let w = format!("{what}.{k}");
+        match k.as_str() {
+            "position" => part.position = to_vec3(&v, &w)?,
+            "rotation" => part.rotation = from_euler(to_vec3(&v, &w)?),
+            _ if shape.read(&k, &v, &w)? => {}
+            _ => return Err(rt(format!("{what}: unknown key '{k}' (allowed: {PART_KEYS})"))),
+        }
+    }
+    part.shape = shape.resolve(what, true)?;
+    Ok(part)
+}
 
 fn kind_of(v: &Value, what: &str) -> LuaResult<BodyKind> {
     let s = to_str(v, what)?;
@@ -29,16 +113,13 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
     let mut body = Body::dynamic();
     let mut velocity_set = false;
     let mut angular_velocity_set = false;
-    let (mut shape, mut size, mut radius, mut height) = (None::<String>, None, None, None);
+    let mut shape = ShapeSpec::default();
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
         let w = format!("{what}.{k}");
         match k.as_str() {
             "type" | "kind" => body.kind = kind_of(&v, &w)?,
-            "shape" => shape = Some(to_str(&v, &w)?),
-            "size" => size = Some(to_scale(&v, &w)?),
-            "radius" => radius = Some(positive(to_num(&v, &w)?, &w)?),
-            "height" => height = Some(positive(to_num(&v, &w)?, &w)?),
+            "colliders" => body.colliders = collider_parts(&v, &w)?,
             "mass" => body.mass = Some(positive(to_num(&v, &w)?, &w)?),
             "friction" => body.friction = non_negative(to_num(&v, &w)?, &w)?,
             "bounciness" | "bounce" => body.bounciness = to_num(&v, &w)?,
@@ -57,6 +138,7 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
                 angular_velocity_set = true;
                 body.angular_velocity = to_vec3(&v, &w)?;
             }
+            _ if shape.read(&k, &v, &w)? => {}
             _ => return Err(rt(format!("{what}: unknown key '{k}' (allowed: {BODY_KEYS})"))),
         }
     }
@@ -65,21 +147,7 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
             "{what}: kinematic bodies are position-driven and do not accept velocity; move or rotate the object instead"
         )));
     }
-    let r = radius.unwrap_or(0.5);
-    let h = height.unwrap_or(1.0);
-    body.shape = match shape.as_deref() {
-        None | Some("auto") => match size {
-            Some(size) => Shape::Box { size },
-            None => Shape::Auto,
-        },
-        Some("box") => Shape::Box { size: size.unwrap_or(Vec3::ONE) },
-        Some("sphere") | Some("ball") => Shape::Sphere { radius: r },
-        Some("capsule") => Shape::Capsule { radius: r, height: height.unwrap_or(2.0) },
-        Some("cylinder") => Shape::Cylinder { radius: r, height: h },
-        Some(other) => {
-            return Err(rt(format!("{what}.shape: unknown shape '{other}' (use auto, box, sphere, capsule, cylinder)")));
-        }
-    };
+    body.shape = shape.resolve(what, false)?;
     Ok(body)
 }
 

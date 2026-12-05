@@ -1113,7 +1113,7 @@ object:remove_body()
 object:impulse(v: vector)
 object:force(v: vector)
 object:torque(v: vector)
-object:move(delta: vector) -> (vector, boolean)
+object:move(delta: vector, opts: { up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?) -> (vector, boolean)
 ```
 
 - `x`: shortcuts for position.x / .y / .z
@@ -1153,6 +1153,7 @@ object:move(delta: vector) -> (vector, boolean)
 - `on`: events and timers owned by the object
 - `play`: animation (glTF models)
 - `add_body`: physics
+- `move`: Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior.
 
 ### `Camera`
 
@@ -1235,10 +1236,16 @@ type BodyType = "dynamic" | "static" | "kinematic"
 type BlendMode = "auto" | "opaque" | "alpha" | "additive"
 ```
 
+### `ColliderPart`
+
+```luau
+type ColliderPart = { shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?, size: (number | vector)?, radius: number?, height: number?, position: vector?, rotation: vector?, }
+```
+
 ### `BodySpec`
 
 ```luau
-type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?, size: vector?, radius: number?, height: number?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }
+type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?, size: (number | vector)?, radius: number?, height: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }
 ```
 
 ### `LightSpec`

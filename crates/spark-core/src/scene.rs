@@ -669,13 +669,18 @@ impl Scene {
         if axes.iter().all(|l| *l > 1e-6) {
             return m.to_scale_rotation_translation();
         }
+        (Vec3::from_array(axes), self.rigid_rotation(id), m.w_axis.truncate())
+    }
+
+    /// Rotations composed through the hierarchy, without scale or shear. Compound bodies use this as their rigid frame.
+    pub fn rigid_rotation(&self, id: ObjectId) -> Quat {
         let mut rotation = Quat::IDENTITY;
         let mut cur = Some(id);
         while let Some(o) = cur.and_then(|c| self.get(c)) {
             rotation = o.transform.rotation * rotation;
             cur = o.parent;
         }
-        (Vec3::from_array(axes), rotation.normalize(), m.w_axis.truncate())
+        rotation.normalize()
     }
 
     /// World position and rotation of an object (its scale is ignored).

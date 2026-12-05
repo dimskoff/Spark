@@ -38,6 +38,11 @@ fn physics_contract() {
 }
 
 #[test]
+fn compound_colliders_and_character_contract() {
+    run_script("compound.luau", 10);
+}
+
+#[test]
 fn draw_contract() {
     run_script("draw.luau", 100);
 }

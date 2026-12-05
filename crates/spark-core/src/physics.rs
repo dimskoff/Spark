@@ -88,6 +88,25 @@ pub enum Shape {
     },
 }
 
+/// A collision shape positioned relative to its rigid body.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct ColliderPart {
+    /// Primitive shape of this part. `auto` is a ball of radius 0.5, independent of the object's mesh.
+    pub shape: Shape,
+    /// Offset from the body origin before the object's scale is applied.
+    #[reflect(unit = "m")]
+    pub position: Vec3,
+    /// Local pitch, yaw and roll relative to the body. Scene files use degrees; Luau uses radians.
+    #[reflect(unit = "deg")]
+    pub rotation: Quat,
+}
+
+impl Default for ColliderPart {
+    fn default() -> Self {
+        Self { shape: Shape::Box { size: Vec3::ONE }, position: Vec3::ZERO, rotation: Quat::IDENTITY }
+    }
+}
+
 /// A rigid body attached to an object (`Object::body`).
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct Body {
@@ -95,6 +114,8 @@ pub struct Body {
     pub kind: BodyKind,
     /// Collision shape in the object's local space.
     pub shape: Shape,
+    /// A nonempty list replaces `shape` with one compound collider. Parts share the body's material, layer and sensor flag.
+    pub colliders: Vec<ColliderPart>,
     /// Total mass in kg. `None` = computed from volume (density 1).
     #[reflect(range = GREATER_THAN_ZERO..=f32::MAX, unit = "kg", lua = "mass")]
     pub mass: Option<f32>,
@@ -150,6 +171,7 @@ impl Body {
         Self {
             kind,
             shape: Shape::Auto,
+            colliders: Vec::new(),
             mass: None,
             friction: 0.5,
             bounciness: 0.0,
@@ -263,10 +285,13 @@ impl Joint {
         let turn = Quat::from_rotation_arc(Vec3::X, axis.normalize_or(Vec3::X));
         let frame = |id: ObjectId| -> Result<(Vec3, Quat), String> {
             let o = world.scene.get(id).ok_or("joint: object does not exist")?;
-            if o.body.is_none() {
-                return Err("joint: both objects need a body".into());
-            }
-            let (_, rot, pos) = world.scene.world_parts(id);
+            let body = o.body.as_ref().ok_or("joint: both objects need a body")?;
+            let (rot, pos) = if body.colliders.is_empty() {
+                let (_, rot, pos) = world.scene.world_parts(id);
+                (rot, pos)
+            } else {
+                (world.scene.rigid_rotation(id), world.scene.world_position(id))
+            };
             let inv = rot.inverse();
             Ok((inv * (anchor - pos), (inv * turn).normalize()))
         };
@@ -311,6 +336,46 @@ pub trait PhysicsBackend: Send {
     /// `None` if the object has no simulated body yet.
     fn move_character(&self, _id: ObjectId, _position: Vec3, _rotation: Quat, _desired: Vec3, _dt: f32) -> Option<CharacterMove> {
         None
+    }
+    /// Configurable variant; custom backends may implement their own controller.
+    fn move_character_configured(
+        &self,
+        id: ObjectId,
+        position: Vec3,
+        rotation: Quat,
+        desired: Vec3,
+        dt: f32,
+        _options: &CharacterConfig,
+    ) -> Option<CharacterMove> {
+        self.move_character(id, position, rotation, desired, dt)
+    }
+}
+
+/// Character-controller dimensions are in world units; slopes are radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterConfig {
+    pub up: Vec3,
+    pub step_height: f32,
+    pub step_width: f32,
+    pub snap: f32,
+    pub max_slope: f32,
+    pub slide_slope: f32,
+    pub include_dynamic: bool,
+    pub slide: bool,
+}
+
+impl Default for CharacterConfig {
+    fn default() -> Self {
+        Self {
+            up: Vec3::Y,
+            step_height: 0.35,
+            step_width: 0.15,
+            snap: 0.25,
+            max_slope: 50f32.to_radians(),
+            slide_slope: 40f32.to_radians(),
+            include_dynamic: false,
+            slide: true,
+        }
     }
 }
 
@@ -459,6 +524,37 @@ impl Physics {
     /// Character-controller movement for a (kinematic) body: how far it can really move by `desired`.
     pub fn move_character(&self, id: ObjectId, position: Vec3, rotation: Quat, desired: Vec3, dt: f32) -> Option<CharacterMove> {
         self.backend.as_ref()?.move_character(id, position, rotation, desired, dt)
+    }
+
+    pub fn move_character_configured(
+        &self,
+        id: ObjectId,
+        position: Vec3,
+        rotation: Quat,
+        desired: Vec3,
+        dt: f32,
+        options: &CharacterConfig,
+    ) -> Option<CharacterMove> {
+        if !position.is_finite()
+            || !rotation.is_finite()
+            || !desired.is_finite()
+            || !dt.is_finite()
+            || !options.up.is_finite()
+            || options.up.length_squared() < 1e-8
+            || !options.step_height.is_finite()
+            || options.step_height < 0.0
+            || !options.step_width.is_finite()
+            || options.step_width <= 0.0
+            || !options.snap.is_finite()
+            || options.snap < 0.0
+            || !options.max_slope.is_finite()
+            || !options.slide_slope.is_finite()
+            || !(0.0..=std::f32::consts::FRAC_PI_2).contains(&options.max_slope)
+            || !(0.0..=std::f32::consts::FRAC_PI_2).contains(&options.slide_slope)
+        {
+            return None;
+        }
+        self.backend.as_ref()?.move_character_configured(id, position, rotation, desired, dt, options)
     }
 
     /// Drops every simulated body, joint and layer rule (keeps gravity and `enabled`).

@@ -46,8 +46,13 @@
       "doc": ""
     },
     {
+      "name": "ColliderPart",
+      "def": "{ shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: (number | vector)?, radius: number?, height: number?, position: vector?, rotation: vector?, }",
+      "doc": ""
+    },
+    {
       "name": "BodySpec",
-      "def": "{ type: BodyType?, shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: vector?, radius: number?, height: number?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }",
+      "def": "{ type: BodyType?, shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: (number | vector)?, radius: number?, height: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }",
       "doc": ""
     },
     {
@@ -2205,10 +2210,15 @@
               "name": "delta",
               "ty": "vector",
               "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "{ up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?",
+              "optional": true
             }
           ],
           "ret": "(vector, boolean)",
-          "doc": ""
+          "doc": "Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior."
         }
       ],
       "doc": ""
@@ -8513,6 +8523,16 @@
                 ]
               }
             ]
+          },
+          {
+            "name": "colliders",
+            "kind": "list",
+            "luau_type": "{ ColliderPart }",
+            "doc": "A nonempty list replaces `shape` with one compound collider. Parts share the body's material, layer and sensor flag.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
           },
           {
             "name": "mass",

@@ -75,8 +75,8 @@ pub use mesh_source::MeshSource;
 pub use model::{ModelData, ModelId};
 pub use node_id::{InvalidNodeId, NodeId};
 pub use physics::{
-    Body, BodyKind, CharacterMove, Collision, Joint, JointKind, JointMotor, Physics, PhysicsBackend, QueryOptions, RayHit, Shape,
-    layer_name,
+    Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, JointMotor, Physics, PhysicsBackend, QueryOptions, RayHit,
+    Shape, layer_name,
 };
 pub use pick::PickHit;
 pub use render::{PassSize, PostPass, RenderSettings, TextureFilter};

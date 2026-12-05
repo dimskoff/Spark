@@ -783,15 +783,17 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
 ```
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
-  `{ type, shape, size, radius, height, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
+  `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
 - `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
 - dynamic = simulated; static = never moves; kinematic = moved by your code (`obj.position`, `obj.y += ...`), pushes dynamic bodies
 - Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`, `layer`
 - Object methods: `obj:add_body(spec?)`, `obj:remove_body()`, `obj:impulse(v)` (instant), `obj:force(v)` (this step), `obj:torque(v)`
 - Setting `obj.position` on a body teleports it.
-- Character controller: `local moved, grounded = obj:move(delta)` moves an object with a (usually kinematic capsule) body by `delta`
+- Character controller: `local moved, grounded = obj:move(delta, opts)` moves an object with a kinematic body by `delta`
   (world space, this frame - multiply by `dt`), sliding along walls, climbing steps up to 0.35 m and slopes up to 50 degrees,
   snapping down to the ground. `grounded` = standing on something afterwards. Gravity is up to you:
+  `opts` accepts `up` (vector), `step_height`, `step_width`, `snap` (world units), `max_slope` and `slide_slope` (radians),
+  and `slide` / `include_dynamic` (booleans). Set `step_height` or `snap` to 0 to disable that behavior.
   ```lua
   hero:add_body({ type = "kinematic", shape = "capsule", radius = 0.3, height = 1.8 })
   function update(dt)
@@ -827,6 +829,28 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
 - Kinematic bodies reject writes to `velocity` and `angular_velocity`; change the transform or use `obj:move`. A
   dynamic body moved by position on consecutive frames warns once: use velocity or forces to let contacts affect motion.
 - Querying an unknown layer is an error that lists the known layers.
+
+### Compound colliders
+
+Give one body a list of primitives to leave gaps or offset the collision shape from its origin:
+
+```lua
+local arch = group({ body = { type = "static", colliders = {
+    { shape = "box", size = vec3(0.5, 3, 1), position = vec3(-1, 1.5, 0) },
+    { shape = "box", size = vec3(0.5, 3, 1), position = vec3(1, 1.5, 0) },
+    { shape = "box", size = vec3(2.5, 0.5, 1), position = vec3(0, 3.25, 0) },
+} } })
+```
+
+- `colliders` is a dense array. An empty list uses the single body `shape`. In a part, the default shape is a unit
+  box; `auto` means a ball of radius 0.5, without looking at the object's mesh.
+- Each part accepts the dimensions of its shape, an optional local `position` in meters, and local `rotation` in
+  radians (pitch, yaw, roll). An object's full hierarchy transforms the parts, including nonuniform and mirrored
+  scale. Curved shapes that cannot use a rigid primitive under that transform are approximated by convex hulls.
+- All parts have one layer, friction, bounciness and sensor flag. `mass` applies to the whole body; without it the
+  parts contribute mass by volume, counting any overlap in each part. Queries and collision events identify the
+  body object once, not the individual parts. Reassign the body spec to change the list.
+- Compound bodies work with `obj:move`, joints and [scene files](SCENE_FORMAT.md#compound-bodies).
 
 ## Navigation (nav)
 

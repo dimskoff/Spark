@@ -90,6 +90,23 @@ line 8: unknown field `masss` on Body; did you mean `mass`? (node 'crate', [node
 | Asset | a project-relative path with forward slashes, `"assets/hero.glb"`; `{ guid = "...", path = "..." }` is also read |
 | Number | integers for integer fields; `1.0` style for float fields (an integer is accepted there, too) |
 
+### Compound bodies
+
+`colliders` is an array of parts on the same rigid body. A nonempty array takes precedence over the body's `shape`.
+Each part has its own shape, offset and rotation. Offsets and shapes are in the object's local space; rotation is in degrees.
+
+```toml
+[node.body]
+kind = "static"
+colliders = [
+    { shape = { type = "box", size = [0.5, 3, 1] }, position = [-1, 1.5, 0] },
+    { shape = { type = "cylinder", radius = 0.25, height = 2.0 }, position = [0, 3, 0], rotation = [0, 0, 90] },
+]
+```
+
+Parts without a `shape` are unit boxes. `friction`, `bounciness`, `sensor`, `layer` and `mass` belong to the body, not
+individual parts. See the [Luau guide](SPARK_API.md#compound-colliders) for the matching script API.
+
 ### Meshes
 
 A mesh is a recipe, not vertices:

@@ -12,8 +12,9 @@
 //! that are not registry fields.
 
 use serde::Serialize;
+use spark_core::ColliderPart;
 use spark_core::registry::{LuaScope, registry};
-use spark_reflect::{EnumInfo, FieldFlags, FieldInfo, FieldType, Flavor, TypeInfo, Unit, Value, field_doc, luau_type, optional};
+use spark_reflect::{EnumInfo, FieldFlags, FieldInfo, FieldType, Flavor, Reflect, TypeInfo, Unit, Value, field_doc, luau_type, optional};
 
 pub const BEGIN: &str = "-- @generated components begin";
 pub const END: &str = "-- @generated components end";
@@ -167,17 +168,34 @@ fn body_spec() -> Vec<Entry> {
     let mut out = Vec::new();
     for f in info.fields.iter().filter(|f| !f.flags.contains(FieldFlags::HIDDEN)) {
         let name = find(BODY_SPEC_NAMES, f.name).unwrap_or(f.name);
-        // The body's shape is `shape = "box"` plus the size keys of the variants.
         out.push(entry(f, name, Flavor::Spec, doc_of(f, true)));
-        if let Some(e) = enum_of(f).filter(|e| e.variants.iter().any(|v| !v.fields.is_empty())) {
-            for (vf, used) in variant_fields(e) {
-                let mut doc = doc_of(vf, true);
-                doc.push(used);
-                out.push(entry(vf, vf.name, Flavor::Spec, doc));
-            }
-        }
+        append_variant_keys(f, &mut out);
     }
     out
+}
+
+fn collider_part_spec() -> Vec<Entry> {
+    let mut out = Vec::new();
+    for f in ColliderPart::type_info().fields {
+        out.push(entry(f, f.name, Flavor::Spec, doc_of(f, true)));
+        append_variant_keys(f, &mut out);
+    }
+    out
+}
+
+/// Shape specs use `shape = "box"` plus the size keys of the variants.
+fn append_variant_keys(f: &FieldInfo, out: &mut Vec<Entry>) {
+    if let Some(e) = enum_of(f).filter(|e| e.variants.iter().any(|v| !v.fields.is_empty())) {
+        for (vf, used) in variant_fields(e) {
+            let mut doc = doc_of(vf, true);
+            doc.push(used);
+            let mut key = entry(vf, vf.name, Flavor::Spec, doc);
+            if vf.name == "size" {
+                key.ty = "(number | vector)?".into();
+            }
+            out.push(key);
+        }
+    }
 }
 
 fn light_entries(flavor: Flavor) -> Vec<Entry> {
@@ -220,8 +238,13 @@ fn spec_types_block() -> String {
     for (name, ty, doc) in LIGHT_EXTRAS {
         light.push(Entry { name: name.to_string(), ty: ty.to_string(), doc: vec![doc.to_string()] });
     }
-    // BodySpec, LightSpec and SpawnProps are separated by single blank lines.
-    [spec_type("BodySpec", &body_spec()), spec_type("LightSpec", &light), spec_type("SpawnProps", &spawn_props())].join("\n")
+    [
+        spec_type("ColliderPart", &collider_part_spec()),
+        spec_type("BodySpec", &body_spec()),
+        spec_type("LightSpec", &light),
+        spec_type("SpawnProps", &spawn_props()),
+    ]
+    .join("\n")
 }
 
 fn light_ref_block() -> String {

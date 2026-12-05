@@ -8,6 +8,8 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod compound;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc;
 
@@ -19,8 +21,8 @@ use rapier3d::prelude::{
     QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RopeJointBuilder, SharedShape, SpringJointBuilder,
 };
 use spark_core::{
-    Body, BodyKind, CharacterMove, Collision, Joint, JointKind, MeshId, Object, ObjectId, PhysicsBackend, Quat, QueryOptions, RayHit,
-    Shape, ShapeHint, Transform, Vec3, World, layer_name,
+    Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
+    QueryOptions, RayHit, Shape, ShapeHint, Transform, Vec3, World, layer_name,
 };
 
 /// Teleport / velocity-change detection tolerance.
@@ -52,6 +54,8 @@ struct ColliderKey {
     shape: Shape,
     mesh: Option<MeshId>,
     scale: Vec3,
+    /// Scene linear transform relative to the body's rigid rotation, for compound shapes only.
+    basis: Option<Mat3>,
     mass: Option<f32>,
     friction: f32,
     bounciness: f32,
@@ -63,8 +67,15 @@ impl PartialEq for ColliderKey {
     fn eq(&self, o: &Self) -> bool {
         // Scale comes out of a matrix decomposition: float noise (rotating parents, interpolation)
         // must not rebuild the collider every step. Only real scale changes (> 0.01 %) count.
-        let scale_same = (self.scale - o.scale).abs().cmple(self.scale.abs().max(Vec3::splat(1e-3)) * 1e-4).all();
-        scale_same
+        let basis_same = match (self.basis, o.basis) {
+            (Some(a), Some(b)) => [a.x_axis, a.y_axis, a.z_axis]
+                .into_iter()
+                .zip([b.x_axis, b.y_axis, b.z_axis])
+                .all(|(a, b)| a.distance(b) <= a.length().max(1e-3) * 1e-4),
+            (None, None) => (self.scale - o.scale).abs().cmple(self.scale.abs().max(Vec3::splat(1e-3)) * 1e-4).all(),
+            _ => false,
+        };
+        basis_same
             && self.shape == o.shape
             && self.mesh == o.mesh
             && self.mass == o.mass
@@ -102,6 +113,7 @@ struct Entry {
     collider: ColliderHandle,
     kind: BodyKind,
     key: ColliderKey,
+    parts: Vec<ColliderPart>,
     config: BodyConfig,
     /// World transform / velocity as last seen or written by us.
     pos: Vec3,
@@ -269,6 +281,7 @@ impl RapierBackend {
                 collider: ch,
                 kind: body.kind,
                 key,
+                parts: body.colliders.clone(),
                 config: BodyConfig::of(body),
                 pos,
                 rot,
@@ -299,12 +312,25 @@ impl RapierBackend {
         for id in ids {
             let o = &world.scene[id];
             let local = o.parent().is_none().then_some(o.transform);
-            let (scale, rot, pos) = match self.entries.get(&id) {
-                // Nobody moved it: the numbers are the ones of the last step.
-                Some(e) if local.is_some() && e.local == local => (e.key.scale, e.rot, e.pos),
-                _ => world.scene.world_parts(id),
+            let body = o.body.as_ref().expect("filtered");
+            let (scale, rot, pos, basis) = if !body.colliders.is_empty() {
+                let (rot, pos, basis) = if let Some(t) = local {
+                    (t.rotation.normalize(), t.position, Mat3::from_diagonal(t.scale))
+                } else {
+                    let m = world.scene.world_matrix(id);
+                    let rot = world.scene.rigid_rotation(id);
+                    (rot, m.w_axis.truncate(), Mat3::from_quat(rot.conjugate()) * Mat3::from_mat4(m))
+                };
+                (Vec3::ONE, rot, pos, Some(basis))
+            } else {
+                let (scale, rot, pos) = match self.entries.get(&id) {
+                    // Nobody moved it: the numbers are the ones of the last step.
+                    Some(e) if e.key.basis.is_none() && local.is_some() && e.local == local => (e.key.scale, e.rot, e.pos),
+                    _ => world.scene.world_parts(id),
+                };
+                (scale, rot, pos, None)
             };
-            let layer = &o.body.as_ref().expect("filtered").layer;
+            let layer = &body.layer;
             let bit = match self.layers.iter().position(|l| l == layer_name(layer)) {
                 Some(i) => 1u32 << i,
                 None => {
@@ -312,17 +338,18 @@ impl RapierBackend {
                     self.layer_bit(&layer)
                 }
             };
-            let o = &world.scene[id];
             // Keep the previous scale when it only differs by float noise.
             let scale = match self.entries.get(&id) {
-                Some(e) if (e.key.scale - scale).abs().cmple(e.key.scale.abs().max(Vec3::splat(1e-3)) * 1e-4).all() => e.key.scale,
+                Some(e) if basis.is_none() && (e.key.scale - scale).abs().cmple(e.key.scale.abs().max(Vec3::splat(1e-3)) * 1e-4).all() => {
+                    e.key.scale
+                }
                 _ => scale,
             };
-            let body = o.body.as_ref().expect("filtered");
             let key = ColliderKey {
-                shape: body.shape,
-                mesh: o.mesh,
+                shape: if basis.is_some() { Shape::Auto } else { body.shape },
+                mesh: if basis.is_none() && body.shape == Shape::Auto { o.mesh } else { None },
                 scale,
+                basis,
                 mass: body.mass,
                 friction: body.friction,
                 bounciness: body.bounciness,
@@ -335,12 +362,26 @@ impl RapierBackend {
                 self.create(world, id, o, body, pos, rot, key);
             } else {
                 let e = self.entries.get_mut(&id).expect("exists");
-                if e.key != key {
-                    self.world.remove_collider(e.collider);
-                    let c = make_collider(world, id, o, body, &key);
-                    e.collider = self.world.insert_collider(c, Some(e.body));
+                if e.key != key || e.parts != body.colliders {
+                    let next = make_collider(world, id, o, body, &key);
+                    if e.key.basis.is_some() || key.basis.is_some() {
+                        // Keep the collider handle so changing a part can end or retain an existing contact. Reattaching
+                        // also updates Rapier's CCD extent for the new geometry without recreating the rigid body/joints.
+                        let (bodies, colliders) = (&mut self.world.bodies, &mut self.world.colliders);
+                        colliders.set_parent(e.collider, None, bodies);
+                        colliders[e.collider].copy_from(&next.build());
+                        colliders.set_parent(e.collider, Some(e.body), bodies);
+                        let c = &mut colliders[e.collider];
+                        c.set_position_wrt_parent(next.position);
+                        c.set_position(*bodies[e.body].position() * next.position);
+                        bodies[e.body].recompute_mass_properties_from_colliders(colliders);
+                    } else {
+                        self.world.remove_collider(e.collider);
+                        e.collider = self.world.insert_collider(next, Some(e.body));
+                    }
                     e.key = key;
-                    // A new collider (another layer, another shape) must be noticed by what lies on it.
+                    e.parts.clone_from(&body.colliders);
+                    // A changed collider (another layer, another shape) must be noticed by what lies on it.
                     self.world.wake_up(e.body, true);
                 }
                 let rb = &mut self.world.bodies[e.body];
@@ -410,48 +451,75 @@ impl RapierBackend {
 
     /// Copies simulated transforms and velocities back into the scene.
     fn write_back(&mut self, world: &mut World) {
+        let mut parented = Vec::new();
         for (&id, e) in self.entries.iter_mut() {
             // A static body is where the scene put it.
             if e.kind == BodyKind::Static {
                 continue;
             }
             let rb = &self.world.bodies[e.body];
-            let sleeping = rb.is_sleeping();
-            if e.kind == BodyKind::Dynamic && sleeping && e.slept {
+            let parent = world.scene[id].parent();
+            if e.kind == BodyKind::Dynamic
+                && let Some(p) = parent
+            {
+                // Apply dynamic parents before their children, regardless of the order they were spawned in.
+                let mut depth = 1;
+                let mut ancestor = world.scene[p].parent();
+                while let Some(a) = ancestor {
+                    depth += 1;
+                    ancestor = world.scene[a].parent();
+                }
+                parented.push((depth, id, p));
                 continue;
             }
-            e.slept = sleeping;
-            let (vel, angvel) = (sv(rb.linvel()), sv(rb.angvel()));
-            if e.kind == BodyKind::Dynamic {
-                let (pos, rot) = (sv(rb.translation()), sq(*rb.rotation()));
-                let parent = world.scene.get(id).and_then(|o| o.parent());
-                let (lpos, lrot) = match parent {
-                    None => (pos, rot),
-                    Some(p) => {
-                        let m = world.scene.world_matrix(p).inverse() * spark_core::Mat4::from_rotation_translation(rot, pos);
-                        let (_, r, t) = m.to_scale_rotation_translation();
-                        (t, r.normalize())
-                    }
-                };
-                // Below a parent scaled to nothing there is no local place to write.
-                if lpos.is_finite()
-                    && lrot.is_finite()
-                    && let Some(o) = world.scene.get_mut(id)
-                {
-                    o.transform.position = lpos;
-                    o.transform.rotation = lrot;
+            Self::write_body(world, id, e, rb, parent);
+        }
+        parented.sort_unstable();
+        for (_, id, p) in parented {
+            let e = self.entries.get_mut(&id).expect("still in the world");
+            Self::write_body(world, id, e, &self.world.bodies[e.body], Some(p));
+        }
+    }
+
+    fn write_body(world: &mut World, id: ObjectId, e: &mut Entry, rb: &rp::RigidBody, parent: Option<ObjectId>) {
+        let sleeping = rb.is_sleeping();
+        if parent.is_none() && e.kind == BodyKind::Dynamic && sleeping && e.slept {
+            return;
+        }
+        e.slept = sleeping;
+        let (vel, angvel) = (sv(rb.linvel()), sv(rb.angvel()));
+        if e.kind == BodyKind::Dynamic {
+            let (pos, rot) = (sv(rb.translation()), sq(*rb.rotation()));
+            let (lpos, lrot) = match parent {
+                None => (pos, rot),
+                Some(p) if e.key.basis.is_some() => {
+                    let pos = world.scene.world_matrix(p).inverse().transform_point3(pos);
+                    (pos, (world.scene.rigid_rotation(p).conjugate() * rot).normalize())
                 }
+                Some(p) => {
+                    let m = world.scene.world_matrix(p).inverse() * spark_core::Mat4::from_rotation_translation(rot, pos);
+                    let (_, r, t) = m.to_scale_rotation_translation();
+                    (t, r.normalize())
+                }
+            };
+            // Below a parent scaled to nothing there is no local place to write.
+            if lpos.is_finite() && lrot.is_finite() {
+                let t = &mut world.scene[id].transform;
+                t.position = lpos;
+                t.rotation = lrot;
             }
+        }
+        if e.key.basis.is_none() {
             let (_, rot, pos) = world.scene.world_parts(id);
-            e.local = world.scene.get(id).filter(|o| o.parent().is_none()).map(|o| o.transform);
+            e.local = parent.is_none().then_some(world.scene[id].transform);
             e.pos = pos;
             e.rot = rot;
-            e.vel = vel;
-            e.angvel = angvel;
-            if let Some(b) = world.scene.get_mut(id).and_then(|o| o.body.as_mut()) {
-                b.velocity = vel;
-                b.angular_velocity = angvel;
-            }
+        }
+        e.vel = vel;
+        e.angvel = angvel;
+        if let Some(b) = world.scene[id].body.as_mut() {
+            b.velocity = vel;
+            b.angular_velocity = angvel;
         }
     }
 
@@ -594,6 +662,18 @@ impl PhysicsBackend for RapierBackend {
     }
 
     fn move_character(&self, id: ObjectId, position: Vec3, rotation: Quat, desired: Vec3, dt: f32) -> Option<CharacterMove> {
+        self.move_character_configured(id, position, rotation, desired, dt, &spark_core::physics::CharacterConfig::default())
+    }
+
+    fn move_character_configured(
+        &self,
+        id: ObjectId,
+        position: Vec3,
+        rotation: Quat,
+        desired: Vec3,
+        dt: f32,
+        options: &spark_core::physics::CharacterConfig,
+    ) -> Option<CharacterMove> {
         let e = self.entries.get(&id)?;
         let collider = self.world.colliders.get(e.collider)?;
         let mut at = pose(position, rotation);
@@ -604,14 +684,16 @@ impl PhysicsBackend for RapierBackend {
         let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(e.body).groups(collider.collision_groups());
         let queries = self.world.query_pipeline_with_filter(filter);
         let controller = KinematicCharacterController {
-            autostep: Some(CharacterAutostep {
-                max_height: CharacterLength::Absolute(0.35),
-                min_width: CharacterLength::Absolute(0.15),
-                include_dynamic_bodies: false,
+            up: rv(if options.up.is_finite() && options.up.length_squared() > 1e-8 { options.up.normalize() } else { Vec3::Y }),
+            autostep: (options.step_height > 0.0).then(|| CharacterAutostep {
+                max_height: CharacterLength::Absolute(options.step_height),
+                min_width: CharacterLength::Absolute(options.step_width.max(0.001)),
+                include_dynamic_bodies: options.include_dynamic,
             }),
-            snap_to_ground: Some(CharacterLength::Absolute(0.25)),
-            max_slope_climb_angle: 50f32.to_radians(),
-            min_slope_slide_angle: 40f32.to_radians(),
+            snap_to_ground: (options.snap > 0.0).then(|| CharacterLength::Absolute(options.snap)),
+            max_slope_climb_angle: options.max_slope.clamp(0.0, std::f32::consts::FRAC_PI_2),
+            min_slope_slide_angle: options.slide_slope.clamp(0.0, std::f32::consts::FRAC_PI_2),
+            slide: options.slide,
             ..Default::default()
         };
         let m = controller.move_shape(dt.max(1e-4), &queries, collider.shape(), &at, rv(desired), |_| {});
@@ -682,15 +764,19 @@ fn rapier_joint(j: &Joint) -> GenericJoint {
 fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> ColliderBuilder {
     let s = key.scale.abs();
     let radial = s.x.max(s.z);
-    let builder = match body.shape {
-        Shape::Box { size } => cuboid(size * s * 0.5),
-        Shape::Sphere { radius } => ColliderBuilder::ball(radius * s.max_element()),
-        Shape::Capsule { radius, height } => {
-            let r = radius * radial;
-            ColliderBuilder::capsule_y((height * s.y * 0.5 - r).max(0.0), r)
+    let builder = if let Some(basis) = key.basis {
+        compound::collider(basis, &body.colliders)
+    } else {
+        match body.shape {
+            Shape::Box { size } => cuboid(size * s * 0.5),
+            Shape::Sphere { radius } => ColliderBuilder::ball(radius * s.max_element()),
+            Shape::Capsule { radius, height } => {
+                let r = radius * radial;
+                ColliderBuilder::capsule_y((height * s.y * 0.5 - r).max(0.0), r)
+            }
+            Shape::Cylinder { radius, height } => ColliderBuilder::cylinder(height * s.y * 0.5, radius * radial),
+            Shape::Auto => auto_collider(world, o, body.kind, key.scale),
         }
-        Shape::Cylinder { radius, height } => ColliderBuilder::cylinder(height * s.y * 0.5, radius * radial),
-        Shape::Auto => auto_collider(world, o, body.kind, key.scale),
     };
     let builder = builder
         .friction(body.friction)

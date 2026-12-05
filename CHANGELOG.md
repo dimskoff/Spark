@@ -7,6 +7,7 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- 3D bodies can have multiple collider parts in one rigid body, with queries, contacts and joints at body level. Kinematic character movement accepts per-call step, slope, snap, up-direction and sliding options and sees new bodies before the first step.
 - The scene editor reloads nested prefabs without reopening the document. Surviving nodes keep their IDs, old runtime handles are rejected, and undo and redo use the new prefab baseline.
 - The scene editor reloads textures, cubemaps, shaders and compatible models without reopening the document. An invalid update leaves the previous asset in use.
 - A failed scene reload or switch keeps the unsaved document and its recovery draft. Save conflicts compare bytes, including invalid UTF-8.
