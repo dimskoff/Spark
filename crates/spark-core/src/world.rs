@@ -169,6 +169,89 @@ impl World {
         self.resets
     }
 
+    /// Everything an agent can read without a window (`spark inspect`): the scene dump of [`Scene::dump_json`] plus
+    /// `time`, `ui` (the named widgets of the last frame), `physics` (gravity, bodies, recent collisions) and
+    /// `resources` (how many meshes, textures, cubemaps and shaders are loaded).
+    pub fn inspect_json(&self) -> String {
+        use std::fmt::Write;
+        fn esc(s: &str) -> String {
+            s.chars()
+                .flat_map(|c| match c {
+                    '"' => vec!['\\', '"'],
+                    '\\' => vec!['\\', '\\'],
+                    c if (c as u32) < 0x20 => format!("\\u{:04x}", c as u32).chars().collect(),
+                    c => vec![c],
+                })
+                .collect()
+        }
+        let num = |n: f32| if n.is_finite() { format!("{n:.4}") } else { "null".into() };
+        let who = |id: ObjectId| match self.scene.get(id) {
+            Some(o) => format!("{{\"id\":{},\"name\":\"{}\"}}", id.index(), esc(&o.name)),
+            None => "null".to_string(),
+        };
+        let mut scene = self.scene.dump_json();
+        scene.pop(); // the closing brace: more members follow
+        let t = &self.time;
+        let _ = write!(
+            scene,
+            ",\"time\":{{\"frame\":{},\"elapsed\":{:.4},\"scale\":{},\"fps\":{},\"fixed_dt\":{}}}",
+            t.frame,
+            t.elapsed,
+            num(t.scale),
+            num(t.fps),
+            num(t.fixed_dt)
+        );
+        scene.push_str(",\"ui\":[");
+        for (i, w) in self.ui.last_widgets().iter().enumerate() {
+            let _ = write!(
+                scene,
+                "{}{{\"id\":\"{}\",\"kind\":\"{}\",\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\"}}",
+                if i > 0 { "," } else { "" },
+                esc(&w.name),
+                w.kind,
+                num(w.rect.x),
+                num(w.rect.y),
+                num(w.rect.w),
+                num(w.rect.h),
+                esc(&w.text)
+            );
+        }
+        let g = self.physics.gravity;
+        let bodies = self.scene.objects().filter(|(_, o)| o.body.is_some()).count();
+        let _ = write!(
+            scene,
+            "],\"physics\":{{\"enabled\":{},\"gravity\":[{},{},{}],\"bodies\":{},\"recent_collisions\":[",
+            self.physics.enabled,
+            num(g.x),
+            num(g.y),
+            num(g.z),
+            bodies
+        );
+        for (i, (frame, c)) in self.physics.recent.iter().enumerate() {
+            let _ = write!(
+                scene,
+                "{}{{\"frame\":{},\"a\":{},\"b\":{},\"started\":{},\"sensor\":{},\"speed\":{}}}",
+                if i > 0 { "," } else { "" },
+                frame,
+                who(c.a),
+                who(c.b),
+                c.started,
+                c.sensor,
+                num(c.speed)
+            );
+        }
+        let a = &self.assets;
+        let _ = write!(
+            scene,
+            "]}},\"resources\":{{\"meshes\":{},\"textures\":{},\"cubemaps\":{},\"shaders\":{}}}}}",
+            a.mesh_count(),
+            a.texture_count(),
+            a.cubemap_count(),
+            a.shader_count()
+        );
+        scene
+    }
+
     /// The scene files that are loaded now.
     pub fn level(&self) -> &Level {
         &self.level
@@ -226,6 +309,30 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `spark inspect` reads time, widgets, physics and resources next to the scene, as valid JSON.
+    #[test]
+    fn inspect_json_has_time_ui_physics_and_resources() {
+        let mut w = World::new();
+        let a = w.spawn_empty();
+        let b = w.spawn_empty();
+        w.scene[a].name = "ball \"1\"".into();
+        w.physics.events.push(crate::physics::Collision { a, b, started: true, sensor: false, speed: 2.5 });
+        w.time.frame = 7;
+        w.physics.end_frame_events(6);
+        w.ui.note_widget("save".into(), "button", crate::ui::Rect::new(1.0, 2.0, 3.0, 4.0), "Save");
+        w.ui.begin(&w.canvas, &w.input); // the widgets of the frame that just ended become readable
+        let json: serde_json::Value = serde_json::from_str(&w.inspect_json()).expect("valid JSON");
+        assert_eq!(json["objects"].as_array().unwrap().len(), 2);
+        assert_eq!(json["time"]["frame"], 7);
+        assert_eq!(json["ui"][0]["id"], "save");
+        assert_eq!(json["ui"][0]["kind"], "button");
+        let c = &json["physics"]["recent_collisions"][0];
+        assert_eq!((c["frame"].as_u64(), c["started"].as_bool()), (Some(6), Some(true)));
+        assert_eq!(c["a"]["name"], "ball \"1\"");
+        assert!(json["resources"]["meshes"].is_number() && json["physics"]["gravity"][1].as_f64().unwrap() < 0.0);
+        assert!(w.physics.events.is_empty());
+    }
 
     #[test]
     fn reset_invalidates_every_previous_object_handle() {

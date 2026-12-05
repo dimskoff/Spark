@@ -476,7 +476,7 @@ fn finish(world: &World, renderer: &mut Renderer, args: &RunArgs, always_render:
         println!("{}", world.scene.dump());
     }
     if let Some(path) = &args.dump_scene_json {
-        let json = world.scene.dump_json();
+        let json = world.inspect_json();
         if path.as_os_str() == "-" {
             println!("{json}");
         } else {

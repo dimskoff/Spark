@@ -16,6 +16,7 @@
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
 mod api_cmd;
+mod assets_cmd;
 mod check;
 mod dist;
 mod doctor;
@@ -64,6 +65,7 @@ const USAGE: &str = "Usage:
   spark bench path/to/game                frame times over many frames, p50 / p95 / max [--frames N] [--size WxH] [--json]
   spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
+  spark assets [path/to/game]             asset ids, SHA-256, who uses what, broken references [--update] [--check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
@@ -125,6 +127,7 @@ fn main() {
             return;
         }
         Some("migrate") => std::process::exit(migrate::run(rest)),
+        Some("assets") => std::process::exit(assets_cmd::run(rest)),
         Some("serve") => std::process::exit(serve(&rest)),
         Some("add") => std::process::exit(packages::add(rest)),
         Some("remove") => std::process::exit(packages::remove(rest)),

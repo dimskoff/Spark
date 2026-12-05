@@ -40,7 +40,7 @@ fn base_tools() -> Vec<Value> {
         tool(
             "spark_new",
             "Create a new game folder (main.luau, src/, assets/, game.toml, AGENTS.md, docs/).",
-            json!({ "path": path_prop(), "template": { "type": "string", "enum": ["3d", "2d", "empty"] } }),
+            json!({ "path": path_prop(), "template": { "type": "string", "enum": ["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app"] } }),
             &["path"],
         ),
         tool(
@@ -63,8 +63,20 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_inspect",
-            "Dump the scene after N frames: every object with name, position, rotation, scale, bounds.",
+            "Read the game state after N frames without a window: every object (position, bounds, in_view, tags, script, body), time, the named UI widgets, physics (recent collisions) and resource counts.",
             json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 } }),
+            &["path"],
+        ),
+        tool(
+            "spark_bench",
+            "Run the game headless, draw every frame and report frame times (p50 / p95 / max).",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" } }),
+            &["path"],
+        ),
+        tool(
+            "spark_assets",
+            "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). update=true writes spark.assets.toml.",
+            json!({ "path": path_prop(), "update": { "type": "boolean" } }),
             &["path"],
         ),
         tool(
@@ -221,6 +233,23 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             let mut args = vec![s("inspect"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
+            }
+            from_child(&args)
+        }
+        "spark_bench" => {
+            let mut args = vec![s("bench"), path(true)?.unwrap_or_default(), s("--json")];
+            if let Some(n) = a.get("frames").and_then(Value::as_u64) {
+                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
+            }
+            if let Some(sz) = str_arg(a, "size").filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X')) {
+                args.extend([s("--size"), sz.to_string()]);
+            }
+            from_child(&args)
+        }
+        "spark_assets" => {
+            let mut args = vec![s("assets"), path(true)?.unwrap_or_default(), s("--json")];
+            if a.get("update").and_then(Value::as_bool) == Some(true) {
+                args.push(s("--update"));
             }
             from_child(&args)
         }

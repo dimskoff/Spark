@@ -66,7 +66,7 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 | **Events** | events with priorities, one-shot listeners, per-object events, deferred events, collision events |
 | **Physics** | rapier3d: dynamic / kinematic / static bodies, collision layers, joints, character controller, raycasts, overlap and sweep queries, collision events, picking against rendered meshes, navigation (walkable grid, paths, agents) |
 | **Ship** | `spark build` packs the game into **one executable** (+ zip). Save files, fullscreen, window icon, splash |
-| **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --template 3d\|2d\|empty\|scene\|platformer\|topdown\|puzzle\|fps\|multiplayer\|app`, `spark screenshot / inspect / golden / bench`, `spark mcp` (tools for AI agents), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
+| **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --template 3d\|2d\|empty\|scene\|platformer\|topdown\|puzzle\|fps\|multiplayer\|app`, `spark screenshot / inspect / golden / bench / assets`, `spark mcp` (tools for AI agents), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
 
 ## Install
 

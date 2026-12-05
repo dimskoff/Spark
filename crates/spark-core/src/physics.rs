@@ -323,6 +323,9 @@ pub struct CharacterMove {
     pub grounded: bool,
 }
 
+/// How many past collisions [`Physics::recent`] keeps.
+pub const RECENT_COLLISIONS: usize = 64;
+
 /// Physics settings, events and the backend.
 pub struct Physics {
     pub gravity: Vec3,
@@ -330,6 +333,9 @@ pub struct Physics {
     pub enabled: bool,
     /// Collisions from the steps of the current frame. Cleared at the start of every frame.
     pub events: Vec<Collision>,
+    /// The last [`RECENT_COLLISIONS`] collisions of earlier frames with the frame they happened in (for inspection:
+    /// `events` is empty again at the start of every frame).
+    pub recent: std::collections::VecDeque<(u64, Collision)>,
     /// Joints by number; joints of destroyed objects are removed at the next step.
     joints: BTreeMap<u64, Joint>,
     next_joint: u64,
@@ -344,6 +350,7 @@ impl Default for Physics {
             gravity: Vec3::new(0.0, -9.81, 0.0),
             enabled: true,
             events: Vec::new(),
+            recent: std::collections::VecDeque::new(),
             joints: BTreeMap::new(),
             next_joint: 0,
             ignored: BTreeSet::new(),
@@ -364,6 +371,16 @@ impl std::fmt::Debug for Physics {
 }
 
 impl Physics {
+    /// Moves the collisions of the frame that just ended into [`Physics::recent`] and clears `events` (frame runner).
+    pub(crate) fn end_frame_events(&mut self, frame: u64) {
+        for e in self.events.drain(..) {
+            if self.recent.len() == RECENT_COLLISIONS {
+                self.recent.pop_front();
+            }
+            self.recent.push_back((frame, e));
+        }
+    }
+
     pub fn set_backend(&mut self, backend: Box<dyn PhysicsBackend>) {
         self.backend = Some(backend);
     }

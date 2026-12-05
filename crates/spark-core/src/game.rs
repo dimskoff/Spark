@@ -47,7 +47,9 @@ pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32
     let internal = world.render.internal_size(w, h);
     world.canvas.begin_frame(internal);
     world.branding.begin_frame();
-    world.physics.events.clear();
+    // `time.frame` still counts the frame that ended: the events belong to it.
+    let ended = world.time.frame.saturating_sub(1);
+    world.physics.end_frame_events(ended);
     let steps = world.time.fixed_steps();
     let fixed = world.time.fixed_dt;
     for i in 0..steps {

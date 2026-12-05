@@ -52,8 +52,18 @@ impl Report {
                 let line = e.line.map(|l| l.to_string()).unwrap_or_else(|| "null".into());
                 let hint = engine::script::hint(&e.message).map(|h| format!(",\"hint\":{}", json_str(&h))).unwrap_or_default();
                 let node = e.node.as_ref().map(|n| format!(",\"node\":{}", json_str(n))).unwrap_or_default();
+                // The parts of the message an agent would otherwise have to parse: what was given, what was
+                // expected and the names the engine suggests.
+                let parts = message_parts(&e.message);
+                let value = parts.actual.map(|v| format!(",\"actual\":{}", json_str(&v))).unwrap_or_default();
+                let expected = parts.expected.map(|v| format!(",\"expected\":{}", json_str(&v))).unwrap_or_default();
+                let suggestions = if parts.suggestions.is_empty() {
+                    String::new()
+                } else {
+                    format!(",\"suggestions\":[{}]", parts.suggestions.iter().map(|s| json_str(s)).collect::<Vec<_>>().join(","))
+                };
                 format!(
-                    "{{\"file\":{},\"line\":{line},\"message\":{},\"code\":\"{}\"{hint}{node}}}",
+                    "{{\"file\":{},\"line\":{line},\"message\":{},\"code\":\"{}\"{hint}{node}{value}{expected}{suggestions}}}",
                     json_str(&e.file),
                     json_str(&e.message),
                     e.code
@@ -71,6 +81,46 @@ impl Report {
             notes.join(",")
         )
     }
+}
+
+/// What the text of an error says in a form a program can use.
+#[derive(Debug, Default, PartialEq)]
+pub struct MessageParts {
+    /// The offending value: what follows `got ` (`expected a number, got string` gives `string`).
+    pub actual: Option<String>,
+    /// What was wanted: the text between `expected ` and `, got`.
+    pub expected: Option<String>,
+    /// Every `did you mean 'x'?` name, in order.
+    pub suggestions: Vec<String>,
+}
+
+/// Splits the conventional phrases of Spark's error messages (`expected X, got Y`, `did you mean 'z'?`) into fields.
+pub fn message_parts(message: &str) -> MessageParts {
+    let mut parts = MessageParts::default();
+    let mut rest = message;
+    while let Some(at) = rest.find("did you mean '") {
+        let tail = &rest[at + "did you mean '".len()..];
+        match tail.find('\'') {
+            Some(end) => {
+                parts.suggestions.push(tail[..end].to_string());
+                rest = &tail[end..];
+            }
+            None => break,
+        }
+    }
+    if let Some(at) = message.rfind(", got ").map(|i| i + ", got ".len()).or_else(|| message.rfind(" got ").map(|i| i + " got ".len())) {
+        let value: String = message[at..].lines().next().unwrap_or("").trim_end_matches(['.', ')']).trim().to_string();
+        if !value.is_empty() {
+            parts.actual = Some(value);
+        }
+        if let Some(e) = message.find("expected ") {
+            let wanted = message[e + "expected ".len()..].split(", got ").next().unwrap_or("").trim();
+            if !wanted.is_empty() && e < at {
+                parts.expected = Some(wanted.to_string());
+            }
+        }
+    }
+    parts
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -197,6 +247,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     // 1b. Assets, whether a script loads them in the first N frames or not: WGSL shaders compile and validate,
     // images and glTF models decode. (The GPU itself is not used, so pipeline-level failures still need a render.)
     check_assets(&dir, &mut report);
+    check_references(&dir, &mut report);
     check_scenes(&dir, &mut report);
     check_packages(&dir, &mut report);
     if !report.ok() {
@@ -256,6 +307,23 @@ fn files_with_ext(root: &Path, dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>
         &mut found,
     );
     out.extend(found.into_iter().map(|p| p.strip_prefix(root).map(Path::to_path_buf).unwrap_or(p)));
+}
+
+/// A string in a script, scene, prefab or manifest that names an asset which does not exist (`SPK-1103`), with the file
+/// the registry or the file names say was meant. Files the game writes itself (`scene.save(...)`) are not references.
+fn check_references(dir: &Path, report: &mut Report) {
+    let Ok(analysis) = crate::assets_cmd::analyze(dir) else { return };
+    // Scenes and prefabs have their own checks (`check_scenes`), which already name the missing file.
+    for r in analysis.broken().filter(|r| !r.from.ends_with(".scene") && !r.from.ends_with(".prefab")) {
+        let hint = r.suggestion.as_ref().map(|s| format!(" (did you mean '{s}'?)")).unwrap_or_default();
+        report.errors.push(Problem {
+            file: r.from.clone(),
+            line: Some(r.line),
+            code: "SPK-1103",
+            message: format!("asset '{}' does not exist{hint}", r.text),
+            node: None,
+        });
+    }
 }
 
 /// Static checks of the game's assets: every `.wgsl` compiles and validates (the same check `Shader.load` runs),
@@ -561,6 +629,42 @@ mod tests {
         assert!(r.to_json().starts_with("{\"ok\":true,\"errors\":[],\"frames\":10,\"objects\":1"), "{}", r.to_json());
         assert!(!dir.join("error.log").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gate 2: a string naming a missing asset is an error with the file that was meant; files the game writes are not.
+    #[test]
+    fn missing_assets_are_errors_but_written_files_are_not() {
+        let dir = game(&[
+            ("assets/music/theme.ogg", "x"),
+            ("main.luau", "local a = 'assets/theme.ogg'\nscene.save('saved/out.scene')\nfunction update(dt) end\n"),
+        ]);
+        let r = check(&dir, 3);
+        let errors: Vec<(&str, Option<u32>)> = r.errors.iter().filter(|e| e.code == "SPK-1103").map(|e| (e.code, e.line)).collect();
+        assert_eq!(errors, [("SPK-1103", Some(1))], "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.message.contains("did you mean 'assets/music/theme.ogg'")), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn messages_are_split_into_actual_expected_and_suggestions() {
+        let p = message_parts("position: expected a vector like vec3(1, 2, 3), got string");
+        assert_eq!(p.actual.as_deref(), Some("string"));
+        assert_eq!(p.expected.as_deref(), Some("a vector like vec3(1, 2, 3)"));
+        let p = message_parts("'physics.raycast_al' is not part of the Spark API (did you mean 'raycast_all'?)");
+        assert_eq!(p.suggestions, ["raycast_all"]);
+        assert_eq!(p.actual, None);
+        assert_eq!(message_parts("nothing to split"), MessageParts::default());
+        let r = Report {
+            errors: vec![Problem {
+                file: "main.luau".into(),
+                line: Some(3),
+                code: "SPK-1102",
+                message: "o.name: expected a string, got integer".into(),
+                node: None,
+            }],
+            ..Default::default()
+        };
+        assert!(r.to_json().contains("\"actual\":\"integer\",\"expected\":\"a string\""), "{}", r.to_json());
     }
 
     /// Gate 1: a wrong API name is an error even on a path no frame reaches, with code, line and a suggestion.

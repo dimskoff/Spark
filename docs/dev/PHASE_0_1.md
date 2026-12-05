@@ -6,6 +6,8 @@ The objective is reliable autonomous game and application development, not featu
 Breadth is not proof of integration. Existing ROADMAP sections remain the feature inventory; AUDIT owns defects,
 STATUS owns verified results and AI_EXPERIENCE owns agent trials.
 
+> Progress and open items per gate: [HANDOFF.md](HANDOFF.md). Gate 1 engine work is done (benchmark specified in AGENT_BENCHMARK.md, not run); Gate 2 has its first slice (asset registry).
+
 ## Gate 0: correctness and reproducibility
 
 - Resolve all open AUDIT findings, starting with object identity, package transactions and replication.

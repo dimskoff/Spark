@@ -6,6 +6,7 @@
 //! - [`template`] - the `spark new` games (3d / 2d / empty) and the engine docs shipped into every game
 #![forbid(unsafe_code)]
 
+pub mod assets;
 pub mod detect;
 mod genres;
 pub mod manifest;
