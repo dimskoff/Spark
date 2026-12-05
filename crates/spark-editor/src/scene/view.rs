@@ -8,6 +8,7 @@ use std::path::Path;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Stroke};
 use eframe::egui_wgpu::{self, wgpu};
+use engine::physics::ColliderDebug;
 use engine::{Camera, Command, Mat4, NodeId, ObjectId, Quat, Renderer, Vec2, Vec3};
 use spark_reflect::Value;
 
@@ -85,6 +86,43 @@ impl Dragging {
     }
 }
 
+struct ColliderOutline {
+    sensor: bool,
+    lines: Vec<[Vec3; 2]>,
+}
+
+/// Keep shape building (including convex hulls) off the repaint path while the document is unchanged.
+#[derive(Default)]
+struct ColliderOverlay {
+    debug: ColliderDebug,
+    revision: Option<(u64, u64)>,
+    selected: Vec<ObjectId>,
+    outlines: Vec<ColliderOutline>,
+}
+
+impl ColliderOverlay {
+    fn outlines(&mut self, doc: &SceneDocument) -> &[ColliderOutline] {
+        // A mesh reload replaces its data in place without touching the document's undo history or revision.
+        let revision = (doc.revision(), doc.world.assets.mesh_edits());
+        let selected = || doc.selection().iter().filter_map(|id| doc.object(id));
+        if self.revision == Some(revision) && selected().eq(self.selected.iter().copied()) {
+            return &self.outlines;
+        }
+        self.revision = Some(revision);
+        self.selected.clear();
+        self.selected.extend(selected());
+        self.outlines.clear();
+        for &id in &self.selected {
+            if let Some(body) = &doc.world.scene[id].body {
+                let mut lines = Vec::new();
+                self.debug.lines(&doc.world, id, |line| lines.push(line));
+                self.outlines.push(ColliderOutline { sensor: body.sensor, lines });
+            }
+        }
+        &self.outlines
+    }
+}
+
 pub struct SceneView {
     gpu: Option<egui_wgpu::RenderState>,
     renderer: Option<Renderer>,
@@ -94,6 +132,7 @@ pub struct SceneView {
     space: Space,
     snap: bool,
     grid: bool,
+    colliders: Option<ColliderOverlay>,
     move_step: f32,
     rotate_step_deg: f32,
     scale_step: f32,
@@ -119,6 +158,7 @@ impl SceneView {
             space: Space::World,
             snap: false,
             grid: true,
+            colliders: None,
             move_step: 0.5,
             rotate_step_deg: 15.0,
             scale_step: 0.1,
@@ -270,6 +310,10 @@ impl SceneView {
                 ui.add(egui::DragValue::new(&mut self.scale_step).speed(0.01).range(0.01..=10.0));
             }
             ui.checkbox(&mut self.grid, t("sceneview.grid"));
+            let mut show_colliders = self.colliders.is_some();
+            if ui.checkbox(&mut show_colliders, t("sceneview.colliders")).on_hover_text(t("sceneview.colliders_hint")).changed() {
+                self.colliders = show_colliders.then(ColliderOverlay::default);
+            }
             if ui.button(t("sceneview.frame")).on_hover_text("F").clicked() {
                 if let Some(id) = doc.primary().cloned() {
                     self.focus(doc, &id);
@@ -477,7 +521,7 @@ impl SceneView {
 
     // ------------------------------------------------------------------ overlay
 
-    fn overlay(&self, ui: &egui::Ui, rect: Rect, doc: &SceneDocument) {
+    fn overlay(&mut self, ui: &egui::Ui, rect: Rect, doc: &SceneDocument) {
         let painter = ui.painter_at(rect);
         let cam = self.camera(doc);
         let screen = Vec2::new(rect.width(), rect.height());
@@ -533,6 +577,15 @@ impl SceneView {
             let c = box_corners(b.min, b.max).map(|p| m.transform_point3(p));
             for (a, z) in BOX_EDGES {
                 segment(c[a], c[z], Stroke::new(1.5, theme::ACCENT));
+            }
+        }
+        if let Some(colliders) = &mut self.colliders {
+            for outline in colliders.outlines(doc) {
+                let color = if outline.sensor { Color32::from_rgb(228, 143, 255) } else { Color32::from_rgb(100, 235, 155) };
+                let stroke = Stroke::new(1.5, color);
+                for &[a, b] in &outline.lines {
+                    segment(a, b, stroke);
+                }
             }
         }
         // The gizmo.
@@ -674,6 +727,77 @@ const BOX_EDGES: [(usize, usize); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collider_overlay_follows_part_edits_undo_and_in_place_mesh_reload() {
+        use engine::{ColliderPart, MeshSource};
+        use spark_reflect::ReflectField;
+
+        struct Folder(std::path::PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Folder(std::env::temp_dir().join(format!("spark-collider-overlay-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        std::fs::write(
+            root.0.join("tri.gltf"),
+            r#"{
+              "asset":{"version":"2.0"},
+              "buffers":[{"uri":"tri.bin","byteLength":36}],
+              "bufferViews":[{"buffer":0,"byteLength":36}],
+              "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+              "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+              "nodes":[{"name":"piece","mesh":0}],"scene":0,"scenes":[{"nodes":[0]}]
+            }"#,
+        )
+        .unwrap();
+        let vertices = root.0.join("tri.bin");
+        let write = |x: f32| {
+            let bytes: Vec<u8> = [0.0, 0.0, 0.0, x, 0.0, 0.0, 0.0, 1.0, 0.0].into_iter().flat_map(f32::to_le_bytes).collect();
+            std::fs::write(&vertices, bytes).unwrap();
+        };
+        write(1.0);
+
+        let mut doc = SceneDocument::new_scene(&root.0, &root.0.join("level.scene"));
+        let id = doc.create(&super::super::document::NewNode::Empty, None, Vec3::ZERO).unwrap();
+        let sel = std::slice::from_ref(&id);
+        let asset = MeshSource::Asset { asset: "tri.gltf".into(), node: "piece".into(), primitive: 0 };
+        doc.set_mesh(sel, &asset).unwrap();
+        doc.add_component(sel, "body", None).unwrap();
+        doc.set_property(sel, "body.kind", Value::Enum { variant: "static".into(), fields: Vec::new() }, false).unwrap();
+        doc.select(id.clone());
+        let object = doc.object(&id).unwrap();
+        let mesh = doc.world.scene[object].mesh;
+        let mut overlay = ColliderOverlay::default();
+        let max_x = |overlay: &mut ColliderOverlay, doc: &SceneDocument| {
+            overlay.outlines(doc)[0].lines.iter().flatten().map(|p| p.x).reduce(f32::max).unwrap()
+        };
+        assert_eq!(max_x(&mut overlay, &doc), 1.0);
+        let parts = vec![ColliderPart { position: Vec3::X * 3.0, ..ColliderPart::default() }];
+        doc.set_property(sel, "body.colliders", parts.to_val(), false).unwrap();
+        assert_eq!(max_x(&mut overlay, &doc), 3.5);
+        doc.undo().unwrap();
+        assert_eq!(max_x(&mut overlay, &doc), 1.0);
+        doc.redo().unwrap();
+        assert_eq!(max_x(&mut overlay, &doc), 3.5);
+        doc.undo().unwrap();
+
+        let before = doc.revision();
+        let changes = [vertices.clone()].into();
+        std::fs::write(&vertices, "bad vertices").unwrap();
+        assert_eq!(doc.refresh_render_assets(&changes).len(), 1);
+        assert_eq!(max_x(&mut overlay, &doc), 1.0);
+        write(2.0);
+        assert!(doc.refresh_render_assets(&changes).is_empty());
+        assert_eq!(doc.revision(), before);
+        assert_eq!(doc.object(&id), Some(object));
+        assert_eq!(doc.world.scene[object].mesh, mesh);
+        assert_eq!(max_x(&mut overlay, &doc), 2.0);
+        doc.set_selection(Vec::new());
+        assert!(overlay.outlines(&doc).is_empty());
+    }
 
     #[test]
     fn segments_are_clipped_at_the_near_plane() {

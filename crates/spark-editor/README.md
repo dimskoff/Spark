@@ -14,6 +14,7 @@ in the editor start from `spark new --template scene`).
   reorder, Ctrl / Shift multi-select, search. Drop a `.prefab` from the Project panel to place an instance.
 - **Scene view**: the document drawn by the engine. Click to select, W / E / R move / rotate / scale gizmos
   (World / Local, snapping), Q select, F frame, RMB + WASD fly, MMB pan, drop prefabs on the ground.
+  Turn on **Colliders** to see the selected bodies' collision shapes (green for solids, purple for sensors).
 - **Inspector**: generated from the component registry: every field of transform, mesh, material, body, light,
   camera, script (props too) with ranges and units; add / remove components; nothing selected = the environment.
   Select one body to add, edit or remove its collider parts. The original `shape` is inactive while the list has

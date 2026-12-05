@@ -8,7 +8,10 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod collider_debug;
 mod compound;
+
+pub use collider_debug::ColliderDebug;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc;
@@ -22,7 +25,7 @@ use rapier3d::prelude::{
 };
 use spark_core::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
-    QueryOptions, RayHit, Shape, ShapeHint, Transform, Vec3, World, layer_name,
+    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, World, layer_name,
 };
 
 /// Teleport / velocity-change detection tolerance.
@@ -46,6 +49,17 @@ fn sq(q: rp::Rotation) -> Quat {
 
 fn pose(pos: Vec3, rot: Quat) -> rp::Pose {
     rp::Pose::from_parts(rv(pos), rq(rot))
+}
+
+/// Rigid pose plus the remaining scale, reflection and shear to bake into compound parts.
+fn compound_frame(scene: &Scene, id: ObjectId, local: Option<Transform>) -> (Quat, Vec3, Mat3) {
+    if let Some(t) = local {
+        (t.rotation.normalize(), t.position, Mat3::from_diagonal(t.scale))
+    } else {
+        let m = scene.world_matrix(id);
+        let rot = scene.rigid_rotation(id);
+        (rot, m.w_axis.truncate(), Mat3::from_quat(rot.conjugate()) * Mat3::from_mat4(m))
+    }
 }
 
 /// Everything that requires rebuilding the collider when it changes.
@@ -314,13 +328,7 @@ impl RapierBackend {
             let local = o.parent().is_none().then_some(o.transform);
             let body = o.body.as_ref().expect("filtered");
             let (scale, rot, pos, basis) = if !body.colliders.is_empty() {
-                let (rot, pos, basis) = if let Some(t) = local {
-                    (t.rotation.normalize(), t.position, Mat3::from_diagonal(t.scale))
-                } else {
-                    let m = world.scene.world_matrix(id);
-                    let rot = world.scene.rigid_rotation(id);
-                    (rot, m.w_axis.truncate(), Mat3::from_quat(rot.conjugate()) * Mat3::from_mat4(m))
-                };
+                let (rot, pos, basis) = compound_frame(&world.scene, id, local);
                 (Vec3::ONE, rot, pos, Some(basis))
             } else {
                 let (scale, rot, pos) = match self.entries.get(&id) {
@@ -760,11 +768,11 @@ fn rapier_joint(j: &Joint) -> GenericJoint {
     }
 }
 
-/// Builds the collider for an object (shape scaled by the object's world scale).
-fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> ColliderBuilder {
-    let s = key.scale.abs();
+/// Shape and local pose shared by the simulator and the editor preview.
+fn collider_geometry(world: &World, o: &Object, body: &Body, scale: Vec3, basis: Option<Mat3>) -> ColliderBuilder {
+    let s = scale.abs();
     let radial = s.x.max(s.z);
-    let builder = if let Some(basis) = key.basis {
+    if let Some(basis) = basis {
         compound::collider(basis, &body.colliders)
     } else {
         match body.shape {
@@ -775,10 +783,14 @@ fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &Col
                 ColliderBuilder::capsule_y((height * s.y * 0.5 - r).max(0.0), r)
             }
             Shape::Cylinder { radius, height } => ColliderBuilder::cylinder(height * s.y * 0.5, radius * radial),
-            Shape::Auto => auto_collider(world, o, body.kind, key.scale),
+            Shape::Auto => auto_collider(world, o, body.kind, scale),
         }
-    };
-    let builder = builder
+    }
+}
+
+/// Adds contact and material properties to the collider's geometry.
+fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &ColliderKey) -> ColliderBuilder {
+    let builder = collider_geometry(world, o, body, key.scale, key.basis)
         .friction(body.friction)
         .restitution(body.bounciness)
         .sensor(body.sensor)
