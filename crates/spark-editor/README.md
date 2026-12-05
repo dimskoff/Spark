@@ -16,6 +16,8 @@ in the editor start from `spark new --template scene`).
   (World / Local, snapping), Q select, F frame, RMB + WASD fly, MMB pan, drop prefabs on the ground.
 - **Inspector**: generated from the component registry: every field of transform, mesh, material, body, light,
   camera, script (props too) with ranges and units; add / remove components; nothing selected = the environment.
+  Select one body to add, edit or remove its collider parts. The original `shape` is inactive while the list has
+  parts and takes effect again when you remove the last part. A part's size or position drag is one undo step.
 - **Undo / redo** for every edit (Ctrl+Z / Ctrl+Y; a gizmo drag is one step), **Ctrl+S** writes the canonical
   file (the same bytes `scene.save` and `spark mcp` would write), a `*` marks unsaved changes.
 - **Live**: while the game runs (F5), every edit and undo is also sent to it as a devtools command.

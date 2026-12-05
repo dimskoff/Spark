@@ -1577,6 +1577,31 @@ mod tests {
     }
 
     #[test]
+    fn prefab_collider_edits_leave_the_other_body_fields_inherited() {
+        use spark_reflect::ReflectField;
+
+        let prefab = format!("{DOOR}\n[node.body]\nfriction = 0.25\n");
+        let game = Game::new(&[("door.prefab", &prefab)]);
+        let path = game.path("level.scene");
+        let mut doc = SceneDocument::new_scene(&game.0, &path);
+        let door = doc.instantiate_prefab("door.prefab", None, Vec3::ZERO).unwrap();
+        let leaf = doc.children(&door)[0].clone();
+        let parts = vec![engine::ColliderPart { position: Vec3::X, ..Default::default() }];
+        doc.set_property(std::slice::from_ref(&leaf), "body.colliders", parts.to_val(), false).unwrap();
+        let (text, warnings) = doc.file_text().unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(text.contains("\"leaf/body.colliders\" = ["), "{text}");
+        assert!(!text.contains("\"leaf/body\""), "{text}");
+        doc.save().unwrap();
+
+        std::fs::write(game.path("door.prefab"), prefab.replace("friction = 0.25", "friction = 0.75")).unwrap();
+        let reopened = SceneDocument::open(&game.0, &path).unwrap();
+        let body = reopened.world.scene[reopened.object(&leaf).unwrap()].body.as_ref().unwrap();
+        assert_eq!(body.colliders, parts);
+        assert_eq!(body.friction, 0.75);
+    }
+
+    #[test]
     fn a_prefab_too_deep_for_the_scene_is_refused_and_leaves_nothing() {
         let game = Game::new(&[("prefabs/door.prefab", DOOR)]);
         let mut doc = SceneDocument::new_scene(&game.0, &game.path("level.scene"));

@@ -2,11 +2,12 @@
 //!
 //! Nothing here knows the components by heart: the sections and their widgets are generated from the component
 //! registry (`engine::registry::registry()`) and the reflected field metadata (`spark_reflect`), so a field added to
-//! a component shows up here without touching the editor. Two sections are special on purpose:
+//! a component shows up here without touching the editor. A few sections are special on purpose:
 //!
 //! - `mesh`: the registry view of a mesh is a runtime handle (read-only), so the panel edits the *recipe*
 //!   ([`MeshSource`]) and commits it once per interaction (a drag must not build a mesh per pixel).
 //! - `script`: its props are free-form (the script declares them), so they get an editor by the kind of their value.
+//! - `body`: the collider list is edited as one field, including changes to the reflected fields of each part.
 //!
 //! Widgets do not touch the document: they collect [`Edit`]s, which the panel applies as commands afterwards. That
 //! keeps the widget code independent of the target (a node, the environment, the pending mesh recipe) and all the
@@ -17,8 +18,8 @@ use std::collections::HashSet;
 use eframe::egui::{self, Align, Layout, RichText};
 use engine::doc::Environment;
 use engine::registry::{ComponentInfo, registry};
-use engine::{MeshSource, NodeId};
-use spark_reflect::{EnumInfo, FieldFlags, FieldInfo, FieldType, Reflect, ReflectEnum, TypeInfo, Unit, Value, VariantInfo};
+use engine::{ColliderPart, MeshSource, NodeId};
+use spark_reflect::{EnumInfo, FieldFlags, FieldInfo, FieldType, Reflect, ReflectEnum, ReflectField, TypeInfo, Unit, Value, VariantInfo};
 
 use super::SceneEvent;
 use super::document::SceneDocument;
@@ -392,7 +393,7 @@ fn number(
     if response.drag_stopped() || response.lost_focus() {
         cx.end = true;
     }
-    response.changed().then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))
+    (!meta.read_only && response.changed()).then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))
 }
 
 /// A row of drag values for a vector; only the changed axis is written to the selected nodes.
@@ -571,6 +572,87 @@ fn variant_fields(ui: &mut egui::Ui, cx: &mut Cx, variant: &'static VariantInfo,
     fields(ui, cx, variant.fields, prefix, value, read_only);
 }
 
+const COLLIDERS: &str = "body.colliders";
+
+enum ColliderAction {
+    Add,
+    Remove(usize),
+}
+
+fn part_prefix(i: usize) -> String {
+    format!("{COLLIDERS}.{i}")
+}
+
+/// The list is the saved field and the unit of undo. Edits from one frame are validated on a copy before it replaces the list.
+fn collider_edit(parts: &[ColliderPart], edits: Vec<(usize, Edit)>, action: Option<ColliderAction>) -> Result<Option<Edit>, String> {
+    if edits.is_empty() && action.is_none() {
+        return Ok(None);
+    }
+    let mut parts = parts.to_vec();
+    let mut continuous = action.is_none();
+    for (index, edit) in edits {
+        let path =
+            edit.path.strip_prefix(&format!("{}.", part_prefix(index))).ok_or_else(|| format!("unknown collider field '{}'", edit.path))?;
+        let part = &mut parts[index];
+        let value = if let Some((axis, x)) = edit.axis {
+            let mut value = part.get(path).map_err(|e| format!("part {}: {e}", index + 1))?;
+            let slot = match &mut value {
+                Value::Vec2(a) => a.get_mut(axis),
+                Value::Vec3(a) => a.get_mut(axis),
+                Value::Vec4(a) => a.get_mut(axis),
+                _ => None,
+            };
+            *slot.ok_or_else(|| format!("'{}' has no axis {axis}", edit.path))? = x;
+            value
+        } else {
+            edit.value
+        };
+        part.set(path, value).map_err(|e| format!("part {}: {e}", index + 1))?;
+        continuous &= edit.continuous;
+    }
+    match action {
+        Some(ColliderAction::Add) => parts.push(ColliderPart::default()),
+        Some(ColliderAction::Remove(i)) => {
+            parts.remove(i);
+        }
+        None => {}
+    }
+    Ok(Some(Edit { path: COLLIDERS.into(), value: parts.to_val(), continuous, axis: None }))
+}
+
+fn collider_widgets(ui: &mut egui::Ui, cx: &mut Cx, field: &FieldInfo, parts: &[ColliderPart], editable: bool) -> Result<(), String> {
+    let mut action = None;
+    row(ui, field.name, field.doc, |ui| {
+        ui.weak(format!("[{}]", parts.len()));
+        if editable && ui.small_button(t("inspector.collider_add")).clicked() {
+            action = Some(ColliderAction::Add);
+        } else if !editable {
+            ui.label(t("inspector.collider_single"));
+        }
+    });
+    let mut edits = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let prefix = part_prefix(i);
+        let start = cx.edits.len();
+        egui::CollapsingHeader::new(format!("{} {}: {}", t("inspector.collider_part"), i + 1, part.shape.variant_name()))
+            .id_salt(&prefix)
+            .show(ui, |ui| {
+                struct_fields(ui, cx, ColliderPart::type_info(), &prefix, &part.to_value(), !editable);
+                if editable && ui.small_button(t("inspector.collider_remove")).clicked() {
+                    action = Some(ColliderAction::Remove(i));
+                }
+            });
+        edits.extend(cx.edits.drain(start..).map(|edit| (i, edit)));
+    }
+    if action.is_some() && cx.text.as_ref().is_some_and(|(key, _)| key.starts_with(COLLIDERS)) {
+        *cx.text = None;
+    }
+    if editable && let Some(edit) = collider_edit(parts, edits, action)? {
+        cx.edits.push(edit);
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // The panel
 
@@ -715,7 +797,38 @@ impl InspectorPanel {
                 mixed_numbers(component.name, value, &other, &mut cx.mixed);
             }
         }
-        struct_fields(ui, &mut cx, component.info(), component.name, value, false);
+        let body = if component.name == "body" {
+            doc.primary().and_then(|id| doc.object(id)).and_then(|id| doc.world.scene[id].body.as_ref())
+        } else {
+            None
+        };
+        if let Some(body) = body {
+            let has_compound = selection
+                .iter()
+                .filter_map(|id| doc.object(id))
+                .any(|id| doc.world.scene[id].body.as_ref().is_some_and(|body| !body.colliders.is_empty()));
+            for field in
+                component.info().fields.iter().filter(|f| !f.flags.contains(FieldFlags::TRANSIENT) && !f.flags.contains(FieldFlags::HIDDEN))
+            {
+                if field.name == "colliders" {
+                    if let Err(error) = collider_widgets(ui, &mut cx, field, &body.colliders, selection.len() == 1) {
+                        events.push(SceneEvent::Error(error));
+                    }
+                } else {
+                    let read_only = field.name == "shape" && has_compound;
+                    field_row(
+                        ui,
+                        &mut cx,
+                        field,
+                        read_only,
+                        &join_path("body", field.name),
+                        value.field(field.name).unwrap_or(&Value::None),
+                    );
+                }
+            }
+        } else {
+            struct_fields(ui, &mut cx, component.info(), component.name, value, false);
+        }
         let (edits, end) = cx.finish();
         if component.name == "material" {
             self.material_assets(ui, doc, selection, events);
@@ -1122,6 +1235,71 @@ mod tests {
         assert_eq!(doc.world.scene.fog.map(|f| f.near), Some(3.0));
         doc.set_environment("fog", Value::None, false).unwrap();
         assert_eq!(doc.world.scene.fog, None);
+    }
+
+    #[test]
+    fn editing_collider_parts_round_trips_through_one_undo_per_interaction() {
+        let mut doc = document();
+        let id = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        let sel = std::slice::from_ref(&id);
+        doc.add_component(sel, "body", None).unwrap();
+        let legacy = variant_default(Shape::enum_info(), "cylinder").unwrap();
+        doc.set_property(sel, "body.shape", legacy.clone(), false).unwrap();
+        doc.set_property(sel, "body.friction", Value::Float(0.25), false).unwrap();
+
+        let read = |doc: &SceneDocument| Vec::<ColliderPart>::from_val(&prop(doc, &id, COLLIDERS)).unwrap();
+        let apply = |doc: &mut SceneDocument, edits, action| {
+            let e = collider_edit(&read(doc), edits, action).unwrap().unwrap();
+            assert_eq!(e.path, COLLIDERS);
+            assert_eq!(e.axis, None);
+            doc.set_property(sel, &e.path, e.value, e.continuous).unwrap();
+        };
+        apply(&mut doc, Vec::new(), Some(ColliderAction::Add));
+        assert_eq!(read(&doc), [ColliderPart::default()]);
+        apply(&mut doc, Vec::new(), Some(ColliderAction::Add));
+        let field =
+            |index, name, value, continuous, axis| (index, Edit { path: join_path(&part_prefix(index), name), value, continuous, axis });
+        let capsule = variant_default(Shape::enum_info(), "capsule").unwrap();
+        apply(&mut doc, vec![field(0, "shape", capsule, false, None)], None);
+        let before = read(&doc);
+        for radius in [1.25, 1.75] {
+            apply(&mut doc, vec![field(0, "shape.radius", Value::Float(radius), true, None)], None);
+        }
+        doc.end_interaction();
+        assert!(matches!(read(&doc)[0].shape, Shape::Capsule { radius: 1.75, .. }));
+        doc.undo().unwrap();
+        assert_eq!(read(&doc), before, "both drag updates were one command");
+        doc.redo().unwrap();
+        apply(
+            &mut doc,
+            vec![
+                field(1, "position", Value::Vec3([2.0, 0.0, 0.0]), true, Some((0, 2.0))),
+                field(1, "position", Value::Vec3([0.0, -1.0, 0.0]), true, Some((1, -1.0))),
+                field(1, "shape.size", Value::Vec3([1.0, 1.0, 4.0]), true, Some((2, 4.0))),
+            ],
+            None,
+        );
+        doc.end_interaction();
+        let edited = read(&doc);
+        assert_eq!(edited[1].position, Vec3::new(2.0, -1.0, 0.0));
+        assert_eq!(edited[1].shape, Shape::Box { size: Vec3::new(1.0, 1.0, 4.0) });
+        doc.undo().unwrap();
+        assert_eq!(read(&doc)[1], ColliderPart::default());
+        doc.redo().unwrap();
+        assert_eq!(read(&doc), edited);
+
+        apply(&mut doc, Vec::new(), Some(ColliderAction::Remove(0)));
+        assert_eq!(read(&doc), [edited[1].clone()]);
+        apply(&mut doc, Vec::new(), Some(ColliderAction::Remove(0)));
+        assert!(read(&doc).is_empty());
+        assert_eq!(prop(&doc, &id, "body.shape"), legacy);
+        assert_eq!(prop(&doc, &id, "body.friction"), Value::Float(0.25));
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        assert_eq!(read(&doc), edited);
+        doc.redo().unwrap();
+        doc.redo().unwrap();
+        assert!(read(&doc).is_empty());
     }
 
     /// Every field the panel generates a widget for has a value of a shape the widget understands (no field falls
