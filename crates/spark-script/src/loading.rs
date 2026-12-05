@@ -263,13 +263,9 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
         if let Some(image) = job.image.take() {
             let path = job.path.clone();
             let id = with(lua, |w| {
-                w.assets
-                    .insert_loaded_texture(&path, image)
-                    .map(|t| {
-                        w.assets.pin_texture(t);
-                        t
-                    })
-                    .map_err(rt)
+                let t = w.assets.insert_loaded_texture(&path, image).map_err(rt)?;
+                w.assets.pin_texture(t);
+                Ok(t)
             });
             let mut s = job.state.borrow_mut();
             match id {
