@@ -7,11 +7,15 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Added the desktop task board reference project with 5,000 virtual rows, responsive layout, editable tasks, two languages and persistence.
+- Application UI adds weighted grids, widget themes, localized menu and dialog labels, word navigation, native text clipboard support and IME composition previews.
+- Model workers now prepare geometry, materials, textures and animation in the background. The frame thread publishes at most one prepared model per frame. The loader bounds the queue and keeps cancelled workers counted until they stop.
+- `spark bench` reports frame times including startup frames, frames exceeding the 60 Hz budget and per-asset CPU memory. The 50-model workload verifies that registered assets and mesh data are reclaimed after release.
 - API search recognizes common gameplay terms. MCP adds a guide table of contents, section reading, PNG comparison via `spark_diff`, and format checks and migration via `spark_migrate`.
 - Luau physics queries see spawned and destroyed colliders in the current frame, including before the first physics step.
 - Scenario waits, timeouts and key holds advance in unscaled simulation time, including when `time.scale = 0`. If a scenario reaches `--max-time` while paused, the error points out that game timers are paused.
-- Application UI: `ui.tabs`, `ui.dropdown`, `ui.modal`, `ui.confirm`, `ui.list` (virtual), `ui.table`, `ui.tree` (Luau, on top of the immediate widgets); text fields select (Shift+arrows, mouse drag, Ctrl+A) and use an in-engine clipboard (`clipboard.get/set`, Ctrl+C/X/V); `jobs.read_text` reads a text file on a worker thread. The OS clipboard and IME preedit are not connected.
-- `Texture.load_async` / `Model.load_async` return a `Loading` handle (progress, cancel, error, `get()`): textures decode on worker threads, models are built one per frame. Loaders accept stable asset ids (`Texture.load("a0001")`). `spark inspect` reports texture bytes and the memory of each loaded asset.
+- Application UI adds tabs, dropdowns, modals, confirmations, virtual lists, tables and trees. `jobs.read_text` reads a text file on a worker thread.
+- `Texture.load_async` / `Model.load_async` return a `Loading` handle for progress, cancellation, errors and retrieving the result. Loaders accept stable asset ids (`Texture.load("a0001")`).
 - `asset(id)` in Luau returns the current path of an asset by its stable id from `spark.assets.toml`, so a renamed file does not break the game; an unknown id is an error with the closest id.
 - `spark assets --rename OLD NEW [--dry-run]` moves an asset and rewrites every reference to it (`./x`, `../x` and game-relative styles are kept), keeps the asset's id and refuses a wrong extension, an existing target or a path outside the game. Also MCP `spark_assets` (`rename_from`, `rename_to`, `dry_run`).
 - `spark assets`: asset registry with stable ids (`spark.assets.toml`), SHA-256, renames and edits tracked, who uses what, unused assets and broken references with suggestions. `spark check` reports missing assets as `SPK-1103`. MCP: `spark_assets`, `spark_bench`.

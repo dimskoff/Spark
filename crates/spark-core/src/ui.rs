@@ -137,10 +137,15 @@ pub struct Ui {
     editing: Option<u64>,
     /// Text cursor (characters) of the focused field.
     caret: usize,
+    /// Horizontal offset of the text in the last drawn focused field.
+    text_scroll: f32,
     /// The other end of the selection in the focused field (the selection is between it and `caret`).
     sel_anchor: Option<usize>,
-    /// What Ctrl+C / Ctrl+X copied and Ctrl+V pastes. Inside the engine only: the operating system clipboard is not wired.
+    /// Text available to paste, also used in headless runs.
     pub clipboard: String,
+    clipboard_changed: bool,
+    /// Virtual rectangle at the text caret, for positioning native IME candidates.
+    pub ime_area: Option<Rect>,
     /// Scroll areas: offset and the frame it was last drawn by id; the ones being drawn now.
     scroll: std::collections::HashMap<u64, (f32, u64)>,
     /// Frames begun (to forget scroll areas that are not drawn any more).
@@ -157,6 +162,9 @@ pub struct Ui {
 #[derive(Clone, Debug, Default)]
 struct Keys {
     text: String,
+    preedit: String,
+    ime_cursor: Option<usize>,
+    ime_committed: bool,
     left: bool,
     right: bool,
     up: bool,
@@ -223,6 +231,7 @@ impl Ui {
         self.mouse_down = input.mouse_down(MouseButton::Left);
         self.mouse_pressed = input.mouse_pressed(MouseButton::Left);
         self.keys = Keys::read(input);
+        self.ime_area = None;
         let stick = input.pads.iter().map(|p| Vec2::new(p.axis(PadAxis::LeftX), p.axis(PadAxis::LeftY))).find(|s| s.length() > 0.6);
         let stick = stick.unwrap_or(Vec2::ZERO);
         if stick != Vec2::ZERO && self.stick == Vec2::ZERO {
@@ -294,7 +303,8 @@ impl Ui {
         // Left / right belong to the text field, arrows with Shift to a slider.
         let side = if self.focus.is_some() && self.editing == self.focus { 0.0 } else { f32::from(k.right) - f32::from(k.left) };
         let dir = if k.shift { Vec2::ZERO } else { Vec2::new(side, f32::from(k.down) - f32::from(k.up)) };
-        if list.is_empty() || (dir == Vec2::ZERO && !k.tab) {
+        let composing = self.focus.is_some() && self.focus == self.editing && !k.preedit.is_empty();
+        if list.is_empty() || composing || (dir == Vec2::ZERO && !k.tab) {
             return;
         }
         let at = self.focus.and_then(|f| list.iter().position(|(id, _)| *id == f));
@@ -491,24 +501,18 @@ impl Ui {
         let mut out = TextEdit::default();
         let mut chars: Vec<char> = text.chars().collect();
         if focused {
+            if self.editing != Some(id) {
+                self.text_scroll = 0.0;
+            }
             self.editing = Some(id);
             let k = std::mem::take(&mut self.keys);
-            if self.mouse_pressed && hovered {
-                // The gap nearest to the cursor.
-                let x = self.mouse_pos.x - rect.x - pad;
-                let width = |canvas: &mut Canvas, n: usize| canvas.measure_text(&chars[..n].iter().collect::<String>(), &params).x;
-                self.caret =
-                    (0..=chars.len()).map(|n| (n, (width(canvas, n) - x).abs())).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(n, _)| n);
-            }
             self.caret = self.caret.min(chars.len());
+            if (self.mouse_pressed && hovered) || (self.mouse_down && self.active == Some(id)) {
+                let x = self.mouse_pos.x - rect.x - pad + self.text_scroll;
+                self.caret = nearest_caret(canvas, &chars, &params, x);
+            }
             if self.mouse_pressed && hovered {
                 self.sel_anchor = Some(self.caret);
-            } else if self.mouse_down && self.active == Some(id) {
-                // Dragging selects from where the press was.
-                let x = self.mouse_pos.x - rect.x - pad;
-                let width = |canvas: &mut Canvas, n: usize| canvas.measure_text(&chars[..n].iter().collect::<String>(), &params).x;
-                self.caret =
-                    (0..=chars.len()).map(|n| (n, (width(canvas, n) - x).abs())).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(n, _)| n);
             }
             let before = chars.len();
             let mut edited = false;
@@ -531,29 +535,32 @@ impl Ui {
                 self.sel_anchor = Some(0);
                 self.caret = chars.len();
             }
-            if k.ctrl
+            if k.preedit.is_empty()
+                && k.ctrl
                 && (k.copy || k.cut)
                 && let Some((s, e)) = selected(self.sel_anchor, self.caret, chars.len())
             {
-                self.clipboard = chars[s..e].iter().collect();
+                self.set_clipboard(chars[s..e].iter().collect());
                 if k.cut {
                     edited |= remove_selection(&mut chars, &mut self.sel_anchor, &mut self.caret);
                 }
             }
-            if k.backspace || k.delete {
+            if k.preedit.is_empty() && (k.backspace || k.delete) {
                 if remove_selection(&mut chars, &mut self.sel_anchor, &mut self.caret) {
                     edited = true;
                 } else if k.backspace && self.caret > 0 {
-                    self.caret -= 1;
-                    chars.remove(self.caret);
+                    let start = if k.ctrl { word_left(&chars, self.caret) } else { self.caret - 1 };
+                    chars.drain(start..self.caret);
+                    self.caret = start;
                     edited = true;
                 } else if k.delete && self.caret < chars.len() {
-                    chars.remove(self.caret);
+                    let end = if k.ctrl { word_right(&chars, self.caret) } else { self.caret + 1 };
+                    chars.drain(self.caret..end);
                     edited = true;
                 }
             }
             let mut typed: String = k.text.clone();
-            if k.ctrl && k.paste {
+            if k.ctrl && k.paste && k.preedit.is_empty() {
                 // One line: what follows the first line break and control characters are left out.
                 typed
                     .push_str(self.clipboard.lines().next().unwrap_or("").chars().filter(|c| !c.is_control()).collect::<String>().as_str());
@@ -568,13 +575,13 @@ impl Ui {
                     edited = true;
                 }
             }
-            if !self.focus_moved {
+            if !self.focus_moved && k.preedit.is_empty() {
                 let old = self.caret;
                 let to = match () {
                     _ if k.home => Some(0),
                     _ if k.end => Some(chars.len()),
-                    _ if k.left => Some(old.saturating_sub(1)),
-                    _ if k.right => Some((old + 1).min(chars.len())),
+                    _ if k.left => Some(if k.ctrl { word_left(&chars, old) } else { old.saturating_sub(1) }),
+                    _ if k.right => Some(if k.ctrl { word_right(&chars, old) } else { (old + 1).min(chars.len()) }),
                     _ => None,
                 };
                 if let Some(to) = to {
@@ -599,23 +606,47 @@ impl Ui {
             if edited || chars.len() != before {
                 out.changed = Some(chars.iter().collect());
             }
-            out.submitted = k.accept;
-            if k.cancel {
+            out.submitted = k.accept && k.preedit.is_empty() && !k.ime_committed;
+            if k.cancel && k.preedit.is_empty() {
                 self.focus = None;
             }
+            self.keys.preedit = k.preedit;
+            self.keys.ime_cursor = k.ime_cursor;
         }
         let selection = if focused {
             self.sel_anchor.map(|a| (a.min(self.caret).min(chars.len()), a.max(self.caret).min(chars.len()))).filter(|(s, e)| s != e)
         } else {
             None
         };
-        let shown: String = chars.iter().collect();
+        let preedit = if focused { self.keys.preedit.as_str() } else { "" };
+        let edit_start = selection.map_or(self.caret, |(start, _)| start).min(chars.len());
+        let edit_end = selection.map_or(edit_start, |(_, end)| end);
+        let shown: String = if preedit.is_empty() {
+            chars.iter().collect()
+        } else {
+            chars[..edit_start].iter().copied().chain(preedit.chars()).chain(chars[edit_end..].iter().copied()).collect()
+        };
+        let composition = (!preedit.is_empty()).then(|| {
+            let prefix: String = chars[..edit_start].iter().collect();
+            let start = canvas.measure_text(&prefix, &params).x;
+            let end = canvas.measure_text(&(prefix.clone() + preedit), &params).x;
+            let cursor = self.keys.ime_cursor.and_then(|byte| preedit.get(..byte)).unwrap_or(preedit);
+            let cursor = canvas.measure_text(&(prefix + cursor), &params).x;
+            (start, end, cursor)
+        });
         let caret = focused.then(|| {
+            if let Some((_, _, cursor)) = composition {
+                return cursor;
+            }
             let before: String = chars[..self.caret.min(chars.len())].iter().collect();
             canvas.measure_text(&before, &params).x
         });
         // A long text scrolls so that the cursor stays visible.
         let shift = caret.map_or(0.0, |x| (x - (rect.w - pad * 2.0)).max(0.0));
+        if let Some(x) = caret {
+            self.text_scroll = shift;
+            self.ime_area = Some(Rect::new(rect.x + pad - shift + x, rect.center().y - size * 0.6, 2.0, size * 1.2));
+        }
         let s = &self.style;
         let (bg, border, focus) = (s.track, if focused { s.focus } else { s.border }, s.focus);
         let hint_color = Color::rgba(s.text.r, s.text.g, s.text.b, 0.4);
@@ -630,7 +661,9 @@ impl Ui {
             } else {
                 c.text(&shown, at, &params);
             }
-            if let Some((s, e)) = selection {
+            if let Some((start, end, _)) = composition {
+                c.rect(Vec2::new(at.x + start, at.y + size * 0.6), Vec2::new((end - start).max(1.0), 1.0), focus, Align::TOP_LEFT);
+            } else if let Some((s, e)) = selection {
                 let start = c.measure_text(&chars[..s].iter().collect::<String>(), &params).x;
                 let end = c.measure_text(&chars[..e].iter().collect::<String>(), &params).x;
                 c.rect(
@@ -646,6 +679,25 @@ impl Ui {
             c.set_clip(old);
         });
         out
+    }
+
+    pub fn set_clipboard(&mut self, text: String) {
+        self.clipboard = text;
+        self.clipboard_changed = true;
+    }
+
+    /// A native host can publish explicit copies to the system clipboard after a frame.
+    pub fn take_clipboard_write(&mut self) -> Option<&str> {
+        std::mem::take(&mut self.clipboard_changed).then_some(self.clipboard.as_str())
+    }
+
+    /// Only read the host clipboard when a focused text field is about to paste.
+    pub fn wants_clipboard_paste(&self, input: &Input) -> bool {
+        self.focus.is_some()
+            && self.focus == self.editing
+            && input.ime_preedit.is_empty()
+            && input.pressed(Key::V)
+            && [Key::LCtrl, Key::RCtrl, Key::LSuper, Key::RSuper].into_iter().any(|key| input.down(key))
     }
 
     /// Starts an area of `rect` that shows a part of `content` pixels of height. Draw its widgets at
@@ -717,6 +769,9 @@ impl Keys {
         let key = |k: Key| input.repeated(k);
         Self {
             text: input.text().to_string(),
+            preedit: input.ime_preedit.clone(),
+            ime_cursor: input.ime_cursor,
+            ime_committed: input.ime_committed,
             left: key(Key::Left) || pad(PadButton::Left),
             right: key(Key::Right) || pad(PadButton::Right),
             up: key(Key::Up) || pad(PadButton::Up),
@@ -736,6 +791,56 @@ impl Keys {
             cancel: input.pressed(Key::Escape) || pad(PadButton::B),
         }
     }
+}
+
+fn word_kind(ch: char) -> u8 {
+    if ch.is_whitespace() {
+        0
+    } else if ch.is_alphanumeric() || ch == '_' {
+        1
+    } else {
+        2
+    }
+}
+
+fn nearest_caret(canvas: &mut Canvas, chars: &[char], params: &TextParams, x: f32) -> usize {
+    let mut width = |index: usize| canvas.measure_text(&chars[..index].iter().collect::<String>(), params).x;
+    let (mut low, mut high) = (0, chars.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if width(middle) < x {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if low > 0 && (x - width(low - 1)).abs() <= (width(low) - x).abs() { low - 1 } else { low }
+}
+
+fn word_left(chars: &[char], mut caret: usize) -> usize {
+    while caret > 0 && chars[caret - 1].is_whitespace() {
+        caret -= 1;
+    }
+    if caret > 0 {
+        let kind = word_kind(chars[caret - 1]);
+        while caret > 0 && word_kind(chars[caret - 1]) == kind {
+            caret -= 1;
+        }
+    }
+    caret
+}
+
+fn word_right(chars: &[char], mut caret: usize) -> usize {
+    if let Some(&ch) = chars.get(caret) {
+        let kind = word_kind(ch);
+        while caret < chars.len() && word_kind(chars[caret]) == kind {
+            caret += 1;
+        }
+        while caret < chars.len() && chars[caret].is_whitespace() {
+            caret += 1;
+        }
+    }
+    caret
 }
 
 fn intersect(clip: Option<[f32; 4]>, r: Rect) -> [f32; 4] {

@@ -25,9 +25,21 @@ pub fn handle_input_event(input: &mut Input, event: &WindowEvent) -> bool {
             }
             true
         }
-        // Composed text from an input method (needs `window.set_ime_allowed(true)`).
+        WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+            input.ime_preedit.clone_from(text);
+            input.ime_cursor = cursor.map(|(_, end)| end);
+            true
+        }
         WindowEvent::Ime(Ime::Commit(text)) => {
+            input.ime_preedit.clear();
+            input.ime_cursor = None;
+            input.ime_committed = !text.is_empty();
             input.text_event(text);
+            true
+        }
+        WindowEvent::Ime(Ime::Disabled) => {
+            input.ime_preedit.clear();
+            input.ime_cursor = None;
             true
         }
         WindowEvent::MouseInput { state, button, .. } => {

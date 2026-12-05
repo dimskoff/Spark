@@ -7,27 +7,41 @@ local ui = ...
 local open_dropdowns = {}
 local expanded = {}
 
-local ACCENT = "#ffd35a"
+-- Fixed and weighted rows and columns use the same sizing rules as ui.split.
+function ui.grid(x, y, w, h, columns, rows, column_gap, row_gap)
+    if #columns == 0 or #rows == 0 then return {} end
+    local widths = ui.split(x, y, w, h, "row", columns, column_gap or 0)
+    local heights = ui.split(x, y, w, h, "column", rows, row_gap or 0)
+    local result = table.create(#heights)
+    for r, vertical in heights do
+        local cells = table.create(#widths)
+        for c, horizontal in widths do
+            cells[c] = { x = horizontal.x, y = vertical.y, w = horizontal.w, h = vertical.h }
+        end
+        result[r] = cells
+    end
+    return result
+end
 
 -- A row of tab buttons; returns the number of the selected tab.
-function ui.tabs(id, x, y, w, h, names, selected)
+function ui.tabs(id, x, y, w, h, names, selected, accent)
     local count = #names
     if count == 0 then return selected end
     local cells = ui.split(x, y, w, h, "row", table.create(count, "*"), 4)
     for i, name in names do
         local c = cells[i]
         if ui.button(tostring(id) .. ":" .. i, c.x, c.y, c.w, c.h, tostring(name)) then selected = i end
-        if i == selected then ui.panel(c.x, c.y + c.h - 3, c.w, 3, ACCENT) end
+        if i == selected then ui.panel(c.x, c.y + c.h - 3, c.w, 3, accent or "#ffd35a") end
     end
     return selected
 end
 
 -- A button that opens a list of options below it; returns the number of the selected option. Draw it after the
 -- widgets it may cover: the list is drawn over what was drawn before, but clicks also reach widgets under it.
-function ui.dropdown(id, x, y, w, h, options, selected)
+function ui.dropdown(id, x, y, w, h, options, selected, placeholder)
     local key = tostring(id)
     local current = options[selected]
-    local text = (if current ~= nil then tostring(current) else "Select...") .. (if open_dropdowns[key] then "   ^" else "   v")
+    local text = (if current ~= nil then tostring(current) else (placeholder or "Select...")) .. (if open_dropdowns[key] then "   ^" else "   v")
     if ui.button(key, x, y, w, h, text) then open_dropdowns[key] = not open_dropdowns[key] or nil end
     if open_dropdowns[key] then
         for i, option in options do
@@ -46,24 +60,26 @@ end
 
 -- A dialog in the middle of the screen over a dimmed backdrop. `body(x, y, w, h)` draws the content; returns true on
 -- the frame it is closed (Close button or Escape). Skip the widgets below while it is open: they still get clicks.
-function ui.modal(id, w, h, title, body)
+function ui.modal(id, w, h, title, body, close_text)
     local sw, sh = screen.width, screen.height
     ui.panel(0, 0, sw, sh, "#000000aa")
     local x, y = (sw - w) / 2, (sh - h) / 2
     ui.panel(x, y, w, h, "#20242fff", "#5a6075")
     ui.label(x + 16, y + 12, title, 22)
     body(x + 16, y + 52, w - 32, h - 52 - 56)
-    local closed = ui.button(tostring(id) .. ":close", x + w - 116, y + h - 48, 100, 36, "Close")
+    local closed = ui.button(tostring(id) .. ":close", x + w - 116, y + h - 48, 100, 36, close_text or "Close")
     return closed or input.pressed("escape")
 end
 
 -- A scrolling list of `count` rows of the same height; only the visible rows are drawn: `row(index, y, width)` is called
 -- for rows 1..count that touch the area, so a list of a million rows costs a screenful. Returns how many rows it drew.
 function ui.list(id, x, y, w, h, count, row_height, row)
+    assert(row_height > 0 and row_height < math.huge, "ui.list: row_height must be positive and finite")
+    if w <= 0 or h <= 0 then return 0 end
     local drawn = 0
     ui.scroll(id, x, y, w, h, count * row_height, function(top)
         local first = math.max(0, math.floor((y - top) / row_height))
-        local last = math.min(count - 1, math.ceil((y + h - top) / row_height))
+        local last = math.min(count - 1, math.ceil((y + h - top) / row_height) - 1)
         for i = first, last do
             row(i + 1, top + i * row_height, w)
             drawn += 1
@@ -78,7 +94,7 @@ function ui.table(id, x, y, w, h, columns, count, row_height, cell)
     local sizes = {}
     for i, column in columns do sizes[i] = column.width or "*" end
     local header = ui.split(x, y, w, row_height, "row", sizes, 0)
-    for i, column in columns do ui.label(header[i].x + 6, y + 4, column.title, 16, ACCENT) end
+    for i, column in columns do ui.label(header[i].x + 6, y + 4, column.title, 16, column.color or "#ffd35a") end
     return ui.list(id, x, y + row_height, w, h - row_height, count, row_height, function(index, ry, rw)
         local cells = ui.split(x, ry, rw, row_height, "row", sizes, 0)
         for ci = 1, #columns do
@@ -118,12 +134,12 @@ function ui.tree(id, x, y, w, row_height, nodes)
 end
 
 -- A yes/no dialog built on ui.modal: returns "ok" or "cancel" (Close, Escape) on the frame it is answered, nil while it is open.
-function ui.confirm(id, title, message, ok_text)
+function ui.confirm(id, title, message, ok_text, cancel_text)
     local answer = nil
     local closed = ui.modal(id, 420, 190, title, function(x, y, w, h)
         ui.label(x, y, message, 18)
         if ui.button(tostring(id) .. ":ok", x, y + h - 36, 140, 36, ok_text or "OK") then answer = "ok" end
-    end)
+    end, cancel_text)
     if answer then return answer end
     if closed then return "cancel" end
     return nil

@@ -51,6 +51,42 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     let ui = lua.create_table()?;
 
     ui.set(
+        "theme",
+        lua.create_function(|lua, options: Option<Table>| {
+            let mut style = spark_core::ui::UiStyle::default();
+            let colors = [
+                ("panel", &mut style.panel),
+                ("widget", &mut style.widget),
+                ("widget_hover", &mut style.widget_hover),
+                ("widget_pressed", &mut style.widget_pressed),
+                ("border", &mut style.border),
+                ("track", &mut style.track),
+                ("fill", &mut style.fill),
+                ("fill_hover", &mut style.fill_hover),
+                ("check", &mut style.check),
+                ("text", &mut style.text),
+                ("focus", &mut style.focus),
+            ];
+            let mut colors: std::collections::BTreeMap<_, _> = colors.into_iter().collect();
+            for entry in options.iter().flat_map(|options| options.pairs::<String, Value>()) {
+                let (key, value) = entry?;
+                let what = format!("ui.theme: {key}");
+                if key == "button_text_size" {
+                    style.button_text_size = positive(to_num(&value, &what)?, &what)?;
+                } else if let Some(color) = colors.get_mut(key.as_str()) {
+                    **color = to_color(&value, &what)?;
+                } else {
+                    return Err(rt(format!("ui.theme: unknown option '{key}'")));
+                }
+            }
+            with(lua, |w| {
+                w.ui.style = style;
+                Ok(())
+            })
+        })?,
+    )?;
+
+    ui.set(
         "panel",
         lua.create_function(|lua, (Num(x), Num(y), Num(width), Num(height), bg, border): (Num, Num, Num, Num, Value, Value)| {
             with(lua, |w| {
@@ -273,7 +309,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
 
     // Tabs, dropdown, modal, virtual list, table and tree are written in Luau on top of the widgets above.
     lua.load(include_str!("ui_widgets.luau")).set_name("=ui_widgets").call::<()>(&ui)?;
-    // The text Ctrl+C / Ctrl+X of a text field copied, shared with the game (inside the engine only).
+    // Text shared with widgets and forwarded to the system clipboard by the windowed runner.
     let clipboard = lua.create_table()?;
     clipboard.set("get", lua.create_function(|lua, ()| with(lua, |w| Ok(w.ui.clipboard.clone())))?)?;
     clipboard.set(
@@ -283,7 +319,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                 return Err(rt("clipboard.set: the text is larger than 1 MiB"));
             }
             with(lua, |w| {
-                w.ui.clipboard = text;
+                w.ui.set_clipboard(text);
                 Ok(())
             })
         })?,

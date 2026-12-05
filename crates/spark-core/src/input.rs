@@ -259,6 +259,12 @@ pub struct Input {
     fixed_seen: bool,
     /// Text typed this frame (layout- and IME-aware, control characters removed). Cleared by `end_frame`.
     pub text: String,
+    /// IME composition preview, held until the platform updates, commits or cancels it.
+    pub ime_preedit: String,
+    /// UTF-8 byte position of the caret in the composition.
+    pub ime_cursor: Option<usize>,
+    /// A composition was committed this frame. Enter belongs to the IME in this case.
+    pub ime_committed: bool,
     /// Keys that went down or auto-repeated (key held) this frame.
     repeated: HashSet<Key>,
 }
@@ -508,6 +514,7 @@ impl Input {
         self.released.clear();
         self.repeated.clear();
         self.text.clear();
+        self.ime_committed = false;
         self.mouse_pressed = [false; MOUSE_BUTTONS];
         self.mouse_released = [false; MOUSE_BUTTONS];
         for p in &mut self.pads {
@@ -520,6 +527,9 @@ impl Input {
 
     /// Releases everything (e.g. window lost focus).
     pub fn release_all(&mut self) {
+        self.ime_preedit.clear();
+        self.ime_cursor = None;
+        self.ime_committed = false;
         let keys: Vec<Key> = self.down.iter().copied().collect();
         for k in keys {
             self.key_event(k, false);

@@ -118,6 +118,8 @@ jobs:
           for d in examples/[0-9]*/ examples/showcase/*/; do
             target/release/${{ matrix.exe }} check "$d" --frames 90 --json > /dev/null || { echo "example failed: $d"; target/release/${{ matrix.exe }} check "$d" --frames 90; exit 1; }
           done
+          target/release/${{ matrix.exe }} check examples/desktop-task-board --frames 90
+          target/release/${{ matrix.exe }} test examples/desktop-task-board
 
       # The golden images were made on a desktop GPU. Software Vulkan (lavapipe, the Linux runner) matches them well
       # inside the tolerance (measured: at most 0.09 % of the pixels differ, the limit is 15 %), so the step is

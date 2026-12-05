@@ -55,7 +55,7 @@ apply migrations. API search covers the five gameplay queries named in C3.
 
 Open: profile by Luau function, recording a session into a test, descriptions for ~400 API entries and the remaining silent mistakes.
 
-### Gate 2 (resources and application-grade UI): a lot started, NOT closed
+### Gate 2 (resources and application-grade UI)
 
 Done (all with tests):
 1. **Asset registry** (`crates/spark-project/src/assets.rs`, CLI `crates/spark-cli/src/assets_cmd.rs`): `spark assets [path]
@@ -68,30 +68,28 @@ Done (all with tests):
    take a path (`resolve_id` in `crates/spark-script/src/lib.rs`, `asset_path` in `api.rs`).
 3. **Async loading** (`crates/spark-script/src/loading.rs`): `Texture.load_async`, `Model.load_async`, `jobs.read_text` return a
    `Loading` handle (`ready progress failed error cancelled path kind`, `cancel()`, `get()`). Textures: worker threads (max 4)
-   read+decode, the frame thread uploads (`Assets::insert_loaded_texture`). Models: a worker reads the file, the frame thread
-   builds the model, **at most one per frame**; building one huge model still stalls its frame. Text: UTF-8 only, 16 MiB.
+   read and decode both textures and models. The frame thread publishes at most one prepared model per frame.
+   The queue holds 256 jobs. Text reads support UTF-8 up to 16 MiB.
    Test: `crates/spark-script/tests/async_loading.rs`.
-4. **Memory accounting**: `Assets::memory_by_path`, `texture_bytes`; shown by `spark inspect` (per loaded texture/model).
+4. **Memory accounting**: `Assets::memory_by_path`, `mesh_bytes`, `texture_bytes`; shown by `spark inspect` and `spark bench`.
 5. **Widgets in Luau** (`crates/spark-script/src/ui_widgets.luau`, loaded by `ui_api.rs`): `ui.tabs`, `ui.dropdown`, `ui.modal`,
    `ui.confirm`, `ui.list` (virtual, draws only visible rows), `ui.table`, `ui.tree`. Test:
    `tabs_dropdown_tree_modal_list_and_table_work` in `crates/spark-cli/src/test.rs`. Limits: a modal or an open dropdown does not
-   capture input (skip widgets below while open); no themes, no flex/grid beyond `ui.split`; the table has no sorting/resizing.
-6. **Text field**: Shift+arrows/Home/End and mouse-drag selection, Ctrl+A, Ctrl+C/X/V with an in-engine clipboard
-   (`clipboard.get()/set()`; `Ui::clipboard`), typing replaces the selection. Test: `text_field_selects_and_uses_the_clipboard`.
-   **The OS clipboard is not connected** (needs a dependency decision, e.g. `arboard`); **IME preedit text is not shown** (only
-   committed text arrives, `Ime::Commit` in `crates/spark-window/src/lib.rs`); no word-wise movement, no multi-line.
+   capture input (skip widgets below while open); the table has no sorting/resizing. `ui.grid` adds weighted rows and columns;
+   `ui.theme` manages built-in widget colors.
+6. **Text field**: selection, word movement, system clipboard in the windowed runner, and inline IME composition.
+   Native IME and clipboard behavior still need manual verification with OS input.
+7. **Reference application and loading benchmark**: [Task board](../../examples/desktop-task-board) and
+   [model_loading.py](../../tools/bench/model_loading.py). Windows results are in [STATUS.md](STATUS.md).
 
-Open in Gate 2 (be honest in reports; none of these is done):
+Open in Gate 2:
 - Texture compression and offline mips, mesh tangents and LOD generation, model/animation import processing, reproducible
   exports; there is no import cache or reimport: the engine loads assets by path/id at run time.
 - Cancelling an already running decode is cooperative only (the result is dropped, the work is not interrupted).
-- Memory lifetime accounting (proof of reclamation), per-asset budgets.
-- Unicode shaping / bidi, accessibility tree, gamepad/touch-specific widgets, localisation of widgets, rich text.
-- Application services: safe networking (HTTP) and storage beyond `save.*`, native file dialogs, window management beyond the
-  `window.*` fields, bounded jobs for arbitrary Luau (only file/text/texture/model jobs exist).
-- Exit criteria not met: a **desktop reference application** (resize, localisation, long lists, text editing, persistence) and the
-  **50-model loading benchmark** with frame-stall and memory records do not exist. The `app` template is a small starter, not the
-  reference. A loading benchmark can be built from `Model.load_async` + `spark bench` (nothing written yet).
+- GPU residency accounting and runtime per-asset budget enforcement. The benchmark checks a configurable CPU budget and reclamation.
+- Unicode shaping / bidi, accessibility tree, gamepad/touch-specific widgets, rich text and multiline editing.
+- Application services: safe networking (HTTP), storage beyond `save.*`, native file dialogs and bounded jobs for arbitrary Luau.
+  The windowed runner supports minimum size and resize requests through `window`.
 - The editor does not show asset ids and does not use `assets::rename`.
 
 ### Gates 3, 4, 5: not started in this stretch (see PHASE_0_1.md)

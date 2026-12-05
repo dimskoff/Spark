@@ -819,6 +819,35 @@ impl mlua::UserData for LuaWindow {
         f.add_field_method_get("width", |lua, _| with(lua, |w| Ok(w.canvas.output_size().0)));
         f.add_field_method_get("height", |lua, _| with(lua, |w| Ok(w.canvas.output_size().1)));
     }
+
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("min_size", |lua, _, (ONum(width), ONum(height)): (ONum, ONum)| {
+            let size = match (width, height) {
+                (None, None) => None,
+                (Some(width), Some(height)) => Some(window_size(width, height, "window:min_size")?),
+                _ => return Err(rt("window:min_size: give both dimensions or omit both to clear the limit")),
+            };
+            with(lua, |w| {
+                w.window.min_size = size;
+                Ok(())
+            })
+        });
+        methods.add_method("resize", |lua, _, (Num(width), Num(height)): (Num, Num)| {
+            let size = window_size(width, height, "window:resize")?;
+            with(lua, |w| {
+                w.window.requested_size = Some(size);
+                Ok(())
+            })
+        });
+    }
+}
+
+fn window_size(width: f32, height: f32, what: &str) -> LuaResult<(u32, u32)> {
+    let valid = |d: f32| (1.0..=65535.0).contains(&d) && d.fract() == 0.0;
+    if !valid(width) || !valid(height) {
+        return Err(rt(format!("{what}: width and height must be integers in 1..65535")));
+    }
+    Ok((width as u32, height as u32))
 }
 
 /// Registers every Spark global in `lua`. `lua` must already have [`Shared`] app data.

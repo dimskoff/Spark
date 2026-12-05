@@ -623,7 +623,7 @@ impl Bench {
     fn json(&self, gpu: &spark_render::GpuInfo, stats: spark_render::FrameStats, size: (u32, u32), objects: usize) -> String {
         let skip = (self.update.len() / 10).max(5).min(self.update.len().saturating_sub(1));
         let part = |list: &[f64]| {
-            let mut v = list[skip.min(list.len())..].to_vec();
+            let mut v = list.to_vec();
             v.sort_by(f64::total_cmp);
             let at = |q: f64| v.get(((v.len().saturating_sub(1)) as f64 * q).round() as usize).copied().unwrap_or(0.0);
             format!(r#"{{"p50":{:.3},"p95":{:.3},"max":{:.3}}}"#, at(0.5), at(0.95), at(1.0))
@@ -631,16 +631,20 @@ impl Bench {
         let total: Vec<f64> = (0..self.update.len()).map(|i| self.update[i] + self.record[i] + self.gpu[i]).collect();
         let name: String = gpu.to_string().chars().filter(|c| !matches!(c, '"' | '\\') && !c.is_control()).collect();
         format!(
-            r#"{{"frames":{},"width":{},"height":{},"objects":{objects},"draw_calls":{},"triangles":{},"update_ms":{},"record_ms":{},"gpu_ms":{},"frame_ms":{},"gpu":"{name}"}}"#,
+            r#"{{"frames":{},"width":{},"height":{},"objects":{objects},"draw_calls":{},"triangles":{},"update_ms":{},"record_ms":{},"gpu_ms":{},"frame_ms":{},"all_frame_ms":{},"all_update_ms":{},"total_frames":{},"frames_over_60hz_budget":{},"gpu":"{name}"}}"#,
             self.update.len() - skip,
             size.0,
             size.1,
             stats.draw_calls,
             stats.triangles,
-            part(&self.update),
-            part(&self.record),
-            part(&self.gpu),
+            part(&self.update[skip..]),
+            part(&self.record[skip..]),
+            part(&self.gpu[skip..]),
+            part(&total[skip..]),
             part(&total),
+            part(&self.update),
+            total.len(),
+            total.iter().filter(|&&ms| ms > 1000.0 / 60.0).count(),
         )
     }
 }
@@ -775,7 +779,15 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
     // Always render once so shader / GPU errors show up even without --screenshot.
     finish(&world, &mut renderer, &app.args, true)?;
     if app.args.bench {
-        println!("{}", bench.json(renderer.info(), renderer.last_stats(), (w, h), world.scene.len()));
+        let report = bench.json(renderer.info(), renderer.last_stats(), (w, h), world.scene.len());
+        let resources = serde_json::json!({
+            "mesh_bytes": world.assets.mesh_bytes(),
+            "texture_bytes": world.assets.texture_bytes(),
+            "assets": world.assets.memory_by_path().into_iter()
+                .map(|(path, bytes)| serde_json::json!({"path": path, "bytes": bytes}))
+                .collect::<Vec<_>>(),
+        });
+        println!("{},\"resources\":{resources}}}", report.trim_end_matches('}'));
     }
     log::info!("headless run done: {} frames, {} objects", world.time.frame, world.scene.len());
     Ok(())
@@ -798,6 +810,7 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         renderer: None,
         applied_fullscreen: false,
         applied_title: None,
+        applied_min_size: None,
         started: false,
         last: now,
         fps_timer: now,
@@ -810,6 +823,7 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         cursor_locked: false,
         pointer: false,
         gamepads: spark_window::Gamepads::new(),
+        clipboard: arboard::Clipboard::new().ok(),
         devtools: None,
         result: Ok(()),
         launched: now,
@@ -833,6 +847,7 @@ struct Runner<G: Game> {
     /// Window state last applied from `world.window`.
     applied_fullscreen: bool,
     applied_title: Option<String>,
+    applied_min_size: Option<(u32, u32)>,
     started: bool,
     last: Instant,
     fps_timer: Instant,
@@ -849,6 +864,7 @@ struct Runner<G: Game> {
     /// Hand cursor shown (over the Spark badge).
     pointer: bool,
     gamepads: spark_window::Gamepads,
+    clipboard: Option<arboard::Clipboard>,
     /// Live link to Spark Editor (`--devtools`).
     devtools: Option<Devtools>,
     result: Result<(), String>,
@@ -933,6 +949,22 @@ impl<G: Game> Runner<G> {
             self.applied_title = self.world.window.title.clone();
             window.set_title(self.applied_title.as_deref().unwrap_or(&self.app.title));
         }
+        if self.world.window.min_size != self.applied_min_size {
+            self.applied_min_size = self.world.window.min_size;
+            window.set_min_inner_size(self.applied_min_size.map(|(w, h)| winit::dpi::LogicalSize::new(w, h)));
+        }
+        if let Some((w, h)) = self.world.window.requested_size.take()
+            && let Some(size) = window.request_inner_size(winit::dpi::LogicalSize::new(w, h))
+        {
+            self.resize_renderer(size);
+        }
+    }
+
+    fn resize_renderer(&mut self, size: winit::dpi::PhysicalSize<u32>) {
+        self.minimized = size.width == 0 || size.height == 0;
+        if let Some(renderer) = self.renderer.as_mut().filter(|_| !self.minimized) {
+            renderer.resize(size.width, size.height);
+        }
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -958,7 +990,31 @@ impl<G: Game> Runner<G> {
             }
             ran_logic = true;
         } else if self.devtools.as_mut().is_none_or(|d| d.begin_frame(&mut self.world)) {
+            if self.world.ui.wants_clipboard_paste(&self.world.input)
+                && let Some(clipboard) = &mut self.clipboard
+            {
+                match clipboard.get_text() {
+                    Ok(text) if text.len() <= 1024 * 1024 => self.world.ui.clipboard = text,
+                    Ok(_) | Err(arboard::Error::ContentNotAvailable) => self.world.ui.clipboard.clear(),
+                    Err(_) => {}
+                }
+            }
             run_frame(&mut self.game, &mut self.world, dt);
+            if let Some(text) = self.world.ui.take_clipboard_write()
+                && let Some(clipboard) = &mut self.clipboard
+                && let Err(error) = clipboard.set_text(text)
+            {
+                log::debug!("system clipboard write failed: {error}");
+            }
+            if let Some(area) = self.world.ui.ime_area
+                && let Some(window) = &self.window
+            {
+                let scale = self.world.canvas.scale();
+                window.set_ime_cursor_area(
+                    winit::dpi::PhysicalPosition::new(area.x * scale, area.y * scale),
+                    winit::dpi::PhysicalSize::new(area.w * scale, area.h * scale),
+                );
+            }
             ran_logic = true;
         }
         // Draw debug overlay on the canvas before rendering (on top of game content). Paused frames keep
@@ -1165,12 +1221,7 @@ impl<G: Game> ApplicationHandler for Runner<G> {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                self.minimized = size.width == 0 || size.height == 0;
-                if let Some(r) = self.renderer.as_mut().filter(|_| !self.minimized) {
-                    r.resize(size.width, size.height);
-                }
-            }
+            WindowEvent::Resized(size) => self.resize_renderer(size),
             WindowEvent::RedrawRequested => self.frame(event_loop),
             _ => {}
         }

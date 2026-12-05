@@ -1130,11 +1130,17 @@ Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:li
 
 `ui.tabs`, `ui.dropdown`, `ui.modal`, `ui.confirm`, `ui.list` (virtual: only the visible rows are drawn), `ui.table` and `ui.tree` are
 written in Luau on top of `ui.button` / `ui.scroll` / `ui.split` (source: `crates/spark-script/src/ui_widgets.luau`). Call them every
-frame and keep the value they return. A modal or an open dropdown does not capture input: skip the widgets below while it is open.
-`ui.text_field` selects with Shift+arrows / Home / End or the mouse; Ctrl+A selects all; Ctrl+C / X / V use `clipboard.get()` /
-`clipboard.set(text)` (inside the engine only: the operating system clipboard is not connected; IME preedit text is not shown, only
-committed text arrives). `jobs.read_text(path)` reads a UTF-8 game file (up to 16 MiB) on a worker thread and returns a `Loading`
-handle like `Texture.load_async`.
+frame and keep the value they return. While a modal or dropdown is open, skip widgets it covers.
+`ui.grid(x, y, w, h, columns, rows, column_gap?, row_gap?)` returns cells indexed by row and column. Use numbers for
+fixed sizes and `"*"` or `"2*"` for shares of available space. `ui.theme(options)` sets widget colors and button text size.
+Pass no options to restore the default theme. Dropdown placeholders, modal close labels and confirmation labels can use `tr`.
+
+`ui.text_field` selects with Shift+arrows / Home / End or the mouse. Ctrl+Left / Right move by word, and Ctrl+Backspace /
+Delete remove a word. Command also works on macOS.
+Ctrl+A selects all. Windowed games use the system text clipboard on copy, cut and paste when available. `clipboard.get()`
+returns the engine's last copied or pasted text. `clipboard.set(text)` sets it and publishes it to the system clipboard in the
+windowed runner. Headless runs keep the clipboard in memory. An active IME composition is underlined at the caret and becomes
+field text when committed. `jobs.read_text(path)` reads a UTF-8 game file (up to 16 MiB) on a worker thread.
 
 ## Assets and their ids
 
@@ -1146,7 +1152,15 @@ handle like `Texture.load_async`.
 
 `Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
 
-**Loading in the background.** `Texture.load_async(path)` and `Model.load_async(path)` return a `Loading` handle at once: `handle.ready`,`handle.progress` (0..1), `handle.failed` / `handle.error`, `handle:cancel()`, `handle:get()` (the Texture or Model; an error while it is loading or after a failure). Textures are read and decoded on a worker thread (at most 4 at a time) and only uploaded on the frame thread. A model is read on a worker and the model is built on the frame thread, at most one model per frame: fifty models spread over fifty frames instead of long stall, but one very large model still stalls the frame in which it is built. Wait with `wait_until(function() return handle.ready end)`.`spark inspect` reports `resources.texture_bytes` and the memory of every loaded texture and model (`resources.assets`).
+**Loading in the background.** `Texture.load_async(path)` and `Model.load_async(path)` return a `Loading` handle with
+`ready`, `progress` (0..1), `failed`, `error`, `:cancel()` and `:get()`. The engine reads and decodes on up to four workers.
+It publishes at most one prepared model per frame. GPU uploads can still add time to that frame. The queue holds up to
+256 pending jobs. Cancelling discards the result and an active decode keeps its worker slot until it exits. Check failure as
+well as readiness when polling: `wait_until(function() return handle.ready or handle.failed end)`.
+
+`spark inspect` and `spark bench --json` report CPU vertex/index bytes, CPU texture pixels and per-path totals for
+registered textures and models. Model totals include decoded embedded textures. `spark bench` also reports timings with
+the initial frames included and counts frames over the 60 Hz budget.
 
 ## Saving
 
@@ -1322,6 +1336,8 @@ discord.set({ details = "Main menu", large_image = "logo", start = true })
 ## Window
 
 - `window.fullscreen` (read/write, borderless), `window.title` (read/write; nil = game title), `window.width`, `window.height` (pixels, read-only)
+- `window:resize(width, height)` requests a content size in logical pixels. `window:min_size(width, height)` sets the minimum
+  and `window:min_size()` clears it. The window manager applies these requests.
 
 ## Debug overlay
 

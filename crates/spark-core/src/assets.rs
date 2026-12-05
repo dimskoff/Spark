@@ -218,6 +218,24 @@ pub struct Assets {
     pub confine: bool,
 }
 
+/// Model and its resources, prepared without access to the live game's asset ids.
+pub struct PreparedModel {
+    path: PathBuf,
+    stamp: Option<SystemTime>,
+    model: ModelData,
+    meshes: Vec<(MeshData, Aabb)>,
+    textures: Vec<ImageData>,
+}
+
+impl PreparedModel {
+    /// Decode geometry, animation and textures on a worker thread.
+    pub fn from_bytes(path: PathBuf, stamp: Option<SystemTime>, bytes: &[u8]) -> Result<Self, String> {
+        let mut staging = Assets::new();
+        let model = ModelData::load_bytes(&path, bytes, &mut staging)?;
+        Ok(Self { path, stamp, model, meshes: staging.meshes, textures: staging.textures })
+    }
+}
+
 impl Assets {
     pub fn new() -> Self {
         Self::default()
@@ -231,6 +249,10 @@ impl Assets {
     /// Adds a mesh and remembers how it was made (the caller guarantees the recipe rebuilds the same vertices).
     pub fn add_mesh_with_source(&mut self, mesh: MeshData, source: MeshSource) -> MeshId {
         let bounds = mesh.bounds();
+        self.add_prepared_mesh(mesh, bounds, source)
+    }
+
+    fn add_prepared_mesh(&mut self, mesh: MeshData, bounds: Aabb, source: MeshSource) -> MeshId {
         self.meshes.push((mesh, bounds));
         self.mesh_versions.push(0);
         let uid = self.uid();
@@ -385,9 +407,9 @@ impl Assets {
         }
         let paths: Vec<PathBuf> = self.model_paths.iter().filter(|(_, m)| **m == id).map(|(p, _)| p.clone()).collect();
         for path in paths {
-            let prefix = format!("{}#", self.relative(&path));
+            let source = self.relative(&path);
             let inside: Vec<(String, TextureId)> =
-                self.embedded.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(k, t)| (k.clone(), *t)).collect();
+                self.embedded.iter().filter(|(k, _)| embedded_in(k, &source)).map(|(k, t)| (k.clone(), *t)).collect();
             for (key, t) in inside {
                 self.embedded.remove(&key);
                 // A file the game may have loaded on its own stays.
@@ -566,9 +588,44 @@ impl Assets {
                 return Err(e);
             }
         };
+        let stamp = crate::vfs::modified(&full);
+        Ok(self.store_model(full, stamp, model, before))
+    }
+
+    /// Publish a decoded model. Its local resource ids are rebased onto the live asset arrays.
+    pub fn insert_prepared_model(&mut self, path: &str, prepared: PreparedModel) -> Result<ModelId, String> {
+        let full = self.resolve(path)?;
+        if let Some(&id) = self.model_paths.get(&full) {
+            return Ok(id);
+        }
+        let PreparedModel { path: source, stamp, mut model, meshes, textures } = prepared;
+        if source != full || crate::vfs::modified(&full) != stamp {
+            return Err(format!("model '{path}' changed during loading; start the load again"));
+        }
+        let first_mesh = self.meshes.len() as u32;
+        let first_texture = self.textures.len();
+        for (mesh, bounds) in meshes {
+            self.add_prepared_mesh(mesh, bounds, MeshSource::RuntimeOnly);
+        }
+        for texture in textures {
+            self.add_texture(texture);
+        }
+        for primitive in model.meshes.iter_mut().flatten() {
+            primitive.mesh.0 += first_mesh;
+            let material = &mut primitive.material;
+            for id in
+                [&mut material.texture, &mut material.normal_map, &mut material.orm_map, &mut material.emissive_map].into_iter().flatten()
+            {
+                id.0 += first_texture as u32;
+            }
+        }
+        Ok(self.store_model(full, stamp, model, first_texture))
+    }
+
+    fn store_model(&mut self, full: PathBuf, stamp: Option<SystemTime>, model: ModelData, first_texture: usize) -> ModelId {
         let rel = self.relative(&full);
-        for i in before..self.textures.len() {
-            self.embedded.insert(format!("{rel}#{}", i - before), TextureId(i as u32));
+        for i in first_texture..self.textures.len() {
+            self.embedded.insert(format!("{rel}#{}", i - first_texture), TextureId(i as u32));
         }
         for node in &model.nodes {
             let Some(prims) = node.mesh.and_then(|m| model.meshes.get(m)) else { continue };
@@ -582,9 +639,9 @@ impl Assets {
         }
         self.models.push(Some(model));
         let id = ModelId(self.models.len() as u32 - 1);
-        self.stamp(&full);
+        self.stamps.insert(full.clone(), stamp);
         self.model_paths.insert(full, id);
-        Ok(id)
+        id
     }
 
     pub fn model(&self, id: ModelId) -> Option<&ModelData> {
@@ -593,6 +650,11 @@ impl Assets {
 
     pub fn mesh_count(&self) -> usize {
         self.meshes.len()
+    }
+
+    /// Bytes in CPU vertex and index arrays (including meshes created at runtime).
+    pub fn mesh_bytes(&self) -> u64 {
+        self.meshes.iter().map(|(mesh, _)| mesh_bytes(mesh)).sum()
     }
 
     pub fn add_texture(&mut self, image: ImageData) -> TextureId {
@@ -648,14 +710,20 @@ impl Assets {
         for (p, id) in &self.model_paths {
             if let Some(m) = self.model(*id) {
                 let mut bytes = 0u64;
-                for prims in &m.meshes {
-                    for prim in prims {
-                        if let Some(md) = self.mesh(prim.mesh) {
-                            bytes += (md.vertices.len() * std::mem::size_of::<crate::mesh::Vertex>() + md.indices.len() * 4) as u64;
-                        }
+                for mesh in m.meshes.iter().flatten().map(|p| p.mesh).collect::<std::collections::BTreeSet<_>>() {
+                    if let Some(mesh) = self.mesh(mesh) {
+                        bytes += mesh_bytes(mesh);
                     }
                 }
-                out.push((self.relative(p), bytes));
+                let path = self.relative(p);
+                bytes += self
+                    .embedded
+                    .iter()
+                    .filter(|(key, _)| embedded_in(key, &path))
+                    .filter_map(|(_, id)| self.texture(*id))
+                    .map(|texture| texture.pixels.len() as u64)
+                    .sum::<u64>();
+                out.push((path, bytes));
             }
         }
         out.sort();
@@ -910,6 +978,14 @@ impl Assets {
     pub fn generation(&self) -> u64 {
         self.generation
     }
+}
+
+fn mesh_bytes(mesh: &MeshData) -> u64 {
+    (std::mem::size_of_val(mesh.vertices.as_slice()) + std::mem::size_of_val(mesh.indices.as_slice())) as u64
+}
+
+fn embedded_in(key: &str, path: &str) -> bool {
+    key.rsplit_once('#').is_some_and(|(source, _)| source == path)
 }
 
 /// The entries whose path passes, in path order (a reload renumbers the same way every time).

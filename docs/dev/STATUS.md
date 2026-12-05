@@ -4,6 +4,23 @@ Version 0.1.0, not released from this state. `main` holds everything up to `3579
 
 ## Current development cycle
 
+### Gate 2 reference runs on Windows
+
+The [task board](../../examples/desktop-task-board) uses a virtual list of 5,000 rows, a two-pane or stacked layout,
+and two locales. Checked the rendered layout at 1100×720 and 440×760, ran the edit and localization scenario, and
+restored the task name, completion status and language in a second windowed process using the same save file.
+Confirmed that a native resize request changed the window from a wide to a portrait layout.
+
+The [loading benchmark](../../tools/bench/model_loading.py) generated and loaded 50 distinct textured glTF models,
+each with 2,304 vertices and 4,418 triangles. The Windows debug CLI ran 300 frames at 960×540 on a Ryzen 5 5500
+and GTX 1660 SUPER (Vulkan). Including the first frame, p50 was 0.915 ms, p95 was 1.898 ms, and max was 7.399 ms.
+No frame exceeded 16.67 ms. The decoded mesh arrays used 6,337,200 bytes and the texture pixels used 51,200 bytes.
+After releasing all models, no registered assets remained, mesh bytes fell to zero, and texture pixels fell to
+200 bytes for the empty texture slots.
+
+Run with `python tools/bench/model_loading.py target/debug/spark.exe --asset-budget-kib 256`. These counts measure CPU
+geometry and pixels. See [HANDOFF.md](HANDOFF.md) for the other Gate 2 work.
+
 Agent tooling now supports gameplay terms in API search, MCP guide contents and individual sections, PNG comparison,
 and scene/prefab format checks and migration. The end-to-end script checks both new MCP commands, including that
 checking a legacy file leaves it intact until migration is explicitly applied.

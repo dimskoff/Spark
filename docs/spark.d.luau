@@ -876,8 +876,16 @@ declare draw: {
 }
 
 type WidgetId = string | number
+type UiRect = { x: number, y: number, w: number, h: number }
+type UiTheme = {
+    panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?,
+    border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?,
+    check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?,
+}
 
 declare ui: {
+    -- sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
+    theme: (options: UiTheme?) -> (),
     button: (id: WidgetId, x: number, y: number, w: number, h: number, text: string) -> boolean,
     slider: (id: WidgetId, x: number, y: number, w: number, h: number, value: number, min: number?, max: number?) -> number,
     checkbox: (id: WidgetId, x: number, y: number, size: number, checked: boolean) -> boolean,
@@ -890,19 +898,21 @@ declare ui: {
     -- calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
     scroll: (id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ()) -> (),
     -- cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
-    split: (x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { { x: number, y: number, w: number, h: number } },
+    split: (x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { UiRect },
+    -- grid[row][column]; sizes are pixels or shares, as in ui.split
+    grid: (x: number, y: number, w: number, h: number, columns: { number | string }, rows: { number | string }, column_gap: number?, row_gap: number?) -> { { UiRect } },
     -- a row of tab buttons; returns the number of the selected tab (1-based)
-    tabs: (id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number) -> number,
+    tabs: (id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number, accent: ColorLike?) -> number,
     -- a button that opens a list of options below it; returns the number of the selected option. Draw it after the widgets it may cover
-    dropdown: (id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?) -> number?,
+    dropdown: (id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?, placeholder: string?) -> number?,
     -- a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape). Skip the widgets below while it is open
-    modal: (id: WidgetId, w: number, h: number, title: string, body: (x: number, y: number, w: number, h: number) -> ()) -> boolean,
+    modal: (id: WidgetId, w: number, h: number, title: string, body: (x: number, y: number, w: number, h: number) -> (), close_text: string?) -> boolean,
     -- a yes/no dialog on ui.modal; returns "ok" or "cancel" (Close, Escape) on the frame it is answered, nil while it is open
-    confirm: (id: WidgetId, title: string, message: string, ok_text: string?) -> ("ok" | "cancel")?,
+    confirm: (id: WidgetId, title: string, message: string, ok_text: string?, cancel_text: string?) -> ("ok" | "cancel")?,
     -- a scrolling list of rows of one height; row(index, y, width) is called only for visible rows (1-based); returns how many it drew
     list: (id: WidgetId, x: number, y: number, w: number, h: number, count: number, row_height: number, row: (index: number, y: number, w: number) -> ()) -> number,
     -- a table with a header and a virtual list of rows; columns width is pixels or "*" / "2*"; cell(row, column, x, y, w, h) draws a cell; returns how many rows it drew
-    table: (id: WidgetId, x: number, y: number, w: number, h: number, columns: { { title: string, width: (number | string)? } }, count: number, row_height: number, cell: (row: number, column: number, x: number, y: number, w: number, h: number) -> ()) -> number,
+    table: (id: WidgetId, x: number, y: number, w: number, h: number, columns: { { title: string, width: (number | string)?, color: ColorLike? } }, count: number, row_height: number, cell: (row: number, column: number, x: number, y: number, w: number, h: number) -> ()) -> number,
     -- nodes { label, id?, children? } one row each; "+" / "-" open nodes; returns the path of the node clicked this frame ("/Root/Child") and the height used
     tree: (id: WidgetId, x: number, y: number, w: number, row_height: number, nodes: { { label: string, id: string?, children: { any }? } }) -> (string?, number),
     -- arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
@@ -1150,6 +1160,10 @@ declare window: {
     title: string?,
     width: number,
     height: number,
+    -- request a content size in logical pixels (the window manager may adjust it)
+    resize: (self: any, width: number, height: number) -> (),
+    -- platform minimum in logical pixels; omit both dimensions to clear
+    min_size: (self: any, width: number?, height: number?) -> (),
 }
 
 -- Spark's debug overlay merged with the standard Luau debug library.

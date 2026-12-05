@@ -18,6 +18,10 @@ pub struct WindowSettings {
     pub fullscreen: bool,
     /// Window title (`None` = the app's title).
     pub title: Option<String>,
+    /// Minimum content size in logical pixels, or None for the platform default.
+    pub min_size: Option<(u32, u32)>,
+    /// One pending request for a content size in logical pixels.
+    pub requested_size: Option<(u32, u32)>,
 }
 
 /// An object script that failed (ADR 0005, section 4). The game keeps running; the script host reports it here so
@@ -243,11 +247,12 @@ impl World {
         let a = &self.assets;
         let _ = write!(
             scene,
-            "]}},\"resources\":{{\"meshes\":{},\"textures\":{},\"cubemaps\":{},\"shaders\":{},\"texture_bytes\":{},\"assets\":[",
+            "]}},\"resources\":{{\"meshes\":{},\"textures\":{},\"cubemaps\":{},\"shaders\":{},\"mesh_bytes\":{},\"texture_bytes\":{},\"assets\":[",
             a.mesh_count(),
             a.texture_count(),
             a.cubemap_count(),
             a.shader_count(),
+            a.mesh_bytes(),
             a.texture_bytes()
         );
         for (i, (path, bytes)) in a.memory_by_path().iter().enumerate() {

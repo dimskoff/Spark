@@ -227,6 +227,12 @@ pub fn bench(mut args: Vec<String>) -> i32 {
             );
         }
         println!("update = scripts, physics, animation; record = preparing the frame; gpu = until the GPU is done with it");
+        println!(
+            "  all {} frames: max {:.3} ms; {} exceeded the 60 Hz frame budget",
+            r["total_frames"],
+            r["all_frame_ms"]["max"].as_f64().unwrap_or_default(),
+            r["frames_over_60hz_budget"]
+        );
     }
     EXIT_OK
 }

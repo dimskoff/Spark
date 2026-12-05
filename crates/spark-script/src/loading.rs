@@ -2,9 +2,7 @@
 //! (`ready`, `progress`, `error`, `cancel()`, `get()`) instead of stalling the frame.
 //!
 //! - Textures: a worker thread reads and decodes the file; the frame thread only uploads the finished image.
-//! - Models: a worker thread reads the file (so the disk is warm); the frame thread builds the model, **at most one per
-//!   frame**, so loading fifty models spreads over fifty frames instead of one long stall. Building one model is still
-//!   synchronous: a very large model stalls the frame it is built in.
+//! - Models: a worker reads and decodes the model; the frame thread publishes at most one prepared model per frame.
 //! - At most [`MAX_WORKERS`] workers run at the same time; the rest wait in order.
 //! - `cancel()` stops a job that has not finished (a worker already reading finishes quietly and its result is dropped).
 
@@ -15,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use mlua::{Lua, UserData, UserDataFields, UserDataMethods, Value};
+use spark_core::assets::PreparedModel;
 use spark_core::{ImageData, ModelId, TextureId};
 
 use crate::convert::*;
@@ -23,6 +22,7 @@ use crate::types::LuaTexture;
 
 /// Worker threads that decode at the same time.
 pub const MAX_WORKERS: usize = 4;
+const MAX_PENDING: usize = 256;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -54,7 +54,7 @@ enum Msg {
     Read,
     Image(ImageData),
     Text(String),
-    Warm,
+    Model(Box<PreparedModel>),
     Failed(String),
 }
 
@@ -70,7 +70,7 @@ struct Job {
     cancel: Arc<AtomicBool>,
     /// A decoded image waiting for the frame thread.
     image: Option<ImageData>,
-    warm: bool,
+    prepared: Option<Box<PreparedModel>>,
 }
 
 #[derive(Default)]
@@ -167,10 +167,14 @@ fn start(lua: &Lua, kind: Kind, path: String) -> mlua::Result<LuaLoading> {
         rx: None,
         cancel: Arc::new(AtomicBool::new(false)),
         image: None,
-        warm: false,
+        prepared: None,
     };
     let loader = lua.app_data_ref::<SharedLoader>().ok_or_else(|| rt("load_async: not available here"))?;
-    loader.borrow_mut().jobs.push(job);
+    let mut loader = loader.borrow_mut();
+    if loader.jobs.len() >= MAX_PENDING {
+        return Err(rt(format!("load_async: {MAX_PENDING} jobs are pending; wait for an existing job")));
+    }
+    loader.jobs.push(job);
     Ok(LuaLoading { state, kind, path })
 }
 
@@ -192,7 +196,12 @@ fn spawn_worker(job: &mut Job) {
     job.rx = Some(rx);
     job.started = true;
     let (full, cancel, kind) = (job.full.clone(), job.cancel.clone(), job.kind);
-    std::thread::spawn(move || {
+    let worker = std::thread::Builder::new().name("spark-loader".into()).spawn(move || {
+        if kind == Kind::Text && spark_core::vfs::size(&full).is_some_and(|size| size > MAX_TEXT_BYTES as u64) {
+            let _ = tx.send(Msg::Failed(format!("'{}' is larger than {} MiB", full.display(), MAX_TEXT_BYTES >> 20)));
+            return;
+        }
+        let stamp = spark_core::vfs::modified(&full);
         let bytes = match spark_core::vfs::read(&full) {
             Ok(b) => b,
             Err(e) => {
@@ -213,7 +222,13 @@ fn spawn_worker(job: &mut Job) {
                 });
             }
             Kind::Model => {
-                let _ = tx.send(Msg::Warm);
+                let result = PreparedModel::from_bytes(full, stamp, &bytes);
+                if !cancel.load(Ordering::Relaxed) {
+                    let _ = tx.send(match result {
+                        Ok(model) => Msg::Model(Box::new(model)),
+                        Err(error) => Msg::Failed(error),
+                    });
+                }
             }
             Kind::Text => {
                 let _ = tx.send(match String::from_utf8(bytes) {
@@ -224,6 +239,12 @@ fn spawn_worker(job: &mut Job) {
             }
         }
     });
+    if let Err(error) = worker {
+        let mut state = job.state.borrow_mut();
+        state.done = true;
+        state.error = Some(format!("could not start the loading thread: {error}"));
+        job.finished_thread = true;
+    }
 }
 
 /// Once per frame on the frame thread: starts queued workers, takes what they finished, uploads textures and builds at
@@ -234,15 +255,15 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
     if loader.jobs.is_empty() {
         return Ok(());
     }
-    // Cancelled jobs go (their worker notices the flag, or finishes and is ignored).
+    // A cancelled worker still uses a slot until it disconnects.
     loader.jobs.retain(|j| {
         let cancelled = j.state.borrow().cancelled;
         if cancelled {
             j.cancel.store(true, Ordering::Relaxed);
         }
-        !cancelled
+        !cancelled || (j.started && !j.finished_thread)
     });
-    let mut running = loader.jobs.iter().filter(|j| j.started && !j.finished_thread).count();
+    let mut running = loader.jobs.iter().filter(|j| j.started && (!j.finished_thread || j.prepared.is_some())).count();
     for job in loader.jobs.iter_mut() {
         if !job.started && running < MAX_WORKERS {
             spawn_worker(job);
@@ -252,8 +273,26 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
     let mut models_built = 0;
     for job in loader.jobs.iter_mut() {
         if let Some(rx) = &job.rx {
-            while let Ok(msg) = rx.try_recv() {
+            loop {
+                let msg = match rx.try_recv() {
+                    Ok(msg) => msg,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        if !job.finished_thread {
+                            let mut state = job.state.borrow_mut();
+                            if !state.done {
+                                state.error = Some("the loading thread stopped".into());
+                                state.done = true;
+                            }
+                            job.finished_thread = true;
+                        }
+                        break;
+                    }
+                };
                 let mut s = job.state.borrow_mut();
+                if s.cancelled {
+                    continue;
+                }
                 match msg {
                     Msg::Read => s.progress = s.progress.max(0.4),
                     Msg::Image(img) => {
@@ -267,9 +306,9 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                         s.done = true;
                         job.finished_thread = true;
                     }
-                    Msg::Warm => {
-                        s.progress = s.progress.max(0.5);
-                        job.warm = true;
+                    Msg::Model(model) => {
+                        s.progress = s.progress.max(0.8);
+                        job.prepared = Some(model);
                         job.finished_thread = true;
                     }
                     Msg::Failed(e) => {
@@ -278,13 +317,6 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                         job.finished_thread = true;
                     }
                 }
-            }
-            // A worker that vanished without a word (it panicked): the job fails instead of waiting forever.
-            if !job.finished_thread && matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
-                let mut s = job.state.borrow_mut();
-                s.error = Some("the loading thread stopped".into());
-                s.done = true;
-                job.finished_thread = true;
             }
         }
         if job.state.borrow().done {
@@ -306,10 +338,16 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                 Err(e) => s.error = Some(e.to_string()),
             }
             s.done = true;
-        } else if job.warm && models_built < 1 {
+        } else if models_built < 1
+            && let Some(model) = job.prepared.take()
+        {
             models_built += 1;
             let path = job.path.clone();
-            let id = with(lua, |w| crate::pinned_model(w, &path).map_err(rt));
+            let id = with(lua, |w| {
+                let id = w.assets.insert_prepared_model(&path, *model).map_err(rt)?;
+                w.assets.pin_model(id);
+                Ok(id)
+            });
             let mut s = job.state.borrow_mut();
             match id {
                 Ok(m) => {
@@ -321,6 +359,6 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
             s.done = true;
         }
     }
-    loader.jobs.retain(|j| !j.state.borrow().done);
+    loader.jobs.retain(|j| !j.state.borrow().done || !j.finished_thread);
     Ok(())
 }

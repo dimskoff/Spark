@@ -206,6 +206,16 @@
       "doc": ""
     },
     {
+      "name": "UiRect",
+      "def": "{ x: number, y: number, w: number, h: number }",
+      "doc": ""
+    },
+    {
+      "name": "UiTheme",
+      "def": "{ panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?, border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?, check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?, }",
+      "doc": ""
+    },
+    {
       "name": "TestWidget",
       "def": "{ id: string, kind: string, x: number, y: number, w: number, h: number, text: string }",
       "doc": ""
@@ -3906,6 +3916,21 @@
       "members": [
         {
           "Function": {
+            "name": "theme",
+            "generics": "",
+            "params": [
+              {
+                "name": "options",
+                "ty": "UiTheme?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "sets widget colors and label size; omitted fields use defaults, no argument restores the default theme"
+          }
+        },
+        {
+          "Function": {
             "name": "button",
             "generics": "",
             "params": [
@@ -4310,8 +4335,58 @@
                 "optional": true
               }
             ],
-            "ret": "{ { x: number, y: number, w: number, h: number } }",
+            "ret": "{ UiRect }",
             "doc": "cells of a rectangle: pixels, or \"*\" / \"2*\" for shares of the rest"
+          }
+        },
+        {
+          "Function": {
+            "name": "grid",
+            "generics": "",
+            "params": [
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "columns",
+                "ty": "{ number | string }",
+                "optional": false
+              },
+              {
+                "name": "rows",
+                "ty": "{ number | string }",
+                "optional": false
+              },
+              {
+                "name": "column_gap",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "row_gap",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "{ { UiRect } }",
+            "doc": "grid[row][column]; sizes are pixels or shares, as in ui.split"
           }
         },
         {
@@ -4353,6 +4428,11 @@
                 "name": "selected",
                 "ty": "number",
                 "optional": false
+              },
+              {
+                "name": "accent",
+                "ty": "ColorLike?",
+                "optional": true
               }
             ],
             "ret": "number",
@@ -4398,6 +4478,11 @@
                 "name": "selected",
                 "ty": "number?",
                 "optional": true
+              },
+              {
+                "name": "placeholder",
+                "ty": "string?",
+                "optional": true
               }
             ],
             "ret": "number?",
@@ -4433,6 +4518,11 @@
                 "name": "body",
                 "ty": "(x: number, y: number, w: number, h: number) -> ()",
                 "optional": false
+              },
+              {
+                "name": "close_text",
+                "ty": "string?",
+                "optional": true
               }
             ],
             "ret": "boolean",
@@ -4461,6 +4551,11 @@
               },
               {
                 "name": "ok_text",
+                "ty": "string?",
+                "optional": true
+              },
+              {
+                "name": "cancel_text",
                 "ty": "string?",
                 "optional": true
               }
@@ -4551,7 +4646,7 @@
               },
               {
                 "name": "columns",
-                "ty": "{ { title: string, width: (number | string)? } }",
+                "ty": "{ { title: string, width: (number | string)?, color: ColorLike? } }",
                 "optional": false
               },
               {
@@ -6529,6 +6624,56 @@
             "name": "height",
             "ty": "number",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "resize",
+            "generics": "",
+            "params": [
+              {
+                "name": "self",
+                "ty": "any",
+                "optional": false
+              },
+              {
+                "name": "width",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "height",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "request a content size in logical pixels (the window manager may adjust it)"
+          }
+        },
+        {
+          "Function": {
+            "name": "min_size",
+            "generics": "",
+            "params": [
+              {
+                "name": "self",
+                "ty": "any",
+                "optional": false
+              },
+              {
+                "name": "width",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "height",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "platform minimum in logical pixels; omit both dimensions to clear"
           }
         }
       ],

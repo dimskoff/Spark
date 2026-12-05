@@ -442,6 +442,7 @@ draw.spark_badge(opts: { align: Align?, margin: number?, width: number?, alpha: 
 ### `ui`
 
 ```luau
+ui.theme(options: UiTheme?)
 ui.button(id: WidgetId, x: number, y: number, w: number, h: number, text: string) -> boolean
 ui.slider(id: WidgetId, x: number, y: number, w: number, h: number, value: number, min: number?, max: number?) -> number
 ui.checkbox(id: WidgetId, x: number, y: number, size: number, checked: boolean) -> boolean
@@ -451,13 +452,14 @@ ui.image(x: number, y: number, w: number, h: number, texture: Texture | string)
 ui.progress(x: number, y: number, w: number, h: number, t: number, color: ColorLike?)
 ui.text_field(id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean)
 ui.scroll(id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ())
-ui.split(x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { { x: number, y: number, w: number, h: number } }
-ui.tabs(id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number) -> number
-ui.dropdown(id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?) -> number?
-ui.modal(id: WidgetId, w: number, h: number, title: string, body: (x: number, y: number, w: number, h: number) -> ()) -> boolean
-ui.confirm(id: WidgetId, title: string, message: string, ok_text: string?) -> ("ok" | "cancel")?
+ui.split(x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { UiRect }
+ui.grid(x: number, y: number, w: number, h: number, columns: { number | string }, rows: { number | string }, column_gap: number?, row_gap: number?) -> { { UiRect } }
+ui.tabs(id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number, accent: ColorLike?) -> number
+ui.dropdown(id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?, placeholder: string?) -> number?
+ui.modal(id: WidgetId, w: number, h: number, title: string, body: (x: number, y: number, w: number, h: number) -> (), close_text: string?) -> boolean
+ui.confirm(id: WidgetId, title: string, message: string, ok_text: string?, cancel_text: string?) -> ("ok" | "cancel")?
 ui.list(id: WidgetId, x: number, y: number, w: number, h: number, count: number, row_height: number, row: (index: number, y: number, w: number) -> ()) -> number
-ui.table(id: WidgetId, x: number, y: number, w: number, h: number, columns: { { title: string, width: (number | string)? } }, count: number, row_height: number, cell: (row: number, column: number, x: number, y: number, w: number, h: number) -> ()) -> number
+ui.table(id: WidgetId, x: number, y: number, w: number, h: number, columns: { { title: string, width: (number | string)?, color: ColorLike? } }, count: number, row_height: number, cell: (row: number, column: number, x: number, y: number, w: number, h: number) -> ()) -> number
 ui.tree(id: WidgetId, x: number, y: number, w: number, row_height: number, nodes: { { label: string, id: string?, children: { any }? } }) -> (string?, number)
 ui.navigation(on: boolean?) -> boolean
 ui.focus(id: WidgetId?)
@@ -465,9 +467,11 @@ ui.focused(id: WidgetId?) -> boolean
 ui.hovered() -> boolean
 ```
 
+- `theme`: sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
 - `text_field`: the text (changed by typing), and true on the frame Enter was pressed in it
 - `scroll`: calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
 - `split`: cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
+- `grid`: grid[row][column]; sizes are pixels or shares, as in ui.split
 - `tabs`: a row of tab buttons; returns the number of the selected tab (1-based)
 - `dropdown`: a button that opens a list of options below it; returns the number of the selected option. Draw it after the widgets it may cover
 - `modal`: a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape). Skip the widgets below while it is open
@@ -725,7 +729,12 @@ window.fullscreen: boolean
 window.title: string?
 window.width: number
 window.height: number
+window.resize(self: any, width: number, height: number)
+window.min_size(self: any, width: number?, height: number?)
 ```
+
+- `resize`: request a content size in logical pixels (the window manager may adjust it)
+- `min_size`: platform minimum in logical pixels; omit both dimensions to clear
 
 ### `debug`
 
@@ -1391,6 +1400,18 @@ type VignetteSettings = { strength: number?, inner: number?, outer: number?, col
 
 ```luau
 type WidgetId = string | number
+```
+
+### `UiRect`
+
+```luau
+type UiRect = { x: number, y: number, w: number, h: number }
+```
+
+### `UiTheme`
+
+```luau
+type UiTheme = { panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?, border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?, check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?, }
 ```
 
 ### `TestWidget`

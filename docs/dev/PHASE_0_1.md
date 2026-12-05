@@ -44,6 +44,9 @@ Exit: agents build, run, inspect and correct representative projects without gue
 
 Exit: desktop reference app handles resize, localization, long lists, text editing and persistence; 50-model loading benchmark records frame stalls and memory.
 
+The [task board](../../examples/desktop-task-board) and [loading benchmark](../../tools/bench/model_loading.py) cover these
+scenarios on Windows. The remaining feature and platform work is tracked in [HANDOFF.md](HANDOFF.md).
+
 ## Gate 3: game systems and editor integration
 
 - 2D physics/queries/controller, sprite ordering, pixel camera, atlases, parallax, tile groups/flips/infinite maps.

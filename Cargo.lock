@@ -4042,6 +4042,7 @@ dependencies = [
 name = "spark"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "env_logger",
  "log",
  "serde_json",

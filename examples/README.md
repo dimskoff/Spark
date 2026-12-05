@@ -13,6 +13,7 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `06-save` | data that survives restarts |
 | `07-timers-tweens` | `every`, tasks, tweens |
 | `08-scenes` | `.scene` level, `.prefab` instances, `scene.load` / `scene.save` |
+| `desktop-task-board` | desktop reference app with a responsive layout, 5,000 virtual rows, Russian and English, text editing and saved tasks |
 | `showcase/pbr-gallery`, `showcase/night-lights` | graphics showcases |
 | `showcase/playground` | physics playground with the game's own WGSL shaders (toon, outline, pixel) |
 | `rust-hello` | the same idea in pure Rust (a workspace crate) |
