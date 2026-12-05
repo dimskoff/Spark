@@ -14,7 +14,7 @@ core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by
 | ID | Severity | Evidence | Defect and acceptance test |
 |---|---|---|---|
 | NET-03 | Medium | implementation in progress | Independent chunks, per-group sequencing and incarnations are implemented. Windows tests cover owner corrections, session replacement, reconnect, and 100 moving objects on conditioned loopback and UDP. Each of the seven ADR 0010 acceptance items now has a test on Windows (loopback conditioner and UDP); NET-03 stays open until the Linux/macOS runs (the Windows soak with loss, reordering and a cut link passes). |
-| PKG-01 | High | simulated interrupted commit and process-kill recovery pass on Windows | Add, remove and install restore journaled transactions using OS locking. Legacy stale markers need manual verification; power-loss durability remains open. |
+| PKG-01 | High | journal recovery and process-kill checks on Windows | Add, remove and install use an OS lock and recover legacy markers only when their owner has exited. Files are flushed before publication; Unix syncs directory metadata and Windows requests same-volume write-through renames. Journal cleanup is restartable. Abrupt power-loss durability was not tested and depends on the filesystem and storage device honoring flushes. |
 | MCP-01 | Medium | verified | Earlier tasklist access denial was not reproduced in the focused Windows rerun at 3e0ec10; the MCP child process shutdown test passed. |
 
 Earlier findings are historical. The newer Windows workspace run passed 792 tests with 7 ignored after earlier

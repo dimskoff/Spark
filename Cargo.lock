@@ -3523,6 +3523,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "process_alive"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d882026f051f810bece627b431b5097f6c7aef71cfd1f2c35dd350085fe5157a"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4349,10 +4359,12 @@ dependencies = [
 name = "spark-project"
 version = "0.1.0"
 dependencies = [
+ "process_alive",
  "serde_json",
  "spark-core",
  "toml",
  "toml_edit",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
