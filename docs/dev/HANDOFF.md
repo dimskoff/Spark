@@ -6,12 +6,9 @@ Everything below says what is true now, including what is not finished or not ve
 
 ## Verification state (read this first)
 
-- Last full `cargo test --workspace` on Windows: **824 passed, 0 failed, 7 ignored**; `cargo clippy --workspace --all-targets
-  -- -D warnings` and `cargo fmt` clean. The run was made before the last small clippy fix in `crates/spark-core/src/ui.rs`
-  (a collapsed `if`); after it only `cargo test -p spark-core --lib text_field` and clippy ran. Run the whole workspace once again.
-- NOT verified anywhere: Linux, macOS, GitHub CI (it fails before running steps: billing), fuzzers, minimum Rust version,
-  power-loss durability of package installs, examples/golden images/end-to-end game script in this last stretch (they were
-  green earlier in the branch, see STATUS.md, but were not re-run after the Gate 1/2 work).
+- After the scenario timing fix, the Windows workspace suite passed **828 tests with 7 ignored**. Formatting, Clippy,
+  all 11 example checks, all 11 golden comparisons and the end-to-end script passed. See [STATUS.md](STATUS.md).
+- Still open: Linux, macOS, GitHub CI (billing), fuzzers, minimum Rust version and power-loss durability of package installs.
 - The 20-task agent benchmark was never run. "Good for agents" is not measured.
 
 ## What was built in this stretch, by gate
@@ -48,8 +45,11 @@ document level; NET-03 stays open in AUDIT.md until Linux/macOS.
 - `--help` for `new docs api migrate update`; MCP tools `spark_bench`, `spark_assets` added; `spark_new` lists all templates.
 - Benchmark spec only: `docs/dev/AGENT_BENCHMARK.md` (protocol, 20 tasks, scoring). Someone has to run it with a fresh agent.
 
-Not done: profile by Luau function, recording a session into a test, `spark_diff`/`spark_migrate` in MCP, search synonyms for
-`spark api search`, reading the guide by section, descriptions for ~400 API entries, the silent-mistake list A6-A13/B2-B7.
+Scenario timing (A12): test waits, timeouts and key holds use unscaled simulation time. The runner reports paused
+game timers if a scenario reaches `--max-time` at `time.scale = 0`.
+
+Open: profile by Luau function, recording a session into a test, `spark_diff`/`spark_migrate` in MCP, search synonyms for
+`spark api search`, reading the guide by section, descriptions for ~400 API entries and the remaining silent mistakes.
 
 ### Gate 2 (resources and application-grade UI): a lot started, NOT closed
 

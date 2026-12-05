@@ -639,8 +639,9 @@ impl ScriptGame {
         }
         self.frame_started = world.time.frame;
         let dt = world.time.dt as f64;
+        let unscaled_dt = world.time.unscaled_dt as f64;
         self.run(world, |lua| {
-            runtime::begin_frame(lua, dt)?;
+            runtime::begin_frame(lua, dt, unscaled_dt)?;
             // Messages, joins and leaves of the network, in arrival order (ADR 0008).
             net::dispatch(lua)
         });

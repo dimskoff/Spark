@@ -72,6 +72,7 @@ pub const FAIL_PREFIX: &str = "test failed: ";
 const PRELUDE: &str = r#"
 local t = test
 local arrive, arrived = ...
+local yield = coroutine.yield
 local function fail(msg, level) error("test failed: " .. msg, (level or 1) + 1) end
 local function show(v)
     if type(v) == "string" then return string.format("%q", v) end
@@ -99,19 +100,19 @@ function t.near(actual, expected, eps, msg)
         fail((msg and (msg .. ": ") or "") .. "expected " .. show(expected) .. " +- " .. eps .. ", got " .. show(actual), 2)
     end
 end
-function t.wait(s) return wait(s) end
+function t.wait(s) return yield("test_time", s or 0) end
 function t.frames(n) return wait_frames(n) end
 function t.wait_until(cond, timeout, msg)
-    local ok = wait_until(cond, timeout or 10)
+    local ok = yield("test_until", cond, timeout or 10)
     if not ok then fail("timed out after " .. (timeout or 10) .. " s waiting for " .. tostring(msg or "condition"), 2) end
 end
 function t.wait_event(name, timeout)
-    local r = table.pack(wait_event(name, timeout or 10))
+    local r = table.pack(yield("test_event", name, timeout or 10))
     if r[1] == nil and r.n <= 1 then fail("timed out after " .. (timeout or 10) .. " s waiting for event '" .. name .. "'", 2) end
     return table.unpack(r, 1, r.n)
 end
 function t.tap(key) t.press(key) wait_frames(1) t.release(key) wait_frames(1) end
-function t.hold(key, seconds) t.press(key) wait(seconds or 0.5) t.release(key) wait_frames(1) end
+function t.hold(key, seconds) t.press(key) t.wait(seconds or 0.5) t.release(key) wait_frames(1) end
 function t.click(x, y, button)
     button = button or "left"
     if x then t.mouse(x, y) wait_frames(1) end
@@ -146,7 +147,7 @@ function t.wait_text(s, timeout)
 end
 function t.sync(name, timeout)
     arrive(name)
-    local ok = wait_until(function() return arrived(name) end, timeout or 10)
+    local ok = yield("test_until", function() return arrived(name) end, timeout or 10)
     if not ok then fail("timed out after " .. (timeout or 10) .. " s at test.sync('" .. name .. "'): not every player got there", 2) end
 end
 function t.find(name, timeout)

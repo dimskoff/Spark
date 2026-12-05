@@ -90,7 +90,7 @@ pub fn run(args: &[String]) -> i32 {
             "--ci" => opts.ci = true,
             "--max-time" => match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) => opts.max_time = n,
-                None => return usage("--max-time needs seconds of game time, e.g. --max-time 600".into()),
+                None => return usage("--max-time needs unscaled seconds, e.g. --max-time 600".into()),
             },
             "--seed" => match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) => opts.seed = Some(n),
@@ -145,6 +145,7 @@ A test is a .luau file in tests/. It runs next to the game like a player would:
   test.wait(2) test.frames(10)        let the game run
   test.wait_until(fn, 5, \"door open\") wait for a condition (fails after 5 s)
   test.find(\"door\")                   wait for an object and return it
+  Test waits, input holds and --max-time use unscaled simulation seconds.
   test.expect(cond, msg) test.eq(a, b, msg) test.near(a, b, eps, msg) test.fail(msg)
   test.expect_script_error(\"boom\")   an object script is meant to fail with this text (otherwise a failure fails the test)
   test.snapshot(\"after_door\", { flags = my_flags })   compare the world with tests/snapshots/
@@ -330,7 +331,12 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
         return r;
     }
     if timeout {
-        r.error = Some(problem(format!("the test did not finish within {} s of game time (stuck? raise --max-time)", opts.max_time)));
+        let hint = if runs[at].1.time.scale == 0.0 {
+            "time.scale is 0, so game timers such as wait() and after() are paused"
+        } else {
+            "stuck? raise --max-time"
+        };
+        r.error = Some(problem(format!("the test did not finish within {} unscaled seconds ({hint})", opts.max_time)));
         return r;
     }
     if quit_early && game.test_status() != Some(TaskStatus::Done) {
@@ -806,6 +812,71 @@ test.snapshot("end", { score = score, id = net.id })
         assert!(e.message.contains("timed out after 0.5 s waiting for door to open"), "{e:?}");
         assert!(r.game_seconds < 1.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scenario_waits_use_unscaled_time() {
+        let dir = game(&[
+            ("main.luau", "time.scale = 0\ntimer_fired = false\nafter(0.01, function() timer_fired = true end)"),
+            (
+                "tests/t.luau",
+                r#"
+local start = time.unscaled_elapsed
+test.expect(test.wait(0.05) >= 0.05)
+test.expect(time.unscaled_elapsed - start >= 0.05)
+test.eq(time.elapsed, 0)
+test.eq(timer_fired, false)
+task(function()
+    wait_frames(2)
+    emit("ready", "payload")
+end)
+test.eq(test.wait_event("ready", 0.2), "payload")
+test.wait_until(function() return false end, 0.1, "paused condition")
+"#,
+            ),
+        ]);
+        let mut options = opts();
+        options.max_time = 1.0;
+        let result = run_test(&dir, &dir.join("tests/t.luau"), &options);
+        let _ = std::fs::remove_dir_all(&dir);
+        let error = result.error.unwrap();
+        assert!(error.message.contains("timed out after 0.1 s waiting for paused condition"), "{error:?}");
+        assert!(result.game_seconds < options.max_time);
+    }
+
+    #[test]
+    fn scenario_event_wait_times_out_when_paused() {
+        let dir = game(&[("main.luau", "time.scale = 0"), ("tests/t.luau", "test.wait_event('missing', 0.1)")]);
+        let mut options = opts();
+        options.max_time = 1.0;
+        let result = run_test(&dir, &dir.join("tests/t.luau"), &options);
+        let _ = std::fs::remove_dir_all(&dir);
+        let error = result.error.unwrap();
+        assert!(error.message.contains("timed out after 0.1 s waiting for event 'missing'"), "{error:?}");
+        assert!(result.game_seconds < options.max_time);
+    }
+
+    #[test]
+    fn game_timer_runs_before_scenario_wait_finishes_on_same_frame() {
+        let dir = game(&[
+            ("main.luau", "after(0.05, function() timer_fired = true end)"),
+            ("tests/t.luau", "test.wait(0.05)\ntest.eq(timer_fired, true)"),
+        ]);
+        let result = run_test(&dir, &dir.join("tests/t.luau"), &opts());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.ok, "{:?}", result.error);
+    }
+
+    #[test]
+    fn scenario_limit_explains_paused_game_waits() {
+        let dir = game(&[("main.luau", "time.scale = 0"), ("tests/t.luau", "wait(0.05)")]);
+        let mut options = opts();
+        options.max_time = 0.2;
+        let result = run_test(&dir, &dir.join("tests/t.luau"), &options);
+        let _ = std::fs::remove_dir_all(&dir);
+        let error = result.error.unwrap();
+        assert!(error.message.contains("0.2 unscaled seconds"), "{error:?}");
+        assert!(error.message.contains("time.scale is 0"), "{error:?}");
     }
 
     #[test]

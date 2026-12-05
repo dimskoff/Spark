@@ -1,8 +1,13 @@
-# Status (4 December 2026)
+# Status (5 December 2026)
 
 Version 0.1.0, not released from this state. `main` holds everything up to `3579482` (pull request 2).
 
 ## Current development cycle
+
+Scenario timing (A12) now uses unscaled simulation time for test waits, timeouts and key holds. Four regression
+scenarios cover paused waits and events, game timer ordering, and the message at the scenario time limit.
+On Windows with Rust 1.99.1, the workspace suite passed 828 tests with 7 ignored. Formatting and Clippy passed.
+The debug CLI passed all 11 example checks, all 11 golden comparisons and the end-to-end script.
 
 Follow-up work: package add and remove now roll back ordinary lock-write failures (23 project tests passed).
 Install also rolls back cleanup of undeclared packages if its lock commit fails (23 project tests passed).

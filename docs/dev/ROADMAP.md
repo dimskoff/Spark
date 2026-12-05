@@ -40,7 +40,7 @@ measurement, and the docs no longer say "not supported" about it.
 | colors above 1 (A3), `on_collision` (A5), kinematic velocity (A7), layers (A9) | each is an error or works; a Luau contract test |
 | API tables with did-you-mean (B1), vectors (B2), `.` instead of `:` (B3), better suggestions (B4) | tests with the message texts |
 | Static name check in `spark check` (A2), all compile errors at once (B6), cause on the first line (B5) | a misspelled name behind `input.pressed` is found without luau-lsp |
-| Query before the first step (A6), paused waits (A12) | tests |
+| Query before the first step (A6) | test |
 | Option keys and NaN checked the same way in every binding | one helper, used everywhere; the drift test compares option keys with `spark.d.luau` |
 
 ## 2. Documentation an agent can rely on

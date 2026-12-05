@@ -1083,7 +1083,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.tap(key)` / `test.hold(key, seconds)` | press and release (waits) |
 | `test.mouse(x, y)` / `test.button(name, down)` / `test.click(x?, y?, button?)` | mouse (window pixels) |
 | `test.text(s)` / `test.type(s)` | text input |
-| `test.wait(s)` / `test.frames(n)` | let the game run |
+| `test.wait(s)` / `test.frames(n)` | wait for unscaled seconds or a number of frames |
 | `test.wait_until(fn, timeout?, what?)` | wait for a condition, fail after `timeout` s (default 10) |
 | `test.wait_event(name, timeout?)` | wait for an event, fail on timeout; returns its arguments |
 | `test.find(name, timeout?)` | wait for an object by name (default 5 s) |
@@ -1096,6 +1096,9 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.snapshot(name, state?)` | compare the world (+ `state` table) with `tests/snapshots/<test>.<name>.snap` |
 | `test.player` / `test.players` | this instance's number and how many run the test (1 and 1 unless `-- players: N`) |
 | `test.sync(name, timeout?)` | wait until every player reached `test.sync(name)` (default 10 s) |
+
+Scenario waits, timeouts, key holds and `spark test --max-time` use unscaled simulation seconds.
+They keep advancing at `time.scale = 0`. Game timers such as `wait()` and `after()` follow `time.scale`.
 
 **Multiplayer tests.** `-- players: N` (1 to 16) among the comment lines at the top of a test runs it on N instances of
 the game at once, stepped frame by frame together on one in-process network: `net.host` and `net.join` work by port as over
