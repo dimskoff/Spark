@@ -226,6 +226,10 @@ fn locale(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, RefCell<Locale>>> {
     lua.app_data_ref::<RefCell<Locale>>().ok_or_else(|| rt("locale is not available"))
 }
 
+pub(crate) fn missing_keys(lua: &Lua) -> Vec<String> {
+    locale(lua).map(|l| l.borrow().missing.iter().cloned().collect()).unwrap_or_default()
+}
+
 struct LocaleRef;
 
 impl UserData for LocaleRef {

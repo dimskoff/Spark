@@ -86,6 +86,9 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
+    pub(crate) fn is_managed_thread(&self, thread: *const std::ffi::c_void) -> bool {
+        self.tasks.values().any(|task| task.thread.to_pointer() == thread && task.status.get() == TaskStatus::Running)
+    }
     /// Drops every Lua reference (call before dropping the Lua state).
     pub fn clear(&mut self) {
         self.sched.clear();

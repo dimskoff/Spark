@@ -27,6 +27,8 @@ pub(crate) fn to_body(v: &Value, what: &str) -> LuaResult<Body> {
 
 fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
     let mut body = Body::dynamic();
+    let mut velocity_set = false;
+    let mut angular_velocity_set = false;
     let (mut shape, mut size, mut radius, mut height) = (None::<String>, None, None, None);
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
@@ -47,10 +49,21 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
             "damping" => body.linear_damping = to_num(&v, &w)?,
             "angular_damping" => body.angular_damping = to_num(&v, &w)?,
             "ccd" => body.ccd = to_bool(&v, &w)?,
-            "velocity" => body.velocity = to_vec3(&v, &w)?,
-            "angular_velocity" => body.angular_velocity = to_vec3(&v, &w)?,
+            "velocity" => {
+                velocity_set = true;
+                body.velocity = to_vec3(&v, &w)?;
+            }
+            "angular_velocity" => {
+                angular_velocity_set = true;
+                body.angular_velocity = to_vec3(&v, &w)?;
+            }
             _ => return Err(rt(format!("{what}: unknown key '{k}' (allowed: {BODY_KEYS})"))),
         }
+    }
+    if body.kind == BodyKind::Kinematic && (velocity_set || angular_velocity_set) {
+        return Err(rt(format!(
+            "{what}: kinematic bodies are position-driven and do not accept velocity; move or rotate the object instead"
+        )));
     }
     let r = radius.unwrap_or(0.5);
     let h = height.unwrap_or(1.0);

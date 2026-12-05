@@ -291,6 +291,7 @@ Rules:
 - `every` catches up: if a frame took 0.5 s, `every(0.1)` fires 5 times in that frame.
 - `owner` = an Object: when it is destroyed, the timer is cancelled automatically.
 - `wait*` only work inside `task(fn)` or `start()`. Timer callbacks and event handlers are plain functions: start a `task` there if you need to wait.
+  A coroutine created directly with `coroutine.create` also needs to use `task(fn)` instead.
 - An error in a timer, handler or task stops the script and shows file:line (headless: exit code 1).
 
 ```lua
@@ -823,11 +824,13 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
   children. `hit.object` is the exact mesh hit - walk `obj.parent` up to find your interactive root.
 - `physics.gravity` (vector, read/write), `physics.enabled` (pause simulation)
 - Errors on unknown body types, shapes or keys, and on `impulse`/`velocity` for objects without a body.
+- Kinematic bodies reject writes to `velocity` and `angular_velocity`; change the transform or use `obj:move`. A
+  dynamic body moved by position on consecutive frames warns once: use velocity or forces to let contacts affect motion.
+- Querying an unknown layer is an error that lists the known layers.
 
 ## Navigation (nav)
 
 ```lua
-wait_frames(2)      -- bodies spawned this frame exist in physics only after the next step
 nav.bake({ min = vec3(-30, -1, -30), max = vec3(30, 10, 30), cell = 0.5, radius = 0.4, height = 1.8, layers = "level" })
 nav.go(enemy, player, { speed = 3 })
 ```
@@ -1240,7 +1243,7 @@ The same limits as `scene.save` apply (meshes and textures made by code are erro
 - `locale.load("locales/ru.json")`: one language (the file name); groups nest (`{ "menu": { "play": "..." } }` = `menu.play`), an object
   with `other` holds plural forms
 - `locale.language = "ru"`; a missing text comes from the base language (`pt` for `pt-BR`), then `locale.fallback` (`"en"`), then the key itself
-  (logged once)
+  (logged once and reported as a `spark check` note if the key is reached during the check)
 - `tr("coins", { count = 3 })`: `{count}` in the text is replaced, `count` picks the plural form; `{{` is a brace
 - `locale.languages()`, `locale.has(key)`
 
@@ -1403,7 +1406,8 @@ Unknown fields and writes to read-only ones are errors.
 - `dump_scene()` -> text with every object, position, rotation, bounds (same as `--dump-scene`)
 - `quit()`
 - `restart()` - clears the scene and runs `start()` again at the next frame (like a hot reload; works in shipped builds). Bus and
-  master volumes, effects, pauses and `Font.fallbacks` are as at the first start: apply saved settings in `start()`
+  master volumes, effects, pauses and `Font.fallbacks` are as at the first start: apply saved settings in `start()`.
+  The 11th consecutive restart request stops the script with an error.
 
 ## Example
 

@@ -269,6 +269,9 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
         report.frames += 1;
     }
     report.objects = world.scene.len();
+    for key in game.missing_translations() {
+        report.notes.push(format!("missing translation: {key}"));
+    }
     if let Some(e) = game.error() {
         let main_name = main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         report.errors.push(parse_error(e, &main_name));
@@ -901,6 +904,15 @@ mod tests {
         assert!(r2.notes.iter().any(|n| n.contains("no `spark =")), "{:?}", r2.notes);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn missing_translations_are_reported_as_notes() {
+        let dir = game(&[("main.luau", "function start() tr('missing.menu') tr('missing.menu') end")]);
+        let report = check(&dir, 2);
+        assert!(report.ok(), "{:?}", report.errors);
+        assert_eq!(report.notes.iter().filter(|n| n.contains("missing translation: en/missing.menu")).count(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

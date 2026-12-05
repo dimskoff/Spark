@@ -33,16 +33,16 @@ The execution order and acceptance gates live in [PHASE_0_1.md](PHASE_0_1.md).
 
 ## Silent mistakes (worst: the agent believes `ok: true`)
 
-| # | Input | Result | Fix |
+| # | Input | Previous result | Current behavior |
 |---|---|---|---|
-| A6 | queries in the frame of the spawn (`nav.bake` is right) | nothing found | sync bodies before the first query, or an error that says so |
-| A7 | `velocity` on a kinematic body | ignored | error, or move by it |
-| A8 | position writes on a dynamic body every frame | teleports through walls | one-time warning |
-| A9 | unknown layer name in a query | nothing found | error or warning for a layer no body uses |
-| A10 | `wait()` in a coroutine | lost | error |
-| A11 | `restart()` every frame | ok | error after N restarts without a frame between |
-| A12 | `wait`, `after`, `test.wait` while `time.scale = 0` | never return; a test runs into its 300 s limit | say so in the timeout message; `test.wait` in unscaled time |
-| A13 | `tr` of a missing key | key shown, one log line | list in `check` notes |
+| A6 | queries in the frame of the spawn | nothing found | colliders synchronize before the query |
+| A7 | `velocity` on a kinematic body | position-driven bodies do not use it | error explains how to move the object |
+| A8 | position writes on a dynamic body every frame | teleports through walls | one-time warning for consecutive frames |
+| A9 | unknown layer name in a query | nothing found | error names the known layers |
+| A10 | `wait()` in an unmanaged coroutine | lost | error directs the caller to `task` |
+| A11 | `restart()` every frame | repeatedly reloads | script pauses with an error on the 11th consecutive request |
+| A12 | `wait`, `after`, `test.wait` while `time.scale = 0` | never return; a test runs into its time limit | scenario timers use unscaled time; a timeout says that game timers are paused |
+| A13 | `tr` of a missing key | key shown, one log line | observed missing keys also appear in `spark check` notes |
 
 ## Loud, but not helpful
 

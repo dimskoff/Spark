@@ -121,6 +121,8 @@ pub struct ScriptGame {
     lab: Option<spark_net::NetLab>,
     /// Last `world.time.frame` for which the frame start (timers advance + input events) ran.
     frame_started: u64,
+    last_restart_frame: Option<u64>,
+    consecutive_restarts: u32,
     /// File behind the `save` global (`None` = memory only).
     save_path: Option<PathBuf>,
     application: application::Settings,
@@ -185,6 +187,8 @@ impl ScriptGame {
             network: true,
             lab: None,
             frame_started: 0,
+            last_restart_frame: None,
+            consecutive_restarts: 0,
             save_path: None,
             application: application::Settings::default(),
             asset_memory_limit: None,
@@ -323,6 +327,11 @@ impl ScriptGame {
     pub fn log_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.log_dir = dir;
         self
+    }
+
+    /// Missing translations observed in this run, as `language/key` pairs.
+    pub fn missing_translations(&self) -> Vec<String> {
+        self.lua.as_ref().map(locale::missing_keys).unwrap_or_default()
     }
 
     /// Last script error, if the script is paused because of one.
@@ -647,6 +656,17 @@ impl ScriptGame {
             return;
         }
         if world.take_restart() {
+            if self.last_restart_frame.is_some_and(|last| world.time.frame.saturating_sub(last) <= 1) {
+                self.consecutive_restarts += 1;
+            } else {
+                self.consecutive_restarts = 1;
+            }
+            self.last_restart_frame = Some(world.time.frame);
+            if self.consecutive_restarts > 10 {
+                self.fail("restart() was requested on 11 consecutive frames; check for an unconditional restart loop".into());
+                self.frame_started = world.time.frame;
+                return;
+            }
             // restart() from the script: same as a hot reload, works in shipped builds too
             log::info!("restart requested by the script");
             self.shader_mtimes.clear();

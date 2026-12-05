@@ -10,9 +10,13 @@ use crate::types::Obj;
 /// `wait*` are tiny Luau wrappers around coroutine.yield; the Rust side decides when to resume.
 const PRELUDE: &str = r#"
 local yield, yieldable = coroutine.yield, coroutine.isyieldable
+local managed = __spark_wait_managed
 local function check(name)
     if not yieldable() then
         error(name .. "() only works inside task(fn) or start(); in update() use after()/every() or start a task", 3)
+    end
+    if not managed() then
+        error(name .. "() only works in a Spark task; use task(function() ... end) instead of a raw coroutine", 3)
     end
 end
 function wait(seconds) check("wait") return yield("time", seconds or 0) end
@@ -204,6 +208,13 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set(
+        "__spark_wait_managed",
+        lua.create_function(|lua, ()| {
+            let current = lua.current_thread().to_pointer();
+            Ok(runtime(lua)?.borrow().is_managed_thread(current))
+        })?,
+    )?;
+    g.set(
         "after",
         lua.create_function(|lua, (Num64(s), f, opts): (Num64, Function, Value)| {
             let o = parse_opts(&opts, "after", &["owner"])?;
@@ -278,5 +289,6 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     lua.load(PRELUDE).set_name("=spark").exec()?;
+    g.set("__spark_wait_managed", Value::Nil)?;
     Ok(())
 }

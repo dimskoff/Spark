@@ -114,6 +114,8 @@ struct Entry {
     before: Vec3,
     /// Asleep at the last write-back: nothing to copy.
     slept: bool,
+    last_teleport_frame: Option<u64>,
+    warned_teleport: bool,
 }
 
 /// rapier3d-based physics backend.
@@ -275,6 +277,8 @@ impl RapierBackend {
                 local: None,
                 before: Vec3::ZERO,
                 slept: false,
+                last_teleport_frame: None,
+                warned_teleport: false,
             },
         );
     }
@@ -350,6 +354,17 @@ impl RapierBackend {
                     e.config = config;
                 }
                 let moved = pos.distance(sv(rb.translation())) > EPS || turned(rot, sq(*rb.rotation()));
+                if body.kind == BodyKind::Dynamic && pos.distance(sv(rb.translation())) > EPS {
+                    let frame = world.time.frame;
+                    if !e.warned_teleport && e.last_teleport_frame.is_some_and(|last| frame > last && frame - last == 1) {
+                        log::warn!(
+                            "physics: dynamic object '{}' is being teleported on consecutive frames; use velocity or forces for collision-aware motion",
+                            o.name
+                        );
+                        e.warned_teleport = true;
+                    }
+                    e.last_teleport_frame = Some(frame);
+                }
                 match body.kind {
                     BodyKind::Kinematic => rb.set_next_kinematic_position(pose(pos, rot)),
                     _ if moved => rb.set_position(pose(pos, rot), true),
@@ -751,6 +766,23 @@ fn auto_collider(world: &World, o: &Object, kind: BodyKind, scale: Vec3) -> Coll
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_dynamic_teleports_warn_once() {
+        let mut world = World::new();
+        let id = world.spawn_empty();
+        world.scene[id].body = Some(spark_core::Body::dynamic());
+        let mut physics = RapierBackend::new();
+        physics.sync_bodies(&mut world, true);
+        world.time.frame = 1;
+        world.scene[id].transform.position.x = 2.0;
+        physics.sync_bodies(&mut world, true);
+        assert!(!physics.entries[&id].warned_teleport);
+        world.time.frame = 2;
+        world.scene[id].transform.position.x = 4.0;
+        physics.sync_bodies(&mut world, true);
+        assert!(physics.entries[&id].warned_teleport);
+    }
 
     /// The pose a body had is read back from its world matrix every step: it must not look like somebody moved it.
     #[test]

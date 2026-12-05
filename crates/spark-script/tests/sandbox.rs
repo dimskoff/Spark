@@ -42,6 +42,32 @@ fn must_fail(source: &str) -> String {
 }
 
 #[test]
+fn wait_rejects_raw_coroutines_without_breaking_managed_tasks() {
+    let e = must_fail("local c = coroutine.create(function() wait(1) end)\nlocal ok, err = coroutine.resume(c)\nassert(ok, err)");
+    assert!(e.contains("raw coroutine"), "{e}");
+    assert!(run("function start() wait(0.01) end\ntask(function() wait_frames(1) end)").is_none());
+}
+
+#[test]
+fn kinematic_velocity_is_rejected() {
+    for src in [
+        "local o = group({body = 'kinematic'})\no.velocity = vec3(1, 0, 0)",
+        "local o = group({body = 'kinematic'})\no.angular_velocity = vec3(1, 0, 0)",
+        "group({body = {type = 'kinematic', velocity = vec3(1, 0, 0)}})",
+    ] {
+        let e = must_fail(src);
+        assert!(e.contains("kinematic bodies are position-driven"), "{e}");
+    }
+    assert!(run("local o = group({body = 'dynamic'})\no.velocity = vec3(1, 0, 0)").is_none());
+}
+
+#[test]
+fn repeated_restart_is_reported() {
+    let e = run_files("function update() restart() end", &[], 20).expect("restart loop should fail");
+    assert!(e.contains("consecutive frames"), "{e}");
+}
+
+#[test]
 fn luau_libraries_are_read_only() {
     for src in [
         "math.sin = nil",

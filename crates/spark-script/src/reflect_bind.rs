@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 use mlua::{IntoLua, Lua, UserDataFields, Value};
 use spark_core::material::BlendMode;
 use spark_core::registry::{LuaScope, registry};
-use spark_core::{Body, Color, Light, LightKind, Object, Quat, Vec3};
+use spark_core::{Body, BodyKind, Color, Light, LightKind, Object, Quat, Vec3};
 
 use crate::convert::*;
 use crate::light::{LightRef, set_light_key, with_light};
@@ -210,7 +210,11 @@ const ACCESSORS: &[Accessor] = &[
         stage: |v, c| to_vec3(v, c.what).map(Staged::Vec3),
         set: |o, s, w| {
             if let Staged::Vec3(x) = s {
-                body_of(o, w)?.velocity = x;
+                let body = body_of(o, w)?;
+                if body.kind == BodyKind::Kinematic {
+                    return Err(rt(format!("{w}: kinematic bodies are position-driven; move the object or use a dynamic body")));
+                }
+                body.velocity = x;
             }
             Ok(())
         },
@@ -221,7 +225,11 @@ const ACCESSORS: &[Accessor] = &[
         stage: |v, c| to_vec3(v, c.what).map(Staged::Vec3),
         set: |o, s, w| {
             if let Staged::Vec3(x) = s {
-                body_of(o, w)?.angular_velocity = x;
+                let body = body_of(o, w)?;
+                if body.kind == BodyKind::Kinematic {
+                    return Err(rt(format!("{w}: kinematic bodies are position-driven; rotate the object or use a dynamic body")));
+                }
+                body.angular_velocity = x;
             }
             Ok(())
         },
