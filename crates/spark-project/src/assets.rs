@@ -335,8 +335,42 @@ fn model_uri(path: &str) -> String {
     uri
 }
 
-/// String literals of `text` with their 1-based line (`"..."` and `'...'`; no multi-line strings, escapes skipped).
-fn literals(text: &str, comment: &str) -> Vec<(u32, String)> {
+/// A literal's context can disambiguate strings with spaces, even when their path does not exist yet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiteralContext {
+    Path,
+    Prose,
+    Unknown,
+}
+
+fn literal_context(prefix: &str, suffix: &str, luau: bool) -> LiteralContext {
+    use LiteralContext::*;
+    let prefix = prefix.trim_end();
+    if luau {
+        if let Some(callee) = prefix.strip_suffix('(') {
+            let name = callee.trim_end().rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')).next().unwrap_or("");
+            match name {
+                "print" | "warn" | "error" | "test.step" => return Prose,
+                "spawn" | "require" | "scene.load" | "Texture.load" | "Texture.load_async" | "Model.load" | "Model.load_async"
+                | "Shader.load" | "Font.load" | "Tilemap.load" | "sound.play" | "sound.load" => return Path,
+                _ => {}
+            }
+        }
+        if suffix.trim_start().starts_with("..") || prefix.ends_with("..") {
+            return Prose; // this segment is not a complete path
+        }
+    } else if let Some(key) = prefix.strip_suffix('=') {
+        match key.trim() {
+            "asset" | "path" | "prefab" | "texture" | "shader" | "normal_map" | "orm_map" | "emissive_map" | "cubemap" => return Path,
+            "name" | "title" | "description" => return Prose,
+            _ => {}
+        }
+    }
+    Unknown
+}
+
+/// String literals with their 1-based line (`"..."` and `'...'`; no multi-line strings, escapes skipped).
+fn literals(text: &str, comment: &str) -> Vec<(u32, String, LiteralContext)> {
     // A file the game writes (`scene.save("saved/a.scene")`) does not exist yet: not a reference.
     let writes = |line: &str| line.contains(".save(") || line.contains("write(") || line.contains("snapshot(");
     let mut out = Vec::new();
@@ -362,7 +396,12 @@ fn literals(text: &str, comment: &str) -> Vec<(u32, String)> {
                     j += 1;
                 }
                 if j < c.len() {
-                    out.push((n as u32 + 1, s));
+                    let context = if s.contains(char::is_whitespace) {
+                        literal_context(&c[..i].iter().collect::<String>(), &c[j + 1..].iter().collect::<String>(), comment == "--")
+                    } else {
+                        LiteralContext::Unknown
+                    };
+                    out.push((n as u32 + 1, s, context));
                 }
                 i = j + 1;
             } else {
@@ -424,7 +463,7 @@ pub fn references_with_registry(dir: &Path, assets: &[Entry], registry: Option<&
             Err(_) => continue, // not text
         };
         let comment = if rel.ends_with(".luau") { "--" } else { "#" };
-        for (line, s) in literals(&text, comment) {
+        for (line, s, context) in literals(&text, comment) {
             if rel.ends_with(".luau")
                 && let Some(path) = ids.get(s.as_str())
             {
@@ -445,7 +484,12 @@ pub fn references_with_registry(dir: &Path, assets: &[Entry], registry: Option<&
                 candidates.extend(join(folder, &s));
             }
             let resolved = candidates.iter().find(|c| paths.contains(c.as_str())).cloned();
-            if resolved.is_none() && s.contains(char::is_whitespace) && !s.contains('/') {
+            // Known path arguments and hierarchical literals can name a missing directory with spaces.
+            // In display text, do not treat a status message containing a path as a dependency.
+            if resolved.is_none()
+                && s.contains(char::is_whitespace)
+                && (context == LiteralContext::Prose || context == LiteralContext::Unknown && !s.contains('/'))
+            {
                 continue;
             }
             let suggestion = if resolved.is_some() {
@@ -771,14 +815,8 @@ mod tests {
         assert_eq!(scene, "texture = \"../art/player.png\"\nother = \"./hero2.png\"\n");
         // The registry follows: the same id at the new path, no broken reference left.
         let (next, changes) = reconcile(&Registry::load(&dir).unwrap(), &scan(&dir).unwrap());
-        // The scene is an asset too: its rewritten text is a modification, with its id kept.
-        assert_eq!(
-            changes,
-            vec![
-                Change::Renamed { id: "a0001".into(), from: "assets/hero.png".into(), to: "art/player.png".into() },
-                Change::Modified { id: "a0004".into(), path: "scenes/level.scene".into() },
-            ]
-        );
+        // The command already saved the rename and rewritten scene in the registry.
+        assert!(changes.is_empty(), "{changes:?}");
         assert_eq!(next.id_of("art/player.png"), Some("a0001"));
         let refs = references(&dir, &scan(&dir).unwrap()).unwrap();
         assert!(refs.iter().all(|r| r.resolved.is_some() || r.text == "./hero2.png"), "{refs:?}");
@@ -787,12 +825,22 @@ mod tests {
         let moved = rename(&dir, "models/crate_color.png", "models/tex/crate_color.png", false).unwrap();
         assert_eq!(moved.edits[0].3, "tex/crate_color.png");
 
+        // A second rename keeps the same ID as well, including when the new directories contain spaces.
+        let again = rename(&dir, "art/player.png", "Game Art/hero.png", false).unwrap();
+        assert_eq!(again.id.as_deref(), Some("a0001"));
+        let registry = Registry::load(&dir).unwrap();
+        assert_eq!(registry.id_of("Game Art/hero.png"), Some("a0001"));
+        assert_eq!(registry.id_of("art/player.png"), None);
+        assert!(references(&dir, &scan(&dir).unwrap()).unwrap().iter().any(|r| r.resolved.as_deref() == Some("Game Art/hero.png")));
+
         // Refusals change nothing.
         assert!(rename(&dir, "assets/none.png", "x.png", false).unwrap_err().contains("not an asset"));
-        assert!(rename(&dir, "art/player.png", "main.luau", false).is_err());
-        assert!(rename(&dir, "art/player.png", "art/player.jpg", false).unwrap_err().contains("extension"));
-        assert!(rename(&dir, "art/player.png", "../outside.png", false).is_err());
-        assert!(dir.join("art/player.png").is_file());
+        let current = "Game Art/hero.png";
+        assert!(rename(&dir, current, "main.luau", false).unwrap_err().contains("already exists"));
+        assert!(rename(&dir, current, "Game Art/hero.jpg", false).unwrap_err().contains("extension"));
+        assert!(rename(&dir, current, "../outside.png", false).unwrap_err().contains("inside the game folder"));
+        assert!(dir.join(current).is_file());
+        assert_eq!(Registry::load(&dir).unwrap().id_of(current), Some("a0001"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -840,5 +888,21 @@ mod tests {
         // Comments, URLs and strings with spaces are not references.
         assert!(!refs.iter().any(|r| r.text.contains("gone") || r.text.contains("http") || r.text.contains("not a path")), "{refs:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prose_with_a_path_is_ignored_but_paths_with_spaces_can_be_missing() {
+        let dir = game(&[
+            ("assets/my image.png", b"image"),
+            ("main.luau", b"local message = 'saved to saved/arena.scene' .. suffix\ntest.step('loaded from scenes/arena.scene')\nlocal image = 'assets/my image.png'\nlocal missing = 'Missing Assets/my image.png'\nlocal bare = Texture.load('Missing Image.png')\n"),
+        ]);
+        let refs = references(&dir, &scan(&dir).unwrap()).unwrap();
+        assert!(!refs.iter().any(|r| r.text == "saved to saved/arena.scene"));
+        assert!(refs.iter().any(|r| r.resolved.as_deref() == Some("assets/my image.png")));
+        assert!(!refs.iter().any(|r| r.text == "loaded from scenes/arena.scene"));
+        for path in ["Missing Assets/my image.png", "Missing Image.png"] {
+            assert!(refs.iter().any(|r| r.text == path && r.resolved.is_none()), "{path}: {refs:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
