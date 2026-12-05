@@ -1,4 +1,4 @@
-# Handoff: where the work stands (written for the next agent, 5 December 2026)
+# Handoff: where the work stands (written for the next agent, 6 December 2026)
 
 Branch `overhaul/phase-0-1`. Plan: [PHASE_0_1.md](PHASE_0_1.md) (gates 0-5). Defects: [AUDIT.md](AUDIT.md). Agent trials and the
 list of silent mistakes: [AI_EXPERIENCE.md](AI_EXPERIENCE.md). Benchmark specification: [AGENT_BENCHMARK.md](AGENT_BENCHMARK.md).
@@ -8,6 +8,9 @@ Everything below says what is true now, including what is not finished or not ve
 
 - After the scenario timing fix, the Windows workspace suite passed **828 tests with 7 ignored**. Formatting, Clippy,
   all 11 example checks, all 11 golden comparisons and the end-to-end script passed. See [STATUS.md](STATUS.md).
+- The scoped correctness follow-up passed its [Windows acceptance checks](STATUS.md#correctness-follow-up-completed-on-windows):
+  the `scene` template and `08-scenes`, asset IDs, prefab and editor recovery, legacy package markers, and A6–A13.
+  The full Gate 0 exit criteria remain separate.
 - Still open: Linux, macOS, GitHub CI (billing), fuzzers, minimum Rust version and power-loss durability of package installs.
 - The 20-task agent benchmark was never run. "Good for agents" is not measured.
 
@@ -25,9 +28,15 @@ Done, each with a regression test:
   (`node_ids_follow_undo_and_a_reload_drops_dead_ones` in `crates/spark-editor/src/scene/document.rs`).
   **`obj.id` in Luau is only the slot number and can repeat**; compare objects with `==` (includes the generation). Not changed
   (public API). Consider an ADR for a unique id.
+- Nested prefab reload replaces only affected subtrees. `nested_prefab_reload_rebases_both_stacks_without_reopening_the_scene`
+  covers old handles, persistent IDs and both history stacks. A rejected update leaves the working document and its prefab
+  baseline intact; the runtime's save, snapshot, load, restore and spawn also use accepted versions.
+- Editor recovery: a failed open or reload keeps the current document and the draft. Keeping local changes after a save
+  conflict acknowledges the current disk bytes, even if they are not UTF-8. Later external writes still cause a conflict.
+- Legacy package markers recover when the owning process is confirmed gone. Installation still refuses markers
+  whose owner is alive or cannot be verified. The 33 Windows project tests include recovery after process termination.
 
-Open: Linux/macOS, CI billing, package power-loss durability, legacy stale package markers, prefab reload stale-handle test at
-document level; NET-03 stays open in AUDIT.md until Linux/macOS.
+Open: Linux/macOS, CI billing and package power-loss durability; NET-03 stays open in AUDIT.md until Linux/macOS.
 
 ### Gate 1 (agent observability): engine work done; benchmark not run
 
@@ -49,11 +58,13 @@ Scenario timing (A12): test waits, timeouts and key holds use unscaled simulatio
 game timers if a scenario reaches `--max-time` at `time.scale = 0`.
 Physics queries (A6) synchronize colliders before reading. The Luau physics contract covers spawning before the
 first step, moving a static body and destroying it in the same frame.
+The rest of A6–A13 covers kinematic velocity, repeated dynamic teleports, unknown layers, waits outside Spark tasks,
+restart loops and missing translation notes. See [AI_EXPERIENCE.md](AI_EXPERIENCE.md) for the individual contracts.
 
 The MCP guide can list and read sections. `spark_diff` compares PNGs; `spark_migrate` checks formats and can
 apply migrations. API search covers the five gameplay queries named in C3.
 
-Open: profile by Luau function, recording a session into a test, descriptions for ~400 API entries and the remaining silent mistakes.
+Open: profile by Luau function, recording a session into a test, descriptions for ~400 API entries and silent mistakes outside A6–A13.
 
 ### Gate 2 (resources and application-grade UI)
 

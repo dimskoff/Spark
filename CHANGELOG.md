@@ -7,6 +7,13 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- The scene editor reloads nested prefabs without reopening the document. Surviving nodes keep their IDs, old runtime handles are rejected, and undo and redo use the new prefab baseline.
+- The scene editor reloads textures, cubemaps, shaders and compatible models without reopening the document. An invalid update leaves the previous asset in use.
+- A failed scene reload or switch keeps the unsaved document and its recovery draft. Save conflicts compare bytes, including invalid UTF-8.
+- Luau rejects kinematic velocity and unmanaged coroutine waits and stops consecutive restart loops. Repeated dynamic-body teleports emit a warning, and `spark check` reports missing translations as notes.
+- Asset checks distinguish status text in the `scene` template and `08-scenes` example from file references, including missing paths with spaces. Repeated asset renames keep the registered ID.
+- Prefab reload replaces the affected instances as one transaction. After rejection, runtime saves, snapshots, loads and spawns keep using the accepted versions.
+- Package operations recover legacy markers when the owning process is confirmed gone and flush staged package data and lock backups before commit. Power-loss behavior remains unverified.
 - Added a content-checked offline import cache for texture mip chains, optional BC3, and glTF geometry, animation, tangent frames and LODs. Both synchronous and background loads use it. Exports use deterministic archive metadata.
 - Added retained widget trees, anchors, rich labels, multiline input, bidirectional text shaping, primary-touch pointer input and an AccessKit tree in the desktop runner.
 - The worker pool now runs bounded isolated Luau computations, HTTPS requests to manifest-approved hosts, private text storage and native text file dialogs. Added per-asset CPU budgets and GPU payload reporting.

@@ -4,6 +4,27 @@ Version 0.1.0, not released from this state. `main` holds everything up to `3579
 
 ## Current development cycle
 
+### Correctness follow-up: completed on Windows
+
+- `spark check` distinguishes status text from asset paths, including paths that contain spaces. The template suite
+  covers `scene`; a direct check of `examples/08-scenes` ran 60 frames with eight objects. A second rename preserves
+  the original registered asset ID.
+- Nested prefab reload is all-or-nothing. Surviving nodes retain their `NodeId`, replaced objects reject old
+  `ObjectId` handles, and untouched objects keep theirs. Undo and redo, including deleted instances that can be
+  restored, use the accepted prefab versions. An incompatible reload keeps the prior world and both history stacks.
+- Texture, cubemap, shader and compatible model changes are applied in place. A failed scene load or switch keeps
+  the working document and its recovery draft; save conflicts use raw bytes, including invalid UTF-8.
+- The [A6–A13 contracts](AI_EXPERIENCE.md#silent-mistakes-worst-the-agent-believes-ok-true) cover immediate physics
+  queries, kinematic velocity, repeated teleports, invalid layers, unmanaged coroutine waits, restart loops, paused
+  scenario timing and missing translation notes.
+- Package recovery can remove legacy markers from confirmed dead processes and resume interrupted cleanup. This
+  was tested after process termination, without cutting power.
+
+Acceptance: 33 project, 80 scene (including one doctest), 161 Luau, 85 CLI, 243 core, 101 editor and 12 physics
+tests passed. Four benchmarks were ignored. This was a grouped Windows run of the affected crates, not a new
+workspace-wide run. The scoped follow-up is complete; Linux, macOS and CI verification for Gate 0 and package
+durability after power loss remain open.
+
 ### Gate 2 reference runs on Windows
 
 The [task board](../../examples/desktop-task-board) uses a virtual list of 5,000 rows, a two-pane or stacked layout,
@@ -42,9 +63,10 @@ Install also rolls back cleanup of undeclared packages if its lock commit fails 
 Follow-up validation rejects malformed lock entries and protects retained transaction backups; UDP validates fragment
 sizes and counts. Windows verification: 24 project and 20 network tests passed.
 Package transactions journal planned replacements and restore the pre-transaction files after interruption.
-An OS file lock detects termination and permits recovery of journaled transactions and marked preparation directories.
-Legacy or incompletely written markers still require manual verification. Windows: 26 project tests passed, including
-recovery after killing a child process. Power-loss durability is not yet verified.
+An OS file lock permits recovery of journaled transactions and marked preparation directories after termination.
+In `80953de`, legacy markers became recoverable when their owner can be confirmed dead; an unknown owner still
+blocks the operation. Windows: 33 project tests passed, including recovery after killing a child process. That test
+does not establish durability after a power loss.
 Windows follow-up: 20 network, 26 project and 35 script unit tests passed, plus 13 network integration tests and 93
 editor tests. Editor coverage includes an unreadable external scene; network coverage includes closing and rejoining,
 remote ownership and transfer to the host.
@@ -58,7 +80,7 @@ build and MCP scenarios. An ignored `examples/showcase/screenshots` directory wa
 GitHub CI run 18 on main failed before any Linux job steps were reported; the job log was unavailable. WSL is not
 installed on this Windows machine, so the Linux and macOS verification gates remain open.
 Protocol 4 replication ordering passed 35 script unit tests and 10 network integration tests before the
-owner-state chunking follow-up. NET-03 and crash recovery remain open in AUDIT.
+owner-state chunking follow-up. NET-03 and unverified power-loss durability remain in AUDIT.
 
 See [PHASE_0_1.md](PHASE_0_1.md) for the engineering gates and [AUDIT.md](AUDIT.md) for open defects.
 Gate 0 is in progress. CORE-01 (stale object identity after restart) reproduced with a Rust probe and a failing

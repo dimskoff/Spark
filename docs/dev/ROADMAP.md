@@ -8,9 +8,9 @@ The first audit (December 2026, [AUDIT.md](AUDIT.md)) is closed: every finding f
 
 Current execution order: [PHASE_0_1.md](PHASE_0_1.md).
 
-Gate 0 follow-up: finish replication ordering acceptance, including owner-state chunking and reconnect,
-and finish crash recovery for package transactions. Journaled rollback and process-kill recovery passed on Windows;
-legacy marker handling and power-loss durability remain open.
+Gate 0 follow-up: check replication ordering, including owner-state chunking and reconnect, on Linux and macOS.
+Journaled rollback and recovery of legacy package markers passed on Windows after process termination.
+Physical power-loss durability remains unverified.
 
 ## H. Finish what is only a first version
 
@@ -21,7 +21,6 @@ measurement, and the docs no longer say "not supported" about it.
 |---|---|---|
 | **Editor** | an MVP: hierarchy, gizmos, inspector, undo, prefabs, drafts, live link | the scenario of `crates/spark-editor/README.md` covers models, particles, audio, joints, animation machines, nav, render settings; asset and model pickers, animation and particle preview, project settings form, command palette, Luau completion from `api.json`; split `workspace/mod.rs`, `document.rs`, `inspector.rs` |
 | **Scene components** | particles, audio sources, joints, animation machines, nav settings, render settings and post effects exist only in Luau | each is a component: saved, undoable, in the inspector and the live link |
-| **Prefabs** | nested prefabs and v1 migration implemented (format v2) | integration tests with live reload, undo, failed loads and nested overrides |
 | **Meshes in the registry** | read-only (runtime handles) | mesh recipes (C-11): a mesh in a scene is data, editable and saved |
 | **Animation** | CPU skinning | GPU skinning and morph targets: 100 characters at 60 FPS (with rendering step 1) |
 | **Navigation** | a grid | a navigation mesh (Recast-style bake from the level), links, areas with costs, crowd avoidance; the grid stays for 2D |
@@ -37,7 +36,7 @@ measurement, and the docs no longer say "not supported" about it.
 
 | Step | Done when |
 |---|---|
-| colors above 1 (A3), `on_collision` (A5), kinematic velocity (A7), layers (A9) | each is an error or works; a Luau contract test |
+| colors above 1 (A3), `on_collision` (A5) | each is an error or works; a Luau contract test |
 | API tables with did-you-mean (B1), vectors (B2), `.` instead of `:` (B3), better suggestions (B4) | tests with the message texts |
 | Static name check in `spark check` (A2), all compile errors at once (B6), cause on the first line (B5) | a misspelled name behind `input.pressed` is found without luau-lsp |
 | Option keys and NaN checked the same way in every binding | one helper, used everywhere; the drift test compares option keys with `spark.d.luau` |
