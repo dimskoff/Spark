@@ -6477,6 +6477,19 @@
       "doc": ""
     },
     {
+      "name": "asset",
+      "generics": "",
+      "params": [
+        {
+          "name": "id",
+          "ty": "string",
+          "optional": false
+        }
+      ],
+      "ret": "string",
+      "doc": "The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset(\"a0001\"))`.\nRenaming the file keeps the id, so the game does not break. Raises an error for an unknown id."
+    },
+    {
       "name": "sun",
       "generics": "",
       "params": [

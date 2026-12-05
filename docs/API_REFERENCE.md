@@ -95,6 +95,14 @@ destroy(obj: Object)
 dump_scene() -> string
 ```
 
+### `asset`
+
+```luau
+asset(id: string) -> string
+```
+
+The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset("a0001"))`. Renaming the file keeps the id, so the game does not break. Raises an error for an unknown id.
+
 ### `sun`
 
 ```luau

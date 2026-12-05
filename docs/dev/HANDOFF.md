@@ -66,7 +66,7 @@ Done:
 - `spark check` reports a missing asset as `SPK-1103` (scenes and prefabs are skipped there: `check_scenes` has them).
 
 Open in Gate 2 (in the order I would do them):
-1. Wire the registry into the engine: load by asset id (`asset("a0001")`) with the path as fallback; the editor shows ids and
+1. Wire the registry into the engine further. DONE: Luau `asset("a0001")` returns the path (loaders still take paths: `Texture.load(asset(...))`). OPEN: loaders that accept an id directly, the editor shows ids and
    renames files through `assets::rename` (the CLI `spark assets --rename OLD NEW` already moves a file and rewrites
    references; the editor does not use it yet).
 2. Async loading with progress and cancellation (`Model.load`, `Texture.load` are synchronous today); memory accounting

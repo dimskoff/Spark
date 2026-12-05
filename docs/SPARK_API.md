@@ -1122,6 +1122,14 @@ file; later runs print what changed, e.g. `~ obj "guard_2": pos (0.00, 0.00, 4.0
 Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:line: message` and `at step: ...`;
 `--json`: `{"ok":false,"passed":1,"failed":1,"tests":[{"test":"tests/b.luau","ok":false,"error":{"file","line","message"},"step":"...","diffs":[{"snapshot","changes":[...]}]}]}`.
 
+## Assets and their ids
+
+`spark assets` lists the files of a game (textures, models, shaders, sounds, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
+(`a0001`) in `spark.assets.toml`; `spark assets --update` writes it, `spark assets --rename OLD NEW` moves a file and rewrites every
+ reference, `spark check` reports a string that names a missing asset (`SPK-1103`). In a script `asset("a0001")` returns the current path of
+ that id, so `Texture.load(asset("a0001"))` keeps working after the file is renamed or moved. An unknown id is an error with the closest
+ id. The registry file is packed into builds like any other game file.
+
 ## Saving
 
 Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (Windows),

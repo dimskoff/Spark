@@ -705,6 +705,9 @@ declare function find_all(name: string): { Object }
 declare function find_all_tagged(tag: string): { Object }
 declare function destroy(obj: Object): ()
 declare function dump_scene(): string
+-- The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset("a0001"))`.
+-- Renaming the file keeps the id, so the game does not break. Raises an error for an unknown id.
+declare function asset(id: string): string
 
 -- Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn("prefabs/door.prefab", props)` makes
 -- an instance of a prefab: the second argument is the props table.

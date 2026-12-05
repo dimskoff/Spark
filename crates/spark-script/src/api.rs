@@ -13,6 +13,9 @@ use spark_core::{
 use crate::convert::*;
 use crate::types::*;
 
+/// The asset registry of a game (see spark assets).
+const ASSET_REGISTRY: &str = "spark.assets.toml";
+
 /// Primitive meshes are created once per unique parameter set.
 struct MeshCache(RefCell<HashMap<String, MeshId>>);
 
@@ -662,6 +665,37 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     g.set("dump_scene", lua.create_function(|lua, ()| with(lua, |w| Ok(w.scene.dump())))?)?;
+    // The path of an asset by its stable id in spark.assets.toml: renaming the file does not break the game.
+    g.set(
+        "asset",
+        lua.create_function(|lua, id: String| {
+            let text = with(lua, |w| {
+                let full = w.assets.resolve(ASSET_REGISTRY).map_err(|e| rt(format!("asset: {e}")))?;
+                spark_core::vfs::read_string(&full)
+                    .map_err(|_| rt(format!("asset(\"{id}\"): this game has no {ASSET_REGISTRY} (create it with `spark assets --update`)")))
+            })?;
+            let (mut ids, mut found) = (Vec::new(), None);
+            let mut current: Option<&str> = None;
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(v) = line.strip_prefix("id = \"").and_then(|v| v.strip_suffix('"')) {
+                    ids.push(v);
+                    current = Some(v);
+                } else if let (Some(v), Some(c)) = (line.strip_prefix("path = \"").and_then(|v| v.strip_suffix('"')), current)
+                    && c == id
+                {
+                    found = Some(v.replace("\\\"", "\"").replace("\\\\", "\\"));
+                }
+            }
+            found.ok_or_else(|| {
+                let near =
+                    spark_core::names::closest(&id, ids.iter().copied()).map(|n| format!(" (did you mean '{n}'?)")).unwrap_or_default();
+                rt(format!(
+                    "asset(\"{id}\"): no asset with this id in {ASSET_REGISTRY}{near}; ids look like \"a0001\" (spark assets lists them)"
+                ))
+            })
+        })?,
+    )?;
     g.set(
         "quit",
         lua.create_function(|lua, ()| {
