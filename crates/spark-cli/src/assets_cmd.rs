@@ -8,11 +8,12 @@ use spark_project::assets::{self, Change, Reference, Registry};
 
 use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, print_json, take_flag};
 
-const USAGE: &str = "usage: spark assets [path/to/game] [--update] [--check] [--json]\n  \
+const USAGE: &str = "usage: spark assets [path/to/game] [--update] [--check] [--json]\n       spark assets [path/to/game] --rename OLD NEW [--dry-run] [--json]\n  \
      Lists the assets of a game (textures, models, shaders, sounds, fonts, scenes, prefabs) with stable ids and SHA-256,\n  \
      who refers to each one, unused assets and broken references (with the file that was probably meant).\n  \
      --update  write spark.assets.toml: new files get ids, renamed and edited files keep theirs\n  \
-     --check   also fail when spark.assets.toml is out of date (for CI)";
+     --check   also fail when spark.assets.toml is out of date (for CI)\n  \
+     --rename  move an asset and rewrite every reference to it (the id stays); --dry-run only lists the edits";
 
 /// The facts of one run, shared by the text and JSON output.
 pub struct Report {
@@ -91,6 +92,43 @@ pub fn analyze(dir: &Path) -> Result<Report, String> {
     Ok(Report { registry, changes, refs })
 }
 
+/// `--rename OLD NEW`: moves the asset, rewrites the references, keeps the id in `spark.assets.toml`.
+fn rename(dir: PathBuf, from: &str, to: &str, dry_run: bool, json: bool) -> i32 {
+    let fail = |e: String| {
+        if json {
+            print_json(&crate::util::json_error("assets", &e));
+        }
+        eprintln!("spark assets: {e}");
+        EXIT_FAILED
+    };
+    let done = match assets::rename(&dir, from, to, dry_run) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    // The registry follows the move (a game without one stays without).
+    if !dry_run && dir.join(assets::REGISTRY_FILE).is_file() {
+        let saved = Registry::load(&dir).and_then(|old| {
+            let scan = assets::scan(&dir)?;
+            assets::reconcile(&old, &scan).0.save(&dir)
+        });
+        if let Err(e) = saved {
+            return fail(e);
+        }
+    }
+    if json {
+        let edits: Vec<Value> =
+            done.edits.iter().map(|(file, line, old, new)| json!({ "file": file, "line": line, "old": old, "new": new })).collect();
+        print_json(&json!({ "command": "assets", "ok": true, "dry_run": dry_run, "id": done.id, "from": from, "to": to, "edits": edits }));
+    } else {
+        let verb = if dry_run { "would rewrite" } else { "rewrote" };
+        println!("spark assets: {from} -> {to}{}", done.id.map(|i| format!(" ({i})")).unwrap_or_default());
+        for (file, line, old, new) in &done.edits {
+            println!("  {verb} {file}:{line}: '{old}' -> '{new}'");
+        }
+    }
+    EXIT_OK
+}
+
 pub fn run(mut args: Vec<String>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
@@ -99,6 +137,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let json = take_flag(&mut args, "--json");
     let update = take_flag(&mut args, "--update");
     let check = take_flag(&mut args, "--check");
+    let dry_run = take_flag(&mut args, "--dry-run");
     let usage = |msg: String| {
         if json {
             print_json(&crate::util::json_error("assets", &msg));
@@ -106,6 +145,20 @@ pub fn run(mut args: Vec<String>) -> i32 {
         eprintln!("spark assets: {msg}\n{USAGE}");
         EXIT_USAGE
     };
+    if let Some(at) = args.iter().position(|a| a == "--rename") {
+        if args.len() < at + 3 {
+            return usage("--rename needs two paths: --rename OLD NEW".into());
+        }
+        let (from, to): (String, String) = (args[at + 1].clone(), args[at + 2].clone());
+        args.drain(at..at + 3);
+        if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
+            return usage(format!("unknown option '{a}'"));
+        }
+        return rename(PathBuf::from(args.first().map(String::as_str).unwrap_or(".")), &from, &to, dry_run, json);
+    }
+    if dry_run {
+        return usage("--dry-run belongs to --rename".into());
+    }
     if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
         return usage(format!("unknown option '{a}'"));
     }
@@ -188,7 +241,7 @@ mod tests {
         assert_eq!(broken.len(), 1);
         assert_eq!(broken[0].suggestion.as_deref(), Some("assets/player.png"));
         assert_eq!(run(vec![d.clone()]), EXIT_FAILED);
-        assert_eq!(run(vec![d, "--bogus".into()]), EXIT_USAGE);
+        // --rename fixes the reference the move broke and keeps the id.\n        std::fs::rename(dir.join("assets/player.png"), dir.join("assets/hero.png")).unwrap();\n        assert_eq!(run(vec![d.clone(), "--rename".into(), "assets/hero.png".into(), "assets/knight.png".into(), "--dry-run".into()]), EXIT_OK);\n        assert!(dir.join("assets/hero.png").is_file());\n        assert_eq!(run(vec![d.clone(), "--rename".into(), "assets/hero.png".into(), "assets/knight.png".into()]), EXIT_OK);\n        assert!(std::fs::read_to_string(dir.join("main.luau")).unwrap().contains("assets/knight.png"));\n        assert_eq!(run(vec![d.clone(), "--check".into()]), EXIT_OK, "the registry followed the rename");\n        assert_eq!(analyze(&dir).unwrap().registry.id_of("assets/knight.png"), Some("a0001"));\n        assert_eq!(run(vec![d.clone(), "--rename".into(), "assets/knight.png".into()]), EXIT_USAGE);\n        assert_eq!(run(vec![d, "--bogus".into()]), EXIT_USAGE);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,6 +7,7 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- `spark assets --rename OLD NEW [--dry-run]` moves an asset and rewrites every reference to it (`./x`, `../x` and game-relative styles are kept), keeps the asset's id and refuses a wrong extension, an existing target or a path outside the game. Also MCP `spark_assets` (`rename_from`, `rename_to`, `dry_run`).
 - `spark assets`: asset registry with stable ids (`spark.assets.toml`), SHA-256, renames and edits tracked, who uses what, unused assets and broken references with suggestions. `spark check` reports missing assets as `SPK-1103`. MCP: `spark_assets`, `spark_bench`.
 - `spark inspect` also reports `time`, the named UI widgets, `physics` (recent collisions) and `resources`. `spark check --json` errors carry `actual`, `expected` and `suggestions`.
 - Docs: `docs/dev/HANDOFF.md` (state for the next agent), `docs/dev/AGENT_BENCHMARK.md` (the 20-task benchmark, not run).

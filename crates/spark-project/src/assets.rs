@@ -376,6 +376,112 @@ fn suggest(text: &str, assets: &[Entry]) -> Option<String> {
     assets.iter().find(|e| name(&e.path) == near).map(|e| e.path.clone())
 }
 
+/// What [`rename`] did (or, with `dry_run`, would do): the source files whose references were rewritten.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Renamed {
+    /// The id the asset keeps.
+    pub id: Option<String>,
+    /// `(file, line, old text, new text)` of every rewritten reference.
+    pub edits: Vec<(String, u32, String, String)>,
+}
+
+/// `to` written relative to `folder` (`./x.png`, `../a/x.png`).
+fn relative(folder: &str, to: &str) -> String {
+    let from: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+    let target: Vec<&str> = to.split('/').collect();
+    let common = from.iter().zip(&target).take_while(|(a, b)| a == b).count().min(target.len().saturating_sub(1));
+    let ups = from.len() - common;
+    let mut parts: Vec<&str> = if ups == 0 { vec!["."] } else { vec![".."; ups] };
+    parts.extend(&target[common..]);
+    parts.join("/")
+}
+
+/// Moves the asset `from` to `to` (both relative to the game folder) and rewrites every reference to it, keeping the
+/// style of each (`./x`, `../x`, game-relative). The registry keeps the asset's id when it is saved afterwards.
+/// Nothing is changed when anything fails; `dry_run` only reports.
+pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed, String> {
+    let norm = |p: &str| join("", &p.replace('\\', "/"));
+    let (from, to) = (norm(from).ok_or("the old path leaves the game folder")?, norm(to).ok_or("the new path leaves the game folder")?);
+    let assets = scan(dir)?;
+    if !assets.iter().any(|e| e.path == from) {
+        return Err(format!("'{from}' is not an asset of this game (spark assets lists them)"));
+    }
+    if to.is_empty() || Path::new(&to).is_absolute() || to.split('/').any(|p| p == "..") {
+        return Err(format!("'{to}' is not a path inside the game folder"));
+    }
+    if dir.join(&to).exists() {
+        return Err(format!("'{to}' already exists"));
+    }
+    let ext = |p: &str| p.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    if ext(&from) != ext(&to) {
+        return Err(format!(
+            "the new path must keep the extension '.{}' (it decides how the file is loaded)",
+            ext(&from).unwrap_or_default()
+        ));
+    }
+    let refs = references(dir, &assets)?;
+    let mut edits = Vec::new();
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    for r in refs.iter().filter(|r| r.resolved.as_deref() == Some(from.as_str())) {
+        let folder = r.from.rsplit_once('/').map_or("", |(f, _)| f);
+        let new = if r.text.starts_with("./") || r.text.starts_with("../") {
+            relative(folder, &to)
+        } else if join("", &r.text).as_deref() == Some(from.as_str()) {
+            to.clone()
+        } else {
+            // A plain name next to the file (glTF images): keep it plain when the new place is in that folder too.
+            match to.strip_prefix(&format!("{folder}/")) {
+                Some(rest) if !folder.is_empty() => rest.to_string(),
+                _ => to.clone(),
+            }
+        };
+        let text = match files.get(&r.from) {
+            Some(t) => t.clone(),
+            None => std::fs::read_to_string(dir.join(&r.from)).map_err(|e| format!("cannot read '{}': {e}", r.from))?,
+        };
+        let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+        let line = lines.get_mut(r.line as usize - 1).ok_or_else(|| format!("{}:{}: the file changed while renaming", r.from, r.line))?;
+        let quoted =
+            ['"', '\''].iter().map(|q| (format!("{q}{}{q}", r.text), format!("{q}{new}{q}"))).find(|(old, _)| line.contains(old.as_str()));
+        let Some((old, new_quoted)) = quoted else {
+            return Err(format!(
+                "{}:{}: cannot rewrite '{}' (written with an escape?); fix it by hand and run again",
+                r.from, r.line, r.text
+            ));
+        };
+        *line = line.replacen(&old, &new_quoted, 1);
+        files.insert(r.from.clone(), lines.join("\n"));
+        edits.push((r.from.clone(), r.line, r.text.clone(), new));
+    }
+    let id = Registry::load(dir).ok().and_then(|reg| reg.id_of(&from).map(str::to_string));
+    if dry_run {
+        return Ok(Renamed { id, edits });
+    }
+    // Move first (the likeliest failure), then write the sources; undo the move if a write fails.
+    let (old_full, new_full) = (dir.join(&from), dir.join(&to));
+    if let Some(parent) = new_full.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
+    }
+    std::fs::rename(&old_full, &new_full).map_err(|e| format!("cannot move '{from}' to '{to}': {e}"))?;
+    let mut written: Vec<(&String, String)> = Vec::new();
+    for (file, text) in &files {
+        let full = dir.join(file);
+        let before = std::fs::read_to_string(&full).unwrap_or_default();
+        let tmp = dir.join(format!("{file}.spark-rename"));
+        let result = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &full));
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&tmp);
+            for (f, old) in &written {
+                let _ = std::fs::write(dir.join(f), old);
+            }
+            let _ = std::fs::rename(&new_full, &old_full);
+            return Err(format!("cannot write '{file}': {e}; nothing was changed"));
+        }
+        written.push((file, before));
+    }
+    Ok(Renamed { id, edits })
+}
+
 fn walk_sources(root: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(read) = std::fs::read_dir(dir) else { return };
     for e in read.flatten() {
@@ -466,6 +572,64 @@ mod tests {
         assert_eq!(next.id_of("d.png"), Some("a0004"), "a removed id is not reused");
         assert_eq!(next.next_id, 5);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_moves_the_file_and_rewrites_every_style_of_reference() {
+        let dir = game(&[
+            ("assets/hero.png", b"hero"),
+            ("models/crate.gltf", br#"{"images":[{"uri":"crate_color.png"}]}"#),
+            ("models/crate_color.png", b"color"),
+            ("main.luau", b"local a = sprite('assets/hero.png')\nlocal b = \"assets/hero.png\" -- twice\n"),
+            ("scenes/level.scene", b"texture = \"../assets/hero.png\"\nother = \"./hero2.png\"\n"),
+        ]);
+        let (reg, _) = reconcile(&Registry::default(), &scan(&dir).unwrap());
+        reg.save(&dir).unwrap();
+
+        let planned = rename(&dir, "assets/hero.png", "art/player.png", true).unwrap();
+        assert_eq!(planned.edits.len(), 3, "{planned:?}");
+        assert!(dir.join("assets/hero.png").is_file(), "a dry run changes nothing");
+
+        let done = rename(&dir, "assets/hero.png", "art/player.png", false).unwrap();
+        assert_eq!(done.id.as_deref(), Some("a0001"));
+        assert!(!dir.join("assets/hero.png").exists() && dir.join("art/player.png").is_file());
+        let main = std::fs::read_to_string(dir.join("main.luau")).unwrap();
+        assert_eq!(main, "local a = sprite('art/player.png')\nlocal b = \"art/player.png\" -- twice\n");
+        let scene = std::fs::read_to_string(dir.join("scenes/level.scene")).unwrap();
+        assert_eq!(scene, "texture = \"../art/player.png\"\nother = \"./hero2.png\"\n");
+        // The registry follows: the same id at the new path, no broken reference left.
+        let (next, changes) = reconcile(&Registry::load(&dir).unwrap(), &scan(&dir).unwrap());
+        // The scene is an asset too: its rewritten text is a modification, with its id kept.
+        assert_eq!(
+            changes,
+            vec![
+                Change::Renamed { id: "a0001".into(), from: "assets/hero.png".into(), to: "art/player.png".into() },
+                Change::Modified { id: "a0004".into(), path: "scenes/level.scene".into() },
+            ]
+        );
+        assert_eq!(next.id_of("art/player.png"), Some("a0001"));
+        let refs = references(&dir, &scan(&dir).unwrap()).unwrap();
+        assert!(refs.iter().all(|r| r.resolved.is_some() || r.text == "./hero2.png"), "{refs:?}");
+
+        // A file next to a glTF stays a plain name when it moves within the folder.
+        let moved = rename(&dir, "models/crate_color.png", "models/tex/crate_color.png", false).unwrap();
+        assert_eq!(moved.edits[0].3, "tex/crate_color.png");
+
+        // Refusals change nothing.
+        assert!(rename(&dir, "assets/none.png", "x.png", false).unwrap_err().contains("not an asset"));
+        assert!(rename(&dir, "art/player.png", "main.luau", false).is_err());
+        assert!(rename(&dir, "art/player.png", "art/player.jpg", false).unwrap_err().contains("extension"));
+        assert!(rename(&dir, "art/player.png", "../outside.png", false).is_err());
+        assert!(dir.join("art/player.png").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_paths_climb_out_of_the_folder() {
+        assert_eq!(relative("scenes", "art/player.png"), "../art/player.png");
+        assert_eq!(relative("scenes", "scenes/a/x.png"), "./a/x.png");
+        assert_eq!(relative("", "x.png"), "./x.png");
+        assert_eq!(relative("a/b", "a/c/x.png"), "../c/x.png");
     }
 
     #[test]

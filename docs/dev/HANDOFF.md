@@ -66,8 +66,9 @@ Done:
 - `spark check` reports a missing asset as `SPK-1103` (scenes and prefabs are skipped there: `check_scenes` has them).
 
 Open in Gate 2 (in the order I would do them):
-1. Wire the registry into the engine: load by asset id (`asset("a0001")`) with the path as fallback; editor shows ids and
-   renames files through the registry (rewrite references on rename: `spark assets --rename OLD NEW`).
+1. Wire the registry into the engine: load by asset id (`asset("a0001")`) with the path as fallback; the editor shows ids and
+   renames files through `assets::rename` (the CLI `spark assets --rename OLD NEW` already moves a file and rewrites
+   references; the editor does not use it yet).
 2. Async loading with progress and cancellation (`Model.load`, `Texture.load` are synchronous today); memory accounting
    per asset (`World::inspect_json` only counts).
 3. Import processing: texture compression and mips (mips are built on the GPU at load now), mesh tangents/LODs,

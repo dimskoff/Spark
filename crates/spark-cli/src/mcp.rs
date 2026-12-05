@@ -75,8 +75,8 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_assets",
-            "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). update=true writes spark.assets.toml.",
-            json!({ "path": path_prop(), "update": { "type": "boolean" } }),
+            "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). update=true writes spark.assets.toml; rename_from + rename_to move an asset and rewrite every reference (dry_run=true only lists the edits).",
+            json!({ "path": path_prop(), "update": { "type": "boolean" }, "rename_from": { "type": "string" }, "rename_to": { "type": "string" }, "dry_run": { "type": "boolean" } }),
             &["path"],
         ),
         tool(
@@ -250,6 +250,15 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             let mut args = vec![s("assets"), path(true)?.unwrap_or_default(), s("--json")];
             if a.get("update").and_then(Value::as_bool) == Some(true) {
                 args.push(s("--update"));
+            }
+            if let (Some(from), Some(to)) = (str_arg(a, "rename_from"), str_arg(a, "rename_to")) {
+                if from.starts_with('-') || to.starts_with('-') {
+                    return Err("paths must not start with '-'".into());
+                }
+                args.extend([s("--rename"), from.to_string(), to.to_string()]);
+                if a.get("dry_run").and_then(Value::as_bool) == Some(true) {
+                    args.push(s("--dry-run"));
+                }
             }
             from_child(&args)
         }
