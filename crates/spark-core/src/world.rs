@@ -320,6 +320,17 @@ impl World {
 mod tests {
     use super::*;
 
+    #[test]
+    fn object_handles_do_not_alias_between_worlds() {
+        let mut first = World::new();
+        let old = first.spawn_empty();
+        let mut second = World::new();
+        let new = second.spawn_empty();
+        assert_ne!(old, new);
+        assert!(second.scene.get(old).is_none());
+        assert!(first.scene.get(new).is_none());
+    }
+
     /// `spark inspect` reads time, widgets, physics and resources next to the scene, as valid JSON.
     #[test]
     fn inspect_json_has_time_ui_physics_and_resources() {

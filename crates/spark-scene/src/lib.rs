@@ -46,7 +46,7 @@ pub use prefab::{
     ChainLink, Collapsed, FsLoader, MAX_EXPANDED_NODES, PrefabError, PrefabSource, PreviousFiles, Refreshed, collapse, expand, expand_named,
 };
 pub use read::{Loaded, locate_node, parse, read_version};
-pub use reload::{ReloadReport, reload_prefabs};
+pub use reload::{PrefabUpdate, ReloadReport, reload_prefabs, reload_prefabs_with};
 pub use spark_core::doc::finish_replacing;
 pub use spark_core::doc::{Environment, FileKind, FileNode, SceneFile};
 pub use world::{SavedScene, SceneLoad, WorldError, load_scene, load_scene_staged, save_scene, save_scene_as, spawn_prefab};

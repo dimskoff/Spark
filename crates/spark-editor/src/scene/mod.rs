@@ -13,6 +13,7 @@ pub mod gizmo;
 pub mod hierarchy;
 pub mod inspector;
 pub mod live;
+mod prefab_history;
 pub mod view;
 
 use std::path::PathBuf;

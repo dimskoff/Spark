@@ -687,7 +687,7 @@ fn a_changed_nested_prefab_updates_every_instance_that_uses_it() {
     // Saving writes the same level as before: reload changed no override.
     let saved = save_scene(&mut w, &mut loader).unwrap();
     let moved = "name = \"Plain door\"\nprefab = \"prefabs/door.prefab\"\n";
-    assert_eq!(saved.text, GAME_LEVEL.replace(moved, &format!("{moved}\n[node.transform]\nposition = [7, 0, 0]\n")));
+    assert_eq!(saved.text, GAME_LEVEL.replace(moved, &format!("{moved}\n[node.overrides]\n\"root/transform.position\" = [7, 0, 0]\n")));
     // The next check finds nothing.
     assert!(reload_prefabs(&mut w, &mut loader).is_empty());
 
@@ -742,6 +742,13 @@ fn a_broken_prefab_keeps_the_instances_and_is_reported_once() {
     assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
     assert!(report.errors[0].contains("knob") && report.errors[0].contains("instance chain"), "{:?}", report.errors);
     assert!(w.scene.find("Bolt").is_some() && w.scene.find("Stud").is_none());
+
+    // A later valid version must still compare the live instance with the version
+    // it was built from, not with the rejected version.
+    dir.write("prefabs/handle.prefab", &HANDLE.replace("name = \"Knob\"", "name = \"Fixed\""));
+    let report = reload_prefabs(&mut w, &mut loader);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(w.scene.find("Fixed").is_some());
 }
 
 #[test]
@@ -758,4 +765,61 @@ fn prefab_instances_of_another_file_are_not_touched() {
     let report = reload_prefabs(&mut w, &mut loader);
     assert_eq!(report.instances.len(), 1);
     assert!(w.scene.contains(other), "the instance of the other prefab is the same object");
+}
+
+#[test]
+fn a_late_hierarchy_failure_rolls_back_the_entire_reload() {
+    let one = "[prefab]\nformat_version = 2\n\n[[node]]\nid = 'root'\nname = 'Original'\n";
+    let mut dir = Dir::new(&[("p.prefab", one)]);
+    let mut loader = FsLoader::new(dir.root(), true);
+    let mut level = String::from("[scene]\nformat_version = 2\n\n[[node]]\nid = 'first'\nprefab = './p.prefab'\n");
+    for i in 0..spark_core::doc::MAX_DEPTH - 1 {
+        level.push_str(&format!("\n[[node]]\nid = 'parent{i}'\n"));
+        if i > 0 {
+            level.push_str(&format!("parent = 'parent{}'\n", i - 1));
+        }
+    }
+    level.push_str(&format!("\n[[node]]\nid = 'last'\nparent = 'parent{}'\nprefab = 'p.prefab'\n", spark_core::doc::MAX_DEPTH - 2));
+    let mut world = World::new();
+    load_scene(&mut world, &parse(&level).unwrap().file, &mut loader, true).unwrap();
+    let before: Vec<_> = capture(&mut world).nodes.iter().map(|n| (n.id.clone(), world.find_node(&n.id).unwrap())).collect();
+    dir.write("p.prefab", &format!("{one}\n[[node]]\nid = 'child'\nparent = 'root'\n"));
+    let report = reload_prefabs(&mut world, &mut loader);
+    assert!(report.instances.is_empty() && report.files.is_empty());
+    assert!(report.errors.iter().any(|e| e.contains("nested more than")), "{report:?}");
+    assert_eq!(world.scene.len(), before.len());
+    assert!(before.iter().all(|(id, oid)| world.find_node(id) == Some(*oid)));
+    assert_eq!(save_scene(&mut world, &mut loader.previous()).unwrap().warnings, Vec::<String>::new());
+
+    dir.write("p.prefab", &one.replace("Original", "Updated"));
+    let report = reload_prefabs(&mut world, &mut loader);
+    assert_eq!(report.instances.len(), 2, "{report:?}");
+    for (id, old) in before {
+        let new = world.find_node(&id).unwrap();
+        if matches!(id.as_str(), "first" | "last") {
+            assert_eq!(world.scene[new].name, "Updated");
+            assert!(!world.scene.contains(old));
+        } else {
+            assert_eq!(old, new, "unaffected ancestors keep their handles");
+        }
+    }
+}
+
+#[test]
+fn a_rejected_candidate_does_not_publish_its_new_dependencies() {
+    let prefab = "[prefab]\nformat_version = 2\n[[node]]\nid = 'root'\n[[node]]\nid = 'child'\nparent = 'root'\n";
+    let extra = "[prefab]\nformat_version = 2\n[[node]]\nid = 'root'\nname = 'Candidate'\n";
+    let mut dir = Dir::new(&[("p.prefab", prefab), ("extra.prefab", extra)]);
+    let mut loader = FsLoader::new(dir.root(), true);
+    let mut world = World::new();
+    let (root, _) = spawn_prefab(&mut world, "p.prefab", &mut loader).unwrap();
+    let child = world.scene[root].child_ids()[0];
+    world.scene[child].name = "Keep this override".into();
+
+    dir.write("p.prefab", &prefab.replace("'child'", "'new'").replace("parent = 'root'", "parent = 'root'\nprefab = 'extra.prefab'"));
+    assert_eq!(reload_prefabs(&mut world, &mut loader).errors.len(), 1);
+    assert!(world.scene.contains(child));
+    dir.write("extra.prefab", &extra.replace("Candidate", "Version on first use"));
+    let (placed, _) = spawn_prefab(&mut world, "extra.prefab", &mut loader.pinned()).unwrap();
+    assert_eq!(world.scene[placed].name, "Version on first use");
 }

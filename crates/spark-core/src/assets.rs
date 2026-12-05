@@ -9,6 +9,8 @@ use crate::model::{ModelData, ModelId};
 use crate::shader::{ShaderData, ShaderId};
 use crate::texture_import::{self, TextureMips};
 
+mod hot_reload;
+
 /// Handle to a mesh stored in [`Assets`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct MeshId(pub u32);
@@ -925,11 +927,10 @@ impl Assets {
     /// True when a texture, cubemap, model or shader was loaded from `path` (an editor reloads what shows it when the
     /// file changes). Compared by path components, so `a/b` and `a\b` are the same file.
     pub fn uses_file(&self, path: &Path) -> bool {
-        let same = |p: &PathBuf| p.as_path() == path;
-        self.texture_paths.keys().any(same)
-            || self.cubemap_paths.keys().any(same)
-            || self.model_paths.keys().any(same)
-            || self.shader_paths.keys().any(same)
+        self.texture_paths.contains_key(path)
+            || self.cubemap_paths.contains_key(path)
+            || self.model_paths.contains_key(path)
+            || self.shader_paths.contains_key(path)
     }
 
     /// Resolves a path relative to [`Assets::root`]. With [`Assets::confine`] the path must stay inside the root.

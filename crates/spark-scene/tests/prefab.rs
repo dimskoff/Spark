@@ -163,8 +163,8 @@ fn spawning_a_prefab_makes_an_instance_that_saves_as_one() {
     assert_eq!(w.scene.len(), 6, "two instances, no id clashes");
     let text = save_scene(&mut w, &mut source()).unwrap().text;
     assert_eq!(text.matches("prefab = \"prefabs/door.prefab\"").count(), 2, "{text}");
-    assert!(text.contains("position = [1, 0, 2]"), "{text}");
-    assert!(!text.contains("overrides"), "{text}");
+    assert!(text.contains("\"root/transform.position\" = [1, 0, 2]"), "{text}");
+    assert!(!text.contains("[node.transform]"), "moving the instance does not replace its transform:\n{text}");
 }
 
 #[test]

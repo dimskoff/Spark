@@ -99,7 +99,8 @@ pub(crate) fn spawn_prefab_call(lua: &Lua, path: &str, second: Value, third: Opt
     };
     with_files(lua, |w, files| {
         // Reading the prefab and loading its models is file work: it does not count as script time (the watchdog).
-        let (root, warnings) = crate::untimed(|| spawn_prefab(w, path, files)).map_err(|e| rt(format!("spawn(\"{path}\"): {e}")))?;
+        let (root, warnings) =
+            crate::untimed(|| spawn_prefab(w, path, &mut files.pinned())).map_err(|e| rt(format!("spawn(\"{path}\"): {e}")))?;
         for m in warnings {
             log::warn!("spawn(\"{path}\"): {m}");
         }
@@ -155,7 +156,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 // A level may load many models: like `Model.load`, that time is not charged to the script watchdog.
                 crate::untimed(|| {
                     let file = files.read(&path).map_err(|e| rt(format!("scene.load: {e}")))?;
-                    let loaded = load_scene_staged(w, &file, files, replace).map_err(|e| rt(format!("scene.load(\"{path}\"): {e}")))?;
+                    let loaded = load_scene_staged(w, &file, &mut files.pinned(), replace)
+                        .map_err(|e| rt(format!("scene.load(\"{path}\"): {e}")))?;
                     w.note_scene_loaded(&path, replace);
                     Ok(loaded)
                 })
@@ -183,7 +185,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 // The name and comment of the file that is being replaced stay.
                 let old = files.read(&path).ok();
                 let (name, comment) = old.map(|f| (f.name, f.comment)).unwrap_or_default();
-                let saved = save_scene_as(w, files, &name, &comment).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
+                 let saved = save_scene_as(w, &mut files.previous(), &name, &comment).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
                 // The durable write (fsync) can take long on a busy disk; it is not a script that hangs.
                 crate::untimed(|| write_atomic(&full, &saved.text)).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
                 Ok(saved)
@@ -198,8 +200,9 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "snapshot",
         lua.create_function(|lua, ()| {
             crate::object_scripts::store_props(lua)?;
-            let saved =
-                with_files(lua, |w, files| save_scene_as(w, files, "snapshot", &[]).map_err(|e| rt(format!("scene.snapshot: {e}"))))?;
+            let saved = with_files(lua, |w, files| {
+                save_scene_as(w, &mut files.previous(), "snapshot", &[]).map_err(|e| rt(format!("scene.snapshot: {e}")))
+            })?;
             for m in &saved.warnings {
                 log::warn!("scene.snapshot: {m}");
             }
@@ -212,7 +215,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             let loaded = with_files(lua, |w, files| {
                 crate::untimed(|| {
                     let file = spark_scene::parse(&text).map_err(|e| rt(format!("scene.restore: {e}")))?;
-                    let loaded = load_scene_staged(w, &file.file, files, true).map_err(|e| rt(format!("scene.restore: {e}")))?;
+                    let loaded =
+                        load_scene_staged(w, &file.file, &mut files.pinned(), true).map_err(|e| rt(format!("scene.restore: {e}")))?;
                     // The world is no scene file any more: the editor must not apply edits of one to it.
                     w.note_scene_loaded(RESTORED, true);
                     Ok(loaded)
@@ -227,4 +231,81 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     g.set("scene", scene)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spark_core::{Game, World};
+
+    #[test]
+    fn rejected_nested_prefab_versions_do_not_leak_into_scene_calls() {
+        struct Folder(PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Folder(std::env::temp_dir().join(format!("spark-script-prefab-versions-{}", std::process::id())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let write = |path: &str, text: &str| std::fs::write(dir.0.join(path), text).unwrap();
+        const PART: &str =
+            "[prefab]\nformat_version = 2\n[[node]]\nid = 'root'\n[[node]]\nid = 'part'\nparent = 'root'\nname = 'Inherited'\n";
+        write("part.prefab", PART);
+        write(
+            "outer.prefab",
+            "[prefab]\nformat_version = 2\n[[node]]\nid = 'root'\n[[node]]\nid = 'inner'\nparent = 'root'\nprefab = 'part.prefab'\n",
+        );
+        write(
+            "level.scene",
+            "[scene]\nformat_version = 2\n[[node]]\nid = 'one'\nprefab = 'outer.prefab'\n[node.overrides]\n'inner/part/node.name' = 'Local override'\n",
+        );
+        write("main.luau", "function start() scene.load('level.scene') end");
+        let mut game = crate::ScriptGame::new(dir.0.join("main.luau"));
+        let mut world = World::new();
+        game.start(&mut world);
+        game.run(&mut world, |lua| lua.load("before = scene.snapshot(); old = assert(find('Local override'))").exec());
+        let id = world.scene.find("Local override").and_then(|o| world.node_id_of(o)).unwrap().clone();
+        let handle = world.find_node(&id).unwrap();
+
+        write("part.prefab", &PART.replace("'part'", "'rejected-node'"));
+        game.run(&mut world, reload_prefabs);
+        assert_eq!(world.find_node(&id), Some(handle));
+        game.run(&mut world, |lua| {
+            lua.load(
+                r#"
+            assert(scene.snapshot() == before, 'the snapshot must use the accepted baseline')
+            assert(#scene.save('saved.scene') == 0)
+            local fresh = spawn('outer.prefab')
+            assert(fresh:children()[1]:children()[1].name == 'Inherited')
+            local loaded = scene.load('level.scene')[1]
+            assert(loaded:children()[1]:children()[1].name == 'Local override')
+        "#,
+            )
+            .exec()
+        });
+        assert!(game.error().is_none(), "{:?}", game.error());
+        let saved = std::fs::read_to_string(dir.0.join("saved.scene")).unwrap();
+        assert!(saved.contains("inner/part/node.name") && !saved.contains("rejected-node"), "{saved}");
+
+        write("part.prefab", &format!("{PART}\n[node.transform]\nposition = [0, 4, 0]\n"));
+        game.run(&mut world, reload_prefabs);
+        let next = world.find_node(&id).expect("persistent ID");
+        assert_ne!(handle, next);
+        assert!(!world.scene.contains(handle));
+        assert_eq!(world.scene[next].name, "Local override");
+        assert_eq!(world.scene[next].transform.position.y, 4.0);
+        game.run(&mut world, |lua| {
+            lua.load(
+                r#"
+            assert(not pcall(function() return old.name end), 'stale handles must be rejected')
+            assert(find('Local override').position.y == 4)
+            local reloaded = scene.restore(before)[1]
+            assert(reloaded:children()[1]:children()[1].position.y == 4)
+        "#,
+            )
+            .exec()
+        });
+        assert!(game.error().is_none(), "{:?}", game.error());
+    }
 }

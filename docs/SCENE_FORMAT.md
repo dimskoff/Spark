@@ -145,8 +145,9 @@ name = "Knob"
   `"leaf/mesh" = { primitive = "sphere", radius = 0.5, segments = 12 }`). `node` is a component name for `name` and
   `visible` and `tags` of a prefab node (`"frame/node.name" = "Post"`, `"leaf/node.tags" = ["wood", "opens"]`). An override to a node, component or field that does not exist is
   an error with the line (unknown component or field) or with the prefab's node list.
-- **Saving**: Spark compares each instance with a fresh one made from its prefab and writes only the differences (overrides
-  in the order of the prefab's nodes), so a property set back to the prefab's value disappears from the file. Nodes added to an
+- **Saving**: Spark compares each instance with a fresh one made from its prefab. Field edits, including edits to the
+  instance root, leave other fields inherited. A field restored to the prefab value is omitted, except inside an
+  explicit whole-component replacement, which is kept as written. Overrides follow the order of the prefab's nodes. Nodes added to an
   instance are saved as normal nodes with `parent = "<instance id>"` or `"<instance id>/<node id>"`. The ids of the prefab's
   nodes in a running scene are derived from the instance, they are not written.
 - **Nested prefabs (format v2)**: a prefab may contain instances (`prefab = "..."` nodes with their own components and
@@ -154,7 +155,12 @@ name = "Knob"
   `"d1/handle/knob/material.color" = "#ff0000"` in a scene overrides the `knob` of the prefab that the node `handle` of
   `door.prefab` stands for, and `parent = "d1/handle/knob"` attaches a child to it. A prefab that contains itself is an error that
   shows the chain; instances nest at most 256 deep (the hierarchy depth limit) and expand to at most 200000 nodes. Errors name the
-  file, the node and the chain of instances. Prefab files that change on disk update every live instance that uses them.
+  file, the node and the chain of instances.
+- **Hot reload**: Spark stages the dependent instance replacements together. Unchanged parts of the scene keep their
+  objects; surviving nodes in replaced subtrees keep their `NodeId` but get new runtime handles. The editor rebases
+  local edits and both undo/redo stacks, including deleted instances that can be restored. If a replacement cannot be
+  applied, the previous instances and history stay in use. Snapshots, saves and new instances continue to use the last
+  accepted prefab versions until the change can be applied.
 - **Limits**: Removing a prefab node, moving it to another parent, removing one of its components or showing an
   instance whose prefab root is hidden cannot be written: when a game saves such a change the save reports it as a warning and the file keeps
   the prefab's version. A prefab must have exactly one root.
@@ -171,6 +177,12 @@ name = "Knob"
 - A leading `# ...` comment block at the top of the file is kept. Other comments are lost when Spark rewrites a file.
 
 ## Saving
+
+In the editor, a change to the open file itself is a save conflict, even when the external bytes are not valid text.
+Keeping your edits permits the next save to replace only the version you acknowledged. Reloading from disk or discarding
+edits to switch files removes the old recovery draft only after the replacement opens successfully.
+Texture, cubemap, shader and compatible model updates do not reopen the document or clear its history. If a changed
+asset cannot be read, the previous asset remains in use.
 
 Textures and shaders of a material are project paths: `texture`, `normal_map`, `orm_map`, `emissive_map`, `shader`
 (`texture = "assets/wall.png"`; `"assets/robot.glb#2"` is the third texture inside a model), and `cubemap` in

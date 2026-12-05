@@ -338,23 +338,25 @@ impl Workspace {
     /// Opens a `.scene` / `.prefab` as the scene document (the caller dealt with unsaved changes of the old one).
     fn open_scene(&mut self, path: &Path, toasts: &mut Toasts) {
         match SceneDocument::open(&self.project.root, path) {
-            Ok(doc) => {
-                for w in &doc.warnings {
-                    toasts.warning(w.clone());
-                }
-                let draft = self.drafts.read(path).filter(|d| !doc.same_text(d));
-                self.drafted = doc.revision();
-                self.scene = Some(doc);
-                if let Some(text) = draft {
-                    self.open_dialog(Dialog::SceneDraft { text });
-                }
-                self.hierarchy = HierarchyPanel::default();
-                self.inspector = InspectorPanel::default();
-                self.failed_nodes.clear();
-                self.show_tab(Tab::SceneView);
-            }
+            Ok(doc) => self.show_scene(doc, toasts),
             Err(e) => toasts.error(e),
         }
+    }
+
+    fn show_scene(&mut self, doc: SceneDocument, toasts: &mut Toasts) {
+        for w in &doc.warnings {
+            toasts.warning(w.clone());
+        }
+        let draft = self.drafts.read(doc.path()).filter(|d| !doc.same_text(d));
+        self.drafted = doc.revision();
+        self.scene = Some(doc);
+        if let Some(text) = draft {
+            self.open_dialog(Dialog::SceneDraft { text });
+        }
+        self.hierarchy = HierarchyPanel::default();
+        self.inspector = InspectorPanel::default();
+        self.failed_nodes.clear();
+        self.show_tab(Tab::SceneView);
     }
 
     /// Saves the scene and every code file. `false` when something could not be written: whatever wanted to go on
@@ -379,9 +381,9 @@ impl Workspace {
             self.drafts.write(&doc.path, &doc.text);
         }
         if let Some(doc) = self.scene.as_mut().filter(|d| d.is_dirty() && d.revision() != self.drafted) {
-            self.drafted = doc.revision();
             if let Ok((text, _)) = doc.file_text() {
                 self.drafts.write(doc.path(), &text);
+                self.drafted = doc.revision();
             }
         }
     }
@@ -596,20 +598,33 @@ impl Workspace {
     /// Files changed on disk (an agent, git, another editor): see [`SceneDocument::disk_change`].
     fn scene_files_changed(&mut self, changes: &std::collections::HashSet<PathBuf>, toasts: &mut Toasts) {
         let Some(doc) = &mut self.scene else { return };
-        match doc.disk_change(changes) {
+        let change = doc.disk_change(changes);
+        match change {
             DiskChange::Nothing => {}
             DiskChange::Reload => match doc.reload() {
-                Ok(()) => toasts.info(tf("scene.reloaded", &[("name", &doc.file_name())])),
+                Ok(()) => {
+                    toasts.info(tf("scene.reloaded", &[("name", &doc.file_name())]));
+                    return;
+                }
                 Err(e) => toasts.error(e),
             },
-            DiskChange::Conflict => {
-                doc.conflict = true;
-                if self.dialog.is_none() {
-                    self.open_dialog(Dialog::SceneConflict);
-                }
-            }
-            DiskChange::PrefabChanged => toasts.warning(t("scene.prefab_changed")),
-            DiskChange::AssetChanged => toasts.warning(t("scene.asset_changed")),
+            DiskChange::Conflict => doc.conflict = true,
+        }
+        for error in doc.refresh_render_assets(changes) {
+            toasts.error(error);
+        }
+        let report = doc.reload_prefab_dependencies(changes);
+        if !report.instances.is_empty() {
+            toasts.info(t("scene.prefab_reloaded"));
+        }
+        for w in report.warnings {
+            toasts.warning(w);
+        }
+        for e in report.errors {
+            toasts.error(e);
+        }
+        if change == DiskChange::Conflict && self.dialog.is_none() {
+            self.open_dialog(Dialog::SceneConflict);
         }
     }
 
@@ -1458,13 +1473,16 @@ impl Workspace {
                     toasts.error(e);
                 }
             }
-            Action::ForceOpenScene(path) => {
-                // The edits of the scene being left were thrown away: its draft goes too.
-                if let Some(doc) = &self.scene {
-                    self.drafts.remove(doc.path());
+            Action::ForceOpenScene(path) => match SceneDocument::open(&self.project.root, &path) {
+                Ok(next) => {
+                    // Throw away the old draft only once there is a document to switch to.
+                    if let Some(doc) = &self.scene {
+                        self.drafts.remove(doc.path());
+                    }
+                    self.show_scene(next, toasts);
                 }
-                self.open_scene(&path, toasts)
-            }
+                Err(e) => toasts.error(e),
+            },
             Action::SaveAndOpenScene(path) => {
                 if self.save_scene(toasts) {
                     self.open_scene(&path, toasts);
@@ -1472,10 +1490,14 @@ impl Workspace {
             }
             Action::SceneReload => {
                 if let Some(doc) = &mut self.scene {
-                    // "Reload from disk" throws the edits away: their draft must not come back at the next open.
-                    self.drafts.remove(doc.path());
-                    if let Err(e) = doc.reload() {
-                        toasts.error(e);
+                    match doc.reload() {
+                        Ok(()) => self.drafts.remove(doc.path()),
+                        Err(e) => {
+                            toasts.error(e);
+                            if doc.conflict {
+                                self.open_dialog(Dialog::SceneConflict);
+                            }
+                        }
                     }
                 }
             }
@@ -1491,7 +1513,10 @@ impl Workspace {
             }
             Action::SceneKeepMine => {
                 if let Some(doc) = &mut self.scene {
-                    doc.keep_mine();
+                    if let Err(e) = doc.keep_mine() {
+                        toasts.error(e);
+                        self.open_dialog(Dialog::SceneConflict);
+                    }
                 }
             }
             Action::ResetLayout => {
@@ -2169,6 +2194,79 @@ mod tests {
         assert!(ws.drafts.read(&scene).is_some());
         ws.handle(Action::SceneReload, &mut settings, &mut toasts);
         assert!(ws.drafts.read(&scene).is_none() && !ws.scene.as_ref().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_loads_keep_the_scene_history_and_draft_until_a_retry_succeeds() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("failed-load");
+        let scene = root.join("scenes/main.scene");
+        let other = root.join("scenes/broken.scene");
+        edit_both(&mut ws, &root);
+        ws.write_drafts();
+        let original = std::fs::read(&scene).unwrap();
+        let draft = ws.drafts.read(&scene).expect("unsaved edits have a draft");
+        let state = ws.scene.as_ref().unwrap().history().state_id();
+        std::fs::write(&other, "broken target").unwrap();
+        ws.handle(Action::ForceOpenScene(other), &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().path(), scene);
+        assert_eq!(ws.drafts.read(&scene).as_deref(), Some(draft.as_str()));
+
+        std::fs::write(&scene, [0xff]).unwrap();
+        ws.handle(Action::SaveScene, &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::SceneConflict)));
+        ws.handle(Action::SceneReload, &mut settings, &mut toasts);
+        let doc = ws.scene.as_ref().unwrap();
+        assert_eq!(doc.history().state_id(), state);
+        assert!(doc.is_dirty() && doc.can_undo() && doc.conflict);
+        assert_eq!(ws.drafts.read(&scene).as_deref(), Some(draft.as_str()));
+        assert_eq!(std::fs::read(&scene).unwrap(), [0xff]);
+
+        std::fs::write(&scene, original).unwrap();
+        ws.handle(Action::SceneReload, &mut settings, &mut toasts);
+        assert!(ws.drafts.read(&scene).is_none() && !ws.scene.as_ref().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_watcher_batch_with_a_prefab_and_texture_keeps_both_history_branches() {
+        let (root, mut ws, _, mut toasts) = workspace("prefab-and-texture");
+        let level = root.join("scenes/main.scene");
+        let prefab = root.join("p.prefab");
+        let texture = root.join("wood.png");
+        let p = "[prefab]\nformat_version = 2\n[[node]]\nid = 'root'\n[[node]]\nid = 'leaf'\nparent = 'root'\nname = 'Leaf'\n";
+        std::fs::write(&prefab, p).unwrap();
+        let image = engine::assets::ImageData::solid;
+        image(engine::Color::RED).save_png(&texture).unwrap();
+        std::fs::write(&level, "[scene]\nformat_version = 2\n[[node]]\nid = 'p'\nprefab = 'p.prefab'\n[[node]]\nid = 'box'\n[node.mesh]\nprimitive = 'box'\n[node.material]\ntexture = 'wood.png'\n").unwrap();
+        ws.open_scene(&level, &mut toasts);
+        let doc = ws.scene.as_mut().unwrap();
+        let p_id = engine::NodeId::new("p").unwrap();
+        let box_id = engine::NodeId::new("box").unwrap();
+        let leaf = doc.children(&p_id)[0].clone();
+        let old = doc.object(&leaf).unwrap();
+        let untouched = doc.object(&box_id).unwrap();
+        let tex = doc.world.scene[untouched].material.texture.unwrap();
+        doc.rename(&box_id, "Saved box").unwrap();
+        doc.save().unwrap();
+        doc.rename(&leaf, "From redo").unwrap();
+        doc.undo().unwrap();
+        assert!(!doc.is_dirty());
+        let blue = image(engine::Color::BLUE);
+        blue.save_png(&texture).unwrap();
+        std::fs::write(&prefab, p.replace("Leaf", "New prefab leaf")).unwrap();
+        ws.scene_files_changed(&[level, prefab, texture].into(), &mut toasts);
+
+        let doc = ws.scene.as_mut().unwrap();
+        assert!(doc.can_undo() && doc.can_redo() && !doc.is_dirty());
+        assert_eq!(doc.name(&leaf), "New prefab leaf");
+        assert!(!doc.world.scene.contains(old));
+        assert_eq!(doc.object(&box_id), Some(untouched));
+        assert_eq!(doc.world.assets.texture(tex), Some(&blue));
+        doc.redo().unwrap();
+        assert_eq!(doc.name(&leaf), "From redo");
+        doc.undo().unwrap();
+        assert_eq!(doc.name(&leaf), "New prefab leaf");
         let _ = std::fs::remove_dir_all(&root);
     }
 

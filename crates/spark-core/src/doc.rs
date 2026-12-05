@@ -26,7 +26,7 @@
 //!
 //! Nothing here parses or prints text and there is no serde: that is `spark-scene`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use spark_reflect::{FieldFlags, FieldType, Reflect, ReflectEnum, ReflectError, TypeInfo, Unit, Value, did_you_mean};
@@ -127,6 +127,9 @@ pub struct FileNode {
     /// Set on the nodes of an expanded prefab instance (and by [`capture`] on the live ones): which instance and which
     /// node of the prefab this is. Never written to a file.
     pub member: Option<PrefabMember>,
+    /// Components explicitly replaced as a whole on this instance member, not inherited field by field.
+    /// Carried only on expanded or captured nodes.
+    pub replaced_components: Vec<String>,
     /// The `tags` list (the `tags` component of the object).
     pub tags: Vec<String>,
     /// Present components by registry name (`transform`, `mesh`, `material`, `body`, `light`) or reserved name, as
@@ -157,6 +160,8 @@ pub struct PrefabInstance {
     pub path: String,
     /// `(node id in the prefab, node id in the world)` for every node of the instance, the root first.
     pub members: Vec<(NodeId, NodeId)>,
+    /// Explicit whole-component replacements, keyed by world node ID.
+    pub replaced_components: HashMap<NodeId, Vec<String>>,
 }
 
 /// The prefab instances of a [`World`], by the world id of their root. Entries are validated against the scene on every
@@ -213,6 +218,7 @@ impl FileNode {
             prefab: None,
             parent_in: None,
             member: None,
+            replaced_components: Vec::new(),
             tags: Vec::new(),
             components,
             overrides: Vec::new(),
@@ -649,13 +655,14 @@ pub fn capture_subtrees(world: &mut World, roots: &[ObjectId]) -> SceneFile {
 fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
     let mut file = SceneFile::new(FileKind::Scene);
     // Live prefab instances: world node id -> (instance root, node in the prefab), and the path of each root.
-    let mut member_of: HashMap<NodeId, PrefabMember> = HashMap::new();
+    let mut member_of = HashMap::new();
     let mut prefab_path: HashMap<NodeId, String> = HashMap::new();
     for (root, inst) in world.prefab_instances() {
         prefab_path.insert(root.clone(), inst.path.clone());
         for (pnode, wid) in &inst.members {
             if world.find_node(wid).is_some() {
-                member_of.insert(wid.clone(), PrefabMember { instance: root.clone(), node: pnode.clone() });
+                let member = PrefabMember { instance: root.clone(), node: pnode.clone() };
+                member_of.insert(wid.clone(), (member, inst.replaced_components.get(wid).cloned().unwrap_or_default()));
             }
         }
     }
@@ -670,7 +677,10 @@ fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
         node.parent = parent;
         node.name = obj.name.clone();
         node.visible = obj.visible;
-        node.member = member_of.get(&node.id).cloned();
+        if let Some((member, replaced)) = member_of.remove(&node.id) {
+            node.member = Some(member);
+            node.replaced_components = replaced;
+        }
         node.prefab = prefab_path.get(&node.id).cloned();
         node.components.clear();
         for c in registry().components {
@@ -781,12 +791,39 @@ pub fn instantiate_staged_at(
     parent: Option<&NodeId>,
     first_index: Option<usize>,
 ) -> Result<Instantiated, InstantiateError> {
+    instantiate_with_placement(doc, world, replace, RootPlacement::At { parent, first_index })
+}
+
+/// Replaces disjoint subtrees of a live scene in one transaction. Every root of `doc`
+/// replaces the live root with the same ID and takes its place among its siblings.
+/// The environment and unrelated objects are left intact.
+pub fn instantiate_replacing_in_place(doc: &SceneFile, world: &mut World) -> Result<Instantiated, InstantiateError> {
+    if doc.kind != FileKind::Prefab {
+        return Err(InstantiateError::Spawn(CommandError::Invalid("replacing in place requires a subtree document".into())));
+    }
+    let roots: Vec<_> = doc.nodes.iter().filter(|node| node.parent.is_none()).map(|node| node.id.clone()).collect();
+    let mut done = instantiate_with_placement(doc, world, &roots, RootPlacement::InPlace)?;
+    finish_replacing(world, std::mem::take(&mut done.replaced));
+    Ok(done)
+}
+
+enum RootPlacement<'a> {
+    At { parent: Option<&'a NodeId>, first_index: Option<usize> },
+    InPlace,
+}
+
+fn instantiate_with_placement(
+    doc: &SceneFile,
+    world: &mut World,
+    replace: &[NodeId],
+    placement: RootPlacement<'_>,
+) -> Result<Instantiated, InstantiateError> {
     if let Some(issue) = doc.check_structure().into_iter().next() {
         return Err(InstantiateError::Structure(issue.error));
     }
     // A document that fails (a bad component in its last node, a failed spawn) leaves nothing it loaded behind.
     let mark = world.assets.mark();
-    let done = build_staged(doc, world, replace, parent, first_index);
+    let done = build_staged(doc, world, replace, placement);
     match &done {
         Err(_) => world.assets.rollback(mark),
         // A level: what its file loaded goes with it ([`finish_replacing`] unloads the old level's).
@@ -838,8 +875,7 @@ fn build_staged(
     doc: &SceneFile,
     world: &mut World,
     replace: &[NodeId],
-    parent: Option<&NodeId>,
-    first_index: Option<usize>,
+    placement: RootPlacement<'_>,
 ) -> Result<Instantiated, InstantiateError> {
     let cubemap = match &doc.sky_cubemap {
         Some(p) => Some(
@@ -888,12 +924,15 @@ fn build_staged(
     // stay (with their handles and state) until the new ones exist. No capture is made, so hierarchies of any depth can
     // be replaced, and a document that fails while being built gives the old objects back exactly as they were.
     let old_roots: Vec<ObjectId> = replace.iter().filter_map(|n| world.find_node(n)).collect();
+    let steps = match placement {
+        RootPlacement::At { parent, first_index } => root_docs
+            .into_iter()
+            .enumerate()
+            .map(|(k, d)| Command::Spawn { subtree: SceneDoc::new(d), parent: parent.cloned(), index: first_index.map(|i| i + k) })
+            .collect(),
+        RootPlacement::InPlace => in_place_steps(world, root_docs, &old_roots).map_err(InstantiateError::Spawn)?,
+    };
     let released = release_node_ids(world, &old_roots);
-    let steps: Vec<Command> = root_docs
-        .into_iter()
-        .enumerate()
-        .map(|(k, d)| Command::Spawn { subtree: SceneDoc::new(d), parent: parent.cloned(), index: first_index.map(|i| i + k) })
-        .collect();
     let applied = match world.apply(&Command::Batch(steps)) {
         Ok(a) => a,
         Err(e) => {
@@ -910,19 +949,69 @@ fn build_staged(
         }
     }
     // Expanded prefab instances are remembered, so that a save can write them as instances again.
+    let mut member_lists = HashMap::<&NodeId, Vec<_>>::new();
+    let mut replacements = HashMap::<&NodeId, HashMap<_, _>>::new();
+    for n in &doc.nodes {
+        if let Some(member) = &n.member {
+            member_lists.entry(&member.instance).or_default().push((member.node.clone(), n.id.clone()));
+            if !n.replaced_components.is_empty() {
+                replacements.entry(&member.instance).or_default().insert(n.id.clone(), n.replaced_components.clone());
+            }
+        }
+    }
     for n in &doc.nodes {
         let Some(path) = &n.prefab else { continue };
         if !n.member.as_ref().is_some_and(|m| m.instance == n.id) {
             continue;
         }
-        let members = doc
-            .nodes
-            .iter()
-            .filter_map(|m| m.member.as_ref().filter(|mm| mm.instance == n.id).map(|mm| (mm.node.clone(), m.id.clone())))
-            .collect();
-        world.register_prefab_instance(n.id.clone(), PrefabInstance { path: path.clone(), members });
+        let members = member_lists.remove(&n.id).unwrap_or_default();
+        let replaced_components = replacements.remove(&n.id).unwrap_or_default();
+        world.register_prefab_instance(n.id.clone(), PrefabInstance { path: path.clone(), members, replaced_components });
     }
     Ok(Instantiated { roots: root_ids, count: doc.nodes.len(), warnings, undo: applied.inverse, replaced: old_roots })
+}
+
+fn in_place_steps(world: &mut World, docs: Vec<NodeDoc>, old_roots: &[ObjectId]) -> Result<Vec<Command>, CommandError> {
+    let old: HashSet<ObjectId> = old_roots.iter().copied().collect();
+    let mut placements = Vec::with_capacity(docs.len());
+    // Enumerate all sibling positions once. Replacing many instances under the same parent must not scan its
+    // children from the start for each root.
+    let positions: HashMap<_, _> = world.scene.roots().into_iter().enumerate().map(|(i, root)| (root, i)).collect();
+    let mut child_positions = HashMap::new();
+    let mut parents = HashSet::new();
+    for doc in docs {
+        let id = doc.id.as_ref().expect("document roots have IDs");
+        let root = world.find_node(id).ok_or_else(|| CommandError::NoSuchNode(id.clone()))?;
+        let parent = world.scene[root].parent();
+        let mut ancestor = parent;
+        while let Some(above) = ancestor {
+            if old.contains(&above) {
+                return Err(CommandError::Invalid(format!("replacement roots overlap at '{id}'")));
+            }
+            ancestor = world.scene[above].parent();
+        }
+        let index = if let Some(p) = parent {
+            if parents.insert(p) {
+                child_positions.extend(world.scene[p].child_ids().iter().copied().enumerate().map(|(i, child)| (child, i)));
+            }
+            child_positions[&root]
+        } else {
+            positions[&root]
+        };
+        placements.push((parent.and_then(|p| world.node_id(p)), index, doc));
+    }
+    // All old objects stay until the entire batch succeeds. Make room for earlier new siblings.
+    placements.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    let mut counts = HashMap::new();
+    Ok(placements
+        .into_iter()
+        .map(|(parent, index, doc)| {
+            let preceding = counts.entry(parent.clone()).or_insert(0usize);
+            let step = Command::Spawn { subtree: SceneDoc::new(doc), parent, index: Some(index + *preceding) };
+            *preceding += 1;
+            step
+        })
+        .collect())
 }
 
 /// Removes the old objects of a staged replace.

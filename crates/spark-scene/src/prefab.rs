@@ -21,9 +21,9 @@
 //! A prefab that contains itself, directly or through other prefabs, is an error that shows the chain; so is a chain of
 //! instances nested more than [`MAX_DEPTH`] levels or an expansion of more than [`MAX_EXPANDED_NODES`] nodes.
 //!
-//! There is no override bookkeeping: [`collapse`] diffs the live nodes against the (fully expanded) prefab, so a value
-//! set back to the prefab's value disappears from the file. Changes that a file cannot hold (removing or reparenting a
-//! prefab node, removing a component) are reported as warnings by [`collapse`] and the prefab's version stays.
+//! [`collapse`] diffs the live nodes against the (fully expanded) prefab. A field set back to the prefab's value
+//! disappears from the file unless it belongs to an explicit whole-component replacement. Changes that a file cannot
+//! hold (removing or reparenting a prefab node, removing an inherited component) are reported as warnings.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -187,10 +187,10 @@ impl<F: FnMut(&str) -> Result<SceneFile, String>> PrefabSource for F {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Cached {
-    stamp: Option<SystemTime>,
-    file: SceneFile,
+    stamp: Option<(SystemTime, u64)>,
+    file: std::sync::Arc<SceneFile>,
 }
 
 /// What [`FsLoader::refresh`] found.
@@ -207,21 +207,31 @@ pub struct Refreshed {
 /// again when its modification time changes, so a prefab edited on disk (and every prefab or scene that uses it,
 /// directly or through other prefabs) is seen by the next [`expand`]; [`crate::reload_prefabs`] updates the live
 /// instances.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FsLoader {
     root: PathBuf,
     confine: bool,
     cache: HashMap<String, Cached>,
     /// The version a file had before it was read again, until [`FsLoader::forget_previous`].
-    retired: HashMap<String, SceneFile>,
+    retired: HashMap<String, std::sync::Arc<SceneFile>>,
     /// A broken version of a file, by its modification time: not read or reported again until it changes.
-    broken: HashMap<String, Option<SystemTime>>,
+    broken: HashMap<String, (Option<(SystemTime, u64)>, String)>,
+    invalidated: HashSet<String>,
+    pub(crate) reload_error: Option<String>,
 }
 
 impl FsLoader {
     /// `root` is the game folder; with `confine` a path must stay inside it (what game scripts get).
     pub fn new(root: impl Into<PathBuf>, confine: bool) -> Self {
-        Self { root: root.into(), confine, cache: HashMap::new(), retired: HashMap::new(), broken: HashMap::new() }
+        Self {
+            root: root.into(),
+            confine,
+            cache: HashMap::new(),
+            retired: HashMap::new(),
+            broken: HashMap::new(),
+            invalidated: HashSet::new(),
+            reload_error: None,
+        }
     }
 
     /// The game folder.
@@ -236,6 +246,8 @@ impl FsLoader {
             self.cache.clear();
             self.retired.clear();
             self.broken.clear();
+            self.invalidated.clear();
+            self.reload_error = None;
         }
     }
 
@@ -255,8 +267,23 @@ impl FsLoader {
         parse(&text).map(|l| l.file).map_err(|e| format!("'{path}': {e}"))
     }
 
-    fn stamp(&self, path: &str) -> Option<SystemTime> {
-        self.resolve(path).ok().and_then(|p| spark_core::vfs::modified(&p))
+    fn stamp(&self, path: &str) -> Option<(SystemTime, u64)> {
+        if spark_core::vfs::is_packed() {
+            return None;
+        }
+        let meta = std::fs::metadata(self.resolve(path).ok()?).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    }
+
+    /// A watcher saw a write: reread this cached file even if the timestamp and size did not change.
+    pub fn invalidate(&mut self, path: &str) -> bool {
+        let key = normalize_path(path);
+        let mut found = false;
+        for cached in self.cache.keys().filter(|p| p.as_str() == key || cfg!(windows) && p.eq_ignore_ascii_case(&key)) {
+            self.invalidated.insert(cached.clone());
+            found = true;
+        }
+        found
     }
 
     /// Looks at every file read so far and reads again the ones that changed on disk. A file that cannot be read now
@@ -267,20 +294,21 @@ impl FsLoader {
         paths.sort();
         for path in paths {
             let stamp = self.stamp(&path);
-            if self.cache.get(&path).is_some_and(|c| c.stamp == stamp) || self.broken.get(&path) == Some(&stamp) {
+            let unchanged = self.broken.get(&path).map_or_else(|| self.cache[&path].stamp == stamp, |(old, _)| *old == stamp);
+            if !self.invalidated.remove(&path) && unchanged {
                 continue;
             }
             match self.read(&path) {
                 Ok(file) => {
-                    self.broken.remove(&path);
-                    if let Some(old) = self.cache.insert(path.clone(), Cached { stamp, file }) {
-                        self.retired.entry(path.clone()).or_insert(old.file);
+                    if self.cache_file(&path, stamp, file) {
+                        out.changed.push(path);
                     }
-                    out.changed.push(path);
                 }
                 Err(e) => {
-                    self.broken.insert(path.clone(), stamp);
-                    out.errors.push((path, e));
+                    if self.broken.get(&path).is_none_or(|(old, error)| *old != stamp || *error != e) {
+                        out.errors.push((path.clone(), e.clone()));
+                    }
+                    self.broken.insert(path, (stamp, e));
                 }
             }
         }
@@ -291,6 +319,53 @@ impl FsLoader {
     /// instances were made from.
     pub fn previous(&self) -> PreviousFiles<'_> {
         PreviousFiles { loader: self }
+    }
+
+    /// Like `previous()`, but load uncached files when placing a new instance. Existing versions stay pinned.
+    pub fn pinned(&mut self) -> impl PrefabSource + '_ {
+        |path: &str| self.previous().prefab(path).or_else(|_| self.prefab(path))
+    }
+
+    /// A single view of the candidate versions read by `refresh`, including new dependencies. Do not pick up
+    /// a second disk edit halfway through staging a reload; it belongs to the next transaction.
+    pub(crate) fn latest(&mut self) -> impl PrefabSource + '_ {
+        |path: &str| {
+            let key = normalize_path(path);
+            if let Some((_, error)) = self.broken.get(&key) {
+                Err(error.clone())
+            } else if let Some(c) = self.cache.get(&key) {
+                Ok((*c.file).clone())
+            } else {
+                self.prefab(path)
+            }
+        }
+    }
+
+    fn cache_file(&mut self, key: &str, stamp: Option<(SystemTime, u64)>, file: SceneFile) -> bool {
+        self.broken.remove(key);
+        if let Some(current) = self.cache.get_mut(key) {
+            current.stamp = stamp;
+            if *current.file == file {
+                return false;
+            }
+            let old = std::mem::replace(&mut current.file, std::sync::Arc::new(file));
+            let baseline = self.retired.entry(key.to_string()).or_insert(old);
+            if *baseline == current.file {
+                self.retired.remove(key); // edited back to the accepted version
+            }
+        } else {
+            self.cache.insert(key.to_string(), Cached { stamp, file: std::sync::Arc::new(file) });
+        }
+        true
+    }
+
+    /// Files whose old versions are still needed by live instances.
+    pub(crate) fn pending_changes(&self) -> Vec<String> {
+        self.retired.keys().cloned().collect()
+    }
+
+    pub(crate) fn broken_files(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.broken.iter().map(|(path, (_, error))| (path.as_str(), error.as_str()))
     }
 
     /// Drops the previous versions kept for [`FsLoader::previous`].
@@ -308,8 +383,9 @@ pub struct PreviousFiles<'a> {
 impl PrefabSource for PreviousFiles<'_> {
     fn prefab(&mut self, path: &str) -> Result<SceneFile, String> {
         let l = self.loader;
-        match l.retired.get(path).or_else(|| l.cache.get(path).map(|c| &c.file)) {
-            Some(f) => Ok(f.clone()),
+        let key = normalize_path(path);
+        match l.retired.get(&key).or_else(|| l.cache.get(&key).map(|c| &c.file)) {
+            Some(f) => Ok((**f).clone()),
             None => Err(format!("'{path}' was not loaded")),
         }
     }
@@ -317,17 +393,20 @@ impl PrefabSource for PreviousFiles<'_> {
 
 impl PrefabSource for FsLoader {
     fn prefab(&mut self, path: &str) -> Result<SceneFile, String> {
+        let key = normalize_path(path);
         let stamp = self.stamp(path);
-        if let Some(c) = self.cache.get(path)
+        if let Some((bad, error)) = self.broken.get(&key)
+            && *bad == stamp
+        {
+            return Err(error.clone());
+        }
+        if let Some(c) = self.cache.get(&key)
             && c.stamp == stamp
         {
-            return Ok(c.file.clone());
+            return Ok((*c.file).clone());
         }
         let file = self.read(path)?;
-        self.broken.remove(path);
-        if let Some(old) = self.cache.insert(path.to_string(), Cached { stamp, file: file.clone() }) {
-            self.retired.entry(path.to_string()).or_insert(old.file);
-        }
+        self.cache_file(&key, stamp, file.clone());
         Ok(file)
     }
 }
@@ -343,6 +422,9 @@ fn node_list(nodes: &[FileNode]) -> String {
 
 /// The path of a prefab as the cycle check compares it (`./a\b.prefab` is `a/b.prefab`).
 pub(crate) fn normalize_path(p: &str) -> String {
+    if let Ok(path) = spark_core::vfs::game_relative(p) {
+        return path;
+    }
     let p = p.replace('\\', "/");
     let mut p = p.as_str();
     while let Some(rest) = p.strip_prefix("./") {
@@ -630,6 +712,16 @@ pub fn expand_named(
     source: &mut dyn PrefabSource,
     taken: &dyn Fn(&NodeId) -> bool,
 ) -> Result<SceneFile, PrefabError> {
+    expand_reusing(file, name, source, taken, &|_, _| None)
+}
+
+pub(crate) fn expand_reusing(
+    file: &SceneFile,
+    name: &str,
+    source: &mut dyn PrefabSource,
+    taken: &dyn Fn(&NodeId) -> bool,
+    previous_id: &dyn Fn(&NodeId, &NodeId) -> Option<NodeId>,
+) -> Result<SceneFile, PrefabError> {
     let is_instance = |n: &FileNode| n.prefab.is_some() && n.member.is_none();
     if !file.nodes.iter().any(is_instance) {
         return Ok(file.clone());
@@ -646,7 +738,16 @@ pub fn expand_named(
         let g = ctx.instance(n, name)?;
         let mut map = HashMap::new();
         for m in &g.nodes {
-            let id = if m.id == g.root { n.id.clone() } else { derive_id(&n.id, &m.id, &mut used, taken) };
+            let id = if m.id == g.root {
+                n.id.clone()
+            } else if let Some(id) = previous_id(&n.id, &m.id).filter(|id| *id != n.id) {
+                if !used.insert(id.clone()) {
+                    return Err(ctx.error_at(name, &n.id, format!("previous prefab node ID '{id}' is no longer available")));
+                }
+                id
+            } else {
+                derive_id(&n.id, &m.id, &mut used, taken)
+            };
             map.insert(m.id.clone(), id);
         }
         ids.insert(n.id.clone(), map);
@@ -668,8 +769,17 @@ pub fn expand_named(
             continue;
         };
         let map = &ids[&n.id];
+        let mut replacements: HashMap<&str, Vec<String>> = HashMap::new();
+        for (key, _) in &n.overrides {
+            let key = split_override_key(key).expect("instance overrides were already checked");
+            if key.field.is_none() {
+                replacements.entry(key.node).or_default().push(key.component.to_string());
+            }
+        }
+        replacements.entry(g.root.as_str()).or_default().extend(n.components.iter().map(|(name, _)| name.clone()));
         for (i, m) in g.nodes.iter().enumerate() {
             let mut m = m.clone();
+            m.replaced_components = replacements.remove(m.id.as_str()).unwrap_or_default();
             m.member = Some(PrefabMember { instance: n.id.clone(), node: m.id.clone() });
             m.id = map[&m.id].clone();
             m.parent = if i == 0 { parent.clone() } else { m.parent.as_ref().map(|p| map[p].clone()) };
@@ -843,6 +953,7 @@ pub fn collapse(captured: &SceneFile, source: &mut dyn PrefabSource) -> Result<C
         c.parent = parent.0;
         c.parent_in = parent.1;
         c.member = None;
+        c.replaced_components.clear();
         if !is_root(n) {
             out.nodes.push(c);
             continue;
@@ -864,7 +975,7 @@ pub fn collapse(captured: &SceneFile, source: &mut dyn PrefabSource) -> Result<C
                 w(format!("the prefab's node '{}' was removed; removing prefab nodes is not saved, it comes back on load", pn.id));
                 continue;
             };
-            let at = if i == 0 { String::new() } else { format!("{}/", pn.id) };
+            let at = format!("{}/", pn.id);
             diff_node(live, pn, i == 0, &at, &mut inst, &mut w);
         }
         out.nodes.push(inst);
@@ -924,8 +1035,7 @@ fn saveable(name: &str, v: &Value, warn: &mut dyn FnMut(String)) -> Option<Value
     Some(Value::Map(kept))
 }
 
-/// Compares the live node with the prefab's and records the differences on `inst` (the root: whole components, name and
-/// visibility; any other node: overrides keyed `"<at><component>.<field>"`).
+/// Records field differences, except for explicitly replaced components and components that cannot be patched field by field.
 fn diff_node(live: &FileNode, prefab: &FileNode, root: bool, at: &str, inst: &mut FileNode, warn: &mut dyn FnMut(String)) {
     let describe = |what: String| if root { what } else { format!("node '{}': {what}", prefab.id) };
     if live.name != prefab.name && !live.name.is_empty() {
@@ -956,19 +1066,27 @@ fn diff_node(live: &FileNode, prefab: &FileNode, root: bool, at: &str, inst: &mu
     for (name, cv) in &live.components {
         let mut w = |m: String| warn(describe(format!("{name}: {m}")));
         let Some(cv) = saveable(name, cv, &mut w) else { continue };
+        if live.replaced_components.contains(name) {
+            if root {
+                inst.set_component(name, cv);
+            } else {
+                inst.overrides.push((format!("{at}{name}"), cv));
+            }
+            continue;
+        }
         match prefab.component(name) {
             Some(pv) if *pv == cv => {}
-            Some(_) if root => inst.set_component(name, cv),
             None if root => inst.set_component(name, cv),
             None => inst.overrides.push((format!("{at}{name}"), cv)),
             Some(pv) => match (&cv, pv) {
-                (Value::Map(cur), Value::Map(base)) if name != "mesh" => {
+                (Value::Map(cur), Value::Map(base)) if name != "mesh" && !RESERVED_COMPONENTS.contains(&name.as_str()) => {
                     for (k, val) in cur {
                         if base.iter().find(|(bk, _)| bk == k).map(|(_, b)| b) != Some(val) {
                             inst.overrides.push((format!("{at}{name}.{k}"), val.clone()));
                         }
                     }
                 }
+                _ if root => inst.set_component(name, cv),
                 _ => inst.overrides.push((format!("{at}{name}"), cv)),
             },
         }

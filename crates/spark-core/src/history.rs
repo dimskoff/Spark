@@ -97,6 +97,18 @@ impl History {
         &self.redo
     }
 
+    /// Stages a rewrite of both stacks without recording an edit or moving the saved-state IDs. The caller
+    /// publishes the rewritten history only if the external change it describes can also be applied.
+    pub fn try_map_commands<E>(&self, mut map: impl FnMut(&mut Command, &str) -> Result<(), E>) -> Result<Self, E> {
+        let mut history = self.clone();
+        for entry in history.undo.iter_mut().chain(&mut history.redo) {
+            map(&mut entry.forward, &entry.label)?;
+            map(&mut entry.inverse, &entry.label)?;
+        }
+        history.seal();
+        Ok(history)
+    }
+
     /// Applies `cmd` to the world and records it. Nothing is recorded on error.
     pub fn apply(&mut self, world: &mut World, cmd: Command) -> Result<Applied, CommandError> {
         let applied = world.apply(&cmd)?;

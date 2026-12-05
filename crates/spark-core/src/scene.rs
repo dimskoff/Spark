@@ -819,6 +819,13 @@ impl Scene {
 
     /// Adds an object. Prefer `World::spawn`, which also sets mesh bounds.
     pub fn add(&mut self, mut object: Object) -> ObjectId {
+        // A handle must not accidentally resolve in a different Scene, including
+        // a freshly loaded editor document. Allocate generations process-wide.
+        static NEXT_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        #[allow(deprecated)] // `try_update` is newer than our Rust 1.89 minimum.
+        let generation = NEXT_GENERATION
+            .fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1))
+            .expect("object handle generation space exhausted");
         self.count += 1;
         object.children.clear();
         object.node_id = None; // ids are bound by `World` (a cloned object must not share one)
@@ -829,11 +836,12 @@ impl Scene {
         }
         let id = if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
+            slot.generation = generation;
             slot.object = Some(object);
             ObjectId { index, generation: slot.generation }
         } else {
-            self.slots.push(Slot { generation: 0, object: Some(object) });
-            ObjectId { index: self.slots.len() as u32 - 1, generation: 0 }
+            self.slots.push(Slot { generation, object: Some(object) });
+            ObjectId { index: self.slots.len() as u32 - 1, generation }
         };
         if let Some(p) = parent {
             self[p].children.push(id);
@@ -866,7 +874,6 @@ impl Scene {
                 self.camera_nodes.retain(|c| *c != cur);
             }
             stack.extend(o.children);
-            slot.generation = slot.generation.wrapping_add(1);
             self.free.push(cur.index);
             self.count -= 1;
             if scripted {
@@ -881,7 +888,6 @@ impl Scene {
         self.free.clear();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.object = None;
-            slot.generation = slot.generation.wrapping_add(1);
             self.free.push(i as u32);
         }
         self.free.reverse();

@@ -18,10 +18,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use spark_core::doc::{FileKind, SceneFile, capture, instantiate_replacing_at};
+use spark_core::doc::{FileKind, FileNode, PrefabInstance, SceneFile, capture_subtrees, instantiate_replacing_in_place};
 use spark_core::{NodeId, World};
 
-use crate::prefab::{FsLoader, PrefabSource, collapse, expand, normalize_path};
+use crate::prefab::{FsLoader, PrefabSource, collapse, expand_reusing, normalize_path};
 
 /// What [`reload_prefabs`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -63,90 +63,170 @@ fn closure(source: &mut dyn PrefabSource, path: &str) -> HashSet<String> {
 /// `world` that depends on them. Cheap when nothing changed (a `stat` per file read so far). See the module
 /// documentation.
 pub fn reload_prefabs(world: &mut World, loader: &mut FsLoader) -> ReloadReport {
+    reload_prefabs_with(world, loader, &HashMap::new(), HashSet::new(), |_, _| Ok(()))
+}
+
+/// Like [`reload_prefabs`], also prepares editor history against the same versions and node IDs. `retained`
+/// includes instances currently absent from the world but reachable by undo or redo. `reserved` includes
+/// their IDs and those of ordinary nodes that can return. Publish anything computed by `prepare` only if
+/// the report has accepted files: a failure in history or in a live subtree rejects the transaction.
+pub fn reload_prefabs_with(
+    world: &mut World,
+    loader: &mut FsLoader,
+    retained: &HashMap<NodeId, PrefabInstance>,
+    mut reserved: HashSet<NodeId>,
+    prepare: impl FnOnce(&mut World, &mut PrefabUpdate<'_>) -> Result<(), String>,
+) -> ReloadReport {
     let mut report = ReloadReport::default();
     let refreshed = loader.refresh();
-    report.errors.extend(refreshed.errors.iter().map(|(p, e)| format!("{p}: {e} (the previous version keeps running)")));
-    if refreshed.changed.is_empty() {
+    let mut pending = loader.pending_changes();
+    pending.sort();
+    if pending.is_empty() && refreshed.errors.is_empty() {
+        loader.reload_error = None;
         return report;
     }
-    report.files = refreshed.changed.clone();
-    let changed: HashSet<String> = refreshed.changed.iter().map(|p| normalize_path(p)).collect();
+    let changed: HashSet<_> = pending.iter().map(String::as_str).collect();
+    // A newly discovered dependency is a candidate too. If its parent is rejected, do not remember
+    // that dependency as an accepted version for a later spawn/load that refers to it independently.
+    let mut candidate = loader.clone();
 
     // The live instances that use a changed file, in the version they were made from or in the new one.
-    let live: Vec<(NodeId, String)> = world.prefab_instances().into_iter().map(|(r, i)| (r.clone(), i.path.clone())).collect();
-    let mut affected: Vec<(NodeId, usize)> = Vec::new();
-    for (root, path) in &live {
-        let uses_new = closure(loader, path);
-        let uses_old = closure(&mut loader.previous(), path);
-        if uses_new.iter().chain(&uses_old).any(|p| changed.contains(p)) {
-            let mut depth = 0;
-            let mut cur = world.find_node(root);
-            while let Some(o) = cur {
-                depth += 1;
-                cur = world.scene[o].parent();
-            }
-            affected.push((root.clone(), depth));
+    let live = world.prefab_instances();
+    let all: HashMap<_, _> = retained.iter().chain(live.iter().copied()).collect();
+    let mut affected = HashSet::new();
+    let mut dependencies = HashMap::new();
+    for (&root, &inst) in &all {
+        let path = &inst.path;
+        let (uses_new, uses_old) = dependencies.entry(path).or_insert_with(|| {
+            let new = closure(&mut candidate.latest(), path);
+            let old = closure(&mut loader.previous(), path);
+            (new, old)
+        });
+        if uses_new.iter().chain(uses_old.iter()).any(|p| changed.contains(p.as_str())) {
+            affected.insert(root.clone());
         }
     }
-    // Outer instances first: rebuilding one rebuilds the instances added below it.
-    affected.sort_by_key(|(_, depth)| *depth);
-
-    let mut done: HashSet<NodeId> = HashSet::new();
-    for (root, _) in affected {
-        if done.contains(&root) {
-            continue;
-        }
-        match rebuild(world, loader, &root) {
-            Ok((below, warnings)) => {
-                report.warnings.extend(warnings);
-                report.instances.push(root);
-                done.extend(below);
+    // A broken file from a closed level or one no longer referenced by the new graph cannot block the rest.
+    let uses: HashSet<_> = dependencies.values().flat_map(|(latest, _)| latest.iter().map(String::as_str)).collect();
+    report.errors.extend(
+        refreshed
+            .errors
+            .iter()
+            .filter(|(p, _)| uses.contains(p.as_str()))
+            .map(|(p, e)| format!("{p}: {e} (the previous version keeps running)")),
+    );
+    if loader.broken_files().any(|(p, _)| uses.contains(p)) || pending.is_empty() {
+        return report;
+    }
+    if !affected.is_empty() {
+        let mut members = HashMap::new();
+        reserved.extend(world.scene.iter().filter_map(|(oid, _)| world.node_id_of(oid).cloned()));
+        for (root, inst) in all {
+            for (key, id) in &inst.members {
+                reserved.insert(id.clone());
+                members.insert((root.clone(), key.clone()), id.clone());
             }
-            Err(e) => report.errors.push(format!("instance '{root}': {e} (it keeps running as it was)")),
+        }
+        let mut update = PrefabUpdate { loader: &mut candidate, affected, members, reserved };
+        let mark = world.assets.mark();
+        match prepare(world, &mut update).and_then(|()| replace_instances(world, &mut update)) {
+            Ok((roots, warnings)) => {
+                report.instances = roots;
+                report.warnings = warnings;
+            }
+            Err(e) => {
+                world.assets.rollback(mark);
+                if loader.reload_error.as_ref() != Some(&e) {
+                    report.errors.push(format!("{e} (the previous instances keep running)"));
+                    loader.reload_error = Some(e);
+                }
+                return report;
+            }
         }
     }
-    loader.forget_previous();
+    report.files = pending;
+    candidate.forget_previous();
+    candidate.reload_error = None;
+    *loader = candidate;
     report
 }
 
-/// Replaces the instance `root` and its subtree. Returns the node ids that were in the subtree.
-fn rebuild(world: &mut World, loader: &mut FsLoader, root: &NodeId) -> Result<(Vec<NodeId>, Vec<String>), String> {
-    let oid = world.find_node(root).ok_or_else(|| "it no longer exists".to_string())?;
-    let index = match world.scene[oid].parent() {
-        Some(p) => world.scene[p].child_ids().iter().position(|c| *c == oid),
-        None => world.scene.root_index(oid),
-    };
+/// Accepted and candidate prefab versions for a single reload. Derived IDs are assigned once, including for nodes
+/// first seen in an undo snapshot, so the history and the live subtrees agree about a node's identity.
+pub struct PrefabUpdate<'a> {
+    loader: &'a mut FsLoader,
+    affected: HashSet<NodeId>,
+    members: HashMap<(NodeId, NodeId), NodeId>,
+    reserved: HashSet<NodeId>,
+}
 
-    // The subtree of the instance as a document, the instance's own parent cut off.
-    let captured = capture(world);
-    let mut children: HashMap<&NodeId, Vec<usize>> = HashMap::new();
-    for (i, n) in captured.nodes.iter().enumerate() {
-        if let Some(p) = &n.parent {
-            children.entry(p).or_default().push(i);
+impl PrefabUpdate<'_> {
+    pub fn affects(&self, root: &NodeId) -> bool {
+        self.affected.contains(root)
+    }
+
+    /// The prefab before and after the edit, without this instance's overrides.
+    pub fn baselines(&mut self, root: &NodeId, path: &str, name: &str) -> Result<(SceneFile, SceneFile), crate::PrefabError> {
+        let mut file = SceneFile::new(FileKind::Prefab);
+        let mut node = FileNode::new(root.clone());
+        node.components.clear();
+        node.prefab = Some(path.to_string());
+        file.nodes.push(node);
+        let old = expand_reusing(&file, name, &mut self.loader.previous(), &|id| self.reserved.contains(id), &|root, key| {
+            self.members.get(&(root.clone(), key.clone())).cloned()
+        })?;
+        let new = self.expand(&file, name)?;
+        Ok((old, new))
+    }
+
+    /// Keeps the overrides of a captured subtree while expanding it against the new files.
+    pub fn reexpand(&mut self, captured: &SceneFile, name: &str) -> Result<crate::Collapsed, crate::PrefabError> {
+        let mut collapsed = collapse(captured, &mut self.loader.previous())?;
+        collapsed.file = self.expand(&collapsed.file, name)?;
+        Ok(collapsed)
+    }
+
+    fn expand(&mut self, file: &SceneFile, name: &str) -> Result<SceneFile, crate::PrefabError> {
+        let expanded = expand_reusing(file, name, &mut self.loader.latest(), &|id| self.reserved.contains(id), &|root, key| {
+            self.members.get(&(root.clone(), key.clone())).cloned()
+        })?;
+        for n in &expanded.nodes {
+            self.reserved.insert(n.id.clone());
+            if let Some(m) = &n.member {
+                self.members.insert((m.instance.clone(), m.node.clone()), n.id.clone());
+            }
+        }
+        Ok(expanded)
+    }
+}
+
+fn replace_instances(world: &mut World, update: &mut PrefabUpdate<'_>) -> Result<(Vec<NodeId>, Vec<String>), String> {
+    // Only the topmost affected instances need capturing. A rebuilt subtree includes prefab instances
+    // attached inside it, as well as ordinary children. Leave all other objects and handles untouched.
+    let mut objects = Vec::new();
+    let mut stack: Vec<_> = world.scene.roots().into_iter().rev().collect();
+    while let Some(oid) = stack.pop() {
+        if world.node_id_of(oid).is_some_and(|id| update.affects(id)) {
+            objects.push(oid);
+        } else {
+            stack.extend(world.scene[oid].child_ids().iter().rev().copied());
         }
     }
-    let start = captured.nodes.iter().position(|n| n.id == *root).ok_or_else(|| "it cannot be captured".to_string())?;
-    let mut order = Vec::new();
-    let mut stack = vec![start];
-    while let Some(i) = stack.pop() {
-        order.push(i);
-        if let Some(kids) = children.get(&captured.nodes[i].id) {
-            stack.extend(kids.iter().rev());
+    if objects.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut captured = capture_subtrees(world, &objects);
+    captured.kind = FileKind::Prefab; // subtree patch, not a level/environment change
+    let cut: HashSet<_> = objects.iter().filter_map(|&oid| world.node_id_of(oid)).collect();
+    for node in &mut captured.nodes {
+        if cut.contains(&node.id) {
+            node.parent = None;
         }
     }
-    let parent = captured.nodes[start].parent.clone();
-    let mut sub = SceneFile::new(FileKind::Scene);
-    sub.nodes = order.iter().map(|&i| captured.nodes[i].clone()).collect();
-    sub.nodes[0].parent = None;
-    let subtree: Vec<NodeId> = sub.nodes.iter().map(|n| n.id.clone()).collect();
-    let gone: HashSet<&NodeId> = subtree.iter().collect();
-
-    // What differs from the old prefab, then the same differences on the new one.
-    let collapsed = collapse(&sub, &mut loader.previous()).map_err(|e| e.to_string())?;
-    let expanded = {
-        let w: &World = world;
-        expand(&collapsed.file, loader, &|id| w.find_node(id).is_some() && !gone.contains(id)).map_err(|e| e.to_string())?
-    };
-    instantiate_replacing_at(&expanded, world, std::slice::from_ref(root), parent.as_ref(), index).map_err(|e| e.to_string())?;
-    Ok((subtree, collapsed.warnings))
+    let rebuilt = update.reexpand(&captured, "").map_err(|e| e.to_string())?;
+    if !rebuilt.warnings.is_empty() {
+        return Err(rebuilt.warnings.join("; "));
+    }
+    let done = instantiate_replacing_in_place(&rebuilt.file, world).map_err(|e| format!("prefab replacement: {e}"))?;
+    Ok((done.roots, done.warnings))
 }
