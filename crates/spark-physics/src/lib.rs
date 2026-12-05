@@ -349,7 +349,7 @@ impl RapierBackend {
                     rb.enable_ccd(config.ccd);
                     e.config = config;
                 }
-                let moved = pos.distance(e.pos) > EPS || turned(rot, e.rot);
+                let moved = pos.distance(sv(rb.translation())) > EPS || turned(rot, sq(*rb.rotation()));
                 match body.kind {
                     BodyKind::Kinematic => rb.set_next_kinematic_position(pose(pos, rot)),
                     _ if moved => rb.set_position(pose(pos, rot), true),
@@ -367,7 +367,6 @@ impl RapierBackend {
 
             // One-shot impulses / forces.
             let e = self.entries.get_mut(&id).expect("made above");
-            e.local = local;
             if !step {
                 continue;
             }

@@ -809,7 +809,8 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
   `{ shape = "capsule", radius = 0.3, height = 1.8 }`; `opts.rotation` = Euler angles (radians).
 - Layers: `body = { layer = "player" }` / `obj.layer` (default `"default"`, at most 32 names). Everything collides until
   `physics.layers_collide("player", "debris", false)`; without the third argument it returns whether they collide.
-- Queries see the bodies as of the last physics step: a body spawned this frame is found from the next step on.
+- Queries synchronize colliders with the scene so they see new and destroyed bodies immediately. Existing kinematic
+  bodies reach their target transforms during the physics step.
 - Joints: `physics.joint(a, b, { type, anchor, axis, ... })` connects two objects with bodies, where they are now:
   `fixed` (default), `ball`, `hinge` / `slider` (`axis` in world space, default up; `limits = { min, max }` in radians / meters;
   `motor = { speed, force = 100 }`), `rope` (`length`), `spring` (`length`, `stiffness` 50, `damping` 2). `anchor` (world point

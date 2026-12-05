@@ -7,6 +7,7 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Luau physics queries see spawned and destroyed colliders in the current frame, including before the first physics step.
 - Scenario waits, timeouts and key holds advance in unscaled simulation time, including when `time.scale = 0`. If a scenario reaches `--max-time` while paused, the error points out that game timers are paused.
 - Application UI: `ui.tabs`, `ui.dropdown`, `ui.modal`, `ui.confirm`, `ui.list` (virtual), `ui.table`, `ui.tree` (Luau, on top of the immediate widgets); text fields select (Shift+arrows, mouse drag, Ctrl+A) and use an in-engine clipboard (`clipboard.get/set`, Ctrl+C/X/V); `jobs.read_text` reads a text file on a worker thread. The OS clipboard and IME preedit are not connected.
 - `Texture.load_async` / `Model.load_async` return a `Loading` handle (progress, cancel, error, `get()`): textures decode on worker threads, models are built one per frame. Loaders accept stable asset ids (`Texture.load("a0001")`). `spark inspect` reports texture bytes and the memory of each loaded asset.

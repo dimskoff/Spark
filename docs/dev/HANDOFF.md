@@ -47,6 +47,8 @@ document level; NET-03 stays open in AUDIT.md until Linux/macOS.
 
 Scenario timing (A12): test waits, timeouts and key holds use unscaled simulation time. The runner reports paused
 game timers if a scenario reaches `--max-time` at `time.scale = 0`.
+Physics queries (A6) synchronize colliders before reading. The Luau physics contract covers spawning before the
+first step, moving a static body and destroying it in the same frame.
 
 Open: profile by Luau function, recording a session into a test, `spark_diff`/`spark_migrate` in MCP, search synonyms for
 `spark api search`, reading the guide by section, descriptions for ~400 API entries and the remaining silent mistakes.

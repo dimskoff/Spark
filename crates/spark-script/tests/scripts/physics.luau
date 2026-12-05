@@ -277,6 +277,21 @@ local function check_nav_and_particles()
 end
 
 function start()
+    local at = vec3(100, 2, 0)
+    local origin = vec3(100, 10, 0)
+    local down = vec3(0, -1, 0)
+    local fresh = spawn(Mesh.cube(), "white", { position = at, body = "static" })
+    local hit = raycast(origin, down)
+    expect(hit ~= nil and hit.object == fresh, "raycast sees a new body before the first step")
+    expect(physics.raycast_all(origin, down)[1].object == fresh, "raycast_all sees the new body")
+    expect(physics.overlap(1, at)[1] == fresh, "overlap sees the new body")
+    expect(physics.sweep(0.5, origin, down, 20).object == fresh, "sweep sees the new body")
+    fresh.x += 5
+    expect(raycast(origin, down) == nil, "raycast sees a static body move")
+    fresh.x -= 5
+    expect(raycast(origin, down).object == fresh, "raycast sees a static body return")
+    fresh:destroy()
+    expect(raycast(origin, down) == nil, "raycast drops destroyed bodies immediately")
     check_landing()
     check_velocity_and_impulse()
     check_sensor()

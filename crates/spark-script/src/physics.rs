@@ -179,6 +179,7 @@ impl UserData for PhysicsRef {
                 check_layers(w, &opts, "raycast_all")?;
                 let o = to_point(w, &origin, "raycast_all origin")?;
                 let d = to_vec3(&dir, "raycast_all direction")?;
+                spark_core::physics::sync(w);
                 Ok(w.physics.raycast_all(o, d, max, &opts))
             })?;
             hits.into_iter().map(|h| hit_table(lua, h)).collect::<LuaResult<Vec<_>>>()
@@ -190,6 +191,7 @@ impl UserData for PhysicsRef {
             with(lua, |w| {
                 check_layers(w, &opts, "overlap")?;
                 let at = to_point(w, &at, "overlap position")?;
+                spark_core::physics::sync(w);
                 Ok(w.physics.overlap(shape, at, rotation, &opts).into_iter().map(Obj).collect::<Vec<_>>())
             })
         });
@@ -202,6 +204,7 @@ impl UserData for PhysicsRef {
                 check_layers(w, &opts, "sweep")?;
                 let from = to_point(w, &from, "sweep position")?;
                 let dir = to_vec3(&dir, "sweep direction")?;
+                spark_core::physics::sync(w);
                 Ok(w.physics.sweep(shape, from, rotation, dir, max, &opts))
             })?;
             hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))
@@ -415,6 +418,7 @@ fn raycast(lua: &Lua, (origin, dir, max, opts): (Value, Value, ONum, Option<Tabl
         check_layers(w, &opts, "raycast")?;
         let o = to_point(w, &origin, "raycast origin")?;
         let d = to_vec3(&dir, "raycast direction")?;
+        spark_core::physics::sync(w);
         Ok(w.physics.raycast_with(o, d, max, &opts))
     })?;
     hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))

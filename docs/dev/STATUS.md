@@ -4,6 +4,9 @@ Version 0.1.0, not released from this state. `main` holds everything up to `3579
 
 ## Current development cycle
 
+Physics queries (A6) now see colliders spawned or destroyed before the next physics step. The Luau physics
+contract checks raycasts, overlap and sweep before the first step, plus immediate static-body movement and removal.
+
 Scenario timing (A12) now uses unscaled simulation time for test waits, timeouts and key holds. Four regression
 scenarios cover paused waits and events, game timer ordering, and the message at the scenario time limit.
 On Windows with Rust 1.99.1, the workspace suite passed 828 tests with 7 ignored. Formatting and Clippy passed.
