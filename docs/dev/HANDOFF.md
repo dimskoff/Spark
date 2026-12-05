@@ -50,8 +50,10 @@ game timers if a scenario reaches `--max-time` at `time.scale = 0`.
 Physics queries (A6) synchronize colliders before reading. The Luau physics contract covers spawning before the
 first step, moving a static body and destroying it in the same frame.
 
-Open: profile by Luau function, recording a session into a test, `spark_diff`/`spark_migrate` in MCP, search synonyms for
-`spark api search`, reading the guide by section, descriptions for ~400 API entries and the remaining silent mistakes.
+The MCP guide can list and read sections. `spark_diff` compares PNGs; `spark_migrate` checks formats and can
+apply migrations. API search covers the five gameplay queries named in C3.
+
+Open: profile by Luau function, recording a session into a test, descriptions for ~400 API entries and the remaining silent mistakes.
 
 ### Gate 2 (resources and application-grade UI): a lot started, NOT closed
 

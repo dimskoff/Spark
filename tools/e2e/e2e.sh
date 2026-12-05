@@ -58,4 +58,21 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
     '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | "$spark" mcp >mcp.txt
 grep -q '"protocolVersion":"2025-06-18"' mcp.txt || { cat mcp.txt; die "mcp initialize"; }
 grep -q scene_apply mcp.txt || die "mcp tools/list"
+
+step "MCP image diff and scene migration"
+"$spark" game-scene --headless --frames 1 --screenshot sample.png
+printf '[scene]\nformat_version = 1\n' >legacy.scene
+printf '%s\n' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"spark_diff","arguments":{"before":"sample.png","after":"sample.png"}}}' \
+    '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spark_migrate","arguments":{"path":"legacy.scene"}}}' \
+    | "$spark" mcp >mcp.txt
+grep -q 'bad_fraction' mcp.txt || die "mcp diff result"
+grep -q '"id":3.*"isError":false' mcp.txt || die "mcp diff failed"
+grep -q 'needs_migration' mcp.txt || die "mcp migration check"
+grep -q 'format_version = 1' legacy.scene || die "mcp migration check changed the file"
+printf '%s\n' \
+    '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"spark_migrate","arguments":{"path":"legacy.scene","apply":true}}}' \
+    | "$spark" mcp >mcp.txt
+grep -q '"id":5.*"isError":false' mcp.txt || die "mcp migration failed"
+grep -q 'format_version = 2' legacy.scene || die "mcp migration did not update the file"
 echo "e2e: ok"

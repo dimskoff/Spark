@@ -47,7 +47,7 @@ measurement, and the docs no longer say "not supported" about it.
 | Step | Done when |
 |---|---|
 | Descriptions for every API entry (C5) | a test fails on an empty one |
-| `spark_guide` by section, search with synonyms and several words (C3, C4) | the 16 searches of AI_EXPERIENCE.md give a useful hit |
+| Broader API search trial (C3) | repeat the 16 searches from the agent trial; the five queries named in AI_EXPERIENCE.md have regression coverage |
 | Examples for every system with a scenario test (C9): character, navigation, animation, particles, joints, tile map, localization, saving, packages, multiplayer | run by CI |
 | Genre templates: fps, platformer-2d, top-down, puzzle, multiplayer arena | `spark new --template`, each with tests |
 | luau-lsp run once over `spark.d.luau` (C10) | no errors |

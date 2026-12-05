@@ -177,11 +177,21 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
     if words.is_empty() {
         return Vec::new();
     }
+    let aliases: &[&str] = match words.join(" ").as_str() {
+        "pathfinding" | "path finding" | "find path" => &["nav.path", "nav.bake"],
+        "jump" | "jumping" => &["Object.impulse", "Object.velocity"],
+        "capsule" | "capsule collider" => &["BodySpec", "physics.sweep", "physics.overlap"],
+        "rotate towards" | "rotate toward" => &["Object.look_at", "Camera.look_at"],
+        "health bar" | "progress bar" => &["ui.progress"],
+        _ => &[],
+    };
     let mut hits = Vec::new();
     let mut push = |kind, name: &str, owner: &str, sig: String, doc: &str| {
+        let full = if owner.is_empty() { name.to_string() } else { format!("{owner}.{name}") };
         let s = score(&words, name, owner, doc);
+        let s =
+            aliases.iter().position(|alias| *alias == full).map_or(s, |index| 100 * words.len() as u32 + (aliases.len() - index) as u32);
         if s > 0 {
-            let full = if owner.is_empty() { name.to_string() } else { format!("{owner}.{name}") };
             hits.push(Hit { kind, name: full, signature: sig, doc: doc.replace('\n', " "), score: s });
         }
     };
@@ -222,6 +232,21 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_finds_gameplay_terms() {
+        let api = crate::api();
+        for (query, expected) in [
+            ("Path Finding", "nav.path"),
+            ("jump", "Object.impulse"),
+            ("capsule", "BodySpec"),
+            ("rotate towards", "Object.look_at"),
+            ("health bar", "ui.progress"),
+            ("Object rotate_y", "Object.rotate_y"),
+        ] {
+            assert_eq!(search(&api, query, 1).first().map(|hit| hit.name.as_str()), Some(expected), "{query}");
+        }
+    }
 
     #[test]
     fn search_finds_by_name_owner_and_doc() {

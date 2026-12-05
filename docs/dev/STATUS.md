@@ -4,6 +4,10 @@ Version 0.1.0, not released from this state. `main` holds everything up to `3579
 
 ## Current development cycle
 
+Agent tooling now supports gameplay terms in API search, MCP guide contents and individual sections, PNG comparison,
+and scene/prefab format checks and migration. The end-to-end script checks both new MCP commands, including that
+checking a legacy file leaves it intact until migration is explicitly applied.
+
 Physics queries (A6) now see colliders spawned or destroyed before the next physics step. The Luau physics
 contract checks raycasts, overlap and sweep before the first step, plus immediate static-body movement and removal.
 

@@ -105,7 +105,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_api_search",
-            "Find functions, tables, classes, fields in the Luau API by word (name or doc text).",
+            "Search Luau API names, documentation and gameplay terms such as pathfinding or health bar.",
             json!({ "query": { "type": "string" }, "limit": { "type": "integer", "minimum": 1, "maximum": 50 } }),
             &["query"],
         ),
@@ -116,12 +116,39 @@ fn base_tools() -> Vec<Value> {
             &["name"],
         ),
         tool(
+            "spark_diff",
+            "Compare two PNG screenshots and report the fraction of different pixels.",
+            json!({ "before": path_prop(), "after": path_prop() }),
+            &["before", "after"],
+        ),
+        tool(
+            "spark_migrate",
+            "Check scene and prefab formats. Set apply to true to migrate the files.",
+            json!({ "path": path_prop(), "apply": { "type": "boolean" } }),
+            &["path"],
+        ),
+        tool(
             "spark_guide",
-            "Read the engine documentation: agents (short: the loop, what is easy to get wrong, recipes; read it first), guide (concepts, units, frame order), reference (all signatures) or shaders.",
-            json!({ "topic": { "type": "string", "enum": ["agents", "guide", "reference", "shaders"] } }),
+            "Read Spark documentation. Use contents to list guide sections, then guide with a section title to read one.",
+            json!({ "topic": { "type": "string", "enum": ["agents", "guide", "contents", "reference", "shaders"] }, "section": { "type": "string" } }),
             &["topic"],
         ),
     ]
+}
+
+fn guide_sections() -> impl Iterator<Item = (&'static str, &'static str)> {
+    GUIDE
+        .split_inclusive('\n')
+        .scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .filter_map(|(start, line)| {
+            let heading = line.strip_prefix("## ")?.trim_end();
+            let end = GUIDE[start + line.len()..].find("\n## ").map_or(GUIDE.len(), |next| start + line.len() + next + 1);
+            Some((heading, &GUIDE[start..end]))
+        })
 }
 
 fn str_arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
@@ -287,12 +314,36 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             let n = str_arg(a, "name").filter(|n| !n.starts_with('-')).ok_or("missing argument: name")?;
             from_child(&[s("api"), s("show"), n.to_string(), s("--json")])
         }
+        "spark_diff" => {
+            let png = |key| {
+                str_arg(a, key)
+                    .filter(|p| !p.is_empty() && !p.starts_with('-'))
+                    .ok_or_else(|| format!("{key} must be a nonempty PNG path without a leading '-'"))
+            };
+            from_child(&[s("diff"), s(png("before")?), s(png("after")?), s("--json")])
+        }
+        "spark_migrate" => {
+            let mut args = vec![s("migrate"), path(true)?.unwrap_or_default(), s("--json")];
+            if a.get("apply").and_then(Value::as_bool) != Some(true) {
+                args.push(s("--check"));
+            }
+            from_child(&args)
+        }
         "spark_guide" => match str_arg(a, "topic") {
             Some("agents") => text(AGENTS.to_string()),
-            Some("guide") => text(GUIDE.to_string()),
+            Some("guide") => match str_arg(a, "section") {
+                None => text(GUIDE.to_string()),
+                Some(title) => {
+                    let (_, body) = guide_sections()
+                        .find(|(heading, _)| heading.eq_ignore_ascii_case(title.trim()))
+                        .ok_or_else(|| format!("unknown guide section '{title}'; call spark_guide with topic 'contents'"))?;
+                    text(body.trim_end().to_string())
+                }
+            },
+            Some("contents") => text(guide_sections().map(|(heading, _)| heading).collect::<Vec<_>>().join("\n")),
             Some("reference") => text(REFERENCE.to_string()),
             Some("shaders") => text(SHADERS.to_string()),
-            _ => return Err("topic must be agents, guide, reference or shaders".into()),
+            _ => return Err("topic must be agents, guide, contents, reference or shaders".into()),
         },
         other => return Err(format!("unknown tool '{other}'")),
     })
@@ -399,10 +450,31 @@ mod tests {
             names.contains(&"spark_check")
                 && names.contains(&"spark_screenshot")
                 && names.contains(&"scene_apply")
+                && names.contains(&"spark_diff")
+                && names.contains(&"spark_migrate")
                 && names.contains(&"attach")
         );
         let r = handle(&json!({"jsonrpc":"2.0","id":3,"method":"nope"})).unwrap();
         assert_eq!(r["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn guide_has_a_contents_list_and_individual_sections() {
+        let request = |arguments| {
+            handle(&json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"spark_guide","arguments":arguments}}))
+                .unwrap()["result"]
+                .clone()
+        };
+        let contents = request(json!({"topic":"contents"}));
+        let titles = contents["content"][0]["text"].as_str().unwrap();
+        assert!(titles.lines().any(|title| title == "Physics"));
+        assert!(titles.lines().any(|title| title == "Example"));
+        let section = request(json!({"topic":"guide","section":" physics "}));
+        let body = section["content"][0]["text"].as_str().unwrap();
+        assert_eq!(body.lines().next(), Some("## Physics"));
+        assert!(body.contains("physics.sweep"));
+        assert!(!body.contains("## Navigation (nav)"));
+        assert_eq!(request(json!({"topic":"guide","section":"missing"}))["isError"], true);
     }
 
     #[test]

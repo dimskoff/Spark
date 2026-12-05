@@ -225,3 +225,8 @@ test.expect(hero.x > x + 3, "the hero walks right")
 `spark mcp` offers the same loop as tools: `spark_new`, `spark_check`, `spark_test`, `spark_screenshot`, `spark_inspect`, `spark_golden`,
 `spark_build`, `spark_api_search`, `spark_api_show`, `spark_guide`; and for a running game `attach`, `game_control` (pause, step, reload),
 `game_screenshot`, `scene_read`, `scene_apply`, `detach`. A running game cannot be given key presses through MCP: use `spark test`.
+
+- Search by API name or gameplay terms such as `pathfinding`, `jump`, `capsule`, `rotate towards` and `health bar`.
+- Call `spark_guide` with `{"topic":"contents"}` to list section titles. Read one with `{"topic":"guide","section":"Physics"}`.
+- Pass two PNG paths as `before` and `after` to `spark_diff`.
+- Pass a scene, prefab or directory as `path` to `spark_migrate` to check its format. Set `apply` to `true` to write the migration.
