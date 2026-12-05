@@ -159,7 +159,7 @@ def main():
                 details = ", ".join(f"{name} ({loaded[name]} bytes)" for name in over)
                 parser.exit(1, f"Decoded model budget exceeded: {details}\n")
         released = run_bench(exe, game, args, release=True)
-        if released["objects"] or released["resources"]["mesh_bytes"] or released["resources"]["assets"]:
+        if released["objects"] or released["resources"]["mesh_bytes"] or released["resources"]["gpu_mesh_bytes"] or released["resources"]["assets"]:
             parser.exit(1, "The release run did not reclaim the loaded model meshes and registered assets\n")
         if released["total_frames"] >= args.frames:
             parser.exit(1, "The release run reached the frame limit before all models were loaded and freed\n")

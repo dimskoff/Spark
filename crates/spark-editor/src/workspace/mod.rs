@@ -1091,7 +1091,27 @@ impl Workspace {
                         } else if name_taken(path, &target) {
                             *error = Some(tf("dialog.exists", &[("name", &name.trim())]));
                         } else {
-                            match std::fs::rename(&*path, &target) {
+                            let root = &self.project.root;
+                            let rename = (|| {
+                                let old = path.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+                                if let Some(old) = old.filter(|old| path.is_file() && spark_project::assets::kind_of(old).is_some()) {
+                                    let new = target.strip_prefix(root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+                                    let preview = spark_project::assets::rename(root, &old, &new, true)?;
+                                    for (file, _, _, _) in &preview.edits {
+                                        let full = root.join(file);
+                                        let changed = self.docs.get(&full).is_some_and(|doc| doc.is_dirty())
+                                            || self.scene.as_ref().is_some_and(|doc| doc.path() == full && doc.is_dirty());
+                                        if changed {
+                                            return Err(format!("Save changes in '{file}' before renaming this asset."));
+                                        }
+                                    }
+                                    spark_project::assets::rename(root, &old, &new, false)?;
+                                } else {
+                                    std::fs::rename(&*path, &target).map_err(|error| error.to_string())?;
+                                }
+                                Ok(())
+                            })();
+                            match rename {
                                 Ok(()) => {
                                     self.docs.rename(path, &target);
                                     self.assets.rename(path, &target);
@@ -1111,7 +1131,7 @@ impl Workspace {
                                     self.explorer.reveal(&target);
                                     close = true;
                                 }
-                                Err(e) => *error = Some(e.to_string()),
+                                Err(e) => *error = Some(e),
                             }
                         }
                     }
@@ -1809,7 +1829,7 @@ impl TabViewer for Viewer<'_> {
                     ui.label(RichText::new(t("editor.closed")).color(theme::TEXT_DIM));
                 }
             },
-            Tab::Asset(path) => self.assets.ui(ui, path, self.actions),
+            Tab::Asset(path) => self.assets.ui(ui, self.root, path, self.actions),
             Tab::Console => self.console.ui(ui, self.actions),
             Tab::Problems => self.problems.ui(ui, self.actions),
             Tab::Debug => {

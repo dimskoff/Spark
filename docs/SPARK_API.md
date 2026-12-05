@@ -1130,7 +1130,8 @@ Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:li
 
 `ui.tabs`, `ui.dropdown`, `ui.modal`, `ui.confirm`, `ui.list` (virtual: only the visible rows are drawn), `ui.table` and `ui.tree` are
 written in Luau on top of `ui.button` / `ui.scroll` / `ui.split` (source: `crates/spark-script/src/ui_widgets.luau`). Call them every
-frame and keep the value they return. While a modal or dropdown is open, skip widgets it covers.
+frame and keep the value they return. Draw a modal or dropdown after the controls it covers. While open, it receives UI
+pointer and keyboard input ahead of the background controls.
 `ui.grid(x, y, w, h, columns, rows, column_gap?, row_gap?)` returns cells indexed by row and column. Use numbers for
 fixed sizes and `"*"` or `"2*"` for shares of available space. `ui.theme(options)` sets widget colors and button text size.
 Pass no options to restore the default theme. Dropdown placeholders, modal close labels and confirmation labels can use `tr`.
@@ -1141,6 +1142,42 @@ Ctrl+A selects all. Windowed games use the system text clipboard on copy, cut an
 returns the engine's last copied or pasted text. `clipboard.set(text)` sets it and publishes it to the system clipboard in the
 windowed runner. Headless runs keep the clipboard in memory. An active IME composition is underlined at the caret and becomes
 field text when committed. `jobs.read_text(path)` reads a UTF-8 game file (up to 16 MiB) on a worker thread.
+
+`ui.text_area` edits multiple lines with the same selection, paste and IME behavior. Enter inserts a line break and Ctrl+Enter
+submits. Unicode text shapes with font fallback and bidirectional layout; ship fonts that cover the languages used in the app.
+`ui.rich_text` draws a line of colored spans. Button captions, text controls and sliders appear in the system accessibility
+tree. Use `ui.describe(id, label)` to give controls a localized screen reader label. A primary touch can operate pointer-based
+widgets. `ui.navigation(true)` enables arrows, Tab, and gamepad navigation.
+
+**Retained views.** Mount a tree once with `ui.mount(id, root)` and draw it from `render()` with `ui.view(id, x, y, w, h)`.
+The view owns its control values and returns a list of click, change and submit events. `ui.view_value` reads or changes a
+specific node value. Nodes can use rows, columns, grids, anchored overlays and scrolling containers. Call `ui.unmount(id)`
+when the tree is no longer needed. Retained trees and immediate widgets can share a frame.
+
+```lua
+ui.mount("settings", {
+    kind = "row", style = { gap = 8 }, children = {
+        { kind = "label", text = "Volume", size = 96 },
+        { kind = "slider", id = "volume", value = 0.7, min = 0, max = 1 },
+    },
+})
+-- In render:
+for _, event in ui.view("settings", 16, 16, 360, 42) do
+    print(event.id, event.value)
+end
+```
+
+**Application services.** These calls return a `Loading` handle. Check `ready` and `failed` before calling `:get()`.
+
+- `jobs.compute(source, input?)` runs a Luau chunk in a fresh VM with a 16 MiB memory limit and a 250 ms execution budget.
+  The chunk receives plain data as `...` and returns plain data. It shares no game globals.
+- `jobs.fetch(url)` gets UTF-8 from an HTTPS host declared in `http_hosts` in `game.toml`, returning `{ status, text }`.
+  It uses port 443, public DNS addresses, TLS verification, a 1 MiB body limit and a ten-second request budget.
+- `storage.read_text(name)`, `storage.write_text(name, text)`, `storage.list()` and `storage.remove(name)` use the game's
+  private save directory. Names are case-insensitive ASCII letters, numbers, underscores and hyphens. The quota is
+  1 MiB per file, 32 MiB total and 256 files.
+- `dialogs.open_text(title?)` opens a native picker after an input action and returns `{ name, text }` or nil on dismissal.
+  `dialogs.save_text(text, title?)` lets the user choose a destination. Both limit text to 1 MiB.
 
 ## Assets and their ids
 
@@ -1160,7 +1197,14 @@ well as readiness when polling: `wait_until(function() return handle.ready or ha
 
 `spark inspect` and `spark bench --json` report CPU vertex/index bytes, CPU texture pixels and per-path totals for
 registered textures and models. Model totals include decoded embedded textures. `spark bench` also reports timings with
-the initial frames included and counts frames over the 60 Hz budget.
+the initial frames included, counts frames over the 60 Hz budget and reports GPU mesh and texture payload bytes.
+Set `asset_memory_limit_kib` in `game.toml` to enforce a per-asset decoded CPU budget for textures, cubemaps and models.
+
+Run `spark import . --bc3 --lod` to bake PNG/JPEG mip chains and glTF/GLB geometry, tangent frames and animation data into
+`spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs. `--lod` simplifies eligible static meshes.
+`--check` checks the same options and source/dependency hashes without writing. `--force` rebuilds the artifacts.
+The loader uses matching artifacts in both directory projects and packed builds. It falls back to original sources when a
+cache entry is missing or stale. `spark build` emits stable archive order, timestamps and permissions.
 
 ## Saving
 

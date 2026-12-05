@@ -443,14 +443,23 @@ draw.spark_badge(opts: { align: Align?, margin: number?, width: number?, alpha: 
 
 ```luau
 ui.theme(options: UiTheme?)
+ui.mount(id: WidgetId, root: UiViewNode)
+ui.unmount(id: WidgetId)
+ui.view(id: WidgetId, x: number, y: number, w: number, h: number) -> { UiViewEvent }
+ui.view_value(id: WidgetId, node: string, value: UiViewValue?) -> UiViewValue?
+ui.anchor(x: number, y: number, w: number, h: number, left: number, top: number, right: number, bottom: number, offsets: UiAnchor?) -> UiRect
+ui.describe(id: WidgetId, label: string)
 ui.button(id: WidgetId, x: number, y: number, w: number, h: number, text: string) -> boolean
 ui.slider(id: WidgetId, x: number, y: number, w: number, h: number, value: number, min: number?, max: number?) -> number
 ui.checkbox(id: WidgetId, x: number, y: number, size: number, checked: boolean) -> boolean
 ui.panel(x: number, y: number, w: number, h: number, color: ColorLike?, border: ColorLike?) -> boolean
 ui.label(x: number, y: number, text: string, size: number?, color: ColorLike?)
+ui.measure(text: string, size: number?) -> (number, number)
+ui.rich_text(x: number, y: number, spans: { UiSpan }, size: number?) -> number
 ui.image(x: number, y: number, w: number, h: number, texture: Texture | string)
 ui.progress(x: number, y: number, w: number, h: number, t: number, color: ColorLike?)
 ui.text_field(id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean)
+ui.text_area(id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean)
 ui.scroll(id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ())
 ui.split(x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { UiRect }
 ui.grid(x: number, y: number, w: number, h: number, columns: { number | string }, rows: { number | string }, column_gap: number?, row_gap: number?) -> { { UiRect } }
@@ -468,13 +477,17 @@ ui.hovered() -> boolean
 ```
 
 - `theme`: sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
+- `mount`: mounts a copy of the widget tree and owns its control values across frames
+- `view`: draws a mounted tree and returns control events in drawing order
+- `describe`: assigns a screen reader label to a widget just drawn this frame
 - `text_field`: the text (changed by typing), and true on the frame Enter was pressed in it
+- `text_area`: Enter inserts a line break and Ctrl+Enter submits
 - `scroll`: calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
 - `split`: cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
 - `grid`: grid[row][column]; sizes are pixels or shares, as in ui.split
 - `tabs`: a row of tab buttons; returns the number of the selected tab (1-based)
-- `dropdown`: a button that opens a list of options below it; returns the number of the selected option. Draw it after the widgets it may cover
-- `modal`: a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape). Skip the widgets below while it is open
+- `dropdown`: a button that opens a list of options below it; returns the number of the selected option
+- `modal`: a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape)
 - `confirm`: a yes/no dialog on ui.modal; returns "ok" or "cancel" (Close, Escape) on the frame it is answered, nil while it is open
 - `list`: a scrolling list of rows of one height; row(index, y, width) is called only for visible rows (1-based); returns how many it drew
 - `table`: a table with a header and a virtual list of rows; columns width is pixels or "*" / "2*"; cell(row, column, x, y, w, h) draws a cell; returns how many rows it drew
@@ -709,9 +722,29 @@ Background jobs: the work runs on a worker thread, the frame only collects the r
 
 ```luau
 jobs.read_text(path: string) -> Loading
+jobs.compute(source: string, input: any?) -> Loading
+jobs.fetch(url: string) -> Loading
 ```
 
 - `read_text`: a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text
+- `compute`: runs a Luau chunk in a fresh bounded VM; the chunk receives input as ... and returns plain data
+- `fetch`: UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }
+
+### `storage`
+
+```luau
+storage.read_text(name: string) -> Loading
+storage.write_text(name: string, text: string) -> Loading
+storage.list() -> Loading
+storage.remove(name: string) -> Loading
+```
+
+### `dialogs`
+
+```luau
+dialogs.open_text(title: string?) -> Loading
+dialogs.save_text(text: string, title: string?) -> Loading
+```
 
 ### `clipboard`
 
@@ -792,7 +825,7 @@ loading.failed: boolean
 loading.cancelled: boolean
 loading.error: string?
 loading.path: string
-loading.kind: "texture" | "model" | "text"
+loading.kind: "texture" | "model" | "text" | "compute" | "https" | "storage" | "dialog"
 loading:cancel() -> boolean
 loading:get() -> any
 ```
@@ -1406,6 +1439,42 @@ type WidgetId = string | number
 
 ```luau
 type UiRect = { x: number, y: number, w: number, h: number }
+```
+
+### `UiSpan`
+
+```luau
+type UiSpan = { text: string?, text_key: string?, color: ColorLike? }
+```
+
+### `UiAnchor`
+
+```luau
+type UiAnchor = { x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }
+```
+
+### `UiViewStyle`
+
+```luau
+type UiViewStyle = { pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }
+```
+
+### `UiViewValue`
+
+```luau
+type UiViewValue = string | number | boolean
+```
+
+### `UiViewNode`
+
+```luau
+type UiViewNode = { kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area", id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }
+```
+
+### `UiViewEvent`
+
+```luau
+type UiViewEvent = { id: string, kind: "click" | "change" | "submit", value: UiViewValue }
 ```
 
 ### `UiTheme`

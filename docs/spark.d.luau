@@ -291,7 +291,7 @@ declare extern type Loading with
     -- why it failed (also "cancelled")
     error: string?
     path: string
-    kind: "texture" | "model" | "text"
+    kind: "texture" | "model" | "text" | "compute" | "https" | "storage" | "dialog"
     -- stops a job that has not finished; true when it was stopped
     function cancel(self): boolean
     -- the loaded Texture or Model; an error while it is loading or after it failed
@@ -877,6 +877,17 @@ declare draw: {
 
 type WidgetId = string | number
 type UiRect = { x: number, y: number, w: number, h: number }
+type UiSpan = { text: string?, text_key: string?, color: ColorLike? }
+type UiAnchor = { x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }
+type UiViewStyle = { pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }
+type UiViewValue = string | number | boolean
+type UiViewNode = {
+    kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area",
+    id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?,
+    columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?,
+    value: UiViewValue?, label: string?, min: number?, max: number?,
+}
+type UiViewEvent = { id: string, kind: "click" | "change" | "submit", value: UiViewValue }
 type UiTheme = {
     panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?,
     border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?,
@@ -886,15 +897,28 @@ type UiTheme = {
 declare ui: {
     -- sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
     theme: (options: UiTheme?) -> (),
+    -- mounts a copy of the widget tree and owns its control values across frames
+    mount: (id: WidgetId, root: UiViewNode) -> (),
+    unmount: (id: WidgetId) -> (),
+    -- draws a mounted tree and returns control events in drawing order
+    view: (id: WidgetId, x: number, y: number, w: number, h: number) -> { UiViewEvent },
+    view_value: (id: WidgetId, node: string, value: UiViewValue?) -> UiViewValue?,
+    anchor: (x: number, y: number, w: number, h: number, left: number, top: number, right: number, bottom: number, offsets: UiAnchor?) -> UiRect,
+    -- assigns a screen reader label to a widget just drawn this frame
+    describe: (id: WidgetId, label: string) -> (),
     button: (id: WidgetId, x: number, y: number, w: number, h: number, text: string) -> boolean,
     slider: (id: WidgetId, x: number, y: number, w: number, h: number, value: number, min: number?, max: number?) -> number,
     checkbox: (id: WidgetId, x: number, y: number, size: number, checked: boolean) -> boolean,
     panel: (x: number, y: number, w: number, h: number, color: ColorLike?, border: ColorLike?) -> boolean,
     label: (x: number, y: number, text: string, size: number?, color: ColorLike?) -> (),
+    measure: (text: string, size: number?) -> (number, number),
+    rich_text: (x: number, y: number, spans: { UiSpan }, size: number?) -> number,
     image: (x: number, y: number, w: number, h: number, texture: Texture | string) -> (),
     progress: (x: number, y: number, w: number, h: number, t: number, color: ColorLike?) -> (),
     -- the text (changed by typing), and true on the frame Enter was pressed in it
     text_field: (id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean),
+    -- Enter inserts a line break and Ctrl+Enter submits
+    text_area: (id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean),
     -- calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
     scroll: (id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ()) -> (),
     -- cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
@@ -903,9 +927,9 @@ declare ui: {
     grid: (x: number, y: number, w: number, h: number, columns: { number | string }, rows: { number | string }, column_gap: number?, row_gap: number?) -> { { UiRect } },
     -- a row of tab buttons; returns the number of the selected tab (1-based)
     tabs: (id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number, accent: ColorLike?) -> number,
-    -- a button that opens a list of options below it; returns the number of the selected option. Draw it after the widgets it may cover
+    -- a button that opens a list of options below it; returns the number of the selected option
     dropdown: (id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?, placeholder: string?) -> number?,
-    -- a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape). Skip the widgets below while it is open
+    -- a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape)
     modal: (id: WidgetId, w: number, h: number, title: string, body: (x: number, y: number, w: number, h: number) -> (), close_text: string?) -> boolean,
     -- a yes/no dialog on ui.modal; returns "ok" or "cancel" (Close, Escape) on the frame it is answered, nil while it is open
     confirm: (id: WidgetId, title: string, message: string, ok_text: string?, cancel_text: string?) -> ("ok" | "cancel")?,
@@ -1147,6 +1171,22 @@ declare discord: {
 declare jobs: {
     -- a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text
     read_text: (path: string) -> Loading,
+    -- runs a Luau chunk in a fresh bounded VM; the chunk receives input as ... and returns plain data
+    compute: (source: string, input: any?) -> Loading,
+    -- UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }
+    fetch: (url: string) -> Loading,
+}
+
+declare storage: {
+    read_text: (name: string) -> Loading,
+    write_text: (name: string, text: string) -> Loading,
+    list: () -> Loading,
+    remove: (name: string) -> Loading,
+}
+
+declare dialogs: {
+    open_text: (title: string?) -> Loading,
+    save_text: (text: string, title: string?) -> Loading,
 }
 
 -- The text copied by Ctrl+C / Ctrl+X in a text field (inside the engine: the operating system clipboard is not connected).

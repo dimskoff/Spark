@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use spark_core::texture_import::{self, TextureMips};
 use spark_core::{Assets, Color, CubemapId, ImageData, MeshId, TextureId};
 use wgpu::util::DeviceExt;
 
@@ -11,6 +12,21 @@ use crate::renderer::*;
 use crate::resources::*;
 
 impl Renderer {
+    /// GPU payload bytes currently owned for game meshes and textures, including mip levels.
+    /// Render targets, pipeline state and device allocator overhead are tracked separately.
+    pub fn asset_memory_bytes(&self) -> (u64, u64) {
+        let meshes = self.meshes.iter().flatten().map(|mesh| mesh.vertices.size() + mesh.indices.size()).sum();
+        let textures = self
+            .textures
+            .iter()
+            .map(|texture| &texture.texture)
+            .chain(self.cubemaps.iter().map(|cube| cube.view.texture()))
+            .chain(self.data_textures.values().map(wgpu::TextureView::texture))
+            .map(texture_payload)
+            .sum();
+        (meshes, textures)
+    }
+
     /// Uploads meshes/textures added to `assets` since the last frame.
     pub(crate) fn sync_assets(&mut self, assets: &Assets) {
         // After a reload the ids are new, but what was loaded from unchanged files is the same data: its GPU copy stays.
@@ -75,7 +91,7 @@ impl Renderer {
                 self.textures.push(gpu);
                 continue;
             }
-            let gpu = self.upload_image(image);
+            let gpu = self.upload_image(image, assets.texture_mips(id));
             self.textures.push(gpu);
         }
         if assets.texture_edits() != self.texture_edits {
@@ -112,8 +128,22 @@ impl Renderer {
     }
 }
 
+fn texture_payload(texture: &wgpu::Texture) -> u64 {
+    let format = texture.format();
+    let (bw, bh) = format.block_dimensions();
+    let bytes = u64::from(format.block_copy_size(None).unwrap_or(0));
+    let layers = u64::from(texture.depth_or_array_layers());
+    (0..texture.mip_level_count())
+        .map(|level| {
+            let w = (texture.width() >> level).max(1).div_ceil(bw);
+            let h = (texture.height() >> level).max(1).div_ceil(bh);
+            u64::from(w) * u64::from(h) * bytes * layers
+        })
+        .sum()
+}
+
 impl Renderer {
-    fn upload_image(&mut self, image: &ImageData) -> GpuTexture {
+    fn upload_image(&mut self, image: &ImageData, imported: Option<&TextureMips>) -> GpuTexture {
         self.uploads += 1;
         let max = self.device.limits().max_texture_dimension_2d;
         let invalid = image.validate().err();
@@ -133,6 +163,31 @@ impl Renderer {
                 COLOR_FORMAT,
                 None,
             )
+        } else if let Some(mips) = imported {
+            let compressed = !mips.bc3.is_empty() && self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+            let rgba;
+            let (format, bytes) = if compressed {
+                (wgpu::TextureFormat::Bc3RgbaUnormSrgb, mips.bc3.as_slice())
+            } else {
+                rgba = [&image.pixels[..], &mips.rgba_tail[..]].concat();
+                (COLOR_FORMAT, rgba.as_slice())
+            };
+            let texture = self.device.create_texture_with_data(
+                &self.queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("spark imported texture"),
+                    size: extent((image.width, image.height)),
+                    mip_level_count: texture_import::levels(image.width, image.height).count() as u32,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                bytes,
+            );
+            bind_texture(&self.device, &self.texture_layout, &self.texture_samplers, &self.flat_normal, texture)
         } else {
             upload_texture(
                 &self.device,
@@ -156,7 +211,7 @@ impl Renderer {
                 continue;
             }
             let Some(image) = assets.texture(id) else { continue };
-            let gpu = self.upload_image(image);
+            let gpu = self.upload_image(image, assets.texture_mips(id));
             self.textures[i] = gpu;
             let old = std::mem::replace(&mut self.texture_uids[i], uid);
             self.data_textures.retain(|(u, _), _| *u != old);
@@ -297,6 +352,16 @@ pub(crate) fn upload_texture(
             &image.pixels,
         ),
     };
+    bind_texture(device, layout, samplers, flat, texture)
+}
+
+fn bind_texture(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    samplers: &[wgpu::Sampler; 4],
+    flat: &crate::resources::FlatMaps,
+    texture: wgpu::Texture,
+) -> GpuTexture {
     let view = texture.create_view(&Default::default());
     let bind_group = |sampler: &wgpu::Sampler| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {

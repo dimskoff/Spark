@@ -1,5 +1,5 @@
 /// RGBA color in sRGB space, components 0..1 (like CSS / three.js colors).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Color {
     pub r: f32,
     pub g: f32,

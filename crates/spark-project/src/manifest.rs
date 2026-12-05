@@ -38,6 +38,10 @@ pub struct Manifest {
     pub exclude: Vec<String>,
     /// Engine version the game was made for, e.g. "0.1".
     pub spark: Option<String>,
+    /// Exact public HTTPS hostnames allowed by jobs.fetch.
+    pub http_hosts: Vec<String>,
+    /// Maximum decoded CPU bytes for any imported texture, model or cubemap, in KiB.
+    pub asset_memory_limit_kib: Option<u64>,
 }
 
 impl Default for Manifest {
@@ -55,6 +59,8 @@ impl Default for Manifest {
             build_name: None,
             exclude: Vec::new(),
             spark: None,
+            http_hosts: Vec::new(),
+            asset_memory_limit_kib: None,
         }
     }
 }
@@ -123,6 +129,36 @@ impl Manifest {
                     let bad = || "exclude must be a list of strings like [\"tools\", \"notes.txt\"]".to_string();
                     let list = val.as_array().ok_or_else(bad)?;
                     m.exclude = list.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect::<Result<_, _>>()?;
+                }
+                "http_hosts" => {
+                    let bad = || "http_hosts must be a list of exact DNS names like [\"api.example.com\"]".to_string();
+                    let hosts = val.as_array().ok_or_else(bad)?;
+                    for host in hosts {
+                        let host = host.as_str().ok_or_else(bad)?;
+                        if host.len() > 253
+                            || !host.contains('.')
+                            || host.split('.').any(|label| {
+                                label.is_empty()
+                                    || label.len() > 63
+                                    || label.starts_with('-')
+                                    || label.ends_with('-')
+                                    || !label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                            })
+                            || host.parse::<std::net::IpAddr>().is_ok()
+                        {
+                            return Err(bad());
+                        }
+                        m.http_hosts.push(host.to_ascii_lowercase());
+                    }
+                    m.http_hosts.sort();
+                    m.http_hosts.dedup();
+                }
+                "asset_memory_limit_kib" => {
+                    let limit = val
+                        .as_integer()
+                        .filter(|value| (1..=1048576).contains(value))
+                        .ok_or("asset_memory_limit_kib must be an integer from 1 to 1048576")?;
+                    m.asset_memory_limit_kib = Some(limit as u64);
                 }
                 // Checked here so a typo is found by every command that reads game.toml; used by `packages`.
                 "dependencies" => {

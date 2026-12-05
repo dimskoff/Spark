@@ -211,6 +211,36 @@
       "doc": ""
     },
     {
+      "name": "UiSpan",
+      "def": "{ text: string?, text_key: string?, color: ColorLike? }",
+      "doc": ""
+    },
+    {
+      "name": "UiAnchor",
+      "def": "{ x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }",
+      "doc": ""
+    },
+    {
+      "name": "UiViewStyle",
+      "def": "{ pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }",
+      "doc": ""
+    },
+    {
+      "name": "UiViewValue",
+      "def": "string | number | boolean",
+      "doc": ""
+    },
+    {
+      "name": "UiViewNode",
+      "def": "{ kind: \"row\" | \"column\" | \"grid\" | \"overlay\" | \"scroll\" | \"panel\" | \"label\" | \"rich_text\" | \"button\" | \"checkbox\" | \"slider\" | \"text_field\" | \"text_area\", id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }",
+      "doc": ""
+    },
+    {
+      "name": "UiViewEvent",
+      "def": "{ id: string, kind: \"click\" | \"change\" | \"submit\", value: UiViewValue }",
+      "doc": ""
+    },
+    {
       "name": "UiTheme",
       "def": "{ panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?, border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?, check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?, }",
       "doc": ""
@@ -330,7 +360,7 @@
         },
         {
           "name": "kind",
-          "ty": "\"texture\" | \"model\" | \"text\"",
+          "ty": "\"texture\" | \"model\" | \"text\" | \"compute\" | \"https\" | \"storage\" | \"dialog\"",
           "doc": ""
         }
       ],
@@ -3931,6 +3961,176 @@
         },
         {
           "Function": {
+            "name": "mount",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "root",
+                "ty": "UiViewNode",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "mounts a copy of the widget tree and owns its control values across frames"
+          }
+        },
+        {
+          "Function": {
+            "name": "unmount",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "view",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "{ UiViewEvent }",
+            "doc": "draws a mounted tree and returns control events in drawing order"
+          }
+        },
+        {
+          "Function": {
+            "name": "view_value",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "node",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "value",
+                "ty": "UiViewValue?",
+                "optional": true
+              }
+            ],
+            "ret": "UiViewValue?",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "anchor",
+            "generics": "",
+            "params": [
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "left",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "top",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "right",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "bottom",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "offsets",
+                "ty": "UiAnchor?",
+                "optional": true
+              }
+            ],
+            "ret": "UiRect",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "describe",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "label",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "assigns a screen reader label to a widget just drawn this frame"
+          }
+        },
+        {
+          "Function": {
             "name": "button",
             "generics": "",
             "params": [
@@ -4131,6 +4331,56 @@
         },
         {
           "Function": {
+            "name": "measure",
+            "generics": "",
+            "params": [
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "size",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "(number, number)",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "rich_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "spans",
+                "ty": "{ UiSpan }",
+                "optional": false
+              },
+              {
+                "name": "size",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
             "name": "image",
             "generics": "",
             "params": [
@@ -4247,6 +4497,51 @@
             ],
             "ret": "(string, boolean)",
             "doc": "the text (changed by typing), and true on the frame Enter was pressed in it"
+          }
+        },
+        {
+          "Function": {
+            "name": "text_area",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "w",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "h",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ hint: string?, max: number? }?",
+                "optional": true
+              }
+            ],
+            "ret": "(string, boolean)",
+            "doc": "Enter inserts a line break and Ctrl+Enter submits"
           }
         },
         {
@@ -4486,7 +4781,7 @@
               }
             ],
             "ret": "number?",
-            "doc": "a button that opens a list of options below it; returns the number of the selected option. Draw it after the widgets it may cover"
+            "doc": "a button that opens a list of options below it; returns the number of the selected option"
           }
         },
         {
@@ -4526,7 +4821,7 @@
               }
             ],
             "ret": "boolean",
-            "doc": "a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape). Skip the widgets below while it is open"
+            "doc": "a dialog over a dimmed backdrop; body(x, y, w, h) draws the content; true on the frame it is closed (Close or Escape)"
           }
         },
         {
@@ -6561,9 +6856,150 @@
             "ret": "Loading",
             "doc": "a UTF-8 text file of the game (at most 16 MiB); handle:get() is its text"
           }
+        },
+        {
+          "Function": {
+            "name": "compute",
+            "generics": "",
+            "params": [
+              {
+                "name": "source",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "input",
+                "ty": "any?",
+                "optional": true
+              }
+            ],
+            "ret": "Loading",
+            "doc": "runs a Luau chunk in a fresh bounded VM; the chunk receives input as ... and returns plain data"
+          }
+        },
+        {
+          "Function": {
+            "name": "fetch",
+            "generics": "",
+            "params": [
+              {
+                "name": "url",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": "UTF-8 HTTPS GET from a hostname in game.toml http_hosts; get() returns { status, text }"
+          }
         }
       ],
       "doc": "Background jobs: the work runs on a worker thread, the frame only collects the result (at most 4 workers at a time)."
+    },
+    {
+      "name": "storage",
+      "members": [
+        {
+          "Function": {
+            "name": "read_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "write_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "list",
+            "generics": "",
+            "params": [],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "remove",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "dialogs",
+      "members": [
+        {
+          "Function": {
+            "name": "open_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "title",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "save_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "title",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "Loading",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": ""
     },
     {
       "name": "clipboard",

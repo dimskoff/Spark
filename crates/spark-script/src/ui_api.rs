@@ -103,7 +103,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
             let name = widget_name(&id);
             let id = widget_id(&id, "ui.button")?;
             with(lua, |w| {
-                w.ui.note_widget(name, "button", Rect::new(x, y, width, height), &text);
+                w.ui.note_widget(id, name, "button", Rect::new(x, y, width, height), &text);
                 Ok(w.ui.button(&mut w.canvas, id, Rect::new(x, y, width, height), &text))
             })
         })?,
@@ -149,8 +149,11 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                 let id = widget_id(&id, "ui.slider")?;
                 let (min, max) = (min.unwrap_or(0.0), max.unwrap_or(1.0));
                 with(lua, |w| {
-                    w.ui.note_widget(name, "slider", Rect::new(x, y, width, height), "");
-                    Ok(w.ui.slider(&mut w.canvas, id, Rect::new(x, y, width, height), value, min, max).unwrap_or(value))
+                    let rect = Rect::new(x, y, width, height);
+                    let value = w.ui.slider(&mut w.canvas, id, rect, value, min, max).unwrap_or(value);
+                    w.ui.note_widget(id, name, "slider", rect, "");
+                    w.ui.note_range(id, value, min.min(max), max.max(min));
+                    Ok(value)
                 })
             },
         )?,
@@ -162,8 +165,10 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
             let name = widget_name(&id);
             let id = widget_id(&id, "ui.checkbox")?;
             with(lua, |w| {
-                w.ui.note_widget(name, "checkbox", Rect::new(x, y, size, size), if checked { "checked" } else { "" });
-                Ok(w.ui.checkbox(&mut w.canvas, id, Rect::new(x, y, size, size), checked).unwrap_or(checked))
+                let rect = Rect::new(x, y, size, size);
+                let checked = w.ui.checkbox(&mut w.canvas, id, rect, checked).unwrap_or(checked);
+                w.ui.note_widget(id, name, "checkbox", rect, if checked { "checked" } else { "" });
+                Ok(checked)
             })
         })?,
     )?;
@@ -179,29 +184,41 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
-    ui.set(
-        "text_field",
-        lua.create_function(
-            |lua, (id, Num(x), Num(y), Num(width), Num(height), text, opts): (Value, Num, Num, Num, Num, String, Option<Table>)| {
+    for (kind, multi) in [("text_field", false), ("text_area", true)] {
+        ui.set(
+            kind,
+            lua.create_function(
+                move |lua, (id, Num(x), Num(y), Num(width), Num(height), text, opts): (Value, Num, Num, Num, Num, String, Option<Table>)| {
                 let name = widget_name(&id);
-                let id = widget_id(&id, "ui.text_field")?;
-                let (mut hint, mut max) = (String::new(), 1000.0);
+                let what = format!("ui.{kind}");
+                let id = widget_id(&id, &what)?;
+                let (mut hint, mut max) = (String::new(), if multi { 16000.0 } else { 1000.0 });
                 for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
                     let (k, v) = pair?;
                     match k.as_str() {
-                        "hint" => hint = to_str(&v, "ui.text_field: hint")?,
-                        "max" => max = positive(to_num(&v, "ui.text_field: max")?, "ui.text_field: max")?,
-                        _ => return Err(rt(format!("ui.text_field: unknown option '{k}' (allowed: hint, max)"))),
+                        "hint" => hint = to_str(&v, &format!("{what}: hint"))?,
+                        "max" => {
+                            let field = format!("{what}: max");
+                            max = positive(to_num(&v, &field)?, &field)?;
+                        }
+                        _ => return Err(rt(format!("{what}: unknown option '{k}' (allowed: hint, max)"))),
                     }
                 }
                 with(lua, |w| {
-                    w.ui.note_widget(name, "text_field", Rect::new(x, y, width, height), &text);
-                    let e = w.ui.text_field(&mut w.canvas, id, Rect::new(x, y, width, height), &text, &hint, max as usize);
-                    Ok((e.changed.unwrap_or(text), e.submitted))
+                    let rect = Rect::new(x, y, width, height);
+                    let e = if multi { w.ui.text_area(&mut w.canvas, id, rect, &text, &hint, max as usize) }
+                        else { w.ui.text_field(&mut w.canvas, id, rect, &text, &hint, max as usize) };
+                    let value = e.changed.unwrap_or(text);
+                    w.ui.note_widget(id, name, kind, rect, &value);
+                    if !hint.is_empty() {
+                        w.ui.describe_widget(id, hint);
+                    }
+                    Ok((value, e.submitted))
                 })
-            },
-        )?,
-    )?;
+                },
+            )?,
+        )?;
+    }
 
     ui.set(
         "scroll",
@@ -211,7 +228,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                 let id = widget_id(&id, "ui.scroll")?;
                 let rect = Rect::new(x, y, width, height);
                 with(lua, |w| {
-                    w.ui.note_widget(name, "scroll", rect, "");
+                    w.ui.note_widget(id, name, "scroll", rect, "");
                     Ok(())
                 })?;
                 let offset = with(lua, |w| Ok(w.ui.begin_scroll(&mut w.canvas, id, rect, content)))?;
@@ -307,8 +324,40 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
 
     ui.set("hovered", lua.create_function(|lua, ()| with(lua, |w| Ok(w.ui.hovered())))?)?;
 
+    ui.set(
+        "describe",
+        lua.create_function(|lua, (id, label): (Value, String)| {
+            let id = widget_id(&id, "ui.describe")?;
+            with(lua, |w| {
+                w.ui.describe_widget(id, label);
+                Ok(())
+            })
+        })?,
+    )?;
+    ui.set(
+        "measure",
+        lua.create_function(|lua, (text, ONum(size)): (String, ONum)| {
+            with(lua, |w| {
+                let size = w.ui.measure(&mut w.canvas, &text, size.unwrap_or(16.0));
+                Ok((size.x, size.y))
+            })
+        })?,
+    )?;
+    let modal = lua.create_function(|lua, draw: Function| {
+        with(lua, |w| {
+            w.ui.begin_modal();
+            Ok(())
+        })?;
+        let result = draw.call::<bool>(());
+        with(lua, |w| {
+            w.ui.end_modal(result.as_ref().is_ok_and(|closed| *closed));
+            Ok(())
+        })?;
+        result
+    })?;
     // Tabs, dropdown, modal, virtual list, table and tree are written in Luau on top of the widgets above.
-    lua.load(include_str!("ui_widgets.luau")).set_name("=ui_widgets").call::<()>(&ui)?;
+    lua.load(include_str!("ui_widgets.luau")).set_name("=ui_widgets").call::<()>((&ui, modal))?;
+    lua.load(include_str!("ui_view.luau")).set_name("=ui_view").call::<()>(&ui)?;
     // Text shared with widgets and forwarded to the system clipboard by the windowed runner.
     let clipboard = lua.create_table()?;
     clipboard.set("get", lua.create_function(|lua, ()| with(lua, |w| Ok(w.ui.clipboard.clone())))?)?;

@@ -9,11 +9,12 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 use mlua::{Lua, UserData, UserDataFields, UserDataMethods, Value};
 use spark_core::assets::PreparedModel;
+use spark_core::texture_import::{self, TextureMips};
 use spark_core::{ImageData, ModelId, TextureId};
 
 use crate::convert::*;
@@ -30,6 +31,7 @@ enum Kind {
     Model,
     /// A UTF-8 text file (`jobs.read_text`).
     Text,
+    Service(&'static str),
 }
 
 /// The largest text file `jobs.read_text` reads.
@@ -45,6 +47,7 @@ struct JobState {
     texture: Option<TextureId>,
     model: Option<ModelId>,
     text: Option<String>,
+    service: Option<serde_json::Value>,
 }
 
 type Shared = Rc<RefCell<JobState>>;
@@ -52,8 +55,9 @@ type Shared = Rc<RefCell<JobState>>;
 enum Msg {
     /// The file was read (`0..1` of the work of the thread).
     Read,
-    Image(ImageData),
+    Image(ImageData, Option<TextureMips>),
     Text(String),
+    Service(serde_json::Value),
     Model(Box<PreparedModel>),
     Failed(String),
 }
@@ -64,18 +68,40 @@ struct Job {
     /// The path as the game wrote it.
     path: String,
     full: PathBuf,
+    root: PathBuf,
+    service: Option<Service>,
     started: bool,
     finished_thread: bool,
     rx: Option<mpsc::Receiver<Msg>>,
     cancel: Arc<AtomicBool>,
     /// A decoded image waiting for the frame thread.
-    image: Option<ImageData>,
+    image: Option<(ImageData, Option<TextureMips>)>,
     prepared: Option<Box<PreparedModel>>,
 }
+
+type Service = Box<dyn FnOnce(Arc<AtomicBool>) -> Result<serde_json::Value, String> + Send>;
 
 #[derive(Default)]
 struct Loader {
     jobs: Vec<Job>,
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        for job in &self.jobs {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+struct WorkerPermit;
+
+impl Drop for WorkerPermit {
+    fn drop(&mut self) {
+        ACTIVE_WORKERS.fetch_sub(1, Ordering::Release);
+    }
 }
 
 type SharedLoader = RefCell<Loader>;
@@ -85,6 +111,7 @@ pub struct LuaLoading {
     state: Shared,
     kind: Kind,
     path: String,
+    cancel: Arc<AtomicBool>,
 }
 
 impl UserData for LuaLoading {
@@ -103,6 +130,7 @@ impl UserData for LuaLoading {
                 Kind::Texture => "texture",
                 Kind::Model => "model",
                 Kind::Text => "text",
+                Kind::Service(name) => name,
             })
         });
     }
@@ -116,6 +144,7 @@ impl UserData for LuaLoading {
             s.cancelled = true;
             s.done = true;
             s.error = Some("cancelled".into());
+            this.cancel.store(true, Ordering::Relaxed);
             Ok(true)
         });
         m.add_method("get", |lua, this, ()| {
@@ -129,6 +158,9 @@ impl UserData for LuaLoading {
                     this.path,
                     s.progress * 100.0
                 )));
+            }
+            if let Some(result) = &s.service {
+                return crate::save::json_to_lua(lua, result);
             }
             match (s.texture, s.model, &s.text) {
                 (Some(t), _, _) => lua.create_userdata(LuaTexture(t)).map(Value::UserData),
@@ -155,17 +187,35 @@ fn start(lua: &Lua, kind: Kind, path: String) -> mlua::Result<LuaLoading> {
     }
     // A stable asset id (`a0001`) names the file of spark.assets.toml.
     let path = with(lua, |w| crate::resolve_id(w, &path).map_err(rt))?;
-    let full = with(lua, |w| w.assets.resolve(&path).map_err(|e| rt(format!("load_async: {e}"))))?;
+    let (full, root) = with(lua, |w| {
+        let full = w.assets.resolve(&path).map_err(|e| rt(format!("load_async: {e}")))?;
+        Ok((full, w.assets.root.clone()))
+    })?;
+    queue(lua, kind, path, full, root, None)
+}
+
+pub(crate) fn service(
+    lua: &Lua,
+    name: &'static str,
+    action: impl FnOnce(Arc<AtomicBool>) -> Result<serde_json::Value, String> + Send + 'static,
+) -> mlua::Result<LuaLoading> {
+    queue(lua, Kind::Service(name), name.into(), PathBuf::new(), PathBuf::new(), Some(Box::new(action)))
+}
+
+fn queue(lua: &Lua, kind: Kind, path: String, full: PathBuf, root: PathBuf, service: Option<Service>) -> mlua::Result<LuaLoading> {
     let state: Shared = Rc::default();
+    let cancel = Arc::new(AtomicBool::new(false));
     let job = Job {
         state: state.clone(),
         kind,
         path: path.clone(),
         full,
+        root,
+        service,
         started: false,
         finished_thread: false,
         rx: None,
-        cancel: Arc::new(AtomicBool::new(false)),
+        cancel: cancel.clone(),
         image: None,
         prepared: None,
     };
@@ -175,7 +225,7 @@ fn start(lua: &Lua, kind: Kind, path: String) -> mlua::Result<LuaLoading> {
         return Err(rt(format!("load_async: {MAX_PENDING} jobs are pending; wait for an existing job")));
     }
     loader.jobs.push(job);
-    Ok(LuaLoading { state, kind, path })
+    Ok(LuaLoading { state, kind, path, cancel })
 }
 
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -191,12 +241,40 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-fn spawn_worker(job: &mut Job) {
+fn spawn_worker(job: &mut Job) -> bool {
+    let mut active = ACTIVE_WORKERS.load(Ordering::Acquire);
+    loop {
+        if active >= MAX_WORKERS {
+            return false;
+        }
+        match ACTIVE_WORKERS.compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(current) => active = current,
+        }
+    }
+    let permit = WorkerPermit;
     let (tx, rx) = mpsc::channel();
     job.rx = Some(rx);
     job.started = true;
     let (full, cancel, kind) = (job.full.clone(), job.cancel.clone(), job.kind);
+    let root = job.root.clone();
+    let service = job.service.take();
     let worker = std::thread::Builder::new().name("spark-loader".into()).spawn(move || {
+        let _permit = permit;
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(action) = service {
+            let _ = tx.send(Msg::Read);
+            let result = action(cancel.clone());
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(match result {
+                    Ok(result) => Msg::Service(result),
+                    Err(error) => Msg::Failed(error),
+                });
+            }
+            return;
+        }
         if kind == Kind::Text && spark_core::vfs::size(&full).is_some_and(|size| size > MAX_TEXT_BYTES as u64) {
             let _ = tx.send(Msg::Failed(format!("'{}' is larger than {} MiB", full.display(), MAX_TEXT_BYTES >> 20)));
             return;
@@ -215,14 +293,14 @@ fn spawn_worker(job: &mut Job) {
         let _ = tx.send(Msg::Read);
         match kind {
             Kind::Texture => {
-                let result = ImageData::decode(&bytes).map_err(|e| format!("cannot load image '{}': {e}", full.display()));
+                let result = texture_import::load(&root, &full, &bytes);
                 let _ = tx.send(match result {
-                    Ok(img) => Msg::Image(img),
+                    Ok((img, mips)) => Msg::Image(img, mips),
                     Err(e) => Msg::Failed(e),
                 });
             }
             Kind::Model => {
-                let result = PreparedModel::from_bytes(full, stamp, &bytes);
+                let result = spark_core::model_import::load(&root, full, stamp, &bytes, &|| cancel.load(Ordering::Relaxed));
                 if !cancel.load(Ordering::Relaxed) {
                     let _ = tx.send(match result {
                         Ok(model) => Msg::Model(Box::new(model)),
@@ -237,6 +315,7 @@ fn spawn_worker(job: &mut Job) {
                     Err(_) => Msg::Failed(format!("'{}' is not UTF-8 text", full.display())),
                 });
             }
+            Kind::Service(_) => {}
         }
     });
     if let Err(error) = worker {
@@ -245,6 +324,7 @@ fn spawn_worker(job: &mut Job) {
         state.error = Some(format!("could not start the loading thread: {error}"));
         job.finished_thread = true;
     }
+    true
 }
 
 /// Once per frame on the frame thread: starts queued workers, takes what they finished, uploads textures and builds at
@@ -266,7 +346,9 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
     let mut running = loader.jobs.iter().filter(|j| j.started && (!j.finished_thread || j.prepared.is_some())).count();
     for job in loader.jobs.iter_mut() {
         if !job.started && running < MAX_WORKERS {
-            spawn_worker(job);
+            if !spawn_worker(job) {
+                break;
+            }
             running += 1;
         }
     }
@@ -295,13 +377,19 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                 }
                 match msg {
                     Msg::Read => s.progress = s.progress.max(0.4),
-                    Msg::Image(img) => {
+                    Msg::Image(img, mips) => {
                         s.progress = s.progress.max(0.8);
-                        job.image = Some(img);
+                        job.image = Some((img, mips));
                         job.finished_thread = true;
                     }
                     Msg::Text(text) => {
                         s.text = Some(text);
+                        s.progress = 1.0;
+                        s.done = true;
+                        job.finished_thread = true;
+                    }
+                    Msg::Service(result) => {
+                        s.service = Some(result);
                         s.progress = 1.0;
                         s.done = true;
                         job.finished_thread = true;
@@ -322,10 +410,10 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
         if job.state.borrow().done {
             continue;
         }
-        if let Some(image) = job.image.take() {
+        if let Some((image, mips)) = job.image.take() {
             let path = job.path.clone();
             let id = with(lua, |w| {
-                let t = w.assets.insert_loaded_texture(&path, image).map_err(rt)?;
+                let t = w.assets.insert_prepared_texture(&path, image, mips).map_err(rt)?;
                 w.assets.pin_texture(t);
                 Ok(t)
             });

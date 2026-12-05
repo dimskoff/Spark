@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use glam::Vec2;
+use unicode_script::{Script, UnicodeScript};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::assets::ImageData;
 
@@ -49,10 +51,12 @@ pub struct LineMetrics {
 /// All fonts + one shared glyph atlas (RGBA: white with coverage in alpha).
 pub struct Fonts {
     fonts: Vec<fontdue::Font>,
+    font_data: Vec<std::sync::Arc<[u8]>>,
     paths: HashMap<PathBuf, FontId>,
     /// Asked, in order, for characters the wanted font does not have (then the built-in font).
     fallbacks: Vec<FontId>,
-    cache: HashMap<(u32, char, u16), Glyph>,
+    cache: HashMap<(u32, u16, u16), Glyph>,
+    shaped: HashMap<(FontId, u16, String), ShapedLine>,
     atlas: ImageData,
     version: u64,
     cursor: (u32, u32),
@@ -63,6 +67,54 @@ pub struct Fonts {
     overflowed: bool,
     /// The largest atlas overflowed once: said in the log, not again.
     warned: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShapedGlyph {
+    font: FontId,
+    index: u16,
+    /// Origin relative to the line baseline, in raster pixels.
+    pub(crate) origin: Vec2,
+    cluster: usize,
+    pen: f32,
+    advance: f32,
+    rtl: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ShapedLine {
+    pub(crate) glyphs: Vec<ShapedGlyph>,
+    pub(crate) width: f32,
+}
+
+impl ShapedLine {
+    /// X positions of the logical character boundaries. A ligature shares its advance among its source characters.
+    pub(crate) fn carets(&self, text: &str) -> Vec<f32> {
+        let mut spans = std::collections::BTreeMap::<usize, (f32, f32, bool)>::new();
+        for glyph in &self.glyphs {
+            let end = glyph.pen + glyph.advance;
+            let (left, right) = (glyph.pen.min(end), glyph.pen.max(end));
+            let span = spans.entry(glyph.cluster).or_insert((left, right, glyph.rtl));
+            span.0 = span.0.min(left);
+            span.1 = span.1.max(right);
+        }
+        let mut carets = vec![0.0; text.chars().count() + 1];
+        let mut spans = spans.into_iter().peekable();
+        let mut position = 0;
+        if let Some((first, _)) = spans.peek() {
+            position = text[..*first].chars().count();
+        }
+        while let Some((start, (left, right, rtl))) = spans.next() {
+            let end = spans.peek().map_or(text.len(), |(start, _)| *start);
+            let count = text[start..end].chars().count();
+            let (from, to) = if rtl { (right, left) } else { (left, right) };
+            for gap in 0..=count {
+                carets[position + gap] = from + (to - from) * gap as f32 / count.max(1) as f32;
+            }
+            position += count;
+        }
+        carets
+    }
 }
 
 impl std::fmt::Debug for Fonts {
@@ -82,9 +134,11 @@ impl Fonts {
         let default = fontdue::Font::from_bytes(DEFAULT_FONT, fontdue::FontSettings::default()).expect("built-in font");
         Self {
             fonts: vec![default],
+            font_data: vec![DEFAULT_FONT.into()],
             paths: HashMap::new(),
             fallbacks: Vec::new(),
             cache: HashMap::new(),
+            shaped: HashMap::new(),
             atlas: ImageData::new(ATLAS_SIZE, ATLAS_SIZE, vec![0; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize]),
             version: 1,
             cursor: (PAD, PAD),
@@ -105,9 +159,11 @@ impl Fonts {
             return Ok(id);
         }
         let bytes = crate::vfs::read(path).map_err(|e| format!("cannot read font: {e}"))?;
-        let font = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
+        let bytes: std::sync::Arc<[u8]> = bytes.into();
+        let font = fontdue::Font::from_bytes(bytes.clone(), fontdue::FontSettings::default())
             .map_err(|e| format!("'{}' is not a valid .ttf/.otf font: {e}", path.display()))?;
         self.fonts.push(font);
+        self.font_data.push(bytes);
         let id = FontId(self.fonts.len() as u32 - 1);
         self.paths.insert(path.to_path_buf(), id);
         Ok(id)
@@ -116,6 +172,7 @@ impl Fonts {
     /// Fonts for characters that a font does not have (Japanese, emoji outlines, ...).
     pub fn set_fallbacks(&mut self, fonts: Vec<FontId>) {
         self.fallbacks = fonts;
+        self.shaped.clear();
         // Glyphs that were missing may exist now.
         self.full = true;
     }
@@ -153,11 +210,21 @@ impl Fonts {
     /// The glyph for `ch` at `px` pixels, rasterized into the atlas on first use.
     pub fn glyph(&mut self, font: FontId, ch: char, px: u16) -> Glyph {
         let font = if self.contains(font) { font } else { FontId::DEFAULT };
-        let key = (font.0, ch, px);
+        let found = self.font_with(font, ch);
+        let index = self.font(found).lookup_glyph_index(ch);
+        self.glyph_index(found, index, px)
+    }
+
+    pub(crate) fn draw_shaped_glyph(&mut self, glyph: ShapedGlyph, px: u16) -> Glyph {
+        self.glyph_index(glyph.font, glyph.index, px)
+    }
+
+    fn glyph_index(&mut self, font: FontId, index: u16, px: u16) -> Glyph {
+        let key = (font.0, index, px);
         if let Some(g) = self.cache.get(&key) {
             return *g;
         }
-        let (m, bitmap) = self.font(self.font_with(font, ch)).rasterize(ch, px as f32);
+        let (m, bitmap) = self.font(font).rasterize_indexed(index, px as f32);
         let mut glyph = Glyph {
             offset: Vec2::new(m.xmin as f32, -(m.ymin as f32 + m.height as f32)),
             size: Vec2::new(m.width as f32, m.height as f32),
@@ -190,6 +257,72 @@ impl Fonts {
         }
         self.cache.insert(key, glyph);
         glyph
+    }
+
+    /// Shapes runs in visual order, preserving grapheme clusters when selecting a fallback font.
+    pub(crate) fn shape(&mut self, text: &str, font: FontId, px: u16) -> ShapedLine {
+        let key = (font, px, text.to_string());
+        if let Some(line) = self.shaped.get(&key) {
+            return line.clone();
+        }
+        let mut line = ShapedLine::default();
+        let bidi = unicode_bidi::BidiInfo::new(text, None);
+        for paragraph in &bidi.paragraphs {
+            let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+            for range in runs {
+                let rtl = levels[range.start].is_rtl();
+                let base = range.start;
+                let content = &text[range];
+                let mut segments: Vec<(usize, usize, FontId, Option<Script>)> = Vec::new();
+                for (offset, cluster) in content.grapheme_indices(true) {
+                    let ch = cluster.chars().next().unwrap_or(' ');
+                    let found = self.font_with(font, ch);
+                    let script = cluster.chars().map(|ch| ch.script()).find(|script| !matches!(script, Script::Common | Script::Inherited));
+                    if let Some((_, end, previous, previous_script)) = segments.last_mut()
+                        && *previous == found
+                        && (script.is_none() || previous_script.is_none() || *previous_script == script)
+                    {
+                        *end = offset + cluster.len();
+                        *previous_script = previous_script.or(script);
+                        continue;
+                    }
+                    segments.push((offset, offset + cluster.len(), found, script));
+                }
+                if rtl {
+                    segments.reverse();
+                }
+                for (start, end, font, _) in segments {
+                    let data = self.font_data.get(font.0 as usize).unwrap_or(&self.font_data[0]);
+                    let Some(face) = rustybuzz::Face::from_slice(data, 0) else { continue };
+                    let factor = f32::from(px) / face.units_per_em() as f32;
+                    let mut buffer = rustybuzz::UnicodeBuffer::new();
+                    buffer.push_str(&content[start..end]);
+                    buffer.set_direction(if rtl { rustybuzz::Direction::RightToLeft } else { rustybuzz::Direction::LeftToRight });
+                    buffer.guess_segment_properties();
+                    let glyphs = rustybuzz::shape(&face, &[], buffer);
+                    for (glyph, position) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
+                        let advance = position.x_advance as f32 * factor;
+                        line.glyphs.push(ShapedGlyph {
+                            font,
+                            index: glyph.glyph_id as u16,
+                            origin: Vec2::new(line.width + position.x_offset as f32 * factor, -position.y_offset as f32 * factor),
+                            cluster: base + start + glyph.cluster as usize,
+                            pen: line.width,
+                            advance,
+                            rtl,
+                        });
+                        line.width += advance;
+                    }
+                }
+            }
+        }
+        if text.len() <= 4096 {
+            if self.shaped.len() >= 256 {
+                self.shaped.clear();
+            }
+            self.shaped.insert(key, line.clone());
+        }
+        line
     }
 
     fn pack(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
@@ -268,15 +401,16 @@ pub fn wrap_lines(text: &str, max_width: Option<f32>, mut width_of: impl FnMut(&
             if !line.is_empty() {
                 out.push(std::mem::take(&mut line));
             }
-            // A single word wider than the line: break it by characters.
+            // A single word wider than the line: break it by grapheme clusters.
             if width_of(word) > max {
                 let mut part = String::new();
-                for ch in word.chars() {
-                    part.push(ch);
-                    if width_of(&part) > max && part.chars().count() > 1 {
-                        part.pop();
+                for cluster in word.graphemes(true) {
+                    let before = part.len();
+                    part.push_str(cluster);
+                    if before > 0 && width_of(&part) > max {
+                        part.truncate(before);
                         out.push(std::mem::take(&mut part));
-                        part.push(ch);
+                        part.push_str(cluster);
                     }
                 }
                 line = part;

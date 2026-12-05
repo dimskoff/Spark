@@ -2,7 +2,7 @@
 -- They follow the immediate-mode rules: call them every frame, keep the value they return. Only what must outlive a frame
 -- and is not a value of the game (is a dropdown open, which tree node is expanded) is kept here, by widget id.
 -- Loaded by ui_api.rs with the `ui` table as its argument.
-local ui = ...
+local ui, modal_scope = ...
 
 local open_dropdowns = {}
 local expanded = {}
@@ -36,14 +36,12 @@ function ui.tabs(id, x, y, w, h, names, selected, accent)
     return selected
 end
 
--- A button that opens a list of options below it; returns the number of the selected option. Draw it after the
--- widgets it may cover: the list is drawn over what was drawn before, but clicks also reach widgets under it.
+-- A button that opens a list of options below it; draw after widgets it may cover.
 function ui.dropdown(id, x, y, w, h, options, selected, placeholder)
     local key = tostring(id)
     local current = options[selected]
     local text = (if current ~= nil then tostring(current) else (placeholder or "Select...")) .. (if open_dropdowns[key] then "   ^" else "   v")
-    if ui.button(key, x, y, w, h, text) then open_dropdowns[key] = not open_dropdowns[key] or nil end
-    if open_dropdowns[key] then
+    local function draw_options()
         for i, option in options do
             local label = (if i == selected then "> " else "") .. tostring(option)
             if ui.button(key .. ":" .. i, x, y + h * i, w, h, label) then
@@ -54,21 +52,36 @@ function ui.dropdown(id, x, y, w, h, options, selected, placeholder)
         local mx, my = screen.mouse()
         local outside = mx < x or mx > x + w or my < y or my > y + h * (#options + 1)
         if (input.mouse_pressed("left") and outside) or input.pressed("escape") then open_dropdowns[key] = nil end
+        return not open_dropdowns[key]
+    end
+    if open_dropdowns[key] then
+        modal_scope(function()
+            if ui.button(key, x, y, w, h, text) then
+                open_dropdowns[key] = nil
+                return true
+            end
+            return draw_options()
+        end)
+    elseif ui.button(key, x, y, w, h, text) then
+        open_dropdowns[key] = true
+        modal_scope(draw_options)
     end
     return selected
 end
 
 -- A dialog in the middle of the screen over a dimmed backdrop. `body(x, y, w, h)` draws the content; returns true on
--- the frame it is closed (Close button or Escape). Skip the widgets below while it is open: they still get clicks.
+-- the frame it is closed (Close button or Escape).
 function ui.modal(id, w, h, title, body, close_text)
-    local sw, sh = screen.width, screen.height
-    ui.panel(0, 0, sw, sh, "#000000aa")
-    local x, y = (sw - w) / 2, (sh - h) / 2
-    ui.panel(x, y, w, h, "#20242fff", "#5a6075")
-    ui.label(x + 16, y + 12, title, 22)
-    body(x + 16, y + 52, w - 32, h - 52 - 56)
-    local closed = ui.button(tostring(id) .. ":close", x + w - 116, y + h - 48, 100, 36, close_text or "Close")
-    return closed or input.pressed("escape")
+    return modal_scope(function()
+        local sw, sh = screen.width, screen.height
+        ui.panel(0, 0, sw, sh, "#000000aa")
+        local x, y = (sw - w) / 2, (sh - h) / 2
+        ui.panel(x, y, w, h, "#20242fff", "#5a6075")
+        ui.label(x + 16, y + 12, title, 22)
+        body(x + 16, y + 52, w - 32, h - 52 - 56)
+        local closed = ui.button(tostring(id) .. ":close", x + w - 116, y + h - 48, 100, 36, close_text or "Close")
+        return closed or input.pressed("escape")
+    end)
 end
 
 -- A scrolling list of `count` rows of the same height; only the visible rows are drawn: `row(index, y, width)` is called

@@ -16,6 +16,7 @@
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
 mod api_cmd;
+mod archive;
 mod assets_cmd;
 mod check;
 mod dist;
@@ -23,6 +24,7 @@ mod doctor;
 mod editor;
 #[allow(unsafe_code)] // the only unsafe code of this crate: Win32 resource calls (see icon.rs)
 mod icon;
+mod import_cmd;
 mod mcp;
 mod mcp_scene;
 mod migrate;
@@ -66,6 +68,7 @@ const USAGE: &str = "Usage:
   spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
   spark assets [path/to/game]             asset ids, SHA-256, who uses what, broken references [--update] [--check] [--json]
+  spark import [path/to/game]             offline texture and glTF preparation [--bc3] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
@@ -128,6 +131,7 @@ fn main() {
         }
         Some("migrate") => std::process::exit(migrate::run(rest)),
         Some("assets") => std::process::exit(assets_cmd::run(rest)),
+        Some("import") => std::process::exit(import_cmd::run(rest)),
         Some("serve") => std::process::exit(serve(&rest)),
         Some("add") => std::process::exit(packages::add(rest)),
         Some("remove") => std::process::exit(packages::remove(rest)),
@@ -260,6 +264,8 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
             .strict(headless)
             .hot_reload(!headless && !packed)
             .save_path(save)
+            .application_services(!headless, manifest.http_hosts)
+            .asset_memory_limit(manifest.asset_memory_limit_kib.map(|kib| kib * 1024))
             .seed(seed)
             .log_dir(engine::paths::log_dir(&game_name)),
     );

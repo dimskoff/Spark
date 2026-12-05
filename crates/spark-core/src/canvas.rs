@@ -507,6 +507,9 @@ impl Canvas {
     }
 
     fn line_width(&mut self, line: &str, font: FontId, px: u16, k: f32) -> f32 {
+        if !line.is_ascii() {
+            return self.fonts.shape(line, font, px).width / k;
+        }
         let mut w = 0.0;
         let mut prev = None;
         for ch in line.chars() {
@@ -542,6 +545,25 @@ impl Canvas {
         self.layout(text, p).1
     }
 
+    pub(crate) fn text_carets(&mut self, text: &str, params: &TextParams) -> Vec<f32> {
+        let (px, scale) = self.text_raster(params.size.max(1.0));
+        if !text.is_ascii() {
+            return self.fonts.shape(text, params.font, px).carets(text).into_iter().map(|x| x / scale).collect();
+        }
+        let mut stops = vec![0.0];
+        let mut width = 0.0;
+        let mut previous = None;
+        for ch in text.chars() {
+            if let Some(previous) = previous {
+                width += self.fonts.kern(params.font, previous, ch, px);
+            }
+            width += self.fonts.glyph(params.font, ch, px).advance;
+            stops.push(width / scale);
+            previous = Some(ch);
+        }
+        stops
+    }
+
     /// Draws text and returns the size of the block in virtual pixels.
     pub fn text(&mut self, text: &str, pos: Vec2, p: &TextParams) -> Vec2 {
         self.texts.push(text.to_string());
@@ -552,6 +574,15 @@ impl Canvas {
         let mut quads = Vec::new();
         for (i, (line, w)) in lines.iter().enumerate() {
             let mut pen = Vec2::new(top_left.x + (block.x - w) * p.align.x, top_left.y + i as f32 * line_h + m.ascent / k);
+            if !line.is_ascii() {
+                for shaped in self.fonts.shape(line, p.font, px).glyphs {
+                    let glyph = self.fonts.draw_shaped_glyph(shaped, px);
+                    if glyph.size.x > 0.0 {
+                        quads.push((pen + (shaped.origin + glyph.offset) / k, glyph.size / k, glyph.uv_min, glyph.uv_max));
+                    }
+                }
+                continue;
+            }
             let mut prev = None;
             for ch in line.chars() {
                 if let Some(pc) = prev {

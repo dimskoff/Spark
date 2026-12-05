@@ -6,7 +6,7 @@ The objective is reliable autonomous game and application development, not featu
 Breadth is not proof of integration. Existing ROADMAP sections remain the feature inventory; AUDIT owns defects,
 STATUS owns verified results and AI_EXPERIENCE owns agent trials.
 
-> Progress and open items per gate: [HANDOFF.md](HANDOFF.md). Gate 1 engine work is done (benchmark specified in AGENT_BENCHMARK.md, not run); Gate 2 is partly done (asset registry, ids, async loading, widgets, text selection) and NOT closed: see the open list in HANDOFF.md.
+> [HANDOFF.md](HANDOFF.md) tracks work by gate. Gate 1 engine work is done and has a separate benchmark in AGENT_BENCHMARK.md. Gate 2 met its exit criteria on Windows, with results in [STATUS.md](STATUS.md).
 
 ## Gate 0: correctness and reproducibility
 
@@ -44,8 +44,8 @@ Exit: agents build, run, inspect and correct representative projects without gue
 
 Exit: desktop reference app handles resize, localization, long lists, text editing and persistence; 50-model loading benchmark records frame stalls and memory.
 
-The [task board](../../examples/desktop-task-board) and [loading benchmark](../../tools/bench/model_loading.py) cover these
-scenarios on Windows. The remaining feature and platform work is tracked in [HANDOFF.md](HANDOFF.md).
+The [task board](../../examples/desktop-task-board) and [loading benchmark](../../tools/bench/model_loading.py) passed these
+scenarios on Windows. [HANDOFF.md](HANDOFF.md) records format coverage and remaining platform verification.
 
 ## Gate 3: game systems and editor integration
 

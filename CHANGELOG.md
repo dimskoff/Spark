@@ -7,6 +7,10 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Added a content-checked offline import cache for texture mip chains, optional BC3, and glTF geometry, animation, tangent frames and LODs. Both synchronous and background loads use it. Exports use deterministic archive metadata.
+- Added retained widget trees, anchors, rich labels, multiline input, bidirectional text shaping, primary-touch pointer input and an AccessKit tree in the desktop runner.
+- The worker pool now runs bounded isolated Luau computations, HTTPS requests to manifest-approved hosts, private text storage and native text file dialogs. Added per-asset CPU budgets and GPU payload reporting.
+- Asset previews show registry IDs. Renaming assets from the editor updates references and keeps existing IDs.
 - Added the desktop task board reference project with 5,000 virtual rows, responsive layout, editable tasks, two languages and persistence.
 - Application UI adds weighted grids, widget themes, localized menu and dialog labels, word navigation, native text clipboard support and IME composition previews.
 - Model workers now prepare geometry, materials, textures and animation in the background. The frame thread publishes at most one prepared model per frame. The loader bounds the queue and keeps cancelled workers counted until they stop.

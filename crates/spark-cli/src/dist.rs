@@ -7,7 +7,7 @@
 //! `--loose`: the old layout - the exe plus the game files in a folder (easy to mod).
 //! `--app` (macOS): also wraps the executable in `<Name>.app` (Info.plist) so Finder starts it with a double-click.
 //!
-//! Archive: `.zip` on Windows / macOS (bsdtar), `.tar.gz` on Linux (keeps the executable bit).
+//! Archive: `.zip` on Windows / macOS, `.tar.gz` on Linux. Entries use fixed timestamps and stable ordering.
 
 use std::path::{Path, PathBuf};
 
@@ -303,6 +303,14 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut links = Vec::new();
     // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
     collect(&dir, &dir, &m, &out_real, &mut files, &mut links)?;
+    let shipped: std::collections::BTreeSet<_> = files.iter().filter(|path| !path.starts_with("spark-import")).cloned().collect();
+    files.retain(|path| {
+        let Ok(cache) = path.strip_prefix("spark-import") else { return true };
+        match cache.extension().and_then(|ext| ext.to_str()) {
+            Some("sptex" | "spmdl") => shipped.contains(&cache.with_extension("")),
+            _ => true,
+        }
+    });
     for l in &links {
         log.warn(format!("'{}' is a symbolic link; links are not followed and it is NOT in the build", l.display()));
     }
@@ -359,30 +367,13 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         make_app_bundle(&stage.dir, &name, Path::new(&first), &title, loose, icon.as_ref())?;
     }
 
-    // Browsers and chats often block a bare executable download, an archive passes.
-    // Windows 10+ and macOS ship bsdtar, which writes zip files. GNU tar (Linux) can't: .tar.gz there
-    // (it also keeps the executable bit, which zip files extracted by many tools lose).
     if zip {
-        let mut cmd = std::process::Command::new("tar");
-        if linux {
-            cmd.arg("-czf");
-        } else {
-            cmd.arg("-a").arg("-c").arg("-f");
-        }
-        // `--`: a game / file name starting with '-' must never be read as a tar option
-        cmd.arg(&archive).arg("--").arg(&main);
+        let mut entries = vec![main.as_str()];
         if !loose {
-            // The loose layout already has the notice inside its folder.
-            cmd.arg(NOTICE_FILE);
+            entries.push(NOTICE_FILE);
         }
-        let status = cmd.current_dir(&stage.dir).status();
-        if !status.as_ref().is_ok_and(|s| s.success()) || !stage.dir.join(&archive).is_file() {
-            let why = match status {
-                Ok(s) => format!("tar failed ({s})"),
-                Err(e) => format!("cannot start tar: {e}"),
-            };
-            return Err(format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"));
-        }
+        crate::archive::write(&stage.dir, &archive, &entries, linux)
+            .map_err(|why| format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"))?;
     }
 
     stage.publish(&out_real, &names)?;

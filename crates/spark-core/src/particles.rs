@@ -337,6 +337,7 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
                 position: (center + x * dx + y * dy).to_array(),
                 normal: [rgb[0], rgb[1], rgb[2]],
                 uv: [uv.x + size.x * u + alpha, uv.y + size.y * v],
+                tangent: [0.0; 4],
             });
         }
     }

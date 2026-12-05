@@ -241,6 +241,8 @@ pub struct Input {
     pressed: HashSet<Key>,
     released: HashSet<Key>,
     mouse_down: [bool; MOUSE_BUTTONS],
+    left_mouse_down: bool,
+    touch_pointer: Option<u64>,
     mouse_pressed: [bool; MOUSE_BUTTONS],
     mouse_released: [bool; MOUSE_BUTTONS],
     has_mouse_position: bool,
@@ -398,6 +400,16 @@ impl Input {
     }
 
     pub fn mouse_button_event(&mut self, button: MouseButton, is_down: bool) {
+        let is_down = if button == MouseButton::Left {
+            self.left_mouse_down = is_down;
+            is_down || self.touch_pointer.is_some()
+        } else {
+            is_down
+        };
+        self.set_mouse_button(button, is_down);
+    }
+
+    fn set_mouse_button(&mut self, button: MouseButton, is_down: bool) {
         let i = button.index();
         if is_down && !self.mouse_down[i] {
             self.mouse_pressed[i] = true;
@@ -405,6 +417,29 @@ impl Input {
             self.mouse_released[i] = true;
         }
         self.mouse_down[i] = is_down;
+    }
+
+    /// The first active touch controls the UI pointer. Other fingers leave it alone.
+    pub fn touch_start(&mut self, id: u64, position: Vec2) {
+        if self.touch_pointer.is_none() && !self.left_mouse_down && !self.lock_mouse {
+            self.touch_pointer = Some(id);
+            self.mouse_moved(position);
+            self.set_mouse_button(MouseButton::Left, true);
+        }
+    }
+
+    pub fn touch_move(&mut self, id: u64, position: Vec2) {
+        if self.touch_pointer == Some(id) {
+            self.mouse_moved(position);
+        }
+    }
+
+    pub fn touch_end(&mut self, id: u64, position: Option<Vec2>) {
+        if self.touch_pointer == Some(id) {
+            self.touch_pointer = None;
+            self.mouse_moved(position.unwrap_or(Vec2::splat(-1.0)));
+            self.set_mouse_button(MouseButton::Left, self.left_mouse_down);
+        }
     }
 
     /// Raw mouse movement (not limited by the window edge). Used while `lock_mouse` is on.
@@ -527,6 +562,7 @@ impl Input {
 
     /// Releases everything (e.g. window lost focus).
     pub fn release_all(&mut self) {
+        self.touch_pointer = None;
         self.ime_preedit.clear();
         self.ime_cursor = None;
         self.ime_committed = false;

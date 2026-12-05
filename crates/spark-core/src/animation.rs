@@ -203,6 +203,9 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
                 };
                 world.set_mesh(target, mesh);
                 world.scene[target].material = material.unwrap_or(p.material);
+                if skinned.is_none() {
+                    world.scene[target].lod.clone_from(&p.lod);
+                }
                 if let Some(skin) = skinned {
                     parts.push(SkinnedPart { object: target, node_object: id, skin, mesh_index: mi, prim: pi, mesh });
                 }
@@ -227,7 +230,7 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
 /// while objects of the scene use it. Loading the file again gives a new model.
 pub fn free_model(world: &mut World, id: ModelId) -> Result<(), String> {
     let model = world.assets.model(id).ok_or("the model was freed already")?;
-    let mut own: std::collections::HashSet<MeshId> = model.meshes.iter().flatten().map(|p| p.mesh).collect();
+    let mut own: std::collections::HashSet<MeshId> = model.mesh_ids().collect();
     let copies: Vec<MeshId> = {
         let a = &world.animator;
         let made = a.instances.values().filter(|i| i.model == id).flat_map(|i| i.parts.iter().map(|p| p.mesh));
@@ -535,6 +538,9 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
             let nrm = normal_transform(&m) * Vec3::from_array(v.normal);
             v.position = pos.truncate().to_array();
             v.normal = nrm.normalize_or(Vec3::Y).to_array();
+            let tangent = glam::Vec4::from_array(v.tangent);
+            let transformed = m.transform_vector3(tangent.truncate()).normalize_or_zero();
+            v.tangent = transformed.extend(tangent.w).to_array();
         }
         jobs.push((p.object, p.mesh, vertices));
     }

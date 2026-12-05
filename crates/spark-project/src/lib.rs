@@ -11,7 +11,7 @@ pub mod detect;
 mod genres;
 pub mod manifest;
 pub mod packages;
-mod sha256;
+use spark_core::sha256;
 pub mod template;
 
 pub use detect::{Confidence, NotAProject, Project, detect, find_root};

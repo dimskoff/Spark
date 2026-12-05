@@ -78,7 +78,7 @@ pub fn analyze(dir: &Path) -> Result<Report, String> {
     let old = Registry::load(dir)?;
     let scan = assets::scan(dir)?;
     let (registry, changes) = assets::reconcile(&old, &scan);
-    let mut refs = assets::references(dir, &scan)?;
+    let mut refs = assets::references_with_registry(dir, &scan, Some(&registry))?;
     // A reference to the old path of a renamed file: the registry knows where it went.
     for r in refs.iter_mut().filter(|r| r.resolved.is_none()) {
         let moved = changes.iter().find_map(|c| match c {
@@ -105,16 +105,6 @@ fn rename(dir: PathBuf, from: &str, to: &str, dry_run: bool, json: bool) -> i32 
         Ok(d) => d,
         Err(e) => return fail(e),
     };
-    // The registry follows the move (a game without one stays without).
-    if !dry_run && dir.join(assets::REGISTRY_FILE).is_file() {
-        let saved = Registry::load(&dir).and_then(|old| {
-            let scan = assets::scan(&dir)?;
-            assets::reconcile(&old, &scan).0.save(&dir)
-        });
-        if let Err(e) = saved {
-            return fail(e);
-        }
-    }
     if json {
         let edits: Vec<Value> =
             done.edits.iter().map(|(file, line, old, new)| json!({ "file": file, "line": line, "old": old, "new": new })).collect();

@@ -1,6 +1,7 @@
 //! 3D models: glTF 2.0 (`.glb` / `.gltf`) loading - meshes, base-color materials, the node hierarchy,
 //! skins and animation clips. Spawning and playback live in [`crate::animation`].
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use glam::{Mat4, Quat, Vec3, Vec4};
@@ -15,7 +16,7 @@ use crate::mesh::{Aabb, MeshData, Vertex};
 pub struct ModelId(pub u32);
 
 /// One node of the model hierarchy (a bone, a mesh holder or an empty).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ModelNode {
     pub name: String,
     pub parent: Option<usize>,
@@ -30,36 +31,38 @@ pub struct ModelNode {
 }
 
 /// Per-vertex bone influences of a skinned primitive (4 bones per vertex).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct SkinWeights {
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
 }
 
 /// Part of a mesh with one material.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Primitive {
     /// Bind-pose mesh (shared by every instance).
     pub mesh: MeshId,
     pub material: Material,
     pub skin: Option<SkinWeights>,
+    /// Generated detail meshes in increasing camera distance.
+    pub lod: Vec<(f32, MeshId)>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Skin {
     /// Joint node indices.
     pub joints: Vec<usize>,
     pub inverse_bind: Vec<Mat4>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Property {
     Translation,
     Rotation,
     Scale,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Interpolation {
     Step,
     Linear,
@@ -68,7 +71,7 @@ pub enum Interpolation {
 }
 
 /// Keyframes of one node property. Vectors use xyz, rotations are quaternions (xyzw).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Channel {
     pub node: usize,
     pub property: Property,
@@ -150,7 +153,7 @@ pub(crate) fn check_tree(nodes: &[ModelNode]) -> Result<(), String> {
 }
 
 /// An animation (e.g. "walk").
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Clip {
     pub name: String,
     /// Seconds.
@@ -159,7 +162,7 @@ pub struct Clip {
 }
 
 /// A loaded model.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ModelData {
     pub name: String,
     pub nodes: Vec<ModelNode>,
@@ -170,9 +173,18 @@ pub struct ModelData {
     pub clips: Vec<Clip>,
     /// Bind-pose bounds in model space.
     pub bounds: Aabb,
+    /// Files read by a glTF model, relative to the model's folder, with their content hashes.
+    pub(crate) dependencies: BTreeMap<String, [u8; 32]>,
 }
 
 impl ModelData {
+    pub fn mesh_ids(&self) -> impl Iterator<Item = MeshId> + '_ {
+        self.meshes
+            .iter()
+            .flatten()
+            .flat_map(|primitive| std::iter::once(primitive.mesh).chain(primitive.lod.iter().map(|(_, mesh)| *mesh)))
+    }
+
     pub fn clip(&self, name: &str) -> Option<usize> {
         self.clips.iter().position(|c| c.name == name)
     }
@@ -211,26 +223,41 @@ impl ModelData {
     /// names the model and is the folder external files (textures, `.bin`) are looked up in. Malformed data gives
     /// `Err`, never a panic.
     pub fn load_bytes(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<Self, String> {
+        Self::load_bytes_cancellable(path, bytes, assets, &|| false)
+    }
+
+    pub(crate) fn load_bytes_cancellable(
+        path: &Path,
+        bytes: &[u8],
+        assets: &mut Assets,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
+        if cancelled() {
+            return Err("model loading cancelled".into());
+        }
         if path.extension().map(|e| e.eq_ignore_ascii_case("fbx")).unwrap_or(false) {
             return crate::fbx::load(path, bytes, assets);
         }
         // The `gltf` crate (1.4) panics on some malformed accessors (size asserts, arithmetic overflow, `unreachable!`),
         // so a bad file must not take the game down: turn any panic inside the glTF reader into an error.
         // `caught` also tells the app's panic hook that this panic is not fatal (no error box, no crash log).
-        crate::panics::caught(|| Self::load_gltf(path, bytes, assets))
+        crate::panics::caught(|| Self::load_gltf(path, bytes, assets, cancelled))
             .unwrap_or_else(|_| Err(err("malformed glTF data (the glTF reader rejected it)".into())))
     }
 
-    fn load_gltf(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<Self, String> {
+    fn load_gltf(path: &Path, bytes: &[u8], assets: &mut Assets, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
+        let checkpoint = || if cancelled() { Err("model loading cancelled".to_owned()) } else { Ok(()) };
         let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| err(e.to_string()))?;
         let dir = path.parent().unwrap_or(Path::new("."));
+        let mut dependencies = BTreeMap::new();
         let mut buffers: Vec<Vec<u8>> = Vec::new();
         for b in gltf.buffers() {
+            checkpoint()?;
             let data = match b.source() {
                 gltf::buffer::Source::Bin => gltf.blob.clone().ok_or_else(|| err("missing GLB binary chunk".into()))?,
-                gltf::buffer::Source::Uri(uri) => read_uri(dir, uri).map_err(err)?,
+                gltf::buffer::Source::Uri(uri) => read_uri(dir, uri, &mut dependencies).map_err(err)?,
             };
             if data.len() < b.length() {
                 return Err(err(format!("buffer {} is too short", b.index())));
@@ -247,6 +274,7 @@ impl ModelData {
             if let Some(id) = images[index] {
                 return Ok(id);
             }
+            checkpoint()?;
             let img = gltf.images().nth(index).ok_or("bad image index")?;
             let data = match img.source() {
                 gltf::image::Source::View { view, .. } => {
@@ -254,7 +282,7 @@ impl ModelData {
                     let end = view.offset().checked_add(view.length()).ok_or("image view out of range")?;
                     buf.get(view.offset()..end).ok_or("image view out of range")?.to_vec()
                 }
-                gltf::image::Source::Uri { uri, .. } => read_uri(dir, uri)?,
+                gltf::image::Source::Uri { uri, .. } => read_uri(dir, uri, &mut dependencies)?,
             };
             let id = assets.add_texture(ImageData::decode(&data).map_err(|e| format!("image {index}: {e}"))?);
             images[index] = Some(id);
@@ -267,6 +295,7 @@ impl ModelData {
         for mesh in gltf.meshes() {
             let mut prims = Vec::new();
             for p in mesh.primitives() {
+                checkpoint()?;
                 if p.mode() != gltf::mesh::Mode::Triangles {
                     log::warn!("{}: skipping non-triangle primitive", model.name);
                     continue;
@@ -286,11 +315,13 @@ impl ModelData {
                     Some(n) => n.collect(),
                     None => smooth_normals(&positions, &indices),
                 };
+                let tangents: Vec<[f32; 4]> = r.read_tangents().map(|values| values.collect()).unwrap_or_default();
                 let vertices = (0..positions.len())
                     .map(|i| Vertex {
                         position: positions[i],
                         normal: normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
                         uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
+                        tangent: tangents.get(i).copied().unwrap_or_default(),
                     })
                     .collect();
                 let skin = match (r.read_joints(0), r.read_weights(0)) {
@@ -407,7 +438,7 @@ impl ModelData {
                     }
                 }
                 let mesh_id = assets.add_mesh(MeshData::new(vertices, indices));
-                prims.push(Primitive { mesh: mesh_id, material, skin });
+                prims.push(Primitive { mesh: mesh_id, material, skin, lod: Vec::new() });
             }
             model.meshes.push(prims);
         }
@@ -440,6 +471,7 @@ impl ModelData {
         };
 
         for skin in gltf.skins() {
+            checkpoint()?;
             let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
             let inverse_bind: Vec<Mat4> = match skin.reader(get).read_inverse_bind_matrices() {
                 Some(m) => m.map(|c| Mat4::from_cols_array_2d(&c)).collect(),
@@ -455,6 +487,7 @@ impl ModelData {
                 channels: Vec::new(),
             };
             for ch in anim.channels() {
+                checkpoint()?;
                 let r = ch.reader(get);
                 let (Some(inputs), Some(outputs)) = (r.read_inputs(), r.read_outputs()) else { continue };
                 use gltf::animation::util::ReadOutputs;
@@ -489,6 +522,7 @@ impl ModelData {
                 }
             }
         }
+        model.dependencies = dependencies;
         Ok(model)
     }
 }
@@ -544,18 +578,27 @@ fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 }
 
 /// Reads an external file or a `data:...;base64,` URI.
-fn read_uri(dir: &Path, uri: &str) -> Result<Vec<u8>, String> {
+fn read_uri(dir: &Path, uri: &str, dependencies: &mut BTreeMap<String, [u8; 32]>) -> Result<Vec<u8>, String> {
     if let Some(rest) = uri.strip_prefix("data:") {
         let (_, data) = rest.split_once(";base64,").ok_or("unsupported data URI")?;
         return base64_decode(data).ok_or_else(|| "bad base64 data".into());
     }
-    let rel = safe_relative(&percent_decode(uri))
+    let rel = external_model_path(uri)
         .ok_or_else(|| format!("refusing external file '{uri}': model files may only reference files next to / below the model"))?;
-    crate::vfs::read(&dir.join(rel))
+    let bytes = crate::vfs::read(&dir.join(&rel))?;
+    let mut hash = crate::sha256::Sha256::new();
+    hash.update(&bytes);
+    dependencies.insert(rel.to_string_lossy().replace('\\', "/"), hash.finalize());
+    Ok(bytes)
 }
 
 /// A relative path that stays inside its base folder (no absolute paths, drive letters, URL
 /// schemes or `..` climbing out). A downloaded model cannot read arbitrary files.
+/// Resolves an external glTF URI within its model folder.
+pub fn external_model_path(uri: &str) -> Option<std::path::PathBuf> {
+    safe_relative(&percent_decode(uri))
+}
+
 fn safe_relative(uri: &str) -> Option<std::path::PathBuf> {
     use std::path::Component;
     // Any ':' (drive letters anywhere in the path, NTFS streams, URLs): PathBuf::push of C:x replaces the base on Windows.

@@ -64,6 +64,7 @@ pub struct AssetPreviews {
     previews: HashMap<PathBuf, Preview>,
     audio: Option<AudioManager<DefaultBackend>>,
     audio_error: Option<String>,
+    registry: Option<(PathBuf, Option<std::time::SystemTime>, spark_project::assets::Registry)>,
 }
 
 impl AssetPreviews {
@@ -98,7 +99,8 @@ impl AssetPreviews {
     pub fn rename(&mut self, from: &Path, to: &Path) {
         let moved: Vec<PathBuf> = self.previews.keys().filter(|p| p.starts_with(from)).cloned().collect();
         for old in moved {
-            let new = to.join(old.strip_prefix(from).unwrap_or(Path::new("")));
+            let suffix = old.strip_prefix(from).unwrap_or(Path::new(""));
+            let new = if suffix.as_os_str().is_empty() { to.to_path_buf() } else { to.join(suffix) };
             self.close(&old);
             self.open(&new);
         }
@@ -117,9 +119,24 @@ impl AssetPreviews {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, path: &Path, actions: &mut Vec<Action>) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Action>) {
         if !self.previews.contains_key(path) {
             self.open(path);
+        }
+        let stamp = engine::vfs::modified(&root.join(spark_project::assets::REGISTRY_FILE));
+        if self.registry.as_ref().is_none_or(|(old, modified, _)| old != root || *modified != stamp) {
+            self.registry = Some((root.to_path_buf(), stamp, spark_project::assets::Registry::load(root).unwrap_or_default()));
+        }
+        if let Ok(relative) = path.strip_prefix(root)
+            && let Some((_, _, registry)) = &self.registry
+            && let Some(id) = registry.id_of(&relative.to_string_lossy().replace('\\', "/"))
+        {
+            ui.horizontal(|ui| {
+                ui.monospace(id);
+                if ui.small_button("Copy ID").clicked() {
+                    ui.ctx().copy_text(id.to_owned());
+                }
+            });
         }
         let Self { previews, audio, audio_error, .. } = self;
         match previews.get_mut(path) {

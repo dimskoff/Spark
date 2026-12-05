@@ -780,9 +780,12 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
     finish(&world, &mut renderer, &app.args, true)?;
     if app.args.bench {
         let report = bench.json(renderer.info(), renderer.last_stats(), (w, h), world.scene.len());
+        let (gpu_mesh_bytes, gpu_texture_bytes) = renderer.asset_memory_bytes();
         let resources = serde_json::json!({
             "mesh_bytes": world.assets.mesh_bytes(),
             "texture_bytes": world.assets.texture_bytes(),
+            "gpu_mesh_bytes": gpu_mesh_bytes,
+            "gpu_texture_bytes": gpu_texture_bytes,
             "assets": world.assets.memory_by_path().into_iter()
                 .map(|(path, bytes)| serde_json::json!({"path": path, "bytes": bytes}))
                 .collect::<Vec<_>>(),
@@ -796,7 +799,8 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
 fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
     let _watchdog = Watchdog::start(app.args.timeout);
     let splash = app.wants_splash().then(Splash::new);
-    let event_loop = EventLoop::new().map_err(|e| format!("cannot start the window system: {e}"))?;
+    let event_loop =
+        EventLoop::<accesskit_winit::Event>::with_user_event().build().map_err(|e| format!("cannot start the window system: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let now = Instant::now();
     let mut world = new_world(&app.args);
@@ -807,6 +811,8 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         splash,
         world,
         window: None,
+        access_proxy: event_loop.create_proxy(),
+        accessibility: None,
         renderer: None,
         applied_fullscreen: false,
         applied_title: None,
@@ -841,6 +847,8 @@ struct Runner<G: Game> {
     game: G,
     world: World,
     window: Option<Arc<Window>>,
+    access_proxy: winit::event_loop::EventLoopProxy<accesskit_winit::Event>,
+    accessibility: Option<accesskit_winit::Adapter>,
     renderer: Option<Renderer>,
     /// The startup splash; the game starts when it ends.
     splash: Option<Splash>,
@@ -872,6 +880,13 @@ struct Runner<G: Game> {
 }
 
 impl<G: Game> Runner<G> {
+    fn update_accessibility(&mut self, initial: bool) {
+        if let Some(adapter) = &mut self.accessibility {
+            let title = self.world.window.title.as_deref().unwrap_or(&self.app.title);
+            adapter.update_if_active(|| crate::accessibility::update(&self.world.ui, title, self.world.canvas.scale(), initial));
+        }
+    }
+
     /// Game logic keeps running while minimized (music, timers, network), nothing is drawn.
     fn tick_minimized(&mut self, event_loop: &ActiveEventLoop) {
         if self.splash.is_some() {
@@ -1021,6 +1036,7 @@ impl<G: Game> Runner<G> {
         // the previous canvas (it is cleared by run_frame), so the overlay is not drawn twice.
         let (gpu_name, stats) = self.renderer.as_ref().map(|r| (r.info().name.clone(), r.last_stats())).unwrap_or_default();
         if ran_logic {
+            self.update_accessibility(false);
             draw_debug_overlay(&mut self.world, &gpu_name, stats);
         }
         self.apply_cursor_lock();
@@ -1145,7 +1161,7 @@ fn run_over(args: &RunArgs, frames: u64, elapsed: f32, frame: u64) -> Option<Res
     args.frames.is_some_and(|n| frames >= n).then_some(Ok(()))
 }
 
-impl<G: Game> ApplicationHandler for Runner<G> {
+impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -1156,6 +1172,7 @@ impl<G: Game> ApplicationHandler for Runner<G> {
         self.applied_fullscreen = fullscreen;
         let attributes = Window::default_attributes()
             .with_title(self.app.title.clone())
+            .with_visible(false)
             // Logical size: the same window size on 100 % and 200 % (HiDPI / Retina) displays.
             .with_inner_size(winit::dpi::LogicalSize::new(w, h))
             .with_window_icon(icon)
@@ -1164,6 +1181,8 @@ impl<G: Game> ApplicationHandler for Runner<G> {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("cannot create a window: {e}")),
         };
+        self.accessibility = Some(accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, self.access_proxy.clone()));
+        window.set_visible(true);
         let size = window.inner_size();
         let vsync = self.app.vsync && !self.app.args.no_vsync;
         match Renderer::new_windowed(window.clone(), size.width.max(1), size.height.max(1), vsync) {
@@ -1192,6 +1211,9 @@ impl<G: Game> ApplicationHandler for Runner<G> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let (Some(adapter), Some(window)) = (&mut self.accessibility, &self.window) {
+            adapter.process_event(window, &event);
+        }
         if let WindowEvent::KeyboardInput { event: key, .. } = &event {
             if key.state.is_pressed() && !key.repeat && key.physical_key == PhysicalKey::Code(KeyCode::F12) {
                 self.screenshot_requested = true;
@@ -1223,6 +1245,32 @@ impl<G: Game> ApplicationHandler for Runner<G> {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.resize_renderer(size),
             WindowEvent::RedrawRequested => self.frame(event_loop),
+            _ => {}
+        }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, event: accesskit_winit::Event) {
+        let Some(window) = &self.window else { return };
+        if window.id() != event.window_id {
+            return;
+        }
+        match event.window_event {
+            accesskit_winit::WindowEvent::InitialTreeRequested => self.update_accessibility(true),
+            accesskit_winit::WindowEvent::ActionRequested(request) if request.target_tree == accesskit::TreeId::ROOT => {
+                let id = request.target_node.0;
+                match (request.action, request.data) {
+                    (accesskit::Action::Focus, _) => self.world.ui.semantic_focus(id, false),
+                    (accesskit::Action::Click, _) => self.world.ui.semantic_focus(id, true),
+                    (accesskit::Action::SetValue, Some(accesskit::ActionData::NumericValue(value))) => {
+                        self.world.ui.semantic_set_number(id, value as f32);
+                    }
+                    (accesskit::Action::SetValue, Some(accesskit::ActionData::Value(text))) => {
+                        self.world.ui.semantic_set_text(id, text.into());
+                    }
+                    _ => {}
+                }
+                window.request_redraw();
+            }
             _ => {}
         }
     }

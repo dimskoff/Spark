@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod application;
 mod audio;
 mod convert;
 mod debug_api;
@@ -122,6 +123,8 @@ pub struct ScriptGame {
     frame_started: u64,
     /// File behind the `save` global (`None` = memory only).
     save_path: Option<PathBuf>,
+    application: application::Settings,
+    asset_memory_limit: Option<u64>,
     /// Last seen modification time of every `.wgsl` file loaded by the script (hot reload).
     shader_mtimes: HashMap<PathBuf, Option<SystemTime>>,
     /// Compile error of a hot-reloaded shader (the old version keeps running).
@@ -183,6 +186,8 @@ impl ScriptGame {
             lab: None,
             frame_started: 0,
             save_path: None,
+            application: application::Settings::default(),
+            asset_memory_limit: None,
             shader_mtimes: HashMap::new(),
             shader_error: None,
             modules: None,
@@ -294,6 +299,17 @@ impl ScriptGame {
         self
     }
 
+    /// Capabilities of the hosting desktop application. Standalone interpreters keep these disabled.
+    pub fn application_services(mut self, native_dialogs: bool, http_hosts: Vec<String>) -> Self {
+        self.application = application::Settings { native_dialogs, http_hosts };
+        self
+    }
+
+    pub fn asset_memory_limit(mut self, bytes: Option<u64>) -> Self {
+        self.asset_memory_limit = bytes;
+        self
+    }
+
     /// Seeds Luau's `math.random` every time the script (re)starts, so a run is reproducible (`--seed N`).
     /// `None` = leave it random. The seed is folded to 32 bits (`low ^ high`, Luau's generator takes a 32-bit
     /// integer), so seeds below 2^32 are used as they are.
@@ -382,6 +398,7 @@ impl ScriptGame {
         let root = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
         world.assets.root = root.clone();
         world.assets.confine = true;
+        world.assets.asset_memory_limit = self.asset_memory_limit;
         let source = match spark_core::vfs::read_string(&self.path) {
             Ok(s) => s,
             Err(e) => return self.fail(e),
@@ -413,6 +430,7 @@ impl ScriptGame {
         lua.set_app_data(self.objects.clone());
         lua.set_app_data::<SharedRuntime>(Rc::default());
         lua.set_app_data(save::SavePath(self.save_path.clone()));
+        lua.set_app_data(self.application.clone());
         self.lua = Some(lua);
         let test_shared = self.test.as_ref().map(|t| t.shared.clone());
         let seed = self.seed;
@@ -421,6 +439,7 @@ impl ScriptGame {
         self.run(world, |lua| {
             api::install(lua)?;
             loading::install(lua)?;
+            application::install(lua)?;
             net::configure(lua, network, lab);
             if let Some(seed) = seed {
                 lua.globals().get::<mlua::Table>("math")?.get::<Function>("randomseed")?.call::<()>(luau_seed(seed))?;

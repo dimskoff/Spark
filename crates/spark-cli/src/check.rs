@@ -204,9 +204,11 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
         return report;
     }
     let main = dir.join(main.file_name().unwrap_or_default());
+    let mut asset_memory_limit = None;
     match Manifest::load(&dir) {
         Err(e) => report.errors.push(problem("game.toml", None, &e)),
         Ok(m) => {
+            asset_memory_limit = m.asset_memory_limit_kib.map(|kib| kib * 1024);
             // Agents read the report, not the runner's stderr: surface API-compatibility hints here.
             if let Some(w) = m.version_warning(engine::VERSION) {
                 report.notes.push(format!("game.toml: {w}"));
@@ -258,7 +260,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     // 2. Run headless.
     let error_log = dir.join("error.log");
     let had_error_log = error_log.exists();
-    let mut game = ScriptGame::new(main.clone()).hot_reload(false).seed(Some(seed));
+    let mut game = ScriptGame::new(main.clone()).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(seed));
     let mut world = World::new();
     world.physics.set_backend(Box::new(engine::physics::RapierBackend::new()));
     game.start(&mut world);

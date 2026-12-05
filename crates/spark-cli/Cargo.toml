@@ -33,6 +33,12 @@ spark-devtools.workspace = true
 spark-api.workspace = true
 # `spark build`: exe / .app icons from game.toml `icon`.
 image.workspace = true
+flate2 = "1"
+tar = "0.4"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+texpresso = "2"
+meshopt = "0.6"
+bytemuck.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_Foundation"] }

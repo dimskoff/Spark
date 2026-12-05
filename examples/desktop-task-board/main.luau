@@ -21,6 +21,7 @@ local filter = 1
 local query = ""
 local selected
 local draft = ""
+local draft_note = ""
 local new_draft = ""
 local creating = false
 local focus_new = false
@@ -79,6 +80,7 @@ end
 local function pick(id)
     selected = id
     draft = task_name(id)
+    draft_note = store.notes[tostring(id)] or ""
 end
 
 local function save_name()
@@ -90,6 +92,7 @@ local function save_name()
         store.renamed[tostring(selected)] = name
     end
     draft = name
+    store.notes[tostring(selected)] = if draft_note == "" then nil else draft_note
     persist()
     refresh(false)
 end
@@ -121,6 +124,7 @@ end
 
 function start()
     store = save.get("task-board", { language = "en", done = {}, renamed = {}, added = {} })
+    store.notes = store.notes or {}
     locale.load("locales/en.json")
     locale.load("locales/ru.json")
     locale.language = store.language
@@ -140,6 +144,7 @@ function start()
         button_text_size = 17,
     })
     ui.navigation(true)
+    ui.mount("board-summary", { kind = "label", id = "summary", style = { color = palette.muted, text_size = 15 } })
     refresh(true)
 end
 
@@ -208,6 +213,11 @@ local function draw_detail(rect)
     if ui.button("toggle", status_button.x, status_button.y, status_button.w, status_button.h, tr(if done(selected) then "reopen" else "complete")) then
         toggle_selected()
     end
+    if h >= 200 then
+        local notes, submit = ui.text_area("notes", x + 14, y + 142, w - 28, h - 156, draft_note, { hint = tr("notes"), max = 2048 })
+        draft_note = notes
+        if submit then save_name() end
+    end
 end
 
 function render()
@@ -238,12 +248,13 @@ function render()
         draw_list(sections[1])
         draw_detail(sections[2])
     else
-        local sections = ui.grid(margin, 126, content, body_height, { "*" }, { "*", 144 }, 0, 12)
+        local sections = ui.grid(margin, 126, content, body_height, { "*" }, { "*", 240 }, 0, 12)
         draw_list(sections[1][1])
         draw_detail(sections[2][1])
     end
     local summary = tr("summary", { done = completed_count, total = total() })
-    ui.label(margin, h - 35, summary, 15, palette.muted)
+    ui.view_value("board-summary", "summary", summary)
+    ui.view("board-summary", margin, h - 35, content, 25)
     if time.unscaled_elapsed < saved_until then
         ui.label(w - margin - 170, h - 35, tr("saved"), 15, palette.accent)
     end

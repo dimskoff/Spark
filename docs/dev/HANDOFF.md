@@ -57,40 +57,28 @@ Open: profile by Luau function, recording a session into a test, descriptions fo
 
 ### Gate 2 (resources and application-grade UI)
 
-Done (all with tests):
-1. **Asset registry** (`crates/spark-project/src/assets.rs`, CLI `crates/spark-cli/src/assets_cmd.rs`): `spark assets [path]
-   [--update] [--check] [--json]`; stable ids `a0001` in `spark.assets.toml`; SHA-256; an edit keeps the id; a vanished path whose
-   hash appears elsewhere is a rename and keeps the id; removed ids are never reused; references read from `.luau .scene .prefab
-   game.toml .gltf` strings; unused assets; broken references with suggestions; `spark assets --rename OLD NEW [--dry-run]` moves a
-   file and rewrites references (keeps `./`, `../`, game-relative style); `spark check` reports missing assets as `SPK-1103` (not for
-   scenes and prefabs, `check_scenes` has them; lines with `.save(`, `write(`, `snapshot(` are outputs, not references).
-2. **Ids in Luau**: `asset("a0001")` returns the path; `Texture.load`, `Model.load` and the async loaders accept an id where they
-   take a path (`resolve_id` in `crates/spark-script/src/lib.rs`, `asset_path` in `api.rs`).
-3. **Async loading** (`crates/spark-script/src/loading.rs`): `Texture.load_async`, `Model.load_async`, `jobs.read_text` return a
-   `Loading` handle (`ready progress failed error cancelled path kind`, `cancel()`, `get()`). Textures: worker threads (max 4)
-   read and decode both textures and models. The frame thread publishes at most one prepared model per frame.
-   The queue holds 256 jobs. Text reads support UTF-8 up to 16 MiB.
-   Test: `crates/spark-script/tests/async_loading.rs`.
-4. **Memory accounting**: `Assets::memory_by_path`, `mesh_bytes`, `texture_bytes`; shown by `spark inspect` and `spark bench`.
-5. **Widgets in Luau** (`crates/spark-script/src/ui_widgets.luau`, loaded by `ui_api.rs`): `ui.tabs`, `ui.dropdown`, `ui.modal`,
-   `ui.confirm`, `ui.list` (virtual, draws only visible rows), `ui.table`, `ui.tree`. Test:
-   `tabs_dropdown_tree_modal_list_and_table_work` in `crates/spark-cli/src/test.rs`. Limits: a modal or an open dropdown does not
-   capture input (skip widgets below while open); the table has no sorting/resizing. `ui.grid` adds weighted rows and columns;
-   `ui.theme` manages built-in widget colors.
-6. **Text field**: selection, word movement, system clipboard in the windowed runner, and inline IME composition.
-   Native IME and clipboard behavior still need manual verification with OS input.
-7. **Reference application and loading benchmark**: [Task board](../../examples/desktop-task-board) and
-   [model_loading.py](../../tools/bench/model_loading.py). Windows results are in [STATUS.md](STATUS.md).
+Gate 2 met its exit criteria on Windows. Measurements and reference application runs are in [STATUS.md](STATUS.md).
 
-Open in Gate 2:
-- Texture compression and offline mips, mesh tangents and LOD generation, model/animation import processing, reproducible
-  exports; there is no import cache or reimport: the engine loads assets by path/id at run time.
-- Cancelling an already running decode is cooperative only (the result is dropped, the work is not interrupted).
-- GPU residency accounting and runtime per-asset budget enforcement. The benchmark checks a configurable CPU budget and reclamation.
-- Unicode shaping / bidi, accessibility tree, gamepad/touch-specific widgets, rich text and multiline editing.
-- Application services: safe networking (HTTP), storage beyond `save.*`, native file dialogs and bounded jobs for arbitrary Luau.
-  The windowed runner supports minimum size and resize requests through `window`.
-- The editor does not show asset ids and does not use `assets::rename`.
+1. `spark assets --update` assigns stable IDs and records SHA-256 hashes. The dependency report follows script IDs,
+   script and scene references, and external glTF/GLB buffers and images. CLI and editor renames share the same operation,
+   preserve IDs and update references. The editor displays existing IDs and can copy them.
+2. `spark import --bc3 --lod` prepares mip chains and optional BC3 for PNG/JPEG. It prepares glTF/GLB tangents, static
+   mesh LODs, animation and skin data. The cache matches source and dependency hashes. Runtime loads stale or missing
+   artifacts from source. `spark build` includes the import cache and writes reproducible ZIP and tar.gz exports.
+3. Texture and model jobs expose progress, cancellation and errors, with a bounded queue and cooperative model checkpoints.
+   `asset_memory_limit_kib` caps decoded CPU bytes per asset. `spark bench` reports CPU and GPU payload bytes and
+   the 50-model workload verifies reclamation after release.
+4. Saved view trees work alongside immediate widgets. They support anchors, row and column flex, grid, scrollable content,
+   themes and named styles. Tabs, dropdowns, modals, trees, virtual lists and tables share focus handling.
+5. Text uses Unicode shaping, bidi runs and grapheme-aware editing. It supports selection, clipboard, IME, localized
+   strings, rich spans and multiline input. Keyboard and gamepad navigation, primary touch and an AccessKit tree
+   expose widget roles, names, values and actions.
+6. Application APIs provide bounded background Luau computation, HTTPS GET for declared public hosts, per-game text
+   storage, native text open/save dialogs and window management.
+
+FBX loads through the runtime importer. BC3 uploads require GPU support, with RGBA fallback. Native dialog interaction,
+IME with an OS input method, assistive technology and touch devices still need manual verification. The Gate 2
+acceptance runs cover Windows.
 
 ### Gates 3, 4, 5: not started in this stretch (see PHASE_0_1.md)
 

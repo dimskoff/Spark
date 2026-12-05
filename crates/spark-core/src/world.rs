@@ -330,7 +330,7 @@ mod tests {
         w.physics.events.push(crate::physics::Collision { a, b, started: true, sensor: false, speed: 2.5 });
         w.time.frame = 7;
         w.physics.end_frame_events(6);
-        w.ui.note_widget("save".into(), "button", crate::ui::Rect::new(1.0, 2.0, 3.0, 4.0), "Save");
+        w.ui.note_widget(1, "save".into(), "button", crate::ui::Rect::new(1.0, 2.0, 3.0, 4.0), "Save");
         w.ui.begin(&w.canvas, &w.input); // the widgets of the frame that just ended become readable
         let json: serde_json::Value = serde_json::from_str(&w.inspect_json()).expect("valid JSON");
         assert_eq!(json["objects"].as_array().unwrap().len(), 2);

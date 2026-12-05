@@ -20,6 +20,7 @@
 // Unsafe only for the Win32 crash message box (`app::report_fatal`), allowed there.
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
+mod accessibility;
 mod app;
 mod devtools;
 

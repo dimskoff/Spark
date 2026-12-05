@@ -1166,7 +1166,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
                         let uv = uvs.as_ref().and_then(|l| l.vec2_at(ui_)).map(|[u, v]| [u, 1.0 - v]).unwrap_or([0.0, 0.0]);
                         let (p, nrm) =
                             if skin_index.is_some() { (bake.transform_point3(p), normal_bake.transform_vector3(nrm)) } else { (p, nrm) };
-                        g.vertices.push(Vertex { position: p.to_array(), normal: nrm.normalize_or_zero().to_array(), uv });
+                        g.vertices.push(Vertex::new(p, nrm.normalize_or_zero(), uv));
                         g.cps.push(cp);
                         (g.vertices.len() - 1) as u32
                     });
@@ -1232,7 +1232,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
                 );
             }
             let mesh: MeshId = assets.add_mesh(MeshData::new(g.vertices, g.indices));
-            prims.push(Primitive { mesh, material, skin });
+            prims.push(Primitive { mesh, material, skin, lod: Vec::new() });
         }
         if prims.is_empty() {
             continue;

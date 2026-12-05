@@ -11,6 +11,7 @@
   "selected": "Task details",
   "pick": "Select a task to edit it.",
   "name": "Task name",
+  "notes": "Notes",
   "apply": "Save",
   "complete": "Mark done",
   "reopen": "Reopen",
