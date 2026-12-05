@@ -25,6 +25,29 @@ tests passed. Four benchmarks were ignored. This was a grouped Windows run of th
 workspace-wide run. The scoped follow-up is complete; Linux, macOS and CI verification for Gate 0 and package
 durability after power loss remain open.
 
+### Gate 3 in progress: compound colliders, Tiled and the FPS starter
+
+- `bbf8fdb`: 3D compound colliders follow the full hierarchy, share body-level contact settings, and keep their
+  Rapier handles when edited. The character controller has configurable steps, slopes and ground snap.
+- `c0469ff`: Tiled orthogonal JSON groups, tile flips, finite and infinite layers, external tilesets, atlas batching,
+  parallax and collision cells work from the project or a packed build. The asset registry tracks external references
+  across renames; the Canvas pixel camera snaps to physical pixels on both axes.
+- `94e1805`, `2696b2e`: the inspector edits parts with one undo action per gesture. Scene View draws the selected
+  bodies using the simulator's geometry and refreshes after undo/redo and in-place mesh reload. The grouped physics,
+  editor and API run passed 137 tests (two ignored). The earlier core/project/physics/script/scene run for compound
+  colliders and Tiled passed 294 tests (one ignored).
+- `4971212`: the FPS starter uses `obj:move` for movement and a compound arch for the posts and lintel. Its scenario
+  lands on the floor, stops at a post, hits it with a ray, walks through the opening and hits a target. The template
+  suite and a direct `spark test` passed. A 960×540 screenshot at frame 60 shows the arch, crosshair and HUD.
+  The Windows debug CLI `spark bench` run at 960×540 used a GTX 1660 SUPER (Vulkan, NVIDIA 617.42): over 300 idle
+  frames, p50 was 1.233 ms, p95 was 2.527 ms, and max was 14.218 ms including startup. This is a starter baseline,
+  not a gameplay or load benchmark.
+
+Reproduce the FPS checks with `spark new "Spark FPS" --template fps`, `spark test "Spark FPS" --json`,
+`spark screenshot "Spark FPS" --frames 60 --size 960x540 --out fps.png`, and
+`spark bench "Spark FPS" --frames 300 --size 960x540 --json`. The Windows workspace-wide run is deferred until Gate 3
+handoff. Navigation, expanded animation and audio, cut-scenes and the reference acceptance runs remain open.
+
 ### Gate 2 reference runs on Windows
 
 The [task board](../../examples/desktop-task-board) uses a virtual list of 5,000 rows, a two-pane or stacked layout,

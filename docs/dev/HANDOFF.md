@@ -91,7 +91,18 @@ FBX loads through the runtime importer. BC3 uploads require GPU support, with RG
 IME with an OS input method, assistive technology and touch devices still need manual verification. The Gate 2
 acceptance runs cover Windows.
 
-### Gates 3, 4, 5: not started in this stretch (see PHASE_0_1.md)
+### Gate 3 (game systems): in progress
+
+The [verified Windows slices](STATUS.md#gate-3-in-progress-compound-colliders-tiled-and-the-fps-starter) are
+compound 3D physics and the character controller, collider editing and preview, Tiled and pixel camera, and FPS starter
+movement and raycasts. The collider overlay belongs to the physics slice, not to full editor acceptance.
+
+Next: finish the independent 2D solver and use it with Tiled in the platformer. Continue with navmesh and keep the
+2D grid, extend animation and sound (including HRTF and preview), and finish the cut-scene timeline. The platformer,
+shooter and strategy still need reference acceptance with scenarios, visuals, measurements and an agent trial.
+Run targeted crate groups as each slice lands; run the workspace suite at Gate 3 handoff.
+
+### Gates 4 and 5: not started in this stretch (see PHASE_0_1.md)
 
 ## Where things are (quick map)
 
