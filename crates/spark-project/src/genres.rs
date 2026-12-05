@@ -340,16 +340,20 @@ test.expect_text("Moves: 0")
 test.expect(not solved)
 "##########;
 
-const FPS: &str = r##########"-- {TITLE}: a first-person shooter starter: mouse look, WASD, shoot targets with a ray.
+const FPS: &str = r##########"-- {TITLE}: a first-person shooter starter with a character controller and raycast targets.
 -- Controls: WASD - move, mouse - look, left click - shoot, Escape - free the mouse.
 -- Run:   spark .          (saving any file reloads the game instantly)
 
-local SPEED, SENSITIVITY, EYE = 6, 0.0025, 1.7
+local SPEED, SENSITIVITY, EYE_OFFSET = 6, 0.0025, 0.8
+local MOVE = { step_height = 0, snap = 0.2 }
+local player
+local fall_speed = 0
 
 -- Global so that tests/*.luau can read them.
 yaw, pitch = 0, 0
 score = 0
 shots = 0
+grounded = false
 
 local function aim()
     return vec3(-math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch))
@@ -359,19 +363,31 @@ function start()
     background("#9cc8f0")
     sun(vec3(-0.5, -1, -0.3))
     ambient("#4a5068")
-    spawn(Mesh.plane(60), "#5a8f4e")
+    spawn(Mesh.plane(60), "#5a8f4e", { body = "static" })
+    player = group({ name = "Player", position = vec3(0, 1.1, 5), body = {
+        type = "kinematic", shape = "capsule", height = 1.8, radius = 0.35,
+    } })
+
+    -- One body for the arch, with the same dimensions for the parts you see and the parts you hit.
+    local arch = group({ name = "Arch", position = vec3(0, 0, 1) })
+    local parts = {
+        { size = vec3(0.6, 2.5, 0.6), position = vec3(-2, 1.25, 0) },
+        { size = vec3(0.6, 2.5, 0.6), position = vec3(2, 1.25, 0) },
+        { size = vec3(4.6, 0.5, 0.6), position = vec3(0, 2.75, 0) },
+    }
+    for _, part in parts do
+        spawn(Mesh.box(part.size.x, part.size.y, part.size.z), "#465874", { parent = arch, position = part.position })
+    end
+    arch:add_body({ type = "static", colliders = parts })
+
     for i = -2, 2 do
         spawn(Mesh.cube(), "#e04848", { name = "target", position = vec3(i * 4, 1.5, -12 - math.abs(i) * 2) }):add_body("static")
     end
-    camera.position = vec3(0, EYE, 5)
+    camera.position = player.position + vec3(0, EYE_OFFSET, 0)
     input.lock_mouse(true)
 end
 
-function update(dt)
-    local mx, my = input.mouse_delta()
-    yaw -= mx * SENSITIVITY
-    pitch = math.clamp(pitch - my * SENSITIVITY, -1.4, 1.4)
-
+function fixed_update(dt)
     local forward = vec3(-math.sin(yaw), 0, -math.cos(yaw))
     local right = vec3(math.cos(yaw), 0, -math.sin(yaw))
     local move = vec3(0, 0, 0)
@@ -379,14 +395,24 @@ function update(dt)
     if input.down("s") then move -= forward end
     if input.down("d") then move += right end
     if input.down("a") then move -= right end
-    if length(move) > 0 then camera.position += normalize(move) * SPEED * dt end
-    camera.position = vec3(camera.position.x, EYE, camera.position.z)
+    if length(move) > 0 then move = normalize(move) * SPEED end
+    fall_speed = math.max(fall_speed - 20 * dt, -40)
+    local _, on_floor = player:move((move + vec3(0, fall_speed, 0)) * dt, MOVE)
+    grounded = on_floor
+    if grounded then fall_speed = 0 end
+end
+
+function update()
+    local mx, my = input.mouse_delta()
+    yaw -= mx * SENSITIVITY
+    pitch = math.clamp(pitch - my * SENSITIVITY, -1.4, 1.4)
+    camera.position = player.position + vec3(0, EYE_OFFSET, 0)
     camera:look_at(camera.position + aim())
 
     if input.pressed("escape") then input.lock_mouse(false) end
     if input.mouse_pressed("left") then
         shots += 1
-        local hit = raycast(camera.position, aim(), 100)
+        local hit = raycast(camera.position, aim(), 100, { ignore = player })
         if hit and hit.object.name == "target" then
             score += 1
             hit.object:destroy()
@@ -402,20 +428,37 @@ function render()
 end
 "##########;
 
-const FPS_TEST: &str = r##########"-- Scenario test: walk and shoot the target straight ahead. Run: spark test .
+const FPS_TEST: &str = r##########"-- Scenario test: stop at a collider, walk through the opening, and hit a target. Run: spark test .
 test.step("the HUD is drawn")
 test.wait_text("Targets hit: 0")
+test.wait_until(function() return grounded end, 1, "the controller should land on the floor")
 
-test.step("the player walks forward")
-local z = camera.position.z
-test.hold("w", 0.3)
-test.expect(camera.position.z < z - 1, "the camera should move forward (-Z)")
+local function walk_until(key, reached, goal)
+    test.press(key)
+    test.wait_until(reached, 1, goal)
+    test.release(key)
+    test.frames(1)
+end
 
-test.step("a click hits the target ahead")
-test.wait(0.2)
+test.step("the arch post stops the player and blocks shots")
+walk_until("d", function() return camera.position.x >= 1.95 end, "the player to reach the post's centre line")
+test.near(camera.position.x, 2, 0.15, "the player should be lined up with the post")
+test.hold("w", 0.95)
+test.near(camera.position.z, 1.65, 0.1, "the controller should stop at the post")
+local blocked = raycast(camera.position, vec3(0, 0, -1), 30, { ignore = find("Player") })
+test.expect(blocked and blocked.object.name == "Arch", "the shot should hit the same solid post")
 test.click()
 test.frames(2)
 test.eq(shots, 1)
+test.eq(score, 0)
+
+test.step("the opening stays clear for movement and queries")
+walk_until("a", function() return camera.position.x <= 0.1 end, "the player to line up with the opening")
+walk_until("w", function() return camera.position.z < -1 end, "the player to pass through the opening")
+test.expect(grounded, "the player should stay on the floor")
+test.click()
+test.frames(2)
+test.eq(shots, 2)
 test.expect(score == 1, "the centre target should be hit")
 "##########;
 
