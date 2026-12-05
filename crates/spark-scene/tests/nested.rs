@@ -344,7 +344,13 @@ fn spawning_a_nested_prefab_and_saving_it() {
     assert_eq!(w.scene.len(), 9);
     let text = save_scene(&mut w, &mut source()).unwrap().text;
     assert_eq!(text.matches("prefab = ").count(), 2, "{text}");
-    assert!(!text.contains("overrides"), "{text}");
+    assert_eq!(text.matches("[node.overrides]").count(), 1, "{text}");
+    assert!(text.contains("\"hall/transform.position\" = [1, 0, 2]"), "{text}");
+    assert!(!text.contains("[node.transform]"), "moving a root must not replace its whole transform:\n{text}");
+    let id = w.node_id_of(root).unwrap();
+    let mut restored = World::new();
+    load(&mut restored, &text);
+    assert_eq!(restored.scene[restored.find_node(id).unwrap()].transform.position, Vec3::new(1.0, 0.0, 2.0));
     // The world remembers the nodes of nested instances by their path.
     let inst = w.prefab_instances().into_iter().find(|(_, i)| i.path.ends_with("hall.prefab")).unwrap().1.clone();
     let keys: Vec<&str> = inst.members.iter().map(|(k, _)| k.as_str()).collect();

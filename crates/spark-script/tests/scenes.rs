@@ -170,7 +170,7 @@ end
     let saved = read(&g.dir, "out/saved.scene");
     assert!(saved.contains("prefab = \"prefabs/door.prefab\""), "{saved}");
     assert_eq!(saved.matches("prefab = ").count(), 2, "{saved}");
-    assert!(saved.contains("name = \"Door B\"") && saved.contains("position = [1, 0, 2]"), "{saved}");
+    assert!(saved.contains("name = \"Door B\"") && saved.contains("\"root/transform.position\" = [1, 0, 2]"), "{saved}");
     assert!(saved.contains("\"leaf/material.color\" = \"#8a3b2f\""), "{saved}");
     assert!(saved.contains("background = \"#102030\""), "the environment is saved:\n{saved}");
     assert!(!saved.contains("Frame") && !saved.contains("Leaf"), "prefab nodes are not written out:\n{saved}");
