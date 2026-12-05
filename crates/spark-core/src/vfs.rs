@@ -185,7 +185,7 @@ pub struct PackWriter {
 /// shaders, fonts, texts. A tool that shows the game (the editor's preview) rebuilds it when one of these changes.
 pub const GAME_FILE_EXTENSIONS: &[&str] = &[
     "luau", "lua", "toml", "json", "csv", "scene", "prefab", "png", "jpg", "jpeg", "webp", "bmp", "ktx2", "hdr", "glb", "gltf", "fbx",
-    "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex",
+    "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex", "tmj", "tsj",
 ];
 
 /// True when `path` is a file a game reads (see [`GAME_FILE_EXTENSIONS`]).
@@ -354,6 +354,19 @@ pub fn game_relative(path: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
+/// Resolves a dependency written relative to its owning file, rather than to the game folder.
+/// Both paths use game-file conventions; `..` may leave the owner's directory but not the game.
+pub fn asset_relative(owner: &str, dependency: &str) -> Result<String, String> {
+    if dependency.is_empty() || dependency.starts_with(['/', '\\']) {
+        return Err(format!("'{dependency}': expected a path relative to '{owner}'"));
+    }
+    let owner = game_relative(owner)?;
+    match owner.rsplit_once('/') {
+        Some((folder, _)) => game_relative(&format!("{folder}/{dependency}")),
+        None => game_relative(dependency),
+    }
+}
+
 /// [`game_relative`] joined to the game folder `root`.
 pub fn jail(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(root.join(game_relative(path)?))
@@ -418,12 +431,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn levels_prefabs_and_fbx_models_are_game_files() {
-        for f in ["levels/a.scene", "prefabs/Door.PREFAB", "models/x.fbx", "src/main.luau", "t.png", "text/en.csv"] {
+    fn data_formats_are_game_files() {
+        for f in ["levels/a.scene", "prefabs/Door.PREFAB", "models/x.fbx", "src/main.luau", "t.png", "text/en.csv", "map.tmj", "atlas.TSJ"]
+        {
             assert!(is_game_file(Path::new(f)), "{f}");
         }
         for f in ["error.log", ".spark/editor.json.tmp", "notes.md", "noext"] {
             assert!(!is_game_file(Path::new(f)), "{f}");
+        }
+    }
+
+    #[test]
+    fn asset_paths_use_the_owning_file_without_escaping_the_game() {
+        assert_eq!(asset_relative("maps/area/level.tmj", "../tiles\\forest.tsj").unwrap(), "maps/tiles/forest.tsj");
+        assert_eq!(asset_relative("level.tmj", "./forest.tsj").unwrap(), "forest.tsj");
+        for bad in ["/atlas.png", "\\atlas.png", "../../atlas.png", "C:atlas.png", "file:///atlas.png", ""] {
+            assert!(asset_relative("maps/tiles.tsj", bad).is_err(), "{bad}");
         }
     }
 

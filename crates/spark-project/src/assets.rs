@@ -5,7 +5,7 @@
 //! - [`Registry`] is `spark.assets.toml`: one stable id (`a0001`) per asset. [`reconcile`] compares it with a scan:
 //!   a new path is *added*, a path with a new hash is *modified* (same id), a vanished path whose hash shows up under
 //!   another path is a *rename* (same id), a vanished path alone is *removed*.
-//! - [`references`] reads the string literals of scripts, scenes, prefabs, `game.toml` and glTF files and resolves the
+//! - [`references`] reads the paths in scripts, scenes, prefabs, `game.toml`, glTF and Tiled JSON files and resolves the
 //!   ones that look like asset paths; the ones that do not resolve are *broken* (with a suggestion where the file went).
 //!
 //! The registry is data for tools and agents; the engine itself still loads assets by path.
@@ -42,6 +42,8 @@ const KINDS: &[(&str, &str)] = &[
     ("ttf", "font"),
     ("otf", "font"),
     ("tmx", "tilemap"),
+    ("tmj", "tilemap"),
+    ("tsj", "tileset"),
     ("csv", "data"),
     ("scene", "scene"),
     ("prefab", "prefab"),
@@ -261,7 +263,7 @@ pub fn reconcile(old: &Registry, scan: &[Entry]) -> (Registry, Vec<Change>) {
 }
 
 /// Extensions of the files whose string literals are read for references.
-const SOURCE_EXTS: &[&str] = &["luau", "scene", "prefab", "toml", "gltf", "glb"];
+const SOURCE_EXTS: &[&str] = &["luau", "scene", "prefab", "toml", "gltf", "glb", "tmj", "tsj"];
 
 fn is_model_source(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
@@ -333,6 +335,41 @@ fn model_uri(path: &str) -> String {
         }
     }
     uri
+}
+
+#[derive(Clone, Copy)]
+enum TiledSource {
+    Map,
+    Tileset,
+}
+
+impl TiledSource {
+    fn of(path: &str) -> Option<Self> {
+        let (_, ext) = path.rsplit_once('.')?;
+        if ext.eq_ignore_ascii_case("tmj") {
+            Some(Self::Map)
+        } else if ext.eq_ignore_ascii_case("tsj") {
+            Some(Self::Tileset)
+        } else {
+            None
+        }
+    }
+
+    fn paths(self, json: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
+        match self {
+            Self::Map => json
+                .get_mut("tilesets")
+                .and_then(serde_json::Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .filter_map(|set| {
+                    let key = if set.get("source").is_some() { "source" } else { "image" };
+                    set.get_mut(key)
+                })
+                .collect(),
+            Self::Tileset => json.get_mut("image").into_iter().collect(),
+        }
+    }
 }
 
 /// A literal's context can disambiguate strings with spaces, even when their path does not exist yet.
@@ -462,6 +499,17 @@ pub fn references_with_registry(dir: &Path, assets: &[Entry], registry: Option<&
             Ok(t) => t,
             Err(_) => continue, // not text
         };
+        if let Some(source) = TiledSource::of(&rel) {
+            if let Ok(mut json) = serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+                for value in source.paths(&mut json) {
+                    let Some(path) = value.as_str() else { continue };
+                    let resolved = spark_core::vfs::asset_relative(&rel, path).ok().filter(|target| dir.join(target).is_file());
+                    let suggestion = resolved.is_none().then(|| suggest(&path.replace('\\', "/"), assets)).flatten();
+                    out.push(Reference { from: rel.clone(), line: 1, text: path.into(), resolved, suggestion });
+                }
+            }
+            continue;
+        }
         let comment = if rel.ends_with(".luau") { "--" } else { "#" };
         for (line, s, context) in literals(&text, comment) {
             if rel.ends_with(".luau")
@@ -605,7 +653,43 @@ pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed
             files.insert(path, model.encode()?);
         }
     }
-    for r in refs.iter().filter(|r| !is_model_source(&r.from) && r.resolved.as_deref() == Some(from.as_str())) {
+    let mut tiled: BTreeSet<_> = refs
+        .iter()
+        .filter(|r| TiledSource::of(&r.from).is_some() && r.resolved.as_deref() == Some(from.as_str()))
+        .map(|r| r.from.clone())
+        .collect();
+    if TiledSource::of(&from).is_some() && from.rsplit_once('/').map(|(dir, _)| dir) != to.rsplit_once('/').map(|(dir, _)| dir) {
+        tiled.insert(from.clone());
+    }
+    for path in tiled {
+        let text = std::fs::read_to_string(dir.join(&path)).map_err(|error| error.to_string())?;
+        let mut json = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|error| format!("cannot read Tiled dependencies in '{path}': {error}"))?;
+        let source = TiledSource::of(&path).expect("Tiled source");
+        let new_owner = if path == from { &to } else { &path };
+        let new_folder = new_owner.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let mut changed = false;
+        for value in source.paths(&mut json) {
+            let Some(old) = value.as_str() else { continue };
+            let Ok(target) = spark_core::vfs::asset_relative(&path, old) else { continue };
+            if target != from && new_owner == &path {
+                continue;
+            }
+            let new = relative(new_folder, if target == from { &to } else { &target });
+            if new != old {
+                edits.push((path.clone(), 1, old.to_owned(), new.clone()));
+                *value = serde_json::Value::String(new);
+                changed = true;
+            }
+        }
+        if changed {
+            files.insert(path, serde_json::to_vec_pretty(&json).map_err(|error| error.to_string())?);
+        }
+    }
+    for r in refs
+        .iter()
+        .filter(|r| !is_model_source(&r.from) && TiledSource::of(&r.from).is_none() && r.resolved.as_deref() == Some(from.as_str()))
+    {
         let folder = r.from.rsplit_once('/').map_or("", |(f, _)| f);
         let new = if r.text.starts_with("./") || r.text.starts_with("../") {
             relative(folder, &to)
@@ -753,6 +837,39 @@ mod tests {
         assert_eq!((first[0].kind, first[0].size), ("texture", 4));
         assert_eq!(first[0].sha256, "63c1dd951ffedf6f7fd968ad4efa39b8ed584f162f46e715114ee184f8de9201");
         assert_eq!(first, scan(&dir).unwrap(), "a scan of unchanged files is the same");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tiled_asset_moves_rewrite_incoming_and_outgoing_paths() {
+        let dir = game(&[
+            ("main.luau", b"local map = Tilemap.load('maps/first level.tmj')\n"),
+            ("maps/first level.tmj", br#"{"tilesets":[{"source":"../sets/source tiles.tsj"},{"image":"../art/inline.png"}]}"#),
+            ("sets/source tiles.tsj", br#"{"image":"../art/atlas.png","name":"../art/atlas.png"}"#),
+            ("art/atlas.png", b"atlas"),
+            ("art/inline.png", b"inline"),
+        ]);
+        let registry = reconcile(&Registry::default(), &scan(&dir).unwrap()).0;
+        registry.save(&dir).unwrap();
+        let old_map = "maps/first level.tmj";
+        let map = "levels/chapter one/first.tmj";
+        let old_set = "sets/source tiles.tsj";
+        let set = "assets/tiled/set.tsj";
+        let atlas = "images/tiles.png";
+        for (from, to) in [(old_map, map), (old_set, set), ("art/atlas.png", atlas)] {
+            let result = rename(&dir, from, to, true).unwrap();
+            assert!(dir.join(from).is_file() && !dir.join(to).exists());
+            assert!(!result.edits.is_empty());
+            assert_eq!(result.edits, rename(&dir, from, to, false).unwrap().edits);
+            assert_eq!(Registry::load(&dir).unwrap().id_of(to), registry.id_of(from));
+        }
+        let refs = references(&dir, &scan(&dir).unwrap()).unwrap();
+        assert_eq!(refs.len(), 4, "{refs:?}");
+        for (owner, target) in [("main.luau", map), (map, set), (map, "art/inline.png"), (set, atlas)] {
+            assert!(refs.iter().any(|r| r.from == owner && r.resolved.as_deref() == Some(target)), "{refs:?}");
+        }
+        let tileset: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(set)).unwrap()).unwrap();
+        assert_eq!(tileset["name"], "../art/atlas.png", "only path fields are rewritten");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

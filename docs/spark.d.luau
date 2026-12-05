@@ -394,6 +394,8 @@ declare extern type Tilemap with
     function cell(self, x: number, y: number): (number, number)
     function solid(self, column: number, row: number): boolean
     function set_solid(self, tile: number, on: boolean): ()
+    -- Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
+    function autotile(self, column: number, row: number, connected: { number }, variants: { [number]: number }, layer: string?): number
     function move(self, x: number, y: number, w: number, h: number, dx: number, dy: number): (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
 end
 
@@ -898,6 +900,8 @@ declare draw: {
     tilemap: (map: Tilemap, x: number, y: number, opts: { scale: number?, layer: string?, color: ColorLike?, filter: ("nearest" | "linear")? }?) -> (),
     -- what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
     camera: (x: number, y: number, zoom: number?, rotation: number?) -> (),
+    -- Snap the camera to the active layer's pixel grid and use nearest-neighbour filtering.
+    pixel_camera: (x: number, y: number, zoom: number?) -> (),
     spark_badge: (opts: { align: Align?, margin: number?, width: number?, alpha: number?, x: number?, y: number? }?) -> (boolean, boolean),
 }
 
@@ -977,7 +981,7 @@ declare Tilemap: {
         texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?,
         data: { number }?, layers: { { name: string, data: { number } } }?,
     }) -> Tilemap,
-    -- a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)
+    -- Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).
     load: (path: string) -> Tilemap,
 }
 

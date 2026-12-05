@@ -25,7 +25,7 @@ measurement, and the docs no longer say "not supported" about it.
 | **Animation** | CPU skinning | GPU skinning and morph targets: 100 characters at 60 FPS (with rendering step 1) |
 | **Navigation** | a grid | a navigation mesh (Recast-style bake from the level), links, areas with costs, crowd avoidance; the grid stays for 2D |
 | **UI** | immediate mode, `ui.split` | layout with anchors and containers (row, column, grid, scroll), themes, text input with selection and IME, retained widgets for menus; the immediate API stays |
-| **2D** | sprites, tile maps (one tile set, no groups, not infinite, no flipped tiles) | 2D physics (bodies, shapes, joints, queries), tile maps with several tile sets, flips, groups, infinite maps, autotiles |
+| **2D** | sprites, pixel camera, orthogonal Tiled JSON maps with multiple sets, flipped tiles, nested groups, sparse chunks and rule-based autotiling | independent 2D bodies, shapes, joints, queries and character controller; sprite ordering, atlas workflow and complete Tiled integration |
 | **Assets** | loaded on the frame thread, no import step | import with a cache (mips, tangents, compression to BC / ASTC, KTX2), GUIDs, asynchronous loading with progress, unloading: 50 models start without a stall longer than a frame |
 | **Models** | glTF, FBX 7 | FBX 6 ASCII refused stays; morph targets, cameras and lights of glTF imported |
 | **Audio** | buses with low-pass / reverb, streaming of long files | music playlists with crossfade, more bus effects (compressor, delay, EQ), HRTF option, sound in the editor's preview |

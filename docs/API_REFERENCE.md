@@ -434,10 +434,12 @@ draw.filter(mode: "nearest" | "linear")
 draw.stats() -> { [string]: number }
 draw.tilemap(map: Tilemap, x: number, y: number, opts: { scale: number?, layer: string?, color: ColorLike?, filter: ("nearest" | "linear")? }?)
 draw.camera(x: number, y: number, zoom: number?, rotation: number?)
+draw.pixel_camera(x: number, y: number, zoom: number?)
 draw.spark_badge(opts: { align: Align?, margin: number?, width: number?, alpha: number?, x: number?, y: number? }?) -> (boolean, boolean)
 ```
 
 - `camera`: what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
+- `pixel_camera`: Snap the camera to the active layer's pixel grid and use nearest-neighbour filtering.
 
 ### `ui`
 
@@ -501,7 +503,7 @@ Tilemap.new(opts: { texture: Texture | string, tile: number?, columns: number, s
 Tilemap.load(path: string) -> Tilemap
 ```
 
-- `load`: a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)
+- `load`: Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).
 
 ### `screen`
 
@@ -922,8 +924,11 @@ tilemap:set(column: number, row: number, tile: number, layer: string?)
 tilemap:cell(x: number, y: number) -> (number, number)
 tilemap:solid(column: number, row: number) -> boolean
 tilemap:set_solid(tile: number, on: boolean)
+tilemap:autotile(column: number, row: number, connected: { number }, variants: { [number]: number }, layer: string?) -> number
 tilemap:move(x: number, y: number, w: number, h: number, dx: number, dy: number) -> (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
 ```
+
+- `autotile`: Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
 
 ### `Timer`
 

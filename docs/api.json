@@ -925,6 +925,39 @@
           "doc": ""
         },
         {
+          "name": "autotile",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "connected",
+              "ty": "{ number }",
+              "optional": false
+            },
+            {
+              "name": "variants",
+              "ty": "{ [number]: number }",
+              "optional": false
+            },
+            {
+              "name": "layer",
+              "ty": "string?",
+              "optional": true
+            }
+          ],
+          "ret": "number",
+          "doc": "Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW."
+        },
+        {
           "name": "move",
           "generics": "",
           "params": [
@@ -3935,6 +3968,31 @@
         },
         {
           "Function": {
+            "name": "pixel_camera",
+            "generics": "",
+            "params": [
+              {
+                "name": "x",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "y",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "zoom",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Snap the camera to the active layer's pixel grid and use nearest-neighbour filtering."
+          }
+        },
+        {
+          "Function": {
             "name": "spark_badge",
             "generics": "",
             "params": [
@@ -5101,7 +5159,7 @@
               }
             ],
             "ret": "Tilemap",
-            "doc": "a map of the Tiled editor (JSON, CSV layer data, embedded tile set; tiles with the property solid = true block)"
+            "doc": "Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj)."
           }
         }
       ],

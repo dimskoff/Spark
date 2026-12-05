@@ -7,6 +7,7 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- Tiled JSON maps load by path or stable ID and support external tilesets, multiple atlases, tile rotations and flips, nested tile groups, parallax and sparse infinite chunks. Asset moves update Tiled references. Added rule-based autotiling and a pixel-snapped 2D camera.
 - 3D bodies can have multiple collider parts in one rigid body, with queries, contacts and joints at body level. Kinematic character movement accepts per-call step, slope, snap, up-direction and sliding options and sees new bodies before the first step.
 - The scene editor reloads nested prefabs without reopening the document. Surviving nodes keep their IDs, old runtime handles are rejected, and undo and redo use the new prefab baseline.
 - The scene editor reloads textures, cubemaps, shaders and compatible models without reopening the document. An invalid update leaves the previous asset in use.

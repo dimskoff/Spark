@@ -922,15 +922,10 @@ Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
   Brightens on hover (hand cursor); a click opens https://acelate.com/spark. Only reacts while the mouse is not
   locked. `width`/`margin` are in units of a 720-tall screen. Ignore your own click when `hovered` is true.
 - `draw.camera(x, y, zoom=1, rotation=0)`: what follows is seen with (x, y) in the middle of the screen; wrap it in `draw.push()` / `draw.pop()`
-- Tile maps: `Tilemap.load("maps/level.tmj")` (Tiled, JSON with CSV layers and an embedded tile set; tiles with the property
-  `solid = true` block) or `Tilemap.new({ texture = "tiles.png", tile = 16, columns = 20, data = { 1, 1, 0, ... }, solid = { 1 } })`
-  (0 = empty, n = the n-th tile of the texture). Several layers, drawn in this order:
-  `layers = { { name = "ground", data = {...} }, { name = "walls", data = {...} } }`. A Tiled map with more than one tile set,
-  margins or spacing, group layers or an infinite size is an error that says what to change.
-  `draw.tilemap(map, x, y, { scale, layer, color, filter })` draws what is on the screen.
-  `map:get(column, row)`, `map:set(column, row, tile)`, `map:cell(x, y)`, `map:solid(column, row)`, `map.width`, `map.height`
-- `local x, y, hit = map:move(x, y, w, h, dx, dy)`: moves a box in map pixels and stops at solid tiles (`hit.down` = on the ground):
-  2D collisions without a physics engine. A move of thousands of tiles in one call is an error (move less per frame).
+- `draw.pixel_camera(x, y, zoom=1)` snaps the camera translation to the active layer's pixel grid (internal resolution
+  for `scene`, output resolution for `ui`) and sets the default sprite filter to `nearest`. `draw.pop()` restores only
+  the transform. For pixel art, select the `scene` layer first, use an integral zoom at the chosen virtual resolution,
+  and select nearest upscaling for the final image.
 - `Font.load(path)` -> font for `{ font = f }` (ttf/otf). Built-in font: Noto Sans (Latin, Cyrillic, Greek).
   `Font.fallbacks(japanese, symbols)`: fonts asked for characters that a font does not have (the built-in one comes last).
 - `screen.width`, `screen.height` (read/write), `screen.scale` (real px per virtual px),
@@ -944,6 +939,30 @@ end
 ```
 
 Full 2D example: `examples/04-draw-2d/main.luau`.
+
+### Tile maps
+
+Use `Tilemap.load("maps/level.tmj")` or pass its stable asset ID. Export an orthogonal Tiled JSON map with CSV layer
+data (arrays in JSON, no Base64 or compression). Use one atlas image per tileset. A `.tmj` can embed tilesets or point
+to external `.tsj` files. Each image or tileset path is relative to the file that names it, within the game folder.
+The asset registry follows those links when you rename or move a map, a tileset or its image. Tiled object and image
+layers do not become Spark objects or sprites.
+
+- `Tilemap.new({ texture = "tiles.png", tile = 16, columns = 3, data = { 1, 1, 0 }, solid = { 1 } })` builds a grid in
+  code. Use `layers = { { name = "ground", data = {...} }, { name = "walls", data = {...} } }` for ordered layers.
+- `draw.tilemap(map, x, y, { scale, layer, color, filter })` draws the visible tiles in map order. Each tileset can have its
+  own tile size, margin, spacing and artwork offset. Group layers pass their offset, visibility, tint, opacity and
+  parallax to their children. Pass a `group/layer` name to draw or edit just that layer.
+- `map:get(column, row, layer?)`, `map:set(column, row, tile, layer?)` and `map:cell(x, y)` use one-based cell coordinates:
+  a Tiled cell at `(-2, -1)` is `(-1, 0)` in Spark. `0` is empty; tile IDs start at 1 and retain gaps between sets.
+  On infinite maps, `map.width` and `map.height` describe the loaded chunk span, not a limit on where you can place tiles.
+- `map:autotile(column, row, connected, variants, layer?)` recomputes the cell and its eight neighbours in one operation.
+  `connected` lists IDs in the same family. `variants[mask]` selects the new ID. Bits from 0 to 7 stand for N, E, S, W,
+  NE, SE, SW, NW. If a needed rule is missing, none of the cells change.
+- `map:solid(column, row)` tests the cell across layers. Mark a tile with the Tiled boolean property `solid = true` or use
+  `map:set_solid(tile, true)`. `local x, y, hit = map:move(x, y, w, h, dx, dy)` moves an axis-aligned box from its top-left
+  corner in map pixels (`hit.down` means it hit a floor). Movement uses layer offsets and full solid cells; the camera,
+  parallax and a tileset's artwork offsets do not move the collision grid. A move of thousands of tiles is an error.
 
 ## UI widgets (ui)
 

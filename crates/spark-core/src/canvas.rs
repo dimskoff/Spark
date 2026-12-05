@@ -274,6 +274,15 @@ impl Canvas {
         self.output.1 as f32 / self.height()
     }
 
+    /// Physical pixels per virtual pixel on the currently selected drawing layer.
+    pub fn layer_pixel_scale(&self) -> Vec2 {
+        let (width, height) = match self.layer {
+            Layer::Ui => self.output,
+            Layer::Scene => self.internal,
+        };
+        Vec2::new(width as f32, height as f32) / self.size()
+    }
+
     /// Window pixel position (e.g. the mouse) -> virtual pixels.
     pub fn to_virtual(&self, pixels: Vec2) -> Vec2 {
         pixels / self.scale()
