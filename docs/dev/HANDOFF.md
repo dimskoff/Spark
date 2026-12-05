@@ -1,93 +1,123 @@
-# Handoff: state of the work, written for the next agent
+# Handoff: where the work stands (written for the next agent, 5 December 2026)
 
-Branch `overhaul/phase-0-1`. Plan: [PHASE_0_1.md](PHASE_0_1.md) (gates), defects: [AUDIT.md](AUDIT.md), agent trials:
-[AI_EXPERIENCE.md](AI_EXPERIENCE.md), benchmark specification: [AGENT_BENCHMARK.md](AGENT_BENCHMARK.md), results of
-verification: [STATUS.md](STATUS.md). The owner asked not to re-run the full test suite or the benchmark over and over:
-run only the tests of the crate you change, and the whole workspace once before you hand over.
+Branch `overhaul/phase-0-1`. Plan: [PHASE_0_1.md](PHASE_0_1.md) (gates 0-5). Defects: [AUDIT.md](AUDIT.md). Agent trials and the
+list of silent mistakes: [AI_EXPERIENCE.md](AI_EXPERIENCE.md). Benchmark specification: [AGENT_BENCHMARK.md](AGENT_BENCHMARK.md).
+Everything below says what is true now, including what is not finished or not verified.
 
-## Verification state (be honest about it)
+## Verification state (read this first)
 
-- Last full run of `cargo test --workspace` on Windows (5 December 2026, revision of the commit that adds this file):
-  816 passed, 0 failed, 7 ignored; `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt` clean.
-  Examples, golden images and the end-to-end game script were not re-run in this session.
-- Linux, macOS, GitHub CI (billing), fuzzers and power-loss durability of package installs were never verified.
-- The 20-task agent benchmark has never been run.
+- Last full `cargo test --workspace` on Windows: **824 passed, 0 failed, 7 ignored**; `cargo clippy --workspace --all-targets
+  -- -D warnings` and `cargo fmt` clean. The run was made before the last small clippy fix in `crates/spark-core/src/ui.rs`
+  (a collapsed `if`); after it only `cargo test -p spark-core --lib text_field` and clippy ran. Run the whole workspace once again.
+- NOT verified anywhere: Linux, macOS, GitHub CI (it fails before running steps: billing), fuzzers, minimum Rust version,
+  power-loss durability of package installs, examples/golden images/end-to-end game script in this last stretch (they were
+  green earlier in the branch, see STATUS.md, but were not re-run after the Gate 1/2 work).
+- The 20-task agent benchmark was never run. "Good for agents" is not measured.
 
-## Gate 0 (correctness): what was done, what is open
+## What was built in this stretch, by gate
 
-Done (all with regression tests, see CHANGELOG "Unreleased"):
-- ADR 0010 acceptance items 1-7 each have a test (replication reorder, lost delta, incarnations, malformed chunks,
-  100 objects over conditioned loopback and UDP, clocks). A soak test combines loss, duplication, jitter and a cut link
-  (`replication_survives_loss_reordering_and_a_cut_link_together`).
-- Replication now paces sends by **game time** (`clock()` in `crates/spark-script/src/replicate.rs`), not the wall
-  clock. Before, `spark test` (frames faster than real time) starved replication.
-- Stale handles: tests for destroy, `World::reset`, `scene.restore`, replacing `scene.load`
-  (`crates/spark-script/tests/stale_handles.rs`), editor undo/redo/reload of node ids (`node_ids_follow_undo...` in
-  `crates/spark-editor/src/scene/document.rs`). **`obj.id` in Luau is only the slot number and can repeat;** compare
-  objects with `==` (it includes the generation). Not changed because it is public API; consider an ADR.
+### Gate 0 (correctness): partly done
 
-Open (owner or other platforms needed): Linux/macOS runs, GitHub CI billing, power-loss durability of
-`spark add/remove/install`, legacy stale package markers, prefab-reload stale-handle test (document-level reload of a
-prefab file is covered only by `only_a_prefab_the_scene_uses_reloads_it`), NET-03 is open until Linux/macOS.
+Done, each with a regression test:
+- ADR 0010 acceptance items 1-7 have tests; a soak test combines loss, duplication, jitter and a cut link with 100 moving
+  objects (`replication_survives_loss_reordering_and_a_cut_link_together`, `crates/spark-script/tests/net.rs`). Lost-delta
+  convergence and malformed-chunk atomicity: tests in `crates/spark-script/src/replicate.rs`.
+- **Replication is paced by game time** (`clock()` in `replicate.rs`), not the wall clock. Before, `spark test` (frames faster
+  than real time) starved replication. Found by the multiplayer template.
+- Stale handles: `crates/spark-script/tests/stale_handles.rs` (restore, replacing load); editor node ids across undo/redo/reload
+  (`node_ids_follow_undo_and_a_reload_drops_dead_ones` in `crates/spark-editor/src/scene/document.rs`).
+  **`obj.id` in Luau is only the slot number and can repeat**; compare objects with `==` (includes the generation). Not changed
+  (public API). Consider an ADR for a unique id.
 
-## Gate 1 (agent observability): CLOSED as far as the engine goes
+Open: Linux/macOS, CI billing, package power-loss durability, legacy stale package markers, prefab reload stale-handle test at
+document level; NET-03 stays open in AUDIT.md until Linux/macOS.
 
-Delivered:
-- `spark check` static name check, no luau-lsp needed (`crates/spark-cli/src/names_check.rs`): unknown
-  `Namespace.member` and mistyped `:method()` (`SPK-1102`), `Color.rgb` channels above 1, global `on_collision` /
-  `on_destroy` / `on_reload`, degrees-for-radians note. Conservative by design: locals/params shadow namespaces,
-  methods the game defines itself are never reported. Not covered: property typos (`o.visibel`) need types
-  (`--types` with luau-lsp).
-- `spark check --json` errors carry `actual`, `expected` and `suggestions` parsed from the message
-  (`message_parts` in `check.rs`), next to `code`, `line`, `hint`, `node`.
-- `spark inspect --json` (also MCP `spark_inspect`): objects with `in_view` (16:9 frustum test), `tags`, `script`, plus
-  `time`, `ui` (named widgets of the last frame), `physics` (`recent_collisions`, last 64), `resources`
-  (`World::inspect_json` in `crates/spark-core/src/world.rs`). MCP also has `spark_bench`, `spark_assets`.
-- Tests find UI by id: `test.widgets()`, `test.widget(id)`, `test.click_widget(id)`.
-- Genre templates: `spark new --template platformer|topdown|puzzle|fps|multiplayer|app` (+ `3d 2d empty scene`), source
-  in `crates/spark-project/src/genres.rs`; the test `every_template_passes_spark_check` runs `check` and `test` on all.
-- `spark <new|docs|api|migrate|update> --help`.
-- The benchmark is **specified** but not run: `docs/dev/AGENT_BENCHMARK.md`.
+### Gate 1 (agent observability): engine work done; benchmark not run
 
-Not done / ideas: profile by Luau function, recording a play session into a test, `spark_diff` / `spark_migrate` in
-MCP, search synonyms for `spark api search` (C3), reading the guide by section (C4), descriptions for ~400 API entries (C5).
-The silent-mistake list A6-A13, B2-B7 in AI_EXPERIENCE.md is still open.
+- `spark check` static checks without luau-lsp (`crates/spark-cli/src/names_check.rs`): unknown `Namespace.member` and mistyped
+  `:method()` (`SPK-1102`, also in unreachable code), `Color.rgb` channels above 1, global `on_collision`/`on_destroy`/`on_reload`;
+  note for angles that look like degrees. Conservative: locals shadow namespaces, methods the game defines are never reported.
+  Not covered: property typos (`o.visibel`) - needs types (`--types` with luau-lsp).
+- `spark check --json` errors carry `code`, `line`, `hint`, `actual`, `expected`, `suggestions` (`message_parts`, `check.rs`).
+- `spark inspect --json` / MCP `spark_inspect`: objects with `in_view` (16:9 frustum test), `tags`, `script`; `time`; `ui` (named
+  widgets of the last frame); `physics` (gravity, bodies, last 64 collisions); `resources` (counts, `texture_bytes`, bytes per
+  loaded asset). Code: `World::inspect_json` in `crates/spark-core/src/world.rs`.
+- Tests find UI by id: `test.widgets()`, `test.widget(id)`, `test.click_widget(id)`. A UI reaction shows one frame after the click.
+- Genre templates `spark new --template platformer|topdown|puzzle|fps|multiplayer|app` (+ `3d 2d empty scene`), source
+  `crates/spark-project/src/genres.rs`; `every_template_passes_spark_check` runs `check` and `test` on all of them.
+- `--help` for `new docs api migrate update`; MCP tools `spark_bench`, `spark_assets` added; `spark_new` lists all templates.
+- Benchmark spec only: `docs/dev/AGENT_BENCHMARK.md` (protocol, 20 tasks, scoring). Someone has to run it with a fresh agent.
 
-## Gate 2 (resources and application-grade UI): first slice done
+Not done: profile by Luau function, recording a session into a test, `spark_diff`/`spark_migrate` in MCP, search synonyms for
+`spark api search`, reading the guide by section, descriptions for ~400 API entries, the silent-mistake list A6-A13/B2-B7.
 
-Done:
-- **Asset registry** (`crates/spark-project/src/assets.rs`, CLI `crates/spark-cli/src/assets_cmd.rs`):
-  `spark assets [path] [--update] [--check] [--json]`. Stable ids (`a0001`...) in `spark.assets.toml`; content SHA-256;
-  an edited file keeps its id; a vanished file whose hash reappears under another path is a rename and keeps its id;
-  removed ids are never reused. Reads string literals of `.luau`, `.scene`, `.prefab`, `game.toml`, `.gltf` and resolves
-  the ones that look like asset paths (`./x`, `../x`, game-relative, next to the file). Broken references get a
-  suggestion (renamed per registry, moved by file name, case, or closest name). Strings on a line with `.save(`,
-  `write(` or `snapshot(` are outputs, not references. Dependency graph = `used_by` per asset in the JSON.
-- `spark check` reports a missing asset as `SPK-1103` (scenes and prefabs are skipped there: `check_scenes` has them).
+### Gate 2 (resources and application-grade UI): a lot started, NOT closed
 
-Open in Gate 2 (in the order I would do them):
-1. Wire the registry into the engine further. DONE: Luau `asset("a0001")` returns the path (loaders still take paths: `Texture.load(asset(...))`). OPEN: loaders that accept an id directly, the editor shows ids and
-   renames files through `assets::rename` (the CLI `spark assets --rename OLD NEW` already moves a file and rewrites
-   references; the editor does not use it yet).
-2. Async loading with progress and cancellation (`Model.load`, `Texture.load` are synchronous today); memory accounting
-   per asset (`World::inspect_json` only counts).
-3. Import processing: texture compression and mips (mips are built on the GPU at load now), mesh tangents/LODs,
-   reproducible exports.
-4. Retained widgets next to the immediate UI: anchors, flex/grid, themes; tabs, dropdown, modal, tree, table, virtual
-   list; semantic focus navigation (the immediate `ui.*` has `navigation`/`focus`, no tabs/dropdowns).
-5. Unicode shaping, selection, IME, clipboard, accessibility.
-6. Application services: bounded async jobs, safe networking/storage, dialogs, window management.
-7. Exit criteria: a desktop reference application (resize, localisation, long lists, text editing, persistence) and a
-   50-model loading benchmark with frame stalls and memory. Neither exists.
+Done (all with tests):
+1. **Asset registry** (`crates/spark-project/src/assets.rs`, CLI `crates/spark-cli/src/assets_cmd.rs`): `spark assets [path]
+   [--update] [--check] [--json]`; stable ids `a0001` in `spark.assets.toml`; SHA-256; an edit keeps the id; a vanished path whose
+   hash appears elsewhere is a rename and keeps the id; removed ids are never reused; references read from `.luau .scene .prefab
+   game.toml .gltf` strings; unused assets; broken references with suggestions; `spark assets --rename OLD NEW [--dry-run]` moves a
+   file and rewrites references (keeps `./`, `../`, game-relative style); `spark check` reports missing assets as `SPK-1103` (not for
+   scenes and prefabs, `check_scenes` has them; lines with `.save(`, `write(`, `snapshot(` are outputs, not references).
+2. **Ids in Luau**: `asset("a0001")` returns the path; `Texture.load`, `Model.load` and the async loaders accept an id where they
+   take a path (`resolve_id` in `crates/spark-script/src/lib.rs`, `asset_path` in `api.rs`).
+3. **Async loading** (`crates/spark-script/src/loading.rs`): `Texture.load_async`, `Model.load_async`, `jobs.read_text` return a
+   `Loading` handle (`ready progress failed error cancelled path kind`, `cancel()`, `get()`). Textures: worker threads (max 4)
+   read+decode, the frame thread uploads (`Assets::insert_loaded_texture`). Models: a worker reads the file, the frame thread
+   builds the model, **at most one per frame**; building one huge model still stalls its frame. Text: UTF-8 only, 16 MiB.
+   Test: `crates/spark-script/tests/async_loading.rs`.
+4. **Memory accounting**: `Assets::memory_by_path`, `texture_bytes`; shown by `spark inspect` (per loaded texture/model).
+5. **Widgets in Luau** (`crates/spark-script/src/ui_widgets.luau`, loaded by `ui_api.rs`): `ui.tabs`, `ui.dropdown`, `ui.modal`,
+   `ui.confirm`, `ui.list` (virtual, draws only visible rows), `ui.table`, `ui.tree`. Test:
+   `tabs_dropdown_tree_modal_list_and_table_work` in `crates/spark-cli/src/test.rs`. Limits: a modal or an open dropdown does not
+   capture input (skip widgets below while open); no themes, no flex/grid beyond `ui.split`; the table has no sorting/resizing.
+6. **Text field**: Shift+arrows/Home/End and mouse-drag selection, Ctrl+A, Ctrl+C/X/V with an in-engine clipboard
+   (`clipboard.get()/set()`; `Ui::clipboard`), typing replaces the selection. Test: `text_field_selects_and_uses_the_clipboard`.
+   **The OS clipboard is not connected** (needs a dependency decision, e.g. `arboard`); **IME preedit text is not shown** (only
+   committed text arrives, `Ime::Commit` in `crates/spark-window/src/lib.rs`); no word-wise movement, no multi-line.
 
-## Working notes for the next agent (things that cost time)
+Open in Gate 2 (be honest in reports; none of these is done):
+- Texture compression and offline mips, mesh tangents and LOD generation, model/animation import processing, reproducible
+  exports; there is no import cache or reimport: the engine loads assets by path/id at run time.
+- Cancelling an already running decode is cooperative only (the result is dropped, the work is not interrupted).
+- Memory lifetime accounting (proof of reclamation), per-asset budgets.
+- Unicode shaping / bidi, accessibility tree, gamepad/touch-specific widgets, localisation of widgets, rich text.
+- Application services: safe networking (HTTP) and storage beyond `save.*`, native file dialogs, window management beyond the
+  `window.*` fields, bounded jobs for arbitrary Luau (only file/text/texture/model jobs exist).
+- Exit criteria not met: a **desktop reference application** (resize, localisation, long lists, text editing, persistence) and the
+  **50-model loading benchmark** with frame-stall and memory records do not exist. The `app` template is a small starter, not the
+  reference. A loading benchmark can be built from `Model.load_async` + `spark bench` (nothing written yet).
+- The editor does not show asset ids and does not use `assets::rename`.
 
-- Windows PowerShell 5.1: **do not name a helper `R`** (alias of `Invoke-History`), avoid backticks/`$nl` string surgery
-  for multi-line edits, use the Edit tool. `Set-Content -Encoding utf8` adds a BOM: write files with
-  `[IO.File]::WriteAllText`. Repo files mix CRLF/LF; keep each file's style.
-- Rust raw strings with Luau levels containing `"#########"` need more `#` than the longest run (`genres.rs` uses 10).
-- `docs/spark.d.luau`, `docs/API_REFERENCE.md`, `docs/api.json`, `llms.txt` are generated: after editing the d.luau run
-  `SPARK_BLESS=1 cargo test -p spark-api` and commit the result.
-- A UI reaction in a scenario test is visible one frame after the click (`test.frames(1)`).
-- Tests read game state through globals (`player`, `score`), tests run in the game's VM.
-- Do not claim a gate is closed without its exit criteria; "Untested features remain in progress" (PHASE_0_1).
+### Gates 3, 4, 5: not started in this stretch (see PHASE_0_1.md)
+
+## Where things are (quick map)
+
+| Topic | Files |
+|---|---|
+| Static name check, notes | `crates/spark-cli/src/names_check.rs`, called from `check.rs` |
+| Check report JSON, error parts | `crates/spark-cli/src/check.rs` (`Report::to_json`, `message_parts`, `check_references`) |
+| Inspect dump | `crates/spark-core/src/scene.rs` (`dump_json`), `world.rs` (`inspect_json`), `physics.rs` (`recent`) |
+| Test widgets | `crates/spark-script/src/testing.rs`, `ui_api.rs` (`note_widget`), `crates/spark-core/src/ui.rs` (`WidgetInfo`) |
+| Templates | `crates/spark-project/src/template.rs`, `genres.rs`, tests in `crates/spark-cli/src/new.rs` |
+| Asset registry | `crates/spark-project/src/assets.rs`, `crates/spark-cli/src/assets_cmd.rs` |
+| Async loading, jobs | `crates/spark-script/src/loading.rs`, hook `loading::pump` in `lib.rs` (`update`) |
+| UI widgets | `crates/spark-script/src/ui_widgets.luau`, text editing in `crates/spark-core/src/ui.rs` |
+| Replication clock | `crates/spark-script/src/replicate.rs` (`clock`) |
+
+## Working notes (things that cost time)
+
+- Windows PowerShell 5.1: do not name a helper `R` (alias of `Invoke-History`); `$n`/`$nl` inside double-quoted multi-line strings
+  silently become empty or wrong, and a backtick before `a`/`n` becomes a control character: **use the Edit tool for multi-line
+  changes**, not string surgery. `Set-Content -Encoding utf8` writes a BOM; use `[IO.File]::WriteAllText`. `Remove-Item
+  Env:NAME` can be blocked; set `$env:NAME = $null`.
+- Repo files mix CRLF/LF; keep each file's style.
+- Rust raw strings that contain `"#########"` need more `#` than the longest run (`genres.rs` uses 10).
+- Generated files: after editing `docs/spark.d.luau` run `SPARK_BLESS=1 cargo test -p spark-api` and commit the result;
+  `guide_mentions_every_global` requires every new global (`jobs`, `clipboard`, `asset`) to be named in `docs/SPARK_API.md`.
+- Tests read game state through globals (`player`, `score`); `a, b = 1, nil` does not create a global for `b`, and `""` is truthy
+  in Luau.
+- Do not claim a gate closed without its exit criteria (PHASE_0_1: "Untested features remain in progress").
+- The owner asked to stop re-running the whole suite and the benchmark repeatedly: run the tests of the crate you change, and the
+  workspace once before handing over.
