@@ -278,9 +278,12 @@ Mesh.custom(positions: { vector }, indices: { number }, uvs: { number }?, normal
 
 ```luau
 Texture.load(path: string) -> Texture
+Texture.load_async(path: string) -> Loading
 Texture.checker(a: ColorLike?, b: ColorLike?, cells: number?, size: number?) -> Texture
 Texture.solid(color: ColorLike) -> Texture
 ```
+
+- `load_async`: reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
 
 ### `Material`
 
@@ -318,7 +321,10 @@ Color.SKY: Color
 
 ```luau
 Model.load(path: string) -> Model
+Model.load_async(path: string) -> Loading
 ```
+
+- `load_async`: reads the file on a worker thread and builds the model on the frame thread, one model per frame
 
 ### `Shader`
 
@@ -732,6 +738,28 @@ mesh:free()
 ```
 
 - `free`: drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing
+
+### `Loading`
+
+A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`).
+
+```luau
+loading.ready: boolean
+loading.progress: number
+loading.failed: boolean
+loading.cancelled: boolean
+loading.error: string?
+loading.path: string
+loading.kind: "texture" | "model"
+loading:cancel() -> boolean
+loading:get() -> any
+```
+
+- `ready`: true when `get()` returns the asset
+- `progress`: 0 when queued, 1 when ready
+- `error`: why it failed (also "cancelled")
+- `cancel`: stops a job that has not finished; true when it was stopped
+- `get`: the loaded Texture or Model; an error while it is loading or after it failed
 
 ### `Texture`
 

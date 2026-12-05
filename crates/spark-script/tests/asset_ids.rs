@@ -37,6 +37,27 @@ fn an_id_gives_the_current_path() {
     assert_eq!(run(&[("main.luau", main), ("spark.assets.toml", REGISTRY)]), None);
 }
 
+/// Loaders take an id where they take a path; the file can be renamed and the game still loads it.
+#[test]
+fn loaders_accept_ids() {
+    let dir = std::env::temp_dir().join(format!("spark-assetids-load-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    spark_core::ImageData::checker(8, 2, spark_core::Color::WHITE, spark_core::Color::GRAY).save_png(&dir.join("art/player.png")).unwrap();
+    std::fs::write(dir.join("spark.assets.toml"), REGISTRY).unwrap();
+    let main = "assert(Texture.load('a0001').width == 8, 'load by id')\nassert(Texture.load('art/player.png').width == 8)\n\
+                local h = Texture.load_async('a0001')\nassert(h.path == 'art/player.png', h.path)\n";
+    std::fs::write(dir.join("main.luau"), main).unwrap();
+    let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false);
+    let mut world = World::new();
+    game.start(&mut world);
+    run_frame(&mut game, &mut world, 1.0 / 60.0);
+    let error = game.error().map(str::to_string);
+    drop(game);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(error, None);
+}
+
 #[test]
 fn unknown_ids_and_a_missing_registry_are_errors_that_say_what_to_do() {
     let e = run(&[("main.luau", "local _ = asset('a0003')\n"), ("spark.assets.toml", REGISTRY)]).expect("an error");

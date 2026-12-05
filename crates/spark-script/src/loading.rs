@@ -1,0 +1,300 @@
+//! Asynchronous loading for game code: `Texture.load_async(path)` and `Model.load_async(path)` return a `Loading` handle
+//! (`ready`, `progress`, `error`, `cancel()`, `get()`) instead of stalling the frame.
+//!
+//! - Textures: a worker thread reads and decodes the file; the frame thread only uploads the finished image.
+//! - Models: a worker thread reads the file (so the disk is warm); the frame thread builds the model, **at most one per
+//!   frame**, so loading fifty models spreads over fifty frames instead of one long stall. Building one model is still
+//!   synchronous: a very large model stalls the frame it is built in.
+//! - At most [`MAX_WORKERS`] workers run at the same time; the rest wait in order.
+//! - `cancel()` stops a job that has not finished (a worker already reading finishes quietly and its result is dropped).
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+
+use mlua::{Lua, UserData, UserDataFields, UserDataMethods, Value};
+use spark_core::{ImageData, ModelId, TextureId};
+
+use crate::convert::*;
+use crate::model::LuaModel;
+use crate::types::LuaTexture;
+
+/// Worker threads that decode at the same time.
+pub const MAX_WORKERS: usize = 4;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Texture,
+    Model,
+}
+
+#[derive(Default)]
+struct JobState {
+    /// 0 queued, then the stages of the job, 1 when it is usable.
+    progress: f32,
+    done: bool,
+    error: Option<String>,
+    cancelled: bool,
+    texture: Option<TextureId>,
+    model: Option<ModelId>,
+}
+
+type Shared = Rc<RefCell<JobState>>;
+
+enum Msg {
+    /// The file was read (`0..1` of the work of the thread).
+    Read,
+    Image(ImageData),
+    Warm,
+    Failed(String),
+}
+
+struct Job {
+    state: Shared,
+    kind: Kind,
+    /// The path as the game wrote it.
+    path: String,
+    full: PathBuf,
+    started: bool,
+    finished_thread: bool,
+    rx: Option<mpsc::Receiver<Msg>>,
+    cancel: Arc<AtomicBool>,
+    /// A decoded image waiting for the frame thread.
+    image: Option<ImageData>,
+    warm: bool,
+}
+
+#[derive(Default)]
+struct Loader {
+    jobs: Vec<Job>,
+}
+
+type SharedLoader = RefCell<Loader>;
+
+/// The handle a script holds.
+pub struct LuaLoading {
+    state: Shared,
+    kind: Kind,
+    path: String,
+}
+
+impl UserData for LuaLoading {
+    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        f.add_field_method_get("ready", |_, this| {
+            let s = this.state.borrow();
+            Ok(s.done && s.error.is_none())
+        });
+        f.add_field_method_get("progress", |_, this| Ok(this.state.borrow().progress));
+        f.add_field_method_get("failed", |_, this| Ok(this.state.borrow().error.is_some()));
+        f.add_field_method_get("cancelled", |_, this| Ok(this.state.borrow().cancelled));
+        f.add_field_method_get("error", |_, this| Ok(this.state.borrow().error.clone()));
+        f.add_field_method_get("path", |_, this| Ok(this.path.clone()));
+        f.add_field_method_get("kind", |_, this| Ok(if this.kind == Kind::Texture { "texture" } else { "model" }));
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("cancel", |_, this, ()| {
+            let mut s = this.state.borrow_mut();
+            if s.done {
+                return Ok(false);
+            }
+            s.cancelled = true;
+            s.done = true;
+            s.error = Some("cancelled".into());
+            Ok(true)
+        });
+        m.add_method("get", |lua, this, ()| {
+            let s = this.state.borrow();
+            if let Some(e) = &s.error {
+                return Err(rt(format!("loading '{}' failed: {e}", this.path)));
+            }
+            if !s.done {
+                return Err(rt(format!(
+                    "'{}' is still loading ({:.0} %): wait for `handle.ready` first, e.g. wait_until(function() return handle.ready end)",
+                    this.path,
+                    s.progress * 100.0
+                )));
+            }
+            match (s.texture, s.model) {
+                (Some(t), _) => lua.create_userdata(LuaTexture(t)).map(Value::UserData),
+                (_, Some(m)) => lua.create_userdata(LuaModel(m)).map(Value::UserData),
+                _ => Err(rt("nothing was loaded")),
+            }
+        });
+        m.add_meta_method(mlua::MetaMethod::ToString, |_, this, ()| {
+            let s = this.state.borrow();
+            let what = match (&s.error, s.done) {
+                (Some(e), _) => format!("failed: {e}"),
+                (None, true) => "ready".to_string(),
+                (None, false) => format!("{:.0} %", s.progress * 100.0),
+            };
+            Ok(format!("Loading({}, {what})", this.path))
+        });
+    }
+}
+
+fn start(lua: &Lua, kind: Kind, path: String) -> mlua::Result<LuaLoading> {
+    if path.contains('#') {
+        return Err(rt(format!("load_async: '{path}' names a texture inside a model: load the model, then read its textures")));
+    }
+    // A stable asset id (`a0001`) names the file of spark.assets.toml.
+    let path = with(lua, |w| crate::resolve_id(w, &path).map_err(rt))?;
+    let full = with(lua, |w| w.assets.resolve(&path).map_err(|e| rt(format!("load_async: {e}"))))?;
+    let state: Shared = Rc::default();
+    let job = Job {
+        state: state.clone(),
+        kind,
+        path: path.clone(),
+        full,
+        started: false,
+        finished_thread: false,
+        rx: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        image: None,
+        warm: false,
+    };
+    let loader = lua.app_data_ref::<SharedLoader>().ok_or_else(|| rt("load_async: not available here"))?;
+    loader.borrow_mut().jobs.push(job);
+    Ok(LuaLoading { state, kind, path })
+}
+
+pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
+    lua.set_app_data::<SharedLoader>(RefCell::new(Loader::default()));
+    let globals = lua.globals();
+    let texture: mlua::Table = globals.get("Texture")?;
+    texture.set("load_async", lua.create_function(|lua, path: String| start(lua, Kind::Texture, path))?)?;
+    let model: mlua::Table = globals.get("Model")?;
+    model.set("load_async", lua.create_function(|lua, path: String| start(lua, Kind::Model, path))?)?;
+    Ok(())
+}
+
+fn spawn_worker(job: &mut Job) {
+    let (tx, rx) = mpsc::channel();
+    job.rx = Some(rx);
+    job.started = true;
+    let (full, cancel, kind) = (job.full.clone(), job.cancel.clone(), job.kind);
+    std::thread::spawn(move || {
+        let bytes = match spark_core::vfs::read(&full) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = tx.send(Msg::Failed(e));
+                return;
+            }
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let _ = tx.send(Msg::Read);
+        match kind {
+            Kind::Texture => {
+                let result = ImageData::decode(&bytes).map_err(|e| format!("cannot load image '{}': {e}", full.display()));
+                let _ = tx.send(match result {
+                    Ok(img) => Msg::Image(img),
+                    Err(e) => Msg::Failed(e),
+                });
+            }
+            Kind::Model => {
+                let _ = tx.send(Msg::Warm);
+            }
+        }
+    });
+}
+
+/// Once per frame on the frame thread: starts queued workers, takes what they finished, uploads textures and builds at
+/// most one model.
+pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
+    let Some(loader) = lua.app_data_ref::<SharedLoader>() else { return Ok(()) };
+    let mut loader = loader.borrow_mut();
+    if loader.jobs.is_empty() {
+        return Ok(());
+    }
+    // Cancelled jobs go (their worker notices the flag, or finishes and is ignored).
+    loader.jobs.retain(|j| {
+        let cancelled = j.state.borrow().cancelled;
+        if cancelled {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+        !cancelled
+    });
+    let mut running = loader.jobs.iter().filter(|j| j.started && !j.finished_thread).count();
+    for job in loader.jobs.iter_mut() {
+        if !job.started && running < MAX_WORKERS {
+            spawn_worker(job);
+            running += 1;
+        }
+    }
+    let mut models_built = 0;
+    for job in loader.jobs.iter_mut() {
+        if let Some(rx) = &job.rx {
+            while let Ok(msg) = rx.try_recv() {
+                let mut s = job.state.borrow_mut();
+                match msg {
+                    Msg::Read => s.progress = s.progress.max(0.4),
+                    Msg::Image(img) => {
+                        s.progress = s.progress.max(0.8);
+                        job.image = Some(img);
+                        job.finished_thread = true;
+                    }
+                    Msg::Warm => {
+                        s.progress = s.progress.max(0.5);
+                        job.warm = true;
+                        job.finished_thread = true;
+                    }
+                    Msg::Failed(e) => {
+                        s.error = Some(e);
+                        s.done = true;
+                        job.finished_thread = true;
+                    }
+                }
+            }
+            // A worker that vanished without a word (it panicked): the job fails instead of waiting forever.
+            if !job.finished_thread && matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
+                let mut s = job.state.borrow_mut();
+                s.error = Some("the loading thread stopped".into());
+                s.done = true;
+                job.finished_thread = true;
+            }
+        }
+        if job.state.borrow().done {
+            continue;
+        }
+        if let Some(image) = job.image.take() {
+            let path = job.path.clone();
+            let id = with(lua, |w| {
+                w.assets
+                    .insert_loaded_texture(&path, image)
+                    .map(|t| {
+                        w.assets.pin_texture(t);
+                        t
+                    })
+                    .map_err(rt)
+            });
+            let mut s = job.state.borrow_mut();
+            match id {
+                Ok(t) => {
+                    s.texture = Some(t);
+                    s.progress = 1.0;
+                }
+                Err(e) => s.error = Some(e.to_string()),
+            }
+            s.done = true;
+        } else if job.warm && models_built < 1 {
+            models_built += 1;
+            let path = job.path.clone();
+            let id = with(lua, |w| crate::pinned_model(w, &path).map_err(rt));
+            let mut s = job.state.borrow_mut();
+            match id {
+                Ok(m) => {
+                    s.model = Some(m);
+                    s.progress = 1.0;
+                }
+                Err(e) => s.error = Some(e.to_string()),
+            }
+            s.done = true;
+        }
+    }
+    loader.jobs.retain(|j| !j.state.borrow().done);
+    Ok(())
+}

@@ -286,6 +286,63 @@
       "doc": ""
     },
     {
+      "name": "Loading",
+      "fields": [
+        {
+          "name": "ready",
+          "ty": "boolean",
+          "doc": "true when `get()` returns the asset"
+        },
+        {
+          "name": "progress",
+          "ty": "number",
+          "doc": "0 when queued, 1 when ready"
+        },
+        {
+          "name": "failed",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "cancelled",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "error",
+          "ty": "string?",
+          "doc": "why it failed (also \"cancelled\")"
+        },
+        {
+          "name": "path",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "kind",
+          "ty": "\"texture\" | \"model\"",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "cancel",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "stops a job that has not finished; true when it was stopped"
+        },
+        {
+          "name": "get",
+          "generics": "",
+          "params": [],
+          "ret": "any",
+          "doc": "the loaded Texture or Model; an error while it is loading or after it failed"
+        }
+      ],
+      "doc": "A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`)."
+    },
+    {
       "name": "Texture",
       "fields": [],
       "methods": [
@@ -2460,6 +2517,21 @@
         },
         {
           "Function": {
+            "name": "load_async",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": "reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`"
+          }
+        },
+        {
+          "Function": {
             "name": "checker",
             "generics": "",
             "params": [
@@ -2820,6 +2892,21 @@
             ],
             "ret": "Model",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "load_async",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Loading",
+            "doc": "reads the file on a worker thread and builds the model on the frame thread, one model per frame"
           }
         }
       ],

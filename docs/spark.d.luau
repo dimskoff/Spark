@@ -280,6 +280,24 @@ declare extern type Mesh with
     function free(self): ()
 end
 
+-- A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`).
+declare extern type Loading with
+    -- true when `get()` returns the asset
+    ready: boolean
+    -- 0 when queued, 1 when ready
+    progress: number
+    failed: boolean
+    cancelled: boolean
+    -- why it failed (also "cancelled")
+    error: string?
+    path: string
+    kind: "texture" | "model"
+    -- stops a job that has not finished; true when it was stopped
+    function cancel(self): boolean
+    -- the loaded Texture or Model; an error while it is loading or after it failed
+    function get(self): any
+end
+
 declare extern type Texture with
     -- drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again
     function free(self): ()
@@ -659,6 +677,8 @@ declare Mesh: {
 
 declare Texture: {
     load: (path: string) -> Texture,
+    -- reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
+    load_async: (path: string) -> Loading,
     checker: (a: ColorLike?, b: ColorLike?, cells: number?, size: number?) -> Texture,
     solid: (color: ColorLike) -> Texture,
 }
@@ -682,6 +702,8 @@ declare Color: {
 
 declare Model: {
     load: (path: string) -> Model,
+    -- reads the file on a worker thread and builds the model on the frame thread, one model per frame
+    load_async: (path: string) -> Loading,
 }
 
 declare Shader: {

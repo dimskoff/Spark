@@ -623,6 +623,45 @@ impl Assets {
         Ok(id)
     }
 
+    /// Adds an image that was decoded elsewhere (a loading thread) as the texture of `path`; a texture already loaded
+    /// from that path is returned instead (the image is dropped), like [`Assets::load_texture`].
+    pub fn insert_loaded_texture(&mut self, path: &str, image: ImageData) -> Result<TextureId, String> {
+        let full = self.resolve(path)?;
+        if let Some(&id) = self.texture_paths.get(&full) {
+            return Ok(id);
+        }
+        image.validate().map_err(|e| format!("cannot load image '{path}': {e}"))?;
+        let id = self.add_texture(image);
+        self.stamp(&full);
+        self.texture_paths.insert(full, id);
+        Ok(id)
+    }
+
+    /// The bytes an asset occupies in memory (pixels of its textures, vertices and indices of its meshes), by project
+    /// path: textures loaded from a file and models. For `spark inspect` and loading budgets.
+    pub fn memory_by_path(&self) -> Vec<(String, u64)> {
+        let mut out: Vec<(String, u64)> = self
+            .texture_paths
+            .iter()
+            .filter_map(|(p, id)| self.textures.get(id.0 as usize).map(|t| (self.relative(p), t.pixels.len() as u64)))
+            .collect();
+        for (p, id) in &self.model_paths {
+            if let Some(m) = self.model(*id) {
+                let mut bytes = 0u64;
+                for prims in &m.meshes {
+                    for prim in prims {
+                        if let Some(md) = self.mesh(prim.mesh) {
+                            bytes += (md.vertices.len() * std::mem::size_of::<crate::mesh::Vertex>() + md.indices.len() * 4) as u64;
+                        }
+                    }
+                }
+                out.push((self.relative(p), bytes));
+            }
+        }
+        out.sort();
+        out
+    }
+
     /// The project path of a texture ([`Assets::load_texture`] gives the same texture for it): a file, or
     /// `"assets/robot.glb#2"` for one inside a model. `None` for textures made by code.
     pub fn texture_path(&self, id: TextureId) -> Option<String> {
@@ -648,6 +687,11 @@ impl Assets {
 
     pub fn texture(&self, id: TextureId) -> Option<&ImageData> {
         self.textures.get(id.0 as usize)
+    }
+
+    /// Bytes of pixels of every loaded texture.
+    pub fn texture_bytes(&self) -> u64 {
+        self.textures.iter().map(|t| t.pixels.len() as u64).sum()
     }
 
     pub fn texture_count(&self) -> usize {

@@ -243,12 +243,17 @@ impl World {
         let a = &self.assets;
         let _ = write!(
             scene,
-            "]}},\"resources\":{{\"meshes\":{},\"textures\":{},\"cubemaps\":{},\"shaders\":{}}}}}",
+            "]}},\"resources\":{{\"meshes\":{},\"textures\":{},\"cubemaps\":{},\"shaders\":{},\"texture_bytes\":{},\"assets\":[",
             a.mesh_count(),
             a.texture_count(),
             a.cubemap_count(),
-            a.shader_count()
+            a.shader_count(),
+            a.texture_bytes()
         );
+        for (i, (path, bytes)) in a.memory_by_path().iter().enumerate() {
+            let _ = write!(scene, "{}{{\"path\":\"{}\",\"bytes\":{}}}", if i > 0 { "," } else { "" }, esc(path), bytes);
+        }
+        scene.push_str("]}}");
         scene
     }
 
@@ -330,6 +335,7 @@ mod tests {
         let c = &json["physics"]["recent_collisions"][0];
         assert_eq!((c["frame"].as_u64(), c["started"].as_bool()), (Some(6), Some(true)));
         assert_eq!(c["a"]["name"], "ball \"1\"");
+        assert!(json["resources"]["texture_bytes"].is_number() && json["resources"]["assets"].is_array());
         assert!(json["resources"]["meshes"].is_number() && json["physics"]["gravity"][1].as_f64().unwrap() < 0.0);
         assert!(w.physics.events.is_empty());
     }

@@ -1130,6 +1130,10 @@ Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:li
  that id, so `Texture.load(asset("a0001"))` keeps working after the file is renamed or moved. An unknown id is an error with the closest
  id. The registry file is packed into builds like any other game file.
 
+`Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
+
+**Loading in the background.** `Texture.load_async(path)` and `Model.load_async(path)` return a `Loading` handle at once: `handle.ready`,`handle.progress` (0..1), `handle.failed` / `handle.error`, `handle:cancel()`, `handle:get()` (the Texture or Model; an error while it is loading or after a failure). Textures are read and decoded on a worker thread (at most 4 at a time) and only uploaded on the frame thread. A model is read on a worker and the model is built on the frame thread, at most one model per frame: fifty models spread over fifty frames instead of long stall, but one very large model still stalls the frame in which it is built. Wait with `wait_until(function() return handle.ready end)`.`spark inspect` reports `resources.texture_bytes` and the memory of every loaded texture and model (`resources.assets`).
+
 ## Saving
 
 Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (Windows),

@@ -23,6 +23,7 @@ mod draw;
 pub mod error_screen;
 mod flow;
 mod light;
+mod loading;
 mod locale;
 mod model;
 mod modules;
@@ -78,8 +79,14 @@ pub(crate) fn untimed<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// A stable asset id (`a0001`) names the file of `spark.assets.toml`; anything else is a path as written.
+fn resolve_id(w: &mut World, path: &str) -> Result<String, String> {
+    if api::is_asset_id(path) { api::asset_path(w, path).map_err(|e| e.to_string()) } else { Ok(path.to_string()) }
+}
+
 /// Loads a texture for game code: untimed, and pinned (not unloaded when the level changes; see `Assets::pin_texture`).
 pub(crate) fn pinned_texture(w: &mut World, path: &str) -> Result<spark_core::TextureId, String> {
+    let path = &resolve_id(w, path)?;
     let t = untimed(|| w.assets.load_texture(path))?;
     w.assets.pin_texture(t);
     Ok(t)
@@ -87,6 +94,7 @@ pub(crate) fn pinned_texture(w: &mut World, path: &str) -> Result<spark_core::Te
 
 /// Loads a model for game code: untimed and pinned, like [`pinned_texture`].
 pub(crate) fn pinned_model(w: &mut World, path: &str) -> Result<spark_core::ModelId, String> {
+    let path = &resolve_id(w, path)?;
     let m = untimed(|| w.assets.load_model(path))?;
     w.assets.pin_model(m);
     Ok(m)
@@ -412,6 +420,7 @@ impl ScriptGame {
         let lab = self.lab.clone();
         self.run(world, |lua| {
             api::install(lua)?;
+            loading::install(lua)?;
             net::configure(lua, network, lab);
             if let Some(seed) = seed {
                 lua.globals().get::<mlua::Table>("math")?.get::<Function>("randomseed")?.call::<()>(luau_seed(seed))?;
@@ -774,6 +783,7 @@ impl Game for ScriptGame {
             if objects {
                 object_scripts::sync(lua)?;
             }
+            loading::pump(lua)?;
             physics::dispatch_collisions(lua)?;
             call_global(lua, "update", dt)?;
             if objects {
