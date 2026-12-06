@@ -54,6 +54,9 @@ trybuild = "1"
 # Fast debug builds: our code lightly optimized, dependencies fully optimized.
 [profile.dev]
 opt-level = 1
+# Keep debug info in separate .pdb/.dwo files so the MSVC linker does not need to
+# merge the full debug section in memory (avoids LNK1102 on machines with <32 GB RAM).
+split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
 opt-level = 3
