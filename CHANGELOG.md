@@ -43,7 +43,7 @@ read the entries below for your old version and the new one, fix the code, then 
 - `spark assets --rename OLD NEW [--dry-run]` moves an asset and rewrites every reference to it (`./x`, `../x` and game-relative styles are kept), keeps the asset's id and refuses a wrong extension, an existing target or a path outside the game. Also MCP `spark_assets` (`rename_from`, `rename_to`, `dry_run`).
 - `spark assets`: asset registry with stable ids (`spark.assets.toml`), SHA-256, renames and edits tracked, who uses what, unused assets and broken references with suggestions. `spark check` reports missing assets as `SPK-1103`. MCP: `spark_assets`, `spark_bench`.
 - `spark inspect` also reports `time`, the named UI widgets, `physics` (recent collisions) and `resources`. `spark check --json` errors carry `actual`, `expected` and `suggestions`.
-- Docs: `docs/dev/HANDOFF.md` (state for the next agent), `docs/dev/AGENT_BENCHMARK.md` (the 20-task benchmark, not run).
+- Developer docs now separate current status, roadmap, architecture and open risks; the 20-task agent benchmark remains specified but not yet run.
 - Scenario tests find UI by meaning: `test.widgets()`, `test.widget(id)` and `test.click_widget(id)` use the id the game gave a widget instead of pixel coordinates. The `app` template's test uses them.
 - `spark new --template` adds genre starters: `platformer`, `topdown`, `puzzle`, `fps`, `multiplayer` and `app` (desktop UI with saved data). Each has a scenario test that `spark test` runs green.
 - Replication paces its sends by game time instead of the wall clock, so scenario tests (which step frames faster than real time) see replicated moves.

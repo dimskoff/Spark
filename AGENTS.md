@@ -1,0 +1,53 @@
+# Working on the Spark engine
+
+This file is for anyone (person or agent) changing the engine itself. Making a game with Spark is a different job:
+read `docs/AI_GUIDE.md` instead.
+
+## The goal of a change
+
+Ship working behavior. A change is done when the feature works end to end for its user (a game author, an agent
+using the CLI/MCP, or a person in the editor), and a test proves it. The test is the evidence, not the goal.
+
+- Build the whole feature, not the smallest slice that turns one checkbox green. A feature that touches the
+  core, the Luau binding, the docs and an example is one change.
+- Prefer one larger coherent commit over five tiny ones that each leave the feature half-usable.
+- Do not stop at "tests pass" if the behavior a user would try is still missing.
+
+## Test budget
+
+- Bug fix: one test that fails before the fix. Extend an existing test file when one covers the area.
+- New feature: tests for its public behavior (Luau API, CLI output, file format) plus one scenario that uses it
+  the way a game would. Not one test per internal step.
+- Do not test trivial getters, formatting, or code already covered by a scenario.
+- Before adding a test, look for one you can extend. Fewer, broader tests beat many narrow ones.
+- Never write a test instead of the feature.
+
+## Before you commit
+
+```sh
+pwsh tools/verify.ps1          # Windows; or: sh tools/verify.sh
+```
+
+It runs format, Clippy, workspace tests, example checks, golden images and the end-to-end script. Use
+`-Quick` / `--quick` for format + Clippy + tests only while iterating. Then commit with a message that says what
+behavior changed.
+
+## What to read
+
+| Need | File |
+|---|---|
+| Code rules (errors, VFS, numbers from Luau) | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| How the engine is built | [docs/dev/ARCHITECTURE.md](docs/dev/ARCHITECTURE.md) |
+| What works and what does not, right now | [docs/dev/STATUS.md](docs/dev/STATUS.md) |
+| What to build next, in order | [docs/dev/ROADMAP.md](docs/dev/ROADMAP.md) |
+| Known defects | [docs/dev/AUDIT.md](docs/dev/AUDIT.md) |
+| Why things are the way they are | [docs/dev/adr/](docs/dev/adr) |
+
+Read only what your task needs. The Luau API a game sees is in `docs/SPARK_API.md` and `docs/spark.d.luau`;
+change both when you change a binding (drift tests will tell you).
+
+## Do not
+
+- Break the public Luau API or `game.toml` without a CHANGELOG entry and a deprecation.
+- Add a second scripting language, UI system or input system.
+- Put session logs, prompts or test counts into the docs. Results belong in commit messages.

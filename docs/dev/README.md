@@ -1,26 +1,48 @@
-# Working on Spark
+# Developing Spark
 
-| File | What it is | Changes when |
+This directory contains the durable engineering documentation for the engine. It does not contain session logs,
+agent prompts or handoff notes. Git records history; these files describe the current project.
+
+| Start here | Purpose | Update when |
 |---|---|---|
-| [PHASE_0_1.md](PHASE_0_1.md) | Current execution order and measurable engineering gates | priorities or gates change |
-| [STATUS.md](STATUS.md) | What exists, what was really run, what waits for the owner | a stage or check is done |
-| [ROADMAP.md](ROADMAP.md) | The order of work, with a measurable end for every step | priorities change |
-| [AUDIT.md](AUDIT.md) | Known bugs and weak places with file, trigger and fix | one is found or fixed |
-| [AI_EXPERIENCE.md](AI_EXPERIENCE.md) | Where an AI agent gets confused and what would help | a trial with an agent shows something |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Crates, the frame, data flow, rules, weak places | the structure changes |
-| [POSITIONING.md](POSITIONING.md) | What Spark wants to be, and what not | rarely |
-| [RELEASING.md](RELEASING.md) | How a release is made | the process changes |
-| [adr/](adr) | Decisions with their reasons | a decision is made |
+| [STATUS.md](STATUS.md) | What works, what is verified, and what is blocked | verified project state changes |
+| [ROADMAP.md](ROADMAP.md) | Gates, priorities and acceptance criteria | priorities or criteria change |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Crates, data flow, frame order and invariants | the design changes |
+| [AUDIT.md](AUDIT.md) | Open defects with evidence and acceptance criteria | a defect is found or closed |
+| [AI_EXPERIENCE.md](AI_EXPERIENCE.md) | Observed agent usability, including silent mistakes | an agent trial produces evidence |
+| [AGENT_BENCHMARK.md](AGENT_BENCHMARK.md) | Repeatable 20-task benchmark protocol | the protocol or a recorded run changes |
+| [POSITIONING.md](POSITIONING.md) | Product goal and explicit non-goals | product direction changes |
+| [RELEASING.md](RELEASING.md) | Local verification, packaging, signing and publishing | release process changes |
+| [adr/](adr) | Architectural decisions and their reasons | a durable decision is made |
 
-Rules of the code: [CONTRIBUTING.md](../../CONTRIBUTING.md). One fact lives in one file: plans in ROADMAP, problems in AUDIT, results in
-STATUS, what users notice in [CHANGELOG.md](../../CHANGELOG.md). No session logs and prompts in the repository.
+Engine contributors and coding agents start at [AGENTS.md](../../AGENTS.md), then read only the files relevant to
+their task. Game-building agents start at [docs/AI_GUIDE.md](../AI_GUIDE.md).
 
+## Source of truth
+
+One fact has one owner:
+
+- Current capability and verification: `STATUS.md`.
+- Future work and gate criteria: `ROADMAP.md`.
+- Open bugs and risks: `AUDIT.md`.
+- User-visible changes: `CHANGELOG.md`.
+- Design rationale: an ADR.
+- Historical command output, test counts and work sessions: git or local build logs, never these documents.
+
+A completed change moves from the roadmap or audit into status and changelog. Do not copy the same state into several
+files.
+
+## Local release gate
+
+GitHub Actions is optional. Run the same release gate locally:
+
+```powershell
+pwsh tools/verify.ps1 -Jobs 2
 ```
-cargo fmt --all --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-sh tools/e2e/e2e.sh target/debug/spark        # after cargo build -p spark-cli
+
+```sh
+JOBS=2 sh tools/verify.sh
 ```
 
-Little memory or disk: `-j 4` and `CARGO_INCREMENTAL=0`. After changing the Luau API: `SPARK_BLESS=1 cargo test -p spark-api`.
-Golden images: `spark golden examples/<x> --golden examples/_golden/<x>.png --frames 40 --size 480x270 --tolerance 0.05 --max-bad 0.15`.
+Use `-Quick` / `--quick` while iterating. The full gate checks formatting, Clippy, workspace tests, examples, golden
+images and the end-to-end distribution flow. Record only platform and outcome in `STATUS.md`; keep raw logs local.

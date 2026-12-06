@@ -1,71 +1,50 @@
-# Known problems
+# Open engineering risks
 
-Audit of 3 December 2026. Sources: reading of the code by one agent in two passes, checks by a second reader, and probes with the built
-`spark`. Marks: **run** = reproduced with `spark`; **read** = the code path was read, nothing was run; **suspicion** = not followed to the end.
-Historical audit counts at closure: 0 high, 0 medium, 0 low. `path:line` is as of `3579482`; shifted lines are found by the text. A fixed problem is deleted here (the fix has a test and a CHANGELOG line).
+Only unresolved defects and verification gaps belong here. Closed findings live in git and `CHANGELOG.md`; test
+counts and command transcripts do not. Severity describes possible user impact, not implementation effort.
 
-Not read: 15 editor files (gizmo, hierarchy, inspector, assets, documents, explorer and others), `spark-reflect`, `tools/`, several small
-core files, parts of `visual.rs`, `test.rs`, `command_json.rs`; `fbx.rs` only by search; unit tests.
+## Correctness risks
 
-## Worst first
+| ID | Severity | Evidence | Risk | Closure criterion |
+|---|---|---|---|---|
+| PKG-01 | High | Windows process-kill and recovery tests pass; storage power removal has not been exercised | A package install may be lost or partially visible if the filesystem or device does not honour flush and atomic-rename guarantees during sudden power loss | Run the documented fault-injection plan on Windows, Linux and macOS filesystems; after every cut point the previous or new package set opens, the lock is consistent and no mixed state is observable |
+| NET-03 | Medium | Conditioned loopback and Windows UDP tests pass | Replication ordering, reconnect and fairness may differ on Unix socket implementations | Run the ADR 0010 acceptance matrix on Linux and macOS, including loss, reorder, starvation, reconnect, late join and 100 moving objects |
+| XPLAT-01 | High | Full local release gate is verified only on Windows | Filesystem case rules, renderer backends, audio, input and process handling can fail on Linux or macOS | Full `tools/verify.sh` passes on both platforms, followed by editor, audio and input smoke checks |
+| MSRV-01 | Medium | The repository declares Rust 1.89 for CLI and 1.95 for editor, but the complete matrix has not been run locally | A dependency or language feature can make the declared minimum versions false | Build and test the declared package sets with the stated toolchains and record the supported matrix in `STATUS.md` |
+| FUZZ-01 | Medium | Five fuzz targets exist; deterministic mutation tests pass | Parsers, package tails and command JSON can still panic, hang or allocate without bound on adversarial bytes | Each target runs for at least one hour without a crash; add a network-frame target before Gate 5 |
 
-### Follow-up audit of 7c0b8b4 (4 December)
+## Product verification gaps
 
-| ID | Severity | Evidence | Defect and acceptance test |
+| ID | Severity | Gap | Closure criterion |
 |---|---|---|---|
-| NET-03 | Medium | implementation in progress | Independent chunks, per-group sequencing and incarnations are implemented. Windows tests cover owner corrections, session replacement, reconnect, and 100 moving objects on conditioned loopback and UDP. Each of the seven ADR 0010 acceptance items now has a test on Windows (loopback conditioner and UDP); NET-03 stays open until the Linux/macOS runs (the Windows soak with loss, reordering and a cut link passes). |
-| PKG-01 | High | journal recovery and process-kill checks on Windows | Add, remove and install use an OS lock and recover legacy markers only when their owner has exited. Files are flushed before publication; Unix syncs directory metadata and Windows requests same-volume write-through renames. Journal cleanup is restartable. Abrupt power-loss durability was not tested and depends on the filesystem and storage device honoring flushes. |
-| MCP-01 | Medium | verified | Earlier tasklist access denial was not reproduced in the focused Windows rerun at 3e0ec10; the MCP child process shutdown test passed. |
+| AGENT-01 | High | The 20-task agent benchmark has never been run | Run the fixed protocol in `AGENT_BENCHMARK.md`, preserve results and transcripts, and meet the target in `POSITIONING.md` without manual edits |
+| EDITOR-01 | Medium | Interactive panels, gizmos, native dialogs and crash recovery are lightly automated | Complete the editor acceptance scenario on every desktop platform and add one integration test per public command family, not per widget action |
+| GPU-01 | Medium | GPU tests may skip when no adapter is available | Verification reports how many GPU tests ran and treats a release machine with zero executed GPU tests as incomplete |
+| AUDIO-01 | Medium | Tests validate routing and streaming logic but do not hear a device | Run a device loopback/manual acceptance matrix for output, spatialisation, device loss and restart on every desktop platform |
+| API-01 | Medium | Registry drift checks cover names better than option keys, argument types and semantics | Generate `spark.d.luau` from structured registry metadata and check argument types, option keys, units, ranges and examples |
 
-Earlier findings are historical. The newer Windows workspace run passed 792 tests with 7 ignored after earlier
-MSVC linker failures. Linux and macOS verification remain open.
+## Known hard limits
 
+Limits are not defects when they fail explicitly or are documented. Silent quality degradation must become visible in
+inspection and profiling before 1.0.
 
-Fixed since the audit, with tests that failed before (the two CI rows cannot be tested here: the workflows have not run): zero scale, IK
-panic, layers of characters, sound of a destroyed object, mesh growth, `spawn` with a table, time limit of object scripts, paused game
-without editor, killed jobs in the editor, number keys in `save`, `nav.bake` in the frame of the spawn, presses of a pause, mixer after
-`restart()`, freeing of textures and models, `spark update` without network, releases without files, tests with debug checks, the "Spark
-stopped" box for caught panics, leaving deep levels and failed level loads, missing snapshots in CI, hung MCP runs and the orphan game of
-`attach`, minimized runs, huge fades, the draft question, ignored options of joints, queries and particles, screenshots of a minimized game,
-Escape after a failed drag, the lost report of `spark check` in the editor, `node` taken from the caller's table, `on_destroy` after a level
-change, typos on `self`, folder walks through links, mips as floats, NaN positions of sprites and tile maps, silent methods of destroyed
-objects, the game view not rebuilt for scenes, prefabs and FBX, old assets in the open scene, the particle helper found by `find`, listeners
-of destroyed objects, animations in hash order, file loads in the script limit, the lost `size` of `graphics.post`, a full glyph atlas
-rebuilt every frame, the save file written on the frame thread, prefabs reloaded when unused, watcher errors dropped, drafts written on the
-UI thread, case-only renames, deep prefab instancing, level assets never freed, failed loads leaving assets, a transient child saved, long
-sounds decoded whole, a walker searching the whole grid for an unreachable target, deep rigs and cycles, zero quaternions, gamepads held
-after focus loss, unbounded scroll state, case clashes in packs, Tiled maps loaded wrong, unchecked arguments and angles, renderers on a
-shared device, a failed recovery, unpresented frames, hung timeouts, Discord retries, devtools readers, TAA history and shadow cubes across
-levels, mesh edits of another size, non-atomic migrate, CLI usage errors, step of MCP, stale build folders, the hand-written game.toml
-parser, the game rebuilt on the editor's UI thread, mips built on the CPU at load, the 2D scene layer smeared by TAA; the signature
-check is documented as manual.
+| Limit | Current value | Behaviour |
+|---|---:|---|
+| Lights drawn | 64, including 8 shadow casters | nearest lights retained; expose selection in inspection |
+| Objects per draw | 64 | additional draws |
+| Collision layers | 32 | explicit error |
+| Particles per emitter | 20,000 | births skipped after the cap |
+| Navigation cells | 1,000,000 | explicit error |
+| Image side | 16,384 pixels | explicit error |
+| Luau VM memory / callback time | 1 GiB / 5 s | explicit error |
+| Values in one `save.set` | 100,000 | explicit error |
+| Decoded sound cache | 256 entries; files above 512 KiB stream | cache can be cleared |
+| Hierarchy depth in files and commands | 256 | explicit error |
+| Live scene snapshot | 20,000 objects, 8 MiB per line | response is truncated and marked |
 
-## Hard-coded limits
+## Audit procedure
 
-| Limit | Value | When it is reached |
-|---|---|---|
-| Lights drawn | 64, of them 8 with shadows | the nearest are kept, silent |
-| Objects per draw | 64 | more draws, silent (by design) |
-| Collision layers | 32 | error |
-| Particles per emitter | 20,000 (`max` 1000 by default) | births are skipped, silent |
-| Navigation cells | 1,000,000 | error |
-| Glyph atlas | grows to the GPU limit | then rebuilt, debug log |
-| Image side | 16,384 | error |
-| Luau memory / callback time | 1 GiB / 5 s | error |
-| Values in one `save.set` | 100,000 | error |
-| Decoded sounds | 256; files over 512 KiB are streamed | the whole cache is dropped, silent |
-| Hierarchy depth in files and commands | 256 | error; scripts can build deeper (SCENE / CORE rows above) |
-| Character controller | step 0.35 m, slope 50 degrees, snap 0.25 m | fixed, not settable |
-| Occlusion by walls | 30 % | fixed |
-| Stick dead zone, action threshold | 0.15, 0.5 | fixed |
-| Live scene snapshot | 20,000 objects, 8 MiB per line | cut |
-
-## Tests and CI
-
-- GPU tests pass silently without a GPU (they print "skipping"); nothing says how many ran.
-- Interactive editor code (panels, gizmo, dialogs) has hardly any tests; nothing opens a window.
-- Audio is never heard by a test; `spark-audio` tests only which files are streamed.
-- The drift tests compare names, not option keys and argument types.
-- Examples have no scenario tests.
-- Fuzz targets exist and were never run.
-- CI on GitHub does not start at present (billing).
+An audit reads one area end to end, reproduces suspected failures with the built engine, and records only confirmed
+open risks here. A code fix closes an item when user behaviour works, one regression test proves the original failure,
+and the relevant local release gate passes. Platform or hardware verification gaps remain open even when the code is
+implemented.

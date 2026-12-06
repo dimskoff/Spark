@@ -29,7 +29,7 @@ Measure these cross-system tasks in the benchmark:
 
 Existing test.press, test.click (coordinates), test.wait_until and test.find are useful; do not duplicate them.
 Extend them with semantic widget targeting, visual assertions, resource and performance inspection.
-The execution order and acceptance gates live in [PHASE_0_1.md](PHASE_0_1.md).
+The execution order and acceptance gates live in [ROADMAP.md](ROADMAP.md).
 
 ## Silent mistakes (worst: the agent believes `ok: true`)
 

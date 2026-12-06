@@ -1,6 +1,6 @@
 # Architecture
 
-17 crates at the Phase 0.1 baseline (4 December 2026). See STATUS for the current verification state.
+Spark is a 17-crate Rust workspace. This document owns the durable design: crate boundaries, frame order, identity and data-flow contracts. See [STATUS.md](STATUS.md) for current capability and verification.
 
 ## Crates
 
@@ -23,15 +23,19 @@ spark-discord  rich presence                stands alone
 spark-net      transport, UDP, loopback     used by spark-script
 ```
 
-| Crate | Lines | Holds |
-|---|---|---|
-| spark-core | 17.9k | `World`: scene, assets, input, time, physics front, audio queue, canvas, UI, animation, particles, navigation; commands, history, scene documents; glTF and FBX readers; virtual file system |
-| spark-editor | 13.4k | scene editor, code editor, project manager (egui) |
-| spark-script | 10.5k | Luau bindings, scheduler, modules, object scripts, scenario tests |
-| spark-cli | 5.0k | every `spark` command, MCP server |
-| spark-render | 4.3k | wgpu renderer |
-| spark-scene | 2.6k | scene files |
-| the rest | 9.5k | see [README.md](../../README.md#architecture) |
+| Crate | Responsibility |
+|---|---|
+| `spark-core` | `World`, scene/runtime data, assets, input, time, backend interfaces, commands/history, documents, UI, animation and navigation |
+| `spark` | application runner and the single windowed/headless frame path |
+| `spark-script` | Luau VM, bindings, scheduler, modules, object scripts and scenario-test runtime |
+| `spark-render`, `spark-window`, `spark-audio`, `spark-physics` | device and platform backends |
+| `spark-editor` | egui scene/code/project editor and live link |
+| `spark-cli` | user-facing `spark` commands and MCP server |
+| `spark-scene`, `spark-project`, `spark-api`, `spark-devtools`, `spark-net` | file formats, projects/packages, API metadata, live protocol and networking |
+| `spark-reflect`, `spark-reflect-derive` | reflective components and generated metadata |
+| `spark-discord` | optional rich presence, with no dependency from the core |
+
+Source line counts are deliberately not recorded here because they become stale without changing the design.
 
 Rules: `spark-core` knows no GPU, window or sound device; those plug in through `PhysicsBackend` and `AudioBackend` or read the world (renderer).
 The core and backend crates do not depend on Luau; spark-script is the scripting integration. Everything a game reads goes through `spark_core::vfs` (path jail, packed games).
@@ -101,11 +105,10 @@ needs: the registry attribute, an accessor, the hand-written lists, two snapshot
 2. **Hand-written `spark.d.luau`** instead of types derived from the bindings.
 3. **API tables are plain Luau tables**: a wrong function name is `attempt to call a nil value`, unlike objects and globals.
 4. **`World` is a bag of public fields.** Systems (animation, particles, nav, audio) keep side tables by `ObjectId` and clean up by scanning.
-5. **Asset loading blocks the frame**, files are unloaded only by hand (`texture:free()`, `model:free()`), there is no import step, cache or GUID.
+5. **Asset representation is split between stable registry IDs and runtime handles.** Import caching and asynchronous preparation exist, but unloading, compressed target formats and GUID-addressed runtime loading are not complete.
 6. **Importers live in the core** (`fbx.rs`, `model.rs`).
-7. **The renderer has no pass graph**: each effect is wired by hand into `scene.rs` / `post.rs`; 64 objects per uniform window, three vertex
-   attributes (no tangents, colors, second UV), CPU skinning.
+7. **The renderer has no pass graph**: each effect is wired by hand into `scene.rs` / `post.rs`; 64 objects per uniform window and an incomplete vertex format. GPU skinning has an implementation path, but Gate 4 scale and the 100-character target are not measured.
 8. **Errors inside the engine are strings**; codes (`SPK-`) are found by matching the text.
-9. **Large files:** `spark-editor/workspace/mod.rs` 2135, `scene/document.rs` 1489, `fbx.rs` 1368, `scene.rs` 1346, `inspector.rs` 1203.
+9. **Several editor and core modules own too many responsibilities.** Split them only along measured ownership seams; do not perform a wholesale rewrite.
 
-Concrete findings with file and line: [AUDIT.md](AUDIT.md).
+Open, evidenced risks are in [AUDIT.md](AUDIT.md). Planned structural work is in [ROADMAP.md](ROADMAP.md).
