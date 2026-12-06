@@ -7,7 +7,6 @@ counts and command transcripts do not. Severity describes possible user impact, 
 
 | ID | Severity | Evidence | Risk | Closure criterion |
 |---|---|---|---|---|
-| SCN-01 | High | Editor save and file-based MCP read the on-disk revision separately from atomic replacement | Two Spark writers can both accept the same revision and the later write can discard edits | The editor and MCP share a revision transaction; a two-writer test proves the conflict and draft recovery |
 | REL-02 | High | The updater runs a downloaded installer before authenticating it against a trusted key | A substituted installer can run on a release user's machine | Preview disables updates until version validation, trusted signature verification and rollback have local acceptance tests |
 | AI-01 | High | The audit reproduced property typos, aliases and string-key access missed by static checking; optional type checking needs luau-lsp | An agent can receive a green check for a broken input path | A clean installation has reproducible type checking and reports which analysis ran; tests cover known static cases |
 | AI-02 | Medium | A zero-frame check can report success after startup; inspection clamps zero to one frame | Callers can mistake startup success for completed gameplay checks | Report the validation profile and requested and executed frames; cover zero-frame behavior through the CLI |
