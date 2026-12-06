@@ -9,10 +9,15 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod delay;
+mod hrtf;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use kira::effect::compressor::{CompressorBuilder, CompressorHandle};
+use kira::effect::eq_filter::{EqFilterBuilder, EqFilterHandle, EqFilterKind};
 use kira::effect::filter::{FilterBuilder, FilterHandle};
 use kira::effect::reverb::{ReverbBuilder, ReverbHandle};
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
@@ -41,6 +46,12 @@ enum Handle {
 }
 
 impl Handle {
+    fn position(&self) -> f64 {
+        match self {
+            Self::Static(h) => h.position(),
+            Self::Streaming(h) => h.position(),
+        }
+    }
     fn state(&self) -> PlaybackState {
         match self {
             Self::Static(h) => h.state(),
@@ -51,6 +62,18 @@ impl Handle {
         match self {
             Self::Static(h) => h.stop(t),
             Self::Streaming(h) => h.stop(t),
+        }
+    }
+    fn pause(&mut self, t: Tween) {
+        match self {
+            Self::Static(h) => h.pause(t),
+            Self::Streaming(h) => h.pause(t),
+        }
+    }
+    fn resume(&mut self, t: Tween) {
+        match self {
+            Self::Static(h) => h.resume(t),
+            Self::Streaming(h) => h.resume(t),
         }
     }
     fn set_volume(&mut self, v: Decibels, t: Tween) {
@@ -92,6 +115,11 @@ struct Bus {
     track: TrackHandle,
     lowpass: FilterHandle,
     reverb: ReverbHandle,
+    compressor: CompressorHandle,
+    eq_low: EqFilterHandle,
+    eq_mid: EqFilterHandle,
+    eq_high: EqFilterHandle,
+    delay: delay::DelayHandle,
 }
 
 /// Plays sounds through the default output device.
@@ -100,6 +128,8 @@ pub struct KiraBackend {
     /// Decoded sounds by path, with the file's modification time when decoded.
     cache: HashMap<PathBuf, (Option<std::time::SystemTime>, Option<StaticSoundData>)>,
     sounds: HashMap<SoundId, (Handle, Option<BusId>)>,
+    hrtf_tracks: HashMap<SoundId, (TrackHandle, hrtf::HrtfHandle)>,
+    durations: HashMap<SoundId, f64>,
     /// One kira sub-track per bus, created on first use.
     buses: HashMap<BusId, Bus>,
 }
@@ -108,7 +138,14 @@ impl KiraBackend {
     /// Opens the default audio device. `None` (with a warning) if there is no usable device.
     pub fn new() -> Option<Self> {
         match AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()) {
-            Ok(manager) => Some(Self { manager, cache: HashMap::new(), sounds: HashMap::new(), buses: HashMap::new() }),
+            Ok(manager) => Some(Self {
+                manager,
+                cache: HashMap::new(),
+                sounds: HashMap::new(),
+                hrtf_tracks: HashMap::new(),
+                durations: HashMap::new(),
+                buses: HashMap::new(),
+            }),
             Err(e) => {
                 log::warn!("audio disabled: {e}");
                 None
@@ -157,9 +194,26 @@ impl KiraBackend {
     fn play(&mut self, id: SoundId, path: &Path, p: PlayParams) {
         let rate = PlaybackRate(p.pitch.max(0.01) as f64);
         let pan = Panning(p.pan.clamp(-1.0, 1.0));
+        let mut hrtf_track = if p.hrtf {
+            let mut builder = TrackBuilder::new().sub_track_capacity(0).sound_capacity(1);
+            let effect = builder.add_effect(hrtf::HrtfBuilder);
+            let track = match p.bus {
+                Some(bus) => self.track(bus).and_then(|bus| bus.track.add_sub_track(builder).ok()),
+                None => self.manager.add_sub_track(builder).ok(),
+            };
+            let Some(track) = track else {
+                log::error!("can't create binaural audio track for {}", path.display());
+                return;
+            };
+            Some((track, effect))
+        } else {
+            None
+        };
         let long = spark_core::vfs::size(path).is_some_and(streams);
+        let duration;
         let played = if long {
             let Some(data) = Self::stream(path) else { return };
+            duration = data.duration().as_secs_f64();
             let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan);
             if p.looped {
                 data = data.loop_region(..);
@@ -167,15 +221,17 @@ impl KiraBackend {
             if p.fade_in > 0.0 {
                 data = data.fade_in_tween(tween(p.fade_in));
             }
-            match p.bus {
-                None => self.manager.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
-                Some(bus) => match self.track(bus) {
+            match (&mut hrtf_track, p.bus) {
+                (Some((track, _)), _) => track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
+                (None, None) => self.manager.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
+                (None, Some(bus)) => match self.track(bus) {
                     Some(bus) => bus.track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
                     None => return,
                 },
             }
         } else {
             let Some(data) = self.load(path) else { return };
+            duration = data.duration().as_secs_f64();
             let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan);
             if p.looped {
                 data = data.loop_region(..);
@@ -183,9 +239,10 @@ impl KiraBackend {
             if p.fade_in > 0.0 {
                 data = data.fade_in_tween(tween(p.fade_in));
             }
-            match p.bus {
-                None => self.manager.play(data).map(Handle::Static).map_err(|e| e.to_string()),
-                Some(bus) => match self.track(bus) {
+            match (&mut hrtf_track, p.bus) {
+                (Some((track, _)), _) => track.play(data).map(Handle::Static).map_err(|e| e.to_string()),
+                (None, None) => self.manager.play(data).map(Handle::Static).map_err(|e| e.to_string()),
+                (None, Some(bus)) => match self.track(bus) {
                     Some(bus) => bus.track.play(data).map(Handle::Static).map_err(|e| e.to_string()),
                     None => return,
                 },
@@ -194,6 +251,10 @@ impl KiraBackend {
         match played {
             Ok(handle) => {
                 self.sounds.insert(id, (handle, p.bus));
+                if let Some(track) = hrtf_track {
+                    self.hrtf_tracks.insert(id, track);
+                }
+                self.durations.insert(id, duration);
             }
             Err(e) => log::error!("can't play sound {}: {e}", path.display()),
         }
@@ -204,10 +265,17 @@ impl KiraBackend {
             let off = BusEffects::default();
             let mut builder = TrackBuilder::new();
             let lowpass = builder.add_effect(FilterBuilder::new().cutoff(f64::from(off.lowpass)).mix(Mix::DRY));
+            let eq_low =
+                builder.add_effect(EqFilterBuilder::new(EqFilterKind::LowShelf, f64::from(off.eq_low_frequency), Decibels(0.0), 0.707));
+            let eq_mid = builder.add_effect(EqFilterBuilder::new(EqFilterKind::Bell, f64::from(off.eq_mid_frequency), Decibels(0.0), 1.0));
+            let eq_high =
+                builder.add_effect(EqFilterBuilder::new(EqFilterKind::HighShelf, f64::from(off.eq_high_frequency), Decibels(0.0), 0.707));
+            let compressor = builder.add_effect(CompressorBuilder::new().threshold(f64::from(off.compressor_threshold)).ratio(1.0));
+            let delay = builder.add_effect(delay::DelayBuilder);
             let reverb = builder.add_effect(ReverbBuilder::new().feedback(f64::from(off.room)).mix(Mix::DRY));
             match self.manager.add_sub_track(builder) {
                 Ok(track) => {
-                    self.buses.insert(bus, Bus { track, lowpass, reverb });
+                    self.buses.insert(bus, Bus { track, lowpass, reverb, compressor, eq_low, eq_mid, eq_high, delay });
                 }
                 Err(e) => {
                     log::error!("can't create audio bus: {e}");
@@ -222,12 +290,29 @@ impl KiraBackend {
 impl AudioBackend for KiraBackend {
     fn apply(&mut self, commands: Vec<AudioCommand>) {
         self.sounds.retain(|_, (h, _)| h.state() != PlaybackState::Stopped);
+        self.hrtf_tracks.retain(|id, _| self.sounds.contains_key(id));
+        // Keep a bounded history to distinguish completed tracks from tracks
+        // that failed to start, even after another command pruned the handle.
+        while self.durations.len() > 8192 {
+            let oldest = self.durations.keys().filter(|id| !self.sounds.contains_key(id)).min().copied();
+            let Some(oldest) = oldest else { break };
+            self.durations.remove(&oldest);
+        }
         for command in commands {
             match command {
                 AudioCommand::Play { id, path, params } => self.play(id, &path, params),
                 AudioCommand::Stop { id, fade } => {
                     if let Some((h, _)) = self.sounds.get_mut(&id) {
                         h.stop(tween(fade));
+                    }
+                }
+                AudioCommand::Pause { id, paused, fade } => {
+                    if let Some((h, _)) = self.sounds.get_mut(&id) {
+                        if paused {
+                            h.pause(tween(fade));
+                        } else {
+                            h.resume(tween(fade));
+                        }
                     }
                 }
                 AudioCommand::SetVolume { id, volume, fade } => {
@@ -243,6 +328,11 @@ impl AudioBackend for KiraBackend {
                 AudioCommand::SetPan { id, pan } => {
                     if let Some((h, _)) = self.sounds.get_mut(&id) {
                         h.set_panning(Panning(pan.clamp(-1.0, 1.0)), tween(0.0));
+                    }
+                }
+                AudioCommand::SetDirection { id, direction } => {
+                    if let Some((_, effect)) = self.hrtf_tracks.get(&id) {
+                        effect.set(direction.x, direction.y, direction.z);
                     }
                 }
                 AudioCommand::StopAll { fade } => {
@@ -262,6 +352,19 @@ impl AudioBackend for KiraBackend {
                         b.lowpass.set_mix(if effects.lowpass >= 20_000.0 { Mix::DRY } else { Mix::WET }, tween(fade));
                         b.reverb.set_feedback(f64::from(effects.room) * 0.95, tween(fade));
                         b.reverb.set_mix(Mix(effects.reverb), tween(fade));
+                        b.compressor.set_threshold(f64::from(effects.compressor_threshold), tween(fade));
+                        b.compressor.set_ratio(f64::from(effects.compressor_ratio), tween(fade));
+                        b.compressor.set_attack_duration(Duration::from_secs_f32(effects.compressor_attack), tween(fade));
+                        b.compressor.set_release_duration(Duration::from_secs_f32(effects.compressor_release), tween(fade));
+                        b.compressor.set_makeup_gain(Decibels(effects.compressor_makeup), tween(fade));
+                        b.eq_low.set_frequency(f64::from(effects.eq_low_frequency), tween(fade));
+                        b.eq_mid.set_frequency(f64::from(effects.eq_mid_frequency), tween(fade));
+                        b.eq_high.set_frequency(f64::from(effects.eq_high_frequency), tween(fade));
+                        b.eq_low.set_gain(Decibels(effects.eq_low), tween(fade));
+                        b.eq_mid.set_gain(Decibels(effects.eq_mid), tween(fade));
+                        b.eq_high.set_gain(Decibels(effects.eq_high), tween(fade));
+                        b.eq_mid.set_q(f64::from(effects.eq_mid_q), tween(fade));
+                        b.delay.set(effects.delay_time, effects.delay_feedback, effects.delay_mix, fade);
                     }
                 }
                 AudioCommand::StopBus { bus, fade } => {
@@ -286,6 +389,15 @@ impl AudioBackend for KiraBackend {
 
     fn is_playing(&self, id: SoundId) -> bool {
         self.sounds.get(&id).is_some_and(|(h, _)| !matches!(h.state(), PlaybackState::Stopped | PlaybackState::Stopping))
+    }
+
+    fn is_active(&self, id: SoundId) -> bool {
+        self.sounds.get(&id).is_some_and(|(h, _)| h.state() != PlaybackState::Stopped)
+    }
+
+    fn progress(&self, id: SoundId) -> Option<(f64, f64)> {
+        let duration = *self.durations.get(&id)?;
+        Some((self.sounds.get(&id).map_or(duration, |sound| sound.0.position()), duration))
     }
 }
 

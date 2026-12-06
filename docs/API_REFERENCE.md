@@ -223,6 +223,12 @@ off(listener: Listener | string)
 tween(target: any, goals: { [string]: any }, seconds: number, ease: (Ease | TweenOptions)?) -> Tween
 ```
 
+### `timeline`
+
+```luau
+timeline(cues: { TimelineCue }) -> Timeline
+```
+
 ### `raycast`
 
 ```luau
@@ -404,10 +410,26 @@ physics.sweep(shape: QueryShape, position: vector | Object, dir: vector, max: nu
 physics.joint(a: Object, b: Object, opts: JointOptions?) -> Joint
 ```
 
+### `physics2d`
+
+Independent XY solver with +Y down by default. Returned vectors have Z = 0.
+
+```luau
+physics2d.gravity: vector
+physics2d.enabled: boolean
+physics2d.layers_collide(a: string, b: string, collide: boolean?) -> boolean
+physics2d.raycast(origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> Hit?
+physics2d.raycast_all(origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> { Hit }
+physics2d.overlap(shape: QueryShape2d, position: vector | Object, opts: ShapeQueryOptions2d?) -> { Object }
+physics2d.sweep(shape: QueryShape2d, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions2d?) -> Hit?
+physics2d.joint(a: Object, b: Object, opts: JointOptions2d?) -> Joint2d
+```
+
 ### `sound`
 
 ```luau
 sound.play(path: string, opts: SoundOptions?) -> Sound
+sound.playlist(tracks: { string }, opts: { volume: number?, pitch: number?, bus: (string | Bus)?, crossfade: number?, looped: boolean? }?) -> Playlist
 sound.bus(name: string) -> Bus
 sound.volume: number
 sound.stop_all(fade: number?)
@@ -422,6 +444,7 @@ draw.circle(x: number, y: number, r: number, color: ColorLike?, opts: { line: nu
 draw.line(x1: number, y1: number, x2: number, y2: number, color: ColorLike?, width: number?)
 draw.polygon(points: { number }, color: ColorLike?, opts: { line: number? }?)
 draw.sprite(texture: Texture | string, x: number, y: number, opts: { w: number?, h: number?, scale: number?, rotation: number?, color: ColorLike?, align: Align?, flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?, frames: { number }?, fps: number?, filter: ("nearest" | "linear")?, }?)
+draw.sprites(entries: { { texture: Texture | string, x: number, y: number, depth: number?, opts: { [string]: any }? } })
 draw.text(text: string | number, x: number, y: number, opts: TextOptions?) -> (number, number)
 draw.measure(text: string | number, opts: { size: number?, font: Font?, width: number? }?) -> (number, number)
 draw.push()
@@ -634,13 +657,20 @@ Walkable places of the level (made from its physics bodies), paths and walking o
 
 ```luau
 nav.bake(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, }) -> number
-nav.path(from: vector | Object, to: vector | Object) -> { vector }?
-nav.nearest(point: vector | Object, reach: number?) -> vector?
-nav.go(object: Object, target: vector | Object, opts: { speed: number?, radius: number?, stop: number?, turn: boolean? }?) -> boolean
+nav.bake_mesh(opts: { min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?, ignore: Object?, layers: (string | { string })?, areas: { NavArea }?, links: { NavLink }?, }) -> number
+nav.polygons(first: number?, count: number?) -> { { vertices: { vector }, area: string } }
+nav.path(from: vector | Object, to: vector | Object, mode: NavMode?) -> { vector }?
+nav.nearest(point: vector | Object, reach: number?, mode: NavMode?) -> vector?
+nav.go(object: Object, target: vector | Object, opts: { speed: number?, radius: number?, stop: number?, turn: boolean?, mode: NavMode? }?) -> boolean
+nav.route(object: Object) -> { vector }?
 nav.stop(object: Object) -> boolean
 nav.arrived(object: Object) -> boolean
 nav.walking(object: Object) -> boolean
 ```
+
+- `bake_mesh`: Bake merged polygons, clearance-tested portals and authored traversals. Does not overwrite the grid.
+- `polygons`: Inspect up to 4096 baked polygons by 1-based index, for debug drawing.
+- `route`: Remaining world-space waypoints of the object's trip; nil if it has no agent.
 
 ### `locale`
 
@@ -885,6 +915,7 @@ model.name: string
 model.animations: { string }
 model.size: vector
 model:duration(clip: string) -> number
+model:retarget(source: Model, clip: string, name: string, opts: { map: { [string]: string }?, scale: number? }?)
 model:free()
 ```
 
@@ -924,10 +955,12 @@ tilemap:set(column: number, row: number, tile: number, layer: string?)
 tilemap:cell(x: number, y: number) -> (number, number)
 tilemap:solid(column: number, row: number) -> boolean
 tilemap:set_solid(tile: number, on: boolean)
+tilemap:collide2d(object: Object, opts: { scale: number?, layer: string?, collision_layer: string?, sensor: boolean?, friction: number? }?) -> number
 tilemap:autotile(column: number, row: number, connected: { number }, variants: { [number]: number }, layer: string?) -> number
 tilemap:move(x: number, y: number, w: number, h: number, dx: number, dy: number) -> (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
 ```
 
+- `collide2d`: Replace the object's static XY body with merged solid cells. Returns the number of rectangles.
 - `autotile`: Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
 
 ### `Timer`
@@ -964,12 +997,33 @@ tween.finished: boolean
 tween:cancel()
 ```
 
+### `Timeline`
+
+```luau
+timeline.active: boolean
+timeline.finished: boolean
+timeline.paused: boolean
+timeline.time: number
+timeline.duration: number
+timeline:pause()
+timeline:resume()
+timeline:cancel() -> boolean
+```
+
 ### `Joint`
 
 ```luau
 joint.alive: boolean
 joint:remove() -> boolean
 joint:set_motor(speed: number?, force: number?)
+```
+
+### `Joint2d`
+
+```luau
+joint2d.alive: boolean
+joint2d:remove() -> boolean
+joint2d:set_motor(speed: number?, force: number?)
 ```
 
 ### `Sound`
@@ -983,20 +1037,34 @@ sound:set_pan(pan: number)
 sound:set_position(at: vector | Object)
 ```
 
+### `Playlist`
+
+```luau
+playlist.index: number
+playlist.playing: boolean
+playlist.paused: boolean
+playlist:play()
+playlist:stop(fade: number?)
+playlist:pause(fade: number?)
+playlist:resume(fade: number?)
+playlist:next()
+playlist:destroy(fade: number?)
+```
+
 ### `Bus`
 
 ```luau
 bus.name: string
 bus.volume: number
 bus.paused: boolean
-bus:effects(effects: { lowpass: (number | boolean)?, reverb: number?, room: number? }, fade: number?)
+bus:effects(effects: { lowpass: (number | boolean)?, reverb: number?, room: number?, compressor_threshold: number?, compressor_ratio: number?, compressor_attack: number?, compressor_release: number?, compressor_makeup: number?, eq_low: number?, eq_mid: number?, eq_high: number?, eq_low_frequency: number?, eq_mid_frequency: number?, eq_high_frequency: number?, eq_mid_q: number?, delay_time: number?, delay_feedback: number?, delay_mix: number? }, fade: number?)
 bus:set_volume(volume: number, fade: number?)
 bus:pause(fade: number?)
 bus:resume(fade: number?)
 bus:stop(fade: number?)
 ```
 
-- `effects`: lowpass in Hz (false = off), reverb 0..1, room 0..1
+- `effects`: Frequencies are Hz, gains and compressor threshold are dB, attack/release are seconds.
 
 ### `LightRef`
 
@@ -1068,6 +1136,9 @@ object.sensor: boolean
 object.gravity_scale: number
 object.velocity: vector
 object.angular_velocity: vector
+object.body2d: (BodyType | boolean | Body2dSpec)?
+object.velocity2d: vector?
+object.angular_velocity2d: number?
 object:rotate_x(angle: number)
 object:rotate_y(angle: number)
 object:rotate_z(angle: number)
@@ -1099,6 +1170,9 @@ object:emit_later(name: string, ...: any)
 object:after(seconds: number, fn: () -> ()) -> Timer
 object:every(seconds: number, fn: (n: number) -> (), times: number?) -> Timer
 object:play(clip: string, opts: PlayOptions?)
+object:play_layer(name: string, clip: string, opts: { speed: number?, loop: boolean?, weight: number?, additive: boolean?, mask: { string }? }?)
+object:stop_layer(name: string) -> boolean
+object:morph_weights(node: string, weights: { number }?) -> { number }
 object:stop(fade: number?)
 object:is_playing(clip: string?) -> boolean
 object:animation() -> string?
@@ -1113,12 +1187,19 @@ object:root_motion(node: string?, apply: boolean?)
 object:root_motion_delta() -> vector
 object:ik(name: string, spec: IkSpec?)
 object:animations() -> { string }
+object:animation_events(clip: string, markers: { { time: number, name: string } })
 object:add_body(spec: (BodyType | boolean | BodySpec)?)
 object:remove_body()
 object:impulse(v: vector)
 object:force(v: vector)
 object:torque(v: vector)
 object:move(delta: vector, opts: { up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?) -> (vector, boolean)
+object:add_body2d(spec: (BodyType | true | Body2dSpec)?)
+object:remove_body2d()
+object:impulse2d(v: vector)
+object:force2d(v: vector)
+object:torque2d(impulse: number)
+object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?) -> (vector, boolean)
 ```
 
 - `x`: shortcuts for position.x / .y / .z
@@ -1152,13 +1233,18 @@ object:move(delta: vector, opts: { up: vector?, step_height: number?, step_width
 - `gravity_scale`: Multiplier of the world gravity for this body (0 = floats, negative = rises). Default 1.
 - `velocity`: World-space velocity (m/s). Written back by the simulation; set it to change it. Unit: m/s. Default vec3(0, 0, 0).
 - `angular_velocity`: World-space angular velocity (rad/s). Unit: rad/s. Default vec3(0, 0, 0).
+- `body2d`: Reads the XY body type or nil. Assign a spec to replace it, false/nil to remove it.
+- `velocity2d`: World XY velocity; only dynamic bodies accept writes.
 - `add_tag`: Adds a tag (nothing happens when it is already there). Tags are non-empty strings of at most 64 bytes.
 - `remove_tag`: Returns whether the object had the tag.
 - `attach_script`: object scripts (see "Object scripts"): `props` override the defaults the script declares
 - `on`: events and timers owned by the object
 - `play`: animation (glTF models)
+- `animation_events`: Events are delivered to obj:on("animation_event", fn) after animation advances.
 - `add_body`: physics
 - `move`: Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior.
+- `torque2d`: Angular impulse about Z.
+- `move2d`: Moves a solid kinematic XY body and returns the actual world delta and grounded state. Call in fixed_update.
 
 ### `Camera`
 
@@ -1253,6 +1339,18 @@ type ColliderPart = { shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder"
 type BodySpec = { type: BodyType?, shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?, size: (number | vector)?, radius: number?, height: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }
 ```
 
+### `ColliderPart2d`
+
+```luau
+type ColliderPart2d = { shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number?, position: vector?, rotation: number?, }
+```
+
+### `Body2dSpec`
+
+```luau
+type Body2dSpec = { type: BodyType?, shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number?, colliders: { ColliderPart2d }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: number?, }
+```
+
 ### `LightSpec`
 
 ```luau
@@ -1262,7 +1360,7 @@ type LightSpec = { type: ("point" | "spot")?, color: ColorLike?, intensity: numb
 ### `SpawnProps`
 
 ```luau
-type SpawnProps = { name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: { number }?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, parent: Object?, body: (BodyType | boolean | BodySpec)?, light: LightSpec?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }
+type SpawnProps = { name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: { number }?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, parent: Object?, body: (BodyType | boolean | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: LightSpec?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }
 ```
 
 ### `LodLevel`
@@ -1299,6 +1397,18 @@ What a physics query looks at: `layers` = only these, `sensors` = sensors too.
 type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }
 ```
 
+### `ShapeQueryOptions2d`
+
+```luau
+type ShapeQueryOptions2d = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: number? }
+```
+
+### `QueryShape2d`
+
+```luau
+type QueryShape2d = number | vector | { shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number? }
+```
+
 ### `QueryShape`
 
 ```luau
@@ -1311,6 +1421,12 @@ A sphere radius, a box size or a shape with its keys.
 
 ```luau
 type JointOptions = { type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, }
+```
+
+### `JointOptions2d`
+
+```luau
+type JointOptions2d = { type: ("fixed" | "hinge" | "slider" | "rope" | "spring")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, }
 ```
 
 ### `ListenerOptions`
@@ -1334,7 +1450,7 @@ type TextOptions = { size: number?, color: ColorLike?, align: Align?, font: Font
 ### `SoundOptions`
 
 ```luau
-type SoundOptions = { occlusion: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }
+type SoundOptions = { occlusion: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }
 ```
 
 ### `MeshOptions`
@@ -1349,10 +1465,16 @@ type MeshOptions = { tile: number?, cell: number? }
 type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
 ```
 
+### `TimelineCue`
+
+```luau
+type TimelineCue = { at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }
+```
+
 ### `AnimStates`
 
 ```luau
-type AnimStates = { [string]: string | { clip: string?, blend: any?, speed: number?, loop: boolean? } }
+type AnimStates = { [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }
 ```
 
 ### `AnimTransition`
@@ -1499,5 +1621,23 @@ type UiTheme = { panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?
 
 ```luau
 type TestWidget = { id: string, kind: string, x: number, y: number, w: number, h: number, text: string }
+```
+
+### `NavMode`
+
+```luau
+type NavMode = "grid" | "mesh"
+```
+
+### `NavArea`
+
+```luau
+type NavArea = { name: string, min: vector, max: vector, cost: number? }
+```
+
+### `NavLink`
+
+```luau
+type NavLink = { from: vector, to: vector, bidirectional: boolean?, cost: number? }
 ```
 

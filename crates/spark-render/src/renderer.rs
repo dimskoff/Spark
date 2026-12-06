@@ -93,6 +93,7 @@ pub struct Renderer {
     pub(crate) taa: Option<TaaHistory>,
     /// Draws the mip chains of uploaded textures (see `mips.rs`).
     pub(crate) mip_gen: crate::mips::MipGen,
+    pub(crate) skinning: Option<crate::skinning::Skinning>,
 
     pub(crate) canvas_buffer: wgpu::Buffer,
     pub(crate) canvas_bind_group: wgpu::BindGroup,

@@ -33,6 +33,11 @@ fn flow_contract() {
 }
 
 #[test]
+fn timeline_contract() {
+    run_script("timeline.luau", 300);
+}
+
+#[test]
 fn physics_contract() {
     run_script("physics.luau", 2000);
 }
@@ -45,6 +50,34 @@ fn compound_colliders_and_character_contract() {
 #[test]
 fn draw_contract() {
     run_script("draw.luau", 100);
+}
+
+#[test]
+fn sprites_are_sorted_by_depth_with_stable_ties() {
+    let path = std::env::temp_dir().join(format!("spark-sprite-order-{}.luau", std::process::id()));
+    std::fs::write(
+        &path,
+        r#"
+        local texture = Texture.solid("white")
+        function render()
+            draw.sprites({
+                { texture = texture, x = 30, y = 0, depth = 2 },
+                { texture = texture, x = 10, y = 0, depth = 1 },
+                { texture = texture, x = 20, y = 0, depth = 1 },
+            })
+        end
+    "#,
+    )
+    .unwrap();
+    let mut game = ScriptGame::new(path.clone()).hot_reload(false);
+    let mut world = World::new();
+    game.start(&mut world);
+    run_frame(&mut game, &mut world, 1.0 / 60.0);
+    assert!(game.error().is_none(), "{:?}", game.error());
+    let vertices = &world.canvas.layer_data(spark_core::Layer::Ui).vertices;
+    assert_eq!(vertices.len(), 18);
+    assert!(vertices[0].pos[0] < vertices[6].pos[0] && vertices[6].pos[0] < vertices[12].pos[0]);
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
@@ -90,6 +123,18 @@ fn models_contract() {
     std::fs::copy(src, dir.join("models.luau")).unwrap();
     common::write_test_rig(&dir.join("assets/rig.glb"));
     run_script_at(&dir.join("models.luau"), 2000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn retarget_contract() {
+    let dir = std::env::temp_dir().join(format!("spark-retarget-contract-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    common::write_test_rig(&dir.join("assets/source.glb"));
+    common::write_test_rig(&dir.join("assets/target.glb"));
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/retarget.luau");
+    std::fs::copy(script, dir.join("retarget.luau")).unwrap();
+    run_script_at(&dir.join("retarget.luau"), 300);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

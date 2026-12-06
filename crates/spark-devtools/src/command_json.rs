@@ -174,6 +174,7 @@ fn node_to_json(n: &NodeDoc) -> Json {
     o.transform = n.transform;
     o.material = n.material;
     o.body = n.body.clone();
+    o.body2d = n.body2d.clone();
     o.light = n.light;
     let mut comps = Map::new();
     if let Some(c) = &n.camera {
@@ -281,6 +282,7 @@ fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
     n.transform = o.transform;
     n.material = o.material;
     n.body = o.body;
+    n.body2d = o.body2d;
     n.light = o.light;
     if let Some(mesh) = mesh {
         let mut lod = Vec::new();

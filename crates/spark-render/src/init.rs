@@ -449,6 +449,7 @@ impl Renderer {
             sky_sampler,
             sky_dummy,
             mip_gen,
+            skinning: None,
             cubemaps: Vec::new(),
             frame_group_key: (None, None, None),
             light_shadow_dummy,
@@ -599,13 +600,27 @@ pub(crate) fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::
 }
 
 pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
-    // Ask only for WebGL2-level limits so weak / old GPUs (and the GL backend) work.
+    // Keep the WebGL2 fallback, and request compute/storage only when the adapter supports it.
+    let capabilities = adapter.limits();
+    let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(capabilities.clone());
+    if capabilities.max_storage_buffers_per_shader_stage >= 4
+        && capabilities.max_compute_invocations_per_workgroup >= 64
+        && capabilities.max_compute_workgroup_size_x >= 64
+    {
+        limits.max_storage_buffers_per_shader_stage = 4;
+        limits.max_storage_buffer_binding_size = capabilities.max_storage_buffer_binding_size.min(128 * 1024 * 1024);
+        limits.max_compute_workgroup_size_x = 64;
+        limits.max_compute_workgroup_size_y = 1;
+        limits.max_compute_workgroup_size_z = 1;
+        limits.max_compute_invocations_per_workgroup = 64;
+        limits.max_compute_workgroups_per_dimension = capabilities.max_compute_workgroups_per_dimension;
+    }
     let desc = wgpu::DeviceDescriptor {
         label: Some("spark"),
         // lets MSAA use every sample count the GPU has (2x / 8x), not only the spec's 4x
         required_features: adapter.features()
             & (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::TEXTURE_COMPRESSION_BC),
-        required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+        required_limits: limits,
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()
     };

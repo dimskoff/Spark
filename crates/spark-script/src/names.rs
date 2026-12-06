@@ -8,8 +8,18 @@ use mlua::{Lua, Table, Value};
 pub const CALLBACKS: &[&str] = &["start", "update", "fixed_update", "late_update", "render"];
 
 /// Events the engine emits itself (`on` / `once` / `obj:on`). Anything far from these is a custom event.
-pub const BUILTIN_EVENTS: &[&str] =
-    &["key_pressed", "key_released", "mouse_pressed", "mouse_released", "wheel", "collision", "collision_end"];
+pub const BUILTIN_EVENTS: &[&str] = &[
+    "key_pressed",
+    "key_released",
+    "mouse_pressed",
+    "mouse_released",
+    "wheel",
+    "collision",
+    "collision_end",
+    "collision2d",
+    "collision2d_end",
+    "animation_event",
+];
 
 /// Other spellings of a callback that other engines use.
 const CALLBACK_ALIASES: &[(&str, &str)] = &[

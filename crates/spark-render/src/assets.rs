@@ -468,7 +468,7 @@ fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("spark vertices"),
             contents: bytemuck::cast_slice(&data.vertices),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
         }),
         indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("spark indices"),

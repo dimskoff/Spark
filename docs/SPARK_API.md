@@ -571,8 +571,8 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
 - Supported: meshes (triangles), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
   metallic / roughness factors + texture and occlusion (packed into one ORM map; used once you set `pbr = true` on its
   objects), alpha mask with its cutoff, `KHR_materials_unlit`,
-  skins (up to 4 bones per vertex, CPU skinning), animations of translation / rotation / scale (step, linear, cubic).
-  Not (yet): morph targets, vertex colors, a second UV set (a warning names what was ignored), cameras / lights in the file.
+  skins (up to 4 bones per vertex, CPU skinning), morph targets and animations of translation / rotation / scale / morph
+  weights (step, linear, cubic). Not (yet): vertex colors, a second UV set (a warning names what was ignored), cameras / lights in the file.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
   error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.
@@ -582,6 +582,17 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
 - `obj:play(name, { loop = true, speed = 1, fade = 0.2, restart = false })` - starts / cross-fades to a clip.
   Playing the clip that is already playing only changes its options (use `restart = true` to start over).
   A finished one-shot clip (`loop = false`) holds its last frame.
+- `obj:play_layer(name, clip, opts?)` plays a separate layer over the base animation or state machine. Options are
+  `weight` (0..1), `speed`, `loop`, `additive` and `mask` (model node names, including their descendants). Additive
+  layers use the model's bind pose as their reference. Layers are applied in name order and trigger clip markers.
+  `obj:stop_layer(name)` removes one and restores the affected pose on the next animation update. `obj:stop()` affects
+  the base animation, and each layer can be stopped separately.
+- `target_model:retarget(source_model, clip, new_name, { map = { ["source bone"] = "target bone" }, scale = 1 })`
+  copies an animation to a loaded model. Unmapped node names must match, and each animated node needs a unique match.
+  Translation, rotation and scale are transferred relative to each model's bind pose. `scale` multiplies translation
+  offsets. The new clip belongs to the loaded model and is available to its instances until that model is reloaded.
+- `obj:morph_weights(node, weights?)` reads or replaces the per-instance glTF morph weights of a model node. Supply one
+  finite value per target. Morph positions, normals and tangents are applied before skeletal skinning.
 - `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,
   `obj:animation_time()` -> seconds, `obj:set_animation_speed(s)` (multiplies every clip; 0 freezes the pose), `obj:animations()` -> names
 - `model.nodes` -> names of all nodes; `spawn("pack.fbx", { node = "Oak_01" })` spawns only that node and its children (the table is
@@ -590,6 +601,9 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
 - `obj:find(name)` -> first descendant with that name (any depth) or nil
 - `obj:paint(material_or_color)` - sets the material of the object and all its descendants that have a mesh
 - Without playing anything a model shows the first frame of its first clip.
+- `obj:animation_events("walk", { { time = 0.3, name = "footstep" } })` replaces the markers for that clip on the object.
+  Listen with `obj:on("animation_event", function(name, clip, time) ... end)`. Markers fire after animation advances and before
+  `late_update`, including across loops and reverse playback; a marker at time zero fires at playback start and on loop wraps.
 - A model that came from a `.scene` animates too: `find("Hero"):play("walk")` works as long as its nodes kept their names.
 
 State machine (instead of `play`):
@@ -613,6 +627,9 @@ if input.action_pressed("jump") then hero:trigger("jump") end
 
 - `when`: `"speed > 0.1"`, `"grounded"`, `"!grounded"` or a list (all must hold); a transition without `from` starts anywhere.
   `hero:animation_state()` is the state. `play` and `stop` end the machine.
+- For motion controlled by two axes, use `move = { blend2d = { x = "strafe", y = "forward", { 0, 0, "idle" },
+  { -1, 0, "left" }, { 1, 0, "right" }, { 0, 1, "walk" } } }` and update both parameters with `set_param`.
+  Samples are mixed by inverse squared distance; an exact sample plays that clip alone. Clips remain synchronized.
 - `hero:root_motion("hips")`: the bone's horizontal movement moves the object. `hero:root_motion("hips", false)` only reports it:
   `hero:move(hero:root_motion_delta())` moves a character controller. `hero:root_motion(nil)` turns it off.
 - `hero:ik("foot", { upper = "thigh.L", lower = "shin.L", tip = "foot.L", target = point, pole = point?, weight = 1 })` bends a limb to a
@@ -647,6 +664,27 @@ spark:particles({ rate = 0, life = 0.4, speed = { 2, 6 }, spread = math.pi, blen
   object), `max` 1000 (20000 at most), `duration` (s)
 - `p.emitting`, `p.rate`, `p.count`, `p:burst(n)`, `p:remove()`. When the object is destroyed its particles finish.
 - Simulated on the CPU, the same in every run; not part of saved scenes (set them up in an object script).
+
+`draw.sprites(entries)` draws sprites in ascending `depth`, keeping input order for equal depths. Each entry supplies
+`texture`, `x`, `y`, optional `depth` (default zero) and optional `opts` accepted by `draw.sprite`. This can be used to
+sort characters by their feet position when drawing a 2D world.
+
+## Cut-scene timeline
+
+`timeline(cues)` starts a sequence in game time. Each cue has `at` in seconds and either an `action` callback or a
+`target`, a table of destination properties in `to`, and an optional `duration`. Property tracks interpolate linearly
+from their value at the start of the cue. Callbacks can play sounds, start animations, or trigger game events. Cues at
+the same time run in their input order. The returned handle exposes `active`, `finished`, `paused`, `time`, `duration`,
+and `pause()`, `resume()`, `cancel()`. Cancelling leaves properties where they are. Conflicting tracks on the same
+property are applied in cue order.
+
+```lua
+timeline({
+    { at = 0, target = camera, to = { fov = 40 }, duration = 1 },
+    { at = 0.5, action = function() hero:play("wave") end },
+    { at = 1, action = function() emit("scene_finished") end },
+})
+```
 
 ## Tweens
 
@@ -852,6 +890,48 @@ local arch = group({ body = { type = "static", colliders = {
   body object once, not the individual parts. Reassign the body spec to change the list.
 - Compound bodies work with `obj:move`, joints and [scene files](SCENE_FORMAT.md#compound-bodies).
 
+## 2D physics (physics2d)
+
+An independent XY solver uses the same fixed ticks as 3D. Positive Y points down by default, matching Canvas.
+The default gravity is `vec3(0, 9.81, 0)`; set `physics2d.gravity` to match the scale of your game. Set
+`physics2d.enabled = false` to pause simulation without losing queries. Positions are in world units, rotation is
+about Z, and shape dimensions are explicit (visual scale does not resize them). 2D input ignores Z and query
+results set Z to zero. A scene object can have `body2d` or `body`, not both; the solvers never collide with each other.
+
+```luau
+local floor = group({ position = vec3(300, 120, 0), body2d = { type = "static", size = vec3(600, 16, 0) } })
+local player = group({ position = vec3(50, 15, 0), body2d = { type = "kinematic", size = vec3(20, 28, 0) } })
+function fixed_update(dt)
+    local delta, grounded = player:move2d(vec3(60 * dt, 200 * dt, 0), { snap = 2 })
+end
+```
+
+- Set `body2d` at spawn with `"dynamic"`, `"static"`, `"kinematic"`, `true` (dynamic), or a spec table. Read
+  `obj.body2d` for the type or `nil`; assign a new spec to replace it or `false`/`nil` to remove it. Methods:
+  `add_body2d(spec?)`, `remove_body2d()`. Specs accept `type`, `shape`, `size`, `radius`, `height`, `colliders`,
+  `mass`, `friction`, `bounciness`, `layer`, `sensor`, `lock_rotation`, `gravity_scale`, `damping`, `angular_damping`,
+  `ccd`, and initial `velocity` and `angular_velocity` for dynamic bodies.
+- Shapes: `box` (the default, full `size`), `circle` (`radius`), and `capsule` (`radius`, full `height` along Y,
+  including both caps). A nonempty `colliders` list replaces `shape`. Each part accepts the shape keys plus XY
+  `position` and Z `rotation` in radians; mass, material and collision settings apply to the entire body.
+- Dynamic bodies accept `velocity2d` and `angular_velocity2d` writes, `impulse2d(vec)`, `force2d(vec)` (one fixed
+  step), and `torque2d(number)` (angular impulse). Kinematic bodies use position/rotation or `move2d`. The latter
+  requires a solid body, tests the body's real collider and layer, and returns corrected world delta and grounded.
+  It defaults to `up = vec3(0, -1, 0)`, sliding on, no step/snap; `step_height`, `step_width`, `snap`, `max_slope`,
+  `slide_slope`, `include_dynamic` (for steps), and `slide` work like their 3D counterparts.
+- `obj:on("collision2d", function(other, info) ... end)` and `collision2d_end`; global listeners receive `(a, b, info)`.
+  `info` has `sensor` and relative `speed`. `physics2d.layers_collide(a, b, on?)` reads or sets an independent pair.
+- `physics2d.raycast(origin, dir, max?, opts?)`, `raycast_all`, `overlap(shape, position, opts?)`, and
+  `sweep(shape, position, dir, max?, opts?)` see current positions, even before the first tick. Query filters:
+  `ignore` (object), `layers` (name or list), `sensors = true`; overlap/sweep also take scalar `rotation` in radians.
+  Query shapes can be a circle radius, box-size vector, or shape spec. Ray and sweep hits have `object`, `point`,
+  `normal`, `distance`; `raycast_all` is sorted by distance. Overlap returns the objects, once each.
+- `physics2d.joint(a, b, opts?)`: two 2D bodies, with `type = "fixed" | "hinge" | "slider" | "rope" | "spring"`.
+  `anchor` is a world point (defaults to the second body's origin; for rope/spring both body origins are used if
+  omitted). For sliders, set `axis` (default +X). Hinges/sliders accept `limits = { min, max }` and a velocity
+  `motor = { speed, force? }`. Rope/spring accept `length`; springs also take `stiffness` and `damping`. `collide`
+  defaults to false. The handle has `alive`, `remove()`, and `set_motor(speed?, force?)`.
+
 ## Navigation (nav)
 
 ```lua
@@ -868,12 +948,33 @@ nav.go(enemy, player, { speed = 3 })
   `fixed_update`, keeps away from other walkers; with a (kinematic) body it moves like `obj:move`. `nav.walking(obj)`,
   `nav.arrived(obj)`, `nav.stop(obj)`. Call `nav.go` again for a target that moves (a few times per second).
 
+`nav.bake_mesh(opts)` uses the same bounds, clearance, slope, layers and vertical step settings, but returns a
+polygon count. It merges equal-height walkable samples and tests clearance between cells before connecting them.
+Routes search those connected polygons, then take corners through the actual shared edges. Bake at a resolution
+fine enough to capture the narrow passages and slopes in the level; this is a heightfield bake, not arbitrary
+surface traversal. Re-bake if the static level changes. The previous mesh remains usable if a bake fails.
+
+- `areas = { { name = "mud", min = vec3(...), max = vec3(...), cost = 4 } }` paints volumes in world space. The
+  default distance cost is 1; later volumes win. Cost multipliers (0.01 to 1000) affect route selection, not speed.
+- `links = { { from = vec3(...), to = vec3(...), bidirectional = false, cost = 1 } }` adds authored connections.
+  Anchors must be near baked polygons. The agent travels a straight 3D segment without ground snap on a link, so
+  place links only where that motion is allowed. Moving platforms and other custom link behavior are game logic.
+- The last successful bake is the default. Both surfaces remain available: pass `"mesh"` or `"grid"` as the last
+  argument to `nav.nearest`/`nav.path` or set `mode` in `nav.go`. Re-baking a surface stops only its old agents.
+  Mesh agents use an empty/visual object or a kinematic body, not a dynamic or 2D body. Local avoidance works for
+  both surface types. Give groups separate goals instead of ordering them all to stand at one point.
+- `nav.polygons(first?, count?)` gives polygon vertices and area labels for debug overlays; `nav.route(obj)`
+  gives the corners still ahead. See `examples/strategy-navmesh` for a group moving around a wall.
+
 ## Sound
 
 kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 
 - `sound.play(path, { volume=1, pitch=1, pan=0, loop=false, fade_in=0, bus })` -> Sound
 - 3D sound: `sound.play(path, { at = vec3(...) | object, range = 20, loop = true })` - volume falls to 0 at `range`, panned relative to the camera, follows the object every frame; `s:set_position(vec_or_obj)`
+- Add `hrtf = true` to a positional sound for analytic binaural headphone playback. It models interaural delay and
+  frequency-dependent head shadow using a generic head; recorded individual HRTF measurements are not required.
+  The sound follows the camera orientation and is mixed through the requested bus.
   `occlusion = true`: quieter while a physics body is between the camera and the sound
 - `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
 - `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
@@ -886,6 +987,9 @@ by name on first use; sounds without `bus` go straight to the master output (`so
 - `b.volume` (read/write, instant), `b:set_volume(v, fade=0)`, `b.paused` (read/write), `b:pause(fade=0)`,
   `b:resume(fade=0)`, `b:stop(fade=0)` (stops every sound on the bus), `b.name`
 - `b:effects({ lowpass = 800, reverb = 0.4, room = 0.9 }, fade=0)`: under water, caves; `lowpass = false` / `reverb = 0` turn them off
+- `sound.playlist({"music/one.ogg", "music/two.ogg"}, { bus = "music", crossfade = 2, looped = true })` starts a sequence, crossfading tracks using the actual playback position. The handle exposes `index`, `playing`, `paused`, `next`, `stop`, `play`, `pause`, `resume`, and `destroy`. Without an audio backend it remains idle.
+- Bus effects also accept `compressor_threshold` and `compressor_makeup` (dB), `compressor_ratio`, `compressor_attack` and `compressor_release` (seconds). Set ratio to 1 to disable compression. The three-band EQ takes `eq_low`, `eq_mid`, `eq_high` (dB), `eq_low_frequency`, `eq_mid_frequency`, `eq_high_frequency` (Hz), and `eq_mid_q`.
+- `delay_time` sets an echo delay between 0.001 and 2 seconds, `delay_feedback` controls repeats (0..0.99), and `delay_mix` controls the wet signal (0..1).
 
 ```lua
 -- layered music: all layers loop in sync, the mix follows the action
@@ -963,6 +1067,11 @@ layers do not become Spark objects or sprites.
   `map:set_solid(tile, true)`. `local x, y, hit = map:move(x, y, w, h, dx, dy)` moves an axis-aligned box from its top-left
   corner in map pixels (`hit.down` means it hit a floor). Movement uses layer offsets and full solid cells; the camera,
   parallax and a tileset's artwork offsets do not move the collision grid. A move of thousands of tiles is an error.
+- `map:collide2d(object, opts?)` bakes the solid cells into a static `body2d` on `object`, merging adjacent cells.
+  It returns the number of boxes; zero removes the old XY body. Use an empty object at the map's draw origin and
+  the same positive `scale` as `draw.tilemap`. `layer` limits baking to one named tile layer (by default all layers,
+  including hidden ones); `collision_layer`, `sensor`, and `friction` apply to the whole body. Bake again after
+  edits to cells or solid flags. An object with a 3D body is rejected without changing it.
 
 ## UI widgets (ui)
 

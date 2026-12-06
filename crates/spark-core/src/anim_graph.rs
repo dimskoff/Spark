@@ -83,6 +83,12 @@ pub enum Motion {
         param: String,
         points: Vec<(f32, usize)>,
     },
+    /// Two-dimensional blend space. Samples are (x, y, clip).
+    Blend2D {
+        x: String,
+        y: String,
+        points: Vec<(f32, f32, usize)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,8 +127,15 @@ impl Machine {
     pub fn new(states: Vec<State>, transitions: Vec<Transition>, triggers: Vec<String>, initial: usize) -> Self {
         let mut params: BTreeMap<String, f32> = triggers.iter().map(|t| (t.clone(), 0.0)).collect();
         for s in &states {
-            if let Motion::Blend { param, .. } = &s.motion {
-                params.insert(param.clone(), 0.0);
+            match &s.motion {
+                Motion::Blend { param, .. } => {
+                    params.insert(param.clone(), 0.0);
+                }
+                Motion::Blend2D { x, y, .. } => {
+                    params.insert(x.clone(), 0.0);
+                    params.insert(y.clone(), 0.0);
+                }
+                Motion::Clip(_) => {}
             }
         }
         for c in transitions.iter().flat_map(|t| &t.when) {
@@ -162,6 +175,19 @@ impl Machine {
                 let (a, b) = (points[next - 1], points[next]);
                 let k = (v - a.0) / (b.0 - a.0);
                 vec![(a.1, 1.0 - k), (b.1, k)]
+            }
+            Motion::Blend2D { x, y, points } => {
+                let (x, y) = (self.params.get(x).copied().unwrap_or(0.0), self.params.get(y).copied().unwrap_or(0.0));
+                let mut weights = BTreeMap::<usize, f64>::new();
+                for &(px, py, clip) in points {
+                    let distance = (f64::from(x) - f64::from(px)).powi(2) + (f64::from(y) - f64::from(py)).powi(2);
+                    if distance < 1e-12 {
+                        return vec![(clip, 1.0)];
+                    }
+                    *weights.entry(clip).or_default() += 1.0 / distance;
+                }
+                let total: f64 = weights.values().sum();
+                weights.into_iter().map(|(clip, weight)| (clip, (weight / total) as f32)).collect()
             }
         }
     }

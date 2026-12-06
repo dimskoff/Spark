@@ -1,16 +1,18 @@
-//! `Tilemap`: 2D levels of tiles. Drawn with `draw.tilemap`, collided with `map:move(...)`.
+//! `Tilemap`: 2D levels of tiles, drawn with `draw.tilemap` or baked to a static XY body.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
 use serde_json::Value as Json;
 use spark_core::canvas::CanvasTexture;
-use spark_core::{Color, TextureId, Vec2, vfs};
+use spark_core::{Body2d, BodyKind, ColliderPart2d, Color, Shape2d, TextureId, Vec2, vfs};
 
 use crate::convert::*;
 
 /// Most tiles of a map.
 const MAX_TILES: usize = 4_000_000;
+/// Compound geometry of one static body. Maps above this can bake layers into separate bodies.
+const MAX_COLLISION_PARTS: usize = 32_768;
 /// Half-tile steps of one `tilemap:move` (a move of 5000 tiles).
 const MAX_MOVE_STEPS: f32 = 10_000.0;
 /// Steps times tiles under the box of one `tilemap:move`.
@@ -219,6 +221,73 @@ impl Tiles {
         !self.solid.is_empty() && (0..self.layers.len()).any(|l| self.solid.contains(&self.get(l, c, r)))
     }
 
+    /// Merge horizontal runs of solid cells, then join identical runs in adjacent rows. Graphics flips,
+    /// parallax and tileset artwork offsets never affect the grid. Layer/group offsets do.
+    fn collider_parts(&self, layers: impl Iterator<Item = usize>, scale: f32) -> Result<Vec<ColliderPart2d>, String> {
+        let mut parts = Vec::new();
+        for l in layers {
+            let offset = self.layer_meta.get(l).copied().unwrap_or_default().offset;
+            let solid = |id| self.solid.contains(&(id & TILE_ID_MASK));
+            let cells: Vec<(i64, i64)> = if let Some(Some(sparse)) = self.sparse.get(l) {
+                let mut cells: Vec<_> = sparse.iter().filter_map(|(&(x, y), &id)| solid(id).then_some((y, x))).collect();
+                cells.sort_unstable();
+                cells
+            } else {
+                self.layers[l]
+                    .1
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &id)| solid(id))
+                    .map(|(i, _)| ((i / self.columns) as i64, (i % self.columns) as i64))
+                    .collect()
+            };
+            let mut emit = |(x0, x1): (i64, i64), (y0, y1): (i64, i64)| -> Result<(), String> {
+                let center = |a: i64, b: i64, tile: f32, offset: f32| {
+                    ((a as f64 * 0.5 + b as f64 * 0.5) * f64::from(tile) + f64::from(offset)) * f64::from(scale)
+                };
+                let size =
+                    self.tile * scale * Vec2::new((i128::from(x1) - i128::from(x0)) as f32, (i128::from(y1) - i128::from(y0)) as f32);
+                let position = Vec2::new(center(x0, x1, self.tile.x, offset.x) as f32, center(y0, y1, self.tile.y, offset.y) as f32);
+                let shape = Shape2d::Box { size };
+                let (min, max) = (position - size * 0.5, position + size * 0.5);
+                if !shape.is_valid() || !min.is_finite() || !max.is_finite() || !max.cmpgt(min).all() {
+                    return Err("tile collision rectangles cannot be represented at this scale and offset".into());
+                }
+                if parts.len() == MAX_COLLISION_PARTS {
+                    return Err(format!("over {MAX_COLLISION_PARTS} tile collision rectangles; bake smaller maps or separate layers"));
+                }
+                parts.push(ColliderPart2d { shape, position, rotation: 0.0 });
+                Ok(())
+            };
+            let mut active = BTreeMap::<(i64, i64), (i64, i64)>::new();
+            for row in cells.chunk_by(|a, b| a.0 == b.0) {
+                let y = row[0].0;
+                let y1 = y.checked_add(1).ok_or("row is too large")?;
+                let mut next = BTreeMap::new();
+                for run in row.chunk_by(|a, b| a.1.checked_add(1) == Some(b.1)) {
+                    let key = (run[0].1, run[run.len() - 1].1.checked_add(1).ok_or("column is too large")?);
+                    let mut start = y;
+                    if let Some(old) = active.remove(&key) {
+                        if old.1 == y {
+                            start = old.0
+                        } else {
+                            emit(key, old)?;
+                        }
+                    }
+                    next.insert(key, (start, y1));
+                }
+                for (x, ys) in active {
+                    emit(x, ys)?;
+                }
+                active = next;
+            }
+            for (x, ys) in active {
+                emit(x, ys)?;
+            }
+        }
+        Ok(parts)
+    }
+
     /// A solid tile touches the open box.
     fn blocked(&self, min: Vec2, max: Vec2) -> bool {
         (0..self.layers.len()).any(|layer| {
@@ -333,7 +402,7 @@ impl Tiles {
                 return Err("the tile set is a file of its own: embed it in the map (Tiled: Map > Embed Tilesets)".into());
             }
             let gid = u32::try_from(num(set, "firstgid")?).map_err(|_| "firstgid is too large")?;
-            if gid < first || gid > TILE_ID_MASK || sets.last().is_some_and(|previous: &TileSet| gid - first + 1 <= previous.first) {
+            if gid < first || gid > TILE_ID_MASK || sets.last().is_some_and(|previous: &TileSet| gid - first < previous.first) {
                 return Err("tilesets must have increasing firstgid values".into());
             }
             let start = gid - first + 1;
@@ -545,6 +614,39 @@ impl UserData for LuaTilemap {
                 t.tiles.solid.remove(&tile);
             }
             Ok(())
+        });
+        m.add_method("collide2d", |lua, t, (target, options): (Value, Option<Table>)| {
+            let what = "tilemap:collide2d";
+            let obj = crate::types::to_parent(&target, what)?.ok_or_else(|| rt(format!("{what}: expected an object")))?;
+            let mut body = Body2d::new(BodyKind::Static);
+            let (mut scale, mut only_layer) = (1.0, None);
+            for pair in options.iter().flat_map(|t| t.pairs::<String, Value>()) {
+                let (key, v) = pair?;
+                let at = format!("{what}: {key}");
+                match key.as_str() {
+                    "scale" => scale = positive(to_num(&v, &at)?, &at)?,
+                    "layer" => only_layer = Some(to_str(&v, &at)?),
+                    "collision_layer" => body.layer = to_str(&v, &at)?,
+                    "sensor" => body.sensor = to_bool(&v, &at)?,
+                    "friction" => body.friction = non_negative(to_num(&v, &at)?, &at)?,
+                    _ => return Err(rt(format!("{what}: unknown key '{key}' (allowed: scale, layer, collision_layer, sensor, friction)"))),
+                }
+            }
+            let range = if let Some(name) = only_layer {
+                let i = layer_index(&t.tiles, Some(name), what)?;
+                i..i + 1
+            } else {
+                0..t.tiles.layers.len()
+            };
+            with(lua, |w| {
+                if w.scene.get(obj).ok_or_else(dead)?.body.is_some() {
+                    return Err(rt(format!("{what}: remove the 3D body before baking a tile map")));
+                }
+                body.colliders = crate::untimed(|| t.tiles.collider_parts(range, scale)).map_err(|e| rt(format!("{what}: {e}")))?;
+                let count = body.colliders.len();
+                crate::physics2d::place_body(w, obj, (count != 0).then_some(body), what)?;
+                Ok(count)
+            })
         });
         // `variants[mask]` maps an eight-neighbour mask to an atlas tile. The
         // changed cell and its neighbours are recomputed from one snapshot.

@@ -262,7 +262,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     let had_error_log = error_log.exists();
     let mut game = ScriptGame::new(main.clone()).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(seed));
     let mut world = World::new();
-    world.physics.set_backend(Box::new(engine::physics::RapierBackend::new()));
+    engine::physics::install(&mut world);
     game.start(&mut world);
     while report.frames < frames && game.error().is_none() && !world.quit_requested() {
         run_frame(&mut game, &mut world, 1.0 / 60.0);

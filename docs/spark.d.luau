@@ -133,6 +133,84 @@ type BodySpec = {
     angular_velocity: vector?,
 }
 
+type ColliderPart2d = {
+    -- Default "box".
+    shape: ("box" | "circle" | "capsule")?,
+    -- Full width and height.
+    -- At least 0.0001. Default vec2(1, 1).
+    -- Used by "box".
+    size: vector?,
+    -- At least 0.0001. Default 0.5.
+    -- Used by "circle", "capsule".
+    radius: number?,
+    -- Total height including the caps (at least the diameter).
+    -- At least 0.0001. Default 2.
+    -- Used by "capsule".
+    height: number?,
+    -- Offset in the body's rigid frame.
+    -- Default vec2(0, 0).
+    position: vector?,
+    -- Turn from the body axes, in radians.
+    rotation: number?,
+}
+
+type Body2dSpec = {
+    -- Static, kinematic or dynamic body.
+    -- Default "dynamic".
+    type: BodyType?,
+    -- Shape used when no compound collider parts are present.
+    -- Default "box".
+    shape: ("box" | "circle" | "capsule")?,
+    -- Full width and height.
+    -- At least 0.0001. Default vec2(1, 1).
+    -- Used by "box".
+    size: vector?,
+    -- At least 0.0001. Default 0.5.
+    -- Used by "circle", "capsule".
+    radius: number?,
+    -- Total height including the caps (at least the diameter).
+    -- At least 0.0001. Default 2.
+    -- Used by "capsule".
+    height: number?,
+    -- If nonempty, replaces `shape`. Parts share the body's sensor, mass, layer and material.
+    colliders: { ColliderPart2d }?,
+    -- Total mass in kg, or density 1 across the collider if absent.
+    -- Greater than 0.
+    mass: number?,
+    -- Friction coefficient shared by the collider parts.
+    -- At least 0. Default 0.5.
+    friction: number?,
+    -- Restitution coefficient between zero and one.
+    -- Range 0 to 1. Default 0.
+    bounciness: number?,
+    -- Collision layer name.
+    layer: string?,
+    -- Reports overlaps without applying contact forces.
+    -- Default false.
+    sensor: boolean?,
+    -- Prevents rotation around the Z axis.
+    -- Default false.
+    lock_rotation: boolean?,
+    -- Multiplier applied to the 2D world's gravity.
+    -- Default 1.
+    gravity_scale: number?,
+    -- Rate at which linear movement slows down.
+    -- At least 0. Default 0.
+    damping: number?,
+    -- Rate at which angular movement slows down.
+    -- At least 0. Default 0.05.
+    angular_damping: number?,
+    -- Enables continuous collision detection for fast bodies.
+    -- Default false.
+    ccd: boolean?,
+    -- Current linear velocity in world XY coordinates.
+    -- Default vec2(0, 0).
+    velocity: vector?,
+    -- Current angular velocity around Z.
+    -- Unit: rad/s. Default 0.
+    angular_velocity: number?,
+}
+
 type LightSpec = {
     -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
     -- Default "point".
@@ -217,6 +295,8 @@ type SpawnProps = {
     parent: Object?,
     -- Adds a rigid body: a type name, `true` (dynamic) or a spec table.
     body: (BodyType | boolean | BodySpec)?,
+    -- Adds an XY rigid body. Cannot be used together with `body`.
+    body2d: (BodyType | true | Body2dSpec)?,
     -- Adds a point or spot light.
     light: LightSpec?,
     -- Custom surface shader.
@@ -242,10 +322,23 @@ type CollisionInfo = { speed: number, sensor: boolean }
 -- What a physics query looks at: `layers` = only these, `sensors` = sensors too.
 type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean? }
 type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }
+type ShapeQueryOptions2d = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: number? }
+type QueryShape2d = number | vector | { shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number? }
 -- A sphere radius, a box size or a shape with its keys.
 type QueryShape = number | vector | { shape: string, size: vector?, radius: number?, height: number? }
 type JointOptions = {
     type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?,
+    anchor: (vector | Object)?,
+    axis: vector?,
+    limits: { number }?,
+    motor: { speed: number, force: number? }?,
+    length: number?,
+    stiffness: number?,
+    damping: number?,
+    collide: boolean?,
+}
+type JointOptions2d = {
+    type: ("fixed" | "hinge" | "slider" | "rope" | "spring")?,
     anchor: (vector | Object)?,
     axis: vector?,
     limits: { number }?,
@@ -277,6 +370,8 @@ type TextOptions = {
 type SoundOptions = {
     -- quieter behind walls (physics bodies); for sounds with `at`
     occlusion: boolean?,
+    -- analytic binaural spatialization for headphone playback (requires `at`)
+    hrtf: boolean?,
     volume: number?,
     pitch: number?,
     pan: number?,
@@ -363,6 +458,7 @@ declare extern type Model with
     animations: { string }
     size: vector
     function duration(self, clip: string): number
+    function retarget(self, source: Model, clip: string, name: string, opts: { map: { [string]: string }?, scale: number? }?): ()
     -- drops the model with its meshes and textures (a level is left); an error while objects of the scene use it
     function free(self): ()
 end
@@ -394,6 +490,8 @@ declare extern type Tilemap with
     function cell(self, x: number, y: number): (number, number)
     function solid(self, column: number, row: number): boolean
     function set_solid(self, tile: number, on: boolean): ()
+    -- Replace the object's static XY body with merged solid cells. Returns the number of rectangles.
+    function collide2d(self, object: Object, opts: { scale: number?, layer: string?, collision_layer: string?, sensor: boolean?, friction: number? }?): number
     -- Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
     function autotile(self, column: number, row: number, connected: { number }, variants: { [number]: number }, layer: string?): number
     function move(self, x: number, y: number, w: number, h: number, dx: number, dy: number): (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
@@ -425,7 +523,26 @@ declare extern type Tween with
     function cancel(self): ()
 end
 
+declare extern type Timeline with
+    active: boolean
+    finished: boolean
+    paused: boolean
+    time: number
+    duration: number
+    function pause(self): ()
+    function resume(self): ()
+    function cancel(self): boolean
+end
+
+type TimelineCue = { at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }
+
 declare extern type Joint with
+    alive: boolean
+    function remove(self): boolean
+    function set_motor(self, speed: number?, force: number?): ()
+end
+
+declare extern type Joint2d with
     alive: boolean
     function remove(self): boolean
     function set_motor(self, speed: number?, force: number?): ()
@@ -440,12 +557,24 @@ declare extern type Sound with
     function set_position(self, at: vector | Object): ()
 end
 
+declare extern type Playlist with
+    index: number
+    playing: boolean
+    paused: boolean
+    function play(self): ()
+    function stop(self, fade: number?): ()
+    function pause(self, fade: number?): ()
+    function resume(self, fade: number?): ()
+    function next(self): ()
+    function destroy(self, fade: number?): ()
+end
+
 declare extern type Bus with
     name: string
     volume: number
     paused: boolean
-    -- lowpass in Hz (false = off), reverb 0..1, room 0..1
-    function effects(self, effects: { lowpass: (number | boolean)?, reverb: number?, room: number? }, fade: number?): ()
+    -- Frequencies are Hz, gains and compressor threshold are dB, attack/release are seconds.
+    function effects(self, effects: { lowpass: (number | boolean)?, reverb: number?, room: number?, compressor_threshold: number?, compressor_ratio: number?, compressor_attack: number?, compressor_release: number?, compressor_makeup: number?, eq_low: number?, eq_mid: number?, eq_high: number?, eq_low_frequency: number?, eq_mid_frequency: number?, eq_high_frequency: number?, eq_mid_q: number?, delay_time: number?, delay_feedback: number?, delay_mix: number? }, fade: number?): ()
     function set_volume(self, volume: number, fade: number?): ()
     function pause(self, fade: number?): ()
     function resume(self, fade: number?): ()
@@ -476,7 +605,7 @@ declare extern type LightRef with
     -- @generated components end
 end
 
-type AnimStates = { [string]: string | { clip: string?, blend: any?, speed: number?, loop: boolean? } }
+type AnimStates = { [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }
 type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }
 type AnimSpec = { initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }
 type IkSpec = {
@@ -636,6 +765,9 @@ declare extern type Object with
 
     -- animation (glTF models)
     function play(self, clip: string, opts: PlayOptions?): ()
+    function play_layer(self, name: string, clip: string, opts: { speed: number?, loop: boolean?, weight: number?, additive: boolean?, mask: { string }? }?): ()
+    function stop_layer(self, name: string): boolean
+    function morph_weights(self, node: string, weights: { number }?): { number }
     function stop(self, fade: number?): ()
     function is_playing(self, clip: string?): boolean
     function animation(self): string?
@@ -650,6 +782,8 @@ declare extern type Object with
     function root_motion_delta(self): vector
     function ik(self, name: string, spec: IkSpec?): ()
     function animations(self): { string }
+    -- Events are delivered to obj:on("animation_event", fn) after animation advances.
+    function animation_events(self, clip: string, markers: { { time: number, name: string } }): ()
 
     -- physics
     function add_body(self, spec: (BodyType | boolean | BodySpec)?): ()
@@ -659,6 +793,20 @@ declare extern type Object with
     function torque(self, v: vector): ()
     -- Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior.
     function move(self, delta: vector, opts: { up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?): (vector, boolean)
+
+    -- Reads the XY body type or nil. Assign a spec to replace it, false/nil to remove it.
+    body2d: (BodyType | boolean | Body2dSpec)?
+    -- World XY velocity; only dynamic bodies accept writes.
+    velocity2d: vector?
+    angular_velocity2d: number?
+    function add_body2d(self, spec: (BodyType | true | Body2dSpec)?): ()
+    function remove_body2d(self): ()
+    function impulse2d(self, v: vector): ()
+    function force2d(self, v: vector): ()
+    -- Angular impulse about Z.
+    function torque2d(self, impulse: number): ()
+    -- Moves a solid kinematic XY body and returns the actual world delta and grounded state. Call in fixed_update.
+    function move2d(self, delta: vector, opts: { up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?): (vector, boolean)
 end
 
 declare extern type Camera with
@@ -850,6 +998,7 @@ declare function emit_later(name: string, ...: any): ()
 declare function off(listener: Listener | string): ()
 
 declare function tween(target: any, goals: { [string]: any }, seconds: number, ease: (Ease | TweenOptions)?): Tween
+declare function timeline(cues: { TimelineCue }): Timeline
 
 -- ===================================================================== physics
 
@@ -865,10 +1014,23 @@ declare physics: {
 declare function raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?): Hit?
 declare function pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?): Hit?
 
+-- Independent XY solver with +Y down by default. Returned vectors have Z = 0.
+declare physics2d: {
+    gravity: vector,
+    enabled: boolean,
+    layers_collide: (a: string, b: string, collide: boolean?) -> boolean,
+    raycast: (origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> Hit?,
+    raycast_all: (origin: vector | Object, dir: vector, max: number?, opts: QueryOptions?) -> { Hit },
+    overlap: (shape: QueryShape2d, position: vector | Object, opts: ShapeQueryOptions2d?) -> { Object },
+    sweep: (shape: QueryShape2d, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions2d?) -> Hit?,
+    joint: (a: Object, b: Object, opts: JointOptions2d?) -> Joint2d,
+}
+
 -- ===================================================================== sound
 
 declare sound: {
     play: (path: string, opts: SoundOptions?) -> Sound,
+    playlist: (tracks: { string }, opts: { volume: number?, pitch: number?, bus: (string | Bus)?, crossfade: number?, looped: boolean? }?) -> Playlist,
     bus: (name: string) -> Bus,
     volume: number,
     stop_all: (fade: number?) -> (),
@@ -887,6 +1049,7 @@ declare draw: {
         flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?, frames: { number }?, fps: number?,
         filter: ("nearest" | "linear")?,
     }?) -> (),
+    sprites: (entries: { { texture: Texture | string, x: number, y: number, depth: number?, opts: { [string]: any }? } }) -> (),
     text: (text: string | number, x: number, y: number, opts: TextOptions?) -> (number, number),
     measure: (text: string | number, opts: { size: number?, font: Font?, width: number? }?) -> (number, number),
     push: () -> (),
@@ -1103,15 +1266,28 @@ declare save: {
     path: () -> string?,
 }
 
+type NavMode = "grid" | "mesh"
+type NavArea = { name: string, min: vector, max: vector, cost: number? }
+type NavLink = { from: vector, to: vector, bidirectional: boolean?, cost: number? }
+
 -- Walkable places of the level (made from its physics bodies), paths and walking objects.
 declare nav: {
     bake: (opts: {
         min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
         ignore: Object?, layers: (string | { string })?,
     }) -> number,
-    path: (from: vector | Object, to: vector | Object) -> { vector }?,
-    nearest: (point: vector | Object, reach: number?) -> vector?,
-    go: (object: Object, target: vector | Object, opts: { speed: number?, radius: number?, stop: number?, turn: boolean? }?) -> boolean,
+    -- Bake merged polygons, clearance-tested portals and authored traversals. Does not overwrite the grid.
+    bake_mesh: (opts: {
+        min: vector?, max: vector?, cell: number?, radius: number?, height: number?, step: number?, slope: number?,
+        ignore: Object?, layers: (string | { string })?, areas: { NavArea }?, links: { NavLink }?,
+    }) -> number,
+    -- Inspect up to 4096 baked polygons by 1-based index, for debug drawing.
+    polygons: (first: number?, count: number?) -> { { vertices: { vector }, area: string } },
+    path: (from: vector | Object, to: vector | Object, mode: NavMode?) -> { vector }?,
+    nearest: (point: vector | Object, reach: number?, mode: NavMode?) -> vector?,
+    go: (object: Object, target: vector | Object, opts: { speed: number?, radius: number?, stop: number?, turn: boolean?, mode: NavMode? }?) -> boolean,
+    -- Remaining world-space waypoints of the object's trip; nil if it has no agent.
+    route: (object: Object) -> { vector }?,
     stop: (object: Object) -> boolean,
     arrived: (object: Object) -> boolean,
     walking: (object: Object) -> boolean,

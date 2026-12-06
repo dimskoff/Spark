@@ -28,6 +28,8 @@ pub struct ModelNode {
     pub mesh: Option<usize>,
     /// Index into [`ModelData::skins`].
     pub skin: Option<usize>,
+    /// Initial morph weights, shared by the primitives of this mesh node.
+    pub morph_weights: Vec<f32>,
 }
 
 /// Per-vertex bone influences of a skinned primitive (4 bones per vertex).
@@ -44,8 +46,17 @@ pub struct Primitive {
     pub mesh: MeshId,
     pub material: Material,
     pub skin: Option<SkinWeights>,
+    pub morph_targets: Vec<MorphTarget>,
     /// Generated detail meshes in increasing camera distance.
     pub lod: Vec<(f32, MeshId)>,
+}
+
+/// Per-vertex displacements for a glTF morph target. Empty arrays mean no displacement for that attribute.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct MorphTarget {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub tangents: Vec<[f32; 3]>,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -159,6 +170,50 @@ pub struct Clip {
     /// Seconds.
     pub duration: f32,
     pub channels: Vec<Channel>,
+    pub morph_channels: Vec<MorphChannel>,
+}
+
+/// Animation of all morph weights on a node, stored in glTF keyframe order.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct MorphChannel {
+    pub node: usize,
+    pub interpolation: Interpolation,
+    pub times: Vec<f32>,
+    pub values: Vec<f32>,
+    pub count: usize,
+}
+
+impl MorphChannel {
+    pub fn sample(&self, time: f32) -> Vec<f32> {
+        let count = self.count;
+        let cubic = self.interpolation == Interpolation::Cubic;
+        let value = |key: usize, component: usize, part: usize| {
+            self.values[(key * if cubic { 3 } else { 1 } + if cubic { part } else { 0 }) * count + component]
+        };
+        let n = self.times.len();
+        if n == 0 || count == 0 {
+            return Vec::new();
+        }
+        let i = self.times.partition_point(|&t| t <= time).saturating_sub(1).min(n - 1);
+        if i == n - 1 || time <= self.times[0] {
+            return (0..count).map(|c| value(i, c, 1)).collect();
+        }
+        let dt = (self.times[i + 1] - self.times[i]).max(1e-6);
+        let k = ((time - self.times[i]) / dt).clamp(0.0, 1.0);
+        (0..count)
+            .map(|c| match self.interpolation {
+                Interpolation::Step => value(i, c, 1),
+                Interpolation::Linear => value(i, c, 1) * (1.0 - k) + value(i + 1, c, 1) * k,
+                Interpolation::Cubic => {
+                    let (k2, k3) = (k * k, k * k * k);
+                    value(i, c, 1) * (2.0 * k3 - 3.0 * k2 + 1.0)
+                        + value(i, c, 2) * dt * (k3 - 2.0 * k2 + k)
+                        + value(i + 1, c, 1) * (-2.0 * k3 + 3.0 * k2)
+                        + value(i + 1, c, 0) * dt * (k3 - k2)
+                }
+            })
+            .collect()
+    }
 }
 
 /// A loaded model.
@@ -178,6 +233,112 @@ pub struct ModelData {
 }
 
 impl ModelData {
+    /// Builds a clip for this skeleton from another model. The mapping is source node name to target node name;
+    /// omitted names match exactly. Values are transferred relative to each node's bind pose.
+    pub fn retarget_clip(
+        &self,
+        source: &ModelData,
+        clip: &str,
+        name: &str,
+        mapping: &BTreeMap<String, String>,
+        translation_scale: f32,
+    ) -> Result<Clip, String> {
+        if name.is_empty() || self.clip(name).is_some() {
+            return Err(format!("animation name '{name}' is empty or already exists"));
+        }
+        if !translation_scale.is_finite() || translation_scale <= 0.0 {
+            return Err("translation scale must be finite and greater than zero".into());
+        }
+        for (from, to) in mapping {
+            if source.nodes.iter().filter(|node| &node.name == from).count() != 1 {
+                return Err(format!("mapped source node '{from}' is missing or ambiguous"));
+            }
+            if self.nodes.iter().filter(|node| &node.name == to).count() != 1 {
+                return Err(format!("mapped target node '{to}' is missing or ambiguous"));
+            }
+        }
+        let source_clip = source.clip(clip).and_then(|i| source.clips.get(i)).ok_or_else(|| format!("unknown animation '{clip}'"))?;
+        let mut out = Clip {
+            name: name.into(),
+            duration: source_clip.duration,
+            channels: Vec::with_capacity(source_clip.channels.len()),
+            morph_channels: Vec::new(),
+        };
+        let mut targets = BTreeMap::new();
+        for channel in &source_clip.channels {
+            let from = source.nodes.get(channel.node).ok_or("source animation refers to a missing node")?;
+            if source.nodes.iter().filter(|n| n.name == from.name).count() != 1 {
+                return Err(format!("source node name '{}' is ambiguous", from.name));
+            }
+            let target_name = mapping.get(&from.name).unwrap_or(&from.name);
+            let mut matching = self.nodes.iter().enumerate().filter(|(_, n)| &n.name == target_name);
+            let (index, to) = matching.next().ok_or_else(|| format!("target node '{target_name}' was not found"))?;
+            if matching.next().is_some() {
+                return Err(format!("target node name '{target_name}' is ambiguous"));
+            }
+            if let Some(previous) = targets.insert(index, channel.node)
+                && previous != channel.node
+            {
+                return Err(format!("multiple source nodes map to '{target_name}'"));
+            }
+            let mut converted = channel.clone();
+            converted.node = index;
+            let scale = if channel.property == Property::Scale {
+                if from.scale.abs().min_element() < 1e-8 {
+                    return Err(format!("source node '{}' has zero bind scale", from.name));
+                }
+                to.scale / from.scale
+            } else {
+                Vec3::ONE
+            };
+            let rotation = unit_quat(to.rotation) * unit_quat(from.rotation).inverse();
+            for (i, value) in converted.values.iter_mut().enumerate() {
+                let tangent = channel.interpolation == Interpolation::Cubic && i % 3 != 1;
+                *value = match channel.property {
+                    Property::Translation => {
+                        let v = if tangent {
+                            value.truncate() * translation_scale
+                        } else {
+                            to.translation + (value.truncate() - from.translation) * translation_scale
+                        };
+                        v.extend(0.0)
+                    }
+                    Property::Scale => (value.truncate() * scale).extend(0.0),
+                    Property::Rotation => {
+                        let q = rotation * Quat::from_vec4(*value);
+                        if tangent { q.into() } else { unit_quat(q).into() }
+                    }
+                };
+                if !value.is_finite() {
+                    return Err(format!("retargeted animation '{name}' contains a non-finite value"));
+                }
+            }
+            out.channels.push(converted);
+        }
+        for channel in &source_clip.morph_channels {
+            let from = source.nodes.get(channel.node).ok_or("source animation refers to a missing node")?;
+            let target_name = mapping.get(&from.name).unwrap_or(&from.name);
+            let mut matching = self.nodes.iter().enumerate().filter(|(_, n)| &n.name == target_name);
+            let (index, node) = matching.next().ok_or_else(|| format!("target node '{target_name}' was not found"))?;
+            if matching.next().is_some() || source.nodes.iter().filter(|n| n.name == from.name).count() != 1 {
+                return Err(format!("node name '{target_name}' is ambiguous"));
+            }
+            let count = node.mesh.and_then(|m| self.meshes.get(m)).and_then(|p| p.first()).map_or(0, |p| p.morph_targets.len());
+            if count != channel.count {
+                return Err(format!("target node '{target_name}' has {count} morph targets, expected {}", channel.count));
+            }
+            if let Some(previous) = targets.insert(index, channel.node)
+                && previous != channel.node
+            {
+                return Err(format!("multiple source nodes map to '{target_name}'"));
+            }
+            let mut converted = channel.clone();
+            converted.node = index;
+            out.morph_channels.push(converted);
+        }
+        Ok(out)
+    }
+
     pub fn mesh_ids(&self) -> impl Iterator<Item = MeshId> + '_ {
         self.meshes
             .iter()
@@ -370,7 +531,6 @@ impl ModelData {
                     }
                 };
                 unsupported("COLOR_0 (vertex colors)", r.read_colors(0).is_some());
-                unsupported("morph targets", p.morph_targets().len() > 0);
                 unsupported(
                     "a second UV set (TEXCOORD_1)",
                     [
@@ -437,8 +597,33 @@ impl ModelData {
                         Err(e) => log::warn!("{}: {e}", model.name),
                     }
                 }
+                let mut morph_targets = Vec::new();
+                for (source, (positions_delta, normals_delta, tangents_delta)) in p.morph_targets().zip(r.read_morph_targets()) {
+                    if (source.positions().is_some() && positions_delta.is_none())
+                        || (source.normals().is_some() && normals_delta.is_none())
+                        || (source.tangents().is_some() && tangents_delta.is_none())
+                    {
+                        return Err(err("morph target displacement could not be read".into()));
+                    }
+                    let target = MorphTarget {
+                        positions: positions_delta.map(Iterator::collect).unwrap_or_default(),
+                        normals: normals_delta.map(Iterator::collect).unwrap_or_default(),
+                        tangents: tangents_delta.map(Iterator::collect).unwrap_or_default(),
+                    };
+                    for data in [&target.positions, &target.normals, &target.tangents] {
+                        if (!data.is_empty() && data.len() != positions.len()) || data.iter().flatten().any(|v| !v.is_finite()) {
+                            return Err(err("morph target has invalid displacement data".into()));
+                        }
+                    }
+                    morph_targets.push(target);
+                }
                 let mesh_id = assets.add_mesh(MeshData::new(vertices, indices));
-                prims.push(Primitive { mesh: mesh_id, material, skin, lod: Vec::new() });
+                prims.push(Primitive { mesh: mesh_id, material, skin, morph_targets, lod: Vec::new() });
+            }
+            if let Some(first) = prims.first()
+                && prims.iter().any(|primitive| primitive.morph_targets.len() != first.morph_targets.len())
+            {
+                return Err(err("mesh primitives have different morph target counts".into()));
             }
             model.meshes.push(prims);
         }
@@ -455,9 +640,17 @@ impl ModelData {
                 scale: Vec3::from_array(s),
                 mesh: node.mesh().map(|m| m.index()),
                 skin: node.skin().map(|s| s.index()),
+                morph_weights: node.weights().or_else(|| node.mesh().and_then(|mesh| mesh.weights())).unwrap_or(&[]).to_vec(),
             });
         }
         for i in 0..model.nodes.len() {
+            let node = &model.nodes[i];
+            let count = node.mesh.and_then(|m| model.meshes.get(m)).and_then(|parts| parts.first()).map_or(0, |p| p.morph_targets.len());
+            if (!node.morph_weights.is_empty() && node.morph_weights.len() != count)
+                || node.morph_weights.iter().any(|weight| !weight.is_finite())
+            {
+                return Err(err(format!("node '{}' has invalid morph weights", node.name)));
+            }
             for c in model.nodes[i].children.clone() {
                 if let Some(n) = model.nodes.get_mut(c) {
                     n.parent = Some(i);
@@ -485,18 +678,13 @@ impl ModelData {
                 name: anim.name().map(str::to_owned).unwrap_or_else(|| format!("animation{ai}")),
                 duration: 0.0,
                 channels: Vec::new(),
+                morph_channels: Vec::new(),
             };
             for ch in anim.channels() {
                 checkpoint()?;
                 let r = ch.reader(get);
                 let (Some(inputs), Some(outputs)) = (r.read_inputs(), r.read_outputs()) else { continue };
                 use gltf::animation::util::ReadOutputs;
-                let (property, values): (Property, Vec<Vec4>) = match outputs {
-                    ReadOutputs::Translations(v) => (Property::Translation, v.map(|p| Vec3::from_array(p).extend(0.0)).collect()),
-                    ReadOutputs::Scales(v) => (Property::Scale, v.map(|p| Vec3::from_array(p).extend(0.0)).collect()),
-                    ReadOutputs::Rotations(v) => (Property::Rotation, v.into_f32().map(Vec4::from_array).collect()),
-                    ReadOutputs::MorphTargetWeights(_) => continue,
-                };
                 let interpolation = match ch.sampler().interpolation() {
                     gltf::animation::Interpolation::Step => Interpolation::Step,
                     gltf::animation::Interpolation::Linear => Interpolation::Linear,
@@ -504,11 +692,38 @@ impl ModelData {
                 };
                 let times: Vec<f32> = inputs.collect();
                 let need = if interpolation == Interpolation::Cubic { times.len() * 3 } else { times.len() };
+                let node = ch.target().node().index();
+                if let ReadOutputs::MorphTargetWeights(weights) = outputs {
+                    let count = model.nodes[node]
+                        .mesh
+                        .and_then(|m| model.meshes.get(m))
+                        .and_then(|p| p.first())
+                        .map_or(0, |p| p.morph_targets.len());
+                    let values: Vec<f32> = weights.into_f32().collect();
+                    if times.is_empty()
+                        || times.iter().any(|v| !v.is_finite() || *v < 0.0)
+                        || times.windows(2).any(|pair| pair[0] >= pair[1])
+                        || count == 0
+                        || values.len() != need.saturating_mul(count)
+                        || values.iter().any(|v| !v.is_finite())
+                    {
+                        return Err(err("animation has invalid morph weights".into()));
+                    }
+                    clip.duration = clip.duration.max(*times.last().unwrap_or(&0.0));
+                    clip.morph_channels.push(MorphChannel { node, interpolation, times, values, count });
+                    continue;
+                }
+                let (property, values): (Property, Vec<Vec4>) = match outputs {
+                    ReadOutputs::Translations(v) => (Property::Translation, v.map(|p| Vec3::from_array(p).extend(0.0)).collect()),
+                    ReadOutputs::Scales(v) => (Property::Scale, v.map(|p| Vec3::from_array(p).extend(0.0)).collect()),
+                    ReadOutputs::Rotations(v) => (Property::Rotation, v.into_f32().map(Vec4::from_array).collect()),
+                    ReadOutputs::MorphTargetWeights(_) => unreachable!(),
+                };
                 if times.is_empty() || values.len() < need {
                     continue;
                 }
                 clip.duration = clip.duration.max(*times.last().unwrap_or(&0.0));
-                clip.channels.push(Channel { node: ch.target().node().index(), property, interpolation, times, values });
+                clip.channels.push(Channel { node, property, interpolation, times, values });
             }
             model.clips.push(clip);
         }
@@ -698,6 +913,7 @@ mod tests {
             scale: Vec3::ONE,
             mesh: None,
             skin: None,
+            morph_weights: Vec::new(),
         }
     }
 
@@ -750,5 +966,49 @@ mod tests {
         assert_eq!(ch.sample(1.5).y, 2.0);
         assert_eq!(ch.sample(9.0).y, 4.0);
         assert_eq!(ch.sample(-1.0).x, 0.0);
+    }
+
+    #[test]
+    fn retarget_transforms_bind_pose_and_cubic_tangents() {
+        let mut from = node("arm", None);
+        from.translation = Vec3::new(1.0, 2.0, 3.0);
+        from.rotation = Quat::from_rotation_y(0.5);
+        let mut to = node("limb", None);
+        to.translation = Vec3::new(4.0, 5.0, 6.0);
+        to.rotation = Quat::from_rotation_x(0.2);
+        let source = ModelData {
+            nodes: vec![from.clone()],
+            clips: vec![Clip {
+                name: "move".into(),
+                duration: 1.0,
+                morph_channels: Vec::new(),
+                channels: vec![
+                    Channel {
+                        node: 0,
+                        property: Property::Translation,
+                        interpolation: Interpolation::Cubic,
+                        times: vec![0.0],
+                        values: vec![Vec4::X, from.translation.extend(0.0), Vec4::Y],
+                    },
+                    Channel {
+                        node: 0,
+                        property: Property::Rotation,
+                        interpolation: Interpolation::Linear,
+                        times: vec![0.0],
+                        values: vec![from.rotation.into()],
+                    },
+                ],
+            }],
+            ..Default::default()
+        };
+        let target = ModelData { nodes: vec![to.clone()], ..Default::default() };
+        let mapping = BTreeMap::from([("arm".into(), "limb".into())]);
+        let clip = target.retarget_clip(&source, "move", "copy", &mapping, 2.0).unwrap();
+        assert_eq!(clip.channels[0].values[0], Vec4::X * 2.0);
+        assert_eq!(clip.channels[0].values[1], to.translation.extend(0.0));
+        assert_eq!(clip.channels[0].values[2], Vec4::Y * 2.0);
+        assert!(Quat::from_vec4(clip.channels[1].values[0]).dot(to.rotation).abs() > 0.99999);
+        assert!(target.retarget_clip(&source, "move", "copy", &BTreeMap::new(), 1.0).is_err());
+        assert!(target.retarget_clip(&source, "move", "copy", &mapping, 0.0).is_err());
     }
 }

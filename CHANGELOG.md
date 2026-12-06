@@ -7,8 +7,18 @@ read the entries below for your old version and the new one, fix the code, then 
 ## Unreleased
 
 ### Correctness
+- The model preview can scrub an animation to a chosen time and pauses while it is being scrubbed.
+- Animation state machines support two-parameter blend spaces for directional movement.
+- Add per-instance glTF morph targets and animated weights, including on skinned meshes, and retarget clips between models relative to their bind poses.
+- Add an optional analytic binaural spatial effect for positioned sounds, with listener-relative direction and head shadow.
+- Add `timeline` for synchronized property tracks and events, with pause, resume and cancellation.
+- Add named animation layers with node masks, additive blending and clip event markers.
+- Add `draw.sprites` to draw 2D sprites in stable depth order.
 - Tiled JSON maps load by path or stable ID and support external tilesets, multiple atlases, tile rotations and flips, nested tile groups, parallax and sparse infinite chunks. Asset moves update Tiled references. Added rule-based autotiling and a pixel-snapped 2D camera.
+- Mixer buses support a configurable compressor, three-band equalizer and adjustable feedback delay. Music playlists advance and crossfade based on actual playback position.
 - 3D bodies can have multiple collider parts in one rigid body, with queries, contacts and joints at body level. Kinematic character movement accepts per-call step, slope, snap, up-direction and sliding options and sees new bodies before the first step.
+- Added independent XY physics with compound bodies, layers, collision events, queries, joints and a kinematic character controller.
+- Animation clips can have per-instance named time markers delivered to object event listeners, including loop wraps and reverse playback.
 - The scene editor reloads nested prefabs without reopening the document. Surviving nodes keep their IDs, old runtime handles are rejected, and undo and redo use the new prefab baseline.
 - The scene editor reloads textures, cubemaps, shaders and compatible models without reopening the document. An invalid update leaves the previous asset in use.
 - A failed scene reload or switch keeps the unsaved document and its recovery draft. Save conflicts compare bytes, including invalid UTF-8.

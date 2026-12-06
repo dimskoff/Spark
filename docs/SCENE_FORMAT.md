@@ -67,7 +67,7 @@ does not break anything that points at it.
 
 ## Components
 
-A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`,
+A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
 `[node.light]`, `[node.camera]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
@@ -106,6 +106,19 @@ colliders = [
 
 Parts without a `shape` are unit boxes. `friction`, `bounciness`, `sensor`, `layer` and `mass` belong to the body, not
 individual parts. See the [Luau guide](SPARK_API.md#compound-colliders) for the matching script API.
+
+### Planar bodies
+
+`[node.body2d]` replaces `[node.body]` on an XY object; the two cannot be present on the same node. Sizes and
+offsets have two components, and a part's rotation is one angle in degrees. Shape types are `box`, `circle`, and
+`capsule`. They do not inherit visual scale. See [2D physics](SPARK_API.md#2d-physics-physics2d).
+
+```toml
+[node.body2d]
+kind = "static"
+layer = "terrain"
+shape = { type = "box", size = [160, 24] }
+```
 
 ### Meshes
 

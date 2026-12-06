@@ -7,6 +7,7 @@ use crate::input::Input;
 use crate::material::Material;
 use crate::mesh::MeshData;
 use crate::physics::Physics;
+use crate::physics2d::Physics2d;
 use crate::render::RenderSettings;
 use crate::scene::{Object, ObjectId, Scene};
 use crate::time::Time;
@@ -69,6 +70,7 @@ pub struct World {
     /// Resolution, texture sampling, custom shaders and post passes.
     pub render: RenderSettings,
     pub physics: Physics,
+    pub physics2d: Physics2d,
     pub audio: Audio,
     /// Immediate-mode 2D drawing, cleared every frame.
     pub canvas: Canvas,
@@ -76,6 +78,11 @@ pub struct World {
     pub branding: Branding,
     /// Spawned glTF models and their animations (see [`crate::animation`]).
     pub animator: Animator,
+    /// Renderer supports compute skinning. Headless simulations keep the CPU path.
+    pub gpu_skinning: bool,
+    /// Largest compute storage binding accepted by the active renderer, in bytes.
+    pub gpu_skinning_max_bytes: u64,
+    pub gpu_skinning_max_workgroups: u32,
     /// Particle emitters (see [`crate::particles`]).
     pub particles: crate::particles::Particles,
     /// Walkable grid and walking objects (see [`crate::nav`]).
@@ -231,19 +238,33 @@ impl World {
             num(g.z),
             bodies
         );
-        for (i, (frame, c)) in self.physics.recent.iter().enumerate() {
-            let _ = write!(
-                scene,
-                "{}{{\"frame\":{},\"a\":{},\"b\":{},\"started\":{},\"sensor\":{},\"speed\":{}}}",
-                if i > 0 { "," } else { "" },
-                frame,
-                who(c.a),
-                who(c.b),
-                c.started,
-                c.sensor,
-                num(c.speed)
-            );
-        }
+        let collisions = |scene: &mut String, recent: &std::collections::VecDeque<(u64, crate::Collision)>| {
+            for (i, (frame, c)) in recent.iter().enumerate() {
+                let _ = write!(
+                    scene,
+                    "{}{{\"frame\":{},\"a\":{},\"b\":{},\"started\":{},\"sensor\":{},\"speed\":{}}}",
+                    if i > 0 { "," } else { "" },
+                    frame,
+                    who(c.a),
+                    who(c.b),
+                    c.started,
+                    c.sensor,
+                    num(c.speed)
+                );
+            }
+        };
+        collisions(&mut scene, &self.physics.recent);
+        let p = &self.physics2d;
+        let bodies = self.scene.objects().filter(|(_, o)| o.body2d.is_some()).count();
+        let _ = write!(
+            scene,
+            "]}},\"physics2d\":{{\"enabled\":{},\"gravity\":[{},{}],\"bodies\":{},\"recent_collisions\":[",
+            p.enabled,
+            num(p.gravity.x),
+            num(p.gravity.y),
+            bodies
+        );
+        collisions(&mut scene, &p.recent);
         let a = &self.assets;
         let _ = write!(
             scene,
@@ -302,6 +323,9 @@ impl World {
         self.physics.clear();
         self.physics.gravity = Physics::default().gravity;
         self.physics.enabled = true;
+        self.physics2d.clear();
+        self.physics2d.gravity = Physics2d::default().gravity;
+        self.physics2d.enabled = true;
         self.audio.stop_all(0.0);
         self.audio.reset_mixer();
         self.audio.clear_cache();

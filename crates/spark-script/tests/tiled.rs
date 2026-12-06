@@ -98,6 +98,7 @@ fn quad(v: &[Vertex2D], from: [f32; 2], to: [f32; 2]) {
 fn run(root: &Path) {
     let mut game = ScriptGame::new(root.join(MAIN)).hot_reload(false);
     let mut w = World::new();
+    spark_physics::install(&mut w);
     game.start(&mut w);
     assert_eq!(game.error(), None);
     w.canvas.set_output_size(161, 120);

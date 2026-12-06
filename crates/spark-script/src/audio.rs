@@ -1,13 +1,50 @@
 //! Sound for scripts: `sound.play(path, opts)`, handles, mixer buses, master volume.
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::{BusEffects, BusId, PlayParams, SoundId, SoundSource};
+use spark_core::{BusEffects, BusId, PlayParams, PlaylistId, SoundId, SoundSource};
 
 use crate::convert::*;
 
 /// Handle returned by `sound.play`.
 #[derive(Clone, Copy)]
 pub(crate) struct LuaSound(pub SoundId);
+
+#[derive(Clone, Copy)]
+struct LuaPlaylist(PlaylistId);
+
+impl UserData for LuaPlaylist {
+    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        f.add_field_method_get("index", |lua, this| {
+            with(lua, |w| w.audio.playlist_status(this.0).map(|(index, _)| index + 1).ok_or_else(|| rt("playlist no longer exists")))
+        });
+        f.add_field_method_get("playing", |lua, this| {
+            with(lua, |w| w.audio.playlist_status(this.0).map(|(_, playing)| playing).ok_or_else(|| rt("playlist no longer exists")))
+        });
+        f.add_field_method_get("paused", |lua, this| {
+            with(lua, |w| w.audio.playlist_paused(this.0).ok_or_else(|| rt("playlist no longer exists")))
+        });
+    }
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("stop", |lua, this, ONum(fade): ONum| {
+            with(lua, |w| if w.audio.stop_playlist(this.0, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+        });
+        m.add_method("play", |lua, this, ()| {
+            with(lua, |w| if w.audio.play_playlist(this.0) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+        });
+        m.add_method("next", |lua, this, ()| {
+            with(lua, |w| if w.audio.next_playlist_track(this.0) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+        });
+        m.add_method("pause", |lua, this, ONum(fade): ONum| {
+            with(lua, |w| if w.audio.pause_playlist(this.0, true, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+        });
+        m.add_method("resume", |lua, this, ONum(fade): ONum| {
+            with(lua, |w| if w.audio.pause_playlist(this.0, false, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+        });
+        m.add_method("destroy", |lua, this, ONum(fade): ONum| {
+            with(lua, |w| if w.audio.remove_playlist(this.0, fade_of(fade)?) { Ok(()) } else { Err(rt("playlist no longer exists")) })
+        });
+    }
+}
 
 impl UserData for LuaSound {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
@@ -88,7 +125,22 @@ impl UserData for LuaBus {
                     ("lowpass", v) => e.lowpass = positive(to_num(v, &what)?, &what)?,
                     ("reverb", v) => e.reverb = non_negative(to_num(v, &what)?, &what)?,
                     ("room", v) => e.room = non_negative(to_num(v, &what)?, &what)?,
-                    _ => return Err(rt(format!("unknown {what} (allowed: lowpass, reverb, room)"))),
+                    ("compressor_threshold", v) => e.compressor_threshold = to_num(v, &what)?,
+                    ("compressor_ratio", v) => e.compressor_ratio = positive(to_num(v, &what)?, &what)?,
+                    ("compressor_attack", v) => e.compressor_attack = positive(to_num(v, &what)?, &what)?,
+                    ("compressor_release", v) => e.compressor_release = positive(to_num(v, &what)?, &what)?,
+                    ("compressor_makeup", v) => e.compressor_makeup = to_num(v, &what)?,
+                    ("eq_low", v) => e.eq_low = to_num(v, &what)?,
+                    ("eq_mid", v) => e.eq_mid = to_num(v, &what)?,
+                    ("eq_high", v) => e.eq_high = to_num(v, &what)?,
+                    ("eq_low_frequency", v) => e.eq_low_frequency = positive(to_num(v, &what)?, &what)?,
+                    ("eq_mid_frequency", v) => e.eq_mid_frequency = positive(to_num(v, &what)?, &what)?,
+                    ("eq_high_frequency", v) => e.eq_high_frequency = positive(to_num(v, &what)?, &what)?,
+                    ("eq_mid_q", v) => e.eq_mid_q = positive(to_num(v, &what)?, &what)?,
+                    ("delay_time", v) => e.delay_time = positive(to_num(v, &what)?, &what)?,
+                    ("delay_feedback", v) => e.delay_feedback = non_negative(to_num(v, &what)?, &what)?,
+                    ("delay_mix", v) => e.delay_mix = non_negative(to_num(v, &what)?, &what)?,
+                    _ => return Err(rt(format!("unknown {what} (allowed: lowpass, reverb, room, compressor_threshold, compressor_ratio, compressor_attack, compressor_release, compressor_makeup, eq_low, eq_mid, eq_high, eq_low_frequency, eq_mid_frequency, eq_high_frequency, eq_mid_q, delay_time, delay_feedback, delay_mix)"))),
                 }
             }
             with(lua, |w| {
@@ -158,7 +210,7 @@ fn pan(v: f32, what: &str) -> LuaResult<f32> {
     if (-1.0..=1.0).contains(&v) { Ok(v) } else { Err(rt(format!("{what}: pan is -1 (left) .. 1 (right), got {v}"))) }
 }
 
-const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, occlusion, bus";
+const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, occlusion, bus, hrtf";
 
 fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
     match v {
@@ -189,15 +241,54 @@ fn params(lua: &Lua, opts: Option<Table>) -> LuaResult<(PlayParams, Spatial)> {
             "at" => s.at = Some(to_source(&v, &what)?),
             "range" => s.range = positive(to_num(&v, &what)?, &what)?,
             "occlusion" => s.occlusion = to_bool(&v, &what)?,
+            "hrtf" => p.hrtf = to_bool(&v, &what)?,
             "bus" => p.bus = Some(bus_of(lua, &v, &what)?),
             _ => return Err(rt(format!("unknown {what} (allowed: {PLAY_KEYS})"))),
         }
+    }
+    if p.hrtf && s.at.is_none() {
+        return Err(rt("sound.play: hrtf needs a positional source in 'at'"));
     }
     Ok((p, s))
 }
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let sound = lua.create_table()?;
+    sound.set(
+        "playlist",
+        lua.create_function(|lua, (tracks, opts): (Table, Option<Table>)| {
+            let paths = tracks.sequence_values::<String>().collect::<LuaResult<Vec<_>>>()?;
+            if paths.is_empty() || paths.len() > 4096 {
+                return Err(rt("sound.playlist: provide 1 to 4096 tracks"));
+            }
+            let mut p = PlayParams::default();
+            let mut crossfade = 0.0;
+            let mut repeat = false;
+            for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
+                let (key, value) = pair?;
+                let what = format!("sound.playlist option '{key}'");
+                match key.as_str() {
+                    "volume" => p.volume = non_negative(to_num(&value, &what)?, &what)?,
+                    "pitch" => p.pitch = positive(to_num(&value, &what)?, &what)?,
+                    "bus" => p.bus = Some(bus_of(lua, &value, &what)?),
+                    "crossfade" => crossfade = non_negative(to_num(&value, &what)?, &what)?.min(3600.0),
+                    "repeat" | "looped" => repeat = to_bool(&value, &what)?,
+                    _ => return Err(rt(format!("{what}: unknown option (allowed: volume, pitch, bus, crossfade, looped)"))),
+                }
+            }
+            with(lua, |w| {
+                let mut resolved = Vec::with_capacity(paths.len());
+                for path in &paths {
+                    let full = w.assets.resolve(path).map_err(|e| rt(format!("sound.playlist: {e}")))?;
+                    if !spark_core::vfs::is_file(&full) {
+                        return Err(rt(format!("sound.playlist: file not found: '{path}'")));
+                    }
+                    resolved.push(full);
+                }
+                w.audio.playlist(resolved, p, crossfade, repeat).map(LuaPlaylist).map_err(rt)
+            })
+        })?,
+    )?;
     sound.set(
         "play",
         lua.create_function(|lua, (path, opts): (String, Option<Table>)| {
@@ -248,7 +339,9 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "__index",
         lua.create_function(|lua, (_, k): (Table, String)| match k.as_str() {
             "volume" => with(lua, |w| Ok(Value::Number(w.audio.master_volume() as f64))),
-            _ => Err(rt(format!("sound.{k} does not exist (use sound.play, sound.bus, sound.stop_all, sound.volume, sound.enabled)"))),
+            _ => Err(rt(format!(
+                "sound.{k} does not exist (use sound.play, sound.playlist, sound.bus, sound.stop_all, sound.volume, sound.enabled)"
+            ))),
         })?,
     )?;
     meta.set(

@@ -34,6 +34,7 @@ mod net;
 mod object_scripts;
 mod particles;
 mod physics;
+mod physics2d;
 mod reflect_bind;
 mod replicate;
 mod runtime;
@@ -42,6 +43,7 @@ mod scene_api;
 mod shader;
 pub mod testing;
 mod tilemap;
+mod timeline;
 mod tween;
 mod types;
 mod ui_api;
@@ -839,6 +841,18 @@ impl Game for ScriptGame {
         self.run(world, |lua| {
             if objects {
                 object_scripts::sync(lua)?;
+            }
+            let events = convert::with(lua, |w| Ok(w.animator.take_events()))?;
+            for event in events {
+                if !convert::with(lua, |w| Ok(w.scene.contains(event.object)))? {
+                    continue;
+                }
+                let args = MultiValue::from_vec(vec![
+                    Value::String(lua.create_string(&event.name)?),
+                    Value::String(lua.create_string(&event.clip)?),
+                    Value::Number(f64::from(event.time)),
+                ]);
+                runtime::emit(lua, &runtime::object_event("animation_event", event.object), args)?;
             }
             call_global(lua, "late_update", dt)?;
             if objects {

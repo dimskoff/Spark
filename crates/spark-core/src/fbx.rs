@@ -782,6 +782,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
         scale: Vec3::splat(meters),
         mesh: None,
         skin: None,
+        morph_weights: Vec::new(),
     });
     model.roots.push(0);
 
@@ -816,6 +817,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
                 scale: Vec3::new(tf.s[0] as f32, tf.s[1] as f32, tf.s[2] as f32),
                 mesh: None,
                 skin: None,
+                morph_weights: Vec::new(),
             });
         }
     }
@@ -1232,7 +1234,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
                 );
             }
             let mesh: MeshId = assets.add_mesh(MeshData::new(g.vertices, g.indices));
-            prims.push(Primitive { mesh, material, skin, lod: Vec::new() });
+            prims.push(Primitive { mesh, material, skin, morph_targets: Vec::new(), lod: Vec::new() });
         }
         if prims.is_empty() {
             continue;
@@ -1254,7 +1256,8 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
         // "skeleton|walk" (Blender / Source exports prefix the armature name) -> "walk"
         let full = clean_name(stack.text(1).unwrap_or("take"));
         let short = full.rsplit('|').next().unwrap_or(&full).to_owned();
-        let mut clip = Clip { name: if short.is_empty() { full } else { short }, duration: 0.0, channels: Vec::new() };
+        let mut clip =
+            Clip { name: if short.is_empty() { full } else { short }, duration: 0.0, channels: Vec::new(), morph_channels: Vec::new() };
         let layers: Vec<i64> = children_of(stack_id, "AnimationLayer").iter().map(|c| c.src).collect();
         for layer in layers {
             for cn in children_of(layer, "AnimationCurveNode") {

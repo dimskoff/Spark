@@ -1,0 +1,7 @@
+test.step("the door opens after the camera begins moving")
+test.wait(0.5)
+test.expect(camera.position.z < 10 and camera.position.z > 6, "camera is moving")
+test.expect(find("door").y == 2, "door is closed")
+test.wait_until(function() return scene_done end, 4, "cut-scene finishes")
+test.expect(math.abs(find("door").y - 6) < 0.01, "door is open")
+test.expect(math.abs(camera.position.z - 6) < 0.01, "camera reached its final position")

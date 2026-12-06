@@ -33,11 +33,30 @@ struct Spatial {
     open: f32,
     fresh: bool,
     sent: (f32, f32),
+    hrtf: bool,
 }
 
 /// Handle to a playing sound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SoundId(pub u64);
+
+/// A managed sequence of music tracks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PlaylistId(pub u64);
+
+struct Playlist {
+    id: PlaylistId,
+    tracks: Vec<PathBuf>,
+    index: usize,
+    sound: Option<SoundId>,
+    outgoing: Vec<SoundId>,
+    params: PlayParams,
+    crossfade: f32,
+    repeat: bool,
+    playing: bool,
+    paused: bool,
+    failures: usize,
+}
 
 /// A mixer bus ("music", "sfx", "ui", ...): a group of sounds with its own volume, stop and pause.
 /// Created by name with [`Audio::bus`]. Sounds without a bus go straight to the master output.
@@ -58,11 +77,13 @@ pub struct PlayParams {
     pub looped: bool,
     /// Fade-in time in seconds.
     pub fade_in: f32,
+    /// Use analytic binaural spatialization for a positional sound.
+    pub hrtf: bool,
 }
 
 impl Default for PlayParams {
     fn default() -> Self {
-        Self { bus: None, volume: 1.0, pitch: 1.0, pan: 0.0, looped: false, fade_in: 0.0 }
+        Self { bus: None, volume: 1.0, pitch: 1.0, pan: 0.0, looped: false, fade_in: 0.0, hrtf: false }
     }
 }
 
@@ -78,6 +99,11 @@ pub enum AudioCommand {
         id: SoundId,
         fade: f32,
     },
+    Pause {
+        id: SoundId,
+        paused: bool,
+        fade: f32,
+    },
     SetVolume {
         id: SoundId,
         volume: f32,
@@ -91,6 +117,11 @@ pub enum AudioCommand {
     SetPan {
         id: SoundId,
         pan: f32,
+    },
+    /// Direction from the listener to the source in listener coordinates.
+    SetDirection {
+        id: SoundId,
+        direction: Vec3,
     },
     StopAll {
         fade: f32,
@@ -133,11 +164,48 @@ pub struct BusEffects {
     pub reverb: f32,
     /// Size of the room (0..1): how long the reverb rings.
     pub room: f32,
+    /// Compressor threshold in dB; ratio 1 disables compression.
+    pub compressor_threshold: f32,
+    pub compressor_ratio: f32,
+    pub compressor_attack: f32,
+    pub compressor_release: f32,
+    pub compressor_makeup: f32,
+    /// Low shelf, mid bell and high shelf gains in decibels.
+    pub eq_low: f32,
+    pub eq_mid: f32,
+    pub eq_high: f32,
+    pub eq_low_frequency: f32,
+    pub eq_mid_frequency: f32,
+    pub eq_high_frequency: f32,
+    pub eq_mid_q: f32,
+    /// Delay time in seconds, feedback and wet mix in 0..1.
+    pub delay_time: f32,
+    pub delay_feedback: f32,
+    pub delay_mix: f32,
 }
 
 impl Default for BusEffects {
     fn default() -> Self {
-        Self { lowpass: 20_000.0, reverb: 0.0, room: 0.8 }
+        Self {
+            lowpass: 20_000.0,
+            reverb: 0.0,
+            room: 0.8,
+            compressor_threshold: -12.0,
+            compressor_ratio: 1.0,
+            compressor_attack: 0.01,
+            compressor_release: 0.1,
+            compressor_makeup: 0.0,
+            eq_low: 0.0,
+            eq_mid: 0.0,
+            eq_high: 0.0,
+            eq_low_frequency: 200.0,
+            eq_mid_frequency: 1000.0,
+            eq_high_frequency: 5000.0,
+            eq_mid_q: 1.0,
+            delay_time: 0.5,
+            delay_feedback: 0.0,
+            delay_mix: 0.0,
+        }
     }
 }
 
@@ -157,6 +225,14 @@ pub trait AudioBackend: Send {
     fn apply(&mut self, commands: Vec<AudioCommand>);
     /// Is this sound still playing?
     fn is_playing(&self, id: SoundId) -> bool;
+    /// Includes sounds that are currently fading out.
+    fn is_active(&self, id: SoundId) -> bool {
+        self.is_playing(id)
+    }
+    /// Playback position and full duration in source seconds, when available.
+    fn progress(&self, _id: SoundId) -> Option<(f64, f64)> {
+        None
+    }
 }
 
 /// Audio queue + backend.
@@ -169,6 +245,8 @@ pub struct Audio {
     spatial: Vec<Spatial>,
     buses: Vec<BusState>,
     backend: Option<Box<dyn AudioBackend>>,
+    playlists: Vec<Playlist>,
+    next_playlist: u64,
 }
 
 impl std::fmt::Debug for Audio {
@@ -188,6 +266,174 @@ impl Audio {
 
     pub fn has_backend(&self) -> bool {
         self.backend.is_some()
+    }
+
+    /// Starts a playlist. Track paths are resolved before reaching this API.
+    pub fn playlist(&mut self, tracks: Vec<PathBuf>, mut params: PlayParams, crossfade: f32, repeat: bool) -> Result<PlaylistId, String> {
+        if tracks.is_empty() {
+            return Err("a playlist needs at least one track".into());
+        }
+        if !crossfade.is_finite() || crossfade < 0.0 {
+            return Err("playlist crossfade must be finite and non-negative".into());
+        }
+        params.looped = false;
+        self.next_playlist = self.next_playlist.checked_add(1).ok_or("playlist id space exhausted")?;
+        let id = PlaylistId(self.next_playlist);
+        let sound = self.backend.is_some().then(|| self.play(tracks[0].clone(), params));
+        self.playlists.push(Playlist {
+            id,
+            tracks,
+            index: 0,
+            sound,
+            outgoing: Vec::new(),
+            params,
+            crossfade,
+            repeat,
+            playing: true,
+            paused: false,
+            failures: 0,
+        });
+        Ok(id)
+    }
+
+    pub fn playlist_status(&self, id: PlaylistId) -> Option<(usize, bool)> {
+        self.playlists.iter().find(|p| p.id == id).map(|p| (p.index, p.playing))
+    }
+
+    pub fn playlist_paused(&self, id: PlaylistId) -> Option<bool> {
+        self.playlists.iter().find(|p| p.id == id).map(|p| p.paused)
+    }
+
+    pub fn pause_playlist(&mut self, id: PlaylistId, paused: bool, fade: f32) -> bool {
+        let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) else { return false };
+        p.paused = paused;
+        if let Some(id) = p.sound {
+            self.commands.push(AudioCommand::Pause { id, paused, fade });
+        }
+        for &id in &p.outgoing {
+            self.commands.push(AudioCommand::Pause { id, paused, fade });
+        }
+        true
+    }
+
+    pub fn stop_playlist(&mut self, id: PlaylistId, fade: f32) -> bool {
+        let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) else { return false };
+        p.playing = false;
+        p.paused = false;
+        let sound = p.sound.take();
+        let outgoing = std::mem::take(&mut p.outgoing);
+        if let Some(sound) = sound {
+            self.stop(sound, fade);
+        }
+        for sound in outgoing {
+            self.stop(sound, fade);
+        }
+        true
+    }
+
+    /// Restart the current track of a stopped playlist.
+    pub fn play_playlist(&mut self, id: PlaylistId) -> bool {
+        let Some(pos) = self.playlists.iter().position(|p| p.id == id) else { return false };
+        if self.playlists[pos].playing {
+            return true;
+        }
+        let mut p = self.playlists.remove(pos);
+        p.failures = 0;
+        p.playing = true;
+        p.paused = false;
+        p.sound = self.backend.is_some().then(|| self.play(p.tracks[p.index].clone(), p.params));
+        self.playlists.insert(pos, p);
+        true
+    }
+
+    pub fn remove_playlist(&mut self, id: PlaylistId, fade: f32) -> bool {
+        let Some(pos) = self.playlists.iter().position(|p| p.id == id) else { return false };
+        let p = self.playlists.remove(pos);
+        if let Some(sound) = p.sound {
+            self.stop(sound, fade);
+        }
+        for sound in p.outgoing {
+            self.stop(sound, fade);
+        }
+        true
+    }
+
+    pub fn next_playlist_track(&mut self, id: PlaylistId) -> bool {
+        let Some(pos) = self.playlists.iter().position(|p| p.id == id) else { return false };
+        let mut p = self.playlists.remove(pos);
+        self.advance_playlist(&mut p);
+        self.playlists.insert(pos, p);
+        true
+    }
+
+    fn advance_playlist(&mut self, playlist: &mut Playlist) {
+        let next = if playlist.index + 1 < playlist.tracks.len() {
+            Some(playlist.index + 1)
+        } else if playlist.repeat {
+            Some(0)
+        } else {
+            None
+        };
+        if let Some(sound) = playlist.sound.take() {
+            self.stop(sound, playlist.crossfade);
+            if playlist.crossfade > 0.0 {
+                playlist.outgoing.push(sound);
+            }
+        }
+        let Some(next) = next else {
+            playlist.playing = false;
+            return;
+        };
+        playlist.index = next;
+        let mut params = playlist.params;
+        params.fade_in = playlist.crossfade;
+        playlist.sound = self.backend.is_some().then(|| self.play(playlist.tracks[next].clone(), params));
+        playlist.playing = true;
+        playlist.paused = false;
+    }
+
+    fn update_playlists(&mut self) {
+        if self.backend.is_none() {
+            return;
+        }
+        let playlists = std::mem::take(&mut self.playlists);
+        for mut p in playlists {
+            p.outgoing.retain(|sound| {
+                self.commands.iter().any(|command| matches!(command, AudioCommand::Play { id, .. } if id == sound))
+                    || self.backend.as_ref().is_some_and(|b| b.is_active(*sound))
+            });
+            if p.playing && !p.paused && p.sound.is_none() {
+                p.sound = Some(self.play(p.tracks[p.index].clone(), p.params));
+            }
+            if p.playing
+                && !p.paused
+                && let Some(sound) = p.sound
+            {
+                let info = self.backend.as_ref().and_then(|b| b.progress(sound));
+                let playing = self.is_playing(sound);
+                if info.is_some() {
+                    p.failures = 0;
+                }
+                let has_next = p.repeat || p.index + 1 < p.tracks.len();
+                let transition = has_next
+                    && info.is_some_and(|(position, duration)| {
+                        let remaining = (duration - position).max(0.0) / f64::from(p.params.pitch.max(0.01));
+                        remaining <= f64::from(p.crossfade).min(duration * 0.5)
+                    });
+                if transition || !playing {
+                    if !playing && info.is_none() {
+                        p.failures += 1;
+                    }
+                    if p.failures >= p.tracks.len() {
+                        p.playing = false;
+                        p.sound = None;
+                    } else {
+                        self.advance_playlist(&mut p);
+                    }
+                }
+            }
+            self.playlists.push(p);
+        }
     }
 
     /// Queues a sound. `path` should already be resolved (see `Assets::resolve`).
@@ -215,6 +461,7 @@ impl Audio {
             open: 1.0,
             fresh: true,
             sent: (-1.0, 0.0),
+            hrtf: params.hrtf,
         });
         id
     }
@@ -267,6 +514,8 @@ impl Audio {
         }
         let cam = scene.camera.position;
         let right = scene.camera.right();
+        let up = scene.camera.up();
+        let forward = scene.camera.forward();
         let mut spatial = std::mem::take(&mut self.spatial);
         spatial.retain(|s| s.fresh || self.is_playing(s.id));
         for s in &mut spatial {
@@ -283,6 +532,13 @@ impl Audio {
             let gain = near * near * s.volume * s.open;
             // Close sounds are centered; far ones are panned harder.
             let pan = if d > 0.001 { to.normalize().dot(right) * 0.85 * (d / 2.0).min(1.0) } else { 0.0 };
+            if s.hrtf {
+                let direction = to.normalize_or_zero();
+                self.commands.push(AudioCommand::SetDirection {
+                    id: s.id,
+                    direction: Vec3::new(direction.dot(right), direction.dot(up), direction.dot(forward)),
+                });
+            }
             if s.fresh {
                 s.fresh = false;
                 for c in self.commands.iter_mut() {
@@ -290,7 +546,7 @@ impl Audio {
                         && *id == s.id
                     {
                         params.volume = gain;
-                        params.pan = pan;
+                        params.pan = if s.hrtf { 0.0 } else { pan };
                     }
                 }
                 s.sent = (gain, pan);
@@ -299,7 +555,7 @@ impl Audio {
             if (gain - s.sent.0).abs() > 0.002 {
                 self.commands.push(AudioCommand::SetVolume { id: s.id, volume: gain, fade: 0.05 });
             }
-            if (pan - s.sent.1).abs() > 0.01 {
+            if !s.hrtf && (pan - s.sent.1).abs() > 0.01 {
                 self.commands.push(AudioCommand::SetPan { id: s.id, pan });
             }
             s.sent = (gain, pan);
@@ -327,13 +583,29 @@ impl Audio {
 
     pub fn set_bus_effects(&mut self, bus: BusId, effects: BusEffects, fade: f32) {
         if let Some(b) = self.buses.get_mut(bus.0 as usize) {
+            let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
             let effects = BusEffects {
-                lowpass: effects.lowpass.clamp(20.0, 20_000.0),
-                reverb: effects.reverb.clamp(0.0, 1.0),
-                room: effects.room.clamp(0.0, 1.0),
+                lowpass: finite(effects.lowpass, b.effects.lowpass).clamp(20.0, 20_000.0),
+                reverb: finite(effects.reverb, b.effects.reverb).clamp(0.0, 1.0),
+                room: finite(effects.room, b.effects.room).clamp(0.0, 1.0),
+                compressor_threshold: finite(effects.compressor_threshold, b.effects.compressor_threshold).clamp(-80.0, 0.0),
+                compressor_ratio: finite(effects.compressor_ratio, b.effects.compressor_ratio).clamp(1.0, 100.0),
+                compressor_attack: finite(effects.compressor_attack, b.effects.compressor_attack).clamp(0.001, 10.0),
+                compressor_release: finite(effects.compressor_release, b.effects.compressor_release).clamp(0.001, 10.0),
+                compressor_makeup: finite(effects.compressor_makeup, b.effects.compressor_makeup).clamp(-24.0, 24.0),
+                eq_low: finite(effects.eq_low, b.effects.eq_low).clamp(-24.0, 24.0),
+                eq_mid: finite(effects.eq_mid, b.effects.eq_mid).clamp(-24.0, 24.0),
+                eq_high: finite(effects.eq_high, b.effects.eq_high).clamp(-24.0, 24.0),
+                eq_low_frequency: finite(effects.eq_low_frequency, b.effects.eq_low_frequency).clamp(20.0, 20_000.0),
+                eq_mid_frequency: finite(effects.eq_mid_frequency, b.effects.eq_mid_frequency).clamp(20.0, 20_000.0),
+                eq_high_frequency: finite(effects.eq_high_frequency, b.effects.eq_high_frequency).clamp(20.0, 20_000.0),
+                eq_mid_q: finite(effects.eq_mid_q, b.effects.eq_mid_q).clamp(0.1, 20.0),
+                delay_time: finite(effects.delay_time, b.effects.delay_time).clamp(0.001, 2.0),
+                delay_feedback: finite(effects.delay_feedback, b.effects.delay_feedback).clamp(0.0, 0.99),
+                delay_mix: finite(effects.delay_mix, b.effects.delay_mix).clamp(0.0, 1.0),
             };
             b.effects = effects;
-            self.commands.push(AudioCommand::BusEffects { bus, effects, fade });
+            self.commands.push(AudioCommand::BusEffects { bus, effects, fade: finite(fade, 0.0).max(0.0) });
         }
     }
 
@@ -408,6 +680,7 @@ impl Audio {
     }
 
     pub fn stop_all(&mut self, fade: f32) {
+        self.playlists.clear();
         self.spatial.clear();
         self.commands.push(AudioCommand::StopAll { fade });
     }
@@ -455,6 +728,7 @@ impl Audio {
 
 /// Flushes the audio queue of `world`.
 pub fn flush(world: &mut World) {
+    world.audio.update_playlists();
     world.audio.update_occlusion(&world.scene, &world.physics);
     world.audio.update_spatial(&world.scene);
     world.audio.flush();
@@ -463,6 +737,47 @@ pub fn flush(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binaural_source_sends_listener_relative_direction() {
+        let mut world = World::new();
+        world.scene.camera.position = Vec3::ZERO;
+        let source = world.scene.camera.right() * 5.0;
+        let id = world.audio.play_at("a.wav", PlayParams { hrtf: true, ..Default::default() }, SoundSource::Point(source), 10.0);
+        world.audio.update_spatial(&world.scene);
+        assert!(world.audio.pending().iter().any(|command| matches!(
+            command, AudioCommand::Play { params, .. } if params.hrtf && params.pan == 0.0
+        )));
+        assert!(world.audio.pending().iter().any(|command| matches!(
+            command, AudioCommand::SetDirection { id: sound, direction } if *sound == id && direction.x > 0.99
+        )));
+    }
+
+    #[test]
+    fn playlist_crossfades_and_pause_holds_the_current_track() {
+        struct Playing;
+        impl AudioBackend for Playing {
+            fn apply(&mut self, _: Vec<AudioCommand>) {}
+            fn is_playing(&self, _: SoundId) -> bool {
+                true
+            }
+            fn progress(&self, _: SoundId) -> Option<(f64, f64)> {
+                Some((9.0, 10.0))
+            }
+        }
+        let mut audio = Audio::default();
+        audio.set_backend(Box::new(Playing));
+        let id = audio.playlist(vec!["one.ogg".into(), "two.ogg".into()], PlayParams::default(), 2.0, false).unwrap();
+        audio.flush();
+        audio.pause_playlist(id, true, 0.0);
+        audio.update_playlists();
+        assert_eq!(audio.playlist_status(id), Some((0, true)));
+        audio.pause_playlist(id, false, 0.0);
+        audio.update_playlists();
+        assert_eq!(audio.playlist_status(id), Some((1, true)));
+        assert!(audio.pending().iter().any(|c| matches!(c, AudioCommand::Stop { fade, .. } if *fade == 2.0)));
+        assert!(audio.pending().iter().any(|c| matches!(c, AudioCommand::Play { params, .. } if params.fade_in == 2.0)));
+    }
 
     /// A backend with a wall at x = 2, seen by every ray to the right.
     struct Wall;
@@ -524,8 +839,8 @@ mod tests {
         let mut a = Audio::default();
         let b = a.bus("sfx");
         assert_eq!(a.bus_effects(b), BusEffects::default());
-        a.set_bus_effects(b, BusEffects { lowpass: 1.0, reverb: 2.0, room: 0.5 }, 0.0);
-        assert_eq!(a.bus_effects(b), BusEffects { lowpass: 20.0, reverb: 1.0, room: 0.5 });
+        a.set_bus_effects(b, BusEffects { lowpass: 1.0, reverb: 2.0, room: 0.5, ..Default::default() }, 0.0);
+        assert_eq!(a.bus_effects(b), BusEffects { lowpass: 20.0, reverb: 1.0, room: 0.5, ..Default::default() });
     }
 
     #[test]

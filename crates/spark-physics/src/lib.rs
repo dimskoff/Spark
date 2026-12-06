@@ -10,8 +10,10 @@
 
 mod collider_debug;
 mod compound;
+mod planar;
 
 pub use collider_debug::ColliderDebug;
+pub use planar::RapierBackend2d;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc;
@@ -30,6 +32,12 @@ use spark_core::{
 
 /// Teleport / velocity-change detection tolerance.
 const EPS: f32 = 1e-4;
+
+/// Installs both independent solvers in a fresh game world.
+pub fn install(world: &mut World) {
+    world.physics.set_backend(Box::new(RapierBackend::new()));
+    world.physics2d.set_backend(Box::new(RapierBackend2d::new()));
+}
 
 fn rv(v: Vec3) -> rp::Vector {
     rp::Vector::new(v.x, v.y, v.z)
@@ -698,7 +706,7 @@ impl PhysicsBackend for RapierBackend {
                 min_width: CharacterLength::Absolute(options.step_width.max(0.001)),
                 include_dynamic_bodies: options.include_dynamic,
             }),
-            snap_to_ground: (options.snap > 0.0).then(|| CharacterLength::Absolute(options.snap)),
+            snap_to_ground: (options.snap > 0.0).then_some(CharacterLength::Absolute(options.snap)),
             max_slope_climb_angle: options.max_slope.clamp(0.0, std::f32::consts::FRAC_PI_2),
             min_slope_slide_angle: options.slide_slope.clamp(0.0, std::f32::consts::FRAC_PI_2),
             slide: options.slide,

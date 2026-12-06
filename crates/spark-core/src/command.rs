@@ -40,7 +40,8 @@ use crate::mesh::Aabb;
 use crate::mesh_source::MeshSource;
 use crate::node_id::NodeId;
 use crate::physics::Body;
-use crate::registry::registry;
+use crate::physics2d::Body2d;
+use crate::registry::{body_exclusive, registry};
 use crate::scene::{Light, Object, ObjectId, ScriptComponent, Transform};
 use crate::world::World;
 
@@ -207,6 +208,7 @@ pub struct NodeDoc {
     pub transform: Transform,
     pub material: Material,
     pub body: Option<Body>,
+    pub body2d: Option<Body2d>,
     pub light: Option<Light>,
     pub mesh: Option<MeshState>,
     /// The attached script and its props.
@@ -226,6 +228,7 @@ impl Default for NodeDoc {
             transform: Transform::default(),
             material: Material::default(),
             body: None,
+            body2d: None,
             light: None,
             mesh: None,
             script: None,
@@ -280,6 +283,7 @@ pub enum ComponentState {
     Transform(Transform),
     Material(Material),
     Body(Option<Body>),
+    Body2d(Option<Body2d>),
     Light(Option<Light>),
     Camera(Option<CameraNode>),
     Script(Option<ScriptComponent>),
@@ -295,6 +299,7 @@ impl ComponentState {
             ComponentState::Transform(_) => "transform",
             ComponentState::Material(_) => "material",
             ComponentState::Body(_) => "body",
+            ComponentState::Body2d(_) => "body2d",
             ComponentState::Light(_) => "light",
             ComponentState::Camera(_) => "camera",
             ComponentState::Script(_) => "script",
@@ -308,6 +313,7 @@ impl ComponentState {
         matches!(
             self,
             ComponentState::Body(None)
+                | ComponentState::Body2d(None)
                 | ComponentState::Light(None)
                 | ComponentState::Camera(None)
                 | ComponentState::Script(None)
@@ -492,6 +498,10 @@ impl World {
         o.transform = n.transform;
         o.material = n.material;
         o.body = n.body.clone();
+        if let Some(b) = &n.body2d {
+            body_exclusive(o.body.is_some(), "a 3D body").and_then(|()| b.validate_shapes()).map_err(|e| e.at("body2d"))?;
+            o.body2d = Some(b.clone());
+        }
         o.light = n.light;
         o.script = n.script.clone();
         o.camera = n.camera;
@@ -551,6 +561,7 @@ impl World {
                 transform: ob.transform,
                 material: ob.material,
                 body: ob.body.clone(),
+                body2d: ob.body2d.clone(),
                 light: ob.light,
                 mesh: self.mesh_state(ob),
                 script: ob.script.clone(),
@@ -716,6 +727,7 @@ impl World {
             "transform" => ComponentState::Transform(o.transform),
             "material" => ComponentState::Material(o.material),
             "body" => ComponentState::Body(o.body.clone()),
+            "body2d" => ComponentState::Body2d(o.body2d.clone()),
             "light" => ComponentState::Light(o.light),
             "camera" => ComponentState::Camera(o.camera),
             "script" => ComponentState::Script(o.script.clone()),
@@ -728,7 +740,18 @@ impl World {
         match state {
             ComponentState::Transform(t) => self.scene[oid].transform = t,
             ComponentState::Material(m) => self.scene[oid].material = m,
-            ComponentState::Body(b) => self.scene[oid].body = b,
+            ComponentState::Body(b) => {
+                body_exclusive(b.is_some() && self.scene[oid].body2d.is_some(), "a 2D body").map_err(|e| e.at("body"))?;
+                self.scene[oid].body = b;
+            }
+            ComponentState::Body2d(b) => {
+                if let Some(b) = &b {
+                    body_exclusive(self.scene[oid].body.is_some(), "a 3D body")
+                        .and_then(|()| b.validate_shapes())
+                        .map_err(|e| e.at("body2d"))?;
+                }
+                self.scene[oid].body2d = b;
+            }
             ComponentState::Light(l) => self.scene[oid].light = l,
             ComponentState::Camera(c) => {
                 self.scene.set_camera_node(oid, c);

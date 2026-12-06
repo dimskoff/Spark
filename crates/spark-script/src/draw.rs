@@ -347,6 +347,43 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     draw.set("sprite", lua.create_function(sprite)?)?;
     draw.set(
+        "sprites",
+        lua.create_function(|lua, entries: Table| {
+            let len = entries.raw_len();
+            let mut count = 0;
+            for entry in entries.clone().pairs::<Value, Value>() {
+                let (key, _) = entry?;
+                if !matches!(key, Value::Integer(index) if index > 0 && index as usize <= len) {
+                    return Err(rt("draw.sprites: expected a consecutive list"));
+                }
+                count += 1;
+            }
+            if count != len {
+                return Err(rt("draw.sprites: expected a consecutive list"));
+            }
+            let mut sprites = Vec::new();
+            for entry in entries.sequence_values::<Table>() {
+                let entry = entry?;
+                for pair in entry.pairs::<String, Value>() {
+                    let (key, _) = pair?;
+                    if !matches!(key.as_str(), "texture" | "x" | "y" | "depth" | "opts") {
+                        return Err(rt(format!("draw.sprites: unknown field '{key}' (allowed: texture, x, y, depth, opts)")));
+                    }
+                }
+                let depth = match entry.get::<Value>("depth")? {
+                    Value::Nil => 0.0,
+                    value => to_num(&value, "draw.sprites depth")?,
+                };
+                sprites.push((depth, entry));
+            }
+            sprites.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, entry) in sprites {
+                sprite(lua, (entry.get("texture")?, entry.get("x")?, entry.get("y")?, entry.get("opts")?))?;
+            }
+            Ok(())
+        })?,
+    )?;
+    draw.set(
         "text",
         lua.create_function(|lua, (text, Num(x), Num(y), opts): (Value, Num, Num, Option<Table>)| {
             let text = to_text(&text, "draw.text")?;

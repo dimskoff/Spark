@@ -1083,6 +1083,7 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.transform = o.transform;
     d.material = o.material;
     d.body = o.body;
+    d.body2d = o.body2d;
     d.light = o.light;
     d.camera = o.camera;
     if let Some(s) = &d.script

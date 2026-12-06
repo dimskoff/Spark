@@ -392,7 +392,8 @@ pub(crate) fn prop_accessor(key: &str) -> Option<&'static Accessor> {
 }
 
 /// Spawn-table keys that are not plain registry fields: handles and values with their own conversion.
-pub(crate) const HAND_WRITTEN_PROPS: &[&str] = &["parent", "shader", "lod", "normal_map", "orm_map", "emissive_map", "body", "light"];
+pub(crate) const HAND_WRITTEN_PROPS: &[&str] =
+    &["parent", "shader", "lod", "normal_map", "orm_map", "emissive_map", "body", "body2d", "light"];
 
 /// Every key `spawn(mesh, mat, { ... })` accepts: the bound registry fields, then the hand-written ones.
 pub(crate) fn prop_names() -> Vec<&'static str> {
@@ -452,10 +453,10 @@ mod tests {
     }
 
     #[test]
-    fn spawn_keys_are_the_old_list() {
+    fn spawn_keys_include_registered_properties() {
         let mut names = prop_names();
         names.sort_unstable();
-        let mut old = "name, position, rotation, scale, visible, parent, color, shader, data, body, light, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, normal_map, orm_map, emissive_map, alpha_cutoff, lod"
+        let mut old = "name, position, rotation, scale, visible, parent, color, shader, data, body, body2d, light, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, normal_map, orm_map, emissive_map, alpha_cutoff, lod"
             .split(", ")
             .collect::<Vec<_>>();
         old.sort_unstable();

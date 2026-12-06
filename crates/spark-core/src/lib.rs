@@ -1,7 +1,7 @@
 //! Spark Engine - Core: world data, scene, math, input, time.
 //!
 //! Conventions (used everywhere in Spark):
-//! - Y-up, right-handed, 1 unit = 1 meter.
+//! - 3D: Y-up, right-handed, 1 unit = 1 meter. Canvas and default 2D physics: Y-down.
 //! - Objects and cameras look along their local -Z axis.
 //! - Angles are in radians (camera FOV is in degrees).
 //! - Colors are sRGB 0..1, like CSS / three.js.
@@ -37,6 +37,7 @@ pub mod panics;
 pub mod particles;
 pub mod paths;
 pub mod physics;
+pub mod physics2d;
 pub mod pick;
 mod reflect;
 pub mod registry;
@@ -56,7 +57,7 @@ pub use glam::{self, EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec2, vec3, v
 
 pub use animation::{AnimParams, Animator};
 pub use assets::{Assets, CUBE_FACES, CubemapId, ImageData, MAX_IMAGE_SIDE, MeshId, TextureId};
-pub use audio::{Audio, AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, SoundId, SoundSource};
+pub use audio::{Audio, AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, PlaylistId, SoundId, SoundSource};
 pub use branding::{BadgeParams, BadgeState, Branding, SPARK_URL, Splash};
 pub use camera::{Camera, CameraNode};
 pub use canvas::{Align, Batch, Canvas, CanvasTexture, Layer, LayerData, SpriteParams, TextParams, Vertex2D};
@@ -78,6 +79,7 @@ pub use physics::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, JointMotor, Physics, PhysicsBackend, QueryOptions, RayHit,
     Shape, layer_name,
 };
+pub use physics2d::{Body2d, CharacterConfig2d, CharacterMove2d, ColliderPart2d, Hit2d, Joint2d, Physics2d, PhysicsBackend2d, Shape2d};
 pub use pick::PickHit;
 pub use render::{PassSize, PostPass, RenderSettings, TextureFilter};
 pub use scene::{Fog, Light, LightKind, Object, ObjectId, Scene, ScriptComponent, Sky, Sun, Transform};

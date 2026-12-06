@@ -10,7 +10,7 @@ use crate::assets::{MeshId, PreparedModel};
 use crate::mesh::MeshData;
 use crate::model::{Interpolation, check_tree};
 
-const MAGIC: &[u8; 8] = b"SPKMDL01";
+const MAGIC: &[u8; 8] = b"SPKMDL02";
 const MAX_DECODED: usize = 512 * 1024 * 1024;
 const HEADER: usize = 41;
 pub type Simplifier = fn(&MeshData, usize, f32) -> Vec<u32>;
@@ -120,6 +120,7 @@ fn valid(prepared: &PreparedModel) -> bool {
                 || node.skin.is_some_and(|skin| skin >= model.skins.len())
                 || node.mesh.is_some_and(|mesh| mesh >= model.meshes.len())
                 || !(node.scale.is_finite() && node.translation.is_finite() && node.rotation.is_finite())
+                || node.morph_weights.iter().any(|weight| !weight.is_finite())
         })
         || check_tree(&model.nodes).is_err()
         || prepared.textures.iter().any(|texture| texture.width == 0 || texture.height == 0 || texture.validate().is_err())
@@ -134,6 +135,19 @@ fn valid(prepared: &PreparedModel) -> bool {
             return false;
         }
     }
+    for parts in &model.meshes {
+        if let Some(first) = parts.first()
+            && parts.iter().any(|part| part.morph_targets.len() != first.morph_targets.len())
+        {
+            return false;
+        }
+    }
+    for node in &model.nodes {
+        let count = node.mesh.and_then(|m| model.meshes.get(m)).and_then(|parts| parts.first()).map_or(0, |p| p.morph_targets.len());
+        if !node.morph_weights.is_empty() && node.morph_weights.len() != count {
+            return false;
+        }
+    }
     for primitive in model.meshes.iter().flatten() {
         if !valid_mesh(primitive.mesh)
             || primitive.lod.iter().any(|(distance, mesh)| !distance.is_finite() || *distance <= 0.0 || !valid_mesh(*mesh))
@@ -141,6 +155,13 @@ fn valid(prepared: &PreparedModel) -> bool {
             return false;
         }
         let vertex_count = prepared.meshes[primitive.mesh.0 as usize].0.vertices.len();
+        if primitive.morph_targets.iter().any(|target| {
+            [&target.positions, &target.normals, &target.tangents]
+                .into_iter()
+                .any(|data| (!data.is_empty() && data.len() != vertex_count) || data.iter().flatten().any(|value| !value.is_finite()))
+        }) {
+            return false;
+        }
         if primitive.skin.as_ref().is_some_and(|skin| {
             skin.joints.len() != vertex_count
                 || skin.weights.len() != vertex_count
@@ -165,6 +186,20 @@ fn valid(prepared: &PreparedModel) -> bool {
                     let stride = if channel.interpolation == Interpolation::Cubic { 3 } else { 1 };
                     valid_node(&channel.node)
                         && channel.values.len() >= channel.times.len().saturating_mul(stride)
+                        && channel.values.iter().all(|v| v.is_finite())
+                        && channel.times.iter().all(|t| t.is_finite())
+                        && channel.times.windows(2).all(|pair| pair[0] <= pair[1])
+                })
+                && clip.morph_channels.iter().all(|channel| {
+                    let stride = if channel.interpolation == Interpolation::Cubic { 3 } else { 1 };
+                    valid_node(&channel.node)
+                        && channel.count > 0
+                        && channel.values.len() == channel.times.len().saturating_mul(stride).saturating_mul(channel.count)
+                        && model.nodes[channel.node]
+                            .mesh
+                            .and_then(|m| model.meshes.get(m))
+                            .and_then(|p| p.first())
+                            .is_some_and(|p| p.morph_targets.len() == channel.count)
                         && channel.values.iter().all(|v| v.is_finite())
                         && channel.times.iter().all(|t| t.is_finite())
                         && channel.times.windows(2).all(|pair| pair[0] <= pair[1])

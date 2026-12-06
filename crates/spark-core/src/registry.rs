@@ -1,7 +1,7 @@
 //! The component registry over [`Object`] (ADR 0004, ADR 0005).
 //!
 //! An object is a node (name, visibility, hierarchy) plus a closed set of components: `transform`, `mesh`,
-//! `material`, `body`, `light`, `camera` and `script` (`script.props` is a free-form map; `tags` is a plain list: see
+//! `material`, `body`, `body2d`, `light`, `camera` and `script` (`script.props` is a free-form map; `tags` is a plain list: see
 //! [`FieldDecision::Free`]).
 //! [`registry()`] lists them with their field
 //! metadata ([`TypeInfo`]) and four accessors each, so that scripts, the inspector, scene files and commands all read
@@ -33,6 +33,7 @@ use crate::camera::CameraNode;
 use crate::material::Material;
 use crate::mesh::Aabb;
 use crate::physics::Body;
+use crate::physics2d::Body2d;
 use crate::scene::{Light, Object, ScriptComponent, Transform};
 
 /// Which Luau object the `lua` names of a component's fields belong to.
@@ -95,6 +96,7 @@ pub fn registry() -> &'static Registry {
             component::<MeshRef>(),
             component::<Material>(),
             component::<Body>(),
+            component::<Body2d>(),
             component::<Light>(),
             component::<CameraNode>(),
             component::<ScriptComponent>(),
@@ -258,6 +260,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     // The stable id is not a property (never set through a path); `crate::node_id` owns it.
     ("node_id", FieldDecision::Runtime),
     ("body", FieldDecision::Component("body")),
+    ("body2d", FieldDecision::Component("body2d")),
     ("light", FieldDecision::Component("light")),
     ("script", FieldDecision::Component("script")),
     ("camera", FieldDecision::Component("camera")),
@@ -342,6 +345,9 @@ trait Component: Reflect + Clone {
     fn load(o: &Object) -> Option<Self>;
     fn store(self, o: &mut Object);
     fn clear(o: &mut Object) -> bool;
+    fn validate(&self, _: &Object) -> Result<(), ReflectError> {
+        Ok(())
+    }
     /// A new component with default values; `None` = cannot be created without a value.
     fn create() -> Option<Self>;
     /// A component from `add`.
@@ -371,6 +377,7 @@ fn c_set<C: Component>(o: &mut Object, path: &str, v: Value) -> Result<(), Refle
     }
     let mut c = C::load(o).ok_or_else(absent)?;
     c.set(path, v)?;
+    c.validate(o)?;
     c.store(o);
     Ok(())
 }
@@ -379,7 +386,9 @@ fn c_add<C: Component>(o: &mut Object, v: Option<&Value>) -> Result<(), ReflectE
     if !C::WRITABLE {
         return Err(ReflectError::ReadOnly { path: String::new() });
     }
-    C::build(v)?.store(o);
+    let c = C::build(v)?;
+    c.validate(o)?;
+    c.store(o);
     Ok(())
 }
 
@@ -447,8 +456,41 @@ impl Component for Body {
     fn clear(o: &mut Object) -> bool {
         o.body.take().is_some()
     }
+    fn validate(&self, o: &Object) -> Result<(), ReflectError> {
+        body_exclusive(o.body2d.is_some(), "a 2D body")
+    }
     fn create() -> Option<Self> {
         Some(Self::default())
+    }
+}
+
+pub(crate) fn body_exclusive(conflict: bool, other: &'static str) -> Result<(), ReflectError> {
+    if conflict {
+        Err(ReflectError::WrongType { path: String::new(), expected: "only one physics body per object", got: other })
+    } else {
+        Ok(())
+    }
+}
+
+impl Component for Body2d {
+    const NAME: &'static str = "body2d";
+    const REQUIRED: bool = false;
+    const LUA: LuaScope = LuaScope::None;
+    fn load(o: &Object) -> Option<Self> {
+        o.body2d.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.body2d = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.body2d.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+    fn validate(&self, o: &Object) -> Result<(), ReflectError> {
+        body_exclusive(o.body.is_some(), "a 3D body")?;
+        self.validate_shapes()
     }
 }
 
@@ -694,6 +736,7 @@ mod tests {
             material,
             visible,
             body,
+            body2d,
             light,
             script,
             camera,

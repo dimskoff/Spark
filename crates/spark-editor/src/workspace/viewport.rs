@@ -583,7 +583,9 @@ impl Viewport {
             let sound = if self.mute { "🔇" } else { "🔊" };
             if ui.selectable_label(!self.mute, sound).on_hover_text(t("viewport.sound_hint")).clicked() {
                 self.mute = !self.mute;
-                if self.mode != Mode::Edit {
+                if self.mode == Mode::Edit {
+                    self.build(false);
+                } else {
                     self.play();
                 }
             }
@@ -823,11 +825,8 @@ fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)
     // The watchdog turns `while true do end` into a script error instead of a build that never ends.
     let mut game = ScriptGame::new(entry).hot_reload(play).network(play).timeout(Some(SCRIPT_TIMEOUT));
     let mut world = World::new();
-    world.physics.set_backend(Box::new(engine::physics::RapierBackend::new()));
-    if play
-        && !mute
-        && let Some(audio) = engine::audio::KiraBackend::new()
-    {
+    engine::physics::install(&mut world);
+    if !mute && let Some(audio) = engine::audio::KiraBackend::new() {
         world.audio.set_backend(Box::new(audio));
     }
     if let Some(size) = size {

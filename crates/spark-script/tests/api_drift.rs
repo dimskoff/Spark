@@ -121,7 +121,7 @@ fn script(api: &Api, only_test_table: bool) -> String {
                 Member::Function(f) => {
                     let _ = writeln!(
                         s,
-                        "local ok, v = get(t, {q}) if not ok or type(v) ~= 'function' then bad('`{n}.{raw}` is documented as a function but is ' .. (ok and type(v) or 'unreadable')) end",
+                        "do local ok, v = get(t, {q}) if not ok or type(v) ~= 'function' then bad('`{n}.{raw}` is documented as a function but is ' .. (ok and type(v) or 'unreadable')) end end",
                         q = lua_str(&f.name),
                         raw = f.name
                     );
@@ -130,7 +130,7 @@ fn script(api: &Api, only_test_table: bool) -> String {
                     if !f.optional() {
                         let _ = writeln!(
                             s,
-                            "local ok, v = get(t, {q}) if not ok or v == nil then bad('`{n}.{raw}` is documented but missing') end",
+                            "do local ok, v = get(t, {q}) if not ok or v == nil then bad('`{n}.{raw}` is documented but missing') end end",
                             q = lua_str(&f.name),
                             raw = f.name
                         );
@@ -157,7 +157,7 @@ fn script(api: &Api, only_test_table: bool) -> String {
         for m in &c.methods {
             let _ = writeln!(
                 s,
-                "local ok, v = get(inst, {q}) if not ok or type(v) ~= 'function' then bad('`{c}:{raw}` is documented but is ' .. (ok and type(v) or tostring(v))) end",
+                "do local ok, v = get(inst, {q}) if not ok or type(v) ~= 'function' then bad('`{c}:{raw}` is documented but is ' .. (ok and type(v) or tostring(v))) end end",
                 q = lua_str(&m.name),
                 c = c.name,
                 raw = m.name
@@ -166,7 +166,7 @@ fn script(api: &Api, only_test_table: bool) -> String {
         for f in c.fields.iter().filter(|f| f.name != "[string]") {
             let _ = writeln!(
                 s,
-                "local ok, v = get(inst, {q}) if not ok then bad('`{c}.{raw}` is documented but reading it fails: ' .. tostring(v)) end",
+                "do local ok, v = get(inst, {q}) if not ok then bad('`{c}.{raw}` is documented but reading it fails: ' .. tostring(v)) end end",
                 q = lua_str(&f.name),
                 c = c.name,
                 raw = f.name

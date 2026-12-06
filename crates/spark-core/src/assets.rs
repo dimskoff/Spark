@@ -628,7 +628,7 @@ impl Assets {
                 return Err(e);
             }
         };
-        let bytes = model_payload(&self.meshes[mark.meshes..], &self.textures[before..]);
+        let bytes = model_payload(&model, &self.meshes[mark.meshes..], &self.textures[before..]);
         if let Err(error) = self.check_budget(&full, bytes) {
             self.rollback(mark);
             return Err(error);
@@ -647,7 +647,7 @@ impl Assets {
         if source != full || crate::vfs::modified(&full) != stamp {
             return Err(format!("model '{path}' changed during loading; start the load again"));
         }
-        self.check_budget(&full, model_payload(&meshes, &textures))?;
+        self.check_budget(&full, model_payload(&model, &meshes, &textures))?;
         let first_mesh = self.meshes.len() as u32;
         let first_texture = self.textures.len();
         for (mesh, bounds) in meshes {
@@ -703,6 +703,23 @@ impl Assets {
 
     pub fn model(&self, id: ModelId) -> Option<&ModelData> {
         self.models.get(id.0 as usize)?.as_ref()
+    }
+
+    /// Adds a retargeted clip to a loaded model after validating the complete conversion.
+    pub fn retarget_animation(
+        &mut self,
+        target: ModelId,
+        source: ModelId,
+        clip: &str,
+        name: &str,
+        mapping: &std::collections::BTreeMap<String, String>,
+        translation_scale: f32,
+    ) -> Result<(), String> {
+        let target_model = self.model(target).ok_or("target model was unloaded")?;
+        let source_model = self.model(source).ok_or("source model was unloaded")?;
+        let clip = target_model.retarget_clip(source_model, clip, name, mapping, translation_scale)?;
+        self.models[target.0 as usize].as_mut().expect("target was checked").clips.push(clip);
+        Ok(())
     }
 
     pub fn mesh_count(&self) -> usize {
@@ -1090,8 +1107,31 @@ fn mesh_bytes(mesh: &MeshData) -> u64 {
     (std::mem::size_of_val(mesh.vertices.as_slice()) + std::mem::size_of_val(mesh.indices.as_slice())) as u64
 }
 
-fn model_payload(meshes: &[(MeshData, Aabb)], textures: &[ImageData]) -> u64 {
-    meshes.iter().map(|(mesh, _)| mesh_bytes(mesh)).sum::<u64>() + textures.iter().map(|texture| texture.pixels.len() as u64).sum::<u64>()
+fn model_payload(model: &ModelData, meshes: &[(MeshData, Aabb)], textures: &[ImageData]) -> u64 {
+    let geometry = meshes.iter().map(|(mesh, _)| mesh_bytes(mesh)).sum::<u64>();
+    let images = textures.iter().map(|texture| texture.pixels.len() as u64).sum::<u64>();
+    let deformation = model
+        .meshes
+        .iter()
+        .flatten()
+        .map(|primitive| {
+            let skin = primitive
+                .skin
+                .as_ref()
+                .map_or(0, |skin| std::mem::size_of_val(skin.joints.as_slice()) + std::mem::size_of_val(skin.weights.as_slice()));
+            let morphs: usize = primitive
+                .morph_targets
+                .iter()
+                .map(|target| {
+                    std::mem::size_of_val(target.positions.as_slice())
+                        + std::mem::size_of_val(target.normals.as_slice())
+                        + std::mem::size_of_val(target.tangents.as_slice())
+                })
+                .sum();
+            (skin + morphs) as u64
+        })
+        .sum::<u64>();
+    geometry.saturating_add(images).saturating_add(deformation)
 }
 fn embedded_in(key: &str, path: &str) -> bool {
     key.rsplit_once('#').is_some_and(|(source, _)| source == path)

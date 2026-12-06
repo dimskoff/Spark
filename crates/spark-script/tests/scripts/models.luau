@@ -24,6 +24,34 @@ local function check_state_machine_ik_and_root_motion()
     assert(not pcall(function() m:animate({ initial = "x", states = { a = "idle" } }) end), "unknown state")
     assert(not pcall(function() m:animate({ initial = "a", states = { a = "dance" } }) end), "unknown clip")
 
+    -- A masked additive layer plays over the state machine and restores the arm when removed.
+    local marker_count = 0
+    m:animation_events("reach", { { time = 0.5, name = "grab" } })
+    local marker_listener = m:on("animation_event", function(name)
+        if name == "grab" then marker_count += 1 end
+    end)
+    m:play_layer("arm", "reach", { loop = false, weight = 0.5, additive = true, mask = { "hand.R" } })
+    wait(1.1)
+    assert(math.abs(m:find("hand.R").z + 0.5) < 0.05, "masked additive arm")
+    assert(m:animation_state() == "move", "base state machine keeps running")
+    assert(marker_count == 1, "layer marker fires once")
+    marker_listener:off()
+    assert(not pcall(function() m:play_layer("bad", "reach", { mask = { "unknown" } }) end))
+    assert(m:stop_layer("arm") and not m:stop_layer("arm"))
+    wait_frames(2)
+    assert(math.abs(m:find("hand.R").z) < 0.05, "layer removal restores the arm")
+
+    m:animate({ initial = "move", states = { move = { blend2d = {
+        x = "side", y = "forward", { 0, 0, "idle" }, { 1, 0, "walk" }, { 0, 1, "reach" },
+    } } } })
+    m:set_param("side", 0.5)
+    m:set_param("forward", 0.5)
+    wait_frames(2)
+    assert(m:is_playing("walk") and m:is_playing("reach"), "both axes contribute to the blend")
+    assert(not pcall(function() m:animate({ states = { move = { blend2d = {
+        x = "side", y = "forward", { 0, 0, "idle" }, { 0, 0, "walk" },
+    } } }, initial = "move" }) end), "duplicate blend samples rejected")
+
     -- Root motion: the hand of "reach" moves 1 unit to -Z in a second.
     m:root_motion("hand.R")
     m:play("reach", { loop = false, fade = 0 })
@@ -63,6 +91,7 @@ function start()
     -- gamepads (none in tests) and mixer buses
     assert(input.pads() == 0 and input.pad_name() == nil)
     assert(not input.pad_down("a") and not input.pad_pressed("start", 2))
+    assert(not pcall(function() sound.play("missing.wav", { hrtf = true }) end), "HRTF needs a position")
     assert(input.pad_axis("left_x") == 0)
     local sx, sy = input.pad_stick("right")
     assert(sx == 0 and sy == 0)

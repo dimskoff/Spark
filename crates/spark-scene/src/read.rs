@@ -613,6 +613,16 @@ impl Reader {
                     node.overrides = self.overrides(&e.val).map_err(|x| x.with_context(at("[node.overrides]".into())))?;
                 }
                 name if component_names().contains(&name) => {
+                    let other = match name {
+                        "body" => "body2d",
+                        "body2d" => "body",
+                        _ => "",
+                    };
+                    if node.component(other).is_some() {
+                        return Err(self
+                            .err(&e.key_span, ErrorKind::Invalid, "a node cannot have both `body` and `body2d`")
+                            .with_context(&ctx));
+                    }
                     let v = self.component(name, &e.val).map_err(|x| x.with_context(at(format!("[node.{name}]"))))?;
                     node.set_component(name, v);
                 }

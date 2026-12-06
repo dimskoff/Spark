@@ -11,6 +11,7 @@ use crate::math::look_rotation;
 use crate::mesh::Aabb;
 use crate::node_id::NodeId;
 use crate::physics::Body;
+use crate::physics2d::Body2d;
 
 /// Handle to an object in a [`Scene`]. Stays valid until the object is destroyed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -165,6 +166,8 @@ pub struct Object {
     pub visible: bool,
     /// Rigid body simulated by the physics backend (`None` = not physical).
     pub body: Option<Body>,
+    /// Planar body. Use either this or `body`, not both.
+    pub body2d: Option<Body2d>,
     /// Light emitted from the object's position (spot lights shine along -Z).
     pub light: Option<Light>,
     /// Script attached to the object (`None` = none). Changed through [`Scene::set_script`] (or set before
@@ -213,6 +216,7 @@ impl Object {
             material: Material::default(),
             visible: true,
             body: None,
+            body2d: None,
             light: None,
             script: None,
             camera: None,
@@ -956,7 +960,8 @@ impl Scene {
     pub fn begin_interp_step(&mut self) {
         for slot in &mut self.slots {
             let Some(o) = slot.object.as_mut() else { continue };
-            let moving = o.body.as_ref().is_some_and(|b| b.kind != crate::physics::BodyKind::Static);
+            let kind = o.body.as_ref().map(|b| b.kind).or_else(|| o.body2d.as_ref().map(|b| b.kind));
+            let moving = kind.is_some_and(|kind| kind != crate::physics::BodyKind::Static);
             o.interp = moving.then_some(Interp {
                 prev_position: o.transform.position,
                 prev_rotation: o.transform.rotation,
@@ -1152,7 +1157,7 @@ impl Scene {
             let script = o.script.as_ref().map_or("null".into(), |s| format!("\"{}\"", esc(&s.path)));
             let _ = write!(
                 out,
-                "{}{{\"id\":{},\"node_id\":{},\"name\":\"{}\",\"parent\":{},\"mesh\":{},\"position\":{},\"world_position\":{},\"rotation_deg\":{},\"scale\":{},\"visible\":{},\"bounds\":{},\"body\":{},\"light\":{},\"in_view\":{},\"tags\":[{}],\"script\":{}}}",
+                "{}{{\"id\":{},\"node_id\":{},\"name\":\"{}\",\"parent\":{},\"mesh\":{},\"position\":{},\"world_position\":{},\"rotation_deg\":{},\"scale\":{},\"visible\":{},\"bounds\":{},\"body\":{},\"body2d\":{},\"light\":{},\"in_view\":{},\"tags\":[{}],\"script\":{}}}",
                 if n > 0 { "," } else { "" },
                 id.index(),
                 o.node_id.as_ref().map_or("null".into(), |n| format!("\"{n}\"")),
@@ -1166,6 +1171,11 @@ impl Scene {
                 vis[i],
                 if b.is_empty() { "null".into() } else { format!("[{},{}]", v(b.min), v(b.max)) },
                 o.body.as_ref().map_or("null".into(), |b| format!("{{\"kind\":\"{}\",\"velocity\":{}}}", b.kind.name(), v(b.velocity))),
+                o.body2d.as_ref().map_or("null".into(), |b| format!(
+                    "{{\"kind\":\"{}\",\"velocity\":{}}}",
+                    b.kind.name(),
+                    v(b.velocity.extend(0.0))
+                )),
                 o.light.is_some(),
                 in_view,
                 tags,

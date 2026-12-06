@@ -440,7 +440,7 @@ fn open_url(url: &str) {
 /// A world with the physics backend installed (and audio unless muted / headless).
 fn new_world(args: &RunArgs) -> World {
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    spark_physics::install(&mut world);
     if args.serve {
         world.serve = Some(spark_core::ServeSettings { port: args.port, public: args.public });
     }
@@ -722,6 +722,7 @@ fn run_headless<G: Game>(app: App, mut game: G) -> Result<(), String> {
     let mut renderer = Renderer::new_headless(w, h)?;
     log::info!("Spark {VERSION} (headless {w}x{h}) | GPU: {}", renderer.info());
     let mut world = new_world(&app.args);
+    renderer.configure_skinning(&mut world);
     world.canvas.set_output_size(w, h);
     // Headless runs are for checks: the game's splash setting is ignored, only `--splash` plays it.
     let mut splash = (app.args.splash && !app.args.no_splash).then(Splash::new);
@@ -1188,6 +1189,7 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         match Renderer::new_windowed(window.clone(), size.width.max(1), size.height.max(1), vsync) {
             Ok(r) => {
                 log::info!("Spark {VERSION} | GPU: {}", r.info());
+                r.configure_skinning(&mut self.world);
                 self.renderer = Some(r);
             }
             Err(e) => return self.fail(event_loop, e),

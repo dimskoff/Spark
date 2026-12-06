@@ -93,12 +93,30 @@ acceptance runs cover Windows.
 
 ### Gate 3 (game systems): in progress
 
+The working tree also contains an independent 2D physics solver, a Tiled platformer, a heightfield-derived navmesh,
+animation markers and audio playlist/effects work. These changes are not a completed Gate 3. On Windows, the 2D
+physics and Tiled integration tests, the template scenarios, navmesh unit tests and the `examples/strategy-navmesh`
+scenario passed. The strategy example was also rendered at 960×540. Linux and macOS machines are unavailable for
+verification. See the roadmap for the remaining animation, audio and reference-game work.
+
+The working tree also adds named animation layers with descendant masks, bind-pose additive blending and animation
+markers, plus the `timeline` API for property tracks and timed callbacks. The model contract exercises a masked arm
+layer over a running state machine, including marker dispatch and removal. The `examples/cutscene` scenario exercises
+camera movement, a door and a timed event; it was checked and rendered on Windows. The timeline is script-driven;
+timeline editing and GPU skinning remain open. Animation clips can be retargeted between loaded models relative to
+their bind poses, and glTF morph targets and animated weights work per instance, including before CPU skinning.
+Positioned sounds can opt into analytic binaural spatialization; it uses a generic head model, not measured HRIR data.
+Animation machines also accept `blend2d` for two directional parameters. `examples/physics-rigs` demonstrates
+motorized wheel hinges and a ragdoll assembled from dynamic bodies and ball joints; its scene was run on Windows.
+The model asset preview can scrub a selected animation clip; seeking applies the pose immediately without firing events.
+`draw.sprites` draws 2D sprites in stable depth order. On Windows, the workspace tests, all-target Clippy and formatting
+passed after these changes. The test suite includes ignored tests, so its result does not verify every feature.
+
 The [verified Windows slices](STATUS.md#gate-3-in-progress-compound-colliders-tiled-and-the-fps-starter) are
 compound 3D physics and the character controller, collider editing and preview, Tiled and pixel camera, and FPS starter
 movement and raycasts. The collider overlay belongs to the physics slice, not to full editor acceptance.
 
-Next: finish the independent 2D solver and use it with Tiled in the platformer. Continue with navmesh and keep the
-2D grid, extend animation and sound (including HRTF and preview), and finish the cut-scene timeline. The platformer,
+Next: complete GPU skinning, validate spatial audio on an actual device, extend sound preview, and add cut-scene timeline editing. The platformer,
 shooter and strategy still need reference acceptance with scenarios, visuals, measurements and an agent trial.
 Run targeted crate groups as each slice lands; run the workspace suite at Gate 3 handoff.
 

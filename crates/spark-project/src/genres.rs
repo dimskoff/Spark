@@ -11,6 +11,76 @@ pub(crate) fn platformer() -> Files {
     vec![("main.luau", PLATFORMER), ("tests/smoke.luau", PLATFORMER_TEST)]
 }
 
+/// Self-contained Tiled source and pixel atlas; the files stay editable in a generated project.
+pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
+    use serde_json::json;
+    use spark_core::ImageData;
+
+    const COLUMNS: usize = 40;
+    const ROWS: usize = 23;
+    const TILE: usize = 32;
+    let dir = dir.join("assets/terrain");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let map = dir.join("valley.tmj");
+    if !map.exists() {
+        let mut tiles = vec![0; ROWS * COLUMNS];
+        let a = |x, y| y * COLUMNS + x;
+        for x in 0..COLUMNS {
+            for y in 20..ROWS {
+                tiles[a(x, y)] = if y == 20 { 1 } else { 2 };
+            }
+        }
+        for y in 0..20 {
+            tiles[a(0, y)] = 2;
+            tiles[a(COLUMNS - 1, y)] = 2;
+        }
+        tiles[a(11, 18)] = 1;
+        tiles[a(11, 19)] = 2;
+        for x in 20..25 {
+            tiles[a(x, 15)] = 1;
+        }
+        let props = json!([{"name": "solid", "type": "bool", "value": true}]);
+        let json = json!({
+            "type": "map", "orientation": "orthogonal", "renderorder": "right-down", "infinite": false,
+            "width": COLUMNS, "height": ROWS, "tilewidth": TILE, "tileheight": TILE,
+            "layers": [{"id": 1, "name": "terrain", "type": "tilelayer", "width": COLUMNS, "height": ROWS, "data": tiles}],
+            "tilesets": [{"firstgid": 1, "name": "Cliffside", "image": "valley.png", "imagewidth": TILE * 3, "imageheight": TILE,
+                "tilewidth": TILE, "tileheight": TILE, "tilecount": 3, "columns": 3,
+                "tiles": [{"id": 0, "properties": props}, {"id": 1, "properties": props}]}]
+        });
+        std::fs::write(&map, serde_json::to_string_pretty(&json).unwrap()).map_err(|e| format!("{}: {e}", map.display()))?;
+    }
+    let atlas = dir.join("valley.png");
+    if !atlas.exists() {
+        let mut pixels = Vec::with_capacity(TILE * TILE * 12);
+        for y in 0..TILE {
+            for col in 0..TILE * 3 {
+                let (tile, x) = (col / TILE, col % TILE);
+                let noise = (x * x + x * 5 + y * 7) % 17;
+                let rgba = match tile {
+                    0 if y < 4 => [112, 193, 119, 255],
+                    0 if y < 7 + (x / 4 + 1) % 4 => [57, 139, 111, 255],
+                    0 | 1 if y % 12 == 11 || (x + (y / 12) * 6) % 16 == 0 => [32, 49, 69, 255],
+                    0 | 1 if noise < 3 => [67, 93, 114, 255],
+                    0 | 1 => [50, 72, 94, 255],
+                    _ if (5..26).contains(&x) && (6..25).contains(&y) => {
+                        if (9..24).contains(&x) && (12..18).contains(&y) {
+                            [21, 59, 82, 255]
+                        } else {
+                            [103, 229, 224, 255]
+                        }
+                    }
+                    _ if (6..25).contains(&x) && (25..29).contains(&y) => [54, 141, 181, 255],
+                    _ => [0, 0, 0, 0],
+                };
+                pixels.extend(rgba);
+            }
+        }
+        ImageData::new((TILE * 3) as u32, TILE as u32, pixels).save_png(&atlas).map_err(|e| format!("{}: {e}", atlas.display()))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn topdown() -> Files {
     vec![("main.luau", TOPDOWN), ("tests/smoke.luau", TOPDOWN_TEST)]
 }
@@ -31,85 +101,108 @@ pub(crate) fn app() -> Files {
     vec![("main.luau", APP), ("tests/smoke.luau", APP_TEST)]
 }
 
-const PLATFORMER: &str = r##########"-- {TITLE}: a 2D platformer drawn with draw.* only (own AABB physics, no engine bodies).
+const PLATFORMER: &str = r##########"-- {TITLE}: a platformer with Tiled terrain and Spark's XY solver.
 -- Controls: A/D or arrows - run, Space/W/Up - jump. Collect every coin.
 -- Run:   spark .          (saving any file reloads the game instantly)
 
-local GRAVITY, JUMP, SPEED = 1800, 760, 320
+local JUMP, SPEED = 660, 320
+local spots = { vec3(195, 615, 0), vec3(500, 478, 0), vec3(890, 615, 0) }
+local map, atlas, coins
+local vy, face_left = 0, false
+local motion = { snap = 2 }
 
-input.bind({ left = { "a", "left" }, right = { "d", "right" }, jump = { "space", "w", "up" } })
+function start()
+    input.bind({ left = { "a", "left" }, right = { "d", "right" }, jump = { "space", "w", "up" } })
+    physics2d.gravity = vec3(0, 1400, 0) -- world units are virtual pixels in this game
+    map = Tilemap.load("assets/terrain/valley.tmj")
+    atlas = Texture.load("assets/terrain/valley.png")
+    local ground = group({ name = "Cliffside terrain" })
+    map:collide2d(ground, { collision_layer = "terrain" })
 
--- Platforms are { x, y, w, h } in virtual pixels (origin top-left, Y down).
-local platforms = { { 0, 640, 1280, 80 }, { 200, 520, 200, 20 }, { 520, 420, 200, 20 }, { 860, 320, 200, 20 } }
-local coins = { { 300, 480 }, { 620, 380 }, { 960, 280 } }
-
--- Global so that tests/*.luau can read it.
-player = { x = 80, y = 592, w = 32, h = 48, vx = 0, vy = 0, grounded = false }
-collected = 0
-
-local function overlaps(p, r)
-    return p.x < r[1] + r[3] and p.x + p.w > r[1] and p.y < r[2] + r[4] and p.y + p.h > r[2]
+    -- Named and global so the scenario can observe the real scene object.
+    player = group({ name = "Runner", position = vec3(80, 500, 0), body2d = {
+        type = "kinematic", size = vec3(28, 40, 0), layer = "player",
+    } })
+    collected, grounded = 0, false
+    coins = {}
+    for i, p in spots do
+        local coin = group({ name = "Coin " .. i, position = p, body2d = {
+            type = "static", shape = "circle", radius = 12, layer = "pickup", sensor = true,
+        } })
+        coins[i] = coin
+        coin:on("collision2d", function(other, info)
+            if other == player and info.sensor and coin:exists() then
+                collected += 1
+                coin:destroy()
+            end
+        end)
+    end
 end
 
-function update(dt)
+function fixed_update(dt)
     local dir = input.axis("left", "right")
-    player.x += dir * SPEED * dt
-    for _, r in platforms do
-        if overlaps(player, r) then
-            if dir > 0 then player.x = r[1] - player.w else player.x = r[1] + r[3] end
-        end
-    end
-    player.x = math.clamp(player.x, 0, screen.width - player.w)
-
-    if input.action_pressed("jump") and player.grounded then player.vy = -JUMP end
-    player.vy += GRAVITY * dt
-    player.y += player.vy * dt
-    player.grounded = false
-    for _, r in platforms do
-        if overlaps(player, r) then
-            if player.vy > 0 then
-                player.y = r[2] - player.h
-                player.grounded = true
-            else
-                player.y = r[2] + r[4]
-            end
-            player.vy = 0
-        end
-    end
-
-    for i = #coins, 1, -1 do
-        local c = coins[i]
-        if math.abs(player.x + player.w / 2 - c[1]) < 28 and math.abs(player.y + player.h / 2 - c[2]) < 36 then
-            table.remove(coins, i)
-            collected += 1
-        end
-    end
+    if dir ~= 0 then face_left = dir < 0 end
+    if input.action_pressed("jump") and grounded then vy = -JUMP end
+    vy += physics2d.gravity.y * dt
+    local dy = vy * dt
+    local moved, landed = player:move2d(vec3(dir * SPEED * dt, dy, 0), motion)
+    grounded = landed
+    if grounded or (dy < 0 and moved.y > dy + 0.2) then vy = 0 end
 end
 
 function render()
-    for _, r in platforms do draw.rect(r[1], r[2], r[3], r[4], "#4f6b3a") end
-    for _, c in coins do draw.circle(c[1], c[2], 12, "#ffd34d") end
-    draw.rect(player.x, player.y, player.w, player.h, "#5ad1ff")
-    draw.text("Coins: " .. collected .. "/" .. (collected + #coins), 20, 20, { size = 30, shadow = true })
-    if #coins == 0 then draw.text("You got them all!", screen.width / 2, 120, { size = 48, align = "center", shadow = true }) end
+    draw.layer("scene")
+    draw.rect(0, 0, screen.width, screen.height, "#101d37")
+    local half = screen.width / 2
+    local cx = math.clamp(player.x, half, math.max(half, map.width - half))
+    draw.push()
+    draw.pixel_camera(cx, 360)
+    draw.circle(1060, 190, 75, "#325782")
+    draw.circle(1060, 190, 58, "#6ba1bc")
+    draw.polygon({ 0, 650, 260, 410, 490, 650 }, "#1e3554")
+    draw.polygon({ 180, 650, 580, 330, 900, 650 }, "#223e5b")
+    draw.polygon({ 630, 650, 990, 390, 1280, 630, 1280, 680 }, "#1e3554")
+    draw.tilemap(map, 0, 0)
+    for _, coin in coins do
+        if coin:exists() then
+            draw.circle(coin.x, coin.y, 12, "#df9f46")
+            draw.circle(coin.x - 1, coin.y - 2, 8, "#ffdf84")
+        end
+    end
+    draw.sprite(atlas, player.x, player.y, { region = {64, 0, 32, 32}, w = 44, h = 50, flip_x = face_left })
+    draw.pop()
+    draw.layer("ui")
+    draw.rect(40, 32, 208, 58, "#1e3554")
+    draw.text("Coins: " .. collected .. "/" .. #spots, 60, 43, { size = 30 })
+    draw.text("A/D  Run      SPACE  Jump", 40, 106, { size = 20, color = "#9fbfdd" })
+    if collected == #spots then
+        draw.text("Cliffside cleared!", screen.width / 2, 160, { size = 48, align = "center", shadow = true })
+    end
 end
 "##########;
 
-const PLATFORMER_TEST: &str = r##########"-- Scenario test: run, jump and pick up a coin. Run: spark test .
-test.step("the HUD counts the coins")
-test.wait_text("Coins: 0/3")
+const PLATFORMER_TEST: &str = r##########"-- Run: spark test .
+test.step("the controller lands on the Tiled floor")
+test.wait_until(function() return grounded end, 2, "land on the floor")
+test.expect(player.y > 618 and player.y < 621, "the player should stand above y=640")
 
-test.step("the player runs right")
-local start = player.x
-test.hold("d", 0.5)
-test.expect(player.x > start + 100, "the player should run right")
+test.step("a sensor counts the first coin; the wall blocks the player and the ray")
+test.hold("d", 1.1)
+test.eq(collected, 1)
+test.expect(player.x > 335 and player.x < 339, "stop at the wall's left face")
+local hit = physics2d.raycast(player, vec3(1, 0, 0), 60, {layers = "terrain"})
+test.eq(hit.object.name, "Cliffside terrain")
+test.expect(math.abs(hit.point.x - 352) < 0.1, "hit the imported cell")
 
-test.step("the player jumps")
+test.step("jump over the wall, collect the high coin and land")
 test.tap("space")
-test.wait(0.15)
-test.expect(player.y < 580, "the player should be in the air")
-test.wait(1)
-test.expect(player.grounded, "the player should land again")
+test.hold("d", 0.65)
+test.expect(player.x > 500 and player.y < 580, "pass the wall in the air")
+test.eq(collected, 2)
+test.wait_until(function() return grounded end, 2, "land beyond the wall")
+test.step("reach the last coin")
+test.hold("d", 1.25)
+test.eq(collected, 3)
 "##########;
 
 const TOPDOWN: &str = r##########"-- {TITLE}: a top-down shooter drawn with draw.* only.

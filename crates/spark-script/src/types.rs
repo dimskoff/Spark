@@ -176,6 +176,10 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 let body = crate::physics::to_body(&v, &what)?;
                 crate::physics::place_body(w, id, Some(body), &what)?;
             }
+            "body2d" => {
+                let body = crate::physics2d::to_body(&v, &what)?;
+                crate::physics2d::place_body(w, id, Some(body), &what)?;
+            }
             _ => {
                 let o = w.scene.get_mut(id).ok_or_else(dead)?;
                 // name, position, rotation, scale, visible and the material fields: the registry accessors.
@@ -196,7 +200,8 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
 }
 
 /// Object members that are not registry fields: the id, the `x`/`y`/`z` shortcuts, the component handles and the hierarchy.
-const OBJ_EXTRA_FIELDS: &[&str] = &["id", "x", "y", "z", "material", "parent", "body", "light", "script", "tags"];
+const OBJ_EXTRA_FIELDS: &[&str] =
+    &["id", "x", "y", "z", "material", "parent", "body", "body2d", "velocity2d", "angular_velocity2d", "light", "script", "tags"];
 
 /// Methods of an object (suggestions for "unknown field"; the real lookup is mlua's).
 const OBJ_METHODS: &[&str] = &[
@@ -228,7 +233,16 @@ const OBJ_METHODS: &[&str] = &[
     "impulse",
     "force",
     "torque",
+    "add_body2d",
+    "remove_body2d",
+    "impulse2d",
+    "force2d",
+    "torque2d",
+    "move2d",
     "play",
+    "play_layer",
+    "stop_layer",
+    "morph_weights",
     "stop",
     "is_playing",
     "animation",
@@ -347,6 +361,7 @@ impl UserData for Obj {
             with(lua, |w| set_parent(w, this.0, p))
         });
         crate::physics::add_object_fields(f);
+        crate::physics2d::add_object_fields(f);
         crate::light::add_object_fields(f);
         // Tags (ADR 0005): reading gives a new list, assigning replaces them (nil = none).
         f.add_field_method_get("tags", |lua, this| {
@@ -369,6 +384,7 @@ impl UserData for Obj {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         crate::flow::add_object_methods(m);
         crate::physics::add_object_methods(m);
+        crate::physics2d::add_object_methods(m);
         crate::model::add_object_methods(m);
         crate::particles::add_object_methods(m);
         m.add_method("exists", |lua, this, ()| with(lua, |w| Ok(w.scene.contains(this.0))));

@@ -19,7 +19,7 @@ fn dump(w: &World) -> String {
         let o = &w.scene[oid];
         let _ = writeln!(
             out,
-            "{}{} {:?} vis={} {:?} {:?} body={:?} light={:?} script={:?} mesh={:?}/{:?} lod={:?} bounds={:?}",
+            "{}{} {:?} vis={} {:?} {:?} body={:?} body2d={:?} light={:?} script={:?} mesh={:?}/{:?} lod={:?} bounds={:?}",
             "  ".repeat(depth),
             o.node_id().map_or("-".to_string(), |n| n.to_string()),
             o.name,
@@ -27,6 +27,7 @@ fn dump(w: &World) -> String {
             o.transform,
             o.material,
             o.body,
+            o.body2d,
             o.light,
             o.script(),
             o.mesh,
@@ -136,6 +137,26 @@ fn spawn_generates_ids_and_redo_keeps_them() {
     assert!(a.changed.iter().all(|n| w.find_node(n).is_none()));
     h.redo(&mut w).unwrap();
     assert_eq!(dump(&w), after, "redo recreates the same ids");
+}
+
+#[test]
+fn planar_components_undo_redo_and_reject_a_second_solver_atomically() {
+    let mut w = fixture();
+    let (_, spatial, _, planar) = ids(&w);
+    let add = |node: &NodeId, component: &str| Command::AddComponent { node: node.clone(), component: component.into(), value: None };
+    let before = dump(&w);
+    assert!(w.apply(&add(&spatial, "body2d")).is_err());
+    assert_eq!(dump(&w), before);
+    roundtrip(&mut w, &add(&planar, "body2d"));
+    w.apply(&add(&planar, "body2d")).unwrap();
+    let oid = w.find_node(&planar).unwrap();
+    assert!(w.apply(&add(&planar, "body")).is_err());
+    assert!(w.scene[oid].body.is_none());
+    roundtrip(&mut w, &Command::SetProperty { node: planar.clone(), path: "body2d.layer".into(), value: Value::Str("terrain".into()) });
+    roundtrip(&mut w, &Command::RemoveComponent { node: planar.clone(), component: "body2d".into() });
+    roundtrip(&mut w, &Command::Delete { node: planar.clone() });
+    assert!(!w.scene.contains(oid));
+    assert!(w.scene[w.find_node(&planar).unwrap()].body2d.is_some());
 }
 
 #[test]

@@ -101,6 +101,7 @@ fn restore(node: &NodeId, state: &ComponentState) -> Option<Vec<Json>> {
             pairs.iter().filter(|(k, _)| !skip(k)).map(|(k, v)| set(node, &format!("material.{k}"), v)).collect()
         }
         ComponentState::Body(b) => optional(node, "body", b.as_ref()),
+        ComponentState::Body2d(b) => optional(node, "body2d", b.as_ref()),
         ComponentState::Light(l) => optional(node, "light", l.as_ref()),
         ComponentState::Camera(c) => optional(node, "camera", c.as_ref()),
         ComponentState::Script(Some(s)) => vec![add(node, "script", &s.to_value())],

@@ -195,6 +195,44 @@ fn ids_are_kept_through_a_round_trip() {
     assert!(w2.find_node(&id).is_some());
 }
 
+#[test]
+fn planar_body_round_trips_parts_and_degrees_without_runtime_state() {
+    let text = scene(
+        r#"[[node]]
+id = "platform"
+
+[node.body2d]
+kind = "static"
+layer = "terrain"
+shape = { type = "circle", radius = 2 }
+colliders = [{ shape = { type = "box", size = [8, 2] }, position = [4, 1], rotation = 90 }]
+"#,
+    );
+    let file = parse(&text).unwrap().file;
+    let mut w = World::new();
+    let result = instantiate(&file, &mut w).unwrap();
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    let old_id = file.nodes[0].id.clone();
+    let id = w.find_node(&old_id).unwrap();
+    let b = w.scene[id].body2d.as_mut().unwrap();
+    assert_eq!(b.kind, spark_core::BodyKind::Static);
+    assert_eq!(b.colliders[0].rotation, std::f32::consts::FRAC_PI_2);
+    b.velocity = spark_core::Vec2::X;
+    let saved = to_string(&capture(&mut w)).unwrap();
+    assert!(saved.contains("rotation = 90") && !saved.contains("velocity"), "{saved}");
+    assert_eq!(parse(&saved).unwrap().file, file);
+}
+
+#[test]
+fn scene_rejects_mixed_solvers_on_one_node_and_invalid_capsules() {
+    for body in ["[node.body]\n[node.body2d]", "[node.body2d]\n[node.body]"] {
+        let e = err(&scene(&format!("[[node]]\nid = \"a\"\n{body}\n")));
+        assert!(e.message.contains("cannot have both") && e.line.is_some(), "{e}");
+    }
+    let e = err(&scene("[[node]]\nid = \"a\"\n[node.body2d]\nshape = { type = \"capsule\", radius = 2, height = 1 }\n"));
+    assert!(e.message.contains("height") && e.line.is_some(), "{e}");
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // What cannot be saved
 

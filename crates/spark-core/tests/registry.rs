@@ -58,11 +58,11 @@ fn sample(info: &FieldInfo, ty: &FieldType) -> Option<Value> {
 #[test]
 fn the_registry_lists_the_components() {
     let names: Vec<&str> = registry().components.iter().map(|c| c.name).collect();
-    assert_eq!(names, ["transform", "mesh", "material", "body", "light", "camera", "script"]);
+    assert_eq!(names, ["transform", "mesh", "material", "body", "body2d", "light", "camera", "script"]);
     let required: Vec<&str> = registry().components.iter().filter(|c| c.required).map(|c| c.name).collect();
     assert_eq!(required, ["transform", "material"]);
     let types: Vec<&str> = registry().components.iter().map(|c| c.info().name).collect();
-    assert_eq!(types, ["Transform", "MeshRef", "Material", "Body", "Light", "CameraNode", "ScriptComponent"]);
+    assert_eq!(types, ["Transform", "MeshRef", "Material", "Body", "Body2d", "Light", "CameraNode", "ScriptComponent"]);
     assert_eq!(registry().node_info().name, "NodeProps");
     assert_eq!(registry().component("light").unwrap().lua, LuaScope::Handle("light"));
     assert_eq!(registry().component("body").unwrap().lua, LuaScope::Object);
@@ -76,6 +76,10 @@ fn every_field_sets_then_gets_back() {
         for fi in c.info().fields {
             let path = format!("{}.{}", c.name, fi.name);
             let mut o = full_object();
+            if c.name == "body2d" {
+                o.body = None;
+                (c.add)(&mut o, None).unwrap();
+            }
             if fi.flags.contains(FieldFlags::READ_ONLY) {
                 // Runtime handles: shown, never written.
                 let before = o.get_prop(&path).unwrap();
@@ -92,6 +96,10 @@ fn every_field_sets_then_gets_back() {
             assert!(close(&got, &v), "{path}: set {v:?}, got {got:?}");
             // ... and through the component accessors.
             let mut p = full_object();
+            if c.name == "body2d" {
+                p.body = None;
+                (c.add)(&mut p, None).unwrap();
+            }
             (c.set)(&mut p, fi.name, v.clone()).unwrap();
             let got = (c.get_path)(&p, fi.name).unwrap();
             assert!(close(&got, &v), "{path} (component): set {v:?}, got {got:?}");

@@ -1338,8 +1338,11 @@ mod tests {
         for name in ["body", "light", "camera"] {
             doc.add_component(std::slice::from_ref(&id), name, None).unwrap();
         }
-        let o = &doc.world.scene[doc.object(&id).unwrap()];
+        let planar = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        doc.add_component(std::slice::from_ref(&planar), "body2d", None).unwrap();
         for c in registry().components.iter().filter(|c| c.name != "script") {
+            let owner = if c.name == "body2d" { &planar } else { &id };
+            let o = &doc.world.scene[doc.object(owner).unwrap()];
             let value = (c.get)(o).unwrap_or_else(|| panic!("{} is present", c.name));
             check_fields(c.info().fields, &value, c.name);
         }

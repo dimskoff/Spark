@@ -380,11 +380,11 @@ impl Workspace {
         for doc in self.docs.iter().filter(|d| d.is_dirty()) {
             self.drafts.write(&doc.path, &doc.text);
         }
-        if let Some(doc) = self.scene.as_mut().filter(|d| d.is_dirty() && d.revision() != self.drafted) {
-            if let Ok((text, _)) = doc.file_text() {
-                self.drafts.write(doc.path(), &text);
-                self.drafted = doc.revision();
-            }
+        if let Some(doc) = self.scene.as_mut().filter(|d| d.is_dirty() && d.revision() != self.drafted)
+            && let Ok((text, _)) = doc.file_text()
+        {
+            self.drafts.write(doc.path(), &text);
+            self.drafted = doc.revision();
         }
     }
 
@@ -1512,11 +1512,11 @@ impl Workspace {
                 }
             }
             Action::SceneKeepMine => {
-                if let Some(doc) = &mut self.scene {
-                    if let Err(e) = doc.keep_mine() {
-                        toasts.error(e);
-                        self.open_dialog(Dialog::SceneConflict);
-                    }
+                if let Some(doc) = &mut self.scene
+                    && let Err(e) = doc.keep_mine()
+                {
+                    toasts.error(e);
+                    self.open_dialog(Dialog::SceneConflict);
                 }
             }
             Action::ResetLayout => {

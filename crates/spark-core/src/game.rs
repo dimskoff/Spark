@@ -5,7 +5,7 @@ use crate::world::World;
 /// Every frame runs in this exact order:
 /// 1. input is collected
 /// 2. `fixed_update` 0..N times (fixed step `world.time.fixed_dt`, for physics / deterministic logic),
-///    each one followed by a physics step (collisions land in `world.physics.events`)
+///    each one followed by independent 3D and 2D physics steps (in that order)
 /// 3. `update` once (variable `dt`)
 /// 4. animations advance (models spawned from glTF files are posed and skinned)
 /// 5. `late_update` once (cameras, things that follow other things); a scene with an active camera node renders from
@@ -50,6 +50,7 @@ pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32
     // `time.frame` still counts the frame that ended: the events belong to it.
     let ended = world.time.frame.saturating_sub(1);
     world.physics.end_frame_events(ended);
+    world.physics2d.events.clear();
     let steps = world.time.fixed_steps();
     let fixed = world.time.fixed_dt;
     for i in 0..steps {
@@ -58,6 +59,7 @@ pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32
         game.fixed_update(world, fixed);
         crate::nav::update(world, fixed);
         crate::physics::step(world, fixed);
+        crate::physics2d::step(world, fixed);
         world.scene.end_interp_step();
     }
     if steps > 0 {

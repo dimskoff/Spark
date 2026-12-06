@@ -1,4 +1,4 @@
-//! Navigation: a walkable grid made from the physics world, paths on it, and agents that follow them.
+//! Navigation: layered grids, polygon meshes and agents that follow routes on either surface.
 //!
 //! The grid has several floors: every column keeps all heights an agent can stand at. It is made by casting rays and
 //! testing the agent's capsule, so it needs a physics backend and bodies; bake it again when the level changes.
@@ -11,6 +11,10 @@ use glam::{Quat, Vec3};
 use crate::physics::{QueryOptions, Shape};
 use crate::scene::ObjectId;
 use crate::world::World;
+
+#[path = "navmesh.rs"]
+mod mesh;
+pub use mesh::{NavArea, NavLink, NavMesh, NavPolygon, bake_mesh};
 
 /// Largest grid (cells in one floor).
 pub const MAX_CELLS: usize = 1_000_000;
@@ -269,8 +273,17 @@ impl NavGrid {
 
 /// Makes the grid of a level as it is now (also of objects spawned in this very frame).
 pub fn bake(world: &mut World, spec: &NavSpec) -> Result<NavGrid, String> {
-    if spec.cell < 0.05 || spec.radius <= 0.0 || spec.height <= spec.radius * 2.0 || !(spec.max - spec.min).cmpgt(Vec3::ZERO).all() {
-        return Err("nav: needs min < max, cell >= 0.05, radius > 0 and height > 2 * radius".into());
+    if ![spec.cell, spec.radius, spec.height, spec.step, spec.slope].iter().all(|v| v.is_finite())
+        || !spec.min.is_finite()
+        || !spec.max.is_finite()
+        || !(spec.max - spec.min).is_finite()
+        || spec.cell < 0.05
+        || spec.radius <= 0.0
+        || spec.height <= spec.radius * 2.0
+        || spec.step < 0.0
+        || !(spec.max - spec.min).cmpgt(Vec3::ZERO).all()
+    {
+        return Err("nav: needs finite min < max, cell >= 0.05, radius > 0, height > 2 * radius and step >= 0".into());
     }
     let size = (((spec.max.x - spec.min.x) / spec.cell).ceil() as usize, ((spec.max.z - spec.min.z) / spec.cell).ceil() as usize);
     if size.0.saturating_mul(size.1) > MAX_CELLS {
@@ -316,6 +329,13 @@ pub fn bake(world: &mut World, spec: &NavSpec) -> Result<NavGrid, String> {
     Ok(NavGrid { min: spec.min, cell: spec.cell, step: spec.step, size, columns, islands: Default::default() })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NavMode {
+    #[default]
+    Grid,
+    Mesh,
+}
+
 /// An object that walks.
 #[derive(Clone, Debug)]
 pub struct Agent {
@@ -325,7 +345,10 @@ pub struct Agent {
     pub stop: f32,
     /// Turns the object along its way.
     pub turn: bool,
+    mode: NavMode,
     path: Vec<Vec3>,
+    /// Empty on a grid. A true entry denotes a separately traversed 3D connection.
+    links: Vec<bool>,
     next: usize,
     target: Vec3,
     stuck: f32,
@@ -345,14 +368,57 @@ impl Agent {
     }
 }
 
-/// The grid and the agents of a world.
+/// Baked surfaces and agents. Rebaking one representation does not discard the other.
 #[derive(Debug, Default)]
 pub struct Nav {
     pub grid: NavGrid,
+    mesh: Option<NavMesh>,
+    mode: NavMode,
     agents: BTreeMap<ObjectId, Agent>,
 }
 
 impl Nav {
+    pub fn mode(&self) -> NavMode {
+        self.mode
+    }
+
+    pub fn mesh(&self) -> Option<&NavMesh> {
+        self.mesh.as_ref()
+    }
+
+    pub fn set_grid(&mut self, grid: NavGrid) {
+        self.grid = grid;
+        self.mode = NavMode::Grid;
+        self.agents.retain(|_, a| a.mode != NavMode::Grid);
+    }
+
+    pub fn set_mesh(&mut self, mesh: NavMesh) {
+        self.mesh = Some(mesh);
+        self.mode = NavMode::Mesh;
+        self.agents.retain(|_, a| a.mode != NavMode::Mesh);
+    }
+
+    pub fn path(&self, from: Vec3, to: Vec3, mode: NavMode) -> Option<Vec<Vec3>> {
+        match mode {
+            NavMode::Grid => self.grid.path(from, to),
+            NavMode::Mesh => self.mesh.as_ref()?.path(from, to),
+        }
+    }
+
+    pub fn nearest(&self, p: Vec3, reach: f32, mode: NavMode) -> Option<Vec3> {
+        match mode {
+            NavMode::Grid => self.grid.nearest(p, reach),
+            NavMode::Mesh => self.mesh.as_ref()?.nearest(p, reach),
+        }
+    }
+
+    fn route(&self, from: Vec3, to: Vec3, mode: NavMode) -> Option<(Vec<Vec3>, Vec<bool>)> {
+        match mode {
+            NavMode::Grid => self.grid.path(from, to).map(|p| (p, Vec::new())),
+            NavMode::Mesh => Some(self.mesh.as_ref()?.route(from, to)?.into_iter().map(|w| (w.point, w.link)).unzip()),
+        }
+    }
+
     pub fn agent(&self, id: ObjectId) -> Option<&Agent> {
         self.agents.get(&id)
     }
@@ -368,13 +434,22 @@ impl Nav {
 
 /// Sends an object to a point. False: there is no way (the object stays where it is).
 pub fn go(world: &mut World, id: ObjectId, target: Vec3, speed: f32, radius: f32, stop: f32, turn: bool) -> bool {
+    go_on(world, id, target, speed, radius, stop, turn, world.nav.mode())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn go_on(world: &mut World, id: ObjectId, target: Vec3, speed: f32, radius: f32, stop: f32, turn: bool, mode: NavMode) -> bool {
+    let Some(obj) = world.scene.get(id) else { return false };
+    if mode == NavMode::Mesh && (obj.body2d.is_some() || obj.body.as_ref().is_some_and(|b| b.kind != crate::BodyKind::Kinematic)) {
+        return false;
+    }
     let from = feet(world, id);
-    match world.nav.grid.path(from, target) {
-        Some(path) => {
-            world
-                .nav
-                .agents
-                .insert(id, Agent { speed, radius, stop, turn, path, next: 0, target, stuck: 0.0, patience: 1.0, arrived: false });
+    match world.nav.route(from, target, mode) {
+        Some((path, links)) => {
+            world.nav.agents.insert(
+                id,
+                Agent { speed, radius, stop, turn, mode, path, links, next: 0, target, stuck: 0.0, patience: 1.0, arrived: false },
+            );
             true
         }
         None => {
@@ -414,7 +489,10 @@ pub fn update(world: &mut World, dt: f32) {
         while let Some(corner) = a.path.get(a.next) {
             let last = a.next + 1 == a.path.len();
             let d = Vec3::new(corner.x - here.x, 0.0, corner.z - here.z).length();
-            if d > if last { a.stop.max(a.speed * dt) } else { (a.speed * dt).max(0.15) } {
+            let exact = a.links.get(a.next).copied().unwrap_or(false) || a.links.get(a.next + 1).copied().unwrap_or(false);
+            if (exact && corner.distance(here) > 0.002)
+                || (!exact && d > if last { a.stop.max(a.speed * dt) } else { (a.speed * dt).max(0.15) })
+            {
                 break;
             }
             a.next += 1;
@@ -424,6 +502,11 @@ pub fn update(world: &mut World, dt: f32) {
             continue;
         };
         a.arrived = false;
+        if a.links.get(a.next).copied().unwrap_or(false) {
+            world.scene.translate_world(*id, (*corner - here).clamp_length_max(a.speed * dt));
+            a.stuck = 0.0;
+            continue;
+        }
         let to = Vec3::new(corner.x - here.x, 0.0, corner.z - here.z);
         let mut dir = to.normalize_or_zero();
         // Away from other agents that are too near.
@@ -442,10 +525,16 @@ pub fn update(world: &mut World, dt: f32) {
                 dir += (push + Vec3::new(-push.z, 0.0, push.x) * 0.5) * (1.0 - d / room) * 1.5;
             }
         }
-        let wish = dir.clamp_length_max(1.0) * a.speed * dt;
+        let entering_link = a.links.get(a.next + 1).copied().unwrap_or(false);
+        let wish = if entering_link { to.clamp_length_max(a.speed * dt) } else { dir.clamp_length_max(1.0) * a.speed * dt };
+        if entering_link && to.length_squared() < 0.000004 {
+            // A heightfield clearance test or an authored anchor has already admitted this traversal.
+            world.scene.translate_world(*id, (*corner - here).clamp_length_max(a.speed * dt));
+            continue;
+        }
         let has_body = world.scene.get(*id).is_some_and(|o| o.body.is_some());
         let moved = if has_body {
-            let (_, rot, pos) = world.scene.world_parts(*id);
+            let (rot, pos) = (world.scene.rigid_rotation(*id), world.scene.world_position(*id));
             // Down a little too: the controller snaps to the ground.
             let m = world.physics.move_character(*id, pos, rot, wish + Vec3::Y * -0.1, dt);
             m.map_or(wish, |m| m.translation)
@@ -458,7 +547,7 @@ pub fn update(world: &mut World, dt: f32) {
         if a.turn && wish.length_squared() > 1e-8 {
             // The way is in world space; the rotation of an object is in its parent's.
             let look = Quat::from_rotation_arc(Vec3::NEG_Z, wish.normalize());
-            let parent = world.scene.get(*id).and_then(|o| o.parent()).map_or(Quat::IDENTITY, |p| world.scene.world_parts(p).1);
+            let parent = world.scene.get(*id).and_then(|o| o.parent()).map_or(Quat::IDENTITY, |p| world.scene.rigid_rotation(p));
             let local = (parent.inverse() * look).normalize();
             if let Some(o) = world.scene.get_mut(*id) {
                 let k = (10.0 * dt).min(1.0);
@@ -475,8 +564,9 @@ pub fn update(world: &mut World, dt: f32) {
         if a.stuck > a.patience {
             a.stuck = 0.0;
             a.patience = (a.patience * 2.0).min(8.0);
-            if let Some(path) = world.nav.grid.path(here, a.target) {
+            if let Some((path, links)) = world.nav.route(here, a.target, a.mode) {
                 a.path = path;
+                a.links = links;
                 a.next = 0;
             }
         }
@@ -509,12 +599,13 @@ impl Near {
     fn around(&self, p: Vec3) -> Vec<usize> {
         let (x, z) = Self::key(self.size, p);
         let mut out: Vec<usize> = (-1..=1)
-            .flat_map(|dz| (-1..=1).map(move |dx| (x + dx, z + dz)))
+            .flat_map(|dz: i32| (-1..=1).map(move |dx: i32| (x.saturating_add(dx), z.saturating_add(dz))))
             .filter_map(|k| self.buckets.get(&k))
             .flatten()
             .copied()
             .collect();
         out.sort_unstable();
+        out.dedup();
         out
     }
 }

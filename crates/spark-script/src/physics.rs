@@ -1,7 +1,7 @@
 //! Physics for scripts: bodies on objects, raycasts, gravity, collision events.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::{Body, BodyKind, ColliderPart, Joint, JointKind, JointMotor, ObjectId, Quat, QueryOptions, RayHit, Shape, Vec3, World};
+use spark_core::{Body, BodyKind, ColliderPart, Joint, JointKind, JointMotor, ObjectId, Quat, QueryOptions, RayHit, Shape, Vec3};
 
 use crate::convert::*;
 use crate::runtime::{self, object_event};
@@ -94,7 +94,7 @@ fn collider_part(t: &Table, what: &str) -> LuaResult<ColliderPart> {
     Ok(part)
 }
 
-fn kind_of(v: &Value, what: &str) -> LuaResult<BodyKind> {
+pub(crate) fn kind_of(v: &Value, what: &str) -> LuaResult<BodyKind> {
     let s = to_str(v, what)?;
     BodyKind::parse(&s).ok_or_else(|| rt(format!("{what}: unknown body type '{s}' (use \"dynamic\", \"static\" or \"kinematic\")")))
 }
@@ -153,10 +153,14 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
 
 /// Gives object `id` a body (or none); a 33rd collision layer is an error.
 pub(crate) fn place_body(w: &mut spark_core::World, id: ObjectId, body: Option<Body>, what: &str) -> LuaResult<()> {
+    let o = w.scene.get(id).ok_or_else(dead)?;
     if let Some(b) = &body {
+        if o.body2d.is_some() {
+            return Err(rt(format!("{what}: remove the 2D body before adding a 3D body")));
+        }
         spark_core::physics::check_new_layer(w, &b.layer).map_err(|e| rt(format!("{what}: {e}")))?;
     }
-    w.scene.get_mut(id).ok_or_else(dead)?.body = body;
+    w.scene[id].body = body;
     Ok(())
 }
 
@@ -295,7 +299,7 @@ impl UserData for PhysicsRef {
 }
 
 /// `{ ignore = obj, layers = "a" | { "a", "b" }, sensors = true }`; `more` are keys the caller reads itself.
-fn query_options(opts: Option<Table>, more: &[&str], what: &str) -> LuaResult<QueryOptions> {
+pub(crate) fn query_options(opts: Option<Table>, more: &[&str], what: &str) -> LuaResult<QueryOptions> {
     let mut out = QueryOptions::default();
     let Some(t) = opts else { return Ok(out) };
     for pair in t.pairs::<String, Value>() {
@@ -363,6 +367,28 @@ fn hit_table(lua: &Lua, hit: RayHit) -> LuaResult<Table> {
     Ok(t)
 }
 
+pub(crate) fn ordered_limits(v: &Value, what: &str) -> LuaResult<[f32; 2]> {
+    let Value::Table(t) = v else { return Err(rt(format!("{what}: expected {{ min, max }}"))) };
+    let (lo, hi) = (to_num(&t.get::<Value>(1)?, what)?, to_num(&t.get::<Value>(2)?, what)?);
+    if lo > hi {
+        return Err(rt(format!("{what}: the first number must not be larger than the second")));
+    }
+    Ok([lo, hi])
+}
+
+pub(crate) fn motor(v: &Value, what: &str) -> LuaResult<JointMotor> {
+    let Value::Table(t) = v else { return Err(rt(format!("{what}: expected {{ speed = ..., force = ... }}"))) };
+    for pair in t.pairs::<String, Value>() {
+        let (key, _) = pair?;
+        if !matches!(key.as_str(), "speed" | "force") {
+            return Err(rt(format!("{what}: unknown key '{key}' (allowed: speed, force)")));
+        }
+    }
+    let force: Value = t.get("force")?;
+    let force = if force.is_nil() { 100.0 } else { non_negative(to_num(&force, what)?, what)? };
+    Ok(JointMotor { speed: to_num(&t.get::<Value>("speed")?, what)?, force })
+}
+
 /// `physics.joint(a, b, { type = "hinge", ... })`.
 fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<LuaJoint> {
     let object = |v: &Value, what: &str| -> LuaResult<ObjectId> {
@@ -370,7 +396,7 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
     };
     let (a, b) = (object(&a, "joint: first object")?, object(&b, "joint: second object")?);
     let mut kind = "fixed".to_string();
-    let (mut anchor, mut axis, mut limits, mut motor) = (None, Vec3::Y, None, None);
+    let (mut anchor, mut axis, mut limits, mut drive) = (None, Vec3::Y, None, None);
     let (mut length, mut stiffness, mut damping, mut collide) = (None, 50.0, 2.0, false);
     let mut given: Vec<String> = Vec::new();
     for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
@@ -381,26 +407,8 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
             "type" => kind = to_str(&v, &w)?,
             "anchor" => anchor = Some(with(lua, |world| to_point(world, &v, &w))?),
             "axis" => axis = to_vec3(&v, &w)?,
-            "limits" => {
-                let Value::Table(t) = &v else { return Err(rt(format!("{w}: expected {{ min, max }}"))) };
-                let (lo, hi) = (to_num(&t.get::<Value>(1)?, &w)?, to_num(&t.get::<Value>(2)?, &w)?);
-                if lo > hi {
-                    return Err(rt(format!("{w}: the first number must not be larger than the second")));
-                }
-                limits = Some([lo, hi]);
-            }
-            "motor" => {
-                let Value::Table(t) = &v else { return Err(rt(format!("{w}: expected {{ speed = ..., force = ... }}"))) };
-                for pair in t.pairs::<String, Value>() {
-                    let (key, _) = pair?;
-                    if !matches!(key.as_str(), "speed" | "force") {
-                        return Err(rt(format!("{w}: unknown key '{key}' (allowed: speed, force)")));
-                    }
-                }
-                let force: Value = t.get("force")?;
-                let force = if force.is_nil() { 100.0 } else { non_negative(to_num(&force, &w)?, &w)? };
-                motor = Some(JointMotor { speed: to_num(&t.get::<Value>("speed")?, &w)?, force });
-            }
+            "limits" => limits = Some(ordered_limits(&v, &w)?),
+            "motor" => drive = Some(motor(&v, &w)?),
             "length" => length = Some(non_negative(to_num(&v, &w)?, &w)?),
             "stiffness" => stiffness = non_negative(to_num(&v, &w)?, &w)?,
             "damping" => damping = non_negative(to_num(&v, &w)?, &w)?,
@@ -445,7 +453,7 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
             j.frame_a.0 = Vec3::ZERO;
             j.frame_b.0 = Vec3::ZERO;
         }
-        j.motor = motor;
+        j.motor = drive;
         j.collide = collide;
         Ok(LuaJoint(w.physics.add_joint(j)))
     })
@@ -477,7 +485,7 @@ impl UserData for LuaJoint {
 }
 
 /// `max` of a query: 1000 when missing, otherwise a finite number of 0 or more.
-fn max_distance(max: ONum, what: &str) -> LuaResult<f32> {
+pub(crate) fn max_distance(max: ONum, what: &str) -> LuaResult<f32> {
     max.0.map_or(Ok(1000.0), |m| non_negative(m, &format!("{what}: max")))
 }
 
@@ -541,20 +549,25 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     Ok(())
 }
 
-fn has_backend(w: &World) -> bool {
-    w.physics.has_backend()
-}
-
 /// Delivers collision events of the last physics steps:
 /// `obj:on("collision", fn(other, info))`, `"collision_end"`, and global `on("collision", fn(a, b, info))`.
 pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
-    let events = with(lua, |w| Ok(if has_backend(w) { std::mem::take(&mut w.physics.events) } else { Vec::new() }))?;
-    if events.is_empty() {
+    let (spatial, planar) = with(lua, |w| {
+        let a = if w.physics.has_backend() { std::mem::take(&mut w.physics.events) } else { Vec::new() };
+        let b = if w.physics2d.has_backend() { std::mem::take(&mut w.physics2d.events) } else { Vec::new() };
+        Ok((a, b))
+    })?;
+    if spatial.is_empty() && planar.is_empty() {
         return Ok(());
     }
     let rtc = runtime::runtime(lua)?;
-    for c in events {
-        let name = if c.started { "collision" } else { "collision_end" };
+    for (c, is_2d) in spatial.into_iter().map(|c| (c, false)).chain(planar.into_iter().map(|c| (c, true))) {
+        let name = match (is_2d, c.started) {
+            (false, true) => "collision",
+            (false, false) => "collision_end",
+            (true, true) => "collision2d",
+            (true, false) => "collision2d_end",
+        };
         let info = lua.create_table()?;
         info.set("sensor", c.sensor)?;
         info.set("speed", c.speed)?;
@@ -565,7 +578,7 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
                 let args = MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Obj(other))?), Value::Table(info.clone())]);
                 runtime::emit(lua, &ev, args)?;
             }
-            if c.started {
+            if c.started && !is_2d {
                 crate::object_scripts::on_collision(lua, me, other, &info)?;
             }
         }

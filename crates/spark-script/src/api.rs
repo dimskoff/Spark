@@ -861,6 +861,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     install_input(lua, &g)?;
     crate::flow::install(lua, &g)?;
     crate::physics::install(lua, &g)?;
+    crate::physics2d::install(lua, &g)?;
     crate::audio::install(lua, &g)?;
     crate::draw::install(lua, &g)?;
     crate::light::install(lua, &g)?;
@@ -874,6 +875,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::discord::install(lua, &g)?;
     crate::shader::install(lua, &g)?;
     crate::tween::install(lua)?;
+    crate::timeline::install(lua)?;
     crate::debug_api::install(lua)?;
     crate::ui_api::install(lua)?;
     g.set("window", lua.create_userdata(LuaWindow)?)?;

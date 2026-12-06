@@ -920,6 +920,22 @@ impl ModelPreview {
             info_right(ui, fmt_bytes(self.size_on_disk));
         });
 
+        if let (Some(clip), Some(world), Some(root)) = (self.clip, &mut self.world, self.root)
+            && let Some((_, duration)) = self.clips.get(clip)
+            && *duration > 0.0
+        {
+            let mut time = engine::animation::time(world, root).clamp(0.0, *duration);
+            ui.horizontal(|ui| {
+                ui.label(t("asset.animation_time"));
+                if ui.add(egui::Slider::new(&mut time, 0.0..=*duration).suffix(" s")).changed() {
+                    self.paused = true;
+                    if let Err(e) = engine::animation::seek(world, root, time) {
+                        log::warn!("cannot seek animation preview: {e}");
+                    }
+                }
+            });
+        }
+
         if let Some(e) = &self.error {
             centered(ui, RichText::new(tf("asset.error", &[("error", e)])).color(theme::ERROR));
             return;

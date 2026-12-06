@@ -12,8 +12,8 @@
 //! that are not registry fields.
 
 use serde::Serialize;
-use spark_core::ColliderPart;
 use spark_core::registry::{LuaScope, registry};
+use spark_core::{ColliderPart, ColliderPart2d};
 use spark_reflect::{EnumInfo, FieldFlags, FieldInfo, FieldType, Flavor, Reflect, TypeInfo, Unit, Value, field_doc, luau_type, optional};
 
 pub const BEGIN: &str = "-- @generated components begin";
@@ -42,6 +42,7 @@ const SPEC_TYPES: &[(&str, &str)] = &[("scale", "(number | vector)?"), ("data", 
 const SPAWN_EXTRAS: &[(&str, &str, &str)] = &[
     ("parent", "Object?", "Parent object; position, rotation and scale are then relative to it."),
     ("body", "(BodyType | boolean | BodySpec)?", "Adds a rigid body: a type name, `true` (dynamic) or a spec table."),
+    ("body2d", "(BodyType | true | Body2dSpec)?", "Adds an XY rigid body. Cannot be used together with `body`."),
     ("light", "LightSpec?", "Adds a point or spot light."),
     ("shader", "Shader?", "Custom surface shader."),
     ("normal_map", "(Texture | string | false)?", "Normal map: a texture or an image path; `false` removes it."),
@@ -163,34 +164,34 @@ fn spec_type(name: &str, entries: &[Entry]) -> String {
     s
 }
 
-fn body_spec() -> Vec<Entry> {
-    let info = registry().component("body").expect("body component").info();
+fn body_spec(component: &str, uniform_size: bool) -> Vec<Entry> {
+    let info = registry().component(component).expect("body component").info();
     let mut out = Vec::new();
     for f in info.fields.iter().filter(|f| !f.flags.contains(FieldFlags::HIDDEN)) {
         let name = find(BODY_SPEC_NAMES, f.name).unwrap_or(f.name);
         out.push(entry(f, name, Flavor::Spec, doc_of(f, true)));
-        append_variant_keys(f, &mut out);
+        append_variant_keys(f, &mut out, uniform_size);
     }
     out
 }
 
-fn collider_part_spec() -> Vec<Entry> {
+fn collider_part_spec(info: &'static TypeInfo, uniform_size: bool) -> Vec<Entry> {
     let mut out = Vec::new();
-    for f in ColliderPart::type_info().fields {
+    for f in info.fields {
         out.push(entry(f, f.name, Flavor::Spec, doc_of(f, true)));
-        append_variant_keys(f, &mut out);
+        append_variant_keys(f, &mut out, uniform_size);
     }
     out
 }
 
 /// Shape specs use `shape = "box"` plus the size keys of the variants.
-fn append_variant_keys(f: &FieldInfo, out: &mut Vec<Entry>) {
+fn append_variant_keys(f: &FieldInfo, out: &mut Vec<Entry>, uniform_size: bool) {
     if let Some(e) = enum_of(f).filter(|e| e.variants.iter().any(|v| !v.fields.is_empty())) {
         for (vf, used) in variant_fields(e) {
             let mut doc = doc_of(vf, true);
             doc.push(used);
             let mut key = entry(vf, vf.name, Flavor::Spec, doc);
-            if vf.name == "size" {
+            if uniform_size && vf.name == "size" {
                 key.ty = "(number | vector)?".into();
             }
             out.push(key);
@@ -239,8 +240,10 @@ fn spec_types_block() -> String {
         light.push(Entry { name: name.to_string(), ty: ty.to_string(), doc: vec![doc.to_string()] });
     }
     [
-        spec_type("ColliderPart", &collider_part_spec()),
-        spec_type("BodySpec", &body_spec()),
+        spec_type("ColliderPart", &collider_part_spec(ColliderPart::type_info(), true)),
+        spec_type("BodySpec", &body_spec("body", true)),
+        spec_type("ColliderPart2d", &collider_part_spec(ColliderPart2d::type_info(), false)),
+        spec_type("Body2dSpec", &body_spec("body2d", false)),
         spec_type("LightSpec", &light),
         spec_type("SpawnProps", &spawn_props()),
     ]

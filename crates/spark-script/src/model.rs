@@ -32,6 +32,32 @@ impl UserData for LuaModel {
         });
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method(
+            "retarget",
+            |lua, this, (source, clip, name, options): (mlua::UserDataRef<LuaModel>, String, String, Option<Table>)| {
+                let mut mapping = std::collections::BTreeMap::new();
+                let mut scale = 1.0;
+                if let Some(options) = options {
+                    for entry in options.pairs::<String, Value>() {
+                        let (key, value) = entry?;
+                        match key.as_str() {
+                            "scale" => scale = positive(to_num(&value, "retarget scale")?, "retarget scale")?,
+                            "map" => {
+                                let Value::Table(map) = value else { return Err(rt("retarget: map must contain source and target names")) };
+                                for pair in map.pairs::<String, String>() {
+                                    let (source, target) = pair?;
+                                    mapping.insert(source, target);
+                                }
+                            }
+                            _ => return Err(rt(format!("retarget: unknown option '{key}' (allowed: map, scale)"))),
+                        }
+                    }
+                }
+                with(lua, |w| {
+                    w.assets.retarget_animation(this.0, source.0, &clip, &name, &mapping, scale).map_err(|e| rt(format!("retarget: {e}")))
+                })
+            },
+        );
         m.add_method("duration", |lua, this, name: String| {
             with(lua, |w| {
                 let model = w.assets.model(this.0).ok_or_else(|| rt("model was unloaded"))?;
@@ -186,9 +212,37 @@ fn anim_state(w: &mut World, root: ObjectId, name: &str, v: &Value) -> LuaResult
                 s.motion = Motion::Blend { param, points };
                 has_motion = true;
             }
+            "blend2d" => {
+                let Value::Table(b) = &v else { return Err(rt(format!("{at}: expected a blend space table"))) };
+                let x = to_str(&b.get::<Value>("x")?, &format!("{at}: x"))?;
+                let y = to_str(&b.get::<Value>("y")?, &format!("{at}: y"))?;
+                if x == y {
+                    return Err(rt(format!("{at}: x and y must name different parameters")));
+                }
+                let mut points = Vec::new();
+                for p in b.clone().sequence_values::<Table>() {
+                    let p = p?;
+                    let px = to_num(&p.get::<Value>(1)?, &at)?;
+                    let py = to_num(&p.get::<Value>(2)?, &at)?;
+                    if !px.is_finite() || !py.is_finite() {
+                        return Err(rt(format!("{at}: sample coordinates must be finite")));
+                    }
+                    if points.iter().any(|&(a, b, _)| a == px && b == py) {
+                        return Err(rt(format!("{at}: duplicate sample coordinates")));
+                    }
+                    let clip = to_str(&p.get::<Value>(3)?, &at)?;
+                    let clip = animation::clip_index(w, root, &clip).map_err(|e| rt(format!("{at}: {e}")))?;
+                    points.push((px, py, clip));
+                }
+                if points.is_empty() {
+                    return Err(rt(format!("{at}: at least one sample is required")));
+                }
+                s.motion = Motion::Blend2D { x, y, points };
+                has_motion = true;
+            }
             "speed" => s.speed = to_num(&v, &at)?,
             "loop" => s.looping = to_bool(&v, &at)?,
-            _ => return Err(unknown_key(&what, &k, "clip, blend, speed, loop")),
+            _ => return Err(unknown_key(&what, &k, "clip, blend, blend2d, speed, loop")),
         }
     }
     if !has_motion {
@@ -295,9 +349,76 @@ fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
 }
 
 pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
+    m.add_method("morph_weights", |lua, this, (node, values): (String, Option<Table>)| {
+        must_exist(lua, this.0)?;
+        if let Some(values) = values {
+            let len = values.raw_len();
+            let mut weights = vec![None; len];
+            for entry in values.pairs::<Value, Value>() {
+                let (key, value) = entry?;
+                let Value::Integer(index) = key else { return Err(rt("morph_weights: expected a consecutive list")) };
+                let Some(slot) = usize::try_from(index).ok().and_then(|i| i.checked_sub(1)).and_then(|i| weights.get_mut(i)) else {
+                    return Err(rt("morph_weights: expected a consecutive list"));
+                };
+                *slot = Some(to_num(&value, "morph_weights")?);
+            }
+            let weights =
+                weights.into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| rt("morph_weights: expected a consecutive list"))?;
+            with(lua, |w| animation::set_morph_weights(w, this.0, &node, weights).map_err(|e| rt(format!("morph_weights: {e}"))))?;
+        }
+        with(lua, |w| animation::morph_weights(w, this.0, &node).map_err(|e| rt(format!("morph_weights: {e}"))))
+    });
+    m.add_method("animation_events", |lua, this, (clip, markers): (String, Table)| {
+        must_exist(lua, this.0)?;
+        let mut result = Vec::new();
+        for marker in markers.sequence_values::<Table>() {
+            let marker = marker?;
+            let mut time = None;
+            let mut name = None;
+            for entry in marker.pairs::<String, Value>() {
+                let (key, value) = entry?;
+                match key.as_str() {
+                    "time" => time = Some(non_negative(to_num(&value, "animation event time")?, "animation event time")?),
+                    "name" => name = Some(to_str(&value, "animation event name")?),
+                    _ => return Err(rt(format!("animation_events: unknown marker field '{key}' (allowed: time, name)"))),
+                }
+            }
+            result.push(animation::ClipMarker {
+                time: time.ok_or_else(|| rt("animation_events: marker needs time"))?,
+                name: name.ok_or_else(|| rt("animation_events: marker needs name"))?,
+            });
+        }
+        with(lua, |w| animation::set_clip_markers(w, this.0, &clip, result).map_err(rt))
+    });
     m.add_method("play", |lua, this, (name, opts): (String, Option<Table>)| {
         let p = anim_params(opts)?;
         with(lua, |w| animation::play(w, this.0, &name, p).map_err(rt))
+    });
+    m.add_method("play_layer", |lua, this, (name, clip, opts): (String, String, Option<Table>)| {
+        must_exist(lua, this.0)?;
+        let mut params = animation::LayerParams::default();
+        if let Some(opts) = opts {
+            for entry in opts.pairs::<String, Value>() {
+                let (key, value) = entry?;
+                let what = format!("play_layer option '{key}'");
+                match key.as_str() {
+                    "speed" => params.speed = to_num(&value, &what)?,
+                    "loop" => params.looping = to_bool(&value, &what)?,
+                    "weight" => params.weight = to_num(&value, &what)?,
+                    "additive" => params.additive = to_bool(&value, &what)?,
+                    "mask" => {
+                        let Value::Table(mask) = value else { return Err(rt("play_layer: mask must be a list of node names")) };
+                        params.mask = Some(mask.sequence_values::<String>().collect::<LuaResult<_>>()?);
+                    }
+                    _ => return Err(rt(format!("{what}: unknown option (allowed: speed, loop, weight, additive, mask)"))),
+                }
+            }
+        }
+        with(lua, |w| animation::play_layer(w, this.0, &name, &clip, params).map_err(|e| rt(format!("play_layer: {e}"))))
+    });
+    m.add_method("stop_layer", |lua, this, name: String| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::stop_layer(w, this.0, &name)))
     });
     m.add_method("stop", |lua, this, ONum(fade): ONum| {
         must_exist(lua, this.0)?;

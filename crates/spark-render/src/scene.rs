@@ -37,6 +37,7 @@ fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
 impl Renderer {
     pub(crate) fn draw_scene(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) -> FrameStats {
         self.sync_assets(&world.assets);
+        self.skin_models(encoder, world);
         self.sync_shaders(&world.assets);
         let rs = &world.render;
         let samples = self.supported_samples(rs.msaa.max(1));

@@ -304,7 +304,7 @@ pub enum Template {
     Empty,
     /// A level in a scene file (`scenes/main.scene`, edited in Spark Editor or as text) with a script on an object.
     Scene,
-    /// A 2D platformer (own AABB physics, drawn with draw.*).
+    /// A platformer using Tiled terrain and the 2D character controller.
     Platformer,
     /// A top-down shooter in 2D.
     TopDown,
@@ -543,6 +543,9 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
         if !p.exists() {
             write_file(&p, &text)?;
         }
+    }
+    if kind == Template::Platformer {
+        crate::genres::platformer_assets(dir)?;
     }
     write_docs(dir)?;
     for d in ASSET_DIRS {
