@@ -6,6 +6,12 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+### Release verification
+
+- Local verification and CI share a desktop gate for clean commits, minimum Rust versions, GPU checks and installed
+  CLI and editor smoke tests. The release workflow collects the archives verified by that gate.
+- Updated the ZIP writer and the Linux accessibility stack's D-Bus XML dependency for the release audit.
+
 ### Correctness
 - The model preview can scrub an animation to a chosen time and pauses while it is being scrubbed.
 - Animation state machines support two-parameter blend spaces for directional movement.

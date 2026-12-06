@@ -5,146 +5,70 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # A release runs it before anything is published (release.yml).
   workflow_call:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  audit:
-    name: cargo audit (RustSec advisories)
+  matrix:
     runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.matrix.outputs.desktop }}
     steps:
       - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v2.0.0
+      - uses: actions/setup-python@v5
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          python-version: '3.12'
+      - id: matrix
+        shell: bash
+        run: echo "desktop=$(python tools/verify.py --matrix)" >> "$GITHUB_OUTPUT"
 
-  # Licenses of all dependencies must be on the allow list in deny.toml; bans and sources are checked too.
-  deny:
-    name: cargo deny (licenses, bans, sources)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check licenses bans sources
-
-  # The compilers the manifests promise really build the code (with the locked dependencies).
-  msrv:
-    name: MSRV ${{ matrix.rust }} (${{ matrix.package }})
+  desktop:
+    name: Desktop gate (${{ matrix.name }})
+    needs: matrix
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { rust: 1.89.0, package: spark-cli }
-          - { rust: 1.95.0, package: spark-editor }
-    runs-on: ubuntu-latest
+      matrix: ${{ fromJSON(needs.matrix.outputs.desktop) }}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/setup-python@v5
         with:
-          toolchain: ${{ matrix.rust }}
+          python-version: '3.12'
       - uses: Swatinem/rust-cache@v2
-      - name: Linux packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config
-      - run: cargo +${{ matrix.rust }} check --locked -p ${{ matrix.package }}
-
-  # The other test runs are optimized: only here integer overflow and debug assertions are checked.
-  debug:
-    name: Tests with debug checks
-    runs-on: ubuntu-latest
-    env:
-      # Smaller and faster to build; the checks do not need it.
-      CARGO_PROFILE_DEV_DEBUG: 0
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: Swatinem/rust-cache@v2
-      - name: Linux packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config mesa-vulkan-drivers
-      - run: cargo test --locked --workspace
-
-  build:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: windows-x64, os: windows-latest, exe: spark.exe }
-          - { name: linux-x64, os: ubuntu-latest, exe: spark }
-          - { name: macos-arm64, os: macos-latest, exe: spark }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Linux packages
+      - name: Linux audio, input and desktop dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          # audio (alsa, dbus via cpal), gamepads (udev), keyboard (xkbcommon), software Vulkan for headless tests
-          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config mesa-vulkan-drivers
-
-      - name: Format
-        run: cargo fmt --all --check
-
-      # No lint is allowed globally: a clippy warning fails CI. A justified exception lives next to the code
-      # as `#[allow(clippy::...)] // reason`.
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Build
-        run: cargo build --locked --release --workspace
-
-      - name: Test
-        run: cargo test --locked --release --workspace
-
-      # Also part of the workspace run above; named separately so a stale THIRD_PARTY_LICENSES.md is easy to spot.
-      # Fix: `cargo run -p licenses` and commit the result.
-      - name: Third-party licenses are up to date
-        run: cargo test --locked --release -p licenses
-
-      - name: Examples (spark check every example, run the scenario test)
-        shell: bash
-        run: |
-          for d in examples/[0-9]*/ examples/showcase/*/; do
-            target/release/${{ matrix.exe }} check "$d" --frames 90 --json > /dev/null || { echo "example failed: $d"; target/release/${{ matrix.exe }} check "$d" --frames 90; exit 1; }
-          done
-          target/release/${{ matrix.exe }} check examples/desktop-task-board --frames 90
-          target/release/${{ matrix.exe }} test examples/desktop-task-board
-
-      # The golden images were made on a desktop GPU. Software Vulkan (lavapipe, the Linux runner) matches them well
-      # inside the tolerance (measured: at most 0.09 % of the pixels differ, the limit is 15 %), so the step is
-      # blocking on Linux. Windows (WARP) and macOS (Metal) runners are not measured yet: they only report.
-      - name: Golden screenshots (tolerant; blocking on Linux)
-        shell: bash
-        continue-on-error: ${{ runner.os != 'Linux' }}
-        run: |
-          for d in examples/[0-9]*/ examples/showcase/*/; do
-            target/release/${{ matrix.exe }} golden "$d" --golden "examples/_golden/$(basename $d).png" --frames 40 --size 480x270 --tolerance 0.05 --max-bad 0.15
-          done
-
-      - name: End to end (templates, broken games, build and run a pack, MCP)
-        shell: bash
-        run: sh tools/e2e/e2e.sh target/release/${{ matrix.exe }}
-
-      # The editor as it is released (no console window on Windows).
-      - name: Build the editor with its release features
-        run: cargo build --locked --release -p spark-editor --features gui
-
-      - uses: actions/upload-artifact@v4
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config mesa-vulkan-drivers xvfb xauth
+      - name: Install Cargo dependency checkers
+        run: python tools/verify.py --install-tools --jobs 2
+      - name: Windows desktop gate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/verify.ps1 -Jobs 2
+      - name: Linux desktop gate
+        if: runner.os == 'Linux'
+        run: JOBS=2 xvfb-run -a sh tools/verify.sh
+      - name: macOS desktop gate
+        if: runner.os == 'macOS'
+        run: JOBS=2 sh tools/verify.sh
+      - name: Verification report
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: spark-${{ matrix.name }}
+          name: verify-${{ matrix.name }}
+          path: target/release-gate/report.json
+      - name: Verified desktop archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
           path: |
-            target/release/${{ matrix.exe }}
-            LICENSE
-            THIRD_PARTY_LICENSES.md
-            README.md
+            target/release-gate/${{ matrix.archive }}
+            target/release-gate/${{ matrix.archive }}.sha256
+          if-no-files-found: error

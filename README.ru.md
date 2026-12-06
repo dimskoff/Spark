@@ -254,8 +254,8 @@ spark --version
 
 ## Статус
 
-Ранняя версия (0.1). Основная платформа — Windows 10/11 x64; Linux (X11 / Wayland) и macOS поддержаны кодом,
-джобы CI для них есть, но регулярно они не проверяются (см. [docs/dev/STATUS.md](docs/dev/STATUS.md)). API ещё может меняться между версиями — `spark docs` держит документацию
+Ранняя версия (0.1). Целевая платформа desktop preview — Windows 10/11 x64. Linux (X11 / Wayland) и macOS
+ожидают приёмки на этих платформах (см. [docs/dev/STATUS.md](docs/dev/STATUS.md)). API ещё может меняться между версиями — `spark docs` держит документацию
 игры в актуальном состоянии, [CHANGELOG.md](CHANGELOG.md) перечисляет изменения, а `spark check` предупреждает о несовпадении версий.
 
 ## Лицензия

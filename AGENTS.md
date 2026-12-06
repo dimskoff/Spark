@@ -28,9 +28,10 @@ using the CLI/MCP, or a person in the editor), and a test proves it. The test is
 pwsh tools/verify.ps1          # Windows; or: sh tools/verify.sh
 ```
 
-It runs format, Clippy, workspace tests, example checks, golden images and the end-to-end script. Use
-`-Quick` / `--quick` for format + Clippy + tests only while iterating. Then commit with a message that says what
-behavior changed.
+Use `-Quick` / `--quick` for format, Clippy and tests while iterating. Run the full gate on the exact candidate
+commit in a clean checkout before it is accepted or published. It verifies dependencies, minimum Rust versions,
+release binaries, examples, golden images and the installed user workflow. See [the release checklist](docs/dev/RELEASING.md)
+for prerequisites and evidence.
 
 ## What to read
 

@@ -1,0 +1,58 @@
+# Required on every platform that runs the desktop gate. CI consumes the same matrix.
+[platform.windows-x64]
+os = "Windows"
+arch = "x86_64"
+runner = "windows-latest"
+archive = "spark-windows-x64.zip"
+
+[platform.linux-x64]
+os = "Linux"
+arch = "x86_64"
+runner = "ubuntu-latest"
+archive = "spark-linux-x64.tar.gz"
+
+[platform.macos-arm64]
+os = "Darwin"
+arch = "arm64"
+runner = "macos-latest"
+archive = "spark-macos-arm64.tar.gz"
+
+[dependency_tools]
+cargo-audit = "0.23.0"
+cargo-deny = "0.22.3"
+
+[templates]
+3d = "smoke"
+2d = "smoke"
+empty = ""
+scene = "smoke"
+platformer = "smoke"
+topdown = "smoke"
+puzzle = "smoke"
+fps = "smoke"
+multiplayer = "duel"
+app = "smoke"
+
+[checks]
+check_frames = 90
+golden_frames = 40
+golden_size = "480x270"
+golden_tolerance = 0.05
+golden_max_bad = 0.15
+
+[examples]
+"01-hello" = { golden = "01-hello" }
+"02-input" = { golden = "02-input" }
+"03-physics" = { golden = "03-physics" }
+"04-draw-2d" = { golden = "04-draw-2d" }
+"05-ui" = { golden = "05-ui" }
+"06-save" = { golden = "06-save" }
+"07-timers-tweens" = { golden = "07-timers-tweens" }
+"08-scenes" = { golden = "08-scenes" }
+"showcase/night-lights" = { golden = "night-lights" }
+"showcase/pbr-gallery" = { golden = "pbr-gallery" }
+"showcase/playground" = { golden = "playground" }
+cutscene = { scenario = "sequence" }
+desktop-task-board = { scenario = "board" }
+physics-rigs = {}
+strategy-navmesh = { scenario = "route" }

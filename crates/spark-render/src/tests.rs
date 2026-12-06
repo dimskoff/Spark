@@ -9,6 +9,25 @@ use spark_core::glam::Quat;
 use spark_core::*;
 use spark_core::{Material, MeshData};
 
+/// Allow GPU-less development, and make every skipped GPU test a failure in the desktop gate.
+pub(crate) fn gpu_renderer(width: u32, height: u32) -> Option<Renderer> {
+    match Renderer::new_headless(width, height) {
+        Ok(renderer) => {
+            eprintln!("Spark GPU test initialized");
+            Some(renderer)
+        }
+        Err(error) => {
+            unavailable(&error.to_string());
+            None
+        }
+    }
+}
+
+fn unavailable(reason: &str) {
+    assert!(std::env::var_os("SPARK_REQUIRE_GPU_TESTS").is_none(), "required GPU test unavailable: {reason}");
+    eprintln!("skipping GPU test: {reason}");
+}
+
 /// GPU tests share one process-wide lock: creating several wgpu instances/devices at once has
 /// deadlocked inside the Windows driver under CPU/GPU contention (a full `cargo test --workspace`
 /// hung for 20+ minutes). The guard also arms a watchdog so a stuck test fails loudly after
@@ -107,13 +126,7 @@ fn normal_matrix_degenerate_is_identity() {
 #[test]
 fn headless_render_draws_scene() {
     let _gpu = gpu_guard();
-    let mut r = match Renderer::new_headless(64, 64) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("skipping GPU test: {e}");
-            return;
-        }
-    };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
     let cube = world.add_mesh(MeshData::cube(2.0));
@@ -134,13 +147,7 @@ fn headless_render_draws_scene() {
 #[test]
 fn faint_alpha_material_is_still_drawn() {
     let _gpu = gpu_guard();
-    let mut r = match Renderer::new_headless(64, 64) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("skipping GPU test: {e}");
-            return;
-        }
-    };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
     let cube = world.add_mesh(MeshData::cube(2.0));
@@ -156,13 +163,7 @@ fn faint_alpha_material_is_still_drawn() {
 #[test]
 fn a_mesh_edit_with_another_vertex_count_is_drawn() {
     let _gpu = gpu_guard();
-    let mut r = match Renderer::new_headless(64, 64) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("skipping GPU test: {e}");
-            return;
-        }
-    };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
     let mut away = MeshData::cube(2.0);
@@ -199,7 +200,7 @@ fn test_world() -> World {
 fn builtin_effects_render() {
     use spark_core::render::*;
     let _gpu = gpu_guard();
-    let Ok(mut r) = Renderer::new_headless(96, 64) else { return eprintln!("skipping GPU test: no adapter") };
+    let Some(mut r) = gpu_renderer(96, 64) else { return };
     let mut world = test_world();
     world.render.postfx = PostProcessing {
         tonemap: Tonemap::Aces,
@@ -231,7 +232,7 @@ fn builtin_effects_render() {
 fn pbr_normal_map_and_lod_render() {
     use spark_core::ImageData;
     let _gpu = gpu_guard();
-    let Ok(mut r) = Renderer::new_headless(64, 64) else { return eprintln!("skipping GPU test: no adapter") };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
     let normal = world.assets.add_texture(ImageData::checker(16, 4, Color::rgb(0.5, 0.5, 1.0), Color::rgb(0.7, 0.5, 0.8)));
@@ -265,7 +266,7 @@ fn pbr_normal_map_and_lod_render() {
 fn light_shadow_cube_faces_keep_their_casters() {
     use spark_core::Light;
     let _gpu = gpu_guard();
-    let Ok(mut r) = Renderer::new_headless(64, 64) else { return eprintln!("skipping GPU test: no adapter") };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
     world.scene.ambient = Color::BLACK;
@@ -310,7 +311,7 @@ fn light_shadow_cube_faces_keep_their_casters() {
 #[test]
 fn emissive_and_lod_switch() {
     let _gpu = gpu_guard();
-    let Ok(mut r) = Renderer::new_headless(64, 64) else { return eprintln!("skipping GPU test: no adapter") };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
     world.scene.ambient = Color::BLACK;
@@ -335,7 +336,7 @@ fn emissive_and_lod_switch() {
 fn sky_gradient_and_cubemap() {
     use spark_core::{ImageData, Sky};
     let _gpu = gpu_guard();
-    let Ok(mut r) = Renderer::new_headless(32, 32) else { return eprintln!("skipping GPU test: no adapter") };
+    let Some(mut r) = gpu_renderer(32, 32) else { return };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
     world.scene.sky = Some(Sky::gradient(Color::rgb(0.0, 0.0, 1.0), Color::rgb(0.0, 1.0, 0.0)));
@@ -371,7 +372,7 @@ fn sky_gradient_and_cubemap() {
 fn sky_lights_the_scene() {
     use spark_core::Sky;
     let _gpu = gpu_guard();
-    let Ok(mut r) = Renderer::new_headless(32, 32) else { return eprintln!("skipping GPU test: no adapter") };
+    let Some(mut r) = gpu_renderer(32, 32) else { return };
     let mut world = World::default();
     world.scene.ambient = Color::BLACK;
     world.scene.sun.intensity = 0.0;
@@ -397,9 +398,9 @@ fn sky_lights_the_scene() {
 fn hdr_scene_reaches_tonemapper() {
     use spark_core::render::Tonemap;
     let _gpu = gpu_guard();
-    let Ok(mut r) = Renderer::new_headless(64, 64) else { return eprintln!("skipping GPU test: no adapter") };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     if r.scene_format != HDR_FORMAT {
-        return eprintln!("skipping: adapter has no HDR render target");
+        return unavailable("adapter has no HDR render target");
     }
     let mut world = test_world();
     world.render.postfx.tonemap = Tonemap::Reinhard;
@@ -411,13 +412,7 @@ fn hdr_scene_reaches_tonemapper() {
 #[test]
 fn reloads_keep_unchanged_textures_on_the_gpu() {
     let _gpu = gpu_guard();
-    let mut r = match Renderer::new_headless(64, 64) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("skipping GPU test: {e}");
-            return;
-        }
-    };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let dir = std::env::temp_dir().join(format!("spark-render-reload-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     spark_core::ImageData::solid(Color::WHITE).save_png(&dir.join("white.png")).unwrap();
@@ -453,13 +448,7 @@ fn reloads_keep_unchanged_textures_on_the_gpu() {
 /// A freed texture is replaced on the GPU (also where a material map or a shader is bound to it); the file can be loaded again.
 #[test]
 fn freed_textures_leave_the_gpu() {
-    let mut r = match Renderer::new_headless(64, 64) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("skipping GPU test: {e}");
-            return;
-        }
-    };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let dir = std::env::temp_dir().join(format!("spark-render-free-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     spark_core::ImageData::new(64, 64, [0, 0, 0, 255].repeat(64 * 64)).save_png(&dir.join("black.png")).unwrap();
@@ -506,13 +495,7 @@ fn data_mips_are_linear() {
 #[test]
 fn material_maps_are_sampled_as_they_are() {
     let _gpu = gpu_guard();
-    let mut r = match Renderer::new_headless(64, 64) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("skipping GPU test: {e}");
-            return;
-        }
-    };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let half = |c: [u8; 4]| spark_core::ImageData::new(2, 2, [c, c, c, c].concat());
     let mut shot = |orm: Option<[u8; 4]>, emissive: Option<[u8; 4]>| {
         let mut world = World::default();
@@ -589,13 +572,7 @@ fn cascades_cover_the_view_and_do_not_crawl() {
 #[test]
 fn cascaded_shadows_fall_where_the_single_map_puts_them() {
     let _gpu = gpu_guard();
-    let mut r = match Renderer::new_headless(128, 128) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("skipping GPU test: {e}");
-            return;
-        }
-    };
+    let Some(mut r) = gpu_renderer(128, 128) else { return };
     let mut shot = |cascades: u32, distance: f32, box_z: f32| {
         let mut world = World::default();
         world.assets.clear_generation_for_tests();
@@ -626,10 +603,7 @@ fn cascaded_shadows_fall_where_the_single_map_puts_them() {
 fn particles_are_drawn_in_their_color() {
     use spark_core::particles::{ParticleSpec, attach, burst, update};
     let _gpu = gpu_guard();
-    let Ok(mut r) = Renderer::new_headless(64, 64) else {
-        eprintln!("skipping GPU test");
-        return;
-    };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let mut world = World::new();
     world.scene.background = Color::BLACK;
     world.scene.camera.position = Vec3::new(0.0, 0.0, 3.0);
@@ -650,10 +624,7 @@ fn particles_are_drawn_in_their_color() {
 #[test]
 fn taa_smooths_edges_over_frames() {
     let _gpu = gpu_guard();
-    let Ok(mut r) = Renderer::new_headless(64, 64) else {
-        eprintln!("skipping GPU test");
-        return;
-    };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let mut world = test_world();
     world.render.msaa = 1;
     let id = world.scene.iter().next().unwrap().0;
@@ -680,10 +651,7 @@ fn taa_smooths_edges_over_frames() {
 fn taa_leaves_the_2d_scene_layer_sharp() {
     use spark_core::{Align, Layer, Vec2};
     let _gpu = gpu_guard();
-    let Ok(mut r) = Renderer::new_headless(64, 64) else {
-        eprintln!("skipping GPU test");
-        return;
-    };
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
     let mut world = World::default();
     world.scene.background = Color::BLACK;
     world.render.msaa = 1;

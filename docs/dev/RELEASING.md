@@ -7,7 +7,11 @@ prerequisite and is not the source of truth.
 
 1. Close every release-blocking item in `AUDIT.md` or state the platform the release does not support.
 2. Update `[workspace.package].version` in `Cargo.toml` and the matching `CHANGELOG.md` section.
-3. On each supported platform, from a clean checkout, run:
+3. Prepare the exact candidate commit in a clean checkout on each platform being accepted. Install Python 3.11+
+   and Rustup. On Windows, install Git for Windows. On Linux, install the ALSA, udev, xkbcommon and D-Bus development
+   libraries and use a running display server. CI uses Xvfb on Linux. A usable wgpu adapter is required.
+4. Install the pinned dependency checkers with `python tools/verify.py --install-tools` (`python3` on Unix if needed).
+   Run the desktop gate:
 
 ```powershell
 pwsh tools/verify.ps1 -Jobs 2
@@ -17,19 +21,24 @@ pwsh tools/verify.ps1 -Jobs 2
 JOBS=2 sh tools/verify.sh
 ```
 
-4. Perform the manual smoke matrix for the editor, input, audio and native dialogs. A headless-only run does not
-qualify a desktop platform.
-5. Confirm the package's `LICENSE`, third-party notices, API docs, templates and examples match the version.
+5. Read `target/release-gate/report.json`. It records the commit SHA, platform, architecture, detected GPU, and
+   each check's result and any failure or skip reason. Every required check must pass. Preserve the report
+   alongside the archive. Quick mode is a development check.
+6. Perform the manual editor, input, audio and native-dialog checks on each supported platform, including a clean
+   machine without the Rust development toolchain. The automated artifact smoke uses a temporary installation and
+   a PATH with no Rust tools. It opens the scene project in the installed GUI editor and waits for a frame.
+   Windows is the desktop preview target. Linux and macOS remain verification targets until accepted.
 
 ## 2. Build distribution files
 
-Build release archives on their native systems. Do not cross-claim a platform from `cargo check` alone.
-Each archive contains `spark`, `spark-editor`, license files and versioned documentation. Produce SHA-256 checksums
-for every archive and one `SHA256SUMS` file.
+The full gate builds the locked release CLI and GUI editor, packages both executables, tests a fresh install and
+reinstall, and verifies that the installer rejects a broken editor. It runs the template and example catalog,
+scenarios and golden comparisons in [the desktop matrix](../../tools/release-matrix.toml). The installed CLI builds
+a packed game, which is then copied out of the project and run without source files. The archive and its SHA-256
+file are in `target/release-gate/`. Keep the archive that passed these checks for the candidate SHA.
 
-The existing release workflow can automate this when Actions is available. Without it, run the equivalent release
-build locally and attach the artifacts to a draft release. Never publish a draft until all claimed platforms have
-passed verification.
+CI invokes the same gate. The release workflow collects the verified archives from that run and combines their
+checksums into a single `SHA256SUMS` file. Local releases should use the same verified archives and checksum list.
 
 ## 3. Sign and publish
 

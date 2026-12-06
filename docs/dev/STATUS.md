@@ -89,7 +89,7 @@ topdown, puzzle, fps, multiplayer and app. MCP exposes the same surface.
 
 ## What is verified, and where
 
-On **Windows**, format, Clippy with `-D warnings`, `cargo check --workspace --all-targets` and the complete workspace test suite pass locally. The full `tools/verify.ps1` gate (examples, golden images and end-to-end included) must pass before Gate 0 is closed.
+On **Windows**, format, Clippy with `-D warnings`, `cargo check --workspace --all-targets` and the complete workspace test suite pass locally. Gate 0 requires the release binaries and installed workflow to pass the [desktop gate](RELEASING.md) on Windows.
 
 Linux and macOS are not verified: no machine is available to the current maintainer, and GitHub Actions is not running (the owner's billing). The workflow remains as an optional mirror of the local gate; it is not required for day-to-day development.
 
@@ -97,7 +97,6 @@ Not yet run anywhere:
 
 - The 20-task agent benchmark ([AGENT_BENCHMARK.md](AGENT_BENCHMARK.md)). "Good for agents" is a claim, not a result.
 - The fuzz targets (scene, command, pack, fbx, gltf).
-- Minimum supported Rust version (1.89 for `spark-cli`, 1.95 for `spark-editor`) outside the workflow's intent.
 - Abrupt power-loss durability of package installs, which depends on the filesystem and the device honoring flushes.
 - Manual verification of IME with an OS input method, assistive technology, touch devices and native file dialogs.
 - Audio heard by a human on a real device; tests only check which files stream.

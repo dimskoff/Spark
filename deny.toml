@@ -1,5 +1,4 @@
-# cargo-deny configuration (v2 schema). CI runs `cargo deny check licenses bans sources`;
-# RustSec advisories are checked by the separate `cargo audit` job.
+# The release gate runs `cargo deny check licenses bans sources` and checks RustSec with `cargo audit`.
 #
 # Every license below is permissive or weak copyleft that allows static linking into a closed or open game.
 # Strong copyleft (GPL, LGPL, AGPL) is NOT allowed. A few crates offer one as an `OR` alternative
@@ -27,6 +26,8 @@ allow = [
     # "0BSD" is only offered as an alternative next to MIT / Apache-2.0, so it is not needed.
 ]
 confidence-threshold = 0.8
+# Only the bundled CA root data uses this license. Its text ships in THIRD_PARTY_LICENSES.md.
+exceptions = [{ crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] }]
 
 [bans]
 multiple-versions = "warn"

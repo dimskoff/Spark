@@ -5,9 +5,10 @@ pwsh tools/verify.ps1      # Windows
 sh tools/verify.sh         # Linux, macOS
 ```
 
-`verify` is the release gate: format, Clippy with `-D warnings`, workspace tests, every example, golden images and the
-end-to-end script. `--quick` / `-Quick` runs only format, Clippy and tests. The toolchain is pinned in
-`rust-toolchain.toml`. The GitHub workflow runs the same steps when Actions are available; it is not required.
+Use `--quick` / `-Quick` for local format, Clippy and tests. The full desktop gate requires a clean commit, Python
+3.11+, Rustup, a usable graphics adapter and a native desktop session. Windows also needs Git for Windows.
+Install the pinned dependency checkers once with `python tools/verify.py --install-tools`. See
+[Releasing Spark](docs/dev/RELEASING.md) for what the full gate builds, installs and verifies.
 
 ## Definition of done
 

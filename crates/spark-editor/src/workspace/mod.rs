@@ -309,6 +309,10 @@ impl Workspace {
         &self.project.title
     }
 
+    pub(crate) fn has_open_scene(&self) -> bool {
+        self.scene.is_some()
+    }
+
     pub fn has_unsaved(&self) -> bool {
         self.docs.any_dirty() || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
     }

@@ -37,7 +37,7 @@ fn parse_version(args: &[String]) -> Result<Option<String>, ()> {
     }
 }
 
-/// Release asset for this OS / CPU (must match .github/workflows/release.yml and the installers).
+/// Release asset for this OS / CPU (must match tools/release-matrix.toml and the installers).
 pub fn asset_name() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Some("spark-windows-x64.zip"),
@@ -151,13 +151,17 @@ mod tests {
     }
 
     #[test]
-    fn asset_names_match_the_release_workflow() {
-        let workflow = include_str!("../../../.github/workflows/release.yml");
-        for a in ["spark-windows-x64.zip", "spark-linux-x64.tar.gz", "spark-macos-arm64.tar.gz"] {
-            assert!(workflow.contains(a), "release.yml does not build {a}");
+    fn asset_names_match_the_desktop_gate() {
+        let matrix = include_str!("../../../tools/release-matrix.toml");
+        for asset in ["spark-windows-x64.zip", "spark-linux-x64.tar.gz", "spark-macos-arm64.tar.gz"] {
+            let entry = format!("archive = \"{asset}\"");
+            assert!(matrix.lines().any(|line| line == entry), "the desktop gate does not build {asset}");
         }
-        assert!(workflow.contains(".sha256") && workflow.contains("spark-editor"), "release.yml must publish checksums and the editor");
+        let release = include_str!("../../../.github/workflows/release.yml");
+        assert!(release.contains("uses: ./.github/workflows/ci.yml") && release.contains("sha256sum -c"));
+        let ps = include_str!("../../../install.ps1");
+        assert!(ps.contains("spark-windows-x64.zip"));
         let sh = include_str!("../../../install.sh");
-        assert!(sh.contains("spark-linux-x64.tar.gz") || sh.contains("spark-$os-$arch.tar.gz"));
+        assert!(sh.contains("spark-$os-$arch.tar.gz"));
     }
 }

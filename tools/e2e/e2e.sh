@@ -22,12 +22,8 @@ must_fail() {
     [ "$code" -eq 1 ] || { cat out.txt; die "expected exit code 1, got $code: $*"; }
 }
 
-for t in 3d 2d empty scene; do
-    step "template $t: new, check, test"
-    "$spark" new "game-$t" --template "$t" >/dev/null
-    "$spark" check "game-$t" --frames 60
-    if [ -d "game-$t/tests" ]; then "$spark" test "game-$t"; fi
-done
+step "create the scene game used by the pack and MCP checks"
+"$spark" new game-scene --template scene >/dev/null
 
 step "broken games are reported"
 "$spark" new broken --template empty >/dev/null

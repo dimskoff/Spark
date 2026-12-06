@@ -275,10 +275,7 @@ mod tests {
     #[test]
     fn gpu_mips_match_the_cpu_reference() {
         let _gpu = crate::tests::gpu_guard();
-        let Ok(r) = crate::Renderer::new_headless(4, 4) else {
-            eprintln!("skipping GPU test");
-            return;
-        };
+        let Some(r) = crate::tests::gpu_renderer(4, 4) else { return };
         let (device, queue, mips) = (&r.device, &r.queue, &r.mip_gen);
         let image = picture();
         let levels = mip_levels(image.width, image.height);

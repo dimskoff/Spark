@@ -37,7 +37,7 @@ mod toasts;
 mod welcome;
 mod workspace;
 
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use eframe::egui;
 
@@ -55,7 +55,11 @@ fn main() -> eframe::Result {
         println!("spark-editor {VERSION}");
         return Ok(());
     }
+    let smoke = args.first().is_some_and(|a| a == "--smoke").then(|| Rc::new(Cell::new(false)));
     let target = args.into_iter().find(|a| !a.starts_with("--")).map(PathBuf::from);
+    if smoke.is_some() && target.is_none() {
+        return Err(eframe::Error::AppCreation("usage: spark-editor --smoke path/to/scene-project".into()));
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -66,5 +70,10 @@ fn main() -> eframe::Result {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native("Spark Editor", options, Box::new(move |cc| Ok(Box::new(app::EditorApp::new(cc, target)))))
+    let result = smoke.clone();
+    eframe::run_native("Spark Editor", options, Box::new(move |cc| Ok(Box::new(app::EditorApp::new(cc, target, smoke)))))?;
+    if result.is_some_and(|rendered| !rendered.get()) {
+        return Err(eframe::Error::AppCreation("the editor did not open a scene and render its window".into()));
+    }
+    Ok(())
 }

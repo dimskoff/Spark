@@ -1,9 +1,5 @@
-# Push a tag (v0.1.0): the tests of ci.yml run, spark is built on Windows, Linux and macOS, and a release is published that
-# already has spark-windows-x64.zip, spark-linux-x64.tar.gz and spark-macos-arm64.tar.gz (each holds `spark` and
-# spark-editor) plus a .sha256 file per archive. Until everything is uploaded the release is a draft: `latest` (what
-# `spark update` and the installers download) never points at a release without files. The installers verify the checksum.
-# The asset names are what install.ps1, install.sh and `spark update` download - keep them in sync.
-# Run it by hand (Actions > Release > Run workflow) to only build the archives as workflow artifacts.
+# The shared desktop gate builds, installs and tests the exact archives attached below.
+# Workflow dispatch runs verification and uploads workflow artifacts for inspection.
 name: Release
 
 on:
@@ -20,10 +16,6 @@ env:
 jobs:
   # Nothing is published that does not pass.
   ci:
-    if: github.event_name == 'push'
-    permissions:
-      contents: read
-      checks: write
     uses: ./.github/workflows/ci.yml
 
   version:
@@ -36,109 +28,11 @@ jobs:
           v="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, but Cargo.toml says $v"; exit 1; }
 
-  build:
-    name: ${{ matrix.asset }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-latest, exe: spark.exe, editor: spark-editor.exe, asset: spark-windows-x64.zip }
-          - { os: ubuntu-latest, exe: spark, editor: spark-editor, asset: spark-linux-x64.tar.gz }
-          - { os: macos-latest, exe: spark, editor: spark-editor, asset: spark-macos-arm64.tar.gz }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Linux packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config
-
-      - name: Build
-        run: |
-          cargo build --locked --release -p spark-cli
-          # Separate invocation: `--features gui` must not reach spark-cli (it has a feature of the same name).
-          cargo build --locked --release -p spark-editor --features gui
-
-      - name: Package (zip)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/spark.exe, target/release/spark-editor.exe, LICENSE, THIRD_PARTY_LICENSES.md, README.md dist/
-          Compress-Archive -Path dist/* -DestinationPath ${{ matrix.asset }} -Force
-
-      - name: Package (tar.gz)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          mkdir -p dist
-          cp target/release/spark target/release/spark-editor LICENSE THIRD_PARTY_LICENSES.md README.md install.sh dist/
-          chmod +x dist/spark dist/spark-editor dist/install.sh
-          tar -czf ${{ matrix.asset }} -C dist .
-
-      - name: Smoke test
-        shell: bash
-        run: |
-          dist/${{ matrix.exe }} --version
-          dist/${{ matrix.editor }} --version
-
-      # What the installers do with this very archive: install, install over it, refuse a broken one.
-      - name: Install from the archive
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          export SPARK_BIN="$RUNNER_TEMP/spark bin" SPARK_NO_PATH=1 SPARK_ARCHIVE="$PWD/${{ matrix.asset }}"
-          sh install.sh && sh install.sh
-          before="$(cksum "$SPARK_BIN/spark" "$SPARK_BIN/spark-editor")"
-          mkdir "$RUNNER_TEMP/broken" && cp dist/spark "$RUNNER_TEMP/broken/" && printf '#!/bin/sh\nexit 1\n' > "$RUNNER_TEMP/broken/spark-editor"
-          tar -czf "$RUNNER_TEMP/broken.tar.gz" -C "$RUNNER_TEMP/broken" .
-          if SPARK_ARCHIVE="$RUNNER_TEMP/broken.tar.gz" sh install.sh; then echo "a broken editor was installed"; exit 1; fi
-          [ "$before" = "$(cksum "$SPARK_BIN/spark" "$SPARK_BIN/spark-editor")" ]
-      - name: Install from the archive (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:SPARK_BIN = "$env:RUNNER_TEMP\spark bin"; $env:SPARK_NO_PATH = '1'; $env:SPARK_ZIP = "$PWD\${{ matrix.asset }}"
-          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          $before = (Get-FileHash "$env:SPARK_BIN\*.exe").Hash -join ','
-          New-Item -ItemType Directory broken | Out-Null
-          Copy-Item dist/spark.exe broken/; Set-Content broken/spark-editor.exe 'not a program'
-          Compress-Archive broken/* broken.zip
-          $env:SPARK_ZIP = "$PWD\broken.zip"
-          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
-          if ($LASTEXITCODE -eq 0) { Write-Host 'a broken editor was installed'; exit 1 }
-          if ($before -ne ((Get-FileHash "$env:SPARK_BIN\*.exe").Hash -join ',')) { exit 1 }
-
-      - name: End to end
-        shell: bash
-        if: runner.os != 'Linux'
-        run: sh tools/e2e/e2e.sh dist/${{ matrix.exe }}
-
-      - name: Checksum
-        shell: bash
-        run: |
-          if command -v sha256sum >/dev/null 2>&1; then sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"
-          else shasum -a 256 "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"; fi
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.asset }}
-          path: |
-            ${{ matrix.asset }}
-            ${{ matrix.asset }}.sha256
-
   # One SHA256SUMS for the whole release, signed with minisign when the MINISIGN_KEY secret is set
   # (see docs/dev/RELEASING.md), plus the installers: `spark update` runs the installer of the release, not of `main`.
   publish:
     name: Publish
-    needs: [ci, version, build]
+    needs: [ci, version]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -158,7 +52,7 @@ jobs:
       - name: Collect checksums
         run: |
           cd dl
-          for f in spark-windows-x64.zip spark-linux-x64.tar.gz spark-macos-arm64.tar.gz; do sha256sum -c "$f.sha256"; done
+          sha256sum -c -- *.sha256
           cat *.sha256 | sort -k2 > SHA256SUMS
           cat SHA256SUMS
       - name: Sign SHA256SUMS (minisign)

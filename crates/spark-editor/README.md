@@ -34,7 +34,7 @@ spark-editor               welcome screen: recent projects, new game, open folde
 spark-editor path/to/game  open a game (usually started as `spark editor .`)
 ```
 
-Needs Rust 1.95+ (egui 0.36); the engine itself stays on 1.85. Build and start:
+Needs Rust 1.95+ (egui 0.36); the engine itself stays on 1.89. Build and start:
 
 ```
 cargo build --release -p spark-cli -p spark-editor

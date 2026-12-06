@@ -1,6 +1,7 @@
 //! The editor window: switches between the welcome screen and an open project, owns the settings.
 
 use std::path::{Path, PathBuf};
+use std::{cell::Cell, rc::Rc};
 
 use eframe::egui;
 use spark_project::NotAProject;
@@ -41,11 +42,13 @@ pub struct EditorApp {
     /// The window close button was pressed with unsaved files: ask first.
     confirm_quit: bool,
     quit_confirmed: bool,
+    smoke: Option<Rc<Cell<bool>>>,
+    screenshot_requested: bool,
 }
 
 impl EditorApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, target: Option<PathBuf>) -> Self {
-        let settings = Settings::load();
+    pub fn new(cc: &eframe::CreationContext<'_>, target: Option<PathBuf>, smoke: Option<Rc<Cell<bool>>>) -> Self {
+        let settings = if smoke.is_some() { Settings::default() } else { Settings::load() };
         i18n::set_lang(settings.language());
         theme::apply(&cc.egui_ctx, settings.ui_scale);
         let mut app = Self {
@@ -56,6 +59,8 @@ impl EditorApp {
             window_title: String::new(),
             confirm_quit: false,
             quit_confirmed: false,
+            smoke,
+            screenshot_requested: false,
         };
         if let Some(path) = target {
             app.open_project(&path);
@@ -72,7 +77,7 @@ impl EditorApp {
                     self.toasts.warning(w.clone());
                 }
                 self.settings.touch_recent(&project.root, &project.title);
-                self.settings.save();
+                self.save_settings();
                 let ws = Workspace::open(project, &self.settings, &mut self.toasts);
                 self.screen = Screen::Workspace(Box::new(ws));
             }
@@ -102,9 +107,29 @@ impl EditorApp {
     fn close_project(&mut self) {
         if let Screen::Workspace(ws) = &mut self.screen {
             ws.remember(&mut self.settings);
-            self.settings.save();
+            self.save_settings();
         }
         self.screen = Screen::Welcome(WelcomeScreen::new(&self.settings));
+    }
+
+    fn save_settings(&self) {
+        if self.smoke.is_none() {
+            self.settings.save();
+        }
+    }
+
+    /// The release smoke check waits for a screenshot from the native renderer.
+    fn smoke_frame(&mut self, ctx: &egui::Context) {
+        let Some(rendered) = &self.smoke else { return };
+        if !matches!(&self.screen, Screen::Workspace(ws) if ws.has_open_scene()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Screenshot { image, .. } if !image.pixels.is_empty()))) {
+            rendered.set(true);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if !self.screenshot_requested {
+            self.screenshot_requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
     }
 
     fn apply_settings(&mut self, ctx: &egui::Context) {
@@ -113,7 +138,7 @@ impl EditorApp {
             ctx.set_zoom_factor(self.settings.ui_scale);
             self.applied_scale = self.settings.ui_scale;
         }
-        self.settings.save();
+        self.save_settings();
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
@@ -199,13 +224,14 @@ impl eframe::App for EditorApp {
         self.quit_dialog(&ctx);
         self.update_title(&ctx);
         self.toasts.show(&ctx);
+        self.smoke_frame(&ctx);
     }
 
     fn on_exit(&mut self) {
         if let Screen::Workspace(ws) = &mut self.screen {
             ws.remember(&mut self.settings);
         }
-        self.settings.save();
+        self.save_settings();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
