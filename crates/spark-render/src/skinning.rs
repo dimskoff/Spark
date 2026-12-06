@@ -82,7 +82,7 @@ impl Renderer {
     /// Selects GPU skinning for a world when this renderer supports it; otherwise CPU skinning remains active.
     pub fn configure_skinning(&self, world: &mut World) {
         world.gpu_skinning = self.supports_gpu_skinning();
-        world.gpu_skinning_max_bytes = u64::from(self.device.limits().max_storage_buffer_binding_size);
+        world.gpu_skinning_max_bytes = self.device.limits().max_storage_buffer_binding_size;
         world.gpu_skinning_max_workgroups = self.device.limits().max_compute_workgroups_per_dimension;
     }
 
@@ -111,7 +111,7 @@ impl Renderer {
             }
             let count = mesh.vertices.len();
             let bone_bytes = (job.joints.len() * 64) as u64;
-            let max = u64::from(self.device.limits().max_storage_buffer_binding_size);
+            let max = self.device.limits().max_storage_buffer_binding_size;
             if dst.vertices.size() > max || bone_bytes > max || (count as u64) * 32 > max {
                 continue;
             }

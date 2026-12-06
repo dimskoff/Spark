@@ -8,8 +8,9 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use crate::anim_graph::{Ik, Machine, Motion, State, Transition, solve_look_at, solve_two_bone};
 use crate::assets::MeshId;
 use crate::material::Material;
+use crate::mesh::MeshData;
 use crate::mesh_source::MeshSource;
-use crate::model::{Clip, ModelData, ModelId, Property};
+use crate::model::{Clip, ModelData, ModelId, Primitive, Property};
 use crate::scene::{Object, ObjectId};
 use crate::world::World;
 
@@ -870,12 +871,12 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
         apply_ik(world, &nodes, k);
     }
 
-    // 2. Skinning on the CPU.
+    // 2. Skinning on the CPU or prepare a validated GPU skinning job.
     let Some(model) = world.assets.model(model_id) else { return };
     let mut jobs = Vec::new();
     let mut gpu_jobs = Vec::new();
     for p in &parts {
-        let joints = p.skin.map(|skin| {
+        let mut joints = p.skin.map(|skin| {
             let skin = &model.skins[skin];
             let inv_node = world.scene.world_matrix(p.node_object).inverse();
             skin.joints
@@ -889,25 +890,12 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
         });
         let prim = &model.meshes[p.mesh_index][p.prim];
         let Some(base) = world.assets.mesh(prim.mesh) else { continue };
-        if world.gpu_skinning
-            && prim.morph_targets.is_empty()
-            && prim.skin.is_some()
-            && joints.is_some()
-            && prim.skin.as_ref().is_some_and(|skin| skin.weights.iter().all(|w| {
-                w.iter().all(|v| v.is_finite() && *v >= 0.0) && (w.iter().sum::<f32>() - 1.0).abs() < 1e-4
-            }))
-            && (base.vertices.len() as u64) * 48 <= world.gpu_skinning_max_bytes
-            && (joints.as_ref().map_or(0, Vec::len) as u64) * 64 <= world.gpu_skinning_max_bytes
-            && (base.vertices.len() as u64).div_ceil(64) <= u64::from(world.gpu_skinning_max_workgroups)
-            && !base.vertices.is_empty()
-            && joints.as_ref().is_some_and(|j| !j.is_empty())
-        {
-            let joints = joints.expect("checked above");
+        if let Some(ready) = joints.take_if(|joints| gpu_skin_eligible(world, prim, base, joints)) {
             let base_bounds = world.assets.mesh_bounds(prim.mesh);
-            let bounds = joints.iter().fold(base_bounds, |bounds, joint| bounds.union(&base_bounds.transform(joint)));
+            let bounds = ready.iter().fold(base_bounds, |bounds, joint| bounds.union(&base_bounds.transform(joint)));
             gpu_jobs.push((
                 p.object,
-                GpuSkinJob { mesh: p.mesh, model: model_id, mesh_index: p.mesh_index, primitive: p.prim, joints },
+                GpuSkinJob { mesh: p.mesh, model: model_id, mesh_index: p.mesh_index, primitive: p.prim, joints: ready },
                 bounds,
             ));
             continue;
@@ -968,6 +956,25 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
         inst.restore_nodes.clear();
         inst.morph_evaluated = morph_weights;
     }
+}
+
+/// Decides whether a primitive can be skinned on the GPU this frame.
+///
+/// The GPU path is only taken when the data is provably safe for it: no morph targets,
+/// finite weights that sum to one, and buffer sizes that fit the device limits recorded
+/// in [`World`]. Anything else falls back to CPU skinning, which has no such limits.
+fn gpu_skin_eligible(world: &World, primitive: &Primitive, mesh: &MeshData, joints: &[Mat4]) -> bool {
+    if !world.gpu_skinning || !primitive.morph_targets.is_empty() || mesh.vertices.is_empty() || joints.is_empty() {
+        return false;
+    }
+    let Some(skin) = primitive.skin.as_ref() else { return false };
+    let valid_weights = skin.weights.iter().all(|weights| {
+        weights.iter().all(|weight| weight.is_finite() && *weight >= 0.0) && (weights.iter().sum::<f32>() - 1.0).abs() < 1e-4
+    });
+    let within_limits = (mesh.vertices.len() as u64) * 48 <= world.gpu_skinning_max_bytes
+        && (joints.len() as u64) * 64 <= world.gpu_skinning_max_bytes
+        && (mesh.vertices.len() as u64).div_ceil(64) <= u64::from(world.gpu_skinning_max_workgroups);
+    valid_weights && within_limits
 }
 
 impl Instance {
