@@ -13,6 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use spark_core::file_tx::{self, DirectoryGuard, Revision};
+
 use crate::sha256::{Sha256, hex};
 
 /// Name of the registry file in the game folder.
@@ -471,6 +473,15 @@ pub fn references(dir: &Path, assets: &[Entry]) -> Result<Vec<Reference>, String
 
 /// Resolves known ids in scripts without rewriting them when an asset moves.
 pub fn references_with_registry(dir: &Path, assets: &[Entry], registry: Option<&Registry>) -> Result<Vec<Reference>, String> {
+    Ok(read_references(dir, assets, registry, |_, _, _| {}))
+}
+
+fn read_references(
+    dir: &Path,
+    assets: &[Entry],
+    registry: Option<&Registry>,
+    mut source_read: impl FnMut(String, Vec<u8>, &[Reference]),
+) -> Vec<Reference> {
     let paths: BTreeSet<&str> = assets.iter().map(|e| e.path.as_str()).collect();
     let lower: BTreeMap<String, &str> = assets.iter().map(|e| (e.path.to_ascii_lowercase(), e.path.as_str())).collect();
     let mut sources = Vec::new();
@@ -479,44 +490,39 @@ pub fn references_with_registry(dir: &Path, assets: &[Entry], registry: Option<&
     let mut out = Vec::new();
     let ids: BTreeMap<_, _> =
         registry.into_iter().flat_map(|registry| &registry.assets).map(|asset| (asset.id.as_str(), asset.entry.path.as_str())).collect();
-    for rel in sources {
+    let read_source = |rel: &str, bytes: &[u8], out: &mut Vec<Reference>| {
         let folder = rel.rsplit_once('/').map_or("", |(f, _)| f);
-        if is_model_source(&rel) {
-            if let Ok(bytes) = std::fs::read(dir.join(&rel))
-                && let Some(mut model) = ModelSource::parse(&bytes)
-            {
+        if is_model_source(rel) {
+            if let Some(mut model) = ModelSource::parse(bytes) {
                 for uri in model.uris().filter_map(|value| value.as_str().map(str::to_owned)) {
                     if let Some(target) = model_target(folder, &uri) {
                         let resolved = dir.join(&target).is_file().then_some(target);
                         let suggestion = resolved.is_none().then(|| suggest(&uri, assets)).flatten();
-                        out.push(Reference { from: rel.clone(), line: 1, text: uri, resolved, suggestion });
+                        out.push(Reference { from: rel.into(), line: 1, text: uri, resolved, suggestion });
                     }
                 }
             }
-            continue;
+            return;
         }
-        let text = match std::fs::read_to_string(dir.join(&rel)) {
-            Ok(t) => t,
-            Err(_) => continue, // not text
-        };
-        if let Some(source) = TiledSource::of(&rel) {
+        let Ok(text) = std::str::from_utf8(bytes) else { return };
+        if let Some(source) = TiledSource::of(rel) {
             if let Ok(mut json) = serde_json::from_str(text.trim_start_matches('\u{feff}')) {
                 for value in source.paths(&mut json) {
                     let Some(path) = value.as_str() else { continue };
-                    let resolved = spark_core::vfs::asset_relative(&rel, path).ok().filter(|target| dir.join(target).is_file());
+                    let resolved = spark_core::vfs::asset_relative(rel, path).ok().filter(|target| dir.join(target).is_file());
                     let suggestion = resolved.is_none().then(|| suggest(&path.replace('\\', "/"), assets)).flatten();
-                    out.push(Reference { from: rel.clone(), line: 1, text: path.into(), resolved, suggestion });
+                    out.push(Reference { from: rel.into(), line: 1, text: path.into(), resolved, suggestion });
                 }
             }
-            continue;
+            return;
         }
         let comment = if rel.ends_with(".luau") { "--" } else { "#" };
-        for (line, s, context) in literals(&text, comment) {
+        for (line, s, context) in literals(text, comment) {
             if rel.ends_with(".luau")
                 && let Some(path) = ids.get(s.as_str())
             {
                 let resolved = paths.contains(path).then(|| (*path).to_owned());
-                out.push(Reference { from: rel.clone(), line, text: s, resolved, suggestion: None });
+                out.push(Reference { from: rel.into(), line, text: s, resolved, suggestion: None });
                 continue;
             }
             if s.len() > 260 || s.contains("://") || kind_of(&s).is_none() {
@@ -545,10 +551,17 @@ pub fn references_with_registry(dir: &Path, assets: &[Entry], registry: Option<&
             } else {
                 candidates.iter().find_map(|c| lower.get(&c.to_ascii_lowercase()).map(|p| (*p).to_string())).or_else(|| suggest(&s, assets))
             };
-            out.push(Reference { from: rel.clone(), line, text: s, resolved, suggestion });
+            out.push(Reference { from: rel.into(), line, text: s, resolved, suggestion });
+        }
+    };
+    for rel in sources {
+        if let Ok(bytes) = std::fs::read(dir.join(&rel)) {
+            let start = out.len();
+            read_source(&rel, &bytes, &mut out);
+            source_read(rel, bytes, &out[start..]);
         }
     }
-    Ok(out)
+    out
 }
 
 /// An asset with the same file name (it moved), or the closest file name.
@@ -585,8 +598,42 @@ fn relative(folder: &str, to: &str) -> String {
 
 /// Moves the asset `from` to `to` (both relative to the game folder) and rewrites every reference to it, keeping the
 /// style of each (`./x`, `../x`, game-relative). The registry keeps the asset's id when it is saved afterwards.
-/// Nothing is changed when anything fails; `dry_run` only reports.
+/// `dry_run` only reports. A stale plan is rejected before moving or rewriting any file.
 pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed, String> {
+    let plan = plan_rename(dir, from, to)?;
+    if dry_run {
+        let id = Registry::load(dir)?.id_of(&plan.from).map(str::to_string);
+        return Ok(Renamed { id, edits: plan.edits });
+    }
+    plan.commit(dir)
+}
+
+struct RenamePlan {
+    from: String,
+    to: String,
+    moved_revision: Revision,
+    originals: BTreeMap<String, Vec<u8>>,
+    replacements: BTreeMap<String, Vec<u8>>,
+    edits: Vec<(String, u32, String, String)>,
+}
+
+fn check_destination(from: &str, to: &str, old_full: &Path, new_full: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(new_full) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot inspect '{to}': {e}")),
+        Ok(meta)
+            if meta.is_file()
+                && from != to
+                && from.eq_ignore_ascii_case(to)
+                && old_full.canonicalize().ok().zip(new_full.canonicalize().ok()).is_some_and(|(a, b)| a == b) =>
+        {
+            Ok(()) // case-only rename of the same directory entry
+        }
+        Ok(_) => Err(format!("'{to}' already exists")),
+    }
+}
+
+fn plan_rename(dir: &Path, from: &str, to: &str) -> Result<RenamePlan, String> {
     let from = spark_core::vfs::game_relative(from)?;
     let to = spark_core::vfs::game_relative(to)?;
     let (old_full, new_full) = (dir.join(&from), dir.join(&to));
@@ -596,18 +643,10 @@ pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed
         return Err("the new asset folder resolves outside the project".into());
     }
     let assets = scan(dir)?;
-    if !assets.iter().any(|e| e.path == from) {
-        return Err(format!("'{from}' is not an asset of this game (spark assets lists them)"));
-    }
-    if to.is_empty() || Path::new(&to).is_absolute() || to.split('/').any(|p| p == "..") {
-        return Err(format!("'{to}' is not a path inside the game folder"));
-    }
-    let case_change = from != to
-        && from.eq_ignore_ascii_case(&to)
-        && old_full.canonicalize().ok().zip(new_full.canonicalize().ok()).is_some_and(|(a, b)| a == b);
-    if new_full.exists() && !case_change {
-        return Err(format!("'{to}' already exists"));
-    }
+    let source =
+        assets.iter().find(|e| e.path == from).ok_or_else(|| format!("'{from}' is not an asset of this game (spark assets lists them)"))?;
+    let moved_revision = source.sha256.parse()?;
+    check_destination(&from, &to, &old_full, &new_full)?;
     let ext = |p: &str| p.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     if ext(&from) != ext(&to) {
         return Err(format!(
@@ -615,7 +654,14 @@ pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed
             ext(&from).unwrap_or_default()
         ));
     }
-    let refs = references(dir, &assets)?;
+    // Keep the bytes that produced the reference locations, not another read of a potentially newer file.
+    let mut originals = BTreeMap::new();
+    let refs = read_references(dir, &assets, None, |file, bytes, found| {
+        if file == from || found.iter().any(|r| r.resolved.as_deref() == Some(from.as_str())) {
+            originals.insert(file, bytes);
+        }
+    });
+    let original = |file: &str| originals.get(file).ok_or_else(|| format!("cannot read '{file}' while planning the rename"));
     let mut edits = Vec::new();
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut model_paths: BTreeSet<_> =
@@ -624,8 +670,7 @@ pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed
         model_paths.insert(from.clone());
     }
     for path in model_paths {
-        let bytes = std::fs::read(dir.join(&path)).map_err(|error| error.to_string())?;
-        let mut model = ModelSource::parse(&bytes).ok_or_else(|| format!("cannot read glTF dependencies in '{path}'"))?;
+        let mut model = ModelSource::parse(original(&path)?).ok_or_else(|| format!("cannot read glTF dependencies in '{path}'"))?;
         let old_folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
         let new_folder = if path == from { to.rsplit_once('/').map_or("", |(folder, _)| folder) } else { old_folder };
         for value in model.uris() {
@@ -662,7 +707,7 @@ pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed
         tiled.insert(from.clone());
     }
     for path in tiled {
-        let text = std::fs::read_to_string(dir.join(&path)).map_err(|error| error.to_string())?;
+        let text = std::str::from_utf8(original(&path)?).map_err(|e| format!("cannot read '{path}': {e}"))?;
         let mut json = serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .map_err(|error| format!("cannot read Tiled dependencies in '{path}': {error}"))?;
         let source = TiledSource::of(&path).expect("Tiled source");
@@ -702,10 +747,11 @@ pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed
                 _ => to.clone(),
             }
         };
-        let text = match files.get(&r.from) {
-            Some(t) => String::from_utf8(t.clone()).map_err(|error| error.to_string())?,
-            None => std::fs::read_to_string(dir.join(&r.from)).map_err(|e| format!("cannot read '{}': {e}", r.from))?,
+        let bytes = match files.get(&r.from) {
+            Some(bytes) => bytes,
+            None => original(&r.from)?,
         };
+        let text = std::str::from_utf8(bytes).map_err(|e| format!("cannot read '{}': {e}", r.from))?;
         let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
         let line = lines.get_mut(r.line as usize - 1).ok_or_else(|| format!("{}:{}: the file changed while renaming", r.from, r.line))?;
         let quoted =
@@ -720,67 +766,85 @@ pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed
         files.insert(r.from.clone(), lines.join("\n").into_bytes());
         edits.push((r.from.clone(), r.line, r.text.clone(), new));
     }
-    let mut registry = Registry::load(dir)?;
-    let id = registry.id_of(&from).map(str::to_string);
-    if dry_run {
-        return Ok(Renamed { id, edits });
-    }
-    // Move first (the likeliest failure), then write the sources; undo the move if a write fails.
-    let snapshots: BTreeMap<_, _> = files
-        .keys()
-        .map(|file| {
-            std::fs::read(dir.join(file)).map(|text| (file.clone(), text)).map_err(|error| format!("cannot read '{file}': {error}"))
-        })
-        .collect::<Result<_, _>>()?;
-    if let Some(parent) = new_full.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
-    }
-    std::fs::rename(&old_full, &new_full).map_err(|e| format!("cannot move '{from}' to '{to}': {e}"))?;
-    let mut written = Vec::new();
-    let result = (|| {
-        for (file, text) in &files {
-            let full = if file == &from { new_full.clone() } else { dir.join(file) };
-            if std::fs::read(&full).map_err(|error| error.to_string())? != snapshots[file] {
-                return Err(format!("'{file}' changed while renaming"));
+    originals.retain(|file, _| files.contains_key(file));
+    Ok(RenamePlan { from, to, moved_revision, originals, replacements: files, edits })
+}
+
+impl RenamePlan {
+    fn commit(self, dir: &Path) -> Result<Renamed, String> {
+        let Self { from, to, moved_revision, originals, replacements, edits } = self;
+        let (old_full, new_full) = (dir.join(&from), dir.join(&to));
+        let new_parent = new_full.parent().ok_or("rename target has no parent")?;
+        std::fs::create_dir_all(new_parent).map_err(|e| format!("cannot create '{}': {e}", new_parent.display()))?;
+
+        // Canonicalize, deduplicate and sort before acquiring any locks. All Spark saves (including at `to`) and
+        // other asset renames now wait until this commit or its rollback is done.
+        let mut dirs = BTreeSet::new();
+        let paths =
+            [old_full.clone(), new_full.clone(), dir.join(REGISTRY_FILE)].into_iter().chain(replacements.keys().map(|f| dir.join(f)));
+        for path in paths {
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            dirs.insert(parent.canonicalize().map_err(|e| format!("cannot open '{}': {e}", parent.display()))?);
+        }
+        let _locks: Vec<_> = dirs
+            .iter()
+            .map(|p| DirectoryGuard::acquire(p).map_err(|e| format!("cannot lock '{}': {e}", p.display())))
+            .collect::<Result<_, _>>()?;
+        let mut registry = Registry::load(dir)?;
+        let id = registry.id_of(&from).map(str::to_string);
+
+        check_destination(&from, &to, &old_full, &new_full)?;
+        check_revision(&old_full, moved_revision)?;
+        for (file, bytes) in &originals {
+            check_revision(&dir.join(file), Revision::of(bytes))?;
+        }
+
+        std::fs::rename(&old_full, &new_full).map_err(|e| format!("cannot move '{from}' to '{to}': {e}"))?;
+        let mut written = Vec::new();
+        let result = (|| {
+            for (file, text) in &replacements {
+                let full = if file == &from { new_full.clone() } else { dir.join(file) };
+                write_reference(&full, text)?;
+                written.push((file, full));
             }
-            write_reference(&full, text)?;
-            written.push((file, full));
-        }
-        if dir.join(REGISTRY_FILE).is_file() {
-            if let Some(asset) = registry.assets.iter_mut().find(|asset| asset.entry.path == from) {
-                asset.entry.path = to.clone();
+            if dir.join(REGISTRY_FILE).is_file() {
+                if let Some(asset) = registry.assets.iter_mut().find(|asset| asset.entry.path == from) {
+                    asset.entry.path = to.clone();
+                }
+                reconcile(&registry, &scan(dir)?).0.save(dir)?;
             }
-            reconcile(&registry, &scan(dir)?).0.save(dir)?;
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        let mut rollback = Vec::new();
-        for (file, full) in written.iter().rev() {
-            if let Err(error) = write_reference(full, &snapshots[*file]) {
-                rollback.push(error);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let mut rollback = Vec::new();
+            for (file, full) in written.into_iter().rev() {
+                if let Err(error) =
+                    check_revision(&full, Revision::of(&replacements[file])).and_then(|()| write_reference(&full, &originals[file]))
+                {
+                    rollback.push(error);
+                }
             }
+            if let Err(error) = check_destination(&to, &from, &new_full, &old_full)
+                .and_then(|()| check_revision(&new_full, moved_revision))
+                .and_then(|()| std::fs::rename(&new_full, &old_full).map_err(|e| e.to_string()))
+            {
+                rollback.push(format!("could not restore '{from}': {error}"));
+            }
+            return Err(if rollback.is_empty() { error } else { format!("{error}; rollback: {}", rollback.join(", ")) });
         }
-        if let Err(error) = std::fs::rename(&new_full, &old_full) {
-            rollback.push(format!("could not restore '{from}': {error}"));
-        }
-        return Err(if rollback.is_empty() { error } else { format!("{error}; rollback: {}", rollback.join(", ")) });
+        Ok(Renamed { id, edits })
     }
-    Ok(Renamed { id, edits })
+}
+
+fn check_revision(path: &Path, expected: Revision) -> Result<(), String> {
+    match file_tx::read_revision(path).map_err(|e| format!("cannot read '{}': {e}", path.display()))? {
+        Some(current) if current == expected => Ok(()),
+        _ => Err(format!("'{}' changed while renaming; review the file and retry", path.display())),
+    }
 }
 
 fn write_reference(path: &Path, content: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let temp = path.with_extension(format!("spark-rename-{}.tmp", std::process::id()));
-    let mut file =
-        std::fs::OpenOptions::new().create_new(true).write(true).open(&temp).map_err(|error| format!("'{}': {error}", temp.display()))?;
-    let result = file.write_all(content).and_then(|_| file.sync_all());
-    drop(file);
-    let result = result.and_then(|_| std::fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result.map_err(|error| format!("cannot write '{}': {error}", path.display()))
+    file_tx::write_atomic(path, content).map_err(|e| format!("cannot write '{}': {e}", path.display()))
 }
 fn walk_sources(root: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(read) = std::fs::read_dir(dir) else { return };
@@ -958,6 +1022,34 @@ mod tests {
         assert!(rename(&dir, current, "../outside.png", false).unwrap_err().contains("inside the game folder"));
         assert!(dir.join(current).is_file());
         assert_eq!(Registry::load(&dir).unwrap().id_of(current), Some("a0001"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stale_asset_rename_preserves_scene_edits_and_an_occupied_destination() {
+        let dir = game(&[
+            ("art/old.png", b"texture"),
+            ("scenes/level.scene", b"name = 'Original'\r\ntexture = 'art/old.png'\r\n"),
+            ("prefabs/lamp.prefab", b"texture = 'art/old.png'\n"),
+        ]);
+        let scene = dir.join("scenes/level.scene");
+        let base = file_tx::read_revision(&scene).unwrap();
+        let rename = plan_rename(&dir, "art/old.png", "art/new.png").unwrap();
+        assert_eq!(rename.edits.len(), 2);
+        let winning = b"name = 'Edited'\r\ntexture = 'art/old.png'\r\n";
+        file_tx::save(&scene, base, winning).unwrap();
+        assert!(rename.commit(&dir).unwrap_err().contains("changed while renaming"));
+        assert_eq!(std::fs::read(&scene).unwrap(), winning);
+        assert_eq!(std::fs::read(dir.join("prefabs/lamp.prefab")).unwrap(), b"texture = 'art/old.png'\n");
+        assert!(dir.join("art/old.png").is_file() && !dir.join("art/new.png").exists());
+
+        let destination = "other/level.scene";
+        let plan = plan_rename(&dir, "scenes/level.scene", destination).unwrap();
+        let existing = b"[scene]\nformat_version = 2\nname = 'Already there'\n";
+        file_tx::save(&dir.join(destination), None, existing).unwrap();
+        assert!(plan.commit(&dir).unwrap_err().contains("already exists"));
+        assert_eq!(std::fs::read(&scene).unwrap(), winning);
+        assert_eq!(std::fs::read(dir.join(destination)).unwrap(), existing);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

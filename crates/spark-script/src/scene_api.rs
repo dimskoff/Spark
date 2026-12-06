@@ -10,9 +10,10 @@
 //! (shipped) game; writing does not: `scene.save` is for games run from their folder.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use mlua::{Lua, Table, Value};
+use spark_core::file_tx::{self, Revision};
 use spark_scene::{FsLoader, finish_replacing, load_scene_staged, save_scene_as, spawn_prefab};
 
 use crate::convert::*;
@@ -112,23 +113,6 @@ pub(crate) fn spawn_prefab_call(lua: &Lua, path: &str, second: Value, third: Opt
     })
 }
 
-/// Writes `text` to `path` through a temp file and a rename, so a crash leaves the old file or the new one.
-fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    use std::io::Write;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let err = |e: std::io::Error| format!("cannot write '{}': {e}", tmp.display());
-    let mut f = std::fs::File::create(&tmp).map_err(err)?;
-    f.write_all(text.as_bytes()).map_err(err)?;
-    f.sync_all().map_err(err)?;
-    drop(f);
-    std::fs::rename(&tmp, path).map_err(|e| format!("cannot write '{}': {e}", path.display()))
-}
-
 /// The objects of the old level: their scripts get `on_destroy` while the objects still exist, then they go.
 fn leave(lua: &Lua, replaced: Vec<spark_core::ObjectId>) -> LuaResult<()> {
     let mut said = Ok(());
@@ -178,17 +162,25 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                     "scene.save(\"{path}\"): a packed game (spark build) cannot write its own files; scene.save works when the game runs from its folder"
                 )));
             }
+            let err = |e: &dyn std::fmt::Display| rt(format!("scene.save(\"{path}\"): {e}"));
+            let (full, before) = with(lua, |w| {
+                let full = w.assets.resolve(&path).map_err(|e| rt(format!("scene.save: {e}")))?;
+                let before = crate::untimed(|| file_tx::read_optional(&full)).map_err(|e| err(&e))?;
+                Ok((full, before))
+            })?;
             // What object scripts changed in their props goes into the file too.
             crate::object_scripts::store_props(lua)?;
             let saved = with_files(lua, |w, files| {
-                let full = w.assets.resolve(&path).map_err(|e| rt(format!("scene.save: {e}")))?;
-                // The name and comment of the file that is being replaced stay.
-                let old = files.read(&path).ok();
-                let (name, comment) = old.map(|f| (f.name, f.comment)).unwrap_or_default();
-                 let saved = save_scene_as(w, &mut files.previous(), &name, &comment).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
-                // The durable write (fsync) can take long on a busy disk; it is not a script that hangs.
-                crate::untimed(|| write_atomic(&full, &saved.text)).map_err(|e| rt(format!("scene.save(\"{path}\"): {e}")))?;
-                Ok(saved)
+                // Use the same bytes for the preserved header and the revision check. Disk I/O, including lock
+                // contention and sync, does not count as script time.
+                crate::untimed(|| {
+                    let parsed = before.as_deref().and_then(|b| std::str::from_utf8(b).ok())
+                        .and_then(|s| spark_scene::parse(s.trim_start_matches('\u{feff}')).ok());
+                    let (name, comment) = parsed.map(|l| (l.file.name, l.file.comment)).unwrap_or_default();
+                    let saved = save_scene_as(w, &mut files.previous(), &name, &comment).map_err(|e| err(&e))?;
+                    file_tx::save(&full, before.as_deref().map(Revision::of), saved.text.as_bytes()).map_err(|e| err(&e))?;
+                    Ok(saved)
+                })
             })?;
             for m in &saved.warnings {
                 log::warn!("scene.save(\"{path}\"): {m}");

@@ -13,6 +13,8 @@ read the entries below for your old version and the new one, fix the code, then 
 - Updated the ZIP writer and the Linux accessibility stack's D-Bus XML dependency for the release audit.
 
 ### Correctness
+- Scene and prefab saves compare and replace under the same lock. File-based MCP exposes a revision for stale-edit
+  checks, and the editor keeps a rejected visual or text edit as a recovery draft without overwriting the other save.
 - The model preview can scrub an animation to a chosen time and pauses while it is being scrubbed.
 - Animation state machines support two-parameter blend spaces for directional movement.
 - Add per-instance glTF morph targets and animated weights, including on skinned meshes, and retarget clips between models relative to their bind poses.

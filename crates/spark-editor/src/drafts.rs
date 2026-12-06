@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use engine::file_tx::{self, DirectoryGuard, Revision};
+
 /// The path as the key of its draft: the same for `a/b` and `a\\b` on Windows.
 fn name_of(path: &Path) -> String {
     path.components().collect::<PathBuf>().display().to_string()
@@ -22,6 +24,37 @@ pub struct Drafts {
     written: RefCell<HashMap<PathBuf, u64>>,
     /// Writes the files off the UI thread (they are synced to disk).
     writer: Writer,
+    /// Scene writers in different editor sessions must not erase each other's recovery copies.
+    scene_slot: String,
+    restored: RefCell<HashMap<(PathBuf, SceneDraftKind), DraftFile>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SceneDraftKind {
+    Visual,
+    Text,
+}
+
+impl SceneDraftKind {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Visual => ".visual.scene-draft",
+            Self::Text => ".text.scene-draft",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DraftFile {
+    path: PathBuf,
+    revision: Revision,
+}
+
+#[derive(Clone, Debug)]
+pub struct SceneDraft {
+    file: DraftFile,
+    pub text: String,
+    pub base: Option<Revision>,
 }
 
 /// A thread that writes draft files; `wait` returns when everything handed to it is on disk.
@@ -40,7 +73,7 @@ impl Writer {
             .name("spark drafts".into())
             .spawn(move || {
                 for (file, text) in rx {
-                    if let Err(e) = crate::scene::document::write_atomic(&file, &text) {
+                    if let Err(e) = write_draft(&file, &text) {
                         log::warn!("draft: {e}");
                     }
                     let (m, cv) = &*p;
@@ -58,11 +91,13 @@ impl Writer {
                 *self.pending.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
                 if let Err(mpsc::SendError((file, text))) = tx.send((file, text)) {
                     *self.pending.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-                    let _ = crate::scene::document::write_atomic(&file, &text);
+                    if let Err(e) = write_draft(&file, &text) {
+                        log::warn!("draft: {e}");
+                    }
                 }
             }
             None => {
-                if let Err(e) = crate::scene::document::write_atomic(&file, &text) {
+                if let Err(e) = write_draft(&file, &text) {
                     log::warn!("draft: {e}");
                 }
             }
@@ -75,6 +110,18 @@ impl Writer {
         while *n > 0 {
             n = cv.wait(n).unwrap_or_else(|e| e.into_inner());
         }
+    }
+}
+
+fn write_draft(file: &Path, text: &str) -> Result<(), String> {
+    if file.extension().is_some_and(|ext| ext == "scene-draft") {
+        let dir = file.parent().ok_or("recovery file has no parent")?;
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        // Synchronize with another editor removing the exact draft it recovered.
+        let _guard = DirectoryGuard::acquire(dir).map_err(|e| e.to_string())?;
+        file_tx::write_atomic(file, text.as_bytes()).map_err(|e| format!("cannot write '{}': {e}", file.display()))
+    } else {
+        crate::scene::document::write_atomic(file, text)
     }
 }
 
@@ -102,7 +149,17 @@ impl Drafts {
     }
 
     pub fn at(dir: Option<PathBuf>) -> Self {
-        Self { dir, next: Instant::now() + EVERY, written: RefCell::default(), writer: Writer::new() }
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let time = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+        let scene_slot = format!("{}-{time}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        Self {
+            dir,
+            next: Instant::now() + EVERY,
+            written: RefCell::default(),
+            writer: Writer::new(),
+            scene_slot,
+            restored: RefCell::default(),
+        }
     }
 
     /// Number of draft files handed to the writer since this was made (for tests).
@@ -130,7 +187,10 @@ impl Drafts {
     pub fn write(&self, path: &Path, text: &str) {
         let Some(file) = self.file(path) else { return };
         // The first line is the path: hashes may collide, and a person looking into the folder sees what is what.
-        let all = format!("{}\n{text}", name_of(path));
+        self.queue(file, format!("{}\n{text}", name_of(path)));
+    }
+
+    fn queue(&self, file: PathBuf, all: String) {
         let h = hash(&all);
         if self.written.borrow_mut().insert(file.clone(), h) == Some(h) {
             return;
@@ -146,12 +206,106 @@ impl Drafts {
         (name == name_of(path)).then(|| text.to_string())
     }
 
+    fn scene_file(&self, path: &Path, kind: SceneDraftKind) -> Option<PathBuf> {
+        Some(self.file(path)?.with_extension(format!("{}{}", self.scene_slot, kind.suffix())))
+    }
+
+    pub fn write_scene(&self, path: &Path, kind: SceneDraftKind, text: &str, base: Option<Revision>, now: bool) -> Result<(), String> {
+        let file = self.scene_file(path, kind).ok_or("Spark's recovery directory is unavailable")?;
+        let base = base.map_or_else(|| "missing".into(), |r| r.to_string());
+        let all = format!("{}\n{base}\n{text}", name_of(path));
+        if now {
+            // A rejected explicit save should be recoverable even if the editor quits before the next autosave.
+            self.writer.wait();
+            write_draft(&file, &all)?;
+            self.written.borrow_mut().insert(file, hash(&all));
+        } else {
+            self.queue(file, all);
+        }
+        Ok(())
+    }
+
+    pub fn read_scene(&self, path: &Path, kind: SceneDraftKind, current: Option<Revision>) -> Option<SceneDraft> {
+        self.writer.wait();
+        let legacy = self.file(path)?;
+        let prefix = format!("{}.", legacy.file_stem()?.to_str()?);
+        let files = std::fs::read_dir(self.dir.as_ref()?)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && n.ends_with(kind.suffix())));
+        let name = name_of(path);
+        files
+            .chain(std::iter::once(legacy.clone()))
+            .filter_map(|file| {
+                let all = std::fs::read_to_string(&file).ok()?;
+                let (owner, body) = all.split_once('\n')?;
+                if owner != name {
+                    return None;
+                }
+                let (base, text) = if file == legacy {
+                    (None, body) // an old draft has no proof that it was based on the current bytes
+                } else {
+                    let (revision, text) = body.split_once('\n')?;
+                    let base = if revision == "missing" { None } else { Some(revision.parse().ok()?) };
+                    (base, text)
+                };
+                if Some(Revision::of(text.as_bytes())) == current {
+                    return None;
+                }
+                let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+                Some((
+                    modified,
+                    SceneDraft { file: DraftFile { path: file, revision: Revision::of(all.as_bytes()) }, text: text.to_owned(), base },
+                ))
+            })
+            .max_by(|(a, da), (b, db)| a.cmp(b).then_with(|| da.file.path.cmp(&db.file.path)))
+            .map(|(_, draft)| draft)
+    }
+
+    pub fn mark_restored(&self, path: &Path, kind: SceneDraftKind, draft: &SceneDraft) {
+        self.restored.borrow_mut().insert((path.to_path_buf(), kind), draft.file.clone());
+    }
+
+    pub fn discard_scene_draft(&self, draft: &SceneDraft) {
+        self.remove_recovered(&draft.file);
+    }
+
+    pub fn remove_scene(&self, path: &Path, kind: SceneDraftKind) {
+        if let Some(file) = self.scene_file(path, kind) {
+            self.remove_file(&file);
+        }
+        if let Some(file) = self.restored.borrow_mut().remove(&(path.to_path_buf(), kind)) {
+            self.remove_recovered(&file);
+        }
+    }
+
+    fn remove_recovered(&self, file: &DraftFile) {
+        self.writer.wait();
+        let result = (|| {
+            let dir = file.path.parent().ok_or_else(|| std::io::Error::other("recovery file has no parent"))?;
+            let _guard = DirectoryGuard::acquire(dir)?;
+            if file_tx::read_revision(&file.path)? == Some(file.revision) {
+                std::fs::remove_file(&file.path)?;
+                self.written.borrow_mut().remove(&file.path);
+            }
+            Ok::<_, std::io::Error>(())
+        })();
+        if let Err(e) = result {
+            log::warn!("cannot remove recovery file '{}': {e}", file.path.display());
+        }
+    }
+
     pub fn remove(&self, path: &Path) {
         if let Some(file) = self.file(path) {
-            self.writer.wait();
-            self.written.borrow_mut().remove(&file);
-            let _ = std::fs::remove_file(file);
+            self.remove_file(&file);
         }
+    }
+
+    fn remove_file(&self, file: &Path) {
+        self.writer.wait();
+        self.written.borrow_mut().remove(file);
+        let _ = std::fs::remove_file(file);
     }
 }
 

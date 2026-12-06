@@ -9,7 +9,8 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   reload and restart, timers, object events and separate 2D and 3D physics.
 - **Authoring.** Text scenes and prefabs, stable document IDs, the desktop editor, undo/redo,
   recovery drafts, asset references and previews. File-based MCP can read and apply commands to
-  scenes. Concurrent writers are a known open issue.
+  scenes with a revision check. When Spark writers conflict, the rejected editor edit can be
+  recovered without overwriting the newer file.
 - **Game systems.** Rendering and shaders, glTF and FBX import, async asset loading and caches,
   navigation, animation, 2D drawing, Tiled maps, UI, audio, localization and persistent game data.
   Some systems are driven by Luau. Editor authoring and serialization vary by component.

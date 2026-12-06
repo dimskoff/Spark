@@ -143,7 +143,7 @@ test.expect(camera.position.x > start_x + 3, "the camera should follow the playe
 /// Claude Code reads CLAUDE.md; the rules live in AGENTS.md.
 const CLAUDE: &str = "# CLAUDE.md\n\nRead AGENTS.md for the game workflow.\n";
 
-const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-install-*/\n";
+const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-install-*/\n.spark-write.guard\n.spark-write-*.tmp\n";
 
 const AGENTS: &str = r#"# Working on this Spark game
 
@@ -481,7 +481,11 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
     for (rel, text) in files {
         let p = dir.join(rel);
         if !p.exists() {
-            write_file(&p, &text)?;
+            if p.extension().is_some_and(|e| e == "scene" || e == "prefab") {
+                spark_core::file_tx::save(&p, None, text.as_bytes()).map_err(|e| e.to_string())?;
+            } else {
+                write_file(&p, &text)?;
+            }
         }
     }
     if kind == Template::Platformer {

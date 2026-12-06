@@ -916,6 +916,7 @@ declare scene: {
     load: (path: string, opts: SceneLoadOptions?) -> { Object },
     -- Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to
     -- prefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error.
+    -- Refuses to overwrite a concurrent Spark save; compares with the destination at the start of this call, not at scene.load.
     save: (path: string) -> { string },
     -- The current scene as text, e.g. for `save.set("slot1", scene.snapshot())`; `restore` replaces the scene with it.
     snapshot: () -> string,

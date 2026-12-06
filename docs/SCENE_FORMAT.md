@@ -208,9 +208,20 @@ name = "Knob"
 
 ## Saving
 
-In the editor, a change to the open file itself is a save conflict, even when the external bytes are not valid text.
-Keeping your edits permits the next save to replace only the version you acknowledged. Reloading from disk or discarding
-edits to switch files removes the old recovery draft only after the replacement opens successfully.
+The editor (including **Open as text**), offline MCP, `spark migrate` and asset renames compare the exact file bytes
+before writing. Spark holds a shared per-directory `.spark-write.guard` lock through the comparison and atomic
+replacement. Keep that file in place while working; it is not a project asset. For an existing project you can ignore
+`.spark-write.guard` and `.spark-write-*.tmp` in Git. The lock coordinates these Spark tools, not writes from external
+editors, manual file operations, or other tools that do not take the lock. It does not lock a scene's dependencies
+together with the scene or make a multi-file rename durable across a crash. Saves do not replace symbolic links.
+
+On a conflict in the editor, the winning bytes stay on disk and the pending edit stays open. A rejected save also
+tries to write a recovery draft immediately. Reopen the file in the same mode to recover the draft from Spark's local
+data folder. Restoring a stale draft does not permit overwriting; **Keep mine** acknowledges only the version on disk
+when you choose it. Reloading from disk or discarding edits to switch files removes the old draft only after the
+replacement opens successfully. MCP clients can protect an edit between requests with `expected_revision` and recover
+the rejected batch from `rejected_commands`; see the [tool contract](dev/adr/0006-module-hot-reload-and-mcp-scene-tools.md#2-mcp-tools).
+
 Texture, cubemap, shader and compatible model updates do not reopen the document or clear its history. If a changed
 asset cannot be read, the previous asset remains in use.
 

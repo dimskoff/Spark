@@ -245,7 +245,7 @@ fn scan_dir(dir: &Path, show_hidden: bool, dimmed: bool, budget: &mut usize) -> 
             break;
         }
         let name = e.file_name().to_string_lossy().into_owned();
-        if ALWAYS_HIDDEN.contains(&name.as_str()) || (!show_hidden && name.starts_with('.')) {
+        if ALWAYS_HIDDEN.contains(&name.as_str()) || engine::file_tx::is_guard_name(&name) || (!show_hidden && name.starts_with('.')) {
             continue;
         }
         *budget -= 1;

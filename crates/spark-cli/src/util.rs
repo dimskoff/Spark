@@ -169,22 +169,6 @@ pub fn envelope(command: &str, args: &[String], extra: Value) -> i32 {
     }
 }
 
-/// Writes `text` to `path` through a temporary file in the same folder and a rename: a crash or a full disk leaves the
-/// old file, never a truncated one.
-pub fn write_atomic(path: &std::path::Path, text: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.{}.spark-tmp", std::process::id()));
-    let written = std::fs::File::create(&tmp).and_then(|mut f| {
-        f.write_all(text)?;
-        f.sync_all()
-    });
-    let r = written.and_then(|()| std::fs::rename(&tmp, path));
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
-}
 #[cfg(test)]
 mod tests {
     use super::*;

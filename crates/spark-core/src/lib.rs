@@ -21,6 +21,7 @@ pub mod debug;
 pub mod doc;
 pub mod events;
 pub mod fbx;
+pub mod file_tx;
 pub mod game;
 pub mod history;
 pub mod input;

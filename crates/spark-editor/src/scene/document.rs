@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use engine::doc::{Environment, FileKind, FileNode, PrefabInstance, SceneFile, capture, instantiate};
+use engine::file_tx::{self, Revision};
 use engine::{
     CameraNode, Color, Command, History, Light, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, ObjectId, Quat, SceneDoc, Vec3, World,
 };
@@ -146,8 +147,8 @@ pub struct SceneDocument {
     history: History,
     /// [`History::state_id`] of what is on disk.
     saved_state: u64,
-    /// The file as this document last read or wrote it (`None` = there was no file): a save never replaces anything else.
-    disk: Option<Vec<u8>>,
+    /// The revision this edit was based on (`None` = there was no file).
+    disk: Option<Revision>,
     /// The file changed on disk and the user has not decided yet which version to keep.
     pub conflict: bool,
     /// Members of prefab instances -> their root, for the revision it was built at ([`SceneDocument::prefab_role`]).
@@ -168,15 +169,6 @@ pub struct SceneDocument {
 
 fn game_path(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
-}
-
-/// Absence is a valid baseline; an unreadable file is not.
-fn disk_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
 }
 
 impl SceneDocument {
@@ -223,22 +215,23 @@ impl SceneDocument {
 
     /// Opens a `.scene` or `.prefab` of the game in `root`.
     pub fn open(root: &Path, path: &Path) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = file_tx::read_optional(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .ok_or_else(|| format!("{}: file does not exist", path.display()))?;
         let text = std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut doc = Self::from_text(root, path, text)?;
-        doc.disk = Some(bytes);
+        doc.disk = Some(Revision::of(&bytes));
         Ok(doc)
     }
 
     /// The file is not what this document last read or wrote (another program, an agent, git).
     #[cfg(test)]
     pub fn changed_on_disk(&self) -> bool {
-        disk_bytes(&self.path).map_or(true, |now| now != self.disk)
+        file_tx::read_revision(&self.path).map_or(true, |now| now != self.disk)
     }
 
-    /// The text of this draft is what is on disk (nothing to restore).
-    pub fn same_text(&self, text: &str) -> bool {
-        self.disk.as_deref() == Some(text.as_bytes())
+    pub fn disk_revision(&self) -> Option<Revision> {
+        self.disk
     }
 
     /// Reads the file again, dropping the edits. On an error the document stays as it is.
@@ -252,16 +245,16 @@ impl SceneDocument {
 
     /// The edits win: the next save replaces exactly what is on disk now, even if it is not UTF-8.
     pub fn keep_mine(&mut self) -> Result<(), String> {
-        self.disk = disk_bytes(&self.path)?;
+        self.disk = file_tx::read_revision(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
         self.conflict = false;
         Ok(())
     }
 
-    /// The edits of a draft (see [`crate::drafts`]) on top of the file as it is on disk: unsaved, and a file that does
-    /// not match the disk any more is still noticed by the next save.
-    pub fn restore_draft(&mut self, text: &str) -> Result<(), String> {
+    /// Recover the unsaved world without authorizing an overwrite of someone else's saved revision.
+    pub fn restore_draft(&mut self, text: &str, base: Option<Revision>) -> Result<(), String> {
         let mut doc = Self::from_text(&self.root, &self.path, text)?;
-        doc.disk = self.disk.take();
+        doc.disk = base;
+        doc.conflict = base != self.disk;
         doc.saved_state = u64::MAX;
         doc.revision = self.revision + 1;
         *self = doc;
@@ -335,8 +328,8 @@ impl SceneDocument {
         if !changes.contains(&self.path) {
             return DiskChange::Nothing;
         }
-        match disk_bytes(&self.path) {
-            Ok(bytes) if bytes == self.disk => DiskChange::Nothing,
+        match file_tx::read_revision(&self.path) {
+            Ok(revision) if revision == self.disk => DiskChange::Nothing,
             _ if self.is_dirty() => DiskChange::Conflict,
             Ok(None) => DiskChange::Nothing, // a removed document stays open and can be saved again
             _ => DiskChange::Reload,
@@ -434,34 +427,30 @@ impl SceneDocument {
     /// Writes the file (through a temporary file and a rename: a crash leaves the old file or the new one).
     pub fn save(&mut self) -> Result<(), String> {
         let (text, warnings) = self.file_text()?;
-        let now = match disk_bytes(&self.path) {
-            Ok(bytes) => bytes,
+        let revision = match file_tx::save(&self.path, self.disk, text.as_bytes()) {
+            Ok(revision) => revision,
             Err(e) => {
-                self.conflict = true;
-                return Err(e);
+                self.conflict |= e.needs_review();
+                return Err(e.to_string());
             }
         };
-        self.conflict = now != self.disk;
-        if self.conflict {
-            return Err(format!("{}: {}", self.game_path(), crate::i18n::t("editor.conflict")));
-        }
-        write_atomic(&self.path, &text)?;
-        self.disk = Some(text.into_bytes());
+        self.disk = Some(revision);
+        self.conflict = false;
         self.warnings = warnings;
         self.history.seal();
         self.saved_state = self.history.state_id();
         Ok(())
     }
 
-    /// Saves under another name; the document continues as that file.
+    /// Saves to a new name without clobbering a file that already exists; the document continues as that file.
     #[allow(dead_code)] // document API (tests, upcoming panels)
     pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
-        // The caller asked whether an existing file may be replaced.
-        let disk = disk_bytes(path)?;
+        if path == self.path {
+            return self.save();
+        }
         let (old_path, old_kind, old_disk, old_conflict) = (self.path.clone(), self.kind, self.disk.take(), self.conflict);
         self.path = path.to_path_buf();
         self.kind = kind_of(path);
-        self.disk = disk;
         let result = self.save();
         if result.is_err() {
             self.path = old_path;
@@ -1028,9 +1017,6 @@ impl SceneDocument {
             ));
         }
         let path = FsLoader::new(&self.root, true).resolve(prefab)?;
-        if path.exists() {
-            return Err(format!("'{prefab}' already exists"));
-        }
         // The prefab's own place in the world is not part of it: instances say where they are.
         let mut alone = World::new();
         alone.assets.root = self.root.clone();
@@ -1042,7 +1028,7 @@ impl SceneDocument {
         file.kind = FileKind::Prefab;
         file.environment = Environment::default();
         let text = to_string(&file).map_err(|e| e.to_string())?;
-        write_atomic(&path, &text)?;
+        file_tx::save(&path, None, text.as_bytes()).map_err(|e| e.to_string())?;
         self.prefab_loader.prefab(prefab)?;
         let members = ids.iter().map(|i| (i.clone(), i.clone())).collect();
         let inst = PrefabInstance { path: prefab.to_string(), members, replaced_components: HashMap::new() };
@@ -1182,25 +1168,10 @@ fn collect_ids(n: &NodeDoc, out: &mut Vec<NodeId>) {
 
 /// Writes `text` through a temporary file and a rename.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    use std::io::Write;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
     }
-    // A name of its own (process + counter): two programs saving the same file do not write into one temp file.
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let tmp = PathBuf::from(tmp);
-    let err = |e: std::io::Error| format!("cannot write '{}': {e}", path.display());
-    let written = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err(e));
-    }
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        err(e)
-    })
+    file_tx::write_atomic(path, text.as_bytes()).map_err(|e| format!("cannot write '{}': {e}", path.display()))
 }
 
 #[cfg(test)]

@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Proc, Stdio};
 use std::time::{Duration, Instant};
 
-use engine::{Command, World};
+use engine::file_tx::{self, Revision, SaveError};
+use engine::{Applied, Command, World};
 use serde_json::{Value, json};
 use spark_devtools::command_json::{command_from_json, command_to_json, widen_ints};
 use spark_devtools::{CommandErrorInfo, EditorCommand, GameHello, GameLink, GameMessage, Server, ServerEvent, Stats};
@@ -26,7 +27,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         tool(
             "scene_read",
-            "Read a .scene file (path given: its text and node count) or, with no path, the live scene of the attached game as a \
+            "Read a .scene file (path given: text, revision and node count) or, with no path, the live scene of the attached game as a \
              snapshot {frame, camera, objects:[{id,node_id,name,parent,position,...}]}.",
             json!({ "path": { "type": "string", "description": ".scene file; omit to read the attached game" } }),
             &[],
@@ -35,13 +36,14 @@ pub fn tools() -> Vec<Value> {
             "scene_apply",
             "Apply commands to a .scene file (path given; saved only if all apply) or to the attached game (no path). A command is \
              {\"op\":\"set\",\"node\":ID,\"path\":\"transform.position\",\"value\":[0,1,0]} or spawn, delete, reparent, add_component, \
-             remove_component, batch. All-or-nothing. Success: {ok, changed, inverse, resolved}; send `inverse` back as the only \
-             command to undo. Failure: {ok:false, error:{code,message,path,suggestions}}.",
+             remove_component, batch. All-or-nothing. Pass the file's last read `revision` as `expected_revision` to reject stale edits. \
+             Success returns `inverse` (the undo command) and the file revision. On `changed_on_disk`, review the current file before retrying.",
             json!({
                 "path": { "type": "string", "description": ".scene file; omit to edit the attached game" },
                 "root": { "type": "string", "description": "game folder for prefabs and assets (default: the game the scene lies in)" },
                 "commands": { "type": "array", "items": { "type": "object" }, "minItems": 1 },
-                "dry_run": { "type": "boolean", "description": "offline only: check and return the inverse, do not write the file" }
+                "dry_run": { "type": "boolean", "description": "offline only: check and return the inverse, do not write the file" },
+                "expected_revision": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$", "description": "offline only: revision returned by scene_read or the last scene_apply" }
             }),
             &["commands"],
         ),
@@ -158,7 +160,7 @@ fn batch_json(a: &Value) -> Result<Value, Value> {
 }
 
 /// Applies the batch to a world: all or nothing.
-fn apply_batch(world: &mut World, batch: &Value) -> Result<Value, Value> {
+fn apply_batch(world: &mut World, batch: &Value) -> Result<Applied, Value> {
     let resolve = |t: u64| TOKENS.with(|s| s.borrow().stored.iter().find(|(k, _)| *k == t).map(|(_, c)| c.clone()));
     let cmd = command_from_json(batch, &resolve).map_err(|e| error_json(&CommandErrorInfo::from_json_error(&e)))?;
     let mut result = world.apply(&cmd);
@@ -168,24 +170,34 @@ fn apply_batch(world: &mut World, batch: &Value) -> Result<Value, Value> {
             result = Ok(a);
         }
     }
-    let applied = result.map_err(|e| error_json(&CommandErrorInfo::from_command_error(&e)))?;
-    Ok(json!({
-        "ok": true,
-        "changed": applied.changed.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
-        "inverse": encode_inverse(&applied.inverse),
-        "resolved": applied.resolved.as_ref().and_then(|c| command_to_json(c).ok()),
-    }))
+    result.map_err(|e| error_json(&CommandErrorInfo::from_command_error(&e)))
 }
 
 // ---------------------------------------------------------------------------------------------------------
 // Offline
 
-fn read_scene(path: &Path) -> Result<(String, spark_scene::Loaded), Value> {
-    let text = std::fs::read_to_string(path).map_err(|e| fail("cannot_read", format!("{}: {e}", path.display())))?;
-    match spark_scene::parse(&text) {
-        Ok(l) => Ok((text, l)),
-        Err(e) => Err(fail(e.code(), format!("{}: {e}", path.display()))),
-    }
+fn cannot_read(path: &Path, why: impl std::fmt::Display) -> Value {
+    fail("cannot_read", format!("{}: {why}", path.display()))
+}
+
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, Value> {
+    file_tx::read_optional(path).map_err(|e| cannot_read(path, e))
+}
+
+fn parse_scene<'a>(path: &Path, bytes: &'a [u8]) -> Result<(&'a str, spark_scene::Loaded), Value> {
+    let text = std::str::from_utf8(bytes).map_err(|e| cannot_read(path, e))?;
+    let loaded = spark_scene::parse(text).map_err(|e| fail(e.code(), format!("{}: {e}", path.display())))?;
+    Ok((text, loaded))
+}
+
+fn conflict(path: &Path, expected: Option<Revision>, current: Option<Revision>, batch: &Value) -> Value {
+    let error = SaveError::Conflict { path: path.to_path_buf(), expected, current };
+    json!({
+        "ok": false,
+        "error": { "code": "changed_on_disk", "message": error.to_string(), "path": path.display().to_string(),
+            "suggestions": [], "expected_revision": expected.map(|r| r.to_string()), "current_revision": current.map(|r| r.to_string()) },
+        "rejected_commands": batch["commands"],
+    })
 }
 
 fn scene_root(a: &Value, scene: &Path) -> PathBuf {
@@ -208,12 +220,13 @@ fn scene_root(a: &Value, scene: &Path) -> PathBuf {
 
 fn scene_read(a: &Value) -> Result<Value, String> {
     if let Some(path) = path_arg(a)? {
-        return Ok(match read_scene(&path) {
-            Ok((text, loaded)) => {
-                json!({ "ok": true, "mode": "file", "path": path.display().to_string(), "nodes": loaded.file.nodes.len(), "text": text })
-            }
-            Err(e) => e,
-        });
+        let read = || {
+            let bytes = read_bytes(&path)?.ok_or_else(|| cannot_read(&path, "file does not exist"))?;
+            let (text, loaded) = parse_scene(&path, &bytes)?;
+            Ok(json!({ "ok": true, "mode": "file", "path": path.display().to_string(), "nodes": loaded.file.nodes.len(),
+                "revision": Revision::of(&bytes).to_string(), "text": text }))
+        };
+        return Ok(read().unwrap_or_else(|e| e));
     }
     live_read()
 }
@@ -229,13 +242,32 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
         if dry {
             return Ok(fail("dry_run_not_supported", "dry_run works on a .scene file (give `path`); a live game cannot rehearse commands"));
         }
+        if a.get("expected_revision").is_some() {
+            return Ok(fail("bad_revision", "expected_revision applies only to scene files (give `path`)"));
+        }
         return live_apply(&batch);
     };
-    let root = scene_root(a, &path);
-    let (before, loaded) = match read_scene(&path) {
+    let expected = match a.get("expected_revision") {
+        None => None,
+        Some(value) => match value.as_str().and_then(|s| s.parse::<Revision>().ok()) {
+            Some(r) => Some(r),
+            None => return Ok(fail("bad_revision", "expected_revision must be the revision returned by scene_read or scene_apply")),
+        },
+    };
+    let bytes = match read_bytes(&path) {
         Ok(r) => r,
         Err(e) => return Ok(e),
     };
+    let before = bytes.as_deref().map(Revision::of);
+    if expected.is_some() && before != expected {
+        return Ok(conflict(&path, expected, before, &batch));
+    }
+    let Some(bytes) = bytes else { return Ok(cannot_read(&path, "file does not exist")) };
+    let loaded = match parse_scene(&path, &bytes) {
+        Ok((_, l)) => l,
+        Err(e) => return Ok(e),
+    };
+    let root = scene_root(a, &path);
     let mut world = World::new();
     world.assets.root = root.clone();
     world.assets.confine = true;
@@ -244,7 +276,7 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
     if let Err(e) = load_scene(&mut world, &loaded.file, &mut loader, true) {
         return Ok(fail("load_failed", format!("{}: {e}", path.display())));
     }
-    let mut out = match apply_batch(&mut world, &batch) {
+    let applied = match apply_batch(&mut world, &batch) {
         Ok(v) => v,
         Err(e) => return Ok(e),
     };
@@ -252,23 +284,22 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
         Ok(s) => s,
         Err(e) => return Ok(fail("save_failed", e.to_string())),
     };
-    if !dry {
-        // Someone else (the editor) saved meanwhile: their work is not replaced.
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(before.as_str()) {
-            return Ok(fail(
-                "changed_on_disk",
-                format!("{}: the file changed while the commands were applied; read it again", path.display()),
-            ));
+    let revision = if dry {
+        before
+    } else {
+        match file_tx::save(&path, before, saved.text.as_bytes()) {
+            Ok(revision) => Some(revision),
+            Err(SaveError::Conflict { expected, current, .. }) => return Ok(conflict(&path, expected, current, &batch)),
+            Err(e) => return Ok(fail("cannot_write", e.to_string())),
         }
-        if let Err(e) = crate::util::write_atomic(&path, saved.text.as_bytes()) {
-            return Ok(fail("cannot_write", format!("{}: {e}", path.display())));
-        }
-    }
-    out["mode"] = "file".into();
-    out["path"] = path.display().to_string().into();
-    out["written"] = (!dry).into();
-    out["warnings"] = json!(saved.warnings);
-    Ok(out)
+    };
+    Ok(json!({
+        "ok": true, "mode": "file", "path": path.display().to_string(), "written": !dry,
+        "revision": revision.map(|r| r.to_string()), "warnings": saved.warnings,
+        "changed": applied.changed.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        "inverse": encode_inverse(&applied.inverse),
+        "resolved": applied.resolved.as_ref().and_then(|c| command_to_json(c).ok()),
+    }))
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -736,6 +767,52 @@ mod tests {
         .unwrap();
         assert_eq!(r["written"], false);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn offline_writers_starting_from_one_revision_cannot_overwrite_each_other() {
+        let dir = temp("two-writers");
+        let (path, text, id, _) = fixture(&dir);
+        let path_arg = json!({ "path": path.display().to_string() });
+        let mut hash = engine::sha256::Sha256::new();
+        hash.update(text.as_bytes());
+        let revision = engine::sha256::hex(&hash.finalize());
+        let first = scene_read(&path_arg).unwrap();
+        let second = scene_read(&path_arg).unwrap();
+        assert_eq!(first, second);
+        let edit = |name: &str| {
+            json!({ "path": path_arg["path"], "expected_revision": revision,
+                "commands": [{ "op": "set", "node": id, "path": "name", "value": name }] })
+        };
+        let won = scene_apply(&edit("First writer")).unwrap();
+        assert_eq!(won["ok"], true, "{won}");
+        let winning_bytes = std::fs::read(&path).unwrap();
+        assert_eq!(winning_bytes, text.replace("Crate", "First writer").into_bytes());
+        let rejected = scene_apply(&edit("Second writer")).unwrap();
+        assert_eq!(rejected["error"]["code"], "changed_on_disk", "{rejected}");
+        assert_eq!(std::fs::read(&path).unwrap(), winning_bytes);
+        assert_eq!(first["revision"], revision);
+        assert_eq!(rejected["error"]["expected_revision"], revision);
+        assert_eq!(rejected["error"]["current_revision"], won["revision"]);
+        assert_eq!(rejected["rejected_commands"], edit("Second writer")["commands"]);
+        assert_eq!(scene_read(&path_arg).unwrap()["revision"], won["revision"]);
+
+        let undo = json!({ "path": path_arg["path"], "expected_revision": won["revision"], "commands": [won["inverse"]] });
+        let mut dry = undo.clone();
+        dry["dry_run"] = json!(true);
+        let preview = scene_apply(&dry).unwrap();
+        assert_eq!(preview["revision"], won["revision"]);
+        assert_eq!(preview["written"], false);
+        assert_eq!(std::fs::read(&path).unwrap(), winning_bytes);
+        let undone = scene_apply(&undo).unwrap();
+        assert_eq!(undone["revision"], revision);
+        assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
+        let redone =
+            scene_apply(&json!({ "path": path_arg["path"], "expected_revision": undone["revision"], "commands": [undone["inverse"]] }))
+                .unwrap();
+        assert_eq!(redone["revision"], won["revision"]);
+        assert_eq!(std::fs::read(&path).unwrap(), winning_bytes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

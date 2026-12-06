@@ -3543,7 +3543,7 @@
               }
             ],
             "ret": "{ string }",
-            "doc": "Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to\nprefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error."
+            "doc": "Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to\nprefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error.\nRefuses to overwrite a concurrent Spark save; compares with the destination at the start of this call, not at scene.load."
           }
         },
         {

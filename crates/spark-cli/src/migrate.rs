@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use engine::file_tx::{self, Revision};
 use serde_json::json;
 
 use crate::util::*;
@@ -144,9 +145,9 @@ fn process(path: &Path, check: bool) -> Status {
         return Status::NeedsMigration { from: version, to };
     }
     match spark_scene::migrate_text(&text) {
-        Ok(m) => match crate::util::write_atomic(path, m.text.as_bytes()) {
-            Ok(()) => Status::Migrated { from: m.from, to: m.to },
-            Err(e) => Status::Error(format!("cannot write the file: {e}")),
+        Ok(m) => match file_tx::save(path, Some(Revision::of(text.as_bytes())), m.text.as_bytes()) {
+            Ok(_) => Status::Migrated { from: m.from, to: m.to },
+            Err(e) => Status::Error(e.to_string()),
         },
         Err(e) => Status::Error(e.to_string()),
     }
@@ -202,13 +203,17 @@ mod tests {
         let d = temp_dir("write");
         std::fs::create_dir_all(d.join("levels")).unwrap();
         std::fs::create_dir_all(d.join(".hidden")).unwrap();
-        std::fs::write(d.join("levels").join("old.scene"), V0).unwrap();
+        let old = d.join("levels/old.scene");
+        std::fs::write(&old, V0).unwrap();
+        let before = file_tx::read_revision(&old).unwrap();
         std::fs::write(d.join(".hidden").join("skipped.scene"), V0).unwrap();
         let messy = "[scene]\nformat_version=2\n";
         std::fs::write(d.join("current.scene"), messy).unwrap();
         assert_eq!(run(vec![d.display().to_string()]), EXIT_OK);
-        let migrated = std::fs::read_to_string(d.join("levels").join("old.scene")).unwrap();
+        let migrated = std::fs::read_to_string(&old).unwrap();
         assert!(migrated.contains("format_version = 2") && migrated.contains("type = \"spot\""), "{migrated}");
+        assert!(matches!(file_tx::save(&old, before, V0.as_bytes()), Err(file_tx::SaveError::Conflict { .. })));
+        assert_eq!(std::fs::read(&old).unwrap(), migrated.as_bytes());
         assert_eq!(std::fs::read_to_string(d.join("current.scene")).unwrap(), messy, "a current file is not rewritten");
         assert_eq!(std::fs::read_to_string(d.join(".hidden").join("skipped.scene")).unwrap(), V0);
         // Now everything is current: --check passes.

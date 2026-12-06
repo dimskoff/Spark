@@ -5,6 +5,8 @@ dist/
 screenshots/
 error.log
 spark-crash.log
+.spark-write.guard
+.spark-write-*.tmp
 .DS_Store
 Thumbs.db
 .vscode/
