@@ -1,5 +1,5 @@
 //! `spark new path/to/game`: a small working game in the recommended layout.
-//! `spark docs path/to/game`: (re)writes the engine docs + AGENTS.md into an existing game.
+//! `spark docs path/to/game`: refreshes bundled docs and creates missing project instructions.
 //!
 //! ```text
 //! mygame/
@@ -19,9 +19,7 @@ use spark_project::template::{Template, write_docs, write_template_kind};
 /// `spark docs path/to/game`
 pub fn run_docs(args: &[String]) -> i32 {
     let [path] = args else {
-        eprintln!(
-            "usage: spark docs path/to/game   (writes docs/SPARK_API.md, docs/SPARK_SHADERS.md, docs/spark.d.luau; AGENTS.md, .luaurc, .vscode/settings.json if missing)"
-        );
+        eprintln!("usage: spark docs path/to/game   (refreshes the bundled docs and creates missing instructions and editor settings)");
         return 1;
     };
     let dir = PathBuf::from(path);
@@ -91,8 +89,8 @@ mod tests {
 
     /// Every recipe of the guide for agents is a game that runs.
     #[test]
-    fn the_recipes_of_the_ai_guide_run() {
-        let guide = include_str!("../../../docs/AI_GUIDE.md").replace("\r\n", "\n");
+    fn the_game_recipes_run() {
+        let guide = include_str!("../../../docs/GAME_RECIPES.md").replace("\r\n", "\n");
         let dir = std::env::temp_dir().join(format!("spark-recipes-{}", std::process::id()));
         let mut count = 0;
         for block in guide.split("```lua\n").skip(1).filter_map(|b| b.split("```").next()) {
@@ -122,6 +120,8 @@ mod tests {
             "assets/textures/.gitkeep",
             "AGENTS.md",
             "docs/AI_GUIDE.md",
+            "docs/GAME_RECIPES.md",
+            "docs/SCENE_FORMAT.md",
             "docs/SPARK_API.md",
             "docs/SPARK_SHADERS.md",
             "docs/spark.d.luau",
@@ -133,18 +133,9 @@ mod tests {
         let toml = std::fs::read_to_string(dir.join("game.toml")).unwrap();
         let m = crate::manifest::Manifest::parse(&toml).expect(&toml);
         assert!(m.version_warning(engine::VERSION).is_none(), "{toml}");
-        // The template game runs without errors.
-        let mut game = engine::script::ScriptGame::new(dir.join("main.luau")).hot_reload(false);
-        let mut world = engine::World::new();
-        engine::Game::start(&mut game, &mut world);
-        for _ in 0..30 {
-            engine::run_frame(&mut game, &mut world, 1.0 / 60.0);
-        }
-        assert!(game.error().is_none(), "{:?}", game.error());
-        assert!(world.scene.len() > 5, "level spawned");
-        // `spark check` agrees.
         let report = crate::check::check(&dir, 30);
         assert!(report.ok(), "{:?}", report.errors);
+        assert!(report.objects > 5, "level spawned");
         // User edits of the editor setup survive `spark docs`.
         std::fs::write(dir.join(".luaurc"), "{}").unwrap();
         write_docs(&dir).unwrap();

@@ -1,20 +1,20 @@
 # Spark documentation
 
-## For making games (people and AI agents)
+## Make a game
 
-| File | What it is |
-|---|---|
-| [AI_GUIDE.md](AI_GUIDE.md) | **Start here as an AI agent:** the loop, what is easy to get wrong, coming from other engines, recipes that run |
-| [SPARK_API.md](SPARK_API.md) | The guide to the whole Luau API, by topic |
-| [API_REFERENCE.md](API_REFERENCE.md) | Every name with its signature (generated) |
-| [SPARK_SHADERS.md](SPARK_SHADERS.md) | WGSL surface and post shaders |
-| [SCENE_FORMAT.md](SCENE_FORMAT.md) | `.scene` and `.prefab` files |
-| [spark.d.luau](spark.d.luau) | Type definitions (luau-lsp); the hand-written source of the reference |
-| [api.json](api.json) | The same as JSON (generated) |
+Start with the [short game guide](AI_GUIDE.md). Keep it open for the edit, run and test loop.
+Use the [game API guide](SPARK_API.md) by topic, the [signature reference](API_REFERENCE.md) for names
+and types, and the [recipes](GAME_RECIPES.md) for complete examples.
 
-`spark new` and `spark docs` copy these files (without SCENE_FORMAT.md) into a game. `API_REFERENCE.md`, `api.json`, `llms.txt` and the
-marked regions of `spark.d.luau` are generated: edit the source, then `SPARK_BLESS=1 cargo test -p spark-api`.
+- [Scene and prefab format](SCENE_FORMAT.md) for authoring or migrating scene files.
+- [Shaders](SPARK_SHADERS.md) for custom WGSL surface and post shaders.
+- [Luau definitions](spark.d.luau) for editor and static analysis tooling.
+- [JSON API registry](api.json) for programs that consume the API.
 
-## For working on the engine
+`spark new` and `spark docs` install version-matched documentation inside a game. The generated index,
+reference and registry come from the API sources. Regenerate them with `SPARK_BLESS=1 cargo test -p spark-api`.
 
-[dev/README.md](dev/README.md): architecture, status, known problems, roadmap, decisions (ADR), releasing.
+## Work on the engine
+
+Start with the [engine instructions](../AGENTS.md). Use the [engineering index](dev/README.md)
+to find current status, bugs, the roadmap, architecture and the release process.

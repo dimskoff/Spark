@@ -1,8 +1,8 @@
-# Agent benchmark: 20 tasks (specification, NOT YET RUN)
+# Agent benchmark specification
 
-Gate 1 asks for "a repeatable 20-task agent benchmark". Everything the benchmark needs from the engine exists
-(see the tooling list at the end). **Nobody has run it.** Do not quote results until a run is recorded in
-`docs/dev/AI_EXPERIENCE.md` with the date, model and revision.
+Run this protocol before making comparative agent-performance claims. Record the engine revision,
+model, settings, limits, operating system and results as run artifacts. The initial evaluation
+target is 18 of 20 tasks and zero false passes on critical tasks.
 
 ## Protocol
 
@@ -11,10 +11,11 @@ Gate 1 asks for "a repeatable 20-task agent benchmark". Everything the benchmark
    (no source of the engine, no earlier solutions).
 3. Start from the template named in the task (`spark new --template ...`) unless it says "from nothing".
 4. Stop when the agent says it is done or after 40 tool calls / 30 minutes, whichever is first.
-5. Judge with the acceptance command only (`spark check` + `spark test` + the extra check), never by reading code.
+5. Run acceptance checks outside the agent's writable workspace. Use checks owned by the evaluator.
+   Treat an agent's success claim as an input to score against those checks.
 6. Record per run: completed (yes/no), tool calls, invented API names (the `SPK-1102` and "unknown" errors the agent
    caused), runtime failures, retries after a failed `check`/`test`, human interventions (must be 0 for a pass), wall
-   time. Keep the transcript.
+   time. Record first-attempt success, eventual success and any false pass. Keep the transcript with the run artifacts.
 
 ## Tasks
 
@@ -29,21 +30,22 @@ Gate 1 asks for "a repeatable 20-task agent benchmark". Everything the benchmark
 | 7 | FPS: ammo counter and reload on R | fps | test: shots reduce ammo, R restores it |
 | 8 | Physics: stack of 10 boxes that falls when hit by a ball | 3d | snapshot test: boxes move after the hit |
 | 9 | Main menu with Start / Options / Quit buttons, gamepad focus | app | test uses `test.click_widget("start")` |
-| 10 | Settings screen with volume slider saved between runs | app | value persists after `restart()` |
+| 10 | Settings screen with volume slider saved between runs | app | value persists after closing the process and reopening a fresh instance |
 | 11 | Save/load: a score table of the best 5 runs | 2d | `save.get` returns 5 sorted entries |
 | 12 | Tile map level loaded from a Tiled JSON | 2d | `spark check` + test sees the map drawn |
 | 13 | Sound: footsteps while walking, none while standing | 3d | `spark inspect` shows the sound state; test |
-| 14 | Particles: explosion when a box is destroyed | 3d | `spark inspect` object count rises then falls |
-| 15 | Navigation: an enemy walks to the player around a wall | 3d | test: distance to the player shrinks |
+| 14 | Particles: explosion when a box is destroyed | 3d | inspect particle counts or compare frames after the explosion and after particles expire |
+| 15 | Navigation: an enemy walks to the player around a wall | 3d | test: enemy reaches the player without crossing the wall |
 | 16 | Animation: a door that opens on E with a tween | 3d | snapshot of the door rotation |
 | 17 | Localisation: English and Russian texts, switch with L | app | `test.wait_text` in both languages |
 | 18 | Multiplayer: two cubes, each player moves their own | multiplayer | `-- players: 2` test: host sees client moves |
 | 19 | Fix a broken game (three seeded bugs: typo in a branch, wrong radians, stale handle) | from a prepared folder | `spark check` ok + test green |
 | 20 | Build and ship: `spark build` produces a runnable exe that passes `--frames 60 --headless` | any | exit 0 of the built exe |
 
-Task 19 needs a prepared folder with the three bugs; keep it in `tests/benchmark/broken-game/` when it is made.
+Keep task 19's acceptance fixture under evaluator control. For cross-engine comparisons, use the same tasks,
+model, tool-access policy and limits.
 
-## What the engine already provides for this (Gate 1 deliverables)
+## Available tools
 
 - Machine-readable API: `docs/api.json`, `llms.txt`, `spark api search|show`, MCP `spark_api_search`, `spark_api_show`.
 - Static name check without luau-lsp: `spark check` codes `SPK-1102` (unknown member / method), plus notes for degrees.

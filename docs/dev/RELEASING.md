@@ -61,7 +61,7 @@ git push origin vX.Y.Z
 ```
 
 Attach archives, individual `.sha256` files, `SHA256SUMS`, its signature when available, and the installers. Test a
-fresh install and `spark update` against the draft, then publish it.
+fresh install against the draft. Test `spark update` only after the signed update path in the [roadmap](ROADMAP.md#2-safe-project-changes-and-distribution) is accepted. Publish after the owner approves distribution.
 
 ## 4. Post-release verification
 

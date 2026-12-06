@@ -1,14 +1,21 @@
-# Spark Engine - Luau API reference
+# Spark game API guide
 
-This file is written for humans **and** AI assistants: it is the complete list of what a Spark script can do.
-If something is not listed here, it does not exist.
+Start with the [short game guide](AI_GUIDE.md). Read this guide by topic.
+Use the [generated signature reference](API_REFERENCE.md) or `spark api search` to check exact names and types.
+
+- [Run, check and export a game](#running)
+- [Script structure and frame order](#script-structure)
+- [Objects](#objects) and [scenes and prefabs](#scenes-and-prefabs)
+- [Physics](#physics), [2D physics](#2d-physics-physics2d) and [navigation](#navigation-nav)
+- [UI](#ui-widgets-ui), [input](#input-and-time) and [saving](#saving)
+- [Type checking](#type-checking) and [scenario tests](#scenario-tests-spark-test)
 
 ## Running
 
 ```
 spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
                               #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app
-spark docs path/to/game       # (re)writes this reference into the game: docs/SPARK_API.md (+ AGENTS.md if missing)
+spark docs path/to/game       # refreshes the game's bundled documentation and creates missing instructions
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)

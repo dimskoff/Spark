@@ -41,7 +41,7 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 ## Built for AI agents
 
 - **Small, imperative API with one way to do things.** [docs/AI_GUIDE.md](docs/AI_GUIDE.md) is the short start for a
-  model (the loop, what is easy to get wrong, recipes), [docs/SPARK_API.md](docs/SPARK_API.md) the whole Luau API.
+  model. The [game API guide](docs/SPARK_API.md) explains each system, and [recipes](docs/GAME_RECIPES.md) show working examples.
 - **Every project carries its own docs.** `spark new` writes `AGENTS.md` and the API reference of the exact engine
   version into the game folder, so any coding agent (Claude Code, Codex, Cursor, ...) knows the rules without setup.
 - **The agent can see what it made.** Headless runs render frames to PNG and dump the scene as text
@@ -186,8 +186,8 @@ cargo run -p hello                        # the same idea in pure Rust
 ## Working with an AI agent
 
 1. `spark new mygame` and open the folder in your agent.
-2. Describe the game. The agent reads `AGENTS.md`, `docs/AI_GUIDE.md` and `docs/SPARK_API.md` inside the game folder (the same
-   files are in [docs/](docs/README.md)) and writes the code. Tools over MCP: `spark mcp`.
+2. Describe the game. The agent starts with `AGENTS.md` and the short guide in the game folder, then looks up the API it needs.
+   See the [documentation index](docs/README.md). Tools over MCP: `spark mcp`.
 3. It checks itself with `spark check . --json` (errors as `file:line`),
    `spark test .` (scenario tests: reproduce a bug first, then fix it) and
    `spark . --headless --frames 120 --screenshot shot.png` (looks at the picture).

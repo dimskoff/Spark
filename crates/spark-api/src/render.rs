@@ -101,29 +101,25 @@ pub fn markdown(api: &Api, version: &str) -> String {
 
 /// `llms.txt`: the index an LLM reads first (https://llmstxt.org).
 pub fn llms_txt(version: &str) -> String {
-    format!(
-        "# Spark\n\n\
-> Spark {version} is a code-first game and app engine: a Rust + wgpu core scripted in Luau, one native executable per game. \
-It is built so that an AI agent can write, run, inspect and test a game without a human: every CLI command has `--json`, \
-errors carry `file:line` and a fix hint, and runs are headless and deterministic.\n\n\
-Conventions: Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, angles in radians (camera.fov in degrees), colors sRGB, \
-paths relative to the game folder. Numbers must be finite; asset paths cannot leave the game folder.\n\n\
-## Docs\n\n\
-- [For AI agents](docs/AI_GUIDE.md): the loop, what is easy to get wrong, coming from other engines, recipes\n\
-- [Guide and concepts](docs/SPARK_API.md): game structure, frame order, objects, physics, UI, audio, saving, testing\n\
-- [API reference](docs/API_REFERENCE.md): every function, table and class with its signature\n\
-- [Type definitions](docs/spark.d.luau): luau-lsp definitions (`spark check --types`)\n\
-- [Shaders](docs/SPARK_SHADERS.md): WGSL surface and post shaders\n\
-- [Machine-readable API](docs/api.json): the registry as JSON\n\n\
-## Working loop\n\n\
-1. `spark new mygame` (templates: 3d, 2d, empty, scene)\n\
-2. Write `main.luau` and `src/*.luau`\n\
-3. `spark check mygame --json` finds script errors without a window\n\
-4. `spark test mygame --json` runs scenario tests in `tests/*.luau`\n\
-5. `spark mygame --headless --frames 120 --screenshot shot.png` then look at the picture\n\
-6. `spark api search <word>` looks a function up in the API\n\n\
-"
-    )
+    let index = "# Spark
+
+> Spark {version} is a native game engine with Luau scripting, a desktop editor and command-line tools.
+
+## Start here
+
+- [Build a game with Spark](docs/AI_GUIDE.md) explains the edit, check, test and screenshot loop.
+- [Game API guide](docs/SPARK_API.md) explains each system by topic.
+- [API signatures](docs/API_REFERENCE.md) give exact names and types. Use `spark api search` for a small result.
+- [Game recipes](docs/GAME_RECIPES.md) show complete working examples.
+- [Scene format](docs/SCENE_FORMAT.md) describes scene and prefab files.
+- [Shader guide](docs/SPARK_SHADERS.md) covers custom WGSL.
+
+## For tools
+
+- [Luau definitions](docs/spark.d.luau) for luau-lsp and `spark check --types`.
+- [API registry](docs/api.json) for programs that consume the API.
+";
+    index.replace("{version}", version)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

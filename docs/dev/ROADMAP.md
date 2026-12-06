@@ -1,195 +1,101 @@
-# Roadmap
+# Spark roadmap
 
-What Spark is building, in order. One list; when something is finished it moves to [STATUS.md](STATUS.md) and
-disappears from here.
+Spark's first supported release target is Windows desktop. A developer and an agent should be able
+to create a small project, change it in code and the existing editor, verify the behavior and export
+a playable build. Small projects and scenarios provide acceptance evidence for the engine. The
+first game developed by the maintainer will provide feedback for the next milestone.
 
-**"Done" means the behavior works end to end for the person or agent who uses it, and a test proves it.** A test is
-evidence, never the goal. A feature with a test but no working behavior is not done; a feature that works but has no
-test is not done either. See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the test budget.
-
-Ids like A6, C3 refer to [AI_EXPERIENCE.md](AI_EXPERIENCE.md).
-
-## Gates
-
-Gates are the order of work. Each one is a level of trust, not a feature list. Later gates assume the earlier ones
-hold.
-
-### Gate 0: correctness and reproducibility
-
-The engine does not lie. A handle that points at a destroyed object is rejected, a failed save does not lose the
-document, an interrupted install does not leave a broken project, and a dropped packet does not desync the world.
-
-Done when:
-
-- Every open defect in [AUDIT.md](AUDIT.md) is fixed, each with a test that failed before.
-- Stale handles are rejected across destroy, restart, scene replacement, prefab reload, undo and redo.
-- The frame and lifecycle order is documented and tested: input, init, fixed simulation, callbacks, deferred
-  mutations, replication, rendering, cleanup.
-- Scene transactions survive external conflicts, failed writes and rollback.
-- Packages survive interrupted installation, concurrent modification and locked content.
-- Replication survives large fields, loss, reordering, starvation, reconnect and late join.
-- `verify` is green and the platform matrix says exactly where it ran.
-
-Open: Linux and macOS verification, fuzz targets, MSRV, power-loss durability of package installs.
-
-### Gate 1: an agent can see and correct what it built
-
-An agent never has to guess invisible state. Everything it needs is in a JSON answer or an error with a place and a
-fix.
-
-Done when:
-
-- API metadata carries arguments, units, ranges, availability (runtime/editor/headless), lifecycle phase, errors and
-  an executable example.
-- Unknown names are found statically, even in branches that never run; errors carry code, actual value and
-  suggestions.
-- `inspect` reports objects, components, hierarchy, transforms, contacts, camera visibility, scripts, UI, resources
-  and performance.
-- Input injection is deterministic; widgets are addressed by meaning; screenshots can be asserted.
-- Genre templates exist for FPS, 2D platformer, top-down, puzzle, multiplayer and desktop app.
-- **The 20-task benchmark runs** and records completion, invented calls, runtime failures, retries, human
-  interventions and time ([AGENT_BENCHMARK.md](AGENT_BENCHMARK.md)).
-
-Open: the benchmark run, descriptions for ~400 API entries, profiling by Luau function, recording a play session into
-a test.
-
-### Gate 2: resources and application-grade UI
-
-A game or app can ship real content and a real interface.
-
-Done when assets have stable IDs, a dependency graph, content hashes and an import cache; loading is asynchronous
-with progress, cancellation and memory accounting; retained widgets work beside immediate ones; text supports
-shaping, selection, IME, clipboard and localization; and the desktop reference app handles resize, localization, long
-lists, text editing and persistence.
-
-Open: manual verification of IME with a real input method, assistive technology, touch devices and native dialogs.
-
-### Gate 3: game systems and editor integration
-
-A reference game is built from engine systems, not from workarounds written in Luau.
-
-Done when:
-
-- 2D has independent physics, queries, a controller, sprite ordering, atlases, parallax and complete Tiled support.
-- 3D has compound shapes, hierarchy semantics, materials, vehicle and ragdoll building blocks and debug views.
-- Navigation has a mesh, links, areas with costs and crowd avoidance; the 2D grid stays.
-- Animation has layers, masks, events, blend spaces, retargeting, additive clips, GPU skinning and morph targets.
-- Audio, particles, joints, animation machines, nav settings and render settings are reflective components: saved,
-  undoable, editable in the inspector and carried by the live link.
-- The editor has editors for UI, animation, tilemaps, materials, particles and assets, with shared undo and live link.
-- **A reference platformer, shooter and strategy each ship with a scenario test, a golden image, a measurement and an
-  agent trial.**
-
-### Gate 4: rendering and scale
-
-Done when 10k objects, 100 animated characters and 256 lights each run at 60 FPS on named hardware, with frame-time
-percentiles, memory and visual regression coverage. Needs the vertex format (tangents, colors, second UV), GPU
-skinning, a pass graph, storage-buffer instancing, culling, automatic LOD, HDR and probes, clustered lights, and then
-GPU particles, decals, terrain, water and volumetric fog.
-
-### Gate 5: production networking, platforms, ecosystem
-
-Done when a multiplayer reference build works under measured loss and latency, and platform exports pass their tests.
-Needs authenticated encryption and replay protection, prediction and reconciliation, lag compensation, authority
-transfer, rate limits, version negotiation, NAT and relay, web transport, optional platform services behind an
-interface, and a package registry with version ranges and migration.
-
-No public-network security claim is made before independent verification.
-
-## Finish what is only a first version
-
-Parts that work but are smaller than a game needs. Each row is done when the behavior is complete and the docs no
-longer say "not supported" about it.
-
-| Area | Now | Done when |
+| Order | Milestone | What proves it |
 |---|---|---|
-| **Editor** | MVP: hierarchy, gizmos, inspector, undo, prefabs, drafts, live link | the scenario in `crates/spark-editor/README.md` covers models, particles, audio, joints, animation machines, nav and render settings; asset and model pickers, animation and particle preview, project settings form, command palette, Luau completion from `api.json`; `workspace/mod.rs`, `document.rs` and `inspector.rs` are split |
-| **Scene components** | particles, audio, joints, animation machines, nav and render settings live only in Luau | each is a component: saved, undoable, in the inspector and the live link |
-| **Meshes in the registry** | read-only runtime handles | mesh recipes: a mesh in a scene is data, editable and saved |
-| **Animation** | CPU skinning | GPU skinning and morph targets: 100 characters at 60 FPS |
-| **Navigation** | grid, plus heightfield-derived slices | a Recast-style navigation mesh baked from the level, links, areas with costs, crowd avoidance; the grid stays for 2D |
-| **2D** | sprites, pixel camera, orthogonal Tiled maps, independent 2D solver | sprite ordering, an atlas workflow and complete Tiled integration |
-| **Assets** | import cache, async loading | compression to BC and ASTC, KTX2, GUID-addressed loading, unloading: 50 models start without a stall longer than a frame |
-| **Models** | glTF, FBX 7 | glTF morph targets, cameras and lights imported; FBX 6 ASCII stays refused |
-| **Audio** | streaming, playlists, bus effects, analytic binaural | measured HRTF option and end-to-end verification on a device |
-| **API registry** | units, limits and examples are free text | structured fields (unit, range, example) checked against the bindings; `spark.d.luau` generated from them |
-| **Errors** | matched on text in `names.rs` | errors as values with a code all the way through |
+| 1 | Reproducible Windows verification | The full desktop gate builds and installs binaries from a clean commit. The installed editor opens a scene, the installed CLI exports a game, and the standalone build runs. |
+| 2 | Safe project changes and distribution | Two writers cannot silently overwrite one another. Interrupted installs recover. Preview updates use a verified distribution path. |
+| 3 | Reliable agent workflow | An agent can look up an API, reproduce a problem, change a project and verify the resulting state and frame. |
+| 4 | Complete the engine's first desktop release scope | Small fixtures cover the supported systems through save, reload, runtime and export. A clean Windows machine passes the installation workflow. |
+| Later | Wider platform support, editor UX, larger worlds and ecosystem | Each extension has a tested user workflow and its own acceptance criteria. |
 
-## No silent mistakes
+[Status](STATUS.md) records what has passed. [Open issues](AUDIT.md) tracks known problems.
+[Release checklist](RELEASING.md) owns the build, platform and publishing procedure.
 
-| Step | Done when |
+## 1. Reproducible Windows verification
+
+Use the shared desktop matrix locally and in CI. Verify dependencies, the minimum Rust versions,
+locked release binaries, installation, GPU rendering, templates and game exports. Keep the quick
+development check separate. Preserve the verification report and archive for each release candidate.
+
+## 2. Safe project changes and distribution
+
+- **Scene writes.** Share an expected-revision transaction between the editor and file-based MCP.
+  Lock the read, revision comparison and atomic write together. Report a structured conflict and keep
+  the losing edit recoverable. Exercise two writers with the same starting revision and verify the
+  surviving bytes, draft recovery, undo/redo, migration and nested prefabs.
+- **Updates.** Disable automatic updates for preview while the trust path is incomplete. Validate release
+  versions and signature trust before running an installer or replacing files. Pass arguments directly.
+  Exercise refusal of tampered and unsigned artifacts, and rollback after a failed replacement.
+- **Packages.** Verify checked-in lockfiles, changed local path packages, interruption and recovery
+  across process restarts. Explain what can change with a path dependency and how to get a reproducible build.
+- **Multiplayer.** Exercise local and LAN fixtures, including loss, reassignment, reconnect and bounded
+  load. Measure behavior on every claimed platform. Public internet support has a separate acceptance
+  gate for authentication, encryption, replay protection and abuse limits.
+
+## 3. Reliable agent workflow
+
+- **Diagnostics.** Give tool callers stable error codes, source ranges, phase and a fixable cause.
+  Distinguish static checks, startup checks and frames actually run. Test zero frames, unexecuted input
+  branches, object field typos, aliases and string-key access.
+- **API contracts.** Start with scenes, transforms, physics, input and UI. Describe units, coordinate
+  spaces, lifetime, defaults and error cases beside the API. Check signatures and option keys against
+  the running engine. Ship or pin a usable Luau analyzer and state the boundaries of static checking.
+- **Observe a run.** Bind scripted input, inspection and screenshots to the same run, seed, frame and
+  viewport. Check a visible result and a gameplay condition in the same small scenario. Expose scene
+  diffs, previews and revision conflicts through MCP. Add progress and cancellation where a measured
+  long operation blocks the workflow.
+- **Agent documentation.** Keep the game entry point short. Use search and topical sections for
+  detail. Verify templates install the matching docs, and execute the published examples.
+- **Evaluation.** Use small engine fixtures first. Before making a comparative claim about agent
+  performance, run the [independent agent benchmark](AGENT_BENCHMARK.md) and report first-attempt
+  success, final success and false passes.
+
+## 4. First Windows desktop release
+
+Use focused fixtures and extend existing examples where they cover the same behavior:
+
+| Area | Acceptance scenario |
 |---|---|
-| Option keys and NaN are checked the same way in every binding | one helper, used everywhere; the drift test compares option keys against `spark.d.luau` |
-| Did-you-mean for API tables (B1), vectors (B2), `.` instead of `:` (B3), better suggestions (B4) | the wrong call names the right one |
-| All compile errors at once (B6), the cause on the first line (B5) | a game with three broken files reports three errors |
+| Scenes and assets | Open an authored scene, import an asset, rename it, save, reopen and run it. References survive the edit and the export contains the assets it uses. |
+| Physics and navigation | A character moves and collides in 2D and 3D. A 3D agent takes a valid path around an obstacle. Check outcomes from runtime state. |
+| Animation and effects | An animated or timed action reaches the expected state. Its authorable settings survive save, reopen and undo/redo. |
+| UI and input | A scripted keyboard or gamepad action reaches the intended control and changes visible state. Check resize, focus and a rendered frame. Verify native input and dialogs on the target device where supported. |
+| Audio and persistence | A representative effect plays on a real device. Game state survives closing and reopening a fresh process. |
+| Export | Create a game with the installed CLI, open it in the installed editor, export it and launch the exported build outside the source folder. Repeat on a clean Windows machine without the Rust development toolchain. |
 
-## Documentation an agent can rely on
+For new authorable features, wire the current inspector, serialization, undo/redo and runtime together.
+The maintainer's editor redesign covers layout, interaction and visual polish as a separate project.
+The release scope uses focused engine fixtures, with a full game scheduled after the engine milestone.
 
-| Step | Done when |
-|---|---|
-| A description for every API entry (C5) | a test fails on an empty one |
-| Broader API search (C3) | pathfinding, jump, capsule, "rotate towards" and "health bar" each find the right entry |
-| An example per system with a scenario test (C9) | character, navigation, animation, particles, joints, tile map, localization, saving, packages and multiplayer each run in `verify` |
-| luau-lsp over `spark.d.luau` (C10) | no errors |
+A first release is ready when the advertised Windows workflows pass on the candidate commit,
+the release checklist is satisfied, and the owner approves distribution. Compatibility and migration
+instructions cover the supported API and project formats. Draw larger scope from issues observed
+while building with the engine.
 
-## Tools for agents
+## After the first release
 
-| Step | Done when |
-|---|---|
-| Input into an attached game, screenshot after a scenario, `bench` over MCP (C1, C2, C6) | each works from MCP |
-| `test.screenshot`, `test.ui()`, `test.sounds()` | a scenario asserts a picture and a sound |
-| **The 20-task benchmark** | a runner script and a results file; re-run on every change to the API or the guide |
-| Profiling by Luau function and GPU pass (C11) | `spark profile --json` |
+1. **Portability and toolchains.** Run the same desktop gate on Linux and macOS, then exercise the
+   platform-specific editor, input, audio, install and export workflows before claiming support.
+   Qualify web, Android and iOS independently with real devices or browsers and packaged examples.
+2. **Editor usability.** Use the maintainer's real project to design the next editor layout and
+   workflows. Prioritize project navigation, asset editing, animation, profiling and accessibility
+   according to the work done most often. Preserve the document and command contracts during the redesign.
+3. **Performance and large worlds.** Start with a repeatable stress world and measure frame-time
+   percentiles, loading, RAM/VRAM, pass costs, skinning, build times and edit-to-frame latency. Use
+   those results to set budgets and sequence zone streaming, visibility and level-of-detail work,
+   terrain, vegetation, shadows and lighting. Prove rendering changes with measured prototypes and
+   frame comparisons before committing to a broad rewrite.
+4. **Networking and ecosystem.** Qualify public transport and platform services on the platforms
+   they support. Expand package resolution or registry hosting when real projects need them. Keep
+   platform-specific integrations behind explicit interfaces.
+5. **Maintenance and compatibility.** Track fuzzing, crash recovery, power-loss durability,
+   resource lifetime and performance regressions in the audit. Review compatibility and document
+   supported platforms and workflows for every release.
 
-## Health of the repository
-
-| Step | Done when |
-|---|---|
-| Linux and macOS | `verify` green on both |
-| Tests for what has none | editor panels, audio, GPU loss and recovery, the `--timeout` watchdog and Discord refusal each have one; GPU tests report how many ran instead of skipping silently |
-| Fuzz targets run | an hour each without a crash: scene, command, pack, fbx, gltf, network frames |
-| Importers out of the core | `spark-core` contains no file format code |
-
-## Network
-
-Transport, UDP, tick clock, reconnect, replication, RPCs, owner-moved objects and in-process multiplayer tests are
-done ([ADR 0009](adr/0009-network-architecture.md), [ADR 0010](adr/0010-replication-ordering.md)).
-
-| Step | Done when |
-|---|---|
-| Encryption (ChaCha20-Poly1305, X25519) and connect tokens | a changed or replayed packet is dropped; **owner approves the two crates** |
-| WebSocket transport | ships with the web build |
-| `online` interface (lobbies, friends, invites, achievements) | the interface without a backend errors clearly; **Steam needs the owner's SDK and terms**, never in the core |
-
-## Platforms
-
-| Step | Done when |
-|---|---|
-| Web: wasm32 (WebGPU, WebGL2 fallback), Luau through Emscripten, `spark build --web` | the examples run in Chrome and Firefox and match the golden images |
-| Android | an example runs on a device with touch input, `spark build --android` |
-| iOS | the same on a device (**owner: Apple signing**) |
-| Packages: transitive dependencies, version ranges, a registry | `spark add ui-kit@^1.2` resolves and installs |
-| A documentation site from `SPARK_API.md` and the ADRs | published with every release |
-
-## Audits
-
-An audit reads one area end to end, probes it with the built `spark`, and records every finding with a place, a
-reproduction and a fix in [AUDIT.md](AUDIT.md). It closes when nothing is open.
-
-| Audit | When | Covers |
-|---|---|---|
-| Network and packages | after encryption | protocol fuzzing, floods, malformed frames, path escapes, lock tampering |
-| Editor | after the editor row above | every panel by hand in a window, undo of every command, crash and draft recovery |
-| Assets and rendering | after the assets row and Gate 4 | import cache, async loading, GPU memory across level changes, device loss |
-| Replication | after prediction | desync, prediction error, bandwidth under loss, clients sending what only the host may |
-| Platforms | after the web build | platform differences against the same golden images |
-| Before 1.0 | before the 1.0 release | the whole engine again, plus the benchmark and the goals in [POSITIONING.md](POSITIONING.md) |
-
-## Versions
-
-| Version | Contains |
-|---|---|
-| 0.2 | Gate 0 on three platforms; Gate 1 including the benchmark at 80 % |
-| 0.3 | agent tooling, repository health, errors as values, the API registry |
-| 0.4 | the editor, scene components, mesh recipes |
-| 0.5 | assets, animation, 2D; rendering steps 1 and 2 |
+Finishing these milestones completes their defined release scope. Future releases can add scope
+based on evidence from projects built with Spark.

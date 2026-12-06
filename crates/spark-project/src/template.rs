@@ -141,92 +141,30 @@ test.expect(camera.position.x > start_x + 3, "the camera should follow the playe
 "##;
 
 /// Claude Code reads CLAUDE.md; the rules live in AGENTS.md.
-const CLAUDE: &str = "# CLAUDE.md\n\nRead `AGENTS.md` and `docs/AI_GUIDE.md` first: the layout, the check / test loop, the conventions and what is easy to get wrong.\nThe API is in `docs/API_REFERENCE.md` (signatures) and `docs/SPARK_API.md` (guide); `spark api search <word>` finds a name.\nWorking loop: write, `spark check . --json`, `spark test . --json`, look at `spark screenshot .`, fix.\n";
+const CLAUDE: &str = "# CLAUDE.md\n\nRead AGENTS.md for the game workflow.\n";
 
 const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-install-*/\n";
 
-const AGENTS: &str = r##"# AGENTS.md - working on this game
+const AGENTS: &str = r#"# Working on this Spark game
 
-This is a game for **Spark Engine**: a native runtime (Rust + wgpu) where all game code is **Luau**.
-A game can be all code, or keep its levels in scene files (`*.scene`, `*.prefab`: plain TOML, see "Scenes and
-prefabs" in `docs/SPARK_API.md`) that both you and Spark Editor edit; `scene.load("scenes/main.scene")` loads one.
+Read [the short game guide](docs/AI_GUIDE.md) for the workflow. Start from the game folder, with
+`main.luau` and `game.toml`. Keep gameplay modules under `src/` and resources under `assets/`.
 
-## Read first
+1. Find real API names with `spark api search` or the [signature reference](docs/API_REFERENCE.md).
+2. Make the smallest complete change to the mechanic and run `spark check . --json`.
+3. Drive the behavior with a scenario in `tests/*.luau` and run `spark test . --json`.
+4. For visual changes, render and inspect an image with `spark screenshot . --out shot.png`.
 
-- `docs/AI_GUIDE.md` - start here: the loop, what is easy to get wrong (some mistakes give **no error**), how things are called
-  compared to Roblox / Unity / LÖVE, recipes that run.
-- `docs/SPARK_API.md` - the complete Luau API of the engine version this game was made with.
-  Use only what is listed there: unknown functions, options and keys raise errors that name the allowed ones.
-- `docs/API_REFERENCE.md` - every function, table and class with its signature (generated from `docs/spark.d.luau`).
-  Look a name up from the terminal: `spark api search <word>` (`--json`).
-- `docs/SPARK_SHADERS.md` - custom WGSL surface and post-process shaders.
-- `docs/spark.d.luau` - type definitions of the same API (luau-lsp). Editors with luau-lsp show wrong
-  names / arguments as you type (`.vscode/settings.json` and `.luaurc` are set up for it).
-
-## Layout
-
-- `main.luau` - entry point. Only wires modules together in `start / update / fixed_update / late_update / render`.
-- `src/` - one module per system: `local Player = require("./src/player")`, each file returns a table.
-  Shared state lives in its own module (e.g. `src/state.luau`). Keep files under ~800 lines.
-- `assets/` - textures, sounds, models (glTF), shaders, fonts. Paths are relative to the game folder.
-- `game.toml` - title, window size, icon, build name, `spark` = the engine version the game is made for.
-  After `spark update` to a new minor version, run `spark docs .`, adapt the code to the new API, then raise `spark`.
-
-## Check your work (no window needed)
-
-```
-spark check .                    # compiles every .luau file and runs 60 frames headless (no GPU): file:line: message
-spark check . --frames 300 --json   # {"ok":false,"errors":[{"file":"src/player.luau","line":12,"message":"..."}],...}
-spark check . --types           # also type-checks every file with luau-lsp (wrong API names / arguments), if installed
-spark . --headless --frames 120 --screenshot shot.png   # render a frame, then look at shot.png
-spark . --headless --frames 60 --dump-scene            # every object: position, rotation, bounds
-```
-
-`spark check` and a headless run exit with code 1 on the first script error and print `file:line`, the message and a hint.
-Only code that ran is checked: what waits for a key, a collision or a later moment needs a test (or more `--frames`).
-Fix every error before moving on. `print(...)` goes to the log.
-
-Every command has `--json` (stable fields, exit codes: 0 ok, 1 the game or a test failed, 2 bad usage or environment).
-`spark doctor` checks the setup, `spark inspect .` dumps the scene and stats, `spark screenshot .` renders a PNG.
-Numbers must be finite (NaN / infinity are errors); asset paths cannot leave the game folder.
-
-## Scenario tests (spark test) - the main way to verify gameplay
-
-```
-spark test .                 # every tests/*.luau: PASS / FAIL file:line: message + at step + snapshot diff
-spark test . door            # only tests whose path contains "door"
-spark test . --update        # accept snapshot changes you meant
-```
-
-A test plays the game headless (fast, no GPU) with `test.tap("e")`, `test.wait(2)`, `test.find("door")`,
-`test.eq(a, b, msg)`, `test.snapshot("name", state)`; see "Scenario tests" in `docs/SPARK_API.md`.
-Any script error of the game fails the test. Snapshots catch side effects: everything named in the world is compared.
-
-Rules:
-- Build a mechanic end to end, then prove it with one scenario covering its meaningful user flow. Extend that scenario as
-  the mechanic grows; do not make a separate test for every keypress, chapter, quest step or internal helper.
-- For a bug, first reproduce it by extending the nearest scenario (it must FAIL), then fix it. Create a new regression test
-  only when no existing scenario covers the behavior. Never delete or weaken a test to make it pass.
-- Use a window and screenshots for visual judgment, not logic debugging. `spark check . && spark test .` must pass.
-- A snapshot diff you did not intend is a bug, not something to `--update`.
-- Start scenarios at the place you need through game helpers (e.g. `goto_chapter(3)`), not by replaying everything.
-
-## Run and ship
-
-```
-spark .            # window, the game reloads on every save
-spark build .      # dist/<Name>.exe - one file with everything packed inside
-```
-
-## Conventions
-
-Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, angles in radians (camera FOV in degrees),
-colors as `"#rrggbb"` strings or `Color`.
-"##;
+For existing patterns, use the [recipes](docs/GAME_RECIPES.md). Use the relevant section of the
+[game API guide](docs/SPARK_API.md) for details. Keep type definitions and engine docs in sync
+with the installed version using `spark docs .`.
+"#;
 
 /// Engine docs shipped into every game, so the AI agent always has the API of this exact version.
 const DOCS: &[(&str, &str)] = &[
     ("docs/AI_GUIDE.md", include_str!("../../../docs/AI_GUIDE.md")),
+    ("docs/GAME_RECIPES.md", include_str!("../../../docs/GAME_RECIPES.md")),
+    ("docs/SCENE_FORMAT.md", include_str!("../../../docs/SCENE_FORMAT.md")),
     ("docs/SPARK_API.md", include_str!("../../../docs/SPARK_API.md")),
     ("docs/SPARK_SHADERS.md", include_str!("../../../docs/SPARK_SHADERS.md")),
     ("docs/spark.d.luau", include_str!("../../../docs/spark.d.luau")),

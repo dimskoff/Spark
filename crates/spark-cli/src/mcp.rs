@@ -17,6 +17,7 @@ use crate::util::*;
 /// The protocol versions this server speaks, newest first (tools over newline-delimited JSON-RPC are the same in all).
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const AGENTS: &str = include_str!("../../../docs/AI_GUIDE.md");
+const RECIPES: &str = include_str!("../../../docs/GAME_RECIPES.md");
 const GUIDE: &str = include_str!("../../../docs/SPARK_API.md");
 const REFERENCE: &str = include_str!("../../../docs/API_REFERENCE.md");
 const SHADERS: &str = include_str!("../../../docs/SPARK_SHADERS.md");
@@ -99,7 +100,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_docs_refresh",
-            "Rewrite docs/, llms.txt and AGENTS.md of a game to this engine version.",
+            "Refresh docs/ and llms.txt to this engine version. Create AGENTS.md if missing.",
             json!({ "path": path_prop() }),
             &["path"],
         ),
@@ -130,7 +131,7 @@ fn base_tools() -> Vec<Value> {
         tool(
             "spark_guide",
             "Read Spark documentation. Use contents to list guide sections, then guide with a section title to read one.",
-            json!({ "topic": { "type": "string", "enum": ["agents", "guide", "contents", "reference", "shaders"] }, "section": { "type": "string" } }),
+            json!({ "topic": { "type": "string", "enum": ["agents", "guide", "contents", "reference", "shaders", "recipes"] }, "section": { "type": "string" } }),
             &["topic"],
         ),
     ]
@@ -341,9 +342,10 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
                 }
             },
             Some("contents") => text(guide_sections().map(|(heading, _)| heading).collect::<Vec<_>>().join("\n")),
+            Some("recipes") => text(RECIPES.to_string()),
             Some("reference") => text(REFERENCE.to_string()),
             Some("shaders") => text(SHADERS.to_string()),
-            _ => return Err("topic must be agents, guide, contents, reference or shaders".into()),
+            _ => return Err("topic must be agents, guide, contents, reference, shaders or recipes".into()),
         },
         other => return Err(format!("unknown tool '{other}'")),
     })
@@ -465,6 +467,10 @@ mod tests {
                 .unwrap()["result"]
                 .clone()
         };
+        let agents = request(json!({"topic":"agents"}));
+        assert!(agents["content"][0]["text"].as_str().unwrap().contains("spark check . --json"));
+        let recipes = request(json!({"topic":"recipes"}));
+        assert!(recipes["content"][0]["text"].as_str().unwrap().contains("-- recipe: character"));
         let contents = request(json!({"topic":"contents"}));
         let titles = contents["content"][0]["text"].as_str().unwrap();
         assert!(titles.lines().any(|title| title == "Physics"));

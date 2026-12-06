@@ -107,7 +107,7 @@ needs: the registry attribute, an accessor, the hand-written lists, two snapshot
 4. **`World` is a bag of public fields.** Systems (animation, particles, nav, audio) keep side tables by `ObjectId` and clean up by scanning.
 5. **Asset representation is split between stable registry IDs and runtime handles.** Import caching and asynchronous preparation exist, but unloading, compressed target formats and GUID-addressed runtime loading are not complete.
 6. **Importers live in the core** (`fbx.rs`, `model.rs`).
-7. **The renderer has no pass graph**: each effect is wired by hand into `scene.rs` / `post.rs`; 64 objects per uniform window and an incomplete vertex format. GPU skinning has an implementation path, but Gate 4 scale and the 100-character target are not measured.
+7. **The renderer has no pass graph**: each effect is wired by hand into `scene.rs` / `post.rs`; 64 objects per uniform window and an incomplete vertex format. GPU skinning has an implementation path, and the large-world roadmap calls for profiling it under load.
 8. **Errors inside the engine are strings**; codes (`SPK-`) are found by matching the text.
 9. **Several editor and core modules own too many responsibilities.** Split them only along measured ownership seams; do not perform a wholesale rewrite.
 

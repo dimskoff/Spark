@@ -2,7 +2,7 @@
 //!
 //! `docs/spark.d.luau` is the single machine-readable description of the API: every global, namespace, class,
 //! signature and the doc comment above it. This crate parses it into an [`Api`] registry and generates from it
-//! `docs/API_REFERENCE.md`, `llms.txt`, `llms-full.txt` and `docs/api.json`, and answers `spark api search`.
+//! `docs/API_REFERENCE.md`, `llms.txt` and `docs/api.json`, and answers `spark api search`.
 //!
 //! The component part of the file (`Object` fields, `SpawnProps`, `BodySpec`, `LightSpec`, `LightRef`) is generated
 //! from the reflection registry between `-- @generated components begin/end` markers; see [`components`].

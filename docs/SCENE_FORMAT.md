@@ -5,7 +5,7 @@ A Spark level is a `.scene` file and a reusable group of objects is a `.prefab` 
 text edits, and to produce small diffs: changing one property changes one line.
 
 Spark writes every file in one canonical form (see "What the writer does"), so saving a file that is already
-canonical gives back the same bytes. The design is in [`dev/adr/0003-scene-and-prefab-format.md`](dev/adr/0003-scene-and-prefab-format.md).
+canonical gives back the same bytes.
 
 ## A scene
 
