@@ -131,7 +131,7 @@ test.expect_text("Coins:")
 
 /// The starter scenario test of the 3D template (`spark test .`): shows an agent what a test looks like.
 const TEST_3D: &str = r##"-- Scenario test: plays the game headless and checks the result. Run: spark test .
--- Add one test per fixed bug / finished feature; see "Scenario tests" in docs/SPARK_API.md.
+-- Keep one scenario per mechanic and extend it as the mechanic grows; see "Scenario tests" in docs/SPARK_API.md.
 
 test.step("the player walks right and the camera follows")
 test.wait(0.2)
@@ -203,11 +203,13 @@ A test plays the game headless (fast, no GPU) with `test.tap("e")`, `test.wait(2
 Any script error of the game fails the test. Snapshots catch side effects: everything named in the world is compared.
 
 Rules:
-- Do NOT play the game in a window or take screenshots to find logic bugs. Reproduce the bug in a test first
-  (it must FAIL), then fix it, then `spark check . && spark test .` must pass. Screenshots only for visual problems.
-- Every fixed bug and every finished chapter / quest step gets a test. Never delete or weaken a test to make it pass.
+- Build a mechanic end to end, then prove it with one scenario covering its meaningful user flow. Extend that scenario as
+  the mechanic grows; do not make a separate test for every keypress, chapter, quest step or internal helper.
+- For a bug, first reproduce it by extending the nearest scenario (it must FAIL), then fix it. Create a new regression test
+  only when no existing scenario covers the behavior. Never delete or weaken a test to make it pass.
+- Use a window and screenshots for visual judgment, not logic debugging. `spark check . && spark test .` must pass.
 - A snapshot diff you did not intend is a bug, not something to `--update`.
-- Start tests at the place you need through game helpers (e.g. `goto_chapter(3)`), not by replaying everything.
+- Start scenarios at the place you need through game helpers (e.g. `goto_chapter(3)`), not by replaying everything.
 
 ## Run and ship
 

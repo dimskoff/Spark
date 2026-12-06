@@ -8,8 +8,9 @@ read the section you need of [SPARK_API.md](SPARK_API.md). Do not guess names: w
 1. Write `main.luau` and `src/*.luau`.
 2. `spark check . --json` after every edit. `ok: true` means: every file compiles and 60 frames ran **without any input**. Code behind
    `if input.pressed(...)`, a collision or a timer later than one second was not run, and a misspelled name in it is not found.
-3. So write a scenario test for every mechanic (`tests/*.luau`, `spark test . --json`): it presses the keys and checks the result. This is
-   the main way to find mistakes; raise `--frames` of `check` for things that happen by themselves.
+3. Write one scenario test per mechanic (`tests/*.luau`, `spark test . --json`): drive its meaningful user flow and check the outcome.
+   Extend that scenario as the mechanic grows; do not test every keypress or internal step. Raise `--frames` of `check` for things that
+   happen by themselves.
 4. `spark screenshot . --frames 120 --json`, then look at the picture. It has no input; to picture a later state run
    `spark . --headless --frames 300 --input keys.txt --screenshot shot.png` (format in SPARK_API.md, "Running").
 5. `spark inspect . --json` lists every object with its place when the picture is empty or wrong.
