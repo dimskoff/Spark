@@ -34,6 +34,9 @@ use spark_core::{
 /// Teleport / velocity-change detection tolerance.
 const EPS: f32 = 1e-4;
 
+/// Rapier's own default substep count for a step, kept for worlds that have no joints.
+const DEFAULT_SOLVER_ITERATIONS: usize = 4;
+
 /// Installs both independent solvers in a fresh game world.
 pub fn install(world: &mut World) {
     world.physics.set_backend(Box::new(RapierBackend::new()));
@@ -544,6 +547,13 @@ impl PhysicsBackend for RapierBackend {
     fn step(&mut self, world: &mut World, dt: f32) {
         self.world.gravity = rv(world.physics.gravity);
         self.world.integration_parameters.dt = dt;
+        // Rapier 0.36 runs one step as 'num_solver_iterations' substeps and solves the joints and the contacts
+        // in each of them. A jointed assembly that lands then leaves the ground with about 0.6x its impact speed,
+        // and the rebound grows with the substep count (a ragdoll dropped 6 m bounces back to 5.8 m with the
+        // default four, 4.3 m with three, 3.2 m with two). One substep makes the landing inelastic and the chain
+        // settles; a world without joints keeps the default, so piles and stacks are solved as before.
+        self.world.integration_parameters.num_solver_iterations =
+            if world.physics.joints().next().is_some() { 1 } else { DEFAULT_SOLVER_ITERATIONS };
         // (Relative speeds of impacts are the ones before the solver resolves them: `Entry::before`.)
         if let Err(e) = self.sync_bodies(world, true) {
             self.error = Some(e);
