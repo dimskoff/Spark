@@ -23,6 +23,9 @@ read the entries below for your old version and the new one, fix the code, then 
   build (exit 1) instead of producing an executable and exiting 0, and `build --json` carries the whole `spark check`
   report as `validation`. `--skip-check` packages without validating; `--allow-broken` packages despite errors and
   reports them as a warning; `--check-frames N` also exercises N frames before packaging.
+- MCP serializes the tools that write inside one game folder. Two `spark_test`, `spark_build` or `spark_screenshot`
+  calls on the same game now wait for each other instead of sharing `tests/snapshots/`, `dist/` and
+  `screenshots/`; read-only tools and calls on other games still run in parallel.
 
 ### Release verification
 
@@ -36,6 +39,12 @@ read the entries below for your old version and the new one, fix the code, then 
   manually after checking its checksum. The checksum does not authenticate the publisher.
 
 ### Correctness
+- A `[node.overrides]` table on a node that is not a prefab instance is now a load error with the line of the table.
+  It used to load silently and be dropped on the next save, so an override written on the wrong node did nothing.
+  Overrides still work on instances (`prefab = "..."`), in scenes and in prefabs.
+- `spark check` says why the run stopped. The report carries `ended`: `limit` (every requested frame ran),
+  `quit` (the game called `quit()` early, with a note saying the rest was not exercised), `error`, `startup` or
+  `static`. `ok:true` with 3 of 60 frames no longer looks like a completed run.
 - `spark check` and `spark inspect` report the validation profile and both requested and executed frames.
   `--frames 0` is a startup-only check and says so instead of looking like a completed run.
 - Inspection, screenshots and scenario runs share a reproducible run: `--seed` and `--input` are accepted by

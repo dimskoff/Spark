@@ -337,6 +337,18 @@ fn wrong_types_name_the_line() {
 }
 
 #[test]
+fn overrides_are_refused_on_a_node_that_is_not_an_instance() {
+    let e = err(&scene("[[node]]\nid = \"bench\"\n\n[node.overrides]\n\"knob/material.color\" = \"#ff0000\"\n"));
+    assert_eq!((e.kind, e.line), (ErrorKind::Invalid, Some(7)), "{e}");
+    assert!(e.message.contains("only applies to a prefab instance") && e.message.contains("prefab"), "{e}");
+    // A real instance still takes overrides: the table names a node inside the prefab.
+    let ok = parse(&scene(
+        "[[node]]\nid = \"door1\"\nprefab = \"prefabs/door.prefab\"\n\n[node.overrides]\n\"handle/material.color\" = \"#ff0000\"\n",
+    ));
+    assert!(ok.is_ok(), "{:?}", ok.err());
+}
+
+#[test]
 fn values_out_of_range_are_rejected_at_their_line() {
     let e = err(&scene("[[node]]\nid = \"a\"\n\n[node.body]\nmass = -1.0\n"));
     assert_eq!((e.kind, e.line), (ErrorKind::Invalid, Some(8)));

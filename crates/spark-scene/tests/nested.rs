@@ -563,9 +563,11 @@ fn errors_name_the_file_the_node_and_the_chain_of_instances() {
 #[test]
 fn overrides_on_a_node_that_is_not_an_instance_are_an_error_in_a_prefab() {
     let text = "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"root\"\n\n[node.overrides]\n\"x/material.color\" = \"#ffffff\"\n";
-    let list: &'static [(&str, &str)] = Box::leak(Box::new([("p.prefab", &*Box::leak(text.to_string().into_boxed_str()))]));
-    let e = expand(&parse(&scene_with("p.prefab", "")).unwrap().file, &mut files(list), &|_| false).unwrap_err().to_string();
-    assert!(e.contains("`overrides` belong to prefab instances"), "{e}");
+    // Caught when the file is read, not when it is expanded: an override names a node inside a prefab, so on a
+    // plain node the table can only be a silent no-op.
+    let e = parse(text).unwrap_err();
+    assert_eq!(e.line, Some(7), "{e}");
+    assert!(e.message.contains("only applies to a prefab instance"), "{e}");
 }
 
 // ---------------------------------------------------------------------------------------------------------

@@ -572,6 +572,7 @@ impl Reader {
             node.components.clear();
         }
         let mut parent_span = None;
+        let mut overrides_span = None;
         let mut names: Vec<&'static str> = NODE_KEYS.to_vec();
         names.extend(component_names());
         for e in entries {
@@ -610,6 +611,7 @@ impl Reader {
                     }
                 }
                 "overrides" => {
+                    overrides_span = Some(e.key_span.clone());
                     node.overrides = self.overrides(&e.val).map_err(|x| x.with_context(at("[node.overrides]".into())))?;
                 }
                 name if component_names().contains(&name) => {
@@ -633,6 +635,19 @@ impl Reader {
                         .with_context(&ctx));
                 }
             }
+        }
+        // Overrides name a node inside a prefab, so they only mean something on an instance. A plain node used to
+        // accept the table, load silently and drop it on the next save: an agent wrote a no-op.
+        if !node.overrides.is_empty() && node.prefab.is_none() {
+            let span = overrides_span.unwrap_or_else(|| n.span.clone());
+            return Err(self
+                .err(
+                    &span,
+                    ErrorKind::Invalid,
+                    "[node.overrides] only applies to a prefab instance: add `prefab = \"...\"` to this node, \
+                     or set the value on the node's own component",
+                )
+                .with_context(&ctx));
         }
         Ok((node, id_entry.val.span.clone(), parent_span))
     }
