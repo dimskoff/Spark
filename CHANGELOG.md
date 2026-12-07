@@ -16,6 +16,9 @@ read the entries below for your old version and the new one, fix the code, then 
 - `spark diagnose` (MCP `spark_diagnose`) runs the same headless state as `spark inspect` and explains why an object
   is invisible, still or detached. Every finding carries a stable `SPK-` code, the cause and the fix, so an agent can
   act without reading prose. `--object NAME` narrows the report; exit code 1 means a real defect.
+- MCP `isError` now means the call itself failed: bad arguments, a broken environment or a timeout. A check, test,
+  screenshot or diagnose that legitimately finds a problem returns `isError:false` with the structured errors, so an
+  agent reads the result instead of retrying a call that already ran.
 
 ### Release verification
 

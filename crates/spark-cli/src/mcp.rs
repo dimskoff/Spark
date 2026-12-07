@@ -210,16 +210,31 @@ fn from_child_within(command: &[String], limit: Duration) -> Out {
         run_limited(cmd, Some(limit))
     });
     match run {
-        Ok(c) => {
-            let body = if c.stdout.trim().is_empty() || c.timed_out {
-                json!({ "ok": c.code == 0, "exit_code": c.code, "timed_out": c.timed_out, "stderr": tail(&c.stderr, 40) }).to_string()
-            } else {
-                c.stdout.trim().to_string()
-            };
-            Out { text: body, image: None, error: c.code != 0 }
-        }
+        Ok(c) => child_out(&c),
         Err(e) => Out { text: e, image: None, error: true },
     }
+}
+
+/// Map a finished child onto a tool result.
+///
+/// `isError` reserves itself for calls the model cannot fix by reading the result: bad arguments,
+/// a broken environment (exit 2) or a timeout. A check/test/screenshot that legitimately finds a
+/// problem (exit 1) is a *result* — its JSON carries the structured errors and an agent must read
+/// them, not retry the call.
+fn child_out(c: &Child) -> Out {
+    let body = if c.stdout.trim().is_empty() || c.timed_out {
+        json!({
+            "ok": false,
+            "status": if c.timed_out { "timeout" } else { "failed" },
+            "exit_code": c.code,
+            "timed_out": c.timed_out,
+            "stderr": tail(&c.stderr, 40),
+        })
+        .to_string()
+    } else {
+        c.stdout.trim().to_string()
+    };
+    Out { text: body, image: None, error: c.timed_out || c.code >= EXIT_USAGE }
 }
 
 fn call(name: &str, a: &Value) -> Result<Out, String> {
@@ -568,6 +583,26 @@ pub fn run(args: Vec<String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_domain_failure_is_a_result_not_a_tool_error() {
+        // Exit 1 = the game has a bug; the tool call itself succeeded and the JSON says what happened.
+        let domain = child_out(&Child {
+            code: 1,
+            stdout: "{\"ok\":false,\"errors\":[{\"message\":\"boom\"}]}".into(),
+            stderr: String::new(),
+            timed_out: false,
+        });
+        assert!(!domain.error, "a failing check must not set isError; the model has to read the errors");
+        assert!(domain.text.contains("\"ok\":false"));
+        // Exit 2 = bad usage or a broken environment: the model should see a tool error.
+        let usage = child_out(&Child { code: 2, stdout: String::new(), stderr: "bad flag".into(), timed_out: false });
+        assert!(usage.error, "a usage error must be a tool error");
+        assert!(usage.text.contains("\"status\":\"failed\""));
+        // A timeout is always a tool error, even with partial stdout.
+        let slow = child_out(&Child { code: 0, stdout: "partial".into(), stderr: String::new(), timed_out: true });
+        assert!(slow.error);
+    }
 
     #[test]
     fn base64_matches_the_spec() {

@@ -48,6 +48,8 @@ Use game-relative paths and finite numbers. Look up names and option keys before
 ## Use MCP
 
 Use `spark_check`, `spark_test`, `spark_inspect`, `spark_diagnose` and `spark_screenshot` for the same workflow.
+A tool result with `ok:false` or `status:"failed"` is a real answer: read its errors and fix the game. `isError`
+is reserved for bad arguments, a broken environment or a timeout, where the call itself did not run.
 With `spark_guide`, request `{"topic":"contents"}`, then a relevant section, for example
 `{"topic":"guide","section":"Physics"}`. Use `{"topic":"recipes"}` for runnable examples.
 Use scenario tests to drive input and reach the state you want to test.
