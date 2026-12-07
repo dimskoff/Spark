@@ -754,6 +754,10 @@ mod tests {
         assert_eq!(doc.selection().len(), 2);
         panel.apply(&mut doc, Action::Delete, &[], &mut events).unwrap();
         assert_eq!(doc.node_count(), 0);
+        // "Save as prefab" is the workspace's job: the panel only asks for a path.
+        panel.apply(&mut doc, Action::MakePrefab(cube.clone()), &[], &mut events).unwrap();
+        assert_eq!(events, vec![SceneEvent::MakePrefab(cube.clone())]);
+        events.clear();
         panel.apply(&mut doc, Action::Focus(cube.clone()), &[], &mut events).unwrap();
         assert_eq!(events, vec![SceneEvent::Focus(cube)]);
     }

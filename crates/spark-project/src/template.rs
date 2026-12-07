@@ -151,14 +151,14 @@ const AGENTS: &str = r#"# Working on this Spark game
 Read [the short game guide](docs/AI_GUIDE.md) for the workflow. Start from the game folder, with
 `main.luau` and `game.toml`. Keep gameplay modules under `src/` and resources under `assets/`.
 
-1. Find real API names with `spark api search` or the [signature reference](docs/API_REFERENCE.md).
+1. Find real API names with `spark api search` or the [signature index](docs/API_REFERENCE.md).
 2. Make the smallest complete change to the mechanic and run `spark check . --json`.
 3. Drive the behavior with a scenario in `tests/*.luau` and run `spark test . --json`.
 4. For visual changes, render and inspect an image with `spark screenshot . --out shot.png`.
 
-For existing patterns, use the [recipes](docs/GAME_RECIPES.md). Use the relevant section of the
-[game API guide](docs/SPARK_API.md) for details. Keep type definitions and engine docs in sync
-with the installed version using `spark docs .`.
+For existing patterns, use the [recipes](docs/GAME_RECIPES.md). The [game API router](docs/SPARK_API.md)
+links one page per system under `docs/api/`; open only the page you need. Keep type definitions and
+engine docs in sync with the installed version using `spark docs .`.
 "#;
 
 /// Engine docs shipped into every game, so the AI agent always has the API of this exact version.
@@ -172,6 +172,22 @@ pub const DOCS: &[(&str, &str)] = &[
     ("docs/SPARK_SHADERS.md", include_str!("../../../docs/SPARK_SHADERS.md")),
     ("docs/spark.d.luau", include_str!("../../../docs/spark.d.luau")),
     ("docs/API_REFERENCE.md", include_str!("../../../docs/API_REFERENCE.md")),
+    ("docs/api/getting-started.md", include_str!("../../../docs/api/getting-started.md")),
+    ("docs/api/game-structure.md", include_str!("../../../docs/api/game-structure.md")),
+    ("docs/api/objects.md", include_str!("../../../docs/api/objects.md")),
+    ("docs/api/object-scripts.md", include_str!("../../../docs/api/object-scripts.md")),
+    ("docs/api/rendering.md", include_str!("../../../docs/api/rendering.md")),
+    ("docs/api/render-settings.md", include_str!("../../../docs/api/render-settings.md")),
+    ("docs/api/animation.md", include_str!("../../../docs/api/animation.md")),
+    ("docs/api/physics-3d.md", include_str!("../../../docs/api/physics-3d.md")),
+    ("docs/api/physics-2d.md", include_str!("../../../docs/api/physics-2d.md")),
+    ("docs/api/drawing.md", include_str!("../../../docs/api/drawing.md")),
+    ("docs/api/ui.md", include_str!("../../../docs/api/ui.md")),
+    ("docs/api/input-audio.md", include_str!("../../../docs/api/input-audio.md")),
+    ("docs/api/networking.md", include_str!("../../../docs/api/networking.md")),
+    ("docs/api/assets.md", include_str!("../../../docs/api/assets.md")),
+    ("docs/api/save-misc.md", include_str!("../../../docs/api/save-misc.md")),
+    ("docs/api/tooling.md", include_str!("../../../docs/api/tooling.md")),
     ("docs/api.json", include_str!("../../../docs/api.json")),
     ("llms.txt", include_str!("../../../llms.txt")),
 ];
@@ -448,16 +464,16 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
             ("src/level.luau", LEVEL.into()),
             ("src/player.luau", PLAYER.into()),
             ("src/hud.luau", HUD.into()),
-            ("tests/smoke.luau", TEST_3D.into()),
+            ("tests/template_smoke.luau", TEST_3D.into()),
         ],
-        Template::D2 => vec![("main.luau", MAIN_2D.replace("{TITLE}", &t)), ("game.toml", toml), ("tests/smoke.luau", TEST_2D.into())],
+        Template::D2 => vec![("main.luau", MAIN_2D.replace("{TITLE}", &t)), ("game.toml", toml), ("tests/template_smoke.luau", TEST_2D.into())],
         Template::Empty => vec![("main.luau", MAIN_EMPTY.replace("{TITLE}", &t)), ("game.toml", toml)],
         Template::Scene => vec![
             ("main.luau", MAIN_SCENE.replace("{TITLE}", &t)),
             ("game.toml", toml),
             ("scenes/main.scene", MAIN_SCENE_FILE.into()),
             ("src/spinner.luau", SPINNER.into()),
-            ("tests/smoke.luau", TEST_SCENE.into()),
+            ("tests/template_smoke.luau", TEST_SCENE.into()),
         ],
         genre => {
             let genre_files = match genre {

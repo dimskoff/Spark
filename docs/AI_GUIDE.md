@@ -22,6 +22,8 @@ spark screenshot . --frames 120 --out shot.png
   analyzer is an error; install the pinned version with `python tools/verify.py --install-tools`.
 - Put one scenario per mechanic in `tests/*.luau`. Drive the input and assert the game outcome.
   To run one scenario, append a name filter, as in `spark test . jump`.
+- A new project ships `tests/template_smoke.luau`, which tests the starter game. When you replace `main.luau`,
+  delete or rewrite that file: it asserts the old template's HUD, so it will fail on your game.
 - Open the image after rendering. Use `spark inspect . --json` to investigate object positions and
   UI state. An object's `in_view` flag describes camera bounds. Check the image for occlusion.
   To look at exactly the state that was inspected, add `--screenshot shot.png` to `inspect`; it saves the picture of

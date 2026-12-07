@@ -105,6 +105,7 @@ read the entries below for your old version and the new one, fix the code, then 
   names that differ between files and Luau. A new test fails when a shipped page links to a page that is not shipped,
   or when the documented light budget stops matching `spark_core::Light::MAX_VISIBLE` (now 256, 8 of them shadow
   casters, in both `SPARK_API.md` and `SPARK_SHADERS.md`).
+- `spark new` writes its starter scenario test as `tests/template_smoke.luau` instead of `tests/smoke.luau`, and the file says what it is: a test of the starter game that should be deleted or rewritten when `main.luau` is replaced, so a new game no longer inherits a red test for the old template's HUD.
 - The generated Luau definitions no longer mention `vec2(...)` or `vec4(...)`: a two-component vector is written
   `vec3(x, y, 0)`, and a test rejects any default that names a constructor the API does not declare.
 

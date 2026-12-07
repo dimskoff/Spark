@@ -1301,7 +1301,7 @@ impl Workspace {
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     let (ok, cancel) = buttons(ui, t("dialog.create"));
                     if ok || enter {
-                        match prefab_game_path(&self.project.root, path) {
+                        match prefab_game_path(&self.project.root, path.as_str()) {
                             Ok(game_path) => {
                                 actions.push(Action::CreatePrefab(node.clone(), game_path));
                                 close = true;

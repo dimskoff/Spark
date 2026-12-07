@@ -86,11 +86,17 @@ Ordered by leverage. A worker takes the first item whose state is `ready`.
 | Q11 | W6-PROFILER | Editor profile panel fed by the same frame report | ready | editor-lead |
 | Q12 | W7-BENCH | Record baseline frame/load/memory numbers | ready | qa-agent |
 | Q13 | W3-CLOCK | One clock: real / simulation / fixed time, honest frame accounting (RT-01, RT-02, RT-11, RT-18) | ready | eng-systems |
-| Q14 | W5-PHYS | World-space axes, 2D `on_collision`, named joint limits (SYS-01, SYS-02, SYS-03) | ready | eng-systems |
-| Q15 | W5-SCENE | Reject non-instance `[node.overrides]` instead of silently dropping them (SYS-05) | ready | eng-systems |
-| Q16 | W5-PHYS | Layer budget lives in core and rejects a 33rd name from every path (SYS-04, SYS-10) | ready | eng-systems |
+| Q14 | W5-PHYS | World-space axes, 2D `on_collision`, named joint limits (SYS-01, SYS-02, SYS-03) | done | eng-systems |
+| Q15 | W5-SCENE | Reject non-instance `[node.overrides]` instead of silently dropping them (SYS-05) | done | eng-systems |
+| Q16 | W5-PHYS | Layer budget lives in core and rejects a 33rd name from every path (SYS-04, SYS-10) | running | eng-systems |
 | Q17 | W3-EXIT | One shutdown path for window close, errors, headless runs (RT-09, RT-10, RT-20) | ready | eng-systems |
 | Q18 | W5-SCENE | Environment survives staging and additive loads; `on_destroy` errors surface (SYS-06, SYS-07) | ready | eng-systems |
+| Q19 | W4-BATCH | Instance buffer: one draw per batch, 5000 objects under 100 calls (RD-01, RD-05) | running | eng-render |
+| Q20 | W4-LIGHT | Lights in a storage buffer with an honest `lights_dropped` (RD-03, RD-04) | running | eng-render |
+| Q21 | W2-DOCS | Split the API reference into routed pages (DOC-09, DOC-10, DOC-13, DOC-20) | running | eng-ai-mcp |
+| Q22 | W2-TOOLS | `spark logs`, `spark schema`, `spark state-diff` + MCP (W2) | running | eng-ai-mcp |
+| Q23 | W3-PROFILE | Per-system CPU frame report with JSON export | running | eng-render |
+| Q24 | W7-AGENT | AI playtest of the 20-task benchmark on the current binary | running | qa-agent |
 
 ## Build queue
 

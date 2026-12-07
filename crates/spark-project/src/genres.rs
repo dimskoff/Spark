@@ -8,7 +8,7 @@
 pub(crate) type Files = Vec<(&'static str, &'static str)>;
 
 pub(crate) fn platformer() -> Files {
-    vec![("main.luau", PLATFORMER), ("tests/smoke.luau", PLATFORMER_TEST)]
+    vec![("main.luau", PLATFORMER), ("tests/template_smoke.luau", PLATFORMER_TEST)]
 }
 
 /// Self-contained Tiled source and pixel atlas; the files stay editable in a generated project.
@@ -82,15 +82,15 @@ pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
 }
 
 pub(crate) fn topdown() -> Files {
-    vec![("main.luau", TOPDOWN), ("tests/smoke.luau", TOPDOWN_TEST)]
+    vec![("main.luau", TOPDOWN), ("tests/template_smoke.luau", TOPDOWN_TEST)]
 }
 
 pub(crate) fn puzzle() -> Files {
-    vec![("main.luau", PUZZLE), ("tests/smoke.luau", PUZZLE_TEST)]
+    vec![("main.luau", PUZZLE), ("tests/template_smoke.luau", PUZZLE_TEST)]
 }
 
 pub(crate) fn fps() -> Files {
-    vec![("main.luau", FPS), ("tests/smoke.luau", FPS_TEST)]
+    vec![("main.luau", FPS), ("tests/template_smoke.luau", FPS_TEST)]
 }
 
 pub(crate) fn multiplayer() -> Files {
@@ -98,7 +98,7 @@ pub(crate) fn multiplayer() -> Files {
 }
 
 pub(crate) fn app() -> Files {
-    vec![("main.luau", APP), ("tests/smoke.luau", APP_TEST)]
+    vec![("main.luau", APP), ("tests/template_smoke.luau", APP_TEST)]
 }
 
 const PLATFORMER: &str = r##########"-- {TITLE}: a platformer with Tiled terrain and Spark's XY solver.
