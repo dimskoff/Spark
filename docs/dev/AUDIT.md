@@ -20,7 +20,6 @@ counts and command transcripts do not. Severity describes possible user impact, 
 | AGENT-01 | High | The 20-task agent benchmark has never been run | Run the [independent protocol](AGENT_BENCHMARK.md), report the agreed metrics and support claims with recorded results |
 | EDITOR-01 | Medium | Interactive panels, gizmos, native dialogs and crash recovery are lightly automated | Complete the editor acceptance scenario on every desktop platform and add one integration test per public command family, not per widget action |
 | AUDIO-01 | Medium | Tests validate routing and streaming logic but do not hear a device | Run a device loopback/manual acceptance matrix for output, spatialisation, device loss and restart on every desktop platform |
-| API-01 | Medium | Registry drift checks cover names better than option keys, argument types and semantics | Generate `spark.d.luau` from structured registry metadata and check argument types, option keys, units, ranges and examples |
 
 ## Known hard limits
 

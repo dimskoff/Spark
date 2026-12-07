@@ -9,7 +9,9 @@ use crate::types::{Obj, apply_props};
 /// Smallest light range, as declared in the registry.
 const MIN_RANGE: f32 = 0.01;
 
-const LIGHT_KEYS: &str = "type, color, intensity, range, angle, softness, shadows";
+/// Light-spec keys read by `to_light`; the rest of `LightSpec` (`position`, `rotation`, `parent`, `name`) are ordinary
+/// object properties handled by `apply_props`. The list is the same as the light component's fields.
+pub(crate) const LIGHT_KEYS: &[&str] = &["type", "color", "intensity", "range", "shadows", "angle", "softness"];
 
 fn default_light(kind: &str, what: &str) -> LuaResult<Light> {
     match kind {
@@ -20,7 +22,7 @@ fn default_light(kind: &str, what: &str) -> LuaResult<Light> {
 }
 
 fn is_light_key(k: &str) -> bool {
-    matches!(k, "type" | "color" | "intensity" | "range" | "angle" | "softness" | "shadows")
+    LIGHT_KEYS.contains(&k)
 }
 
 pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()> {
@@ -55,7 +57,7 @@ pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> Lu
                 *softness = in_range(n, 0.0, 1.0, &w, "")?;
             }
         }
-        _ => return Err(rt(format!("{what}: unknown field '{k}' (allowed: {LIGHT_KEYS})"))),
+        _ => return Err(rt(format!("{what}: unknown field '{k}' (allowed: {})", LIGHT_KEYS.join(", ")))),
     }
     Ok(())
 }
@@ -164,4 +166,18 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_keys_are_the_documented_spec_prefix() {
+        let spec = spark_api::spec_fields("LightSpec").expect("LightSpec");
+        let names: Vec<&str> = spec.iter().map(|f| f.name.as_str()).collect();
+        // `LIGHT_KEYS` is the light component's own fields; the trailing entries are object properties.
+        assert_eq!(LIGHT_KEYS, &names[..LIGHT_KEYS.len()]);
+        assert_eq!(&names[LIGHT_KEYS.len()..], ["position", "rotation", "parent", "name"]);
+    }
 }

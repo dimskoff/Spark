@@ -19,6 +19,8 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   when requested, reports the analyzer that ran and ships pinned definitions. The first API areas
   have written contracts that the gate executes. A check, an inspection and a screenshot can share
   a seed, input, frame and viewport, and the MCP server answers other requests while a long tool runs.
+  The generated spawn, body, collider and light spec tables are checked against the script parsers, so every
+  documented key must reach a typed converter.
   The independent [agent benchmark](AGENT_BENCHMARK.md) has yet to run.
 - **Packages and multiplayer.** Checked-in `spark.lock` and `packages/` support offline run and
   build; a path dependency can drift and is refreshed deliberately. Package mutations use a lock and

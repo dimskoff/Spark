@@ -8,6 +8,30 @@ use crate::convert::*;
 use crate::physics::{kind_of, max_distance, motor, ordered_limits, query_options};
 use crate::types::{Obj, to_parent};
 
+/// Keys `add_body2d` / `spawn(..., { body2d = {...} })` accept; the same list `Body2dSpec` declares.
+pub(crate) const BODY2D_KEYS: &[&str] = &[
+    "type",
+    "shape",
+    "size",
+    "radius",
+    "height",
+    "colliders",
+    "mass",
+    "friction",
+    "bounciness",
+    "layer",
+    "sensor",
+    "lock_rotation",
+    "gravity_scale",
+    "damping",
+    "angular_damping",
+    "ccd",
+    "velocity",
+    "angular_velocity",
+];
+/// Keys of one entry in a 2D `colliders` array; the same list `ColliderPart2d` declares.
+pub(crate) const PART2D_KEYS: &[&str] = &["shape", "size", "radius", "height", "position", "rotation"];
+
 pub(crate) fn xy(v: &Value, what: &str) -> LuaResult<Vec2> {
     Ok(to_vec3(v, what)?.truncate())
 }
@@ -85,7 +109,7 @@ fn collider_parts(v: &Value, what: &str) -> LuaResult<Vec<ColliderPart2d>> {
                 "position" => out.position = xy(&v, &field)?,
                 "rotation" => out.rotation = to_num(&v, &field)?,
                 _ if shape.read(&k, &v, &field)? => {}
-                _ => return Err(rt(format!("{at}: unknown key '{k}' (allowed: shape, size, radius, height, position, rotation)"))),
+                _ => return Err(rt(format!("{at}: unknown key '{k}' (allowed: {})", PART2D_KEYS.join(", ")))),
             }
         }
         out.shape = shape.finish(&at)?;
@@ -130,9 +154,7 @@ pub(crate) fn to_body(v: &Value, what: &str) -> LuaResult<Body2d> {
             }
             _ if shape.read(&k, &v, &field)? => {}
             _ => {
-                return Err(rt(format!(
-                    "{what}: unknown key '{k}' (allowed: type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity)"
-                )));
+                return Err(rt(format!("{what}: unknown key '{k}' (allowed: {})", BODY2D_KEYS.join(", "))));
             }
         }
     }
@@ -464,4 +486,23 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set("physics2d", lua.create_userdata(PhysicsRef)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn documented(table: &str) -> Vec<String> {
+        spark_api::spec_fields(table).expect("a generated spec table").into_iter().map(|f| f.name).collect()
+    }
+
+    #[test]
+    fn body2d_and_collider2d_keys_are_the_documented_spec() {
+        let body = documented("Body2dSpec");
+        let part = documented("ColliderPart2d");
+        let body_keys: Vec<&str> = body.iter().map(String::as_str).collect();
+        let part_keys: Vec<&str> = part.iter().map(String::as_str).collect();
+        assert_eq!(BODY2D_KEYS, body_keys.as_slice());
+        assert_eq!(PART2D_KEYS, part_keys.as_slice());
+    }
 }

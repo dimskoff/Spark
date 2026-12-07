@@ -15,7 +15,7 @@ pub mod components;
 mod parse;
 mod render;
 
-pub use components::{ComponentsJson, api_json, components_json};
+pub use components::{ComponentsJson, SpecField, api_json, components_json, spec_fields, spec_table_names};
 pub use parse::{ParseError, parse};
 pub use render::{Hit, Kind, llms_txt, markdown, search};
 
@@ -109,6 +109,15 @@ pub struct Alias {
     pub doc: String,
 }
 
+impl Alias {
+    /// For a table alias (`SpawnProps`, `BodySpec`, `ColliderPart`, ...): its keys with the Luau type text as written.
+    /// `None` for a non-table alias such as `Ease`. Doc lines are not kept by the parser; the generated file is
+    /// compared byte for byte by `tests/generated.rs`, so its units, ranges and defaults are checked there.
+    pub fn fields(&self) -> Option<Vec<Field>> {
+        parse::table_fields(&self.def)
+    }
+}
+
 /// `declare camera: Camera`
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Value {
@@ -193,6 +202,18 @@ mod tests {
         let a = parse("declare x: {\n    a: number,\n    -- the b\n    b: () -> (),\n    c: number,\n}\n").unwrap();
         let docs: Vec<&str> = a.namespace("x").unwrap().members.iter().map(|m| m.doc()).collect();
         assert_eq!(docs, ["", "the b", ""]);
+    }
+
+    #[test]
+    fn table_aliases_expose_their_keys() {
+        let a = parse("export type Options = {\n    -- doc\n    size: (number | vector)?,\n    mask: { number }?,\n    name: string,\n}\n\nexport type Ease = \"linear\" | \"step\"\n").unwrap();
+        let options = a.aliases.iter().find(|t| t.name == "Options").unwrap();
+        let fields = options.fields().expect("a table alias");
+        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["size", "mask", "name"]);
+        assert_eq!(fields[0].ty, "(number | vector)?");
+        assert_eq!(fields[1].ty, "{ number }?");
+        assert!(a.aliases.iter().find(|t| t.name == "Ease").unwrap().fields().is_none());
     }
 
     #[test]
