@@ -47,6 +47,9 @@ read the entries below for your old version and the new one, fix the code, then 
   `vec3(x, y, 0)`, and a test rejects any default that names a constructor the API does not declare.
 
 ### Correctness
+- `obj:forward()`, `obj:right()` and `obj:up()` return **world** axes, like `world_position()` and `bounds()`, as
+  `CONTRACTS.md` always said. They used to use the object's local rotation, so a child of a rotated parent reported a
+  direction that disagreed with its own world position.
 - A `[node.overrides]` table on a node that is not a prefab instance is now a load error with the line of the table.
   It used to load silently and be dropped on the next save, so an override written on the wrong node did nothing.
   Overrides still work on instances (`prefab = "..."`), in scenes and in prefabs.

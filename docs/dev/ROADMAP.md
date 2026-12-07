@@ -126,6 +126,20 @@ Pay down the structural debt that slows every feature.
 | W7-BENCH | Engine benchmarks with budgets | Frame time, load time, memory and build time have recorded baselines and regression gates |
 | W7-AGENT | Independent 20-task agent benchmark | First-attempt success, final success and false-pass rate are recorded |
 
+### Audit intake (the two late 1.0 reports)
+
+`runtime.md` and `systems.md` arrived after the workstream rows above were written. Their findings are the acceptance
+detail behind those rows, not a separate plan.
+
+| Report | IDs | Feeds |
+|---|---|---|
+| `audit/1.0/runtime.md` | RT-01..RT-25 (6 High) | W3-PROFILE, W3-LIFETIME, W5-AUDIO, W5-NET, W7 |
+| `audit/1.0/systems.md` | SYS-01..SYS-20 (5 High) | W5-PHYS, W5-ANIM, W5-UI, W5-SAVE |
+
+Next by leverage: RT-01/RT-02/RT-11/RT-18 (one clock and honest frame accounting), RT-09/RT-10/RT-20 (one shutdown
+path), SYS-01/SYS-02/SYS-03 (world-space axes, the missing 2D collision callback, named joint limits), SYS-04/SYS-10
+(one authoritative layer table). SYS-05 is done: an override on a node that is not a prefab instance is a load error.
+
 ## Metrics
 
 Numbers are budgets, not claims. A release candidate must publish measured values.

@@ -124,6 +124,17 @@ assert(o:world_position() == vec3(0, 1, 0), "world_position is in meters")
 o.scale = 2
 local lo, hi = o:bounds()
 assert(math.abs(hi.x - lo.x - 2) < 1e-3, "scale 2 on a unit cube is 2 meters wide: " .. (hi.x - lo.x))
+
+-- forward/right/up are world axes: a rotated parent turns the child's axes with it.
+local p = spawn(Mesh.cube(), "red", { name = "P" })
+p:rotate_y(math.pi / 2)
+local c = spawn(Mesh.cube(), "blue", { name = "C" })
+c:set_parent(p)
+f = c:forward()
+assert(math.abs(f.x + 1) < 1e-4 and math.abs(f.z) < 1e-4,
+    "a child of a parent turned 90 degrees looks along world -X: " .. tostring(f))
+local r = c:right()
+assert(math.abs(r.z + 1) < 1e-4 and math.abs(r.x) < 1e-3, "right follows the world frame: " .. tostring(r))
 quit()
 "#,
     );
