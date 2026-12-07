@@ -473,7 +473,16 @@ pub fn handle(req: &Value) -> Option<Value> {
     })
 }
 
+/// The JSON object a tool's text answer contains, for `structuredContent`. Non-JSON text (a guide
+/// section, a log) has none.
+fn structured_content(text: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(text).ok().filter(Value::is_object)
+}
+
 /// The `result` of one `tools/call`: text plus, if the tool made a picture, the PNG.
+///
+/// When the tool's answer is a JSON object it is also returned as `structuredContent`, so a client
+/// can read fields without parsing the text blob and a model can rely on the shape.
 fn tool_response(id: &Value, name: &str, args: &Value) -> Value {
     match call(name, args) {
         Ok(o) => {
@@ -481,7 +490,11 @@ fn tool_response(id: &Value, name: &str, args: &Value) -> Value {
             if let Some(png) = o.image {
                 content.push(json!({ "type": "image", "data": spark_devtools::base64_encode(&png), "mimeType": "image/png" }));
             }
-            json!({ "jsonrpc": "2.0", "id": id, "result": { "content": content, "isError": o.error } })
+            let mut result = json!({ "content": content, "isError": o.error });
+            if let Some(structured) = structured_content(&o.text) {
+                result["structuredContent"] = structured;
+            }
+            json!({ "jsonrpc": "2.0", "id": id, "result": result })
         }
         // Bad arguments are reported to the model as a tool error, so it can correct itself.
         Err(e) => json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": e }], "isError": true } }),
@@ -583,6 +596,14 @@ pub fn run(args: Vec<String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structured_content_uses_the_tool_json_and_skips_prose() {
+        let v = structured_content(r#"{"ok":true,"objects":3}"#).unwrap();
+        assert_eq!(v["objects"], 3);
+        assert!(structured_content("## Physics\nbody text").is_none(), "prose has no structured form");
+        assert!(structured_content("[1,2,3]").is_none(), "only an object becomes structuredContent");
+    }
 
     #[test]
     fn a_domain_failure_is_a_result_not_a_tool_error() {
