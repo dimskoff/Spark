@@ -70,6 +70,7 @@ Reference table from the same machine (120 frames, first 12 skipped, `spark benc
 | Scene | Objects | Draw calls | Frame p50 / p95 | GPU p50 | Over 60 Hz |
 |---|---:|---:|---|---:|---:|
 | 5000 instanced cubes | 5000 | **1** | 2.86 / 4.12 ms | 1.14 ms | 0/108 |
+| 300 point lights on a floor (256 kept) | 301 | 1 | 2.59 / 3.47 ms | 2.26 ms | 0/108 |
 | `examples/08-scenes` | 8 | 4 | 0.55 / 0.81 ms | 0.33 ms | 0/108 |
 | `examples/physics-rigs` | 12 | 7 | 0.79 / 1.25 ms | 0.39 ms | 1/108 |
 | `examples/cutscene` | 5 | 4 | 0.61 / 0.97 ms | 0.35 ms | 0/108 |
