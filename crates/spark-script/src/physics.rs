@@ -389,9 +389,28 @@ fn hit_table(lua: &Lua, hit: RayHit) -> LuaResult<Table> {
 
 pub(crate) fn ordered_limits(v: &Value, what: &str) -> LuaResult<[f32; 2]> {
     let Value::Table(t) = v else { return Err(rt(format!("{what}: expected {{ min, max }}"))) };
-    let (lo, hi) = (to_num(&t.get::<Value>(1)?, what)?, to_num(&t.get::<Value>(2)?, what)?);
+    // `min`/`max` are the documented keys; the positional `{ -1, 1 }` form stays accepted for scripts written
+    // before the docs and the parser agreed, and any other key is an error instead of a silently missing limit.
+    let (mut lo, mut hi) = (None, None);
+    for pair in t.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        let slot = match key {
+            Value::String(s) => match s.to_str()?.as_ref() {
+                "min" => &mut lo,
+                "max" => &mut hi,
+                other => return Err(rt(format!("{what}: unknown key '{other}' (allowed: min, max)"))),
+            },
+            Value::Integer(1) => &mut lo,
+            Value::Integer(2) => &mut hi,
+            other => return Err(rt(format!("{what}: expected keys min and max, found {}", other.type_name()))),
+        };
+        *slot = Some(to_num(&value, what)?);
+    }
+    let (Some(lo), Some(hi)) = (lo, hi) else {
+        return Err(rt(format!("{what}: expected {{ min = ..., max = ... }}")));
+    };
     if lo > hi {
-        return Err(rt(format!("{what}: the first number must not be larger than the second")));
+        return Err(rt(format!("{what}: min must not be larger than max")));
     }
     Ok([lo, hi])
 }

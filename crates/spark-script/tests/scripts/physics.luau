@@ -215,7 +215,7 @@ local function check_layers_queries_and_joints()
 
     local door = spawn(Mesh.box(1, 2, 0.1), "brown", { position = vec3(1, 20, 24), body = { type = "dynamic", gravity_scale = 0 } })
     local frame = spawn(Mesh.box(0.2, 2, 0.2), "gray", { position = vec3(0, 20, 24), body = "static" })
-    local hinge = physics.joint(frame, door, { type = "hinge", anchor = frame, axis = vec3(0, 1, 0), limits = { -1, 1 }, motor = { speed = 1 } })
+    local hinge = physics.joint(frame, door, { type = "hinge", anchor = frame, axis = vec3(0, 1, 0), limits = { min = -1, max = 1 }, motor = { speed = 1 } })
     wait(2)
     expect(near(math.abs(door.rotation.y), 1, 0.1), "stops at its limit, " .. door.rotation.y)
     expect(not pcall(function() hinge:set_motor(1, -5) end), "a negative motor force")
@@ -223,7 +223,9 @@ local function check_layers_queries_and_joints()
     expect(hinge:remove(), "remove")
 
     for _, bad in {
-        { type = "glue" }, { wings = 1 }, { type = "ball", motor = { speed = 1 } }, { type = "hinge", limits = { 2, 1 } },
+        { type = "glue" }, { wings = 1 }, { type = "ball", motor = { speed = 1 } }, { type = "hinge", limits = { min = 2, max = 1 } },
+        -- `limits` takes `min`/`max`; the old positional pair still parses, any other key is a mistake
+        { type = "hinge", limits = { lo = -1, hi = 1 } },
         { type = "rope", length = -1 },
         -- options of another type are mistakes, not ignored
         { type = "ball", limits = { -1, 1 } }, { type = "fixed", length = 1 }, { type = "rope", stiffness = 3 },
