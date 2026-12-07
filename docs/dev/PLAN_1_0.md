@@ -76,6 +76,9 @@ Reference table from the same machine (120 frames, first 12 skipped, `spark benc
 | `examples/physics-rigs` | 12 | 7 | 0.79 / 1.25 ms | 0.39 ms | 1/108 |
 | `examples/cutscene` | 5 | 4 | 0.61 / 0.97 ms | 0.35 ms | 0/108 |
 
+Headless `spark check` on this machine (warm debug build, 60 frames): `examples/03-physics` mean **148.5 ms** over 5
+runs (174 / 136 / 155 / 137 / 140), `examples/01-hello` **136.3 ms**. The roadmap budget is 2 s.
+
 Wave 1 evidence is kept below.
 
 | ID | Task | State | Evidence |
