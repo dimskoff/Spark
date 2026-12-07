@@ -159,6 +159,7 @@ pub fn schema() -> Value {
         "classes": classes,
         "specs": specs,
         "aliases": aliases,
+        "codes": spark_api::codes_json(),
     })
 }
 

@@ -11,11 +11,13 @@
 //! in the VM but not in the registry (or the other way round) fails CI. See `docs/adr/0001-api-registry.md`.
 #![forbid(unsafe_code)]
 
+pub mod codes;
 pub mod components;
 pub mod guide;
 mod parse;
 mod render;
 
+pub use codes::{SpkCode, Surface, codes, codes_json, lookup};
 pub use components::{ComponentsJson, SpecField, api_json, components_json, spec_fields, spec_table_names};
 pub use guide::{generated_pages, guide_markdown, page_of, pages};
 pub use parse::{ParseError, parse};
