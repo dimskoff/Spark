@@ -52,6 +52,19 @@ const MIN_WINDOW: usize = 4 * MTU;
 const MAX_WINDOW: usize = 4 * 1024 * 1024;
 /// Reliable messages received out of order that wait for the missing ones; more is a misbehaving peer.
 const MAX_REORDER: usize = 4096;
+/// Bytes held for one peer in `early`, `reliable_parts` and `other_parts`. The message count above alone allowed about
+/// 260 MiB per peer (4096 partial messages of `MAX_PAYLOAD`); this is the real limit and the count is a second guard.
+const MAX_REASSEMBLY_BYTES: usize = 4 * 1024 * 1024;
+/// Reliable messages waiting for the window: at most this many (the documented "too slow" disconnect)...
+const MAX_QUEUE_MESSAGES: usize = 4096;
+/// ... and at most this many bytes, counted as they are kept on the wire (fragments with their headers).
+const MAX_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+/// `CONNECT` datagrams one source may send per [`CONNECT_WINDOW`]; the rest are ignored without an answer (no
+/// amplification) and counted in [`Udp::dropped`].
+const CONNECT_BURST: u32 = 32;
+const CONNECT_WINDOW: Duration = Duration::from_secs(1);
+/// Sources the connect limiter remembers. It is capped so that spoofed addresses cannot grow it without bound.
+const MAX_CONNECT_SOURCES: usize = 1024;
 /// A reliable fragment resent this many times without an acknowledgement: the link is dead.
 const MAX_RESENDS: u32 = 30;
 
@@ -88,21 +101,29 @@ struct Unacked {
 struct Partial {
     parts: Vec<Option<Vec<u8>>>,
     have: usize,
+    /// Bytes of the fragments held here; the reassembly budget counts them.
+    bytes: usize,
     since: Instant,
 }
 
 impl Partial {
     fn new(count: usize, now: Instant) -> Self {
-        Self { parts: vec![None; count], have: 0, since: now }
+        Self { parts: vec![None; count], have: 0, bytes: 0, since: now }
     }
 
-    /// Adds a fragment; the whole message when it was the last one.
+    /// Adds a fragment; the whole message when it was the last one. A finished partial holds nothing (`bytes` is 0).
     fn add(&mut self, frag: usize, bytes: &[u8]) -> Option<Vec<u8>> {
         if frag < self.parts.len() && self.parts[frag].is_none() {
             self.parts[frag] = Some(bytes.to_vec());
             self.have += 1;
+            self.bytes += bytes.len();
         }
-        (self.have == self.parts.len()).then(|| self.parts.iter_mut().flat_map(|p| p.take().unwrap_or_default()).collect())
+        if self.have == self.parts.len() {
+            self.bytes = 0;
+            Some(self.parts.iter_mut().flat_map(|p| p.take().unwrap_or_default()).collect())
+        } else {
+            None
+        }
     }
 }
 
@@ -117,6 +138,8 @@ struct Conn {
     unacked: BTreeMap<(u32, u16), Unacked>,
     /// Reliable messages waiting for the window.
     queue: VecDeque<(u32, Vec<Vec<u8>>)>,
+    /// Bytes in `queue`, counted with fragment headers.
+    queue_bytes: usize,
     in_flight: usize,
     window: usize,
     /// Acknowledgements to send.
@@ -126,6 +149,8 @@ struct Conn {
     early: BTreeMap<u32, Vec<u8>>,
     reliable_parts: BTreeMap<u32, Partial>,
     other_parts: BTreeMap<(u8, u32), Partial>,
+    /// Bytes held in `early`, `reliable_parts` and `other_parts`.
+    reassembly_bytes: usize,
     /// Newest sequenced message handed out.
     newest_sequenced: Option<u32>,
     srtt: Option<Duration>,
@@ -145,6 +170,7 @@ impl Conn {
             next_msg: [0; 3],
             unacked: BTreeMap::new(),
             queue: VecDeque::new(),
+            queue_bytes: 0,
             in_flight: 0,
             window: START_WINDOW,
             acks: Vec::new(),
@@ -152,6 +178,7 @@ impl Conn {
             early: BTreeMap::new(),
             reliable_parts: BTreeMap::new(),
             other_parts: BTreeMap::new(),
+            reassembly_bytes: 0,
             newest_sequenced: None,
             srtt: None,
             rttvar: Duration::ZERO,
@@ -203,6 +230,10 @@ pub struct Udp {
     conns: BTreeMap<PeerId, Conn>,
     events: Vec<TransportEvent>,
     conditioner: Option<(LinkConditioner, u64, Vec<Delayed>)>,
+    /// CONNECT datagrams a source has sent in the current window: the cheap flood limiter of [`Udp::on_connect`].
+    connect_tries: BTreeMap<SocketAddr, (Instant, u32)>,
+    /// What a limit threw away; see [`Udp::dropped`].
+    dropped: u64,
 }
 
 /// How long a client tries to connect before it gives up.
@@ -226,6 +257,8 @@ impl Udp {
             conns: BTreeMap::new(),
             events: Vec::new(),
             conditioner: None,
+            connect_tries: BTreeMap::new(),
+            dropped: 0,
         })
     }
 
@@ -247,6 +280,8 @@ impl Udp {
             conns: BTreeMap::new(),
             events: Vec::new(),
             conditioner: None,
+            connect_tries: BTreeMap::new(),
+            dropped: 0,
         };
         udp.try_connect(now);
         Ok(udp)
@@ -262,6 +297,40 @@ impl Udp {
     /// The address the socket is bound to (the port of a host started on port 0).
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.socket.local_addr().ok()
+    }
+
+    /// Datagrams, messages and peers this transport threw away because of a limit: an ignored `CONNECT` flood, a
+    /// fragment over the reassembly budget, or a game sending reliable messages faster than the peer reads them.
+    /// Monotonic for the life of the transport; log it or report it next to [`LinkStats`].
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// The cheap per-source `CONNECT` limiter: [`CONNECT_BURST`] datagrams per [`CONNECT_WINDOW`]. The table is capped
+    /// at [`MAX_CONNECT_SOURCES`], so spoofed source addresses cannot grow it; when it is full the oldest source is
+    /// forgotten (its next `CONNECT` starts a fresh window).
+    fn connect_allowed(&mut self, from: SocketAddr, now: Instant) -> bool {
+        if let Some((since, count)) = self.connect_tries.get_mut(&from) {
+            if now.duration_since(*since) >= CONNECT_WINDOW {
+                *since = now;
+                *count = 0;
+            }
+            if *count >= CONNECT_BURST {
+                return false;
+            }
+            *count += 1;
+            return true;
+        }
+        if self.connect_tries.len() >= MAX_CONNECT_SOURCES {
+            self.connect_tries.retain(|_, (since, _)| now.duration_since(*since) < CONNECT_WINDOW);
+            if self.connect_tries.len() >= MAX_CONNECT_SOURCES
+                && let Some(oldest) = self.connect_tries.iter().min_by_key(|(_, (since, _))| *since).map(|(addr, _)| *addr)
+            {
+                self.connect_tries.remove(&oldest);
+            }
+        }
+        self.connect_tries.insert(from, (now, 1));
+        true
     }
 
     fn raw_send(&mut self, to: SocketAddr, bytes: &[u8]) {
@@ -351,6 +420,7 @@ impl Udp {
                     break;
                 }
                 let (msg, frags) = c.queue.pop_front().expect("front exists");
+                c.queue_bytes = c.queue_bytes.saturating_sub(size);
                 c.in_flight += size;
                 for (i, d) in frags.into_iter().enumerate() {
                     c.unacked.insert((msg, i as u16), Unacked { datagram: d.clone(), first_sent: now, last_sent: now, resends: 0 });
@@ -397,6 +467,12 @@ impl Udp {
         }
         let proto = u32::from_le_bytes(rest[6..10].try_into().expect("4 bytes"));
         let nonce = u64::from_le_bytes(rest[10..18].try_into().expect("8 bytes"));
+        // A scanner reconnecting every 100 ms is normal; a flood of CONNECTs is not. Ignored without an answer, so the
+        // host cannot be used for amplification.
+        if !self.connect_allowed(from, now) {
+            self.dropped += 1;
+            return;
+        }
         let answer = |kind: u8, tail: &[u8]| {
             let mut d = vec![kind];
             d.extend_from_slice(&nonce.to_le_bytes());
@@ -468,6 +544,12 @@ impl Udp {
         {
             return;
         }
+        // The reassembly budget: one fragment more than this peer may hold drops the peer instead of growing memory.
+        if self.conns.get(&peer).is_some_and(|c| c.reassembly_bytes + payload.len() > MAX_REASSEMBLY_BYTES) {
+            self.dropped += 1;
+            self.drop_peer(peer, "error: too much data out of order", now);
+            return;
+        }
         let mut deliver = Vec::new();
         let mut bad = false;
         if let Some(c) = self.conns.get_mut(&peer) {
@@ -480,7 +562,15 @@ impl Udp {
                     // Already handed out (a resend whose acknowledgement was lost): acknowledged again, nothing else.
                     let behind = msg != c.next_deliver && !newer(msg, c.next_deliver);
                     if !behind && !c.early.contains_key(&msg) {
-                        if let Some(whole) = c.reliable_parts.entry(msg).or_insert_with(|| Partial::new(count, now)).add(frag, payload) {
+                        let whole = {
+                            let partial = c.reliable_parts.entry(msg).or_insert_with(|| Partial::new(count, now));
+                            let before = partial.bytes;
+                            let whole = partial.add(frag, payload);
+                            // A finished message moves to `early`: those bytes stay held.
+                            c.reassembly_bytes += if whole.is_some() { payload.len() } else { partial.bytes - before };
+                            whole
+                        };
+                        if let Some(whole) = whole {
                             c.reliable_parts.remove(&msg);
                             c.early.insert(msg, whole);
                         }
@@ -488,6 +578,7 @@ impl Udp {
                             bad = true;
                         }
                         while let Some(m) = c.early.remove(&c.next_deliver) {
+                            c.reassembly_bytes = c.reassembly_bytes.saturating_sub(m.len());
                             deliver.push((Channel::Reliable, m));
                             c.next_deliver = c.next_deliver.wrapping_add(1);
                         }
@@ -502,25 +593,36 @@ impl Udp {
                     if !stale && !c.other_parts.contains_key(&key) && c.other_parts.len() >= MAX_REORDER {
                         bad = true;
                     }
-                    if !bad
-                        && !stale
-                        && let Some(whole) = c.other_parts.entry(key).or_insert_with(|| Partial::new(count, now)).add(frag, payload)
-                    {
-                        c.other_parts.remove(&key);
-                        if channel == Channel::Sequenced {
-                            // Only newer than what was handed out (an older one finished late is dropped).
-                            if c.newest_sequenced.is_none_or(|n| newer(msg, n)) {
-                                c.newest_sequenced = Some(msg);
+                    if !bad && !stale {
+                        let (whole, before) = {
+                            let partial = c.other_parts.entry(key).or_insert_with(|| Partial::new(count, now));
+                            let before = partial.bytes;
+                            let whole = partial.add(frag, payload);
+                            if whole.is_none() {
+                                c.reassembly_bytes += partial.bytes - before;
+                            }
+                            (whole, before)
+                        };
+                        if let Some(whole) = whole {
+                            c.other_parts.remove(&key);
+                            // The message is handed out at once: the bytes it used are gone from the budget.
+                            c.reassembly_bytes = c.reassembly_bytes.saturating_sub(before);
+                            if channel == Channel::Sequenced {
+                                // Only newer than what was handed out (an older one finished late is dropped).
+                                if c.newest_sequenced.is_none_or(|n| newer(msg, n)) {
+                                    c.newest_sequenced = Some(msg);
+                                    deliver.push((channel, whole));
+                                }
+                            } else {
                                 deliver.push((channel, whole));
                             }
-                        } else {
-                            deliver.push((channel, whole));
                         }
                     }
                 }
             }
         }
         if bad {
+            self.dropped += 1;
             self.drop_peer(peer, "error: too many messages out of order", now);
             return;
         }
@@ -604,7 +706,15 @@ impl Udp {
                         }
                         out.push(d);
                     }
-                    c.other_parts.retain(|_, p| now.duration_since(p.since) < PARTIAL_TTL);
+                    let mut expired = 0;
+                    c.other_parts.retain(|_, p| {
+                        let keep = now.duration_since(p.since) < PARTIAL_TTL;
+                        if !keep {
+                            expired += p.bytes;
+                        }
+                        keep
+                    });
+                    c.reassembly_bytes = c.reassembly_bytes.saturating_sub(expired);
                     if out.is_empty() && now.duration_since(c.last_sent) >= HEARTBEAT {
                         out.push(vec![PING]);
                     }
@@ -630,14 +740,24 @@ impl Transport for Udp {
         }
         let now = Instant::now();
         let c = self.conns.get_mut(&peer).ok_or(NetError::UnknownPeer(peer))?;
-        let slot = &mut c.next_msg[channel_byte(channel) as usize];
-        let msg = *slot;
-        *slot = slot.wrapping_add(1);
+        let slot = channel_byte(channel) as usize;
+        let msg = c.next_msg[slot];
         let frags = Self::fragments(channel, msg, bytes);
         if channel == Channel::Reliable {
+            let size: usize = frags.iter().map(Vec::len).sum();
+            // A peer that does not read (or never acknowledges) is refused instead of buffered without bound. The
+            // message number is not consumed, so what is sent afterwards still arrives in order.
+            if c.queue.len() >= MAX_QUEUE_MESSAGES || c.queue_bytes + size > MAX_QUEUE_BYTES {
+                let (messages, queued) = (c.queue.len(), c.queue_bytes);
+                self.dropped += 1;
+                return Err(NetError::TooSlow { messages, bytes: queued });
+            }
+            c.next_msg[slot] = msg.wrapping_add(1);
+            c.queue_bytes += size;
             c.queue.push_back((msg, frags));
             self.pump_window(peer, now);
         } else {
+            c.next_msg[slot] = msg.wrapping_add(1);
             for d in frags {
                 self.send_datagram(peer, &d, now);
             }
@@ -836,5 +956,136 @@ mod tests {
         c.send(SERVER, Channel::Reliable, b"still fine").unwrap();
         until(&mut c, &mut h, &mut ec, &mut eh, |_, h| received(h, Channel::Reliable).len() == 1);
         assert_eq!(h.peers(), vec![2]);
+    }
+
+    /// `CONNECT` with a fresh nonce, as a client sends it.
+    fn connect_frame(nonce: u64) -> Vec<u8> {
+        let mut d = vec![CONNECT];
+        d.extend_from_slice(MAGIC);
+        d.extend_from_slice(&UDP_PROTOCOL.to_le_bytes());
+        d.extend_from_slice(&nonce.to_le_bytes());
+        d
+    }
+
+    /// One `DATA` fragment on the wire.
+    fn data_frame(channel: u8, msg: u32, frag: u16, count: u16, payload: &[u8]) -> Vec<u8> {
+        let mut d = vec![DATA, channel];
+        d.extend_from_slice(&msg.to_le_bytes());
+        d.extend_from_slice(&frag.to_le_bytes());
+        d.extend_from_slice(&count.to_le_bytes());
+        d.extend_from_slice(payload);
+        d
+    }
+
+    /// A reliable sender whose peer never reads is refused (never buffered without bound), the refusal is counted, and
+    /// once the peer reads again a normal message still arrives (PLAT-03).
+    #[test]
+    fn a_reliable_queue_is_bounded_by_messages_and_bytes() {
+        // The byte cap: 60 KiB messages to a host that is not polled (so nothing is acknowledged).
+        let (mut h, mut c, mut eh, mut ec) = pair(None);
+        let big = vec![7u8; 60 * 1024];
+        let mut refused = None;
+        for _ in 0..400 {
+            if let Err(e) = c.send(SERVER, Channel::Reliable, &big) {
+                refused = Some(e);
+                break;
+            }
+        }
+        assert!(matches!(&refused, Some(NetError::TooSlow { .. })), "{refused:?}");
+        assert!(c.dropped() > 0, "the refusal must be counted");
+        let conn = &c.conns[&SERVER];
+        assert!(conn.queue_bytes <= MAX_QUEUE_BYTES, "{}", conn.queue_bytes);
+        assert!(conn.queue.len() <= MAX_QUEUE_MESSAGES, "{}", conn.queue.len());
+        // Drain: the host reads and acknowledges until nothing is waiting, then a normal message goes through.
+        let start = Instant::now();
+        while !c.conns[&SERVER].queue.is_empty() || c.conns[&SERVER].in_flight > 0 || !c.conns[&SERVER].unacked.is_empty() {
+            pump(&mut h, &mut c, &mut eh, &mut ec);
+            assert!(start.elapsed() < Duration::from_secs(10), "the queue never drained");
+        }
+        eh.clear();
+        ec.clear();
+        c.send(SERVER, Channel::Reliable, b"still fine").unwrap();
+        until(&mut c, &mut h, &mut ec, &mut eh, |_, h| received(h, Channel::Reliable).iter().any(|m| m == b"still fine"));
+
+        // The message cap: 500-byte messages fill the queue by count before the byte budget.
+        let (mut h, mut c, mut eh, mut ec) = pair(None);
+        let small = vec![3u8; 500];
+        let mut refused = 0;
+        for _ in 0..(MAX_QUEUE_MESSAGES + 2000) {
+            if c.send(SERVER, Channel::Reliable, &small).is_err() {
+                refused += 1;
+                break;
+            }
+        }
+        assert_eq!(refused, 1, "the message cap must refuse");
+        assert!(c.conns[&SERVER].queue.len() <= MAX_QUEUE_MESSAGES);
+        assert!(c.conns[&SERVER].queue_bytes <= MAX_QUEUE_BYTES);
+        // The refusal is not sticky: drain the queue, then a normal message goes through.
+        let start = Instant::now();
+        while !c.conns[&SERVER].queue.is_empty() || c.conns[&SERVER].in_flight > 0 || !c.conns[&SERVER].unacked.is_empty() {
+            pump(&mut h, &mut c, &mut eh, &mut ec);
+            assert!(start.elapsed() < Duration::from_secs(10), "the queue never drained");
+        }
+        eh.clear();
+        ec.clear();
+        c.send(SERVER, Channel::Reliable, b"still fine").unwrap();
+        until(&mut c, &mut h, &mut ec, &mut eh, |_, h| received(h, Channel::Reliable).iter().any(|m| m == b"still fine"));
+    }
+
+    /// Many maximum-size partial messages (a peer that never sends the last fragment) hit the per-peer reassembly byte
+    /// budget; the peer is dropped, the drop is counted, and a new connection still works (PLAT-05).
+    #[test]
+    fn reassembly_is_bounded_by_a_byte_budget() {
+        let mut h = Udp::host("127.0.0.1:0", 4).unwrap();
+        let from: SocketAddr = "198.51.100.9:1234".parse().unwrap();
+        let now = Instant::now();
+        h.handle(from, &connect_frame(1), now);
+        assert_eq!(h.peers(), vec![2]);
+        // Every message is one fragment of two: each stays in `reliable_parts` at full size.
+        let mut sent = 0u32;
+        loop {
+            h.handle(from, &data_frame(0, sent, 0, 2, &[5u8; FRAGMENT]), now);
+            sent += 1;
+            if h.peers().is_empty() {
+                break;
+            }
+            let held = h.conns.get(&2).map_or(0, |c| c.reassembly_bytes);
+            assert!(held <= MAX_REASSEMBLY_BYTES, "{held} bytes held after {sent} fragments");
+            assert!(sent < 10_000, "no drop after {sent} fragments");
+        }
+        assert!(sent > (MAX_REASSEMBLY_BYTES / FRAGMENT) as u32, "dropped after {sent} fragments");
+        assert_eq!(h.dropped(), 1, "the drop must be counted");
+        // A normal connection and a whole message still get through.
+        h.handle(from, &connect_frame(2), now);
+        assert_eq!(h.peers().len(), 1);
+        h.handle(from, &data_frame(0, 0, 0, 1, b"still fine"), now);
+        let mut events = Vec::new();
+        h.poll(&mut events);
+        assert!(events.iter().any(|e| matches!(e, TransportEvent::Packet(_, Channel::Reliable, b) if b == b"still fine")), "{events:?}");
+    }
+
+    /// A flood of `CONNECT` datagrams from one source is ignored without an answer; other sources are unaffected and
+    /// the limiter table stays capped (PLAT-03, the cheap half of PLAT-06).
+    #[test]
+    fn connect_floods_from_one_source_are_ignored() {
+        let mut h = Udp::host("127.0.0.1:0", 8).unwrap();
+        let from: SocketAddr = "198.51.100.9:1234".parse().unwrap();
+        let now = Instant::now();
+        for i in 0..(CONNECT_BURST * 3) {
+            h.handle(from, &connect_frame(u64::from(i) + 1), now);
+        }
+        assert_eq!(h.dropped(), u64::from(CONNECT_BURST * 2), "only the burst is answered");
+        assert_eq!(h.peers().len(), 1, "the allowed CONNECTs made one connection");
+        assert_eq!(h.connect_tries.len(), 1);
+        // A different source is not punished for its neighbour.
+        let other: SocketAddr = "203.0.113.5:5000".parse().unwrap();
+        h.handle(other, &connect_frame(77), now);
+        assert_eq!(h.peers().len(), 2);
+        // Spoofed sources cannot grow the limiter table without bound.
+        for i in 0..(MAX_CONNECT_SOURCES + 10) {
+            let addr: SocketAddr = format!("203.0.{}.{}:9000", i / 256, i % 256).parse().unwrap();
+            h.handle(addr, &connect_frame(i as u64 + 1), now);
+        }
+        assert!(h.connect_tries.len() <= MAX_CONNECT_SOURCES, "{}", h.connect_tries.len());
     }
 }

@@ -58,7 +58,16 @@ pub struct LinkStats {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NetError {
     UnknownPeer(PeerId),
-    TooBig { bytes: usize, max: usize },
+    TooBig {
+        bytes: usize,
+        max: usize,
+    },
+    /// The peer is not reading what it is sent: its queue is full (`messages`, `bytes` are waiting). A reliable send
+    /// that returns this was refused, not buffered.
+    TooSlow {
+        messages: usize,
+        bytes: usize,
+    },
     Closed,
     Io(String),
 }
@@ -68,6 +77,9 @@ impl std::fmt::Display for NetError {
         match self {
             NetError::UnknownPeer(p) => write!(f, "no peer {p}"),
             NetError::TooBig { bytes, max } => write!(f, "a packet of {bytes} bytes (at most {max})"),
+            NetError::TooSlow { messages, bytes } => {
+                write!(f, "the peer is too slow: {messages} messages ({bytes} bytes) are waiting")
+            }
             NetError::Closed => write!(f, "the connection is closed"),
             NetError::Io(e) => write!(f, "{e}"),
         }

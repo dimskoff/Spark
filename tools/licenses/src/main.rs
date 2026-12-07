@@ -6,7 +6,8 @@
 //!
 //! Package selection: the normal (non-dev, non-build) dependency graph of `spark-cli` and `spark-editor` from
 //! `cargo metadata`, all target platforms and the default feature set the workspace builds with, minus the
-//! workspace's own crates. Dev-dependencies and build-scripts-only dependencies are not shipped and are left out.
+//! workspace's own crates. Dev-dependencies and build-scripts-only dependencies are not shipped and are left out,
+//! except the crates in `LINKED_BUILD_DEPENDENCIES`, whose code is compiled and linked into the binaries.
 //!
 //! `cargo run -p licenses` writes the file; `cargo test -p licenses` fails when the committed file is stale.
 #![forbid(unsafe_code)]
@@ -19,6 +20,9 @@ use serde_json::Value;
 
 /// Workspace packages whose dependency graph is shipped.
 const ROOTS: &[&str] = &["spark-cli", "spark-editor"];
+/// Build dependencies whose compiled output is linked into the binaries. `luau0-src` builds the Luau runtime that
+/// `mlua` links, so the Luau license ships even though cargo classifies the crate as a build dependency.
+const LINKED_BUILD_DEPENDENCIES: &[&str] = &["luau0-src"];
 /// Bundled non-crate material: (name, version, license, source, text file relative to the repo root).
 const ASSETS: &[(&str, &str, &str, &str, &str)] = &[(
     "Noto Sans (font, crates/spark-core/assets/fonts/NotoSans-Regular.ttf)",
@@ -213,13 +217,24 @@ fn copyright_lines(text: &str) -> Vec<String> {
             rest.strip_prefix("(c)").or_else(|| rest.strip_prefix("(C)")).or_else(|| rest.strip_prefix('\u{a9}')).unwrap_or(rest).trim();
         let low = rest.to_ascii_lowercase();
         let boilerplate = ["notice", "and ", "holder", "owner", "license", "statement", "in ", "of ", "or "];
-        if rest.len() < 3 || rest.contains('[') || boilerplate.iter().any(|b| low.starts_with(b)) {
+        // `Copyright {yyyy} {name of copyright owner}` is the unfilled appendix of the Apache text, not a holder.
+        if rest.len() < 3 || rest.contains(['[', '{']) || boilerplate.iter().any(|b| low.starts_with(b)) {
             continue;
         }
         let rest = rest.replace("All rights reserved", "");
         found.push(rest.trim_end_matches(['.', ',', ' ']).to_string());
     }
     found
+}
+
+/// Whether a license text carries the unfilled `Copyright {yyyy} {name of copyright owner}` appendix of Apache-2.0.
+fn has_placeholder(files: &[(String, String)]) -> bool {
+    files.iter().any(|(_, text)| {
+        text.lines().any(|line| {
+            let t = line.trim().trim_start_matches(['*', '#', '/', '-', ' ']).trim();
+            t.len() >= 9 && t.is_char_boundary(9) && t[..9].eq_ignore_ascii_case("copyright") && t.contains('{')
+        })
+    })
 }
 
 /// Holder text without the years, for comparing.
@@ -358,6 +373,13 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
         }
     }
 
+    for name in LINKED_BUILD_DEPENDENCIES {
+        let Some(p) = packages.values().find(|p| s(p, "name").as_str() == *name) else {
+            return Err(format!("linked build dependency {name} is missing from Cargo.lock"));
+        };
+        seen.insert(s(p, "id"));
+    }
+
     let mut entries: Vec<Entry> = Vec::new();
     for id in seen.iter().filter(|id| !members.contains(*id)) {
         let Some(p) = packages.get(id) else { continue };
@@ -404,8 +426,17 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
         .iter()
         .zip(&own)
         .map(|(e, c)| {
-            let c = if !c.is_empty() { c.clone() } else { by_repo.get(&repo_key(&e.repository)).cloned().unwrap_or_default() };
-            if !c.is_empty() { shorten(&c.join("; ")) } else { shorten(&e.authors.join(", ")) }
+            if !c.is_empty() {
+                return shorten(&c.join("; "));
+            }
+            // A file that only carries the unfilled Apache appendix names no holder, so borrowing from a sibling
+            // repository would attribute another crate's copyright; the crate's own `authors` are correct.
+            if !has_placeholder(&e.files)
+                && let Some(sibling) = by_repo.get(&repo_key(&e.repository)).filter(|s| !s.is_empty())
+            {
+                return shorten(&sibling.join("; "));
+            }
+            shorten(&e.authors.join(", "))
         })
         .collect();
 
@@ -556,8 +587,14 @@ mod tests {
     #[test]
     fn every_component_has_a_license_with_text() {
         let mut warnings = Vec::new();
-        generate(&repo_root(), &mut warnings).expect("cannot generate THIRD_PARTY_LICENSES.md");
+        let doc = generate(&repo_root(), &mut warnings).expect("cannot generate THIRD_PARTY_LICENSES.md");
         assert!(warnings.is_empty(), "license problems: {warnings:?}");
+        // The Luau runtime is a build dependency but its code is linked into every binary that embeds `mlua`.
+        let luau = doc.lines().find(|l| l.starts_with("- luau0-src ")).expect("the Luau notice is missing");
+        assert!(luau.contains("MIT") && luau.contains("Roblox Corporation"), "{luau}");
+        assert!(doc.contains("### MIT License (MIT)"), "the MIT license text is missing");
+        // The unfilled Apache appendix must never reach the published notice.
+        assert!(!doc.contains("{yyyy}"), "a license placeholder leaked into the notice");
     }
 
     #[test]

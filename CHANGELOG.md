@@ -38,6 +38,17 @@ read the entries below for your old version and the new one, fix the code, then 
 - Preview builds refuse `spark update` without downloading or running an installer. Install the release archive
   manually after checking its checksum. The checksum does not authenticate the publisher.
 
+### Security
+- `spark install` and `spark add` refuse a git source that uses a transport helper (`ext::sh -c ...`, `fd::3`,
+  `file:///...`). Git runs those on this machine, so an untrusted `game.toml` could execute a command; only
+  `https://`, `http://`, `ssh://`, `git@host:path` and local folders are accepted now, and every git call also sets
+  `GIT_ALLOW_PROTOCOL` and disables the two helpers.
+- `spark-net` bounds what an unauthenticated peer can make it allocate: a packet queue and a total-bytes budget with
+  a drop counter, and a per-source limiter on `CONNECT`, so a flood of small packets or handshakes cannot grow memory
+  without bound. A normal packet still gets through after the cap is hit.
+- `THIRD_PARTY_LICENSES.md` ships the Luau runtime license (it is linked into the binary through `luau0-src`) and no
+  longer contains the unfilled `{yyyy}` appendix of the Apache text; `cargo test -p licenses` fails if it goes stale.
+
 ### Documentation
 - `spark new` ships `docs/CONTRACTS.md`: one table of the units, axes and angles, and one of the `kind`/`type` field
   names that differ between files and Luau. A new test fails when a shipped page links to a page that is not shipped,

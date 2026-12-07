@@ -231,6 +231,10 @@ fn vendor(from: &Path, to: &Path) -> Result<(), String> {
 
 fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
     let mut cmd = Command::new("git");
+    // The transports a package may use (see [`check_git_url`]): a transport helper (`ext::`, `fd::`) runs a local
+    // command, so it stays disabled for every git call, not only for the clone.
+    cmd.env("GIT_ALLOW_PROTOCOL", "https:http:ssh:file");
+    cmd.args(["-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never"]);
     cmd.args(args);
     if let Some(d) = cwd {
         cmd.current_dir(d);
@@ -242,12 +246,51 @@ fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Checks a git source before it reaches `git`.
+///
+/// Git reads `ext::cmd`, `fd::n` and other `<helper>::` prefixes as *transport helpers* and runs them on this machine,
+/// so a `game.toml` from an untrusted game folder could execute a command through `spark install`. Only transports
+/// that git serves itself are accepted: `https://`, `http://`, `ssh://`, `git@host:path` (scp syntax, which uses ssh)
+/// and a local folder. Everything else is refused, naming the transport that was used.
+pub fn check_git_url(url: &str) -> Result<(), String> {
+    const ALLOWED: &str = "https://, http://, ssh://, git@host:path and local folders";
+    let refuse = |why: &str| -> Result<(), String> { Err(format!("git url '{url}' {why}; allowed: {ALLOWED}")) };
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+        return refuse("is empty or starts with an option");
+    }
+    // An explicit local path may contain ':' (a legal character in a Unix file name), so it is recognised first.
+    let local_prefix = ["/", "\\", "./", ".\\", "../", "..\\", "~/"].iter().any(|p| url.starts_with(*p));
+    if local_prefix {
+        return Ok(());
+    }
+    let Some((head, rest)) = url.split_once(':') else { return Ok(()) }; // no colon: a relative folder
+    let scheme = head.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && head.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !scheme {
+        // `git@host:path`: no helper involved (the part before ':' is not a scheme).
+        return match head.split_once('@') {
+            Some((user, host)) if !user.is_empty() && !host.is_empty() && !host.starts_with('-') && !rest.is_empty() => Ok(()),
+            _ => refuse("is not a URL git can read without a transport helper"),
+        };
+    }
+    match head.to_ascii_lowercase().as_str() {
+        "https" | "http" | "ssh" => {
+            let authority = rest.strip_prefix("//").unwrap_or("");
+            if authority.is_empty() || authority.starts_with('-') { refuse("has no host") } else { Ok(()) }
+        }
+        // A Windows drive letter: `C:\repo` or `C:/repo`.
+        _ if head.len() == 1 && (rest.starts_with('\\') || rest.starts_with('/')) => Ok(()),
+        _ => Err(format!(
+            "git url '{url}' uses the transport '{}', which can run local commands; allowed: {ALLOWED}",
+            head.to_ascii_lowercase()
+        )),
+    }
+}
+
 /// Fetches a git source into a temporary folder at `rev` (or `commit`, which wins: the lock pins it). Returns the folder
 /// and the commit.
 fn fetch_git(url: &str, rev: Option<&str>, commit: Option<&str>) -> Result<(PathBuf, String), String> {
-    if url.starts_with('-') {
-        return Err(format!("git url '{url}' is not a repository"));
-    }
+    check_git_url(url)?;
     let tmp = std::env::temp_dir().join(format!("spark-pkg-{}-{}", std::process::id(), unique()));
     let _ = std::fs::remove_dir_all(&tmp);
     let tmp_s = tmp.to_string_lossy().into_owned();
@@ -1479,6 +1522,46 @@ replace = true
         std::fs::write(a.join("src/util.luau"), "return 2\n").unwrap();
         assert_ne!(tree_hash(&a).unwrap(), h);
         let _ = std::fs::remove_dir_all(&a);
+    }
+
+    /// A `game.toml` from an untrusted folder must not be able to run a command through `git clone` (PLAT-01).
+    #[test]
+    fn git_transport_helpers_are_refused_before_git_runs() {
+        let marker = std::env::temp_dir().join(format!("spark-pwned-{}-{}", std::process::id(), unique()));
+        let _ = std::fs::remove_file(&marker);
+        let cmd = format!("ext::sh -c touch {}", marker.display());
+        let err = check_git_url(&cmd).unwrap_err();
+        assert!(err.contains("'ext'") && err.contains("https://") && err.contains("local folders"), "{err}");
+        for bad in ["fd::3", "file:///etc/passwd", "ftp://host/x", "git://host/x", "-uhttps://x", "ssh://"] {
+            let err = check_git_url(bad).unwrap_err();
+            assert!(err.contains("allowed:"), "{bad}: {err}");
+        }
+        for good in [
+            "https://github.com/a/b.git",
+            "http://host/b.git",
+            "ssh://git@host/b.git",
+            "git@github.com:a/b.git",
+            "./kit",
+            "../kit",
+            "/tmp/kit",
+            "C:\\kit",
+            "kit",
+        ] {
+            assert!(check_git_url(good).is_ok(), "{good}: {:?}", check_git_url(good));
+        }
+        // The same through `spark add`: git is never started and the manifest keeps its old text.
+        let root = temp("git-scheme");
+        let g = root.join("game");
+        std::fs::create_dir_all(&g).unwrap();
+        game(&g);
+        let before = std::fs::read_to_string(g.join("game.toml")).unwrap();
+        let err = add(&g, "kit", Source::Git { url: cmd.clone(), rev: None }).unwrap_err();
+        assert!(err.contains("'ext'"), "{err}");
+        assert!(!marker.exists(), "ext:: ran a command");
+        assert_eq!(std::fs::read_to_string(g.join("game.toml")).unwrap(), before);
+        assert!(read_lock(&g).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&marker);
     }
 
     /// A git package from a local repository (no network): `install` gives back the locked commit even after the branch

@@ -370,22 +370,43 @@ impl Net {
             match &mut self.side {
                 Side::Host { players, .. } => {
                     let Some(p) = players.get_mut(&id) else { continue };
-                    // A link that died a moment ago and is not known as lost yet refuses: the message waits too.
-                    let sent = p.link.is_some_and(|link| self.transport.send(link, channel, &body).is_ok());
+                    let sent = match p.link {
+                        Some(link) => self.transport.send(link, channel, &body),
+                        None => Err(transport::NetError::UnknownPeer(id)),
+                    };
                     match sent {
-                        true => {}
-                        false if channel == Channel::Reliable => {
+                        Ok(()) => {}
+                        // The transport refuses what it will not buffer: this player is not reading. Fatal, because
+                        // waiting would only move the unbounded queue one layer up.
+                        Err(transport::NetError::TooSlow { .. }) => slow.push(id),
+                        // A link that died a moment ago and is not known as lost yet refuses: the message waits too.
+                        Err(_) if channel == Channel::Reliable => {
                             p.backlog_bytes += body.len();
                             p.backlog.push(body.clone());
                             if p.backlog_bytes > MAX_BACKLOG_BYTES {
                                 slow.push(id);
                             }
                         }
-                        false => {}
+                        Err(_) => {}
                     }
                 }
                 Side::Client { server, state, backlog, backlog_bytes, .. } => match state {
-                    ClientState::Joined if self.transport.send(*server, channel, &body).is_ok() => {}
+                    ClientState::Joined => match self.transport.send(*server, channel, &body) {
+                        Ok(()) => {}
+                        Err(transport::NetError::TooSlow { messages, bytes }) => {
+                            return Err(format!(
+                                "the link to the host is too slow: {messages} messages ({bytes} bytes) are waiting; send less"
+                            ));
+                        }
+                        Err(_) if channel == Channel::Reliable => {
+                            *backlog_bytes += body.len();
+                            backlog.push(body.clone());
+                            if *backlog_bytes > MAX_BACKLOG_BYTES {
+                                return Err("the link to the host is lost and too much is waiting".into());
+                            }
+                        }
+                        Err(_) => {}
+                    },
                     _ if channel == Channel::Reliable => {
                         *backlog_bytes += body.len();
                         backlog.push(body.clone());
