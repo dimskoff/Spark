@@ -617,7 +617,9 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
                 let args = MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Obj(other))?), Value::Table(info.clone())]);
                 runtime::emit(lua, &ev, args)?;
             }
-            if c.started && !is_2d {
+            // Per-object scripts get one `on_collision` for a start, 2D and 3D alike: a door that works in 3D must
+            // not be dead in a 2D game. The event names stay split, because a script can listen to both worlds.
+            if c.started {
                 crate::object_scripts::on_collision(lua, me, other, &info)?;
             }
         }

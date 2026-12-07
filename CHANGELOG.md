@@ -47,6 +47,11 @@ read the entries below for your old version and the new one, fix the code, then 
   `vec3(x, y, 0)`, and a test rejects any default that names a constructor the API does not declare.
 
 ### Correctness
+- An object script's `on_collision` now runs for **2D** bodies as well. It was gated to the 3D solver, so a pickup or
+  a door script that worked in a 3D game was silently dead in a 2D one (`collision2d` events did fire).
+- `physics.joint(..., { limits = { min = -1, max = 1 } })` works as documented. It used to read only the positional
+  `{ -1, 1 }` pair, so the documented named form failed with "expected a number, got nil". Named keys now win, the
+  positional pair still parses for older scripts, and any other key is an error.
 - `obj:forward()`, `obj:right()` and `obj:up()` return **world** axes, like `world_position()` and `bounds()`, as
   `CONTRACTS.md` always said. They used to use the object's local rotation, so a child of a rotated parent reported a
   direction that disagreed with its own world position.

@@ -34,7 +34,8 @@ impl Run {
         std::fs::write(&path, main).unwrap();
         let mut game = ScriptGame::new(path).hot_reload(false).timeout(Some(Duration::from_millis(300)));
         let mut world = World::new();
-        world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+        // Both solvers, the way a game installs them: a script must not behave differently in the test harness.
+        spark_physics::install(&mut world);
         game.start(&mut world);
         assert!(game.error().is_none(), "main.luau failed: {:?}", game.error());
         Self { game, world, dir }
@@ -330,6 +331,20 @@ fn on_collision_is_called_on_the_object_that_was_hit() {
     assert!(r.x("flag") >= 1.0, "the ball touched the ground");
     let flag = r.world.scene.find("flag").unwrap();
     assert_eq!(r.world.scene[flag].transform.position.y, 1.0, "`other` is the ground");
+}
+
+#[test]
+fn on_collision_is_called_on_a_2d_body_too() {
+    // A 2D object script gets the same `on_collision` a 3D one gets; only the event name (`collision2d`) differs.
+    let main = "function start()\n  spawn(Mesh.cube(), 'green', { name = 'zone', body2d = { type = 'static', sensor = true } })\n  spawn(Mesh.cube(), 'white', { name = 'flag' })\n  local ball = spawn(Mesh.cube(), 'red', { name = 'ball', body2d = { type = 'dynamic' } })\n  ball:attach_script('src/hit2d.luau')\nend\n";
+    let script = "local H = {}\nfunction H:on_collision(other, info)\n  local flag = find('flag')\n  flag.x = flag.x + 1\n  flag.y = (other.name == 'zone' and info.sensor) and 1 or 0\nend\nreturn H\n";
+    let mut r = Run::new(main, &[("src/hit2d.luau", script)]);
+    r.frames(10);
+    assert!(r.game.error().is_none(), "{:?}", r.game.error());
+    assert!(r.failures().is_empty(), "{:?}", r.failures());
+    assert!(r.x("flag") >= 1.0, "the 2D ball touched the zone");
+    let flag = r.world.scene.find("flag").unwrap();
+    assert_eq!(r.world.scene[flag].transform.position.y, 1.0, "`other` is the zone and `info.sensor` is true");
 }
 
 #[test]
