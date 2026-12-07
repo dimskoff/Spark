@@ -140,6 +140,20 @@ Next by leverage: RT-01/RT-02/RT-11/RT-18 (one clock and honest frame accounting
 path), SYS-01/SYS-02/SYS-03 (world-space axes, the missing 2D collision callback, named joint limits), SYS-04/SYS-10
 (one authoritative layer table). SYS-05 is done: an override on a node that is not a prefab instance is a load error.
 
+## R&D intake (Wave 4+, after W2–W6 parity)
+
+These start only when the workstream they build on is complete, and each one must name the metric it moves.
+
+| ID | Work | First deliverable | Metric |
+|---|---|---|---|
+| RND-GPU | GPU-driven rendering: meshlet/cluster culling and indirect draws, no per-object CPU submission | Cluster builder + GPU cull pass for the reference scene | 5k objects under 25 draw calls; CPU submit under 1 ms |
+| RND-STREAM | Streaming worlds: cell-based scene streaming with budgets and background loading | A 4 km² world that streams in 32 m cells without a hitch over 16 ms | Load latency and frame-time spike budget |
+| RND-GEN | Procedural level generation from a seed, with a validator that plays the result | Seeded generator + solver that proves a level is completable | Generated levels pass the validator 100% of runs |
+| RND-SEMANTIC | Semantic gameplay debugger: explain why an object did not move, was invisible, or an event did not fire, in one call | `spark diagnose --why` covering physics, animation, render and script state | Agent answers without reading source |
+| RND-TIMETRAVEL | Instant diff and rollback: snapshot any frame, diff two states, restore one | Ring of frame snapshots + `spark state-diff --restore` | Restore under 16 ms for the reference scene |
+| RND-AUTOFIX | Self-verifying assets and scenes: a generated asset is checked against its contract and repaired or rejected | Import validation with a machine-readable report | Zero invalid assets reach the packer |
+| RND-TELEMETRY | Runtime telemetry an agent can read: frame report, counters, dropped work, all in one JSON | Unified `spark report` over profile, render stats and physics | One call replaces manual instrumentation |
+
 ## Metrics
 
 Numbers are budgets, not claims. A release candidate must publish measured values.
