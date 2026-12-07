@@ -58,6 +58,9 @@ use mlua::{ErrorContext, Function, Lua, MultiValue, Value};
 use spark_core::{Game, World};
 
 pub use names::{classify, clean_error, hint};
+// The name tables themselves (typo detection, `spark schema`): one source, not a copy in every tool.
+#[doc(hidden)]
+pub use names::{BUILTIN_EVENTS, CALLBACKS};
 pub use object_scripts::OBJECT_CALLBACKS;
 pub use runtime::TaskStatus;
 pub use save::default_save_path;

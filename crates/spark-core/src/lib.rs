@@ -40,6 +40,7 @@ pub mod paths;
 pub mod physics;
 pub mod physics2d;
 pub mod pick;
+pub mod profile;
 mod reflect;
 pub mod registry;
 pub mod render;
@@ -82,6 +83,7 @@ pub use physics::{
 };
 pub use physics2d::{Body2d, CharacterConfig2d, CharacterMove2d, ColliderPart2d, Hit2d, Joint2d, Physics2d, PhysicsBackend2d, Shape2d};
 pub use pick::PickHit;
+pub use profile::{FrameProfile, FrameReport, Phase, SystemTiming};
 pub use render::{PassSize, PostPass, RenderSettings, TextureFilter};
 pub use scene::{Fog, Light, LightKind, Object, ObjectId, Scene, ScriptComponent, Sky, Sun, Transform};
 pub use schedule::{Scheduler, TimerId};

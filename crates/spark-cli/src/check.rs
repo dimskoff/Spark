@@ -800,7 +800,7 @@ mod tests {
         assert!(r.to_json().contains("\"types\":null"), "{}", r.to_json());
         assert!(
             r.to_json()
-                .starts_with("{\"ok\":true,\"errors\":[],\"profile\":\"frames\",\"requested_frames\":10,\"frames\":10,\"objects\":1"),
+                .starts_with("{\"ok\":true,\"errors\":[],\"profile\":\"frames\",\"ended\":\"limit\",\"requested_frames\":10,\"frames\":10,\"objects\":1"),
             "{}",
             r.to_json()
         );
@@ -868,7 +868,7 @@ mod tests {
         assert_eq!((r.phase, r.requested_frames, r.frames), (Phase::Startup, 0, 0));
         assert!(r.notes.iter().any(|n| n.contains("0 frames")), "{:?}", r.notes);
         let json = r.to_json();
-        assert!(json.contains("\"profile\":\"startup\",\"requested_frames\":0,\"frames\":0"), "{json}");
+        assert!(json.contains("\"profile\":\"startup\",\"ended\":\"startup\",\"requested_frames\":0,\"frames\":0"), "{json}");
         assert!(json.ends_with("\"seed\":0}"), "{json}");
         // A seeded report can be replayed: the seed the run used is in the report, not left to the caller.
         let seeded = check_seeded(&dir, 0, 42);

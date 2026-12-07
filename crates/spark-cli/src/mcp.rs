@@ -84,6 +84,12 @@ fn base_tools() -> Vec<Value> {
             &["path"],
         ),
         tool(
+            "spark_profile",
+            "Run the game headless with profiling on and return per-system CPU time: {frames, mean_ms, systems:[{name, calls, mean_ms, last_ms, share}]}, ordered by descending mean. Names every phase: input, scripts, fixed_update, update, physics, animation, audio, render_submit, scene, other.",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "frames to measure (default 60)" } }),
+            &["path"],
+        ),
+        tool(
             "spark_assets",
             "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). update=true writes spark.assets.toml; rename_from + rename_to move an asset and rewrite every reference (dry_run=true only lists the edits).",
             json!({ "path": path_prop(), "update": { "type": "boolean" }, "rename_from": { "type": "string" }, "rename_to": { "type": "string" }, "dry_run": { "type": "boolean" } }),
@@ -130,6 +136,27 @@ fn base_tools() -> Vec<Value> {
             "Compare two PNG screenshots and report the fraction of different pixels.",
             json!({ "before": path_prop(), "after": path_prop() }),
             &["before", "after"],
+        ),
+        tool(
+            "spark_state_diff",
+            "Compare two `spark inspect --json` reports: objects added and removed and the fields whose value changed, with the object name and the field path. Use it to check that a fix changed what you meant to change. Identical states answer with empty lists.",
+            json!({
+                "before": { "type": "string", "description": "a saved `spark inspect --json` report" },
+                "after": { "type": "string", "description": "the report of the run after the change" },
+            }),
+            &["before", "after"],
+        ),
+        tool(
+            "spark_logs",
+            "Read what the last run wrote: error.log next to main.luau and any *.log the game wrote (plus crash logs of a packed game), newest file first, each line with its file and line number. Read this when a run failed without a JSON report (windowed crash, packed build).",
+            json!({ "path": path_prop(), "tail": { "type": "integer", "minimum": 1, "maximum": 20000, "description": "the last N lines (default 100)" } }),
+            &["path"],
+        ),
+        tool(
+            "spark_schema",
+            "The machine-readable contract: every component with its fields (Luau type, unit, default), every event name, and every Luau global with its signature. Plan against this instead of guessing names.",
+            json!({}),
+            &[],
         ),
         tool(
             "spark_migrate",
@@ -364,6 +391,13 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             }
             from_child(&args)
         }
+        "spark_profile" => {
+            let mut args = vec![s("profile"), path(true)?.unwrap_or_default(), s("--json")];
+            if let Some(n) = a.get("frames").and_then(Value::as_u64) {
+                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
+            }
+            from_child(&args)
+        }
         "spark_assets" => {
             let mut args = vec![s("assets"), path(true)?.unwrap_or_default(), s("--json")];
             if a.get("update").and_then(Value::as_bool) == Some(true) {
@@ -413,6 +447,23 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             };
             from_child(&[s("diff"), s(png("before")?), s(png("after")?), s("--json")])
         }
+        "spark_state_diff" => {
+            let file = |key| {
+                str_arg(a, key)
+                    .filter(|p| !p.is_empty() && !p.starts_with('-'))
+                    .ok_or_else(|| format!("{key} must be a nonempty inspect report path without a leading '-'"))
+            };
+            // Exit 1 means "the states differ" - a result an agent reads, not a tool error.
+            from_child(&[s("state-diff"), s(file("before")?), s(file("after")?), s("--json")])
+        }
+        "spark_logs" => {
+            let mut args = vec![s("logs"), path(true)?.unwrap_or_default(), s("--json")];
+            if let Some(n) = a.get("tail").and_then(Value::as_u64) {
+                args.extend([s("--tail"), n.clamp(1, 20_000).to_string()]);
+            }
+            from_child(&args)
+        }
+        "spark_schema" => from_child(&[s("schema"), s("--json")]),
         "spark_migrate" => {
             let mut args = vec![s("migrate"), path(true)?.unwrap_or_default(), s("--json")];
             if a.get("apply").and_then(Value::as_bool) != Some(true) {
@@ -653,6 +704,9 @@ mod tests {
                 && names.contains(&"scene_apply")
                 && names.contains(&"spark_diff")
                 && names.contains(&"spark_migrate")
+                && names.contains(&"spark_logs")
+                && names.contains(&"spark_state_diff")
+                && names.contains(&"spark_schema")
                 && names.contains(&"attach")
         );
         let frames_min = |name: &str| {
@@ -679,6 +733,7 @@ mod tests {
         assert!(has_property("spark_inspect", "seed"), "inspect reports a repeatable run");
         assert!(has_property("spark_check", "seed"), "check reports its seed");
         assert!(has_property("spark_screenshot", "input"), "a screenshot can be driven by input");
+        assert!(has_property("spark_logs", "tail"), "spark_logs takes the same --tail as the CLI");
         let r = handle(&json!({"jsonrpc":"2.0","id":3,"method":"nope"})).unwrap();
         assert_eq!(r["error"]["code"], -32601);
     }

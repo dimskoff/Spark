@@ -1,3 +1,4 @@
+use crate::profile::Phase;
 use crate::world::World;
 
 /// A game. Implement this and pass it to `spark::App::run`.
@@ -39,7 +40,12 @@ pub trait Game {
 }
 
 /// Runs one frame of game logic (steps 2-7). Used by every runner so they behave identically.
+///
+/// `world.profile` is off by default; when a caller enables it, every phase is timed with [`std::time::Instant`].
+/// Profiling adds no allocation per frame and reads no clock when it is disabled.
 pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32) {
+    let frame_start = world.profile.begin_frame();
+    let mut t = world.profile.mark();
     world.time.advance(real_dt);
     // As it was when the frame began: the key that ends the pause belongs to the pause.
     let paused = world.time.scale <= 0.0;
@@ -47,40 +53,78 @@ pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32
     let internal = world.render.internal_size(w, h);
     world.canvas.begin_frame(internal);
     world.branding.begin_frame();
+    world.profile.record(Phase::Other, t);
     // `time.frame` still counts the frame that ended: the events belong to it.
+    t = world.profile.mark();
     let ended = world.time.frame.saturating_sub(1);
     world.physics.end_frame_events(ended);
     world.physics2d.events.clear();
+    world.profile.record(Phase::Physics, t);
     let steps = world.time.fixed_steps();
     let fixed = world.time.fixed_dt;
     for i in 0..steps {
+        t = world.profile.mark();
         world.input.begin_fixed_step(i == 0);
+        world.profile.record(Phase::Input, t);
+        t = world.profile.mark();
         world.scene.begin_interp_step();
+        world.profile.record(Phase::Scene, t);
+        t = world.profile.mark();
         game.fixed_update(world, fixed);
+        world.profile.record(Phase::FixedUpdate, t);
+        t = world.profile.mark();
         crate::nav::update(world, fixed);
-        crate::physics::step(world, fixed);
-        crate::physics2d::step(world, fixed);
+        if let Err(e) = crate::physics::step(world, fixed) {
+            log::error!("physics: {e}");
+        }
+        if let Err(e) = crate::physics2d::step(world, fixed) {
+            log::error!("physics2d: {e}");
+        }
+        world.profile.record(Phase::Physics, t);
+        t = world.profile.mark();
         world.scene.end_interp_step();
+        world.profile.record(Phase::Scene, t);
     }
     if steps > 0 {
+        t = world.profile.mark();
         world.input.end_fixed_steps();
+        world.profile.record(Phase::Input, t);
     }
     let dt = world.time.dt;
+    t = world.profile.mark();
     world.ui.begin(&world.canvas, &world.input);
+    world.profile.record(Phase::Other, t);
+    t = world.profile.mark();
     game.update(world, dt);
+    world.profile.record(Phase::Update, t);
     // A camera node that a script moved (obj.position = ...) moves the render camera (no camera node: one check).
+    t = world.profile.mark();
     world.scene.sync_camera_from_node();
+    world.profile.record(Phase::Scene, t);
+    t = world.profile.mark();
     crate::animation::update(world, dt);
+    world.profile.record(Phase::Animation, t);
+    t = world.profile.mark();
     game.late_update(world, dt);
+    world.profile.record(Phase::Scripts, t);
+    t = world.profile.mark();
     world.scene.sync_camera_from_node();
     crate::particles::update(world, dt);
+    world.profile.record(Phase::Other, t);
+    t = world.profile.mark();
     game.draw(world);
+    world.profile.record(Phase::Scripts, t);
+    t = world.profile.mark();
     world.ui.end();
     world.input.end_frame();
     if paused {
         world.input.drop_carried();
     }
+    world.profile.record(Phase::Other, t);
+    t = world.profile.mark();
     crate::audio::flush(world);
+    world.profile.record(Phase::Audio, t);
+    world.profile.end_frame(frame_start);
 }
 
 #[cfg(test)]

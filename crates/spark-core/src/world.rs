@@ -67,6 +67,9 @@ pub struct World {
     pub assets: Assets,
     pub input: Input,
     pub time: Time,
+    /// Per-system CPU frame timing (disabled by default; enable it with
+    /// [`crate::profile::FrameProfile::set_enabled`]).
+    pub profile: crate::profile::FrameProfile,
     /// Resolution, texture sampling, custom shaders and post passes.
     pub render: RenderSettings,
     pub physics: Physics,

@@ -9,6 +9,9 @@
 //! `spark check path/to/game [--frames N] [--json]` - find script errors headless, without a window or GPU.
 //! `spark test path/to/game [NAME...] [--update] [--json]` - scenario tests in `tests/` (see `test.rs`).
 //! `spark migrate [--check] [--json] <path>...` - bring `.scene` / `.prefab` files to the current format (see `migrate.rs`).
+//! `spark logs path/to/game [--tail N] [--json]` - what the last run wrote (see `logs_cmd.rs`).
+//! `spark schema [--json]` - the machine-readable contract an agent plans against (see `schema_cmd.rs`).
+//! `spark state-diff a.json b.json [--json]` - what changed between two `spark inspect --json` reports (see `state_diff.rs`).
 //!
 //! `spark build path/to/game` - a player build: ONE executable (this binary, no console window) with
 //! every game file packed inside, plus a .zip. When such an executable starts it runs its packed game.
@@ -25,6 +28,7 @@ mod editor;
 #[allow(unsafe_code)] // the only unsafe code of this crate: Win32 resource calls (see icon.rs)
 mod icon;
 mod import_cmd;
+mod logs_cmd;
 mod mcp;
 mod mcp_lock;
 mod mcp_scene;
@@ -32,6 +36,9 @@ mod migrate;
 mod names_check;
 mod new;
 mod packages;
+mod profile;
+mod schema_cmd;
+mod state_diff;
 mod test;
 mod update;
 mod util;
@@ -56,6 +63,7 @@ const USAGE: &str = "Usage:
     [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   3d (default): small 3D game in code, 2d: draw.* game, empty: only the skeleton,
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
+  spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
   spark check path/to/game [--frames N]   find script errors without a window or GPU (default 60 frames)
                            [--seed N]     math.random seed of the run (default 0)
                            [--json]       machine-readable report: {ok, errors:[{file,line,message}], frames, seed, objects, files, notes}
@@ -63,6 +71,7 @@ const USAGE: &str = "Usage:
   spark test path/to/game [NAME...]       run scenario tests (tests/*.luau) headless; snapshots in tests/snapshots/
                           [--update]      accept changed snapshots   [--json]   [--max-time SECONDS]
   spark api search <words>|show <name>|list   look the Luau API up [--json]
+  spark schema [--json]                   the machine-readable contract: components (type, unit, default), events, globals
   spark doctor [path/to/game]             check this machine (GPU, editor, luau-lsp) and the game's docs [--json]
   spark screenshot path/to/game           render a PNG headless [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json]
   spark inspect path/to/game              dump the scene (objects, positions, bounds, UI) after N frames
@@ -70,9 +79,13 @@ const USAGE: &str = "Usage:
                           [--screenshot FILE]  also save the picture of the same frame  [--json]
   spark diagnose path/to/game             explain why objects are invisible, still or broken (stable SPK- codes)
                           [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
+  spark logs path/to/game                 what the last run wrote: error.log and other *.log files, newest first
+                          [--tail N]      the last N lines (default 100)   [--json]
   spark bench path/to/game                frame times over many frames, p50 / p95 / max [--frames N] [--size WxH] [--json]
   spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
+  spark state-diff a.json b.json          what changed between two `spark inspect --json` reports
+                          [--json]        added / removed / changed fields; exit 1 when they differ
   spark assets [path/to/game]             asset ids, SHA-256, who uses what, broken references [--update] [--check] [--json]
   spark import [path/to/game]             offline texture and glTF preparation [--bc3] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
@@ -129,9 +142,11 @@ fn main() {
         Some("new") => std::process::exit(new::run(&raw[1..])),
         Some("docs") => std::process::exit(new::run_docs(&raw[1..])),
         Some("check") => std::process::exit(check::run(&raw[1..])),
+        Some("profile") => std::process::exit(profile::run(&raw[1..])),
         Some("test") => std::process::exit(test::run(&raw[1..])),
         Some("update") => std::process::exit(update::run(&raw[1..])),
         Some("api") => std::process::exit(api_cmd::run(rest)),
+        Some("schema") => std::process::exit(schema_cmd::run(rest)),
         Some("doctor") => std::process::exit(doctor::run(rest)),
         Some("licenses") => {
             print!("{THIRD_PARTY_LICENSES}");
@@ -149,7 +164,9 @@ fn main() {
         Some("screenshot") => std::process::exit(visual::screenshot(rest)),
         Some("inspect") => std::process::exit(visual::inspect(rest)),
         Some("diagnose") => std::process::exit(visual::diagnose(rest)),
+        Some("logs") => std::process::exit(logs_cmd::run(rest)),
         Some("diff") => std::process::exit(visual::diff(rest)),
+        Some("state-diff") => std::process::exit(state_diff::run(rest)),
         Some("bench") => std::process::exit(visual::bench(rest)),
         Some("golden") => std::process::exit(visual::golden(rest)),
         Some("--version" | "-V") => {

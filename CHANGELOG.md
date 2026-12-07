@@ -26,6 +26,19 @@ read the entries below for your old version and the new one, fix the code, then 
 - MCP serializes the tools that write inside one game folder. Two `spark_test`, `spark_build` or `spark_screenshot`
   calls on the same game now wait for each other instead of sharing `tests/snapshots/`, `dist/` and
   `screenshots/`; read-only tools and calls on other games still run in parallel.
+- `spark logs path/to/game [--tail N] [--json]` reads what the last run wrote (`error.log`, the game's own `*.log`
+  files and a packed game's crash logs), newest file first, each line with its file and line number. MCP:
+  `spark_logs`.
+- `spark schema [--json]` prints the machine-readable contract of the build: every component field with its type,
+  unit and default, every event, and every Luau global with its signature, generated from the same registry as
+  `spark api show` and the docs, ordered by name. MCP: `spark_schema`.
+- `spark state-diff a.json b.json [--json]` compares two `spark inspect --json` reports and prints only what changed:
+  objects added or removed and each field whose value differs, matched by node id so a rename is not an add plus a
+  remove. Exit 0 identical, 1 different, 2 bad input. MCP: `spark_state_diff`.
+- `spark profile path/to/game [--frames N] [--json]` runs the same headless path as `spark check` with profiling on
+  and reports per-system CPU time (`input`, `scripts`, `fixed_update`, `update`, `physics`, `animation`, `audio`,
+  `render_submit`, `scene`, `other`) with calls, mean, last and share, ordered by descending mean, plus the measured
+  timer overhead. Profiling is off by default and reads no clock when off. MCP: `spark_profile`.
 
 ### Release verification
 
