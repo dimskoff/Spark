@@ -11,7 +11,7 @@ counts and command transcripts do not. Severity describes possible user impact, 
 | NET-03 | Medium | Conditioned loopback and Windows UDP tests pass | Replication ordering, reconnect and fairness may differ on Unix socket implementations | Run the ADR 0010 acceptance matrix on Linux and macOS, including loss, reorder, starvation, reconnect, late join and 100 moving objects |
 | XPLAT-01 | High | The full local release gate passed on Windows; Linux and macOS acceptance is open | Filesystem case rules, renderer backends, audio, input and process handling can fail on Linux or macOS | Full `tools/verify.sh` passes on both platforms, followed by editor, audio and input smoke checks |
 | MSRV-01 | Medium | The repository declares Rust 1.89 for CLI and 1.95 for editor, and both declared minimums passed on Windows | A dependency or language feature can make the declared minimum versions false | Run the declared toolchains on each platform being accepted |
-| FUZZ-01 | Medium | Five fuzz targets exist; deterministic mutation tests pass | Parsers, package tails and command JSON can still panic, hang or allocate without bound on adversarial bytes | Each target runs for at least one hour without a crash; add a network-frame target before public multiplayer acceptance |
+| FUZZ-01 | Medium | Six fuzz targets exist, including network frames; deterministic mutation tests for every target run in the desktop gate; the hour-long campaigns need a Linux or macOS host | Parsers, package tails, command JSON and session frames can still panic, hang or allocate without bound on adversarial bytes | Each target runs for at least one hour without a crash on a host where `cargo fuzz` links; `tools/fuzz.sh` is the acceptance command |
 
 ## Product verification gaps
 
