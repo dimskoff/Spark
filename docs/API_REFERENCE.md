@@ -1215,7 +1215,7 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `lod`: Level of detail: from each distance on the renderer draws that mesh instead of `mesh`.
 - `color`: Base color (multiplied with the texture). Default rgba(1, 1, 1, 1).
 - `shader`: Custom surface shader (`nil` = the engine default).
-- `data`: Free per-material numbers for custom shaders (`object.data` in WGSL). Default vec4(0, 0, 0, 0).
+- `data`: Free per-material numbers for custom shaders (`object.data` in WGSL). Default {0, 0, 0, 0}.
 - `blend`: Blending with the background (see `BlendMode`). Default "auto".
 - `double_sided`: Draw back faces too (leaves, flags, planes seen from below). Default false.
 - `cast_shadow`: Casts a shadow from the sun (`RenderSettings::shadows`). Default true.

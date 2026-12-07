@@ -72,8 +72,9 @@ A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[nod
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
 
-The fields are the ones of the Luau API, with the same ranges and validation. `spark api show` and the inspector list
-them; a wrong name is reported with a suggestion:
+The fields, ranges and validation match the Luau API, but some keys differ: a body's kind is `kind` in a file and
+`type` in a Luau table. The [field-name table](CONTRACTS.md#field-names-files-and-luau) lists each such pair.
+`spark api show` and the inspector list the fields; a wrong name is reported with a suggestion:
 
 ```
 line 8: unknown field `masss` on Body; did you mean `mass`? (node 'crate', [node.body])
@@ -219,8 +220,9 @@ On a conflict in the editor, the winning bytes stay on disk and the pending edit
 tries to write a recovery draft immediately. Reopen the file in the same mode to recover the draft from Spark's local
 data folder. Restoring a stale draft does not permit overwriting; **Keep mine** acknowledges only the version on disk
 when you choose it. Reloading from disk or discarding edits to switch files removes the old draft only after the
-replacement opens successfully. MCP clients can protect an edit between requests with `expected_revision` and recover
-the rejected batch from `rejected_commands`; see the [tool contract](dev/adr/0006-module-hot-reload-and-mcp-scene-tools.md#2-mcp-tools).
+replacement opens successfully. MCP clients can protect an edit between requests with `expected_revision`. A conflict
+(`changed_on_disk`) returns the unchanged input batch in `rejected_commands`: read the current file, rebase those
+commands and retry with the fresh revision.
 
 Texture, cubemap, shader and compatible model updates do not reopen the document or clear its history. If a changed
 asset cannot be read, the previous asset remains in use.

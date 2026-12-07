@@ -38,6 +38,14 @@ read the entries below for your old version and the new one, fix the code, then 
 - Preview builds refuse `spark update` without downloading or running an installer. Install the release archive
   manually after checking its checksum. The checksum does not authenticate the publisher.
 
+### Documentation
+- `spark new` ships `docs/CONTRACTS.md`: one table of the units, axes and angles, and one of the `kind`/`type` field
+  names that differ between files and Luau. A new test fails when a shipped page links to a page that is not shipped,
+  or when the documented light budget stops matching `spark_core::Light::MAX_VISIBLE` (now 64, 8 of them shadow
+  casters, in both `SPARK_API.md` and `SPARK_SHADERS.md`).
+- The generated Luau definitions no longer mention `vec2(...)` or `vec4(...)`: a two-component vector is written
+  `vec3(x, y, 0)`, and a test rejects any default that names a constructor the API does not declare.
+
 ### Correctness
 - A `[node.overrides]` table on a node that is not a prefab instance is now a load error with the line of the table.
   It used to load silently and be dropped on the next save, so an override written on the wrong node did nothing.

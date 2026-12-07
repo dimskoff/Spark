@@ -1794,7 +1794,7 @@
         {
           "name": "data",
           "ty": "{ number }",
-          "doc": "Free per-material numbers for custom shaders (`object.data` in WGSL).\nDefault vec4(0, 0, 0, 0)."
+          "doc": "Free per-material numbers for custom shaders (`object.data` in WGSL).\nDefault {0, 0, 0, 0}."
         },
         {
           "name": "blend",

@@ -37,12 +37,14 @@ spark screenshot . --frames 120 --out shot.png
 |---|---|
 | Find an API name or its signature | `spark api search jump`, then `spark api show NAME` or the [signature reference](API_REFERENCE.md) |
 | Learn how physics, scenes, input or tests work | The relevant section of the [game API guide](SPARK_API.md) |
-| Rely on units, coordinate spaces, lifetime and errors | [Contracts](CONTRACTS.md) of scenes, transforms, physics, input and UI |
+| Rely on units, axes, `kind`/`type` field names, lifetime or errors | [Contracts](CONTRACTS.md): the units and field-name tables, then the rules of scenes, transforms, physics, input and UI |
 | Copy a working pattern | [Recipes](GAME_RECIPES.md) for movement, navigation, menus, pickups and a test |
 | Add static type checking | [Type definitions](spark.d.luau) with luau-lsp installed, then `spark check . --types` |
 | Write a shader | The [shader guide](SPARK_SHADERS.md) |
 
-Use meters, Y-up, angles in radians and camera FOV in degrees. Color channels are in the range 0–1.
+The [units and axes table](CONTRACTS.md#units-axes-and-angles) is the one place for this: 3D is meters, Y-up and
+radians in Luau; 2D drawing and UI are virtual pixels with Y down; `.scene` files write angles in degrees;
+`camera.fov` and a spot light's `angle` are degrees. Colors are 0–1.
 Use game-relative paths and finite numbers. Look up names and option keys before coding.
 
 ## Use MCP

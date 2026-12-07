@@ -162,8 +162,10 @@ with the installed version using `spark docs .`.
 "#;
 
 /// Engine docs shipped into every game, so the AI agent always has the API of this exact version.
-const DOCS: &[(&str, &str)] = &[
+/// `tests/docs.rs` checks that every entry exists and that a relative link in one of them points at another entry.
+pub const DOCS: &[(&str, &str)] = &[
     ("docs/AI_GUIDE.md", include_str!("../../../docs/AI_GUIDE.md")),
+    ("docs/CONTRACTS.md", include_str!("../../../docs/CONTRACTS.md")),
     ("docs/GAME_RECIPES.md", include_str!("../../../docs/GAME_RECIPES.md")),
     ("docs/SCENE_FORMAT.md", include_str!("../../../docs/SCENE_FORMAT.md")),
     ("docs/SPARK_API.md", include_str!("../../../docs/SPARK_API.md")),

@@ -1,6 +1,6 @@
 # Spark Engine - shaders
 
-Out of the box you get one plain lit shader (sun + ambient + up to 32 point / spot lights + fog) and a set of built-in
+Out of the box you get one plain lit shader (sun + ambient + up to 64 point / spot lights (8 of them can cast shadows) + fog) and a set of built-in
 post effects that are off by default (`graphics.bloom`, `graphics.tonemap`, ... - see SPARK_API.md). Everything else -
 toon, PS1, pixel art, VHS, outlines, CRT - is a small WGSL file in your game.
 
@@ -53,7 +53,7 @@ frame.screen        // scene width, scene height, output width, output height (p
 frame.time          // seconds, dt, real seconds (ignores time.scale), frame number
 frame.sun_dir.xyz, frame.sun_color.rgb, frame.ambient.rgb   // linear
 frame.fog_color.rgb, frame.fog                              // fog: near, far, enabled
-frame.light_count.x, frame.lights[i]                        // Light { position(xyz, w=range), color(rgb, w=1 spot), direction(xyz, w=cos outer), params(x=cos inner, y=shadow cube + 1, 0 = none) }
+frame.light_count.x, frame.lights[i]                        // x = used entries (the array has 64); Light { position(xyz, w=range), color(rgb, w=1 spot), direction(xyz, w=cos outer), params(x=cos inner, y=shadow cube + 1, 0 = none) }
 frame.shadow_view_proj, frame.shadow                        // sun shadow map: world -> shadow clip; enabled, 1/size, normal offset, distance
 frame.shadow_cascades[i], frame.shadow_splits, frame.shadow_offsets, frame.shadow_count.x   // cascades of it (use sun_shadow())
 frame.light_shadow_view_proj[cube * 6 + face], frame.light_shadow  // light shadow cubes (faces +X -X +Y -Y +Z -Z); enabled, 1/size

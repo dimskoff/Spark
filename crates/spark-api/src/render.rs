@@ -112,6 +112,7 @@ pub fn llms_txt(version: &str) -> String {
 - [API signatures](docs/API_REFERENCE.md) give exact names and types. Use `spark api search` for a small result.
 - [Game recipes](docs/GAME_RECIPES.md) show complete working examples.
 - [Scene format](docs/SCENE_FORMAT.md) describes scene and prefab files.
+- [Contracts](docs/CONTRACTS.md) give the units, axes, `kind`/`type` field names and expected errors of each system.
 - [Shader guide](docs/SPARK_SHADERS.md) covers custom WGSL.
 
 ## For tools

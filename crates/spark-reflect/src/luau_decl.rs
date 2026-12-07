@@ -63,6 +63,10 @@ pub fn optional(ty: &str) -> String {
 
 /// How a value reads in a doc comment (`0.5`, `true`, `"point"`, `vec3(0, 0, 1)`); `None` for values that say nothing
 /// (`nil`, empty lists and strings, handles).
+///
+/// Only constructors the Luau API declares may appear: there is one vector global, `vec3`, and no `vec2` / `vec4`.
+/// A 2-component value therefore reads as the vector every vector field accepts (the zero Z is ignored there);
+/// a 4-component value reads as the number table its Luau type (`{ number }`) accepts.
 pub fn describe_value(v: &Value) -> Option<String> {
     let num = |x: f64| {
         let f = x as f32;
@@ -74,9 +78,9 @@ pub fn describe_value(v: &Value) -> Option<String> {
         Value::Int(i) => Some(i.to_string()),
         Value::Float(f) => Some(num(*f)),
         Value::Str(s) | Value::Asset(s) | Value::NodeRef(s) if !s.is_empty() => Some(format!("\"{s}\"")),
-        Value::Vec2(c) => Some(format!("vec2({})", vec(c))),
+        Value::Vec2(c) => Some(format!("vec3({}, 0)", vec(c))),
         Value::Vec3(c) => Some(format!("vec3({})", vec(c))),
-        Value::Vec4(c) => Some(format!("vec4({})", vec(c))),
+        Value::Vec4(c) => Some(format!("{{{}}}", vec(c))),
         Value::Color(c) => Some(format!("rgba({})", vec(c))),
         Value::Enum { variant, .. } => Some(format!("\"{variant}\"")),
         _ => None,
@@ -154,6 +158,10 @@ mod tests {
         assert_eq!(describe_value(&Value::Float(0.5)).as_deref(), Some("0.5"));
         assert_eq!(describe_value(&Value::Float(2.0)).as_deref(), Some("2"));
         assert_eq!(describe_value(&Value::Vec3([0.0, 1.0, 0.5])).as_deref(), Some("vec3(0, 1, 0.5)"));
+        // Only `vec3` exists in the binding: 2-component values are that vector (Z is ignored), 4-component
+        // values are the number table `material.data` declares as `{ number }`.
+        assert_eq!(describe_value(&Value::Vec2([1.0, 1.0])).as_deref(), Some("vec3(1, 1, 0)"));
+        assert_eq!(describe_value(&Value::Vec4([0.0; 4])).as_deref(), Some("{0, 0, 0, 0}"));
         assert_eq!(describe_value(&Value::None), None);
         assert_eq!(describe_value(&Value::Str(String::new())), None);
     }

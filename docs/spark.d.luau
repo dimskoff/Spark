@@ -137,7 +137,7 @@ export type ColliderPart2d = {
     -- Default "box".
     shape: ("box" | "circle" | "capsule")?,
     -- Full width and height.
-    -- At least 0.0001. Default vec2(1, 1).
+    -- At least 0.0001. Default vec3(1, 1, 0).
     -- Used by "box".
     size: vector?,
     -- At least 0.0001. Default 0.5.
@@ -148,7 +148,7 @@ export type ColliderPart2d = {
     -- Used by "capsule".
     height: number?,
     -- Offset in the body's rigid frame.
-    -- Default vec2(0, 0).
+    -- Default vec3(0, 0, 0).
     position: vector?,
     -- Turn from the body axes, in radians.
     rotation: number?,
@@ -162,7 +162,7 @@ export type Body2dSpec = {
     -- Default "box".
     shape: ("box" | "circle" | "capsule")?,
     -- Full width and height.
-    -- At least 0.0001. Default vec2(1, 1).
+    -- At least 0.0001. Default vec3(1, 1, 0).
     -- Used by "box".
     size: vector?,
     -- At least 0.0001. Default 0.5.
@@ -204,7 +204,7 @@ export type Body2dSpec = {
     -- Default false.
     ccd: boolean?,
     -- Current linear velocity in world XY coordinates.
-    -- Default vec2(0, 0).
+    -- Default vec3(0, 0, 0).
     velocity: vector?,
     -- Current angular velocity around Z.
     -- Unit: rad/s. Default 0.
@@ -262,7 +262,7 @@ export type SpawnProps = {
     -- Default rgba(1, 1, 1, 1).
     color: ColorLike?,
     -- Free per-material numbers for custom shaders (`object.data` in WGSL).
-    -- Default vec4(0, 0, 0, 0).
+    -- Default {0, 0, 0, 0}.
     data: { number }?,
     -- Blending with the background (see `BlendMode`).
     -- Default "auto".
@@ -670,7 +670,7 @@ declare extern type Object with
     -- Custom surface shader (`nil` = the engine default).
     shader: Shader?
     -- Free per-material numbers for custom shaders (`object.data` in WGSL).
-    -- Default vec4(0, 0, 0, 0).
+    -- Default {0, 0, 0, 0}.
     data: { number }
     -- Blending with the background (see `BlendMode`).
     -- Default "auto".

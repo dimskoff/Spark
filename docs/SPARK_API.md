@@ -742,7 +742,7 @@ t:cancel()
   faces in +X, -X, +Y, -Y, +Z, -Z order (cached by path), drawn over the gradient with `blend` (0..1);
   `lighting` = image-based lighting strength: 0 keeps `ambient()`, above 0 the sky lights objects from every
   direction (blue from above, ground color from below) and PBR metals reflect it (rougher = blurrier)
-- Point / spot lights (up to 32 nearest visible lights per frame; any object can carry one):
+- Point / spot lights (up to 64 nearest visible lights per frame; any object can carry one; 8 of them can cast shadows):
   - `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
   - `light({ type = "spot", angle = 30, softness = 0.3, ... })` - cone along the object's forward (-Z); aim with `rotation` or `obj:look_at(...)`
   - `shadows = true` (also `obj.light.shadows`): the light casts shadows (a cube map, PCF). Only the `graphics.light_shadows`
@@ -1558,7 +1558,7 @@ The host's objects can appear on every client and follow it, without messages:
 
 ```lua
 -- host
-local crate = spawn(Mesh.cube(), "orange", { name = "crate", body = { kind = "dynamic" } })
+local crate = spawn(Mesh.cube(), "orange", { name = "crate", body = { type = "dynamic" } })
 net.replicate(crate, { sync = { "color" } })   -- sent to every client (also to those who join later)
 crate:destroy()                                 -- gone on every client too
 ```

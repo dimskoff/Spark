@@ -2,7 +2,43 @@
 
 What a game may rely on when it crosses a system boundary: units, coordinate spaces, lifetime, defaults and the
 errors it can expect. `docs/SPARK_API.md` lists the names and signatures; this page states the rules behind them.
-`crates/spark-script/tests/contracts.rs` runs these claims in a real game, so a change that breaks one fails the gate.
+The engine's contract tests run these claims in a real game, so a change that breaks one fails the gate.
+
+## Units, axes and angles
+
+| Surface | Lengths and positions | Axes | Angles |
+|---|---|---|---|
+| 3D world and Luau (`position`, `scale`, `body`, `light`) | meters; 1 unit = 1 meter | Y up, right-handed; an object looks along its local -Z | radians |
+| `.scene` and `.prefab` files | meters; vectors are `[x, y, z]` | Y up, the same axes as the 3D world | degrees: `rotation` is `[pitch about X, yaw about Y, roll about Z]`, applied Y-X-Z |
+| 2D physics (`body2d`, `physics2d.*`, `move2d`) | world units of the game in the XY plane; the templates use virtual pixels | X right, Y **down**; default gravity is `(0, 9.81)` | radians about Z in Luau; degrees in a file |
+| 2D drawing and UI (`draw.*`, `ui.*`, `screen`, mouse) | virtual pixels: 720 units tall by default, as wide as the window | origin top-left, X right, Y **down** | radians, clockwise on screen |
+| Camera lens (`camera.fov`) | degrees, 1 to 179 (vertical) | - | - |
+| Spot light cone (`light.angle`) | degrees, 1 to 179 | the light shines along the object's -Z | - |
+
+A file is typed by a person, so it writes angles as degrees; Luau writes radians. `camera.fov` and a spot light's
+`angle` are the exceptions: degrees on both surfaces. Nothing converts a number written in a script:
+`rotation = vec3(0, 90, 0)` in Luau is 90 radians (write `math.rad(90)`), while `rotation = [0, 90, 0]` in a
+`.scene` is 90 degrees. Color channels are 0 to 1 in Luau and in a file (`"#rrggbb"`, `"#rrggbbaa"` or
+`[r, g, b, a]`).
+
+## Field names: files and Luau
+
+A component has one key in a `.scene` / `.prefab` file and another in a Luau table. Use the column of the surface you
+are writing, and do not mix the two spellings inside one table.
+
+| What | In a `.scene` / `.prefab` file | In Luau (`spawn`, `add_body`, `light`, `obj.*`) | Accepted strings |
+|---|---|---|---|
+| Body kind | `[node.body] kind = "static"` | `body = { type = "static" }`, or `body = "static"` | `"dynamic"`, `"static"`, `"kinematic"`; Luau also reads `"fixed"` as `"static"` |
+| 2D body kind | `[node.body2d] kind = "static"` | `body2d = { type = "static" }`, or `body2d = "static"` | `"dynamic"`, `"static"`, `"kinematic"`; Luau also reads `"fixed"` as `"static"` |
+| Light kind | `[node.light] kind = "point"`, or `kind = { type = "spot", angle = 50.0, softness = 0.4 }` | `light = { type = "spot", angle = 50 }`, or `light = "spot"` | `"point"`, `"spot"` |
+| Collision shape | `shape = { type = "box", size = [1, 1, 1] }` | `shape = "box"` next to `size`, `radius` and `height` | 3D: `"auto"`, `"box"`, `"sphere"`, `"capsule"`, `"cylinder"`; 2D: `"box"`, `"circle"`, `"capsule"` |
+| Blend mode | `[node.material] blend = "alpha"` | `blend = "alpha"` | `"auto"`, `"opaque"`, `"alpha"`, `"additive"`; Luau also reads `"transparent"` and `"add"` |
+| Mesh primitive | `[node.mesh] primitive = "sphere"` | `Mesh.sphere(...)` | `"cube"`, `"box"`, `"plane"`, `"quad"`, `"sphere"`, `"cylinder"`, `"triangles"` |
+
+Inside a file the variant of a table (a light's `kind`, a shape's `shape`) is named by its `type` key; version 0 files
+used `kind` there instead and are migrated to `type` when loaded. In a Luau 3D body table the parser also accepts
+`kind` as an alias of `type`; a 2D body accepts only `type`. A mesh `primitive` names a generated shape; a model is
+`asset = "path"` with `node` / `part`, never `primitive` (see [Scene format](SCENE_FORMAT.md)).
 
 ## Scenes and prefabs
 
