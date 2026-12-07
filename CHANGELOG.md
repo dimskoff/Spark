@@ -1,6 +1,6 @@
 # Changelog
 
-Spark is in 0.x: every minor version may change the Luau API. After `spark update` run `spark docs .` in your game,
+Spark is in 0.x: every minor version may change the Luau API. After installing a new Spark version, run `spark docs .` in your game,
 read the entries below for your old version and the new one, fix the code, then raise `spark = "..."` in `game.toml`.
 `spark check` reports a version mismatch under `notes`.
 
@@ -11,6 +11,8 @@ read the entries below for your old version and the new one, fix the code, then 
 - Local verification and CI share a desktop gate for clean commits, minimum Rust versions, GPU checks and installed
   CLI and editor smoke tests. The release workflow collects the archives verified by that gate.
 - Updated the ZIP writer and the Linux accessibility stack's D-Bus XML dependency for the release audit.
+- Preview builds refuse `spark update` without downloading or running an installer. Install the release archive
+  manually after checking its checksum. The checksum does not authenticate the publisher.
 
 ### Correctness
 - Scene and prefab saves compare and replace under the same lock. File-based MCP exposes a revision for stale-edit

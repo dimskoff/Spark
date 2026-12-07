@@ -185,7 +185,7 @@ impl Manifest {
             return None;
         }
         let fix = if have < want {
-            "update Spark: spark update".to_string()
+            "install a newer Spark release manually".to_string()
         } else {
             format!("run `spark docs .`, adapt the game, then set spark = \"{}.{}\" in game.toml", have.0, have.1)
         };
@@ -238,7 +238,7 @@ mod tests {
         assert_eq!(game("0.1").version_warning("0.1.0"), None);
         assert_eq!(game("0.1").version_warning("0.1.7"), None);
         assert_eq!(game("0.1.2").version_warning("0.1.3"), None);
-        assert!(game("0.1.2").version_warning("0.1.1").unwrap().contains("spark update"));
+        assert!(game("0.1.2").version_warning("0.1.1").unwrap().contains("install a newer Spark release"));
         assert!(game("0.1").version_warning("0.2.0").unwrap().contains("spark = \"0.2\""));
         assert!(game("0.2").version_warning("0.1.0").is_some());
         assert_eq!(game("1.2").version_warning("1.4.0"), None);

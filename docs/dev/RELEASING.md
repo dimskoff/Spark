@@ -49,9 +49,10 @@ minisign -G -p spark.pub -s spark.key
 minisign -Sm SHA256SUMS -s spark.key
 ```
 
-Keep `spark.key` offline and never commit it. Publish `spark.pub` in the repository and website. Until the updater has
-an embedded trusted public key, checksum verification protects against corruption but not a compromised release
-page; state that limitation plainly.
+Keep `spark.key` offline and never commit it. Publish `spark.pub` in the repository and website. Preview self-update
+is disabled. Manual checksum verification protects against corruption but not a compromised release page; state
+that limitation plainly. Re-enable the updater only after the [signed update path](ROADMAP.md#2-safe-project-changes-and-distribution)
+is accepted.
 
 Create and push the version tag only after the local artifacts are reproducible:
 
@@ -60,8 +61,9 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-Attach archives, individual `.sha256` files, `SHA256SUMS`, its signature when available, and the installers. Test a
-fresh install against the draft. Test `spark update` only after the signed update path in the [roadmap](ROADMAP.md#2-safe-project-changes-and-distribution) is accepted. Publish after the owner approves distribution.
+Attach archives, individual `.sha256` files, `SHA256SUMS`, its signature when available, and the manual installers.
+Test a fresh install against the draft. The desktop gate checks that the installed preview's `spark update` refuses
+unsigned and corrupt local inputs without replacing the installed pair. Publish after the owner approves distribution.
 
 ## 4. Post-release verification
 

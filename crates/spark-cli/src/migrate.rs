@@ -227,7 +227,7 @@ mod tests {
         std::fs::write(d.join("future.scene"), "[scene]\nformat_version = 99\n").unwrap();
         std::fs::write(d.join("bad.scene"), "[scene\n").unwrap();
         let Status::Error(m) = process(&d.join("future.scene"), false) else { panic!("future files are errors") };
-        assert!(m.contains("update Spark"), "{m}");
+        assert!(m.contains("install a newer Spark release"), "{m}");
         assert!(matches!(process(&d.join("bad.scene"), false), Status::Error(_)));
         assert_eq!(run(vec![d.display().to_string()]), EXIT_FAILED);
         std::fs::remove_dir_all(&d).unwrap();

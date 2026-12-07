@@ -210,6 +210,35 @@ def install_archive(archive, install, work, env):
     return "fresh install, reinstall, and rejection of a broken editor"
 
 
+def check_preview_update(spark, work, env, archive):
+    def installed_pair():
+        pair = [file(spark.parent / name) for name in FILES[:2]]
+        return [(path.stat().st_ino, path.stat().st_mtime_ns, checksum(path)) for path in pair]
+
+    before = installed_pair()
+    corrupt = work / f"corrupt-{archive.name}"
+    corrupt.write_bytes(b"not a Spark archive\n")
+    # Exercise the old local-archive inputs without putting a downloader or shell on PATH.
+    empty_path = work / "empty PATH"
+    empty_path.mkdir()
+    override = "SPARK_ZIP" if WINDOWS else "SPARK_ARCHIVE"
+    for label, candidate, args in (("unsigned", archive, []), ("corrupt", corrupt, ["v0.1.0", "--json"])):
+        local = {**env, "PATH": str(empty_path), "SPARK_BIN": str(spark.parent), "SPARK_NO_PATH": "1", override: str(candidate)}
+        proc = subprocess.run([spark, "update", *args], cwd=work, env=local, capture_output=True, encoding="utf-8", timeout=15)
+        message = proc.stderr
+        if "--json" in args:
+            body = json.loads(proc.stdout)
+            if (not isinstance(body, dict) or body.get("command") != "update" or body.get("ok") is not False
+                    or body.get("exit_code") != 1 or not isinstance(body.get("stderr"), str)):
+                raise ValueError(f"unexpected update JSON: {body}")
+            message = body["stderr"]
+        if proc.returncode != 1 or "self-update is disabled in this preview" not in message:
+            raise ValueError(f"preview did not refuse the {label} update: {message.strip()}")
+        if installed_pair() != before:
+            raise ValueError(f"the {label} update changed the installed pair")
+    return "unsigned and corrupt local inputs refused; installed binaries unchanged"
+
+
 def probe_gpu(spark, work, env, gate):
     proc = subprocess.run([spark, "doctor", "--json"], cwd=work, env=env, timeout=60, capture_output=True, check=False)
     report = json.loads(proc.stdout.decode("utf-8", errors="replace"))
@@ -383,6 +412,7 @@ def verify(args):
         installed = gate.check("install release archive", lambda: install_archive(archive, install, work, isolated),
                                needs=packaged and isolated_ok)
         gate.check("installed CLI launch", lambda: run(spark, "--version", cwd=work, env=isolated, timeout=30), needs=installed)
+        gate.check("preview self-update refusal", lambda: check_preview_update(spark, work, isolated, archive), needs=installed)
         gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate), needs=installed)
         gate.check("required GPU renderer tests", lambda: test_gpu(cargo, args.jobs, env), needs=gpu)
         scene = check_templates(spark, work, isolated, gate, installed)

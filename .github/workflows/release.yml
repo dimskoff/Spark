@@ -29,7 +29,7 @@ jobs:
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, but Cargo.toml says $v"; exit 1; }
 
   # One SHA256SUMS for the whole release, signed with minisign when the MINISIGN_KEY secret is set
-  # (see docs/dev/RELEASING.md), plus the installers: `spark update` runs the installer of the release, not of `main`.
+  # (see docs/dev/RELEASING.md), plus the manual installers. Preview self-update is disabled.
   publish:
     name: Publish
     needs: [ci, version]

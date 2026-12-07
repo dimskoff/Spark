@@ -127,7 +127,7 @@ fn header_version(root: &N, src: &Source) -> R<u32> {
             &version.val.span,
             ErrorKind::TooNew,
             format!(
-                "this file has format_version {v}, but this Spark reads up to {FORMAT_VERSION}: update Spark (`spark update`) to open it"
+                "this file has format_version {v}, but this Spark reads up to {FORMAT_VERSION}: install a newer Spark release to open it"
             ),
         ));
     }

@@ -5,7 +5,7 @@
 //! `spark editor [path/to/game]` - opens Spark Editor (welcome screen, or the game when it is a Spark project).
 //! `spark new path/to/game` - a new game with the recommended folder layout (+ AGENTS.md and the API docs).
 //! `spark docs path/to/game` - refresh the API docs inside a game after an engine update.
-//! `spark update [version]` - replace this spark executable with a GitHub release (Windows, Linux, macOS).
+//! `spark update [version]` - report that self-update is disabled in the preview.
 //! `spark check path/to/game [--frames N] [--json]` - find script errors headless, without a window or GPU.
 //! `spark test path/to/game [NAME...] [--update] [--json]` - scenario tests in `tests/` (see `test.rs`).
 //! `spark migrate [--check] [--json] <path>...` - bring `.scene` / `.prefab` files to the current format (see `migrate.rs`).
@@ -79,7 +79,7 @@ const USAGE: &str = "Usage:
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark mcp                               Model Context Protocol server on stdio (for AI agents)
   spark licenses                          print the third-party license notices (also shipped as THIRD_PARTY_LICENSES.txt with every build)
-  spark update [version]                  download the latest (or given) Spark release from GitHub
+  spark update [version]                  self-update is disabled in this preview; install releases manually
   spark --version
   spark build path/to/game [--out DIR]    make a player build: one executable with everything inside (+ .zip / .tar.gz)
                            [--loose]      exe + game files in a folder instead

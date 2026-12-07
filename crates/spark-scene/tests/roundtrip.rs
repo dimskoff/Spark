@@ -428,7 +428,7 @@ fn a_file_from_the_future_is_rejected_with_a_clear_message() {
         assert_eq!(e.kind, ErrorKind::TooNew);
         assert_eq!(e.line, Some(2));
         let m = e.to_string();
-        assert!(m.contains(&format!("format_version {}", FORMAT_VERSION + 1)) && m.contains("update Spark"), "{m}");
+        assert!(m.contains(&format!("format_version {}", FORMAT_VERSION + 1)) && m.contains("install a newer Spark release"), "{m}");
     }
 }
 

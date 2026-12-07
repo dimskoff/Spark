@@ -70,21 +70,22 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 
 ## Install
 
-**Windows** (PowerShell):
+Download the archive for your system and its matching `.sha256` file from the same
+[GitHub release](https://github.com/AcelateOrg/Spark/releases). On Windows, check the ZIP with:
 
 ```powershell
-irm https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.ps1 | iex
+Get-FileHash .\spark-windows-x64.zip -Algorithm SHA256
 ```
 
-Installs into `%LOCALAPPDATA%\Spark\bin` and adds it to your `PATH` (no admin rights).
+Compare the result with the first field in `spark-windows-x64.zip.sha256`. If the checksum is missing or does not
+match, do not install the archive. On Linux use `sha256sum <archive>`; on macOS use `shasum -a 256 <archive>`.
 
-**Linux / macOS** (terminal):
+Extract the archive into a folder such as `%LOCALAPPDATA%\Spark\bin` on Windows or `~/.local/bin` on Linux and
+macOS. Keep `spark` and `spark-editor` (both `.exe` on Windows) together, and add the folder to your user `PATH`.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.sh | sh
-```
-
-Installs into `~/.local/bin` (`SPARK_BIN=/usr/local/bin` to change it) and prints a hint if that folder is not on your `PATH`.
+`spark update` is disabled in the preview. To update, verify and unpack the new archive into a separate folder
+before switching your `PATH`, so the previous version stays available. The published checksum detects corruption,
+not a compromised release. The binaries are not code-signed, and your OS may warn about an unknown publisher.
 
 Open a new terminal, then:
 
@@ -94,16 +95,10 @@ spark mygame              # run it; edit any file and it reloads
 spark check mygame        # find script errors without a window (CI / AI agents; --json)
 spark test mygame         # scenario tests in tests/*.luau, headless
 spark build mygame        # dist/mygame(.exe) - one file with everything inside
-spark update              # later: install the newest Spark
+spark editor              # open Spark Editor
 ```
 
-The release archives and the install scripts put `spark` and `spark-editor` side by side; the installers verify the
-SHA-256 published next to each archive. `spark editor` starts [Spark Editor](#spark-editor).
-
-Or download the archive for your system from [Releases](https://github.com/AcelateOrg/Spark/releases) and put
-`spark` / `spark.exe` anywhere you like. The binaries are not code-signed yet: Windows SmartScreen may say
-"Unknown publisher"; on macOS a browser-downloaded binary needs `xattr -d com.apple.quarantine spark` (the installer
-does not need this).
+See [Spark Editor](#spark-editor) for the editing workflow.
 
 ### Platforms
 
@@ -214,7 +209,7 @@ spark doctor [path/to/game]          check this machine and the game's docs
 spark mcp                            Model Context Protocol server on stdio
 spark licenses                       third-party notices
 spark build path/to/game [--out DIR] [--loose] [--no-zip] [--app]
-spark update [VERSION]               install the latest (or given) release over this spark executable
+spark update [VERSION]               disabled in the preview; install the release manually
 spark --version
 ```
 

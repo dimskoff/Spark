@@ -72,21 +72,22 @@ SPARK не пытается тягаться с Unity, Unreal Engine или Godo
 
 ## Установка
 
-**Windows** (PowerShell):
+Скачай архив для своей системы и файл `.sha256` из того же
+[релиза на GitHub](https://github.com/AcelateOrg/Spark/releases). На Windows проверь ZIP в PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.ps1 | iex
+Get-FileHash .\spark-windows-x64.zip -Algorithm SHA256
 ```
 
-Скрипт скачает последний релиз в `%LOCALAPPDATA%\Spark\bin` и добавит его в `PATH` (права администратора не нужны).
+Сравни результат с первым полем в `spark-windows-x64.zip.sha256`. Если контрольной суммы нет или она отличается,
+не устанавливай архив. На Linux используй `sha256sum <архив>`, на macOS — `shasum -a 256 <архив>`.
 
-**Linux / macOS** (терминал):
+Распакуй архив, например в `%LOCALAPPDATA%\Spark\bin` на Windows или `~/.local/bin` на Linux и macOS.
+Оставь `spark` и `spark-editor` рядом (на Windows оба с расширением `.exe`) и добавь папку в свой `PATH`.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.sh | sh
-```
-
-Ставит в `~/.local/bin` (другая папка: `SPARK_BIN=/usr/local/bin`) и подскажет, если папки нет в `PATH`.
+В предварительной версии `spark update` отключён. Для обновления проверь и распакуй новый архив в отдельную
+папку, затем поменяй `PATH`. Так прежняя версия останется доступной. Контрольная сумма выявляет повреждение
+архива, но не подмену релиза. Бинарники не подписаны, поэтому система может предупредить о неизвестном издателе.
 
 Открой новый терминал:
 
@@ -96,15 +97,10 @@ spark mygame              # запуск; правишь любой файл —
 spark check mygame        # найти ошибки в скриптах без окна (CI / ИИ-агенты; --json)
 spark test mygame         # сценарные тесты tests/*.luau, headless
 spark build mygame        # dist/mygame(.exe) — один файл, всё внутри
-spark update              # потом: поставить свежую версию Spark
+spark editor              # открыть Spark Editor
 ```
 
-Релизные архивы и установочные скрипты кладут `spark` и `spark-editor` рядом; установщики проверяют SHA-256,
-опубликованный рядом с каждым архивом. `spark editor` запускает [Spark Editor](#spark-editor).
-
-Или скачай архив для своей системы со страницы [Releases](https://github.com/AcelateOrg/Spark/releases) и положи
-`spark` / `spark.exe` куда угодно. Бинарники пока не подписаны: Windows SmartScreen может написать «Неизвестный
-издатель»; на macOS скачанному браузером файлу нужен `xattr -d com.apple.quarantine spark` (установщику — нет).
+О работе в редакторе см. [Spark Editor](#spark-editor).
 
 ### Платформы
 
@@ -214,7 +210,7 @@ spark doctor [path/to/game]          проверить машину и доку
 spark mcp                            сервер Model Context Protocol (stdio)
 spark licenses                       лицензии сторонних библиотек
 spark build path/to/game [--out DIR] [--loose] [--no-zip] [--app]
-spark update [VERSION]               поставить последний (или указанный) релиз поверх этого spark.exe
+spark update [VERSION]               отключено в предварительной версии; установи релиз вручную
 spark --version
 ```
 

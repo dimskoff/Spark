@@ -8,7 +8,7 @@ first game developed by the maintainer will provide feedback for the next milest
 | Order | Milestone | What proves it |
 |---|---|---|
 | 1 | Reproducible Windows verification | The full desktop gate builds and installs binaries from a clean commit. The installed editor opens a scene, the installed CLI exports a game, and the standalone build runs. |
-| 2 | Safe project changes and distribution | Two writers cannot silently overwrite one another. Interrupted installs recover. Preview updates use a verified distribution path. |
+| 2 | Safe project changes and distribution | Two writers cannot silently overwrite one another. Interrupted installs recover. Preview self-update stays disabled until a trusted update path is accepted. |
 | 3 | Reliable agent workflow | An agent can look up an API, reproduce a problem, change a project and verify the resulting state and frame. |
 | 4 | Complete the engine's first desktop release scope | Small fixtures cover the supported systems through save, reload, runtime and export. A clean Windows machine passes the installation workflow. |
 | Later | Wider platform support, editor UX, larger worlds and ecosystem | Each extension has a tested user workflow and its own acceptance criteria. |
@@ -28,9 +28,9 @@ development check separate. Preserve the verification report and archive for eac
   Lock the read, revision comparison and atomic write together. Report a structured conflict and keep
   the losing edit recoverable. Exercise two writers with the same starting revision and verify the
   surviving bytes, draft recovery, undo/redo, migration and nested prefabs.
-- **Updates.** Disable automatic updates for preview while the trust path is incomplete. Validate release
-  versions and signature trust before running an installer or replacing files. Pass arguments directly.
-  Exercise refusal of tampered and unsigned artifacts, and rollback after a failed replacement.
+- **Updates.** The preview refuses self-update. Before re-enabling it, validate release versions and verify a
+  signature against a trusted key before running an installer or replacing files. Pass arguments directly.
+  Exercise refusal of tampered and unsigned artifacts, and confirm rollback after a failed replacement.
 - **Packages.** Verify checked-in lockfiles, changed local path packages, interruption and recovery
   across process restarts. Explain what can change with a path dependency and how to get a reproducible build.
 - **Multiplayer.** Exercise local and LAN fixtures, including loss, reassignment, reconnect and bounded

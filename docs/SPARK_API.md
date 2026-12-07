@@ -21,7 +21,7 @@ spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no win
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
-spark update [0.2.0]          # installs the latest (or given) Spark release over this spark executable
+spark update [0.2.0]          # disabled in the preview; install the release manually
 spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
 spark add NAME --path DIR     # adds a package (shared Luau code), see "Packages"; also: install, remove, packages
 spark --version
@@ -1539,7 +1539,7 @@ discord.set({ details = "Main menu", large_image = "logo", start = true })
 - **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
   Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`.
 - **API versions.** `spark = "0.1"` in `game.toml` is the API this reference describes. Before 1.0 every minor version may
-  change the API: after `spark update` run `spark docs .`, read the changes, fix the code, then raise `spark`.
+  change the API: after installing a new Spark version, run `spark docs .`, read the changes, fix the code, then raise `spark`.
   `spark check` reports a version mismatch (and a missing `spark` key) under `notes`, not only on stderr.
 ## Window
 
