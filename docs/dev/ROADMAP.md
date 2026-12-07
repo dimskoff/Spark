@@ -29,7 +29,7 @@ Every change is judged against these, in order:
 |---|---|---|
 | Core | `World`, reflective components, commands with exact inverses, stable node IDs, text scenes | `World` is a bag of public fields; several subsystems keep side tables keyed by transient `ObjectId` |
 | Frame loop | One `run_frame` for windowed, headless, editor, `check` and `test`; fixed steps and interpolation | No frame budget enforcement, no structured per-system timing, no frame capture/replay |
-| Render | `wgpu` PBR, shadows, post effects, 2D canvas, GPU skinning path, custom WGSL | 64 objects per uniform window, no clustered lighting, no pass graph, no LOD/GPU culling |
+| Render | `wgpu` PBR with image-based lighting and cascaded sun shadows, an 11-effect post chain with a plan and quality profile, storage instancing (one draw per mesh, pipeline and texture set), 2D canvas, GPU skinning, LOD selection and custom WGSL | No pass graph, no clustered lighting, no occlusion or GPU-driven culling |
 | Physics | 2D and 3D Rapier, colliders, events, queries | Joints, ragdoll, character controller and CCD are missing or Luau-only |
 | Animation | State machine, blending, root motion, IK, CPU skinning | No authorable blend spaces or animation events in scenes; preview is minimal |
 | Audio | Kira backend, buses, spatialization | Mixer/effect authoring and device-loss behavior are not first-class |
@@ -83,13 +83,15 @@ Pay down the structural debt that slows every feature.
 | ID | Work | Acceptance |
 |---|---|---|
 | W4-PASS | Declarative render-pass graph with resource lifetimes | Adding a pass is data, not edits in three places; passes can be reordered and disabled |
-| W4-BATCH | Automatic instancing/batching with indirect draws; remove the 64-object uniform window | A scene with thousands of objects renders in bounded draw calls; measured frame time improves |
-| W4-LIGHT | Clustered/tiled lighting; raise the 64-light ceiling | Hundreds of lights render correctly; light debug heatmap exists |
-| W4-SHADOW | Cascaded shadow maps with stable fitting and filtering | Camera movement does not shimmer; cascade debug view exists |
-| W4-PBR | Complete PBR/IBL: environment maps, roughness/metalness, clearcoat where supported | A PBR gallery matches reference images within tolerance |
-| W4-POST | Post-processing stack: SSAO, bloom, tonemap, color grading, FXAA/TAA | Each effect has a golden image and can be toggled at runtime |
-| W4-CULL | Frustum, occlusion and LOD selection, GPU-driven | Culling statistics are exported; hidden objects cost no draw time |
+| W4-BATCH | Indirect draws and a GPU-built draw list; storage instancing already draws one call per mesh, pipeline and texture set | A scene with thousands of objects renders in bounded indirect draws with no per-object CPU submission; measured frame time improves |
+| W4-LIGHT | Clustered/tiled lighting over the shipped 256-light storage list | Hundreds of lights render correctly; light debug heatmap exists |
+| W4-SHADOW (done) | Cascaded shadow maps with stable fitting and filtering | Committed evidence: `sun_cascades` and `shadow_cascades` in `lighting.rs`/`uniforms.rs`, sphere-fitted and texel-snapped cascades in `cascade_view_proj`, and the cascade tests in `tests.rs` |
+| W4-PBR (done) | PBR/IBL: prefiltered environment maps, roughness/metalness | Committed evidence: the CPU irradiance cube, GGX-prefiltered specular cube and split-sum BRDF LUT in `ibl.rs`, consumed by `sky.wgsl` and `surface.wgsl`, with the IBL tests in `ibl.rs` and the render tests |
+| W4-POST (done) | Post-processing stack: SSAO, bloom, tonemap, color grading, FXAA/TAA | Committed evidence: the 11 built-ins in `PostFxKind` (`spark-core/src/shader.rs`), the stage plan and quality profile in `post.rs`, and the golden and pipeline tests |
+| W4-CULL | Occlusion and GPU-driven culling; frustum culling and LOD selection already ship | Culling statistics are exported; hidden objects cost no draw time |
 | W4-DEBUG | Wireframe, bounds, colliders, navmesh, light heatmap, overdraw views | Each debug view is toggleable from the editor and headless screenshot |
+
+W4-SHADOW, W4-PBR and W4-POST moved to done with committed code and tests, named in each row, as the section rule requires.
 
 ### W5. Gameplay systems
 
@@ -185,7 +187,7 @@ Numbers are budgets, not claims. A release candidate must publish measured value
 |---|---|---|
 | **1.0.x** | Stable AI-first baseline | Version and docs consistent; gate green; blockers recorded; no regressions |
 | **1.1** | Agent feedback loop | W2 complete; every public error coded; replay and diagnose usable from CLI and MCP |
-| **1.2** | Architecture and renderer | W3-WORLD/ASSETS/PROFILE and W4-PASS/BATCH/LIGHT/SHADOW complete with measured gains |
+| **1.2** | Architecture and renderer | W3-WORLD/ASSETS/PROFILE and W4-PASS/BATCH/LIGHT complete with measured gains |
 | **1.3** | Gameplay parity | W5 physics, animation, audio, nav, UI and input acceptance scenarios pass |
 | **1.4** | Editor and pipeline | W6 prefab, previews, profiler, asset browser and crash recovery pass |
 | **2.0** | Cross-platform, networked, benchmarked | W7-CROSS/FUZZ/POWER/BENCH/AGENT pass on supported platforms, with published evidence |

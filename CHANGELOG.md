@@ -4,6 +4,22 @@ Spark 1.0 is the first stable line: within 1.x the Luau API stays backward compa
 read the entries below for your old version and the new one, fix the code, then raise `spark = "..."` in `game.toml`.
 `spark check` reports a version mismatch under `notes`.
 
+## Unreleased
+
+### AI tooling
+
+- `spark map path/to/game [--frames N] [--json]` reads the scene as an agent plans against it: every object with its
+  stable node id, role (`camera`, `light`, `body3d`, `body2d`, `script`, `prefab_root`, `prefab_member`, `mesh`,
+  `group`), parent, world position, visibility, components, attached script and prop overrides, and prefab, grouped
+  by role with the scripts, the UI and the script errors. MCP: `spark_map`.
+- A folder that does not exist or has no `main.luau` is `SPK-1403` (exit code 2) with an actionable fix, and
+  `spark schema` lists the new `map` surface next to `logs` and `state-diff`.
+- `spark replay record path/to/game --out FILE` records one headless run as JSON an agent can read and edit: the
+  engine version, seed, viewport, frame count, fixed step, game folder and every input event in frame order, plus the
+  state hash and screenshot hash the run produced. `spark replay verify FILE` replays it and compares both hashes: exit 0
+  reproduced, 1 different, 2 not a replay file (a stable error code says why). `--replay FILE` on `inspect`,
+  `screenshot` and `check` runs the recorded run instead of the flags.
+
 ## 1.0.0 - 2026-12-07
 
 ### Version
@@ -90,7 +106,7 @@ read the entries below for your old version and the new one, fix the code, then 
   vertices. `Batch3::skin` is now an `ObjectId`, so a skinned instance is never merged into an instanced batch.
 - A native desktop GPU is no longer opened with the WebGL2 limit baseline. The device is chosen from an explicit
   profile: `desktop` (the WebGPU defaults raised to what the adapter reports, plus `TIMESTAMP_QUERY`,
-  `INDIRECT_FIRST_INSTANCE`, `MULTIVIEW` and `PIPELINE_CACHE` when the adapter offers them) or `webgl2` (the previous
+  `INDIRECT_FIRST_INSTANCE`, `MULTIVIEW` and `PIPELINE_CACHE` when the adapter offers them) or `limited` (the previous
   conservative request, used for a GL/ANGLE adapter or one below that baseline). Each requested feature is
   intersected with the adapter, so device creation cannot fail on a missing feature, and the chosen profile is
   logged and readable as `Renderer::gpu_profile()` for `spark diagnose`.

@@ -16,9 +16,10 @@ source. The audit judges the shape of the pipeline (what it can and cannot do), 
 - **One explicit scene pass with reused scratch.** `draw_scene` owns candidate, order, batch and scratch vectors and
   swaps them back into `self` at the end, so steady-state frame preparation does not allocate per object
   (`crates/spark-render/src/scene.rs:329-390`, `:458-472`). A single place to read is worth a lot when debugging.
-- **Instancing is not accidental.** Objects are drawn with a 64-entry uniform window and dynamic offsets, with a unit
-  test pinning the window under the 16 KiB binding limit (`crates/spark-render/src/consts.rs:17-19`,
-  `crates/spark-render/src/tests.rs:68`). The constraint is deliberate and documented.
+- **Instancing is not accidental.** Objects share one storage instance buffer indexed by `@builtin(instance_index)`,
+  one draw per (mesh, pipeline, texture set) via `first_instance`, with unit tests pinning the 208-byte record and the
+  binding capacity (`crates/spark-render/src/resources.rs`, `crates/spark-render/src/tests.rs`). The layout is
+  deliberate and documented.
 - **Sun shadow fitting is done the hard, stable way.** Cascades are fitted to a sphere around each frustum slice and
   snapped to texels, with an equal/log blend for the split distribution
   (`crates/spark-render/src/lighting.rs:220-254`). That is the right technique; the gaps are filtering and pass
@@ -42,8 +43,8 @@ source. The audit judges the shape of the pipeline (what it can and cannot do), 
 
 | ID | Severity | Evidence | Problem | Concrete fix |
 |---|---|---|---|---|
-| RD-01 | Critical | `crates/spark-render/src/consts.rs:17-19`; `crates/spark-render/src/scene.rs:412-425`, `:585` | Instancing stops at 64 objects per draw, and a batch only continues when mesh, shader, variant, base/normal/ORM/emissive textures all match (`scene.rs:336-344`). A scene of unique meshes degrades to one draw per object, and 65+ copies of one mesh split into extra draws. | Add a per-frame instance buffer of `ObjectUniform` (storage buffer on native; keep the 64-entry uniform window as the GL fallback) and draw one indexed call per (mesh, pipeline, texture set) with `first_instance = base`, `instance_count = n`. Read `@builtin(instance_index)` in WGSL instead of a 64-element array and dynamic offset. Keep a separate batch-identity map so the sort key no longer has to encode every material binding. |
-| RD-02 | Critical | `crates/spark-render/src/init.rs:605-617`, `:621-622` | Every device, including a discrete GPU, is opened from `Limits::downlevel_webgl2_defaults()`. That pins `max_uniform_buffer_binding_size` to 16 KiB, `max_buffer_size` to 256 MiB, sampled textures to 16 and bind groups to 4. Only the storage-buffer count and binding size and the compute workgroup sizes are raised. | Split limits into profiles. On native, start from `wgpu::Limits::default()` clamped to `adapter.limits()` (at least 64 KiB uniform binding, real storage sizes) and raise texture dimension/array layers explicitly. Use the WebGL2 profile only when the selected backend is GL. Record the chosen profile in the renderer diagnostics. |
+| RD-01 (resolved) | Critical | `crates/spark-render/src/resources.rs` (`instance_capacity`, `check_instance_budget`); `crates/spark-render/src/scene.rs` (instance records); `crates/spark-core/src/shaders/surface.wgsl` (`@builtin(instance_index)`) | Closed: the 64-object uniform window is gone. One frame-wide storage instance buffer is indexed by `instance_index`, with one draw per (mesh, pipeline, texture set) via `first_instance` and up to a binding's worth of records. | Shipped as described: the binding limit divided by the 208-byte record size sets the draw capacity, and a frame that needs more is refused with `SPK-1502` instead of drawing partial geometry (registration pending). |
+| RD-02 (resolved) | Critical | `crates/spark-render/src/limits.rs` (`GpuProfile`, `select`, `desktop_limits`); `crates/spark-render/src/init.rs` (`request_device`) | Closed: a native adapter is opened with a desktop profile whose binding, buffer, texture and bind-group ceilings are the adapter's reported maxima, clamped rather than assumed, and the chosen profile and granted limits are logged for a bug report. | Shipped; desktop is the only shipping target, with no advertised GL or WebGL2 path, and a device below the scene's two storage buffers and 16 KiB light binding is refused at init with the numbers instead of failing pipeline validation. |
 | RD-03 | Critical | `crates/spark-core/src/shaders/surface.wgsl:157-178`, `:265-284`; `crates/spark-core/src/shaders/common.wgsl:27` | Lighting is a forward loop over all `frame.light_count` lights, per fragment, twice (classic and PBR paths). There is no cluster or tile structure, so a 64-light scene pays 64 light evaluations for every covered pixel even when one light is near. | Build a 3D cluster grid (for example 16x9x24 in view space) in a compute pass: cull lights to clusters, write a per-cluster offset/count header and a flat light-index list to storage buffers. The fragment shader reads one cluster and loops only its indices. Keep the existing uniform loop as the GL fallback. |
 | RD-04 | Critical | `crates/spark-render/src/uniforms.rs:23-39`; `crates/spark-render/src/scene.rs:204` | `FrameUniform` is 8,096 bytes: 4 KiB of lights, 3 KiB of cube-face matrices, 1 KiB of camera/shadow data. It is rewritten in full every frame into a 16 KiB binding, leaving 8,288 bytes in that binding and no room for a cluster index list, decals or a second object page. | Split the frame block into a small "camera and sun" UBO and a dynamic light buffer. Move `lights`, `light_shadow_view_proj` and `shadow_cascades` to a storage buffer (or a second binding) uploaded only when the light set changes. Keep the UBO for data the vertex shader needs. |
 | RD-05 | High | `crates/spark-render/src/init.rs:327-331` | The mesh pipeline layout uses exactly four bind groups: frame, object, textures, shader. The device is opened with `max_bind_groups = 4` (the WebGL2 baseline), so even where the adapter supports more, there is no free slot for clusters, decals, velocity, AO or a light probe volume without changing every pipeline and every user shader layout. | Consolidate before adding features: fold object data into the instance buffer bound in group 0, or make group 3 a "frame resources" group that can grow. Reserve group 2 for a bindless texture array instead of one group per material combination. Document the final four-group contract in `docs/SPARK_SHADERS.md`. |
@@ -78,37 +79,36 @@ source. The audit judges the shape of the pipeline (what it can and cannot do), 
 
 ## Hard limits
 
-These are the ceilings the current code actually runs against. The device values are the WebGL2 baseline requested in
-`init.rs:605`; the engine values are constants or derived counts.
+These are the ceilings the current code actually runs against. The device values are what `limits.rs` requests on the
+desktop profile, clamped to the adapter's own report; 1.0 has no web or WebGL2 target, so a device that cannot grant
+the scene's two storage buffers and the 16 KiB light binding is refused at init (`crates/spark-render/src/init.rs`,
+`check_storage`). The engine values are constants or derived counts in `spark-render` and `spark-core`.
 
 | Limit | Value | Where it bites |
 |---|---|---|
-| `max_uniform_buffer_binding_size` | 16 KiB | `FrameUniform` is 8,096 B and the object window is 64 x 208 B = 13,312 B. Only 3,072 B remain in the object binding; a cluster index list, a second object page or a decal block cannot be added without splitting the binding. |
-| `max_buffer_size` | 256 MiB | Caps a single mesh or skin upload. Combined with one destination vertex buffer per skinned mesh, a large crowd reaches this before VRAM is exhausted. |
-| `max_bind_groups` | 4 | The mesh layout uses all four (`init.rs:327-331`). Any new per-frame resource needs a layout change across every pipeline and every custom shader. |
-| `max_sampled_textures_per_shader_stage` | 16 | Base, normal, ORM and emissive maps, the shadow atlas and the depth source already claim most of the budget in practice; a decal or cluster texture array has no obvious free slot. |
-| `max_uniform_buffers_per_shader_stage` | 11 | Not exhausted today, but every new pass-level block consumes one of eleven. This is why lights belong in storage. |
-| `max_vertex_attributes` / `max_vertex_buffer_array_stride` | 16 / 255 B | Four attributes are used. Color, UV2 and eight skin influences fit only if the vertex is repacked; the stride limit rules out simply appending them to the current 48-byte layout. |
-| `max_storage_buffers_per_shader_stage` | 4 (raised from the WebGL2 value of 0 when compute is present) | Skinning uses exactly four. Clustered lighting needs storage in the fragment stage on native and a uniform fallback on GL. |
-| `max_texture_array_layers` | 256 | The 48 cube faces of eight shadowed lights fit, but the atlas is sized for exactly that shape; raising the shadowed-light count changes the allocation. |
-| Visible lights | 64 (`Light::MAX_VISIBLE`, `crates/spark-core/src/scene.rs:430`) | Hard truncation, sorted by distance, no warning (`lighting.rs:51-55`). |
-| Shadowed point/spot lights | 8 (`Light::MAX_SHADOWED`, `crates/spark-core/src/scene.rs:432`) | 8 x 6 = 48 cube faces, plus 4 sun cascades = 52 shadow passes per frame before any scene or post work. |
-| Objects per draw | 64 (`consts.rs:19`) | A group of N identical objects costs `ceil(N / 64)` draws; a group of unique meshes costs N draws regardless of the window. |
-| Sun cascades | 4 (`uniforms.rs:43`) | Fixed array; more cascades require a uniform/shader change. |
-| VRAM per post link | one full-resolution `Rgba16Float` target | 1920 x 1080 x 8 B is about 16 MB. Eleven sequential built-in effects hold roughly 180 MB of intermediates, with no aliasing. |
-| Requested features | `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`, `TEXTURE_COMPRESSION_BC` (`init.rs:621-622`) | No `TIMESTAMP_QUERY`, `INDIRECT_FIRST_INSTANCE`, `MULTIVIEW` or `PIPELINE_CACHE`, so the fixes in RD-06, RD-08/RD-09 and RD-27 are currently unavailable even on hardware that supports them. |
+| `max_uniform_buffer_binding_size` | adapter maximum on the desktop profile (the WebGPU default is 64 KiB) | `FrameUniform` is 4,016 B (`uniforms.rs`, `FrameUniform`); the instance records moved to a storage buffer, so the frame binding leaves room for a cluster index list or a second resource page. |
+| `max_buffer_size` | adapter maximum on the desktop profile (the WebGPU default is 256 MiB) | Caps a single mesh, skin or instance upload; on desktop it is the adapter's own ceiling, not the WebGL2 value. |
+| `max_bind_groups` | adapter maximum on the desktop profile | The mesh layout uses four (`init.rs`, the mesh pipeline layout); the room above four is what a cluster, decal or velocity group would use. |
+| `max_sampled_textures_per_shader_stage` | adapter maximum on the desktop profile, 16 at the WebGPU floor | Base, normal, ORM and emissive maps, the shadow atlas, the sky cube and the IBL maps share the stage budget. |
+| `max_uniform_buffers_per_shader_stage` | adapter maximum on the desktop profile | Not exhausted: one frame block per stage, and the lights are a storage buffer rather than a uniform array. |
+| `max_storage_buffers_per_shader_stage` | adapter maximum on the desktop profile; the scene needs 2 and GPU skinning 4 | `check_storage` refuses a device below two storage buffers or the 16 KiB light binding (`init.rs`, `check_storage`); skinning falls back to the CPU without its four (`skinning.rs`). |
+| Visible lights | 256 (`Light::MAX_VISIBLE`, `crates/spark-core/src/scene.rs`) | A storage buffer sorted by distance; lights dropped after the cap are counted in `FrameStats.lights_dropped`. |
+| Shadowed point/spot lights | 8 (`Light::MAX_SHADOWED`, `crates/spark-core/src/scene.rs`) | 8 x 6 = 48 cube faces, plus 4 sun cascades, before any scene or post work. |
+| Objects per draw | one instance storage binding: `max_storage_buffer_binding_size` / 208 B, about 645,000 records at 128 MiB (`resources.rs`, `instance_capacity`) | One draw per (mesh, pipeline, texture set) with `first_instance`/`instance_index` (`surface.wgsl`, `spark_vs`); a frame that needs more fails explicitly with `SPK-1502` (registration pending) and the binding and record counts, as `check_instance_budget` builds the message. |
+| Sun cascades | 4 (`MAX_CASCADES`, `uniforms.rs`) | A fixed array in the frame block; more cascades need a uniform and shader change. |
+| VRAM per post link | one `Rgba16Float` pool target, about 16 MB at 1080p (`post.rs`, `Plan::build`) | Every chain link but the last holds a full-resolution target from the pool; a bloom link adds two half-resolution targets and SSAO runs at half resolution. Eleven built-ins still hold roughly 180 MB of intermediates, with no aliasing of chain slots. |
+| Requested features | `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`, `TEXTURE_COMPRESSION_BC`, `TIMESTAMP_QUERY`, `TIMESTAMP_QUERY_INSIDE_ENCODERS`, `INDIRECT_FIRST_INSTANCE`, `MULTIVIEW`, `PIPELINE_CACHE` (`limits.rs`, `base_features`/`desktop_features`) | Intersected with what the adapter offers, so a missing flag turns its path off instead of failing device creation; the base frame needs none of them. |
 
 ## Recommended sequence (highest impact first)
 
-1. **Widen the device profile (RD-02).** Raise uniform and storage binding sizes on native, keep the WebGL2 profile
-   for GL, and add the feature requests needed by later steps. This is low risk and lifts the 16 KiB ceiling that
-   makes RD-01, RD-03 and RD-04 expensive to solve.
-2. **Replace the 64-object window with an instance buffer and indirect draws (RD-01, RD-05).** One indexed call per
-   mesh/pipeline state, first-instance based. This is the single largest draw-call and CPU-cost win, and it is the
-   prerequisite for the ROADMAP target of under 100 draw calls for 5k objects.
-3. **Split the frame block and cluster the lights (RD-03, RD-04, RD-16).** Move lights and shadow matrices to storage,
-   add the cluster grid and light-index list, raise the visible-light ceiling toward the 256-light budget, and report
-   dropped lights. Keep the uniform loop as the GL fallback.
+1. **Widen the device profile (RD-02, done).** The desktop request raises the uniform and storage binding sizes to the
+   adapter maxima and asks for the feature flags the later steps need; the granted limits are logged.
+2. **Instance storage and indirect draws (RD-01 done, RD-05 open).** Objects already share one storage instance buffer
+   drawn by `first_instance`; the remaining win is indirect draws plus a consolidated frame-resource bind group, and it
+   is the prerequisite for the ROADMAP target of under 100 draw calls for 5k objects.
+3. **Split the frame block and cluster the lights (RD-04 done, RD-03 and RD-16 open).** Lights and shadow matrices are
+   already in storage; add the cluster grid and light-index list so a hundred lights cost only their cluster's
+   evaluations, and keep the dropped-light counter honest.
 4. **Consolidate shadow rendering (RD-08, RD-09).** One multiview/layered pass for point cubes and one layered pass
    for sun cascades, cascade blending, and bias derived from texel size. This removes up to 48 passes per frame and
    the most visible shadow artifacts in the same change.

@@ -51,7 +51,8 @@ below and run serially with `CARGO_INCREMENTAL=0` and `-j 4`.
 
 Wave 2 is landed. Evidence: RD-01/03/04/05 `206cf4e` (5000 identical objects = 1 draw call, 256 lights in a
 storage buffer with `lights_dropped`); SYS-04/10 `ff609d7`; `spark logs`/`schema`/`state-diff`/`profile` and
-per-system frame timing `6b5824c`; API page split `4bbfeb8`; starter test rename `01660b3`.
+per-system frame timing `6b5824c`; `spark map` and MCP `spark_map` `eb2ffd8`; API page split `4bbfeb8`; starter test
+rename `01660b3`.
 
 **Phase 3 — Wave 3: the technology jump.** Six departments run in parallel on disjoint files: one clock and one
 shutdown path (RT-01/02/11/18, RT-09/10/20), PBR + IBL (RD-10), the post chain GTAO/Bloom/Velocity-TAA/ACES
@@ -126,13 +127,17 @@ Ordered by leverage. A worker takes the first item whose state is `ready`.
 | Q24 | W7-AGENT | AI playtest of the 20-task benchmark on the current binary | running | qa-agent |
 | Q25 | W4-PBR | Metallic-roughness BRDF and IBL from the scene sky (RD-10) | running | eng-render |
 | Q26 | W4-POST | GTAO, bloom, velocity-TAA, ACES tone mapping as ordered passes (RD-20..RD-23) | running | eng-render |
-| Q27 | W2-MAP | Semantic scene map JSON + MCP `spark_map` (Q6) | running | eng-ai-mcp |
+| Q27 | W2-MAP | Semantic scene map JSON + MCP `spark_map` (Q6) | done (`eb2ffd8`) | eng-ai-mcp |
 | Q28 | W1-REPO | One owner per proof; dead tools removed; CI triggers cleaned (Q1) | running | eng-docs-clean |
 | Q29 | W4-CULL | Hi-Z occlusion culling and a depth prepass (RD-06) | ready | eng-render |
 | Q30 | W4-DEBUG | Debug views: overdraw, normals, light complexity, culling (W4-DEBUG) | ready | eng-render |
 | Q31 | W4-TEX | BC5/BC7 compressed textures through the importer (RD-29) | ready | eng-render |
 | Q32 | W4-PASS | Declarative pass graph that orders everything above (Q8) | ready | eng-render |
 | Q33 | W5-SCENE | `SYS-06` additive load skips the ignored environment; `on_destroy` failures surface (Q18) | ready | eng-systems |
+
+Q2 (W2-CODES) stays `ready`: `SPK-1403` closes the `spark map` gap and the drift test covers `map_cmd.rs` now, but a
+generic CLI failure still carries its code only inside the message text (`crates/spark-cli/src/util.rs:40-42` builds
+`{"error": "<string>"}` with no structured `code` field), so "every public error has a code" is not true yet.
 
 ## Build queue
 

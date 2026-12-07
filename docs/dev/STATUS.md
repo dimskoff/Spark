@@ -16,14 +16,15 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   Some systems are driven by Luau. Editor authoring and serialization vary by component.
 - **Rendering.** Instanced storage draws (5000 objects of one mesh = 1 draw call, measured p50 3.65 ms at
   1080p), up to 256 point/spot lights in a storage buffer with an honest `lights_dropped` counter, GPU skinning
-  with one palette per drawn instance, and a GPU limit profile chosen from the adapter. PBR/IBL, the modern post
-  chain and occlusion culling are in progress.
+  with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Cascaded sun shadows,
+  PBR/IBL and the full 11-effect post chain ship; frustum culling and LOD selection ship; occlusion culling is absent.
 - **Agent workflow.** Templates ship version-matched docs, now split into 16 routed pages under `docs/api/`
   with `llms.txt` pointing at the right one. The CLI and MCP expose API lookup, checks, scenarios, inspection,
   screenshots, diagnosis, game export, and the newer `spark logs`, `spark schema` (the machine-readable component,
-  event and global contract), `spark state-diff` (what changed between two runs) and `spark profile` (per-system CPU
-  frame time). `spark check` says why a run stopped, and MCP serializes writers per game folder. `spark diagnose`
-  explains why an object is invisible, still or detached with stable `SPK-` codes and a fix. Static typing requires
+  event and global contract), `spark state-diff` (what changed between two runs), `spark map` (the scene grouped by
+  role, one bounded JSON an agent plans against) and `spark profile` (per-system CPU frame time). `spark check`
+  says why a run stopped, and MCP serializes writers per game folder. `spark diagnose` explains why an object is
+  invisible, still or detached with stable `SPK-` codes and a fix. Static typing requires
   luau-lsp when requested, reports the analyzer that ran and ships pinned definitions. The generated spawn, body,
   collider and light spec tables are checked against the script parsers, so every documented key must reach a typed
   converter. The [agent benchmark](AGENT_BENCHMARK.md) ran its first four tasks: 50% on the first attempt, 100% after

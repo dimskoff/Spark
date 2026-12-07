@@ -39,6 +39,7 @@ Source line counts are deliberately not recorded here because they become stale 
 
 Rules: `spark-core` knows no GPU, window or sound device; those plug in through `PhysicsBackend` and `AudioBackend` or read the world (renderer).
 The core and backend crates do not depend on Luau; spark-script is the scripting integration. Everything a game reads goes through `spark_core::vfs` (path jail, packed games).
+1.0 targets desktop GPUs only: there is no web or WebGL2 target, and a device that cannot grant the 3D pass its storage buffers is refused at init instead of falling back ([ADR 0011](adr/0011-desktop-only-render-target.md)).
 
 ## A frame
 
@@ -64,6 +65,14 @@ ObjectId is a scene-local transient handle (index plus generation). Reset keeps 
 document identity. Neither numeric ObjectId bits nor a handle from a different World is a portable reference.
 A subsystem holding a handle across destruction must validate it. Persistent references should resolve NodeId anew.
 Asset indices have different lifetime rules and need a separate stable identity/import design.
+
+A replay file (`spark replay`) records a headless run and reproduces it byte for byte: seed, viewport, frame count, the
+fixed step (always passed to the child explicitly), the game folder and every input event in frame order, plus the state
+and image hash the run produced. Its `state_hash` is the SHA-256 of a canonical projection of the `spark inspect
+--json` scene: floats quantized to 4 decimals with `-0` folded to `0`, objects and UI widgets sorted by their canonical
+line, and the runtime handles (`id`, `parent`, `mesh`), `time.fps` and the collision event tail left out. Nothing else
+feeds it, so two machines that agree on the dump agree on the hash; the recorded input script is the only input, so
+neither ambient devices nor the wall clock can change the run.
 
 Before introducing a parallel scheduler or more components, define ownership, mutation phase, serialization and
 cleanup for each component. The editor, MCP, scene loader and runtime must agree about component values and units.
@@ -107,7 +116,7 @@ needs: the registry attribute, an accessor, the hand-written lists, two snapshot
 4. **`World` is a bag of public fields.** Systems (animation, particles, nav, audio) keep side tables by `ObjectId` and clean up by scanning.
 5. **Asset representation is split between stable registry IDs and runtime handles.** Import caching and asynchronous preparation exist, but unloading, compressed target formats and GUID-addressed runtime loading are not complete.
 6. **Importers live in the core** (`fbx.rs`, `model.rs`).
-7. **The renderer has no pass graph**: each effect is wired by hand into `scene.rs` / `post.rs`; 64 objects per uniform window and an incomplete vertex format. GPU skinning has an implementation path, and the large-world roadmap calls for profiling it under load.
+7. **The renderer has no pass graph**: each effect is wired by hand into `scene.rs` / `post.rs`; the vertex format is incomplete, and there is no clustered lighting or occlusion culling. GPU skinning has an implementation path, and the large-world roadmap calls for profiling it under load.
 8. **Errors inside the engine are strings**; codes (`SPK-`) are found by matching the text.
 9. **Several editor and core modules own too many responsibilities.** Split them only along measured ownership seams; do not perform a wholesale rewrite.
 
