@@ -12,7 +12,7 @@ use crate::util::*;
 
 const ADD_USAGE: &str = "usage: spark add <name> (--path DIR | --git URL [--rev REV]) [--game DIR] [--json]";
 const REMOVE_USAGE: &str = "usage: spark remove <name> [--game DIR] [--json]";
-const INSTALL_USAGE: &str = "usage: spark install [--locked] [--game DIR] [--json]";
+const INSTALL_USAGE: &str = "usage: spark install [--locked | --recover] [--game DIR] [--json]";
 const LIST_USAGE: &str = "usage: spark packages [--game DIR] [--json]";
 
 fn usage(command: &str, json: bool, text: &str, usage: &str) -> i32 {
@@ -123,12 +123,31 @@ pub fn install(mut args: Vec<String>) -> i32 {
     }
     let json = take_flag(&mut args, "--json");
     let strict = take_flag(&mut args, "--locked");
+    let recover = take_flag(&mut args, "--recover");
+    if strict && recover {
+        return usage("install", json, "--locked and --recover cannot be combined", INSTALL_USAGE);
+    }
     let game = match game_folder(&mut args)
         .and_then(|g| if args.is_empty() { Ok(g) } else { Err(format!("unexpected argument '{}'", args[0])) })
     {
         Ok(g) => g,
         Err(e) => return usage("install", json, &e, INSTALL_USAGE),
     };
+    if recover {
+        return match packages::recover(&game) {
+            Ok(recovered) => {
+                if json {
+                    print_json(&json!({ "command": "install", "ok": true, "recovered": recovered }));
+                } else if recovered {
+                    println!("spark install: package recovery complete (no sources refreshed)");
+                } else {
+                    println!("spark install: no unfinished package transaction");
+                }
+                EXIT_OK
+            }
+            Err(e) => failed("install", json, &e),
+        };
+    }
     let result = if strict { packages::install_locked(&game) } else { packages::install(&game) };
     match result {
         Ok(locked) => {
@@ -159,10 +178,11 @@ pub fn list(mut args: Vec<String>) -> i32 {
         Ok(g) => g,
         Err(e) => return usage("packages", json, &e, LIST_USAGE),
     };
-    let (health, lock) = match packages::health(&game).and_then(|h| packages::read_lock(&game).map(|l| (h, l))) {
-        Ok(v) => v,
+    let installed = match packages::read_access(&game).and_then(|access| access.installed()) {
+        Ok(installed) => installed,
         Err(e) => return failed("packages", json, &e),
     };
+    let (health, lock) = (installed.states, installed.locks);
     let bad = health.values().any(|h| *h != Health::Ok);
     let state = |h: &Health| match h {
         Health::Ok => "ok",
@@ -187,8 +207,17 @@ pub fn list(mut args: Vec<String>) -> i32 {
             println!("{name} {version}: {}", state(h));
         }
         if bad {
-            eprintln!("spark packages: run `spark install` to vendor the declared packages again");
+            eprintln!("spark packages: restore the committed files or run `spark install` to refresh the lock and packages");
         }
     }
     if bad { EXIT_FAILED } else { EXIT_OK }
+}
+
+pub(crate) fn installed_problem(name: &str, state: &Health) -> Option<String> {
+    let why = match state {
+        Health::Ok | Health::Unused => return None,
+        Health::Missing => "is declared but not installed or not locked".to_string(),
+        Health::Changed => format!("its declared source or files in packages/{name}/ differ from spark.lock"),
+    };
+    Some(format!("package '{name}': {why}; restore spark.lock and packages/ from the same commit, or run `spark install` to refresh them"))
 }

@@ -36,9 +36,9 @@ folder stays self-contained: `spark run`, `spark build`, the editor and the web 
 agent sees the package code next to the game code. `packages/` is committed with the game.
 
 **`spark.lock`** records, per package: source, the resolved git commit (for `git`), version and a SHA-256 of the
-vendored files (paths and contents, sorted, `/` separators, so the same on every system). `spark check` recomputes the
-hashes: a package that was edited by hand, or is missing, is an error (`SPK-1300`) with the fix (`spark install`, or
-`spark add` again to accept the change).
+vendored files (paths and exact contents, sorted, `/` separators). `spark check` and `spark build` recompute the hashes:
+a missing or changed declared package is an error. Use the lock and packages from the same commit for an offline build.
+New game templates use Git attributes to keep line-ending conversion from changing vendored bytes or `spark.lock`.
 
 **`require("@pkg/<name>")`** loads `packages/<name>/init.luau`; `require("@pkg/<name>/sub")` loads a file inside it.
 Inside a package `./` and `../` work, but cannot leave the package folder; `@game/` is refused inside a package (a
@@ -48,9 +48,15 @@ package does not know the game that uses it). Assets of a package are loaded wit
 Path sources are mutable: install refreshes their bytes and lock hashes. Git sources use the locked commit.
 Use `spark install --locked` to require the exact dependency set, sources, commits, versions and content hashes.
 Package mutations stage changes and record a recovery journal before replacing files. An OS lock serializes current
-versions of the package commands and is released on process termination. The next operation recovers an interrupted
-journal. Legacy markers without a protocol version need manual verification before removal. Power-loss durability
-is not yet verified. Generated projects ignore the guard, marker and transaction directories in Git.
+versions of the package commands and is released on process termination. `spark install --recover` resolves an
+interrupted journal without touching the sources. Normal mutations recover first and then proceed. Check, test, list
+and build refuse unfinished journals and use shared access to the same guard during their reads. On a fresh checkout,
+readers do not create the guard; if the first writer creates it during a read, the reader refuses success. A game
+started from a project holds shared access for its whole run when the guard exists (every project that has installed a
+package has one), so a cooperating writer cannot replace packages under it. A fresh checkout has no guard until the
+first writer creates it; readers that start afterwards hold shared access. Packed games do not use the guard. This coordinates current Spark
+commands, not arbitrary filesystem edits. Legacy markers without a protocol version need manual verification before
+removal. Power-loss durability is not yet verified. Generated projects ignore the guard, markers and journal directories.
 
 **No dependencies of dependencies** in this version: a package that needs another one says so in its README and the game
 adds both. Version ranges, a registry and transitive resolution are later work with their own ADR; the lock format has a
@@ -64,6 +70,7 @@ adds both. Version ranges, a registry and transitive resolution are later work w
 | `spark remove <name>` | removes it from all three |
 | `spark install` | vendors every dependency of `game.toml` again (from the lock's commits when there is one) |
 | `spark install --locked` | refuses missing or mismatched lock entries and source content before changing installed packages |
+| `spark install --recover` | resolves a pending transaction without needing the package sources; JSON reports `recovered` |
 | `spark packages [--json]` | lists the packages and whether their files match the lock |
 
 `git` sources run the `git` program (clone, checkout of the exact commit); the CLI never talks to the network itself.

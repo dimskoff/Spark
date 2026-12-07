@@ -18,6 +18,8 @@ pub const LOCK: &str = "spark.lock";
 /// The manifest of a package.
 pub const PACKAGE_FILE: &str = "package.toml";
 const LOCK_FORMAT: i64 = 1;
+const GUARD_FILE: &str = ".spark-packages.guard";
+const MARKER_FILE: &str = ".spark-packages.lock";
 const PREPARING_MARKER: &str = "spark package transaction v1\n";
 const ACTIVE: &str = ".spark-install-";
 // No live data depends on directories with this prefix. It is safe to resume deleting them after a crash.
@@ -174,9 +176,13 @@ fn package_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 
 /// SHA-256 over the sorted `(path, length, contents)` of the files of `dir`: the same on every system.
 pub fn tree_hash(dir: &Path) -> Result<String, String> {
+    files_hash(&package_files(dir)?)
+}
+
+fn files_hash(files: &[(String, PathBuf)]) -> Result<String, String> {
     let mut h = crate::sha256::Sha256::new();
-    for (rel, path) in package_files(dir)? {
-        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    for (rel, path) in files {
+        let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         h.update(rel.as_bytes());
         h.update(&[0]);
         h.update(&(data.len() as u64).to_le_bytes());
@@ -275,6 +281,7 @@ fn unique() -> u64 {
 struct InstallGuard {
     path: PathBuf,
     _lock: std::fs::File,
+    recovered: bool,
 }
 
 /// A pre-protocol marker only has a PID and is not protected by our OS lock.
@@ -296,7 +303,7 @@ fn legacy_process_gone(_pid: u32) -> bool {
 
 impl InstallGuard {
     fn acquire(game: &Path) -> Result<Self, String> {
-        let guard_path = game.join(".spark-packages.guard");
+        let guard_path = game.join(GUARD_FILE);
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -305,7 +312,7 @@ impl InstallGuard {
             .open(&guard_path)
             .map_err(|e| format!("{}: {e}", guard_path.display()))?;
         lock.try_lock().map_err(|e| format!("{}: {e}; another package operation may be running", guard_path.display()))?;
-        let path = game.join(".spark-packages.lock");
+        let path = game.join(MARKER_FILE);
         match std::fs::read_to_string(&path) {
             Ok(marker) if stale_marker(&marker) => {
                 std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -330,7 +337,7 @@ impl InstallGuard {
         let result = write_synced(&temporary, marker.as_bytes()).and_then(|()| publish_marker(&temporary, &path));
         let _ = std::fs::remove_file(&temporary);
         result.map_err(|e| format!("{}: {e}; another package operation may be running", path.display()))?;
-        let guard = Self { path, _lock: lock };
+        let mut guard = Self { path, _lock: lock, recovered: false };
         // A previous rollback may have left the original packages in its backup directory.
         // Do not allow another operation to overwrite the remaining recovery evidence.
         let entries = std::fs::read_dir(game).map_err(|e| format!("{}: {e}", game.display()))?;
@@ -362,6 +369,7 @@ impl InstallGuard {
                         stage.display()
                     ));
                 }
+                guard.recovered = true;
             }
         }
         Ok(guard)
@@ -390,6 +398,11 @@ impl Drop for InstallGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// Finish recovery without resolving, copying or refreshing any package source.
+pub fn recover(game: &Path) -> Result<bool, String> {
+    Ok(InstallGuard::acquire(game)?.recovered)
 }
 
 /// Vendors one dependency into `game/packages/<name>/` and returns its lock entry. `pinned`: the commit of the lock,
@@ -598,11 +611,73 @@ fn source_key(source: &Source) -> String {
     }
 }
 
-/// Every package the game declares, locks or has in `packages/`, with its state.
+/// A read of the committed package set. No files are created by readers, including in a fresh checkout.
+pub struct ReadAccess<'a> {
+    game: &'a Path,
+    guard: Option<std::fs::File>,
+}
+
+pub struct InstalledPackages {
+    pub states: BTreeMap<String, Health>,
+    pub locks: Vec<Locked>,
+    /// Files that must be included when exporting the declared, verified packages.
+    pub required_files: Vec<PathBuf>,
+}
+
+/// Read the package set without racing a cooperating package writer or accepting an unfinished journal.
+pub fn read_access(game: &Path) -> Result<ReadAccess<'_>, String> {
+    let path = game.join(GUARD_FILE);
+    let guard = match std::fs::File::open(&path) {
+        Ok(file) => {
+            file.try_lock_shared().map_err(|e| format!("{}: {e}; another package operation may be running", path.display()))?;
+            Some(file)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let access = ReadAccess { game, guard };
+    access.verify()?;
+    Ok(access)
+}
+
+impl ReadAccess<'_> {
+    /// Call after using project files and before reporting success or publishing a build.
+    pub fn verify(&self) -> Result<(), String> {
+        let entries = std::fs::read_dir(self.game).map_err(|e| format!("{}: {e}", self.game.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{}: {e}", self.game.display()))?;
+            if entry.file_name().to_string_lossy().starts_with(ACTIVE) {
+                return Err(format!("unfinished package transaction at {}; run `spark install --recover`", entry.path().display()));
+            }
+        }
+        if present(&self.game.join(MARKER_FILE))? {
+            return Err("unfinished package operation; wait for the writer to exit, then run `spark install --recover`".into());
+        }
+        // A writer always creates this persistent guard before changing files. A fresh checkout can
+        // be read without creating the guard, but if one appeared during the read, retry under it.
+        if self.guard.is_none() && present(&self.game.join(GUARD_FILE))? {
+            return Err("a package operation started while reading the project; retry".into());
+        }
+        Ok(())
+    }
+
+    /// Every package the game declares, locks or has in `packages/`, with its state.
+    pub fn installed(&self) -> Result<InstalledPackages, String> {
+        let installed = installed_packages(self.game)?;
+        self.verify()?;
+        Ok(installed)
+    }
+}
+
 pub fn health(game: &Path) -> Result<BTreeMap<String, Health>, String> {
+    Ok(read_access(game)?.installed()?.states)
+}
+
+fn installed_packages(game: &Path) -> Result<InstalledPackages, String> {
     let declared = declared(game)?;
     let lock = read_lock(game)?;
     let mut out = BTreeMap::new();
+    let mut required_files = Vec::new();
     for d in &declared {
         let state = match lock.iter().find(|l| l.name == d.name) {
             None => Health::Missing,
@@ -610,10 +685,16 @@ pub fn health(game: &Path) -> Result<BTreeMap<String, Health>, String> {
                 let dir = game.join(DIR).join(&d.name);
                 if !dir.join(PACKAGE_FILE).is_file() {
                     Health::Missing
-                } else if l.source != source_key(&d.source) || tree_hash(&dir)? != l.hash {
+                } else if l.source != source_key(&d.source) {
                     Health::Changed
                 } else {
-                    Health::Ok
+                    let files = package_files(&dir)?;
+                    if files_hash(&files)? == l.hash {
+                        required_files.extend(files.into_iter().map(|(rel, _)| Path::new(DIR).join(&d.name).join(rel)));
+                        Health::Ok
+                    } else {
+                        Health::Changed
+                    }
                 }
             }
         };
@@ -637,7 +718,10 @@ pub fn health(game: &Path) -> Result<BTreeMap<String, Health>, String> {
     for name in lock.iter().map(|l| l.name.clone()).chain(vendored.into_iter().filter(|n| !n.starts_with('.'))) {
         out.entry(name).or_insert(Health::Unused);
     }
-    Ok(out)
+    if !required_files.is_empty() {
+        required_files.extend([PathBuf::from(crate::manifest::FILE), PathBuf::from(LOCK)]);
+    }
+    Ok(InstalledPackages { states: out, locks: lock, required_files })
 }
 
 /// Rewrites the `[dependencies]` table of `game.toml` (other keys, comments and their order stay as they are).
@@ -1048,10 +1132,16 @@ mod tests {
     #[test]
     fn concurrent_package_mutators_are_refused() {
         let root = temp("lock-operation");
+        let fresh_reader = read_access(&root).unwrap();
         let guard = InstallGuard::acquire(&root).unwrap();
+        assert!(fresh_reader.verify().is_err(), "the first writer invalidates a read without a guard");
+        assert!(read_access(&root).is_err());
         assert!(install(&root).unwrap_err().contains("another package operation"));
         assert!(InstallGuard::acquire(&root).is_err());
         drop(guard);
+        let reader = read_access(&root).unwrap();
+        assert!(install(&root).unwrap_err().contains("another package operation"));
+        drop(reader);
         assert!(InstallGuard::acquire(&root).is_ok());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1141,34 +1231,26 @@ replace = true
             let root = PathBuf::from(directory);
             let _guard = InstallGuard::acquire(&root).unwrap();
             let stage = create_stage(&root).unwrap();
-            std::fs::create_dir_all(stage.join("backup/packages")).unwrap();
-            std::fs::create_dir_all(stage.join("incoming/packages")).unwrap();
-            std::fs::copy(root.join(LOCK), stage.join("original-lock")).unwrap();
-            std::fs::write(
-                stage.join("transaction.toml"),
-                r#"format = 1
-lock_existed = true
-[[change]]
-path = "packages/kit"
-original = true
-replace = true
-"#,
-            )
+            let dep = Dependency { name: "kit".into(), source: Source::Path("kit-source".into()) };
+            let installed = install_into(&root, &stage.join("incoming/packages"), &dep, None).unwrap();
+            // Pause the real commit after the new lock is published, before the committed marker.
+            commit_changes(&root, &stage, [(Path::new("packages/kit"), true)], || {
+                write_lock(&root, &[installed])?;
+                std::fs::write(root.join("ready"), "").map_err(|e| e.to_string())?;
+                loop {
+                    std::thread::park();
+                }
+            })
             .unwrap();
-            let stage = publish_stage(&root, &stage).unwrap();
-            std::fs::rename(root.join("packages/kit"), stage.join("backup/packages/kit")).unwrap();
-            std::fs::create_dir(root.join("packages/kit")).unwrap();
-            std::fs::write(root.join("packages/kit/init.luau"), "interrupted").unwrap();
-            std::fs::write(root.join("ready"), "").unwrap();
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(60));
-            }
+            unreachable!("the parent kills the process before commit");
         }
         let root = temp("kill-recovery");
         game(&root);
-        std::fs::create_dir_all(root.join("packages/kit")).unwrap();
-        std::fs::write(root.join("packages/kit/init.luau"), "original").unwrap();
-        std::fs::write(root.join(LOCK), "original lock").unwrap();
+        let source = root.join("kit-source");
+        package(&source, "kit", "1.0.0", "return 1\n");
+        add(&root, "kit", Source::Path("kit-source".into())).unwrap();
+        let old_lock = std::fs::read(root.join(LOCK)).unwrap();
+        package(&source, "kit", "2.0.0", "return 2\n");
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "packages::tests::killed_package_process_releases_lock_and_recovers"])
             .env(CHILD, &root)
@@ -1182,10 +1264,15 @@ replace = true
         let _ = child.kill();
         let _ = child.wait();
         assert!(ready, "child did not reach the interrupted transaction");
-        let guard = InstallGuard::acquire(&root).unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("packages/kit/init.luau")).unwrap(), "original");
-        assert_eq!(std::fs::read_to_string(root.join(LOCK)).unwrap(), "original lock");
-        drop(guard);
+        assert_eq!(std::fs::read(root.join("packages/kit/init.luau")).unwrap(), b"return 2\n");
+        assert_ne!(std::fs::read(root.join(LOCK)).unwrap(), old_lock);
+        assert!(health(&root).unwrap_err().contains("spark install --recover"));
+        std::fs::rename(&source, root.join("offline-source")).unwrap();
+        assert!(recover(&root).unwrap());
+        assert_eq!(std::fs::read(root.join("packages/kit/init.luau")).unwrap(), b"return 1\n");
+        assert_eq!(std::fs::read(root.join(LOCK)).unwrap(), old_lock);
+        assert_eq!(health(&root).unwrap()["kit"], Health::Ok);
+        assert!(!recover(&root).unwrap());
         let _ = std::fs::remove_dir_all(&root);
     }
 

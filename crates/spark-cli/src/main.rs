@@ -74,9 +74,8 @@ const USAGE: &str = "Usage:
   spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
   spark add <name> --path DIR | --git URL add a package (shared Luau code) to packages/; require(\"@pkg/<name>\")
   spark remove <name>                     remove a package
-  spark install [--locked]                vendor the packages of game.toml again (git ones at the commit of spark.lock)
+  spark install [--locked | --recover]    vendor the packages of game.toml, or recover without refreshing any source
   spark packages [--json]                 list the packages and whether they match spark.lock
-                [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark mcp                               Model Context Protocol server on stdio (for AI agents)
   spark licenses                          print the third-party license notices (also shipped as THIRD_PARTY_LICENSES.txt with every build)
   spark update [version]                  self-update is disabled in this preview; install releases manually
@@ -233,6 +232,13 @@ fn run_packed(pack: engine::vfs::Pack) {
 }
 
 fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
+    let package_access = match (!packed).then(|| spark_project::packages::read_access(&dir)).transpose() {
+        Ok(access) => access,
+        Err(e) => {
+            eprintln!("spark: {e}");
+            std::process::exit(util::EXIT_FAILED);
+        }
+    };
     let manifest = match Manifest::load(&dir) {
         Ok(m) => m,
         Err(e) => {
@@ -240,6 +246,12 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
             std::process::exit(2);
         }
     };
+    if let Some(access) = package_access
+        && let Err(e) = access.verify()
+    {
+        eprintln!("spark: {e}");
+        std::process::exit(util::EXIT_FAILED);
+    }
     if !packed && let Some(w) = manifest.version_warning(engine::VERSION) {
         eprintln!("spark: warning: {w}");
     }

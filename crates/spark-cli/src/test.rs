@@ -234,10 +234,10 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
     let started = Instant::now();
     let error_log = dir.join("error.log");
     let had_error_log = error_log.exists();
-    let fail = |message: String| TestResult {
+    let fail = |code, message: String| TestResult {
         name: name.clone(),
         ok: false,
-        error: Some(Problem { node: None, file: name.clone(), line: None, code: "SPK-1000", message }),
+        error: Some(Problem { node: None, file: name.clone(), line: None, code, message }),
         step: None,
         diffs: Vec::new(),
         written: Vec::new(),
@@ -245,9 +245,13 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
         game_seconds: 0.0,
         real_seconds: 0.0,
     };
+    let package_access = match spark_project::packages::read_access(dir) {
+        Ok(access) => access,
+        Err(e) => return fail("SPK-1300", e),
+    };
     let count = match players(file) {
         Ok(n) => n,
-        Err(e) => return fail(e),
+        Err(e) => return fail("SPK-1000", e),
     };
     // Several players: one game per player, all on one in-process network, stepped together frame by frame.
     let lab = engine::script::NetLab::new(engine::script::LinkConditioner::default());
@@ -373,6 +377,9 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
             });
             return r;
         }
+    }
+    if let Err(e) = package_access.verify() {
+        return fail("SPK-1300", e);
     }
     // Snapshots; with several players each has its own: `p2.after_join`.
     for (i, (game, _)) in runs.iter().enumerate() {
@@ -505,9 +512,10 @@ fn to_json(results: &[TestResult]) -> String {
         .map(|r| {
             let error = r.error.as_ref().map_or("null".into(), |e| {
                 format!(
-                    "{{\"file\":{},\"line\":{},\"message\":{},\"node\":{}}}",
+                    "{{\"file\":{},\"line\":{},\"code\":{},\"message\":{},\"node\":{}}}",
                     js(&e.file),
                     e.line.map_or("null".into(), |l| l.to_string()),
+                    js(e.code),
                     js(&e.message),
                     e.node.as_deref().map_or("null".into(), js)
                 )

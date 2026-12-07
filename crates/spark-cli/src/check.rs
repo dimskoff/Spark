@@ -203,6 +203,13 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
         report.errors.push(problem("main.luau", None, &msg));
         return report;
     }
+    let package_access = match spark_project::packages::read_access(&dir) {
+        Ok(access) => access,
+        Err(e) => {
+            package_error(&mut report, "game.toml".into(), e);
+            return report;
+        }
+    };
     let main = dir.join(main.file_name().unwrap_or_default());
     let mut asset_memory_limit = None;
     match Manifest::load(&dir) {
@@ -251,7 +258,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     check_assets(&dir, &mut report);
     check_references(&dir, &mut report);
     check_scenes(&dir, &mut report);
-    check_packages(&dir, &mut report);
+    check_packages(&package_access, &mut report);
     if !report.ok() {
         // Running would only repeat the static errors.
         return report;
@@ -281,6 +288,11 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     }
     if !had_error_log {
         let _ = std::fs::remove_file(&error_log);
+    }
+    if report.ok()
+        && let Err(e) = package_access.verify()
+    {
+        package_error(&mut report, "game.toml".into(), e);
     }
     report
 }
@@ -354,29 +366,26 @@ fn check_assets(dir: &Path, report: &mut Report) {
 }
 
 /// Packages (ADR 0007): every declared one is vendored and its files match `spark.lock` (`SPK-1300`).
-fn check_packages(dir: &Path, report: &mut Report) {
-    use spark_project::packages::{Health, health};
-    let states = match health(dir) {
-        Ok(s) => s,
+fn check_packages(access: &spark_project::packages::ReadAccess<'_>, report: &mut Report) {
+    use spark_project::packages::Health;
+    let installed = match access.installed() {
+        Ok(installed) => installed,
         Err(e) => {
-            report.errors.push(Problem { file: "game.toml".into(), line: None, code: "SPK-1300", message: e, node: None });
+            package_error(report, "game.toml".into(), e);
             return;
         }
     };
-    for (name, state) in states {
-        let message = match state {
-            Health::Ok => continue,
-            Health::Missing => format!("package \"{name}\" is declared but not installed (run `spark install`)"),
-            Health::Changed => format!(
-                "package \"{name}\": its declared source or files in packages/{name}/ differ from spark.lock (run `spark install` to restore it, or `spark add` it again to accept the change)"
-            ),
-            Health::Unused => {
-                report.notes.push(format!("packages/{name} is not declared in game.toml (`spark install` removes it)"));
-                continue;
-            }
-        };
-        report.errors.push(Problem { file: format!("packages/{name}"), line: None, code: "SPK-1300", message, node: None });
+    for (name, state) in installed.states {
+        if let Some(message) = crate::packages::installed_problem(&name, &state) {
+            package_error(report, format!("packages/{name}"), message);
+        } else if state == Health::Unused {
+            report.notes.push(format!("packages/{name} is not declared in game.toml (`spark install` removes it)"));
+        }
     }
+}
+
+fn package_error(report: &mut Report, file: String, message: String) {
+    report.errors.push(Problem { file, line: None, code: "SPK-1300", message, node: None });
 }
 
 /// Every `.scene` / `.prefab` of the game, loaded or not: it parses, its prefabs, models and scripts exist and it can be

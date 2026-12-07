@@ -414,6 +414,10 @@ def verify(args):
         gate.check("installed CLI launch", lambda: run(spark, "--version", cwd=work, env=isolated, timeout=30), needs=installed)
         gate.check("preview self-update refusal", lambda: check_preview_update(spark, work, isolated, archive), needs=installed)
         gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate), needs=installed)
+        gate.check("locked package checkout and recovery",
+                   lambda: run(sys.executable, "-B", TOOLS / "e2e/packages.py", spark,
+                               shutil.which("git") or "git", work, cwd=work, env=isolated, timeout=150, capture=True),
+                   needs=installed and gpu)
         gate.check("required GPU renderer tests", lambda: test_gpu(cargo, args.jobs, env), needs=gpu)
         scene = check_templates(spark, work, isolated, gate, installed)
         check_examples(spark, work, isolated, gate, installed, gpu)

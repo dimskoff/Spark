@@ -15,6 +15,9 @@ read the entries below for your old version and the new one, fix the code, then 
   manually after checking its checksum. The checksum does not authenticate the publisher.
 
 ### Correctness
+- Package recovery can run on its own (`spark install --recover`), even when the source is offline. Builds refuse
+  unfinished package transactions or declared packages that do not match `spark.lock`. New projects preserve exact
+  package and lock bytes in Git checkouts.
 - Scene and prefab saves compare and replace under the same lock. File-based MCP exposes a revision for stale-edit
   checks, and the editor keeps a rejected visual or text edit as a recovery draft without overwriting the other save.
 - The model preview can scrub an animation to a chosen time and pauses while it is being scrubbed.

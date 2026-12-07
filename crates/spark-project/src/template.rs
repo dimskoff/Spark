@@ -143,7 +143,8 @@ test.expect(camera.position.x > start_x + 3, "the camera should follow the playe
 /// Claude Code reads CLAUDE.md; the rules live in AGENTS.md.
 const CLAUDE: &str = "# CLAUDE.md\n\nRead AGENTS.md for the game workflow.\n";
 
-const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-install-*/\n.spark-write.guard\n.spark-write-*.tmp\n";
+const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-packages.marker-tmp\n.spark-install-*/\n.spark-package-scratch-*/\n.spark-write.guard\n.spark-write-*.tmp\n";
+const GITATTRIBUTES: &str = "# Spark's package lock records exact bytes.\n/packages/** -text\n/spark.lock -text\n";
 
 const AGENTS: &str = r#"# Working on this Spark game
 
@@ -438,7 +439,7 @@ pub fn write_template(dir: &Path, title: &str) -> Result<(), String> {
 pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<(), String> {
     let t = title.replace('"', "'");
     let toml = TOML.replace("{TITLE}", &t).replace("{SPARK}", &engine_minor());
-    let files: Vec<(&str, String)> = match kind {
+    let mut files: Vec<(&str, String)> = match kind {
         Template::D3 => vec![
             ("main.luau", MAIN.replace("{TITLE}", &t)),
             ("game.toml", toml),
@@ -446,22 +447,15 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
             ("src/player.luau", PLAYER.into()),
             ("src/hud.luau", HUD.into()),
             ("tests/smoke.luau", TEST_3D.into()),
-            (".gitignore", GITIGNORE.into()),
         ],
-        Template::D2 => vec![
-            ("main.luau", MAIN_2D.replace("{TITLE}", &t)),
-            ("game.toml", toml),
-            ("tests/smoke.luau", TEST_2D.into()),
-            (".gitignore", GITIGNORE.into()),
-        ],
-        Template::Empty => vec![("main.luau", MAIN_EMPTY.replace("{TITLE}", &t)), ("game.toml", toml), (".gitignore", GITIGNORE.into())],
+        Template::D2 => vec![("main.luau", MAIN_2D.replace("{TITLE}", &t)), ("game.toml", toml), ("tests/smoke.luau", TEST_2D.into())],
+        Template::Empty => vec![("main.luau", MAIN_EMPTY.replace("{TITLE}", &t)), ("game.toml", toml)],
         Template::Scene => vec![
             ("main.luau", MAIN_SCENE.replace("{TITLE}", &t)),
             ("game.toml", toml),
             ("scenes/main.scene", MAIN_SCENE_FILE.into()),
             ("src/spinner.luau", SPINNER.into()),
             ("tests/smoke.luau", TEST_SCENE.into()),
-            (".gitignore", GITIGNORE.into()),
         ],
         genre => {
             let genre_files = match genre {
@@ -474,10 +468,10 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
             };
             let mut v: Vec<(&str, String)> = genre_files.into_iter().map(|(p, text)| (p, text.replace("{TITLE}", &t))).collect();
             v.push(("game.toml", toml));
-            v.push((".gitignore", GITIGNORE.into()));
             v
         }
     };
+    files.extend([(".gitignore", GITIGNORE.into()), (".gitattributes", GITATTRIBUTES.into())]);
     for (rel, text) in files {
         let p = dir.join(rel);
         if !p.exists() {

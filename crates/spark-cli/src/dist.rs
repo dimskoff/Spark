@@ -248,12 +248,22 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     if !dir.join("main.luau").is_file() {
         return Err(format!("'{}' has no main.luau", dir.display()));
     }
+    let package_access = spark_project::packages::read_access(&dir)?;
+    let installed = package_access.installed()?;
+    for (name, state) in installed.states {
+        if let Some(problem) = crate::packages::installed_problem(&name, &state) {
+            return Err(problem);
+        }
+    }
     let m = Manifest::load(&dir)?;
     let title = m.title.clone().unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("game".into()));
     let name = file_name(m.build_name.as_deref().unwrap_or(&title));
     let out_root = out.unwrap_or_else(|| PathBuf::from("dist"));
     std::fs::create_dir_all(&out_root).map_err(|e| format!("cannot create '{}': {e}", out_root.display()))?;
     let out_real = out_root.canonicalize().map_err(|e| format!("cannot open '{}': {e}", out_root.display()))?;
+    if !installed.required_files.is_empty() && out_real.starts_with(dir.join(spark_project::packages::DIR)) {
+        return Err("build output cannot go inside locked packages/; choose another folder with --out".into());
+    }
     let exe_name = if cfg!(windows) { format!("{name}.exe") } else { name.clone() };
 
     // Everything this build will put into the output folder.
@@ -311,6 +321,15 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             _ => true,
         }
     });
+    if !installed.required_files.is_empty() {
+        let selected: std::collections::BTreeSet<_> = files.iter().collect();
+        if let Some(required) = installed.required_files.iter().find(|path| !selected.contains(path)) {
+            return Err(format!(
+                "cannot export locked packages: '{}' would not be shipped; adjust `exclude`, the output location or the package source",
+                required.display()
+            ));
+        }
+    }
     for l in &links {
         log.warn(format!("'{}' is a symbolic link; links are not followed and it is NOT in the build", l.display()));
     }
@@ -376,6 +395,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             .map_err(|why| format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"))?;
     }
 
+    package_access.verify()?;
     stage.publish(&out_real, &names)?;
     drop(stage);
     let artifacts: Vec<Artifact> = names

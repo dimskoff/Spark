@@ -17,8 +17,10 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
 - **Agent workflow.** Templates ship version-matched docs. The CLI and MCP expose API lookup,
   checks, scenarios, inspection, screenshots and game export. Static typing requires luau-lsp
   when requested. The independent [agent benchmark](AGENT_BENCHMARK.md) has yet to run.
-- **Packages and multiplayer.** Package mutations use a lock and recovery journal. UDP and
-  loopback support replication and reconnect. Public multiplayer acceptance remains open.
+- **Packages and multiplayer.** Checked-in `spark.lock` and `packages/` support offline run and
+  build; a path dependency can drift and is refreshed deliberately. Package mutations use a lock and
+  recovery journal, and `spark install --recover` finishes an interrupted operation without the
+  source. UDP and loopback support replication and reconnect. Public multiplayer acceptance remains open.
 
 ## Verification
 

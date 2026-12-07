@@ -134,7 +134,7 @@ shared by `main.luau`, required modules and tasks, but a global can shadow a bui
 | `SPK-1102` | unknown API name found statically, also in code no frame reaches: `Namespace.member` or a mistyped `:method()` |
 | `SPK-1103` | a string names an asset file that does not exist (with the file that was probably meant) |
 | `SPK-1200` | a `.scene` / `.prefab` file that cannot be loaded (syntax, a missing prefab, model or script), used by the game or not |
-| `SPK-1300` | a package of `game.toml` that is not installed, or whose files in `packages/` differ from `spark.lock` (`spark install`) |
+| `SPK-1300` | an unfinished package operation (`spark install --recover`), or a declared package that is missing or differs from `spark.lock` |
 
 ## Conventions
 
@@ -225,6 +225,7 @@ same sandbox as the game.
 spark add ui-kit --path ../shared/ui-kit      # or: --git https://host/ui-kit.git [--rev v1.2.0]
 spark install                                  # vendor every package of game.toml again (git: the commit of spark.lock)
 spark install --locked                         # require exact locked sources and hashes; no lock rewrite
+spark install --recover                        # finish an interrupted package transaction without refreshing any source
 spark packages                                 # list them, and whether their files match spark.lock
 spark remove ui-kit
 ```
@@ -241,9 +242,19 @@ local Kit = require("@pkg/ui-kit")              -- packages/ui-kit/init.luau
 local Button = require("@pkg/ui-kit/button")    -- packages/ui-kit/button.luau
 ```
 
-- Packages are copied into `packages/<name>/` of the game and committed with it: running, building and the editor
-  need no network. `spark.lock` pins each one (git commit, SHA-256 of its files); commit it too.
-- `spark check` fails (`SPK-1300`) when a package is missing or was edited after it was locked.
+- Commit `game.toml`, `spark.lock` and `packages/` together. A checkout with those files can run and build offline,
+  without the original package sources. `spark.lock` records a git commit when applicable and SHA-256 of the exact
+  vendored bytes. New templates include `.gitattributes` to preserve those bytes. In an existing Git project, add
+  `/packages/** -text` and `/spark.lock -text` to `.gitattributes` before staging those files, then verify a fresh checkout.
+- A `path` dependency can change independently of the game. `spark install` copies the current source and refreshes
+  the lock; `spark install --locked` refuses a changed or unavailable source. For a committed, offline build, use
+  the checked-in `packages/` instead of reinstalling it.
+- `spark check` (`SPK-1300`) and `spark build` refuse missing or mismatched declared packages. Restore the lock and
+  packages from the same commit, or refresh them deliberately with `spark install`. A build also refuses to ship a
+  partial locked package, for example when `exclude` removes one of its files.
+- If a package operation is interrupted, wait for the process to exit, then run `spark install --recover`. This
+  resolves the journal without fetching or rereading sources. The normal `add`, `remove` and `install` commands
+  also recover first, then carry out the requested change. Readers refuse an unfinished journal.
 - Inside a package `./` and `../` stay in the package and `@game/` is an error (a package does not know its game).
   Its assets are loaded with their game path: `Texture.load("packages/ui-kit/assets/button.png")`.
 - A package that needs another package says so; the game adds both (no dependencies of dependencies yet).

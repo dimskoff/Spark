@@ -127,9 +127,12 @@ mod tests {
             "docs/spark.d.luau",
             ".luaurc",
             ".vscode/settings.json",
+            ".gitattributes",
         ] {
             assert!(dir.join(f).is_file(), "{f}");
         }
+        let attributes = std::fs::read_to_string(dir.join(".gitattributes")).unwrap();
+        assert!(attributes.contains("/packages/** -text") && attributes.contains("/spark.lock -text"), "{attributes}");
         let toml = std::fs::read_to_string(dir.join("game.toml")).unwrap();
         let m = crate::manifest::Manifest::parse(&toml).expect(&toml);
         assert!(m.version_warning(engine::VERSION).is_none(), "{toml}");
