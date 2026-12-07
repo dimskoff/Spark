@@ -234,20 +234,44 @@ fn spawn_props() -> Vec<Entry> {
     out
 }
 
-fn spec_types_block() -> String {
+/// One key of a generated spec table, as `spark.d.luau` declares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecField {
+    pub name: String,
+    /// Luau type text, e.g. `"(number | vector)?"`.
+    pub ty: String,
+}
+
+/// The generated spec tables, in the order they appear in `spark.d.luau`.
+fn spec_tables() -> Vec<(&'static str, Vec<Entry>)> {
     let mut light = light_entries(Flavor::Spec);
     for (name, ty, doc) in LIGHT_EXTRAS {
         light.push(Entry { name: name.to_string(), ty: ty.to_string(), doc: vec![doc.to_string()] });
     }
-    [
-        spec_type("ColliderPart", &collider_part_spec(ColliderPart::type_info(), true)),
-        spec_type("BodySpec", &body_spec("body", true)),
-        spec_type("ColliderPart2d", &collider_part_spec(ColliderPart2d::type_info(), false)),
-        spec_type("Body2dSpec", &body_spec("body2d", false)),
-        spec_type("LightSpec", &light),
-        spec_type("SpawnProps", &spawn_props()),
+    vec![
+        ("ColliderPart", collider_part_spec(ColliderPart::type_info(), true)),
+        ("BodySpec", body_spec("body", true)),
+        ("ColliderPart2d", collider_part_spec(ColliderPart2d::type_info(), false)),
+        ("Body2dSpec", body_spec("body2d", false)),
+        ("LightSpec", light),
+        ("SpawnProps", spawn_props()),
     ]
-    .join("\n")
+}
+
+/// The keys and Luau types of a generated spec table (`SpawnProps`, `BodySpec`, `ColliderPart`, `Body2dSpec`,
+/// `ColliderPart2d`, `LightSpec`); `None` for any other name. This is what the parsers are checked against.
+pub fn spec_fields(name: &str) -> Option<Vec<SpecField>> {
+    let (_, entries) = spec_tables().into_iter().find(|(n, _)| *n == name)?;
+    Some(entries.into_iter().map(|e| SpecField { name: e.name, ty: e.ty }).collect())
+}
+
+/// Names of the generated spec tables.
+pub fn spec_table_names() -> Vec<&'static str> {
+    spec_tables().into_iter().map(|(n, _)| n).collect()
+}
+
+fn spec_types_block() -> String {
+    spec_tables().into_iter().map(|(name, entries)| spec_type(name, &entries)).collect::<Vec<_>>().join("\n")
 }
 
 fn light_ref_block() -> String {

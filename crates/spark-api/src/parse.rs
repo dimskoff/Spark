@@ -224,6 +224,20 @@ struct Lines<'a> {
     at: usize,
 }
 
+/// The `name: type` entries of a table type literal (`{ a: T, b: U? }`).
+///
+/// `Alias::def` is the type text with comments already stripped, so the entries carry no doc lines (the generated
+/// file is checked byte for byte separately). Returns `None` when the alias is not a table (`Ease = "linear" | ...`).
+pub fn table_fields(def: &str) -> Option<Vec<Field>> {
+    let inner = def.trim().strip_prefix('{')?.strip_suffix('}')?.trim();
+    let mut out = Vec::new();
+    for part in split_top(inner, ',') {
+        let (name, ty) = split_name_type(&part)?;
+        out.push(Field { name: name.to_string(), ty: ty.to_string(), doc: String::new() });
+    }
+    Some(out)
+}
+
 pub fn parse(src: &str) -> Result<Api, ParseError> {
     let mut api = Api::default();
     let mut l = Lines { lines: src.lines().collect(), at: 0 };

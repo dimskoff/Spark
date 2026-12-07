@@ -10,6 +10,9 @@ read the entries below for your old version and the new one, fix the code, then 
 
 - Local verification and CI share a desktop gate for clean commits, minimum Rust versions, GPU checks and installed
   CLI and editor smoke tests. The release workflow collects the archives verified by that gate.
+- The generated `SpawnProps`, `BodySpec`, `ColliderPart`, `Body2dSpec`, `ColliderPart2d` and `LightSpec` tables are
+  checked against the script parsers: every documented key must reach a typed converter, and undocumented keys stay
+  rejected. Units, ranges and defaults come from the same registry text the gate regenerates and compares.
 - Updated the ZIP writer and the Linux accessibility stack's D-Bus XML dependency for the release audit.
 - Preview builds refuse `spark update` without downloading or running an installer. Install the release archive
   manually after checking its checksum. The checksum does not authenticate the publisher.

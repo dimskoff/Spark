@@ -7,9 +7,29 @@ use crate::convert::*;
 use crate::runtime::{self, object_event};
 use crate::types::Obj;
 
-const BODY_KEYS: &str = "type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, \
-                         gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity";
-const PART_KEYS: &str = "shape, size, radius, height, position, rotation";
+/// Keys `add_body` / `spawn(..., { body = {...} })` accept; the same list `BodySpec` declares.
+pub(crate) const BODY_KEYS: &[&str] = &[
+    "type",
+    "shape",
+    "size",
+    "radius",
+    "height",
+    "colliders",
+    "mass",
+    "friction",
+    "bounciness",
+    "layer",
+    "sensor",
+    "lock_rotation",
+    "gravity_scale",
+    "damping",
+    "angular_damping",
+    "ccd",
+    "velocity",
+    "angular_velocity",
+];
+/// Keys of one entry in `colliders`; the same list `ColliderPart` declares.
+pub(crate) const PART_KEYS: &[&str] = &["shape", "size", "radius", "height", "position", "rotation"];
 
 #[derive(Default)]
 struct ShapeSpec {
@@ -87,7 +107,7 @@ fn collider_part(t: &Table, what: &str) -> LuaResult<ColliderPart> {
             "position" => part.position = to_vec3(&v, &w)?,
             "rotation" => part.rotation = from_euler(to_vec3(&v, &w)?),
             _ if shape.read(&k, &v, &w)? => {}
-            _ => return Err(rt(format!("{what}: unknown key '{k}' (allowed: {PART_KEYS})"))),
+            _ => return Err(rt(format!("{what}: unknown key '{k}' (allowed: {})", PART_KEYS.join(", ")))),
         }
     }
     part.shape = shape.resolve(what, true)?;
@@ -139,7 +159,7 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
                 body.angular_velocity = to_vec3(&v, &w)?;
             }
             _ if shape.read(&k, &v, &w)? => {}
-            _ => return Err(rt(format!("{what}: unknown key '{k}' (allowed: {BODY_KEYS})"))),
+            _ => return Err(rt(format!("{what}: unknown key '{k}' (allowed: {})", BODY_KEYS.join(", ")))),
         }
     }
     if body.kind == BodyKind::Kinematic && (velocity_set || angular_velocity_set) {
@@ -592,4 +612,25 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn documented(table: &str) -> Vec<String> {
+        spark_api::spec_fields(table).expect("a generated spec table").into_iter().map(|f| f.name).collect()
+    }
+
+    #[test]
+    fn body_and_collider_keys_are_the_documented_spec() {
+        let body = documented("BodySpec");
+        let part = documented("ColliderPart");
+        let body_keys: Vec<&str> = body.iter().map(String::as_str).collect();
+        let part_keys: Vec<&str> = part.iter().map(String::as_str).collect();
+        assert_eq!(BODY_KEYS, body_keys.as_slice());
+        assert_eq!(PART_KEYS, part_keys.as_slice());
+        // Accepted spellings that the spec table does not declare stay out of the documented allow-list.
+        assert!(!BODY_KEYS.contains(&"kind") && !BODY_KEYS.contains(&"bounce"));
+    }
 }
