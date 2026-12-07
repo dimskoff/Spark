@@ -1,0 +1,338 @@
+# Models, animation, particles and tweens
+
+> glTF models and clips, particles, cut-scene timelines and tweens.
+
+Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
+[API_REFERENCE.md](../API_REFERENCE.md).
+
+## 3D models and animation (glTF)
+
+```lua
+local hero = spawn(Model.load("models/hero.glb"), { position = vec3(0, 0, 0) })
+hero:play("walk")                                   -- loops, cross-fades from the previous clip (0.2 s)
+hero:play("attack", { loop = false, fade = 0.1 })
+wait_until(function() return not hero:is_playing("attack") end)
+spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sword follows the hand bone
+```
+
+- Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it) and **`.fbx`** (binary or ASCII 7.x; see "FBX" below). Export from Blender: File > Export > glTF 2.0,
+  "+Y up", forward = -Z for Spark (models face -Z like every Spark object; `obj:look_at` turns -Z to the target).
+- Supported: meshes (triangles), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
+  metallic / roughness factors + texture and occlusion (packed into one ORM map; used once you set `pbr = true` on its
+  objects), alpha mask with its cutoff, `KHR_materials_unlit`,
+  skins (up to 4 bones per vertex, CPU skinning), morph targets and animations of translation / rotation / scale / morph
+  weights (step, linear, cubic). Not (yet): vertex colors, a second UV set (a warning names what was ignored), cameras / lights in the file.
+- `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
+  (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
+  error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.
+- `spawn(model_or_path, material?, props?)` -> root Object (empty, named after the file); every glTF node becomes a
+  child object with the node's name, so bones can be found, moved and used as parents. `spawn("models/x.glb", props)`
+  loads and spawns in one go. A `material` replaces every part's material.
+- `obj:play(name, { loop = true, speed = 1, fade = 0.2, restart = false })` - starts / cross-fades to a clip.
+  Playing the clip that is already playing only changes its options (use `restart = true` to start over).
+  A finished one-shot clip (`loop = false`) holds its last frame.
+- `obj:play_layer(name, clip, opts?)` plays a separate layer over the base animation or state machine. Options are
+  `weight` (0..1), `speed`, `loop`, `additive` and `mask` (model node names, including their descendants). Additive
+  layers use the model's bind pose as their reference. Layers are applied in name order and trigger clip markers.
+  `obj:stop_layer(name)` removes one and restores the affected pose on the next animation update. `obj:stop()` affects
+  the base animation, and each layer can be stopped separately.
+- `target_model:retarget(source_model, clip, new_name, { map = { ["source bone"] = "target bone" }, scale = 1 })`
+  copies an animation to a loaded model. Unmapped node names must match, and each animated node needs a unique match.
+  Translation, rotation and scale are transferred relative to each model's bind pose. `scale` multiplies translation
+  offsets. The new clip belongs to the loaded model and is available to its instances until that model is reloaded.
+- `obj:morph_weights(node, weights?)` reads or replaces the per-instance glTF morph weights of a model node. Supply one
+  finite value per target. Morph positions, normals and tangents are applied before skeletal skinning.
+- `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,
+  `obj:animation_time()` -> seconds, `obj:set_animation_speed(s)` (multiplies every clip; 0 freezes the pose), `obj:animations()` -> names
+- `model.nodes` -> names of all nodes; `spawn("pack.fbx", { node = "Oak_01" })` spawns only that node and its children (the table is
+  not changed: it can be used again),
+  moved to the origin in X / Z: models that hold a whole kit (a tree pack, a prop sheet) are used one part at a time
+- `obj:find(name)` -> first descendant with that name (any depth) or nil
+- `obj:paint(material_or_color)` - sets the material of the object and all its descendants that have a mesh
+- Without playing anything a model shows the first frame of its first clip.
+- `obj:animation_events("walk", { { time = 0.3, name = "footstep" } })` replaces the markers for that clip on the object.
+  Listen with `obj:on("animation_event", function(name, clip, time) ... end)`. Markers fire after animation advances and before
+  `late_update`, including across loops and reverse playback; a marker at time zero fires at playback start and on loop wraps.
+- A model that came from a `.scene` animates too: `find("Hero"):play("walk")` works as long as its nodes kept their names.
+
+State machine (instead of `play`):
+
+```lua
+hero:animate({
+    initial = "move",
+    states = {
+        move = { blend = { param = "speed", { 0, "idle" }, { 2, "walk" }, { 5, "run" } } },   -- in step with each other
+        jump = { clip = "jump", loop = false },
+    },
+    transitions = {
+        { from = "move", to = "jump", when = "jump" },
+        { from = "jump", to = "move", after = 1, fade = 0.3 },      -- when the clip has played to its end
+    },
+    triggers = { "jump" },                                          -- go back to 0 when used
+})
+hero:set_param("speed", length(velocity))
+if input.action_pressed("jump") then hero:trigger("jump") end
+```
+
+- `when`: `"speed > 0.1"`, `"grounded"`, `"!grounded"` or a list (all must hold); a transition without `from` starts anywhere.
+  `hero:animation_state()` is the state. `play` and `stop` end the machine.
+- For motion controlled by two axes, use `move = { blend2d = { x = "strafe", y = "forward", { 0, 0, "idle" },
+  { -1, 0, "left" }, { 1, 0, "right" }, { 0, 1, "walk" } } }` and update both parameters with `set_param`.
+  Samples are mixed by inverse squared distance; an exact sample plays that clip alone. Clips remain synchronized.
+- `hero:root_motion("hips")`: the bone's horizontal movement moves the object. `hero:root_motion("hips", false)` only reports it:
+  `hero:move(hero:root_motion_delta())` moves a character controller. `hero:root_motion(nil)` turns it off.
+- `hero:ik("foot", { upper = "thigh.L", lower = "shin.L", tip = "foot.L", target = point, pole = point?, weight = 1 })` bends a limb to a
+  target; `hero:ik("head", { bone = "head", target = enemy, axis = vec3(0, 0, -1), limit = 1.2 })` turns a bone to it. Set again to move the
+  target; `hero:ik("foot", nil)` removes it.
+
+### FBX
+
+`Model.load("x.fbx")` / `spawn("x.fbx")` read Autodesk FBX 7.x (binary and ASCII; FBX 6.x ASCII is not supported): node
+hierarchy, polygon meshes (split per material), normals / UV0, unit scale and up axis (converted to meters, Y up), skins
+(4 influences per vertex) and animation stacks (translation / rotation / scale curves, one clip per stack, named like the stack).
+Pivots, blend shapes, cameras and lights are ignored. Textures are found next to the file (any folder written in the FBX is
+ignored; case, spaces vs underscores and the image extension do not matter) and PBR sets are discovered by name:
+next to `Oak_bark_Basecolor.png` the loader uses `_Normal`, `_AO`, `_Roughness`, `_Metallic`, `_Opacity` / `_alfa` when they exist
+(opacity is merged into the color alpha, AO / roughness / metallic into one ORM map). FBX materials are PBR (`mat.pbr`) by default.
+`SPARK_FBX_DEBUG=1` logs axes, skin bind-pose deviation and every mesh / material found.
+
+## Particles
+
+```lua
+local smoke = fire:particles({ rate = 30, life = { 1, 2 }, speed = { 0.5, 1 }, size = { 0.2, 1 },
+    color = { "#ffaa33ff", "#33333300" }, gravity = vec3(0, 1, 0), texture = "assets/puff.png" })
+smoke.emitting = false
+spark:particles({ rate = 0, life = 0.4, speed = { 2, 6 }, spread = math.pi, blend = "additive", size = { 0.08, 0 } }):burst(40)
+```
+
+- `obj:particles(spec)` gives the object an emitter (one per object; the old one is replaced). Ranges are `{ a, b }` (exactly two) or
+  one number: `life` (s), `speed` (m/s), `spin` (rad/s) are picked per particle; `size` and `color` go from birth to death.
+  `color = { 1, 0.5, 0 }` is one color; a fade is two colors, `{ "red", "#ff000000" }`.
+- `direction` (object space, up) and `spread` (half angle, radians), `shape` (a radius or a box size), `gravity`, `drag`,
+  `texture` + `grid = { columns, rows }` (cells play over the life), `blend` = `alpha` / `additive`, `["local"] = true` (move with the
+  object), `max` 1000 (20000 at most), `duration` (s)
+- `p.emitting`, `p.rate`, `p.count`, `p:burst(n)`, `p:remove()`. When the object is destroyed its particles finish.
+- Simulated on the CPU, the same in every run; not part of saved scenes (set them up in an object script).
+
+`draw.sprites(entries)` draws sprites in ascending `depth`, keeping input order for equal depths. Each entry supplies
+`texture`, `x`, `y`, optional `depth` (default zero) and optional `opts` accepted by `draw.sprite`. This can be used to
+sort characters by their feet position when drawing a 2D world.
+
+## Cut-scene timeline
+
+`timeline(cues)` starts a sequence in game time. Each cue has `at` in seconds and either an `action` callback or a
+`target`, a table of destination properties in `to`, and an optional `duration`. Property tracks interpolate linearly
+from their value at the start of the cue. Callbacks can play sounds, start animations, or trigger game events. Cues at
+the same time run in their input order. The returned handle exposes `active`, `finished`, `paused`, `time`, `duration`,
+and `pause()`, `resume()`, `cancel()`. Cancelling leaves properties where they are. Conflicting tracks on the same
+property are applied in cue order.
+
+```lua
+timeline({
+    { at = 0, target = camera, to = { fov = 40 }, duration = 1 },
+    { at = 0.5, action = function() hero:play("wave") end },
+    { at = 1, action = function() emit("scene_finished") end },
+})
+```
+
+## Tweens
+
+```lua
+tween(door, { rotation = vec3(0, math.rad(90), 0) }, 0.8, "out_back")
+tween(camera, { fov = 40 }, 0.3)
+tween(lamp, { color = "#ff3010" }, 1, { ease = "in_out_sine", loop = true, yoyo = true })
+local t = tween(ui, { alpha = 1 }, 0.5, { delay = 1, done = function() print("shown") end })
+t:cancel()
+```
+
+- `tween(target, goals, seconds, ease_or_options)` -> handle `{ active, finished, cancel() }`. `target` is an Object, `camera`,
+  a light ref or any table; goals are numbers, vectors or colors (fields are read when the tween starts, after `delay`).
+- options: `ease` (default `"out_quad"`), `delay`, `loop`, `yoyo` (there and back), `unscaled` (ignores `time.scale`, for pause menus),
+  `done` (called when finished, not when cancelled), `owner` (stop when this object is destroyed). Destroyed targets stop the tween.
+- eases: `linear in out in_out smooth in_quad out_quad in_out_quad in_cubic out_cubic in_out_cubic in_sine out_sine in_out_sine
+  in_expo out_expo in_back out_back out_elastic in_bounce out_bounce`
+- `lerp(a, b, t)` works on numbers, vectors and colors.
+
+## API reference
+
+Signatures, field names, defaults and units for the items on this page. The full declarations are in
+[`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+
+### `Model` (table)
+
+```luau
+Model.load(path: string) -> Model
+Model.load_async(path: string) -> Loading
+```
+
+- `load_async`: reads the file on a worker thread and builds the model on the frame thread, one model per frame
+
+### `Model` (class)
+
+```luau
+model.nodes: { string }
+model.name: string
+model.animations: { string }
+model.size: vector
+model:duration(clip: string) -> number
+model:retarget(source: Model, clip: string, name: string, opts: { map: { [string]: string }?, scale: number? }?)
+model:free()
+```
+
+- `free`: drops the model with its meshes and textures (a level is left); an error while objects of the scene use it
+
+### `Particles` (class)
+
+```luau
+particles.emitting: boolean
+particles.rate: number
+particles.count: number
+particles:burst(count: number)
+particles:remove() -> boolean
+```
+
+### `Tween` (class)
+
+```luau
+tween.active: boolean
+tween.finished: boolean
+tween:cancel()
+```
+
+### `Timeline` (class)
+
+```luau
+timeline.active: boolean
+timeline.finished: boolean
+timeline.paused: boolean
+timeline.time: number
+timeline.duration: number
+timeline:pause()
+timeline:resume()
+timeline:cancel() -> boolean
+```
+
+### `tween` (function)
+
+```luau
+tween(target: any, goals: { [string]: any }, seconds: number, ease: (Ease | TweenOptions)?) -> Tween
+```
+
+### `timeline` (function)
+
+```luau
+timeline(cues: { TimelineCue }) -> Timeline
+```
+
+### `Ease` (type)
+
+```luau
+type Ease = "linear" | "in" | "out" | "in_out" | "smooth" | "in_quad" | "out_quad" | "in_out_quad" | "in_cubic" | "out_cubic" | "in_out_cubic" | "in_sine" | "out_sine" | "in_out_sine" | "in_expo" | "out_expo" | "in_back" | "out_back" | "out_elastic" | "in_bounce" | "out_bounce"
+```
+
+### `LodLevel` (type)
+
+```luau
+type LodLevel = { number | Mesh }
+```
+
+`{distance, mesh}`: from `distance` meters away the object draws `mesh`.
+
+### `TweenOptions` (type)
+
+```luau
+type TweenOptions = { ease: Ease?, delay: number?, loop: boolean?, yoyo: boolean?, unscaled: boolean?, done: (() -> ())?, owner: Object?, }
+```
+
+- `ease`: `Ease?`
+- `delay`: `number?`
+- `loop`: `boolean?`
+- `yoyo`: `boolean?`
+- `unscaled`: `boolean?`
+- `done`: `(() -> ())?`
+- `owner`: `Object?`
+
+### `TimelineCue` (type)
+
+```luau
+type TimelineCue = { at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }
+```
+
+- `at`: `number?`
+- `action`: `(() -> ())?`
+- `target`: `any?`
+- `to`: `{ [string]: any }?`
+- `duration`: `number?`
+
+### `ParticleSpec` (type)
+
+```luau
+type ParticleSpec = { rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: ("alpha" | "additive")?, texture: (Texture | string)?, grid: { number }?, ["local"]: boolean?, max: number?, duration: number?, }
+```
+
+- `rate`: `number?` - Particles per second. Default 20.
+- `life`: `(number | { number })?` - Seconds a particle lives: one number or `{ min, max }`. Default 1.
+- `speed`: `(number | { number })?` - Speed along `direction` (m/s): one number or `{ min, max }`. Unit: m/s. Default 1.
+- `direction`: `vector?` - Object space. Default vec3(0, 1, 0).
+- `spread`: `number?` - Half angle of the cone around `direction`, radians (pi = everywhere). Default 0.4.
+- `shape`: `(number | vector)?` - Emit shape: a radius (sphere) or a box size. Default a point.
+- `gravity`: `vector?` - Added to the velocity every second (m/s2). Default vec3(0, 0, 0).
+- `drag`: `number?` - Share of the velocity lost per second. Default 0.
+- `size`: `(number | { number })?` - Size at birth and at death (m): one number or `{ min, max }`. Default 0.2.
+- `color`: `any?` - Color at birth and at death. Default white, fading to transparent.
+- `spin`: `(number | { number })?` - Turns per second at random in this range (radians). Default 0.
+- `blend`: `("alpha" | "additive")?` - Blending with the background. Default "alpha".
+- `texture`: `(Texture | string)?` - Texture or image path. Default none.
+- `grid`: `{ number }?` - Columns and rows of the texture: the cells play over the life of a particle. Default { 1, 1 }.
+- `["local"]`: `boolean?` - Particles move with the object. Default false.
+- `max`: `number?` - Most particles alive. Default 1000.
+- `duration`: `number?` - Seconds the emitter works; absent = until stopped. Default until stopped.
+
+### `AnimStates` (type)
+
+```luau
+type AnimStates = { [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }
+```
+
+- `[string]`: `string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? }`
+
+### `AnimTransition` (type)
+
+```luau
+type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }
+```
+
+- `from`: `string?`
+- `to`: `string`
+- `when`: `(string | { string })?`
+- `after`: `number?`
+- `fade`: `number?`
+
+### `AnimSpec` (type)
+
+```luau
+type AnimSpec = { initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }
+```
+
+- `initial`: `string`
+- `states`: `AnimStates`
+- `transitions`: `{ AnimTransition }?`
+- `triggers`: `{ string }?`
+
+### `IkSpec` (type)
+
+```luau
+type IkSpec = { target: vector | Object, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, }
+```
+
+- `target`: `vector | Object`
+- `weight`: `number?`
+- `upper`: `string?`
+- `lower`: `string?`
+- `tip`: `string?`
+- `pole`: `(vector | Object)?`
+- `bone`: `string?`
+- `axis`: `vector?`
+- `limit`: `number?`
+

@@ -1,0 +1,732 @@
+//! The game guide split into pages under `docs/api/`, the router that replaces the old monolith, the item index and
+//! `llms.txt`.
+//!
+//! `docs/api/_guide.md` is the repo-only source: the narrative of the old `SPARK_API.md`, one `##` section per system.
+//! [`PAGES`] maps every section to exactly one page and every registry item to exactly one page, so a page is a slice of
+//! the source plus a compact reference block for the items it owns. The router, the index and `llms.txt` are all
+//! generated from that one table; no list of sections is written twice.
+//!
+//! `tests/generated.rs` writes these files when `SPARK_BLESS=1` is set and fails when they are stale. The pages are
+//! shipped by `spark_project::template::DOCS`; `_guide.md` is not.
+
+use std::fmt::Write;
+
+use crate::{Api, Member, Namespace};
+
+/// One `##` section of [`GUIDE`] and the one-line summary the router shows for it.
+pub struct Section {
+    pub title: &'static str,
+    pub summary: &'static str,
+}
+
+/// One page under `docs/api/`.
+pub struct Page {
+    /// File stem: `docs/api/{id}.md`.
+    pub id: &'static str,
+    pub title: &'static str,
+    /// One line for the router page list and `llms.txt`.
+    pub summary: &'static str,
+    /// The source sections, in the order they are rendered.
+    pub sections: &'static [Section],
+    /// Registry items (`fn:spawn`, `table:physics`, `class:Object`, `type:BodySpec`, `value:camera`),
+    /// in the order they are rendered.
+    pub items: &'static [&'static str],
+}
+
+const fn section(title: &'static str, summary: &'static str) -> Section {
+    Section { title, summary }
+}
+
+/// The narrative source. Repo-only: not shipped into games.
+pub const GUIDE: &str = include_str!("../../../docs/api/_guide.md");
+
+pub const PAGES: &[Page] = &[
+    Page {
+        id: "getting-started",
+        title: "Getting started",
+        summary: "Create, run, check and build a game; conventions; script callbacks; a complete example.",
+        sections: &[
+            section("Running", "The commands that create, run, check, test, build, serve and update a game."),
+            section("Conventions", "Y-up metres and radians in Luau, -Z forward, and the few places that use degrees or pixels."),
+            section("Script structure", "The lifecycle callbacks (`start`, `update`, `fixed_update`, `render`, ...) and the frame order."),
+            section("Example", "A complete small game that uses meshes, physics, input, sound and UI."),
+        ],
+        items: &[],
+    },
+    Page {
+        id: "game-structure",
+        title: "Game structure, time and events",
+        summary: "The game folder and modules; timers, tasks and waits; events; vectors and math.",
+        sections: &[
+            section("Game structure (modules)", "The game folder, `game.toml`, `main.luau`, modules under `src/`, assets and hot reload."),
+            section("Scheduler (timers and tasks)", "Timers, frames, tasks and waits in game time; results do not depend on frame rate."),
+            section("Events", "Named events with `on`, `emit`, priorities, owners and one-shot listeners."),
+            section("Math", "Vectors, scalar helpers, easing and random numbers."),
+        ],
+        items: &[
+            "fn:vec3",
+            "fn:length",
+            "fn:normalize",
+            "fn:dot",
+            "fn:cross",
+            "fn:distance",
+            "fn:lerp",
+            "fn:after",
+            "fn:every",
+            "fn:next_frame",
+            "fn:after_frames",
+            "fn:task",
+            "fn:wait",
+            "fn:wait_frames",
+            "fn:wait_until",
+            "fn:wait_event",
+            "fn:on",
+            "fn:once",
+            "fn:emit",
+            "fn:emit_later",
+            "fn:off",
+            "class:Timer",
+            "class:Task",
+            "class:Listener",
+            "type:ListenerOptions",
+        ],
+    },
+    Page {
+        id: "objects",
+        title: "Objects and the camera",
+        summary: "Spawning, grouping, transforms, tags, finding objects and the camera.",
+        sections: &[
+            section("Objects", "`spawn`, `group`, transforms, hierarchy, visibility and finding objects by name."),
+            section("Tags", "Free labels on objects, saved in scenes and prefabs and queryable with `find_all_tagged`."),
+            section("The camera and camera objects", "The `camera` global and scene objects with a camera component stay in step."),
+        ],
+        items: &[
+            "fn:spawn",
+            "fn:group",
+            "fn:light",
+            "fn:find",
+            "fn:find_all",
+            "fn:find_all_tagged",
+            "fn:destroy",
+            "fn:dump_scene",
+            "class:Object",
+            "class:Camera",
+            "value:camera",
+            "type:SpawnProps",
+        ],
+    },
+    Page {
+        id: "object-scripts",
+        title: "Object scripts and type checking",
+        summary: "Per-object scripts with props and callbacks; static type checking with luau-lsp.",
+        sections: &[
+            section("Object scripts", "One module per object with props and callbacks; every instance gets its own state."),
+            section("Type checking", "`spark check --types` and luau-lsp against the shipped `spark.d.luau`."),
+        ],
+        items: &[],
+    },
+    Page {
+        id: "rendering",
+        title: "Meshes, materials, camera and lights",
+        summary: "Meshes, textures, materials, colors, the camera, lights and graphics settings.",
+        sections: &[
+            section("Meshes, textures, materials, colors", "Primitive meshes, shared instances, textures, materials and colors."),
+            section("Camera, lights", "Camera fields and methods, sun and ambient light, point/spot lights and shadows."),
+        ],
+        items: &[
+            "table:Mesh",
+            "table:Texture",
+            "table:Material",
+            "table:Color",
+            "table:Shader",
+            "table:Font",
+            "table:graphics",
+            "fn:sun",
+            "fn:ambient",
+            "fn:background",
+            "fn:fog",
+            "fn:sky",
+            "class:Color",
+            "class:Mesh",
+            "class:Texture",
+            "class:Material",
+            "class:Shader",
+            "class:Font",
+            "class:LightRef",
+            "type:ColorLike",
+            "type:BlendMode",
+            "type:MeshOptions",
+            "type:LightSpec",
+        ],
+    },
+    Page {
+        id: "render-settings",
+        title: "Render settings, post effects and shaders",
+        summary: "Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.",
+        sections: &[section("Render settings and shaders", "Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL.")],
+        items: &[
+            "type:SkySpec",
+            "type:BloomSettings",
+            "type:SsaoSettings",
+            "type:MotionBlurSettings",
+            "type:DofSettings",
+            "type:ColorGradingSettings",
+            "type:ChromaticAberrationSettings",
+            "type:FilmGrainSettings",
+            "type:VignetteSettings",
+        ],
+    },
+    Page {
+        id: "animation",
+        title: "Models, animation, particles and tweens",
+        summary: "glTF models and clips, particles, cut-scene timelines and tweens.",
+        sections: &[
+            section("3D models and animation (glTF)", "Loading glTF models, clips, cross-fades, bones, IK and animation state."),
+            section("Particles", "`obj:particles(spec)`: rates, life, shapes, gravity, textures, bursts and limits."),
+            section("Cut-scene timeline", "`timeline(cues)` interpolates properties and runs callbacks in game time."),
+            section("Tweens", "`tween(target, to, seconds, ease)`: interpolate object, camera and light properties."),
+        ],
+        items: &[
+            "table:Model",
+            "class:Model",
+            "class:Particles",
+            "class:Tween",
+            "class:Timeline",
+            "fn:tween",
+            "fn:timeline",
+            "type:Ease",
+            "type:LodLevel",
+            "type:TweenOptions",
+            "type:TimelineCue",
+            "type:ParticleSpec",
+            "type:AnimStates",
+            "type:AnimTransition",
+            "type:AnimSpec",
+            "type:IkSpec",
+        ],
+    },
+    Page {
+        id: "physics-3d",
+        title: "3D physics and navigation",
+        summary: "Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.",
+        sections: &[
+            section("Physics", "rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fixed ticks."),
+            section("Navigation (nav)", "Bake a navigation mesh, find paths and move agents with `nav.go`."),
+        ],
+        items: &[
+            "table:physics",
+            "table:nav",
+            "fn:raycast",
+            "fn:pick",
+            "class:Joint",
+            "type:BodyType",
+            "type:ColliderPart",
+            "type:BodySpec",
+            "type:Hit",
+            "type:CollisionInfo",
+            "type:QueryOptions",
+            "type:ShapeQueryOptions",
+            "type:QueryShape",
+            "type:JointOptions",
+            "type:NavMode",
+            "type:NavArea",
+            "type:NavLink",
+        ],
+    },
+    Page {
+        id: "physics-2d",
+        title: "2D physics",
+        summary: "The XY solver: Y-down gravity, bodies, joints and queries.",
+        sections: &[section("2D physics (physics2d)", "The independent XY solver: Y-down gravity, bodies, joints, queries and layers.")],
+        items: &[
+            "table:physics2d",
+            "class:Joint2d",
+            "type:ColliderPart2d",
+            "type:Body2dSpec",
+            "type:ShapeQueryOptions2d",
+            "type:QueryShape2d",
+            "type:JointOptions2d",
+        ],
+    },
+    Page {
+        id: "drawing",
+        title: "2D drawing and pictures",
+        summary: "2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.",
+        sections: &[
+            section("2D drawing (draw, screen, Font)", "Immediate-mode pixels: sprites, shapes, text, tiles and the virtual screen."),
+            section("Pictures and inspection", "`spark screenshot` and `spark inspect`: render a frame and read the game state."),
+        ],
+        items: &["table:draw", "table:Tilemap", "table:screen", "class:Tilemap", "type:TextOptions"],
+    },
+    Page {
+        id: "ui",
+        title: "UI widgets",
+        summary: "Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.",
+        sections: &[
+            section("UI widgets (ui)", "Immediate-mode widgets with stable ids, layout, text input, views and themes."),
+            section(
+                "Application widgets, text editing and jobs",
+                "Tabs, dropdowns, modals, lists, tables, trees, text fields and background jobs.",
+            ),
+        ],
+        items: &[
+            "table:ui",
+            "table:jobs",
+            "table:dialogs",
+            "table:clipboard",
+            "type:Align",
+            "type:WidgetId",
+            "type:UiRect",
+            "type:UiSpan",
+            "type:UiAnchor",
+            "type:UiViewStyle",
+            "type:UiViewValue",
+            "type:UiViewNode",
+            "type:UiViewEvent",
+            "type:UiTheme",
+        ],
+    },
+    Page {
+        id: "input-audio",
+        title: "Input, time and sound",
+        summary: "Keyboard, mouse, gamepad and IME input; time; sound and buses.",
+        sections: &[
+            section("Input and time", "Keys, `input.text()` and `input.repeated(key)`, mouse, gamepad, `time` and frame timing."),
+            section("Sound", "Playing, looping, fading and spatialising wav/ogg/mp3/flac through buses."),
+        ],
+        items: &[
+            "table:input",
+            "table:time",
+            "table:sound",
+            "class:Sound",
+            "class:Playlist",
+            "class:Bus",
+            "type:Key",
+            "type:MouseButton",
+            "type:PadButton",
+            "type:PadAxis",
+            "type:SoundOptions",
+            "type:PlayOptions",
+        ],
+    },
+    Page {
+        id: "networking",
+        title: "Networking and Discord",
+        summary: "Host/join multiplayer, named messages, the dedicated server and Discord presence.",
+        sections: &[
+            section("Networking (net)", "Host/join, named messages, ownership, interpolation and the dedicated server."),
+            section("Discord Rich Presence", "What the player is doing on Discord, over local IPC with no SDK."),
+        ],
+        items: &["table:net", "table:discord"],
+    },
+    Page {
+        id: "assets",
+        title: "Assets, scenes and localization",
+        summary: "Asset ids, scenes and prefabs, localization and loading.",
+        sections: &[
+            section("Scenes and prefabs", "`.scene` and `.prefab` files: loading, saving, instantiating and spawning a node."),
+            section("Assets and their ids", "`spark.assets.toml`, stable ids, renaming, missing-asset errors and `asset()`."),
+            section("Localization", "`locale.load` from CSV or JSON, language lookup and plural forms."),
+        ],
+        items: &["fn:asset", "fn:tr", "table:scene", "table:locale", "class:Loading", "type:SceneLoadOptions"],
+    },
+    Page {
+        id: "save-misc",
+        title: "Saving, window and platform",
+        summary: "Saving, platforms, the window, the debug overlay and remaining globals.",
+        sections: &[
+            section("Saving", "Small persistent key/value storage, when it is written and how to clear it."),
+            section("Platforms and versions", "The same API on Windows, Linux and macOS, and what `spark build` produces."),
+            section("Window", "Fullscreen, title, size, resize and minimum size."),
+            section("Debug overlay", "F1 metrics, the `debug` table and the standard Luau debug library."),
+            section("Misc", "`print`, `dump_scene`, `quit` and the remaining globals."),
+        ],
+        items: &["table:save", "table:window", "table:storage", "table:debug", "fn:quit", "fn:restart"],
+    },
+    Page {
+        id: "tooling",
+        title: "Diagnosis and scenario tests",
+        summary: "Diagnosis codes and headless scenario tests.",
+        sections: &[
+            section("Diagnosis (spark diagnose)", "Stable `SPK-` codes that explain why an object is invisible, still or lost."),
+            section("Scenario tests (spark test)", "Headless `tests/*.luau` scenarios that drive input and assert outcomes."),
+        ],
+        items: &["table:test", "type:TestWidget"],
+    },
+];
+
+/// Every page, in the order the router and the index list them.
+pub fn pages() -> &'static [Page] {
+    PAGES
+}
+
+/// The page that owns a registry item (`kind` is `fn`, `table`, `class`, `type` or `value`).
+pub fn page_of(kind: &str, name: &str) -> Option<&'static str> {
+    let key = format!("{kind}:{name}");
+    PAGES.iter().find(|p| p.items.iter().any(|item| *item == key.as_str())).map(|p| p.id)
+}
+
+/// The generated files under `docs/api/`: path relative to the repository and content.
+pub fn generated_pages(api: &Api, version: &str) -> Vec<(String, String)> {
+    PAGES.iter().map(|page| (format!("docs/api/{}.md", page.id), page_markdown(api, page, version))).collect()
+}
+
+/// `docs/SPARK_API.md`: the router. One `##` per source section, each with a summary and the page that owns it, so
+/// `spark_guide` section lookup keeps working and every page is one hop away.
+pub fn guide_markdown(_api: &Api, version: &str) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "# Spark game API guide\n");
+    let _ = writeln!(o, "Spark {version}. This is the router, not the guide: open the page for the system you need. Every page is under");
+    let _ = writeln!(o, "`docs/api/`. `spark api search <word>` finds a name; `spark api show <name>` prints its signature, field");
+    let _ = writeln!(o, "defaults and units. `spark check . --json` after an edit, `spark test . --json` for a scenario. Start with the");
+    let _ = writeln!(o, "[short game guide](AI_GUIDE.md); the [API index](API_REFERENCE.md) lists every global, table, class and type.\n");
+    o.push_str("**Pages**\n\n");
+    for page in PAGES {
+        let _ = writeln!(o, "- [{}](api/{}.md) - {}", page.title, page.id, page.summary);
+    }
+    o.push('\n');
+    for title in section_titles() {
+        let page = page_for_section(title).unwrap_or_else(|| panic!("section `{title}` is not in a page"));
+        let section = page.sections.iter().find(|s| s.title == title).expect("section in its page");
+        let _ = writeln!(o, "## {title}\n");
+        let _ = writeln!(o, "{}\n", section.summary);
+        let _ = writeln!(o, "[Read {}](api/{}.md#{}).\n", page.title, page.id, slug(title));
+    }
+    o
+}
+
+/// `docs/API_REFERENCE.md`: every global, table, class, type and value by name, with the page that describes it. The
+/// full signatures and member docs are on the pages; `spark api show` prints one item.
+pub fn reference_index(api: &Api, version: &str) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "# Spark Luau API reference\n");
+    let _ = writeln!(o, "Generated from `docs/spark.d.luau` for Spark {version}. An index by page: the topic pages carry the signatures,");
+    let _ =
+        writeln!(o, "field defaults and member docs. Do not edit by hand: edit the definition file and run `SPARK_BLESS=1 cargo test -p");
+    let _ = writeln!(o, "spark-api`. `spark api show <name>` prints one item.\n");
+    for page in PAGES {
+        let _ = writeln!(o, "## {}\n", page.title);
+        let _ = writeln!(o, "[{}](api/{}.md) - {}\n", page.title, page.id, page.summary);
+        for key in page.items {
+            let _ = writeln!(o, "{}", item_index(api, key));
+        }
+        if !page.items.is_empty() {
+            o.push('\n');
+        }
+    }
+    o
+}
+
+fn item_index(api: &Api, key: &str) -> String {
+    let (kind, name) = key.split_once(':').expect("kind:name");
+    match kind {
+        "fn" => {
+            let f = api.function(name).unwrap_or_else(|| panic!("`{name}` is not a function"));
+            let doc = first_line(&f.doc);
+            format!("- `{}` - global function{}", f.signature(""), suffix(&doc))
+        }
+        "table" => {
+            let n = api.namespace(name).unwrap_or_else(|| panic!("`{name}` is not a table"));
+            format!("- `{name}` (table){}", suffix(&first_line(&n.doc)))
+        }
+        "class" => {
+            let c = api.class(name).unwrap_or_else(|| panic!("`{name}` is not a class"));
+            format!("- `{name}` (class){}", suffix(&first_line(&c.doc)))
+        }
+        "type" => {
+            let a = api.aliases.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("`{name}` is not a type"));
+            format!("- `{name}` (type){}", suffix(&first_line(&a.doc)))
+        }
+        "value" => {
+            let v = api.values.iter().find(|v| v.name == name).unwrap_or_else(|| panic!("`{name}` is not a value"));
+            format!("- `{}: {}` (value){}", v.name, v.ty, suffix(&first_line(&v.doc)))
+        }
+        other => panic!("unknown item kind `{other}`"),
+    }
+}
+
+fn suffix(doc: &str) -> String {
+    if doc.is_empty() { String::new() } else { format!(" - {doc}") }
+}
+
+fn first_line(doc: &str) -> String {
+    let line = doc.lines().next().unwrap_or_default().trim();
+    if line.chars().count() <= 160 {
+        line.to_string()
+    } else {
+        let mut s: String = line.chars().take(157).collect();
+        s.push_str("...");
+        s
+    }
+}
+
+fn page_markdown(api: &Api, page: &Page, version: &str) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "# {}\n", page.title);
+    let _ = writeln!(o, "> {}\n", page.summary);
+    let _ = writeln!(o, "Spark {version}. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the");
+    let _ = writeln!(o, "source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:");
+    let _ = writeln!(o, "[API_REFERENCE.md](../API_REFERENCE.md).\n");
+    let anchors = anchors();
+    for section in page.sections {
+        let body = source_section(section.title).unwrap_or_else(|| panic!("missing `## {}` in docs/api/_guide.md", section.title));
+        let body = rewrite_links(body.trim_end(), page.id, &anchors);
+        let _ = writeln!(o, "{body}\n");
+    }
+    let _ = writeln!(o, "## API reference\n");
+    let _ = writeln!(o, "Signatures, field names, defaults and units for the items on this page. The full declarations are in");
+    let _ = writeln!(o, "[`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.\n");
+    for key in page.items {
+        item_block(&mut o, api, key);
+    }
+    o
+}
+
+fn item_block(o: &mut String, api: &Api, key: &str) {
+    let (kind, name) = key.split_once(':').expect("kind:name");
+    match kind {
+        "fn" => {
+            let f = api.function(name).unwrap_or_else(|| panic!("`{name}` is not a function"));
+            let _ = writeln!(o, "### `{name}` (function)\n");
+            let _ = writeln!(o, "```luau\n{}\n```\n", f.signature(""));
+            if !f.doc.is_empty() {
+                let _ = writeln!(o, "{}\n", f.doc);
+            }
+        }
+        "table" => {
+            let n = api.namespace(name).unwrap_or_else(|| panic!("`{name}` is not a table"));
+            let _ = writeln!(o, "### `{name}` (table)\n");
+            if !n.doc.is_empty() {
+                let _ = writeln!(o, "{}\n", n.doc);
+            }
+            namespace_block(o, n);
+        }
+        "class" => {
+            let c = api.class(name).unwrap_or_else(|| panic!("`{name}` is not a class"));
+            let _ = writeln!(o, "### `{name}` (class)\n");
+            if !c.doc.is_empty() {
+                let _ = writeln!(o, "{}\n", c.doc);
+            }
+            let var = crate::render::lower_first(&c.name);
+            let _ = writeln!(o, "```luau");
+            for f in &c.fields {
+                let _ = writeln!(o, "{var}.{}: {}", f.name, f.ty);
+            }
+            for m in &c.methods {
+                let _ = writeln!(o, "{}", m.signature(&format!("{var}:")));
+            }
+            let _ = writeln!(o, "```\n");
+            let docs: Vec<String> = c
+                .fields
+                .iter()
+                .map(|f| (f.name.as_str(), f.doc.as_str()))
+                .chain(c.methods.iter().map(|m| (m.name.as_str(), m.doc.as_str())))
+                .filter(|(_, d)| !d.is_empty())
+                .map(|(n, d)| format!("- `{n}`: {}", d.replace('\n', " ")))
+                .collect();
+            if !docs.is_empty() {
+                let _ = writeln!(o, "{}\n", docs.join("\n"));
+            }
+        }
+        "type" => {
+            let a = api.aliases.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("`{name}` is not a type"));
+            let _ = writeln!(o, "### `{name}` (type)\n");
+            let _ = writeln!(o, "```luau\ntype {} = {}\n```\n", a.name, a.def);
+            if !a.doc.is_empty() {
+                let _ = writeln!(o, "{}\n", a.doc);
+            }
+            if let Some(fields) = &a.fields {
+                for f in fields {
+                    let doc = f.doc.replace('\n', " ");
+                    if doc.is_empty() {
+                        let _ = writeln!(o, "- `{}`: `{}`", f.name, f.ty);
+                    } else {
+                        let _ = writeln!(o, "- `{}`: `{}` - {doc}", f.name, f.ty);
+                    }
+                }
+                o.push('\n');
+            }
+        }
+        "value" => {
+            let v = api.values.iter().find(|v| v.name == name).unwrap_or_else(|| panic!("`{name}` is not a value"));
+            let _ = writeln!(o, "### `{name}` (value)\n");
+            let _ = writeln!(o, "```luau\n{}: {}\n```\n", v.name, v.ty);
+            if !v.doc.is_empty() {
+                let _ = writeln!(o, "{}\n", v.doc);
+            }
+        }
+        other => panic!("unknown item kind `{other}`"),
+    }
+}
+
+fn namespace_block(o: &mut String, n: &Namespace) {
+    let _ = writeln!(o, "```luau");
+    for m in &n.members {
+        match m {
+            Member::Function(f) => {
+                let _ = writeln!(o, "{}", f.signature(&format!("{}.", n.name)));
+            }
+            Member::Field(f) => {
+                let _ = writeln!(o, "{}.{}: {}", n.name, f.name, f.ty);
+            }
+        }
+    }
+    let _ = writeln!(o, "```\n");
+    for m in &n.members {
+        if !m.doc().is_empty() {
+            let _ = writeln!(o, "- `{}`: {}", m.name(), m.doc().replace('\n', " "));
+        }
+    }
+    if n.members.iter().any(|m| !m.doc().is_empty()) {
+        o.push('\n');
+    }
+}
+
+/// `llms.txt`: the index an LLM reads first (https://llmstxt.org). Every shipped page is reachable from here.
+pub fn llms_txt(version: &str) -> String {
+    let mut o =
+        format!("# Spark\n\n> Spark {version} is a native game engine with Luau scripting, a desktop editor and command-line tools.\n\n");
+    o.push_str("## Start here\n\n");
+    o.push_str("- [Build a game with Spark](docs/AI_GUIDE.md) explains the edit, check, test and screenshot loop.\n");
+    o.push_str("- [API router](docs/SPARK_API.md) lists every topic with the page that covers it.\n");
+    o.push_str("- [API index](docs/API_REFERENCE.md) names every global, table, class, type and value.\n");
+    o.push_str("- [Game recipes](docs/GAME_RECIPES.md) show complete working examples.\n");
+    o.push_str("- [Contracts](docs/CONTRACTS.md) give the units, axes, `kind`/`type` field names and expected errors.\n");
+    o.push_str("- [Scene format](docs/SCENE_FORMAT.md) describes scene and prefab files.\n");
+    o.push_str("- [Shader guide](docs/SPARK_SHADERS.md) covers custom WGSL.\n");
+    o.push_str("\n## By task\n\n");
+    for page in PAGES {
+        let _ = writeln!(o, "- [{}](docs/api/{}.md): {}", page.title, page.id, page.summary);
+    }
+    o.push_str("\n## For tools\n\n");
+    o.push_str("- [Luau definitions](docs/spark.d.luau) for luau-lsp and `spark check --types`.\n");
+    o.push_str("- [API registry](docs/api.json) for programs that consume the API.\n");
+    o
+}
+
+fn section_titles() -> Vec<&'static str> {
+    GUIDE.lines().filter_map(|line| line.strip_prefix("## ").map(str::trim_end)).collect()
+}
+
+fn page_for_section(title: &str) -> Option<&'static Page> {
+    PAGES.iter().find(|p| p.sections.iter().any(|s| s.title == title))
+}
+
+/// The lines of `## {title}` up to (not including) the next `## ` heading.
+fn source_section(title: &str) -> Option<&'static str> {
+    let marker = format!("## {title}\n");
+    let start = match GUIDE.find(marker.as_str()) {
+        Some(0) => 0,
+        Some(i) if GUIDE.as_bytes()[i - 1] == b'\n' => i,
+        _ => return None,
+    };
+    let rest = &GUIDE[start..];
+    let body = &rest[marker.len()..];
+    let end = body.find("\n## ").map_or(rest.len(), |i| marker.len() + i + 1);
+    Some(&rest[..end])
+}
+
+/// GitHub's heading anchor for these ASCII titles: lowercase, punctuation removed, spaces to `-`.
+fn slug(title: &str) -> String {
+    let mut out = String::new();
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if (c == ' ' || c == '-' || c == '_') && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Every heading anchor in the source, with the page that owns it, so a moved section's link lands on its page.
+fn anchors() -> Vec<(String, &'static str)> {
+    let mut out = Vec::new();
+    let mut current: Option<&'static str> = None;
+    for line in GUIDE.lines() {
+        if let Some(title) = line.strip_prefix("## ") {
+            current = page_for_section(title.trim_end()).map(|p| p.id);
+        }
+        let level = line.chars().take_while(|c| *c == '#').count();
+        if (2..=4).contains(&level) {
+            let Some(page) = current else { continue };
+            let title = line[level..].trim_start();
+            out.push((slug(title), page));
+        }
+    }
+    out
+}
+
+fn rewrite_links(text: &str, from: &str, anchors: &[(String, &str)]) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("](") {
+        out.push_str(&rest[..open + 2]);
+        rest = &rest[open + 2..];
+        let Some(close) = rest.find(')') else {
+            out.push_str(rest);
+            return out;
+        };
+        let target = rest[..close].trim();
+        out.push_str(&rewrite_target(target, from, anchors));
+        out.push(')');
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn rewrite_target(target: &str, from: &str, anchors: &[(String, &str)]) -> String {
+    if let Some(anchor) = target.strip_prefix('#') {
+        return match anchors.iter().find(|(slug, _)| slug.as_str() == anchor) {
+            Some((_, page)) if *page != from => format!("{page}.md#{anchor}"),
+            _ => target.to_string(),
+        };
+    }
+    if target.is_empty() || target.starts_with('/') || target.contains("://") || target.starts_with("mailto:") {
+        target.to_string()
+    } else {
+        format!("../{target}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_source_section_is_on_exactly_one_page() {
+        let titles = section_titles();
+        for title in &titles {
+            let owners: Vec<&str> = PAGES.iter().filter(|p| p.sections.iter().any(|s| s.title == *title)).map(|p| p.id).collect();
+            assert_eq!(owners.len(), 1, "`{title}` must be on exactly one page: {owners:?}");
+            assert!(source_section(title).is_some(), "`{title}` is a title without a section");
+        }
+        assert_eq!(titles.len(), PAGES.iter().map(|p| p.sections.len()).sum::<usize>());
+    }
+
+    #[test]
+    fn every_item_is_on_exactly_one_page() {
+        let api = crate::api();
+        let mut keys: Vec<String> = api.functions.iter().map(|f| format!("fn:{}", f.name)).collect();
+        keys.extend(api.namespaces.iter().map(|n| format!("table:{}", n.name)));
+        keys.extend(api.classes.iter().map(|c| format!("class:{}", c.name)));
+        keys.extend(api.aliases.iter().map(|a| format!("type:{}", a.name)));
+        keys.extend(api.values.iter().map(|v| format!("value:{}", v.name)));
+        for key in &keys {
+            let owners: Vec<&str> = PAGES.iter().filter(|p| p.items.contains(&key.as_str())).map(|p| p.id).collect();
+            assert_eq!(owners.len(), 1, "`{key}` must be on exactly one page: {owners:?}");
+        }
+        assert_eq!(keys.len(), PAGES.iter().map(|p| p.items.len()).sum::<usize>());
+    }
+
+    #[test]
+    fn anchors_resolve_to_a_page() {
+        let anchors = anchors();
+        for (anchor, page) in
+            [("physics", "physics-3d"), ("2d-physics-physics2d", "physics-2d"), ("frame-order-always-exactly-this", "game-structure")]
+        {
+            assert_eq!(anchors.iter().find(|(s, _)| s.as_str() == anchor).map(|(_, p)| *p), Some(page), "{anchor}");
+        }
+    }
+}

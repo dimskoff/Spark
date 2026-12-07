@@ -48,32 +48,464 @@
     {
       "name": "ColliderPart",
       "def": "{ shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: (number | vector)?, radius: number?, height: number?, position: vector?, rotation: vector?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "shape",
+          "ty": "(\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?",
+          "doc": "Primitive shape of this part. `auto` is a ball of radius 0.5, independent of the object's mesh.\nDefault \"box\"."
+        },
+        {
+          "name": "size",
+          "ty": "(number | vector)?",
+          "doc": "Full size (width, height, depth).\nDefault vec3(1, 1, 1).\nUsed by \"box\"."
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": "Radius.\nGreater than 0. Default 0.5.\nUsed by \"sphere\", \"capsule\", \"cylinder\"."
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": "Total height including the caps.\nGreater than 0. Default 2.\nUsed by \"capsule\", \"cylinder\"."
+        },
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": "Offset from the body origin before the object's scale is applied.\nUnit: m. Default vec3(0, 0, 0)."
+        },
+        {
+          "name": "rotation",
+          "ty": "vector?",
+          "doc": "Local pitch, yaw and roll relative to the body. Scene files use degrees; Luau uses radians."
+        }
+      ]
     },
     {
       "name": "BodySpec",
       "def": "{ type: BodyType?, shape: (\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?, size: (number | vector)?, radius: number?, height: number?, colliders: { ColliderPart }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: vector?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "type",
+          "ty": "BodyType?",
+          "doc": "How the body moves.\nDefault \"dynamic\"."
+        },
+        {
+          "name": "shape",
+          "ty": "(\"auto\" | \"box\" | \"sphere\" | \"capsule\" | \"cylinder\")?",
+          "doc": "Collision shape in the object's local space.\nDefault \"auto\"."
+        },
+        {
+          "name": "size",
+          "ty": "(number | vector)?",
+          "doc": "Full size (width, height, depth).\nDefault vec3(1, 1, 1).\nUsed by \"box\"."
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": "Radius.\nGreater than 0. Default 0.5.\nUsed by \"sphere\", \"capsule\", \"cylinder\"."
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": "Total height including the caps.\nGreater than 0. Default 2.\nUsed by \"capsule\", \"cylinder\"."
+        },
+        {
+          "name": "colliders",
+          "ty": "{ ColliderPart }?",
+          "doc": "A nonempty list replaces `shape` with one compound collider. Parts share the body's material, layer and sensor flag."
+        },
+        {
+          "name": "mass",
+          "ty": "number?",
+          "doc": "Total mass in kg. Assigning `nil` lets the physics engine compute it from the volume (density 1).\nGreater than 0."
+        },
+        {
+          "name": "friction",
+          "ty": "number?",
+          "doc": "Surface friction (0 = ice).\nAt least 0. Default 0.5."
+        },
+        {
+          "name": "bounciness",
+          "ty": "number?",
+          "doc": "0 = no bounce, 1 = perfectly elastic.\nDefault 0."
+        },
+        {
+          "name": "layer",
+          "ty": "string?",
+          "doc": "Collision layer: any name (`\"player\"`, `\"debris\"`), empty = `\"default\"`. Layers collide unless\n`Physics::set_layers_collide` says otherwise; queries can look at some layers only. At most 32 names."
+        },
+        {
+          "name": "sensor",
+          "ty": "boolean?",
+          "doc": "Sensors detect overlaps (collision events) but don't push anything.\nDefault false."
+        },
+        {
+          "name": "lock_rotation",
+          "ty": "boolean?",
+          "doc": "Keeps the body upright (characters).\nDefault false."
+        },
+        {
+          "name": "gravity_scale",
+          "ty": "number?",
+          "doc": "Multiplier of the world gravity for this body (0 = floats, negative = rises).\nDefault 1."
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": "Slows the linear velocity down over time.\nDefault 0."
+        },
+        {
+          "name": "angular_damping",
+          "ty": "number?",
+          "doc": "Slows the rotation down over time.\nDefault 0.05."
+        },
+        {
+          "name": "ccd",
+          "ty": "boolean?",
+          "doc": "Continuous collision detection for fast objects (bullets).\nDefault false."
+        },
+        {
+          "name": "velocity",
+          "ty": "vector?",
+          "doc": "World-space velocity (m/s). Written back by the simulation; set it to change it.\nUnit: m/s. Default vec3(0, 0, 0)."
+        },
+        {
+          "name": "angular_velocity",
+          "ty": "vector?",
+          "doc": "World-space angular velocity (rad/s).\nUnit: rad/s. Default vec3(0, 0, 0)."
+        }
+      ]
     },
     {
       "name": "ColliderPart2d",
       "def": "{ shape: (\"box\" | \"circle\" | \"capsule\")?, size: vector?, radius: number?, height: number?, position: vector?, rotation: number?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "shape",
+          "ty": "(\"box\" | \"circle\" | \"capsule\")?",
+          "doc": "Default \"box\"."
+        },
+        {
+          "name": "size",
+          "ty": "vector?",
+          "doc": "Full width and height.\nAt least 0.0001. Default vec3(1, 1, 0).\nUsed by \"box\"."
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": "At least 0.0001. Default 0.5.\nUsed by \"circle\", \"capsule\"."
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": "Total height including the caps (at least the diameter).\nAt least 0.0001. Default 2.\nUsed by \"capsule\"."
+        },
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": "Offset in the body's rigid frame.\nDefault vec3(0, 0, 0)."
+        },
+        {
+          "name": "rotation",
+          "ty": "number?",
+          "doc": "Turn from the body axes, in radians."
+        }
+      ]
     },
     {
       "name": "Body2dSpec",
       "def": "{ type: BodyType?, shape: (\"box\" | \"circle\" | \"capsule\")?, size: vector?, radius: number?, height: number?, colliders: { ColliderPart2d }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, velocity: vector?, angular_velocity: number?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "type",
+          "ty": "BodyType?",
+          "doc": "Static, kinematic or dynamic body.\nDefault \"dynamic\"."
+        },
+        {
+          "name": "shape",
+          "ty": "(\"box\" | \"circle\" | \"capsule\")?",
+          "doc": "Shape used when no compound collider parts are present.\nDefault \"box\"."
+        },
+        {
+          "name": "size",
+          "ty": "vector?",
+          "doc": "Full width and height.\nAt least 0.0001. Default vec3(1, 1, 0).\nUsed by \"box\"."
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": "At least 0.0001. Default 0.5.\nUsed by \"circle\", \"capsule\"."
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": "Total height including the caps (at least the diameter).\nAt least 0.0001. Default 2.\nUsed by \"capsule\"."
+        },
+        {
+          "name": "colliders",
+          "ty": "{ ColliderPart2d }?",
+          "doc": "If nonempty, replaces `shape`. Parts share the body's sensor, mass, layer and material."
+        },
+        {
+          "name": "mass",
+          "ty": "number?",
+          "doc": "Total mass in kg, or density 1 across the collider if absent.\nGreater than 0."
+        },
+        {
+          "name": "friction",
+          "ty": "number?",
+          "doc": "Friction coefficient shared by the collider parts.\nAt least 0. Default 0.5."
+        },
+        {
+          "name": "bounciness",
+          "ty": "number?",
+          "doc": "Restitution coefficient between zero and one.\nRange 0 to 1. Default 0."
+        },
+        {
+          "name": "layer",
+          "ty": "string?",
+          "doc": "Collision layer name."
+        },
+        {
+          "name": "sensor",
+          "ty": "boolean?",
+          "doc": "Reports overlaps without applying contact forces.\nDefault false."
+        },
+        {
+          "name": "lock_rotation",
+          "ty": "boolean?",
+          "doc": "Prevents rotation around the Z axis.\nDefault false."
+        },
+        {
+          "name": "gravity_scale",
+          "ty": "number?",
+          "doc": "Multiplier applied to the 2D world's gravity.\nDefault 1."
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": "Rate at which linear movement slows down.\nAt least 0. Default 0."
+        },
+        {
+          "name": "angular_damping",
+          "ty": "number?",
+          "doc": "Rate at which angular movement slows down.\nAt least 0. Default 0.05."
+        },
+        {
+          "name": "ccd",
+          "ty": "boolean?",
+          "doc": "Enables continuous collision detection for fast bodies.\nDefault false."
+        },
+        {
+          "name": "velocity",
+          "ty": "vector?",
+          "doc": "Current linear velocity in world XY coordinates.\nDefault vec3(0, 0, 0)."
+        },
+        {
+          "name": "angular_velocity",
+          "ty": "number?",
+          "doc": "Current angular velocity around Z.\nUnit: rad/s. Default 0."
+        }
+      ]
     },
     {
       "name": "LightSpec",
       "def": "{ type: (\"point\" | \"spot\")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, angle: number?, softness: number?, position: vector?, rotation: vector?, parent: Object?, name: string?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "type",
+          "ty": "(\"point\" | \"spot\")?",
+          "doc": "Point or spot (Luau: `light.type`, `\"point\"` / `\"spot\"`).\nDefault \"point\"."
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": "Light color.\nDefault rgba(1, 1, 1, 1)."
+        },
+        {
+          "name": "intensity",
+          "ty": "number?",
+          "doc": "Brightness multiplier (0 = off). Negative values are clamped to 0.\nAt least 0. Default 1."
+        },
+        {
+          "name": "range",
+          "ty": "number?",
+          "doc": "Distance in meters where the light has faded out completely. Values below 0.01 are clamped.\nAt least 0.01 m. Default 10."
+        },
+        {
+          "name": "shadows",
+          "ty": "boolean?",
+          "doc": "Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).\nDefault false."
+        },
+        {
+          "name": "angle",
+          "ty": "number?",
+          "doc": "Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45).\nUsed by \"spot\"."
+        },
+        {
+          "name": "softness",
+          "ty": "number?",
+          "doc": "0..1 = blurry edge.\nRange 0 to 1. Default 0.3.\nUsed by \"spot\"."
+        },
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": "Position of the light object."
+        },
+        {
+          "name": "rotation",
+          "ty": "vector?",
+          "doc": "Rotation of the light object (spot lights shine along -Z)."
+        },
+        {
+          "name": "parent",
+          "ty": "Object?",
+          "doc": "Parent object."
+        },
+        {
+          "name": "name",
+          "ty": "string?",
+          "doc": "Name of the light object."
+        }
+      ]
     },
     {
       "name": "SpawnProps",
       "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: { number }?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, parent: Object?, body: (BodyType | boolean | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: LightSpec?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "name",
+          "ty": "string?",
+          "doc": "Name shown in the hierarchy and used by `find(name)`."
+        },
+        {
+          "name": "visible",
+          "ty": "boolean?",
+          "doc": "Drawn (children inherit it being off).\nDefault true."
+        },
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": "Position in meters.\nUnit: m. Default vec3(0, 0, 0)."
+        },
+        {
+          "name": "rotation",
+          "ty": "vector?",
+          "doc": "Rotation as Euler angles in radians: (pitch, yaw, roll) = rotation around X, Y, Z, applied Y, then X, then Z. Relative to the parent."
+        },
+        {
+          "name": "scale",
+          "ty": "(number | vector)?",
+          "doc": "Scale per axis (1 = original size).\nDefault vec3(1, 1, 1)."
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": "Base color (multiplied with the texture).\nDefault rgba(1, 1, 1, 1)."
+        },
+        {
+          "name": "data",
+          "ty": "{ number }?",
+          "doc": "Free per-material numbers for custom shaders (`object.data` in WGSL).\nDefault {0, 0, 0, 0}."
+        },
+        {
+          "name": "blend",
+          "ty": "BlendMode?",
+          "doc": "Blending with the background (see `BlendMode`).\nDefault \"auto\"."
+        },
+        {
+          "name": "double_sided",
+          "ty": "boolean?",
+          "doc": "Draw back faces too (leaves, flags, planes seen from below).\nDefault false."
+        },
+        {
+          "name": "cast_shadow",
+          "ty": "boolean?",
+          "doc": "Casts a shadow from the sun (`RenderSettings::shadows`).\nDefault true."
+        },
+        {
+          "name": "pbr",
+          "ty": "boolean?",
+          "doc": "Physically based shading (Cook-Torrance GGX with `metallic` / `roughness`) instead of the\nclassic diffuse look. Turned on by `Material::pbr`, `with_metallic`, `with_roughness`.\nDefault false."
+        },
+        {
+          "name": "metallic",
+          "ty": "number?",
+          "doc": "0 = dielectric (plastic, wood, stone), 1 = metal. Used when `pbr` is on. Out-of-range values are clamped\n(like `Material::with_metallic`, which also turns `pbr` on; writing the field alone does not).\nRange 0 to 1. Default 0."
+        },
+        {
+          "name": "roughness",
+          "ty": "number?",
+          "doc": "0 = mirror-smooth, 1 = fully rough. Used when `pbr` is on. Out-of-range values are clamped\n(like `Material::with_roughness`, which also turns `pbr` on; writing the field alone does not).\nRange 0 to 1. Default 0.5."
+        },
+        {
+          "name": "emissive",
+          "ty": "ColorLike?",
+          "doc": "Light the surface emits by itself, added after lighting (black = none). Works in every mode.\nDefault rgba(0, 0, 0, 1)."
+        },
+        {
+          "name": "alpha_cutoff",
+          "ty": "number?",
+          "doc": "Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.\nRange 0 to 1. Default 0.3."
+        },
+        {
+          "name": "parent",
+          "ty": "Object?",
+          "doc": "Parent object; position, rotation and scale are then relative to it."
+        },
+        {
+          "name": "body",
+          "ty": "(BodyType | boolean | BodySpec)?",
+          "doc": "Adds a rigid body: a type name, `true` (dynamic) or a spec table."
+        },
+        {
+          "name": "body2d",
+          "ty": "(BodyType | true | Body2dSpec)?",
+          "doc": "Adds an XY rigid body. Cannot be used together with `body`."
+        },
+        {
+          "name": "light",
+          "ty": "LightSpec?",
+          "doc": "Adds a point or spot light."
+        },
+        {
+          "name": "shader",
+          "ty": "Shader?",
+          "doc": "Custom surface shader."
+        },
+        {
+          "name": "normal_map",
+          "ty": "(Texture | string | false)?",
+          "doc": "Normal map: a texture or an image path; `false` removes it."
+        },
+        {
+          "name": "orm_map",
+          "ty": "(Texture | string | false)?",
+          "doc": "Occlusion / roughness / metallic map: a texture or an image path; `false` removes it."
+        },
+        {
+          "name": "emissive_map",
+          "ty": "(Texture | string | false)?",
+          "doc": "Where the surface glows (times `emissive`): a texture or an image path; `false` removes it."
+        },
+        {
+          "name": "node",
+          "ty": "string?",
+          "doc": "spawn(model, { node = \"name\" }): only that node of a model (and its children), moved to the origin in X / Z"
+        },
+        {
+          "name": "lod",
+          "ty": "{ LodLevel }?",
+          "doc": "Level-of-detail meshes: `{ distance, mesh }` pairs."
+        }
+      ]
     },
     {
       "name": "LodLevel",
@@ -83,27 +515,122 @@
     {
       "name": "Hit",
       "def": "{ object: Object, point: vector, normal: vector, distance: number }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "object",
+          "ty": "Object",
+          "doc": ""
+        },
+        {
+          "name": "point",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "normal",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "distance",
+          "ty": "number",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "CollisionInfo",
       "def": "{ speed: number, sensor: boolean }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "speed",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "sensor",
+          "ty": "boolean",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "QueryOptions",
       "def": "{ ignore: Object?, layers: (string | { string })?, sensors: boolean? }",
-      "doc": "What a physics query looks at: `layers` = only these, `sensors` = sensors too."
+      "doc": "What a physics query looks at: `layers` = only these, `sensors` = sensors too.",
+      "fields": [
+        {
+          "name": "ignore",
+          "ty": "Object?",
+          "doc": ""
+        },
+        {
+          "name": "layers",
+          "ty": "(string | { string })?",
+          "doc": ""
+        },
+        {
+          "name": "sensors",
+          "ty": "boolean?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "ShapeQueryOptions",
       "def": "{ ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "ignore",
+          "ty": "Object?",
+          "doc": ""
+        },
+        {
+          "name": "layers",
+          "ty": "(string | { string })?",
+          "doc": ""
+        },
+        {
+          "name": "sensors",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "rotation",
+          "ty": "vector?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "ShapeQueryOptions2d",
       "def": "{ ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: number? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "ignore",
+          "ty": "Object?",
+          "doc": ""
+        },
+        {
+          "name": "layers",
+          "ty": "(string | { string })?",
+          "doc": ""
+        },
+        {
+          "name": "sensors",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "rotation",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "QueryShape2d",
@@ -118,82 +645,604 @@
     {
       "name": "JointOptions",
       "def": "{ type: (\"fixed\" | \"hinge\" | \"slider\" | \"ball\" | \"rope\" | \"spring\")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "type",
+          "ty": "(\"fixed\" | \"hinge\" | \"slider\" | \"ball\" | \"rope\" | \"spring\")?",
+          "doc": ""
+        },
+        {
+          "name": "anchor",
+          "ty": "(vector | Object)?",
+          "doc": ""
+        },
+        {
+          "name": "axis",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "limits",
+          "ty": "{ number }?",
+          "doc": ""
+        },
+        {
+          "name": "motor",
+          "ty": "{ speed: number, force: number? }?",
+          "doc": ""
+        },
+        {
+          "name": "length",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "stiffness",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "collide",
+          "ty": "boolean?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "JointOptions2d",
       "def": "{ type: (\"fixed\" | \"hinge\" | \"slider\" | \"rope\" | \"spring\")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "type",
+          "ty": "(\"fixed\" | \"hinge\" | \"slider\" | \"rope\" | \"spring\")?",
+          "doc": ""
+        },
+        {
+          "name": "anchor",
+          "ty": "(vector | Object)?",
+          "doc": ""
+        },
+        {
+          "name": "axis",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "limits",
+          "ty": "{ number }?",
+          "doc": ""
+        },
+        {
+          "name": "motor",
+          "ty": "{ speed: number, force: number? }?",
+          "doc": ""
+        },
+        {
+          "name": "length",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "stiffness",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "collide",
+          "ty": "boolean?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "ListenerOptions",
       "def": "{ priority: number?, owner: Object?, once: boolean? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "priority",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "owner",
+          "ty": "Object?",
+          "doc": ""
+        },
+        {
+          "name": "once",
+          "ty": "boolean?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "TweenOptions",
       "def": "{ ease: Ease?, delay: number?, loop: boolean?, yoyo: boolean?, unscaled: boolean?, done: (() -> ())?, owner: Object?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "ease",
+          "ty": "Ease?",
+          "doc": ""
+        },
+        {
+          "name": "delay",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "loop",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "yoyo",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "unscaled",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "done",
+          "ty": "(() -> ())?",
+          "doc": ""
+        },
+        {
+          "name": "owner",
+          "ty": "Object?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "TextOptions",
       "def": "{ size: number?, color: ColorLike?, align: Align?, font: Font?, width: number?, line_height: number?, shadow: (boolean | ColorLike)?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "size",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "align",
+          "ty": "Align?",
+          "doc": ""
+        },
+        {
+          "name": "font",
+          "ty": "Font?",
+          "doc": ""
+        },
+        {
+          "name": "width",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "line_height",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "shadow",
+          "ty": "(boolean | ColorLike)?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "SoundOptions",
       "def": "{ occlusion: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "occlusion",
+          "ty": "boolean?",
+          "doc": "quieter behind walls (physics bodies); for sounds with `at`"
+        },
+        {
+          "name": "hrtf",
+          "ty": "boolean?",
+          "doc": "analytic binaural spatialization for headphone playback (requires `at`)"
+        },
+        {
+          "name": "volume",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "pitch",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "pan",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "loop",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "fade_in",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "bus",
+          "ty": "(string | Bus)?",
+          "doc": ""
+        },
+        {
+          "name": "at",
+          "ty": "(vector | Object)?",
+          "doc": ""
+        },
+        {
+          "name": "range",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "MeshOptions",
       "def": "{ tile: number?, cell: number? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "tile",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "cell",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "PlayOptions",
       "def": "{ loop: boolean?, speed: number?, fade: number?, restart: boolean? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "loop",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "speed",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "fade",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "restart",
+          "ty": "boolean?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "TimelineCue",
       "def": "{ at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "at",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "action",
+          "ty": "(() -> ())?",
+          "doc": ""
+        },
+        {
+          "name": "target",
+          "ty": "any?",
+          "doc": ""
+        },
+        {
+          "name": "to",
+          "ty": "{ [string]: any }?",
+          "doc": ""
+        },
+        {
+          "name": "duration",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "AnimStates",
       "def": "{ [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "[string]",
+          "ty": "string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? }",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "AnimTransition",
       "def": "{ from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "from",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "to",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "when",
+          "ty": "(string | { string })?",
+          "doc": ""
+        },
+        {
+          "name": "after",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "fade",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "AnimSpec",
       "def": "{ initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "initial",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "states",
+          "ty": "AnimStates",
+          "doc": ""
+        },
+        {
+          "name": "transitions",
+          "ty": "{ AnimTransition }?",
+          "doc": ""
+        },
+        {
+          "name": "triggers",
+          "ty": "{ string }?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "IkSpec",
       "def": "{ target: vector | Object, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "target",
+          "ty": "vector | Object",
+          "doc": ""
+        },
+        {
+          "name": "weight",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "upper",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "lower",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "tip",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "pole",
+          "ty": "(vector | Object)?",
+          "doc": ""
+        },
+        {
+          "name": "bone",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "axis",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "limit",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "ParticleSpec",
       "def": "{ rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: (\"alpha\" | \"additive\")?, texture: (Texture | string)?, grid: { number }?, [\"local\"]: boolean?, max: number?, duration: number?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "rate",
+          "ty": "number?",
+          "doc": "Particles per second.\nDefault 20."
+        },
+        {
+          "name": "life",
+          "ty": "(number | { number })?",
+          "doc": "Seconds a particle lives: one number or `{ min, max }`.\nDefault 1."
+        },
+        {
+          "name": "speed",
+          "ty": "(number | { number })?",
+          "doc": "Speed along `direction` (m/s): one number or `{ min, max }`.\nUnit: m/s. Default 1."
+        },
+        {
+          "name": "direction",
+          "ty": "vector?",
+          "doc": "Object space.\nDefault vec3(0, 1, 0)."
+        },
+        {
+          "name": "spread",
+          "ty": "number?",
+          "doc": "Half angle of the cone around `direction`, radians (pi = everywhere).\nDefault 0.4."
+        },
+        {
+          "name": "shape",
+          "ty": "(number | vector)?",
+          "doc": "Emit shape: a radius (sphere) or a box size.\nDefault a point."
+        },
+        {
+          "name": "gravity",
+          "ty": "vector?",
+          "doc": "Added to the velocity every second (m/s2).\nDefault vec3(0, 0, 0)."
+        },
+        {
+          "name": "drag",
+          "ty": "number?",
+          "doc": "Share of the velocity lost per second.\nDefault 0."
+        },
+        {
+          "name": "size",
+          "ty": "(number | { number })?",
+          "doc": "Size at birth and at death (m): one number or `{ min, max }`.\nDefault 0.2."
+        },
+        {
+          "name": "color",
+          "ty": "any?",
+          "doc": "Color at birth and at death.\nDefault white, fading to transparent."
+        },
+        {
+          "name": "spin",
+          "ty": "(number | { number })?",
+          "doc": "Turns per second at random in this range (radians).\nDefault 0."
+        },
+        {
+          "name": "blend",
+          "ty": "(\"alpha\" | \"additive\")?",
+          "doc": "Blending with the background.\nDefault \"alpha\"."
+        },
+        {
+          "name": "texture",
+          "ty": "(Texture | string)?",
+          "doc": "Texture or image path.\nDefault none."
+        },
+        {
+          "name": "grid",
+          "ty": "{ number }?",
+          "doc": "Columns and rows of the texture: the cells play over the life of a particle.\nDefault { 1, 1 }."
+        },
+        {
+          "name": "[\"local\"]",
+          "ty": "boolean?",
+          "doc": "Particles move with the object.\nDefault false."
+        },
+        {
+          "name": "max",
+          "ty": "number?",
+          "doc": "Most particles alive.\nDefault 1000."
+        },
+        {
+          "name": "duration",
+          "ty": "number?",
+          "doc": "Seconds the emitter works; absent = until stopped.\nDefault until stopped."
+        }
+      ]
     },
     {
       "name": "SceneLoadOptions",
       "def": "{ replace: boolean? }",
-      "doc": "Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn(\"prefabs/door.prefab\", props)` makes\nan instance of a prefab: the second argument is the props table."
+      "doc": "Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn(\"prefabs/door.prefab\", props)` makes\nan instance of a prefab: the second argument is the props table.",
+      "fields": [
+        {
+          "name": "replace",
+          "ty": "boolean?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "SkySpec",
       "def": "{ top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "top",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "bottom",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "cubemap",
+          "ty": "(string | false)?",
+          "doc": ""
+        },
+        {
+          "name": "blend",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "lighting",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "BloomSettings",
@@ -243,22 +1292,135 @@
     {
       "name": "UiRect",
       "def": "{ x: number, y: number, w: number, h: number }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "x",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "y",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "w",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "h",
+          "ty": "number",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "UiSpan",
       "def": "{ text: string?, text_key: string?, color: ColorLike? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "text",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "text_key",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "UiAnchor",
       "def": "{ x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "x0",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "y0",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "x1",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "y1",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "left",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "top",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "right",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "bottom",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "UiViewStyle",
       "def": "{ pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "pad",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "gap",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "background",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "border",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "text_size",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "UiViewValue",
@@ -268,22 +1430,215 @@
     {
       "name": "UiViewNode",
       "def": "{ kind: \"row\" | \"column\" | \"grid\" | \"overlay\" | \"scroll\" | \"panel\" | \"label\" | \"rich_text\" | \"button\" | \"checkbox\" | \"slider\" | \"text_field\" | \"text_area\", id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "kind",
+          "ty": "\"row\" | \"column\" | \"grid\" | \"overlay\" | \"scroll\" | \"panel\" | \"label\" | \"rich_text\" | \"button\" | \"checkbox\" | \"slider\" | \"text_field\" | \"text_area\"",
+          "doc": ""
+        },
+        {
+          "name": "id",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "children",
+          "ty": "{ UiViewNode }?",
+          "doc": ""
+        },
+        {
+          "name": "style",
+          "ty": "UiViewStyle?",
+          "doc": ""
+        },
+        {
+          "name": "anchor",
+          "ty": "UiAnchor?",
+          "doc": ""
+        },
+        {
+          "name": "size",
+          "ty": "(number | string)?",
+          "doc": ""
+        },
+        {
+          "name": "columns",
+          "ty": "{ number | string }?",
+          "doc": ""
+        },
+        {
+          "name": "rows",
+          "ty": "{ number | string }?",
+          "doc": ""
+        },
+        {
+          "name": "text",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "text_key",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "spans",
+          "ty": "{ UiSpan }?",
+          "doc": ""
+        },
+        {
+          "name": "value",
+          "ty": "UiViewValue?",
+          "doc": ""
+        },
+        {
+          "name": "label",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "min",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "max",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "UiViewEvent",
       "def": "{ id: string, kind: \"click\" | \"change\" | \"submit\", value: UiViewValue }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "id",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "kind",
+          "ty": "\"click\" | \"change\" | \"submit\"",
+          "doc": ""
+        },
+        {
+          "name": "value",
+          "ty": "UiViewValue",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "UiTheme",
       "def": "{ panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?, border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?, check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?, }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "panel",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "widget",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "widget_hover",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "widget_pressed",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "border",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "track",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "fill",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "fill_hover",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "check",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "text",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "focus",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "button_text_size",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "TestWidget",
       "def": "{ id: string, kind: string, x: number, y: number, w: number, h: number, text: string }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "id",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "kind",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "x",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "y",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "w",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "h",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "text",
+          "ty": "string",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "NavMode",
@@ -293,12 +1648,56 @@
     {
       "name": "NavArea",
       "def": "{ name: string, min: vector, max: vector, cost: number? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "name",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "min",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "max",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "cost",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "NavLink",
       "def": "{ from: vector, to: vector, bidirectional: boolean?, cost: number? }",
-      "doc": ""
+      "doc": "",
+      "fields": [
+        {
+          "name": "from",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "to",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "bidirectional",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "cost",
+          "ty": "number?",
+          "doc": ""
+        }
+      ]
     }
   ],
   "classes": [

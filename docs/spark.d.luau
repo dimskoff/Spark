@@ -614,10 +614,57 @@ export type IkSpec = {
     bone: string?, axis: vector?, limit: number?,
 }
 export type ParticleSpec = {
-    rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?,
-    shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?,
-    spin: (number | { number })?, blend: ("alpha" | "additive")?, texture: (Texture | string)?, grid: { number }?,
-    ["local"]: boolean?, max: number?, duration: number?,
+    -- Particles per second.
+    -- Default 20.
+    rate: number?,
+    -- Seconds a particle lives: one number or `{ min, max }`.
+    -- Default 1.
+    life: (number | { number })?,
+    -- Speed along `direction` (m/s): one number or `{ min, max }`.
+    -- Unit: m/s. Default 1.
+    speed: (number | { number })?,
+    -- Object space.
+    -- Default vec3(0, 1, 0).
+    direction: vector?,
+    -- Half angle of the cone around `direction`, radians (pi = everywhere).
+    -- Default 0.4.
+    spread: number?,
+    -- Emit shape: a radius (sphere) or a box size.
+    -- Default a point.
+    shape: (number | vector)?,
+    -- Added to the velocity every second (m/s2).
+    -- Default vec3(0, 0, 0).
+    gravity: vector?,
+    -- Share of the velocity lost per second.
+    -- Default 0.
+    drag: number?,
+    -- Size at birth and at death (m): one number or `{ min, max }`.
+    -- Default 0.2.
+    size: (number | { number })?,
+    -- Color at birth and at death.
+    -- Default white, fading to transparent.
+    color: any?,
+    -- Turns per second at random in this range (radians).
+    -- Default 0.
+    spin: (number | { number })?,
+    -- Blending with the background.
+    -- Default "alpha".
+    blend: ("alpha" | "additive")?,
+    -- Texture or image path.
+    -- Default none.
+    texture: (Texture | string)?,
+    -- Columns and rows of the texture: the cells play over the life of a particle.
+    -- Default { 1, 1 }.
+    grid: { number }?,
+    -- Particles move with the object.
+    -- Default false.
+    ["local"]: boolean?,
+    -- Most particles alive.
+    -- Default 1000.
+    max: number?,
+    -- Seconds the emitter works; absent = until stopped.
+    -- Default until stopped.
+    duration: number?,
 }
 declare extern type Particles with
     emitting: boolean

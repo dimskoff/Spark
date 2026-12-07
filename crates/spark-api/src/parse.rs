@@ -224,16 +224,42 @@ struct Lines<'a> {
     at: usize,
 }
 
-/// The `name: type` entries of a table type literal (`{ a: T, b: U? }`).
+/// The `name: type` entries of a table type literal (`{ a: T, b: U? }`), with the source comments as each key's doc.
 ///
-/// `Alias::def` is the type text with comments already stripped, so the entries carry no doc lines (the generated
-/// file is checked byte for byte separately). Returns `None` when the alias is not a table (`Ease = "linear" | ...`).
-pub fn table_fields(def: &str) -> Option<Vec<Field>> {
+/// `def` is the type text with comments stripped. `lines` is the same text line by line with the comment that was on
+/// (or above) it, so a generated spec key keeps "Unit: m. Default vec3(0, 0, 0)." and a hand-written key keeps its
+/// note. Returns `None` when the alias is not a table (`Ease = "linear" | ...`).
+fn table_fields_with_docs(def: &str, lines: &[(String, Option<String>)]) -> Option<Vec<Field>> {
     let inner = def.trim().strip_prefix('{')?.strip_suffix('}')?.trim();
     let mut out = Vec::new();
     for part in split_top(inner, ',') {
         let (name, ty) = split_name_type(&part)?;
         out.push(Field { name: name.to_string(), ty: ty.to_string(), doc: String::new() });
+    }
+    let mut pending: Vec<String> = Vec::new();
+    let mut next = 0;
+    for (code, comment) in lines {
+        let code = code.trim();
+        if code.is_empty() {
+            if let Some(comment) = comment {
+                pending.push(comment.clone());
+            }
+            continue;
+        }
+        let on_line: Vec<usize> = (next..out.len()).filter(|i| code.contains(&format!("{}:", out[*i].name))).collect();
+        let Some(&first) = on_line.first() else { continue };
+        if !pending.is_empty() {
+            out[first].doc = std::mem::take(&mut pending).join("\n");
+        }
+        if on_line.len() == 1 {
+            if let Some(comment) = comment {
+                if !out[first].doc.is_empty() {
+                    out[first].doc.push('\n');
+                }
+                out[first].doc.push_str(comment);
+            }
+        }
+        next = on_line.last().map_or(next, |last| last + 1);
     }
     Some(out)
 }
@@ -262,10 +288,20 @@ pub fn parse(src: &str) -> Result<Api, ParseError> {
         if let Some(rest) = code.strip_prefix("export ").unwrap_or(code).strip_prefix("type ") {
             let Some((name, def)) = rest.split_once('=') else { return err(n, "expected `type Name = ...`") };
             let mut def = def.trim().to_string();
+            // The same text with the source comments, so a table alias can keep the doc of a key (units,
+            // ranges, defaults) instead of throwing it away with the comment.
+            let mut lines: Vec<(String, Option<String>)> = vec![(def.clone(), comment.filter(|c| !c.is_empty()).map(str::to_string))];
             let mut depth = depth_change(&def);
             // Continuation: open brackets, or a trailing `=` / `|`, or the next line starts with `|`.
             loop {
-                let next = l.lines.get(l.at).map(|s| split_comment(s).0.trim_end());
+                let next_raw = l.lines.get(l.at).copied();
+                let (next, next_comment) = match next_raw {
+                    Some(raw) => {
+                        let (code, comment) = split_comment(raw);
+                        (Some(code.trim_end()), comment.filter(|c| !c.is_empty()).map(str::to_string))
+                    }
+                    None => (None, None),
+                };
                 let cont = depth > 0
                     || def.is_empty()
                     || def.ends_with('|')
@@ -279,9 +315,13 @@ pub fn parse(src: &str) -> Result<Api, ParseError> {
                 if !next.trim().is_empty() {
                     def.push(' ');
                     def.push_str(next.trim());
+                    lines.push((next.trim().to_string(), next_comment));
+                } else if next_comment.is_some() {
+                    lines.push((String::new(), next_comment));
                 }
             }
-            api.aliases.push(Alias { name: name.trim().to_string(), def: def.trim().to_string(), doc: take_doc });
+            let fields = table_fields_with_docs(&def, &lines);
+            api.aliases.push(Alias { name: name.trim().to_string(), def: def.trim().to_string(), doc: take_doc, fields });
         } else if let Some(rest) = code.strip_prefix("declare extern type ") {
             let name = rest.trim().trim_end_matches("with").trim().to_string();
             let mut class = Class { name, fields: Vec::new(), methods: Vec::new(), doc: take_doc };

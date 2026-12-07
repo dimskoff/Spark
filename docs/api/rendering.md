@@ -1,0 +1,359 @@
+# Meshes, materials, camera and lights
+
+> Meshes, textures, materials, colors, the camera, lights and graphics settings.
+
+Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
+[API_REFERENCE.md](../API_REFERENCE.md).
+
+## Meshes, textures, materials, colors
+
+Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same parameters = same shared mesh, so calling `Mesh.cube()` in a loop is cheap.
+
+| Function | Notes |
+|---|---|
+| `Mesh.cube(size=1)` | |
+| `Mesh.box(w=1, h=1, d=1)` | |
+| `Mesh.plane(w=10, d=w)` | flat on XZ, facing up |
+| `mesh:free()` | drops a `Mesh.custom` mesh that is not needed any more (games that make meshes all the time) |
+| `Mesh.quad(w=1, h=w)` | vertical on XY, facing +Z |
+| `Mesh.box/plane/quad(..., { tile = 2, cell = 1 })` | optional last arg: `tile` = meters per texture repeat (world-scale UVs, no stretching on long walls), `cell` = subdivide faces into cells of this size (better vertex lighting, less PS1 warping) |
+| `Mesh.sphere(radius=0.5, segments=24)` | |
+| `Mesh.cylinder(radius=0.5, height=1, segments=24)` | |
+| `Mesh.triangles({p1, p2, p3, ...})` | counter-clockwise triangles, flat normals |
+| `Mesh.custom(positions, indices, uvs?, normals?)` | indexed mesh: `positions` = `{vector}`, `indices` = 1-based, 3 per counter-clockwise triangle, `uvs` = flat `{u1, v1, u2, v2, ...}`, `normals` = `{vector}` (smooth normals are computed when omitted). For swept tunnels, terrain, any generated geometry |
+| `Texture.load("img.png")` | PNG/JPEG, path relative to the game folder, cached |
+| `Texture.checker(a="white", b="gray", cells=8, size=64)` | |
+| `Texture.solid(color)` | |
+| `texture:free()` | drops the pixels when a level is left; what still uses it is drawn without a texture, `Texture.load` reads the file again |
+| `Material.color(c)` | lit solid color |
+| `Material.unlit(c)` | ignores lighting |
+| `Material.texture(tex_or_path, tint="white")` | |
+| `Material.checker(a, b, repeats=1)` | 2x2 checker repeated `repeats` times across the surface |
+| `mat:tiling(x, y=x)`, `mat:with_color(c)`, `mat:with_unlit(true)` | return a modified copy |
+| `mat:with_blend("alpha")` | `"auto"` (default: alpha when color alpha < 1), `"opaque"`, `"alpha"` (glass, water, fades), `"additive"` (fire, glow) |
+| `mat:with_double_sided(true)`, `mat:with_cast_shadow(false)` | draw back faces (leaves, flags); no sun shadow |
+| `mat.blend`, `mat.double_sided`, `mat.cast_shadow` | read; objects also have `obj.blend`, `obj.double_sided`, `obj.cast_shadow` (read/write, also `spawn` props) |
+| `Material.pbr(c="white", metallic=0, roughness=0.5)` (pixels with alpha < 0.3 are cut out of opaque materials: foliage, fences) | physically based (Cook-Torrance GGX): metals reflect the ambient light and have tinted highlights |
+| `mat:with_metallic(m)`, `mat:with_roughness(r)` | 0..1 (clamped); either one turns PBR shading on |
+| `mat:with_emissive(c)` | light the surface gives off by itself (screens, lava, lamps); works in every mode, pairs well with bloom |
+| `mat:with_emissive_map(tex_or_path)`, `mat.emissive_map`, `obj.emissive_map` | where the surface glows: multiplied with `emissive` (set it too, usually `"white"`); also a `spawn` prop |
+| `mat:with_alpha_cutoff(n)`, `mat.alpha_cutoff`, `obj.alpha_cutoff` | opaque surfaces cut out pixels with less alpha (default 0.3; 0 = none); also a `spawn` prop |
+| `mat:with_orm_map(tex_or_path)`, `mat.orm_map`, `obj.orm_map` | packed surface data for PBR: R = ambient occlusion, G = roughness (x `roughness`), B = metallic (x `metallic`); holds data, not colors (also a `spawn` prop `orm_map`) |
+| `mat:with_normal_map(tex_or_path)` | tangent-space normal map (OpenGL convention, green = up); `nil` removes it; works with and without PBR |
+| `mat.pbr`, `mat.metallic`, `mat.roughness`, `mat.emissive`, `mat.normal_map` | read; objects have the same names (read/write, also `spawn` props); setting `obj.metallic` / `obj.roughness` turns PBR on |
+| `obj.lod = { {20, mid}, {60, low} }` | level of detail: from 20 m away draw `mid`, from 60 m `low` (also a `spawn` prop; `{}` = off) |
+| `Color.rgb(r,g,b)`, `Color.rgba(r,g,b,a)`, `Color.hex("#ff8800")`, `Color.lerp(a,b,t)` | |
+| `Color.RED`, `Color.SKY`, ... | uppercase names of the color list above |
+| `color.r .g .b .a`, `color:lerp(c, t)`, `color:with_alpha(a)` | |
+
+## Camera, lights
+
+- `camera.position`, `camera.x/y/z`, `camera.rotation` (euler), `camera.fov` (degrees, default 60), `camera.near`, `camera.far`
+- `camera:look_at(vec_or_obj)`, `camera:translate(v)`, `camera:forward()`, `camera:right()`, `camera:up()`
+- `camera.ortho = 20` - orthographic camera showing 20 m vertically (strategy, 2.5D, editors); `nil` = perspective
+- `camera:world_to_screen(pos)` -> `x, y, depth` in window pixels (nil when behind the camera): health bars, markers
+- `camera:screen_to_ray(x?, y?)` -> `origin, direction` (default: mouse position): mouse picking with `raycast` / `pick`
+- Default camera: position (0, 3, 8) looking at the origin.
+- `sun(direction, color?, intensity?)` - direction the light travels, e.g. `vec3(-0.5, -1, -0.3)`
+- `ambient(color)`, `background(color)`, `fog(color, near=10, far=60)`, `fog(nil)` to disable
+- `sky({ top = "sky", bottom = "#40382f", cubemap = "sky.png", blend = 1, lighting = 0 })` - sky behind everything
+  instead of the flat background; every key is optional, `sky(true)` = default blue sky, `sky(nil)` to remove.
+  `top` / `bottom` = gradient colors straight up / down; `cubemap` = image path of a 6:1 horizontal strip of square
+  faces in +X, -X, +Y, -Y, +Z, -Z order (cached by path), drawn over the gradient with `blend` (0..1);
+  `lighting` = image-based lighting strength: 0 keeps `ambient()`, above 0 the sky lights objects from every
+  direction (blue from above, ground color from below) and PBR metals reflect it (rougher = blurrier)
+- Point / spot lights (up to 256 nearest visible lights per frame, the rest are reported in `lights_dropped`; any object can carry one; 8 of them can cast shadows):
+  - `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
+  - `light({ type = "spot", angle = 30, softness = 0.3, ... })` - cone along the object's forward (-Z); aim with `rotation` or `obj:look_at(...)`
+  - `shadows = true` (also `obj.light.shadows`): the light casts shadows (a cube map, PCF). Only the `graphics.light_shadows`
+    nearest such lights in view get one; `obj.cast_shadow = false` keeps an object out, and the object carrying the light
+    (a bulb mesh around it) never shadows its own light
+  - `spawn(mesh, mat, { light = { type = "point", ... } })` - glowing lamp mesh with its light
+  - `obj.light` -> light ref (`.type .color .intensity .range .angle .softness`, read/write); `obj.light = {...}` / `obj.light = nil`
+  - Flicker: change `obj.light.intensity` in `update`; flashlight: spot light that follows `camera.position/rotation`
+
+## API reference
+
+Signatures, field names, defaults and units for the items on this page. The full declarations are in
+[`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+
+### `Mesh` (table)
+
+```luau
+Mesh.cube(size: number?) -> Mesh
+Mesh.box(w: number?, h: number?, d: number?, opts: MeshOptions?) -> Mesh
+Mesh.plane(w: number?, d: number?, opts: MeshOptions?) -> Mesh
+Mesh.quad(w: number?, h: number?, opts: MeshOptions?) -> Mesh
+Mesh.sphere(radius: number?, segments: number?) -> Mesh
+Mesh.cylinder(radius: number?, height: number?, segments: number?) -> Mesh
+Mesh.triangles(points: { vector }) -> Mesh
+Mesh.custom(positions: { vector }, indices: { number }, uvs: { number }?, normals: { vector }?) -> Mesh
+```
+
+### `Texture` (table)
+
+```luau
+Texture.load(path: string) -> Texture
+Texture.load_async(path: string) -> Loading
+Texture.checker(a: ColorLike?, b: ColorLike?, cells: number?, size: number?) -> Texture
+Texture.solid(color: ColorLike) -> Texture
+```
+
+- `load_async`: reads and decodes the file on a worker thread: poll `handle.ready` (or wait_until) and take `handle:get()`
+
+### `Material` (table)
+
+```luau
+Material.color(color: ColorLike) -> Material
+Material.unlit(color: ColorLike) -> Material
+Material.texture(texture: Texture | string, tint: ColorLike?) -> Material
+Material.checker(a: ColorLike, b: ColorLike, repeats: number?) -> Material
+Material.pbr(color: ColorLike?, metallic: number?, roughness: number?) -> Material
+```
+
+### `Color` (table)
+
+```luau
+Color.rgb(r: number, g: number, b: number) -> Color
+Color.rgba(r: number, g: number, b: number, a: number) -> Color
+Color.hex(hex: string) -> Color
+Color.lerp(a: ColorLike, b: ColorLike, t: number) -> Color
+Color.WHITE: Color
+Color.BLACK: Color
+Color.GRAY: Color
+Color.GREY: Color
+Color.RED: Color
+Color.GREEN: Color
+Color.BLUE: Color
+Color.YELLOW: Color
+Color.ORANGE: Color
+Color.PURPLE: Color
+Color.PINK: Color
+Color.BROWN: Color
+Color.SKY: Color
+```
+
+### `Shader` (table)
+
+```luau
+Shader.load(path: string) -> Shader
+Shader.new(code: string, name: string?) -> Shader
+```
+
+### `Font` (table)
+
+```luau
+Font.fallbacks(...Font)
+Font.load(path: string) -> Font
+```
+
+- `fallbacks`: fonts asked for characters that a font does not have, in this order
+
+### `graphics` (table)
+
+```luau
+graphics.height: number?
+graphics.scale: number
+graphics.upscale: "linear" | "nearest"
+graphics.filter: "linear" | "nearest"
+graphics.msaa: number
+graphics.shadows: boolean
+graphics.shadow_distance: number
+graphics.shadow_size: number
+graphics.shadow_cascades: number
+graphics.light_shadows: number
+graphics.light_shadow_size: number
+graphics.light_shadow_updates: number
+graphics.light_shadow_soft: boolean
+graphics.scene_width: number
+graphics.scene_height: number
+graphics.shader: Shader?
+graphics.post: any
+graphics.tonemap: "off" | "aces" | "reinhard" | "hejl"
+graphics.fxaa: boolean
+graphics.taa: boolean
+graphics.bloom: BloomSettings?
+graphics.ssao: SsaoSettings?
+graphics.motion_blur: MotionBlurSettings?
+graphics.dof: DofSettings?
+graphics.color_grading: ColorGradingSettings?
+graphics.chromatic_aberration: ChromaticAberrationSettings?
+graphics.film_grain: FilmGrainSettings?
+graphics.vignette: VignetteSettings?
+```
+
+- `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
+- `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
+- `taa`: temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
+
+### `sun` (function)
+
+```luau
+sun(direction: vector, color: ColorLike?, intensity: number?)
+```
+
+### `ambient` (function)
+
+```luau
+ambient(color: ColorLike)
+```
+
+### `background` (function)
+
+```luau
+background(color: ColorLike)
+```
+
+### `fog` (function)
+
+```luau
+fog(color: ColorLike?, near: number?, far: number?)
+```
+
+### `sky` (function)
+
+```luau
+sky(spec: (SkySpec | boolean)?)
+```
+
+### `Color` (class)
+
+```luau
+color.r: number
+color.g: number
+color.b: number
+color.a: number
+color:lerp(other: ColorLike, t: number) -> Color
+color:with_alpha(a: number) -> Color
+```
+
+### `Mesh` (class)
+
+```luau
+mesh:free()
+```
+
+- `free`: drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing
+
+### `Texture` (class)
+
+```luau
+texture:free()
+```
+
+- `free`: drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again
+
+### `Material` (class)
+
+```luau
+material.blend: BlendMode
+material.double_sided: boolean
+material.cast_shadow: boolean
+material.pbr: boolean
+material.metallic: number
+material.roughness: number
+material.emissive: Color
+material.normal_map: Texture?
+material.orm_map: Texture?
+material.emissive_map: Texture?
+material.alpha_cutoff: number
+material:tiling(x: number, y: number?) -> Material
+material:with_color(color: ColorLike) -> Material
+material:with_unlit(on: boolean?) -> Material
+material:with_blend(mode: BlendMode) -> Material
+material:with_double_sided(on: boolean?) -> Material
+material:with_cast_shadow(on: boolean?) -> Material
+material:with_metallic(metallic: number) -> Material
+material:with_roughness(roughness: number) -> Material
+material:with_emissive(color: ColorLike) -> Material
+material:with_normal_map(texture: (Texture | string)?) -> Material
+material:with_orm_map(texture: (Texture | string)?) -> Material
+material:with_emissive_map(texture: (Texture | string)?) -> Material
+material:with_alpha_cutoff(cutoff: number) -> Material
+material:with_shader(shader: Shader?) -> Material
+material:with_data(a: number, b: number?, c: number?, d: number?) -> Material
+```
+
+### `Shader` (class)
+
+```luau
+shader.name: string
+shader.kind: "surface" | "post"
+shader.params: { string }
+shader.vertex: boolean
+shader.texture1: (Texture | string)?
+shader.texture2: (Texture | string)?
+shader.[string]: any
+shader:set(values: { [string]: any })
+```
+
+- `vertex`: false = ignore the shader's `fn vertex` (engine vertex stage, plain depth: early depth testing stays on)
+- `[string]`: `shader.<param>` reads / writes a field of `struct Params` in the WGSL code (any name).
+
+### `Font` (class)
+
+```luau
+```
+
+### `LightRef` (class)
+
+```luau
+lightRef.type: "point" | "spot"
+lightRef.color: Color
+lightRef.intensity: number
+lightRef.range: number
+lightRef.shadows: boolean
+lightRef.angle: number
+lightRef.softness: number
+```
+
+- `type`: Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
+- `color`: Light color.
+- `intensity`: Brightness multiplier (0 = off). Negative values are clamped to 0. At least 0.
+- `range`: Distance in meters where the light has faded out completely. Values below 0.01 are clamped. At least 0.01 m.
+- `shadows`: Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
+- `angle`: Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
+- `softness`: 0..1 = blurry edge. Range 0 to 1. Used by "spot".
+
+### `ColorLike` (type)
+
+```luau
+type ColorLike = string | number | Color | vector | { number }
+```
+
+"red", "#ff8800", "#f80", "#rrggbbaa", 0xff8800, Color.rgb(...), vec3(r, g, b) or {r, g, b}
+
+### `BlendMode` (type)
+
+```luau
+type BlendMode = "auto" | "opaque" | "alpha" | "additive"
+```
+
+### `MeshOptions` (type)
+
+```luau
+type MeshOptions = { tile: number?, cell: number? }
+```
+
+- `tile`: `number?`
+- `cell`: `number?`
+
+### `LightSpec` (type)
+
+```luau
+type LightSpec = { type: ("point" | "spot")?, color: ColorLike?, intensity: number?, range: number?, shadows: boolean?, angle: number?, softness: number?, position: vector?, rotation: vector?, parent: Object?, name: string?, }
+```
+
+- `type`: `("point" | "spot")?` - Point or spot (Luau: `light.type`, `"point"` / `"spot"`). Default "point".
+- `color`: `ColorLike?` - Light color. Default rgba(1, 1, 1, 1).
+- `intensity`: `number?` - Brightness multiplier (0 = off). Negative values are clamped to 0. At least 0. Default 1.
+- `range`: `number?` - Distance in meters where the light has faded out completely. Values below 0.01 are clamped. At least 0.01 m. Default 10.
+- `shadows`: `boolean?` - Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`). Default false.
+- `angle`: `number?` - Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
+- `softness`: `number?` - 0..1 = blurry edge. Range 0 to 1. Default 0.3. Used by "spot".
+- `position`: `vector?` - Position of the light object.
+- `rotation`: `vector?` - Rotation of the light object (spot lights shine along -Z).
+- `parent`: `Object?` - Parent object.
+- `name`: `string?` - Name of the light object.
+

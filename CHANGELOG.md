@@ -96,9 +96,14 @@ read the entries below for your old version and the new one, fix the code, then 
   logged and readable as `Renderer::gpu_profile()` for `spark diagnose`.
 
 ### Documentation
+- The API reference is split into 16 focused pages under `docs/api/` (each under 20 KB), generated from one source
+  table: `docs/SPARK_API.md` is now a short router, `llms.txt` routes an agent to the page that answers its task, and
+  a test fails when an item is on zero or two pages, when a page leaves the context budget, or when `llms.txt`
+  stops reaching a shipped page. Field defaults and units from the registry survive into `api.json`, `spark api
+  show` and every page.
 - `spark new` ships `docs/CONTRACTS.md`: one table of the units, axes and angles, and one of the `kind`/`type` field
   names that differ between files and Luau. A new test fails when a shipped page links to a page that is not shipped,
-  or when the documented light budget stops matching `spark_core::Light::MAX_VISIBLE` (now 64, 8 of them shadow
+  or when the documented light budget stops matching `spark_core::Light::MAX_VISIBLE` (now 256, 8 of them shadow
   casters, in both `SPARK_API.md` and `SPARK_SHADERS.md`).
 - The generated Luau definitions no longer mention `vec2(...)` or `vec4(...)`: a two-component vector is written
   `vec3(x, y, 0)`, and a test rejects any default that names a constructor the API does not declare.

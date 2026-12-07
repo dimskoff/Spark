@@ -1,0 +1,175 @@
+# Diagnosis and scenario tests
+
+> Diagnosis codes and headless scenario tests.
+
+Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
+[API_REFERENCE.md](../API_REFERENCE.md).
+
+## Diagnosis (spark diagnose)
+
+```
+spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
+```
+
+`spark diagnose` runs exactly the same headless state as `spark inspect` and explains why the scene is not doing
+what the author expects. Every finding is a stable code, so an agent can branch on it without parsing prose:
+
+| code | severity | meaning |
+|---|---|---|
+| `SPK-TRS-NONFINITE` | error | a position or scale is NaN/infinite |
+| `SPK-TRS-ZERO-SCALE` | error | a scale component is zero, so the object collapses |
+| `SPK-HIER-ORPHAN` | error | the parent id does not exist |
+| `SPK-VIS-HIDDEN` | error/info | `visible = false` (error when it would otherwise draw) |
+| `SPK-VIS-PARENT-HIDDEN` | error | the object is visible, but a parent is hidden |
+| `SPK-CAM-OUTSIDE` | warn | drawable but outside the camera frustum; the fix names the camera |
+| `SPK-MESH-NO-BOUNDS` | warn | the mesh has no bounds, so `in_view` and culling cannot work |
+| `SPK-DRAW-NOTHING` | warn | no mesh, light, script or children: nothing can happen |
+| `SPK-PHYS-IDLE` | info | a dynamic body with zero velocity and no script only moves when hit |
+| `SPK-CAM-FOV` | error | the camera field of view cannot produce a projection |
+| `SPK-DOC-DUP-NODE` | error | two objects share a persistent node id and will overwrite each other |
+
+`--object NAME` narrows the report to matching names (case-insensitive substring). Exit code is `1` when any
+finding is an error and `0` otherwise; with `--json` the report is one object:
+
+```json
+{"command":"diagnose","ok":false,"exit_code":1,"objects":2,"frames":5,"run":{"seed":0,"frame":5,"viewport":[1280,720],"input":null},"issues":[{"code":"SPK-VIS-HIDDEN","severity":"error","object":"Ghost","id":0,"node_id":null,"problem":"visible = false","fix":"set visible = true, or remove the code or parent that hides it"}],"summary":{"error":1,"warn":0,"info":0}}
+```
+
+In the MCP server the same check is `spark_diagnose` (`path`, `frames`, `seed`, `input`, `size`, `object`).
+
+## Scenario tests (spark test)
+
+```
+spark test path/to/game [NAME...] [--update] [--ci] [--json] [--max-time SECONDS]
+```
+
+Every `tests/**/*.luau` file is one test (files starting with `_` are helpers for `require`). For each test the game
+starts fresh: headless, fixed 1/60 s steps, physics on, no audio, no GPU, save data in memory only (player saves are
+never touched). The test file runs as a task next to the game and plays it: it presses keys, waits, checks the state.
+The game's globals are visible, so call your own helpers to jump to a chapter (`goto_chapter(3)`).
+
+A test **fails** on a failed check, on **any** script error of the game, when it does not finish within `--max-time`
+seconds of game time (default 300), when the game calls `quit()` first, or when a snapshot changed.
+
+```lua
+-- tests/ch1_door.luau
+test.step("open the door")                  -- shown when the test fails
+local door = test.find("door")              -- waits up to 5 s for the object, returns it
+test.tap("e")                               -- press + release (one frame each)
+test.wait_until(function() return door.position.y > 2 end, 3, "door to open")
+test.eq(save.get("door_open"), true, "door flag")
+test.snapshot("door_open", { quest = Quest.state })  -- the world + your state vs tests/snapshots/
+```
+
+| function | |
+|---|---|
+| `test.press(key)` / `test.release(key)` | hold / release a key from the next frame on |
+| `test.tap(key)` / `test.hold(key, seconds)` | press and release (waits) |
+| `test.mouse(x, y)` / `test.button(name, down)` / `test.click(x?, y?, button?)` | mouse (window pixels) |
+| `test.text(s)` / `test.type(s)` | text input |
+| `test.wait(s)` / `test.frames(n)` | wait for unscaled seconds or a number of frames |
+| `test.wait_until(fn, timeout?, what?)` | wait for a condition, fail after `timeout` s (default 10) |
+| `test.wait_event(name, timeout?)` | wait for an event, fail on timeout; returns its arguments |
+| `test.find(name, timeout?)` | wait for an object by name (default 5 s) |
+| `test.expect(cond, msg?)` / `test.eq(actual, expected, msg?)` / `test.near(a, b, eps?, msg?)` / `test.fail(msg)` | checks (`near` works on numbers and vectors, eps 0.01) |
+| `test.texts()` / `test.sees(s)` | strings the game drew last frame (`draw.text`, `ui.label`, ...) / whether one contains `s` |
+| `test.expect_script_error(text)` | a script on an object is meant to fail with this text; any other failure of an object script fails the test |
+| `test.expect_text(s, msg?)` / `test.wait_text(s, timeout?)` | check the screen shows `s` now / wait up to `timeout` s (default 5) for it |
+| `test.widgets()` / `test.widget(id)` / `test.click_widget(id)` | the buttons, sliders, checkboxes, text fields and scroll areas drawn last frame, by the id the game gave them (`{id, kind, x, y, w, h, text}`); a wrong id lists the ones on screen. A UI reaction shows one frame after the click: `test.frames(1)` first |
+| `test.step(name)` | name of the current step, printed on failure |
+| `test.snapshot(name, state?)` | compare the world (+ `state` table) with `tests/snapshots/<test>.<name>.snap` |
+| `test.player` / `test.players` | this instance's number and how many run the test (1 and 1 unless `-- players: N`) |
+| `test.sync(name, timeout?)` | wait until every player reached `test.sync(name)` (default 10 s) |
+
+Scenario waits, timeouts, key holds and `spark test --max-time` use unscaled simulation seconds.
+They keep advancing at `time.scale = 0`. Game timers such as `wait()` and `after()` follow `time.scale`.
+
+**Multiplayer tests.** `-- players: N` (1 to 16) among the comment lines at the top of a test runs it on N instances of
+the game at once, stepped frame by frame together on one in-process network: `net.host` and `net.join` work by port as over
+UDP, but no socket is opened. Each player runs the same test file; branch on `test.player`. Snapshots are per player
+(`tests/snapshots/<test>.p2.<name>.snap`), a failure names the player (`player 2: ...`).
+
+```lua
+-- tests/duel.luau
+-- players: 2
+if test.player == 1 then net.host({ port = 7777 }) end
+test.sync("hosting")
+if test.player == 2 then net.join("127.0.0.1:7777") end
+test.wait_until(function() return net.connected end, 5, "connected")
+```
+Tests need no GPU, so they cannot see pixels, shaders or post effects: for looks use `spark . --headless --frames N --screenshot shot.png`
+(that one needs a GPU or software Vulkan). 2D games and UI are testable through what they draw: `test.sees("Score: 3")`.
+
+Snapshots list every **named** object (position, rotation, scale, parent, body, hidden; rounded to 0.01), the camera,
+the number of unnamed objects and the `state` table flattened to `state.key = value` lines. The first run writes the
+file; later runs print what changed, e.g. `~ obj "guard_2": pos (0.00, 0.00, 4.00) -> (0.00, -48.20, 4.00)` or
+`- obj "bridge" = ...   (gone)`. Changes you meant: `spark test . --update`. Commit `tests/snapshots/`: under CI (`--ci`, or the
+`CI` variable CI services set) a missing snapshot fails instead of being written.
+
+Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:line: message` and `at step: ...`;
+`--json`: `{"ok":false,"passed":1,"failed":1,"tests":[{"test":"tests/b.luau","ok":false,"error":{"file","line","message"},"step":"...","diffs":[{"snapshot","changes":[...]}]}]}`.
+
+## API reference
+
+Signatures, field names, defaults and units for the items on this page. The full declarations are in
+[`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+
+### `test` (table)
+
+Exists only in files under tests/ run by `spark test`.
+
+```luau
+test.press(key: Key)
+test.release(key: Key)
+test.tap(key: Key)
+test.hold(key: Key, seconds: number?)
+test.mouse(x: number, y: number)
+test.button(name: string, down: boolean)
+test.click(x: number?, y: number?, button: string?)
+test.text(s: string)
+test.type(s: string)
+test.widgets() -> { TestWidget }
+test.widget(id: WidgetId) -> TestWidget
+test.click_widget(id: WidgetId)
+test.wait(seconds: number?) -> number
+test.frames(n: number?)
+test.wait_until(condition: () -> boolean, timeout: number?, what: string?)
+test.wait_event(name: string, timeout: number?) -> ...any
+test.find(name: string, timeout: number?) -> Object
+test.expect<T>(cond: T, msg: string?) -> T
+test.eq(actual: any, expected: any, msg: string?)
+test.near(actual: any, expected: any, eps: number?, msg: string?)
+test.fail(msg: string?)
+test.step(name: string)
+test.snapshot(name: string, state: any?)
+test.texts() -> { string }
+test.sees(s: string) -> boolean
+test.expect_script_error(text: string)
+test.expect_text(s: string, msg: string?)
+test.wait_text(s: string, timeout: number?)
+test.player: number
+test.players: number
+test.sync(name: string, timeout: number?)
+```
+
+- `widgets`: the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
+- `click_widget`: clicks the middle of the widget
+- `texts`: every text drawn this frame (draw.text and ui), in draw order; shadow copies are listed once
+- `sees`: true when s is part of any drawn text (reads the last finished frame: call test.frames(1) after a state change)
+- `player`: multiplayer tests (`-- players: N`): this instance's number 1..N, N, and a meeting point of all players
+
+### `TestWidget` (type)
+
+```luau
+type TestWidget = { id: string, kind: string, x: number, y: number, w: number, h: number, text: string }
+```
+
+- `id`: `string`
+- `kind`: `string`
+- `x`: `number`
+- `y`: `number`
+- `w`: `number`
+- `h`: `number`
+- `text`: `string`
+

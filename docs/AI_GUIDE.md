@@ -35,8 +35,8 @@ spark screenshot . --frames 120 --out shot.png
 
 | Need | Use |
 |---|---|
-| Find an API name or its signature | `spark api search jump`, then `spark api show NAME` or the [signature reference](API_REFERENCE.md) |
-| Learn how physics, scenes, input or tests work | The relevant section of the [game API guide](SPARK_API.md) |
+| Find an API name or its signature | `spark api search jump`, then `spark api show NAME` (signature, field defaults and units) or the [signature index](API_REFERENCE.md) |
+| Learn how physics, scenes, input or tests work | The [API router](SPARK_API.md) names one page per system; open `docs/api/physics-3d.md`, `docs/api/objects.md` and so on |
 | Rely on units, axes, `kind`/`type` field names, lifetime or errors | [Contracts](CONTRACTS.md): the units and field-name tables, then the rules of scenes, transforms, physics, input and UI |
 | Copy a working pattern | [Recipes](GAME_RECIPES.md) for movement, navigation, menus, pickups and a test |
 | Add static type checking | [Type definitions](spark.d.luau) with luau-lsp installed, then `spark check . --types` |

@@ -12,10 +12,12 @@
 #![forbid(unsafe_code)]
 
 pub mod components;
+pub mod guide;
 mod parse;
 mod render;
 
 pub use components::{ComponentsJson, SpecField, api_json, components_json, spec_fields, spec_table_names};
+pub use guide::{generated_pages, guide_markdown, page_of, pages};
 pub use parse::{ParseError, parse};
 pub use render::{Hit, Kind, llms_txt, markdown, search};
 
@@ -107,14 +109,16 @@ pub struct Alias {
     pub name: String,
     pub def: String,
     pub doc: String,
+    /// For a table alias: its keys with the comment above each one as `doc` (units, ranges, defaults).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<Field>>,
 }
 
 impl Alias {
-    /// For a table alias (`SpawnProps`, `BodySpec`, `ColliderPart`, ...): its keys with the Luau type text as written.
-    /// `None` for a non-table alias such as `Ease`. Doc lines are not kept by the parser; the generated file is
-    /// compared byte for byte by `tests/generated.rs`, so its units, ranges and defaults are checked there.
-    pub fn fields(&self) -> Option<Vec<Field>> {
-        parse::table_fields(&self.def)
+    /// For a table alias (`SpawnProps`, `BodySpec`, `ColliderPart`, ...): its keys with the Luau type text as written
+    /// and the source comment (`Unit: m. Default vec3(0, 0, 0).`). `None` for a non-table alias such as `Ease`.
+    pub fn fields(&self) -> Option<&[Field]> {
+        self.fields.as_deref()
     }
 }
 

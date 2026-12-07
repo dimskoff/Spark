@@ -1,0 +1,153 @@
+# Render settings, post effects and shaders
+
+> Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
+
+Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
+[API_REFERENCE.md](../API_REFERENCE.md).
+
+## Render settings and shaders
+
+The default is plain lit rendering. Built-in post effects (below) are all off by default; anything else is your own
+WGSL. Full shader reference with examples: [SPARK_SHADERS.md](../SPARK_SHADERS.md).
+
+```lua
+graphics.height = 240                -- render the 3D scene 240 px tall (width keeps the aspect), nil = native
+graphics.upscale = "nearest"         -- how the small image is stretched to the window: "linear" (default) | "nearest"
+graphics.filter = "nearest"          -- texture sampling: "linear" (default) | "nearest"
+
+local toon = Shader.load("shaders/toon.wgsl")    -- surface shader: has `fn fragment(...)` and/or `fn vertex(...)`
+toon.bands = 4                                   -- fields of `struct Params` in the shader
+graphics.shader = toon                             -- every material without its own shader
+spawn(Mesh.cube(), Material.color("red"):with_shader(toon):with_data(1, 0, 0, 0))
+
+local vhs = Shader.load("shaders/vhs.wgsl")      -- post shader: has `fn post(p: PostInput) -> vec4<f32>`
+vhs:set({ grain = 0.4, tint = "#ffd0a0" })
+graphics.post = { vhs }                            -- chain of full-screen passes, in order
+```
+
+- `graphics.height` (nil or pixels), `graphics.scale` (0.05..2, multiplies the internal resolution), `graphics.upscale`, `graphics.filter`
+- `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)
+- `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
+  `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
+  ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
+- `graphics.light_shadows` (0..8, default 8: how many `shadows = true` lights get a shadow cube, the nearest first; 0 = off),
+  `graphics.light_shadow_size` (pixels per cube face, 64..2048, default 512), `graphics.light_shadow_updates` (how many cubes of
+  lights that did not move are re-drawn per frame, round robin; 0 = all, default). A new or moved light is always re-drawn
+  at once; with a small number, objects moving through a still light's shadow lag by a few frames.
+  `graphics.light_shadow_soft` (default true): 9 filtered taps per shadowed light; false = 4 (cheaper, slightly harder edges)
+- `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
+- `graphics.shader` = surface Shader or nil (default lit shader)
+- `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at
+  the internal resolution (cheap, pixel-exact retro effects), `"screen"` (default) at window resolution. Reading
+  `graphics.post` gives the same form back (a scene-size pass as a table), so `graphics.post = graphics.post` keeps it.
+- `Shader.load(path)` -> Shader (path relative to the game folder; hot-reloads on save, compile errors shown on screen),
+  `Shader.new(code, name?)` -> Shader from a string. Compile errors are Luau errors with the WGSL line.
+- `shader.<param>` read/write: number / bool (f32, i32, u32), vector (vec2 / vec3), vector / Color / `{x, y, z, w}` (vec4).
+  Colors are converted to linear. `shader:set({ a = 1, b = vec3(...) })` sets many. Unknown names error with the list of params.
+- `shader.texture1`, `shader.texture2` = Texture / image path / nil (bound as `texture1` / `texture2` in WGSL)
+- `shader.name`, `shader.kind` (`"surface"` | `"post"`), `shader.params` -> list of param names
+- `shader.vertex` (bool, default true): use the shader's own `fn vertex`. A custom vertex stage makes the engine write a
+  corrected depth per pixel (snapped / wobbling geometry keeps its true order), which turns off early depth testing for
+  everything drawn with it; `false` = the engine's vertex stage and plain depth (faster, e.g. a "PS1 wobble" option)
+- Per material / object: `mat:with_shader(s)`, `mat:with_data(a, b, c, d)`; `obj.shader`, `obj.data` (read/write);
+  spawn props `shader = s`, `data = {a, b, c, d}`. `data` arrives in WGSL as `object.data` (per-object values, e.g. a hit flash).
+
+### Built-in post effects
+
+Each effect is `nil` / `false` (off, default), `true` (default settings) or a table: missing keys keep their defaults,
+unknown keys and wrong types are errors. Reading an effect gives its current settings table (or `nil`).
+They run before your `graphics.post` passes, in this fixed order:
+TAA -> SSAO -> motion blur -> depth of field -> bloom -> color grading -> tonemap -> FXAA -> chromatic aberration -> film grain -> vignette.
+
+```lua
+graphics.tonemap = "aces"                          -- "off" (default) | "aces" | "reinhard" | "hejl"
+graphics.bloom = { strength = 0.6 }                -- glow around bright pixels
+graphics.vignette = true                           -- defaults
+graphics.color_grading = { saturation = 1.2, gain = vec3(1, 0.95, 0.9) }
+graphics.fxaa = true
+graphics.bloom = nil                               -- off again
+```
+
+| effect | settings (defaults) |
+|---|---|
+| `tonemap` | `"off"` / `"aces"` / `"reinhard"` / `"hejl"` - maps bright (HDR) colors into the screen range |
+| `bloom` | `threshold` 0.8 (brightness where glow starts), `knee` 0.2, `strength` 0.4, `radius` 8 (pixels) |
+| `ssao` | `radius` 0.5 (meters), `samples` 16 (1-64), `strength` 1, `bias` 0.05 (meters) |
+| `motion_blur` | `strength` 1 (fraction of the frame the shutter is open), `samples` 8 (1-32); camera motion only |
+| `dof` | `focus` 10 (meters), `aperture` 2, `focal_range` 3 (meters in focus around `focus`), `samples` 16 |
+| `color_grading` | `exposure` 1, `contrast` 1, `saturation` 1, `temperature` 0 (-1 warm .. 1 cool), `tint` 0 (-1 green .. 1 magenta), `lift` vec3(0) / `gamma` vec3(1) / `gain` vec3(1) (per channel, vec3 or `{r, g, b}`) |
+| `taa` | `true` / `false` - temporal antialiasing: mixes the last frames, calms thin lines and shader noise; with or without `msaa` |
+| `fxaa` | `true` / `false` - smooths edges MSAA misses (shader / alpha edges) |
+| `chromatic_aberration` | `amount` 2 (pixels at the screen edge), `radial` true (false = horizontal split) |
+| `film_grain` | `strength` 0.05, `size` 2 (pixels) |
+| `vignette` | `strength` 0.5, `inner` 0.3, `outer` 0.85 (0 = center, 1 = screen edge), `color` black |
+
+The 3D scene is rendered in HDR (16-bit float) where the GPU supports it, so lights brighter than 1 survive until
+`tonemap` / `bloom`. With `tonemap = "off"` such values are clipped, as before.
+
+## API reference
+
+Signatures, field names, defaults and units for the items on this page. The full declarations are in
+[`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+
+### `SkySpec` (type)
+
+```luau
+type SkySpec = { top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number? }
+```
+
+- `top`: `ColorLike?`
+- `bottom`: `ColorLike?`
+- `cubemap`: `(string | false)?`
+- `blend`: `number?`
+- `lighting`: `number?`
+
+### `BloomSettings` (type)
+
+```luau
+type BloomSettings = { threshold: number?, knee: number?, strength: number?, radius: number? } | boolean
+```
+
+### `SsaoSettings` (type)
+
+```luau
+type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
+```
+
+### `MotionBlurSettings` (type)
+
+```luau
+type MotionBlurSettings = { strength: number?, samples: number? } | boolean
+```
+
+### `DofSettings` (type)
+
+```luau
+type DofSettings = { focus: number?, aperture: number?, focal_range: number?, samples: number? } | boolean
+```
+
+### `ColorGradingSettings` (type)
+
+```luau
+type ColorGradingSettings = { exposure: number?, contrast: number?, saturation: number?, temperature: number?, tint: number?, lift: (vector | { number })?, gamma: (vector | { number })?, gain: (vector | { number })?, } | boolean
+```
+
+### `ChromaticAberrationSettings` (type)
+
+```luau
+type ChromaticAberrationSettings = { amount: number?, radial: boolean? } | boolean
+```
+
+### `FilmGrainSettings` (type)
+
+```luau
+type FilmGrainSettings = { strength: number?, size: number? } | boolean
+```
+
+### `VignetteSettings` (type)
+
+```luau
+type VignetteSettings = { strength: number?, inner: number?, outer: number?, color: ColorLike? } | boolean
+```
+

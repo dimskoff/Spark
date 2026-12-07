@@ -88,7 +88,7 @@ fn number_between(text: &str, before: &str, after: &str) -> usize {
 
 #[test]
 fn documented_light_limits_match_the_engine() {
-    let api = include_str!("../../../docs/SPARK_API.md");
+    let api = include_str!("../../../docs/api/rendering.md");
     let shaders = include_str!("../../../docs/SPARK_SHADERS.md");
     let visible = spark_core::Light::MAX_VISIBLE;
     let shadowed = spark_core::Light::MAX_SHADOWED;
@@ -96,7 +96,7 @@ fn documented_light_limits_match_the_engine() {
     assert_eq!(
         number_between(api, "Point / spot lights (up to ", " nearest visible lights per frame"),
         visible,
-        "docs/SPARK_API.md disagrees with Light::MAX_VISIBLE"
+        "docs/api/rendering.md disagrees with Light::MAX_VISIBLE"
     );
     assert_eq!(
         number_between(shaders, "sun + ambient + up to ", " point / spot lights"),
@@ -104,7 +104,7 @@ fn documented_light_limits_match_the_engine() {
         "docs/SPARK_SHADERS.md disagrees with Light::MAX_VISIBLE"
     );
     let sentence = format!("{shadowed} of them can cast shadows");
-    assert!(api.contains(&sentence), "docs/SPARK_API.md must state that {sentence} (Light::MAX_SHADOWED)");
+    assert!(api.contains(&sentence), "docs/api/rendering.md must state that {sentence} (Light::MAX_SHADOWED)");
     assert!(shaders.contains(&sentence), "docs/SPARK_SHADERS.md must state that {sentence} (Light::MAX_SHADOWED)");
 }
 
@@ -150,4 +150,46 @@ fn vector_constructors(text: &str) -> BTreeSet<String> {
         }
     }
     out
+}
+
+/// DOC-09: the API material is a set of pages an agent can load one at a time, not one monolith. Every generated page in
+/// the repository is shipped, and the repo-only source (`_guide.md`) is not.
+#[test]
+fn every_generated_api_page_is_shipped() {
+    let shipped = shipped();
+    let mut pages = 0;
+    for entry in std::fs::read_dir(repo_root().join("docs/api")).expect("docs/api exists") {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if name == "_guide.md" || !name.ends_with(".md") {
+            continue;
+        }
+        let path = format!("docs/api/{name}");
+        assert!(shipped.contains(path.as_str()), "`{path}` exists but DOCS does not ship it");
+        pages += 1;
+    }
+    assert!(pages >= 10, "docs/api has only {pages} generated pages");
+    assert!(!shipped.contains("docs/api/_guide.md"), "the narrative source must stay repo-only");
+}
+
+/// DOC-09: a page an agent loads has a context budget. The router, the index and every topic page stay under it.
+#[test]
+fn every_api_page_stays_under_the_context_budget() {
+    for (path, text) in spark_project::template::DOCS {
+        let is_api_page = path.starts_with("docs/api/") || *path == "docs/SPARK_API.md" || *path == "docs/API_REFERENCE.md";
+        if is_api_page {
+            assert!(text.len() <= 20 * 1024, "`{path}` is {} bytes, over the 20 KB per-page budget", text.len());
+        }
+    }
+}
+
+/// DOC-13: `llms.txt` is the one-hop index. Every document a game receives is reachable from it, including every page.
+#[test]
+fn llms_txt_routes_to_every_shipped_doc() {
+    let llms = include_str!("../../../llms.txt");
+    for (path, _) in spark_project::template::DOCS {
+        if *path == "llms.txt" {
+            continue;
+        }
+        assert!(llms.contains(path), "llms.txt does not route to `{path}`");
+    }
 }

@@ -1,126 +1,24 @@
-//! Generated outputs: Markdown reference, llms.txt, search.
+//! Generated outputs: the API index, llms.txt, search.
 
-use std::fmt::Write;
+use std::fmt::Write as _;
 
 use serde::Serialize;
 
 use crate::{Api, Function, Member};
 
-fn doc_block(out: &mut String, doc: &str) {
-    if !doc.is_empty() {
-        let _ = writeln!(out, "{}\n", doc.replace('\n', " "));
-    }
-}
-
-fn lower_first(s: &str) -> String {
+pub(crate) fn lower_first(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// `docs/API_REFERENCE.md`: every global, table and class with its signature.
+/// `docs/API_REFERENCE.md`: every global, table, class, type and value by name, with the page that describes it.
 pub fn markdown(api: &Api, version: &str) -> String {
-    let mut o = String::new();
-    let _ = writeln!(o, "# Spark Luau API reference\n");
-    let _ = writeln!(o, "Generated from `docs/spark.d.luau` for Spark {version}. Do not edit by hand: edit the definition file and run");
-    let _ = writeln!(o, "`SPARK_BLESS=1 cargo test -p spark-api`. Narrative guides, units and conventions are in `SPARK_API.md`.\n");
-    let _ = writeln!(o, "## Global functions\n");
-    for f in &api.functions {
-        let _ = writeln!(o, "### `{}`\n\n```luau\n{}\n```\n", f.name, f.signature(""));
-        doc_block(&mut o, &f.doc);
-    }
-    if !api.values.is_empty() {
-        let _ = writeln!(o, "## Global values\n");
-        for v in &api.values {
-            let _ = writeln!(
-                o,
-                "- `{}: {}`{}",
-                v.name,
-                v.ty,
-                if v.doc.is_empty() { String::new() } else { format!(" - {}", v.doc.replace('\n', " ")) }
-            );
-        }
-        o.push('\n');
-    }
-    let _ = writeln!(o, "## Tables\n");
-    for ns in &api.namespaces {
-        let _ = writeln!(o, "### `{}`\n", ns.name);
-        doc_block(&mut o, &ns.doc);
-        let _ = writeln!(o, "```luau");
-        for m in &ns.members {
-            match m {
-                Member::Function(f) => {
-                    let _ = writeln!(o, "{}", f.signature(&format!("{}.", ns.name)));
-                }
-                Member::Field(f) => {
-                    let _ = writeln!(o, "{}.{}: {}", ns.name, f.name, f.ty);
-                }
-            }
-        }
-        let _ = writeln!(o, "```\n");
-        for m in &ns.members {
-            if !m.doc().is_empty() {
-                let _ = writeln!(o, "- `{}`: {}", m.name(), m.doc().replace('\n', " "));
-            }
-        }
-        if ns.members.iter().any(|m| !m.doc().is_empty()) {
-            o.push('\n');
-        }
-    }
-    let _ = writeln!(o, "## Classes\n");
-    for c in &api.classes {
-        let var = lower_first(&c.name);
-        let _ = writeln!(o, "### `{}`\n", c.name);
-        doc_block(&mut o, &c.doc);
-        let _ = writeln!(o, "```luau");
-        for f in &c.fields {
-            let _ = writeln!(o, "{var}.{}: {}", f.name, f.ty);
-        }
-        for m in &c.methods {
-            let _ = writeln!(o, "{}", m.signature(&format!("{var}:")));
-        }
-        let _ = writeln!(o, "```\n");
-        let docs: Vec<String> = c
-            .fields
-            .iter()
-            .map(|f| (f.name.as_str(), f.doc.as_str()))
-            .chain(c.methods.iter().map(|m| (m.name.as_str(), m.doc.as_str())))
-            .filter(|(_, d)| !d.is_empty())
-            .map(|(n, d)| format!("- `{n}`: {}", d.replace('\n', " ")))
-            .collect();
-        if !docs.is_empty() {
-            let _ = writeln!(o, "{}\n", docs.join("\n"));
-        }
-    }
-    let _ = writeln!(o, "## Types\n");
-    for a in &api.aliases {
-        let _ = writeln!(o, "### `{}`\n\n```luau\ntype {} = {}\n```\n", a.name, a.name, a.def);
-        doc_block(&mut o, &a.doc);
-    }
-    o
+    crate::guide::reference_index(api, version)
 }
 
 /// `llms.txt`: the index an LLM reads first (https://llmstxt.org).
 pub fn llms_txt(version: &str) -> String {
-    let index = "# Spark
-
-> Spark {version} is a native game engine with Luau scripting, a desktop editor and command-line tools.
-
-## Start here
-
-- [Build a game with Spark](docs/AI_GUIDE.md) explains the edit, check, test and screenshot loop.
-- [Game API guide](docs/SPARK_API.md) explains each system by topic.
-- [API signatures](docs/API_REFERENCE.md) give exact names and types. Use `spark api search` for a small result.
-- [Game recipes](docs/GAME_RECIPES.md) show complete working examples.
-- [Scene format](docs/SCENE_FORMAT.md) describes scene and prefab files.
-- [Contracts](docs/CONTRACTS.md) give the units, axes, `kind`/`type` field names and expected errors of each system.
-- [Shader guide](docs/SPARK_SHADERS.md) covers custom WGSL.
-
-## For tools
-
-- [Luau definitions](docs/spark.d.luau) for luau-lsp and `spark check --types`.
-- [API registry](docs/api.json) for programs that consume the API.
-";
-    index.replace("{version}", version)
+    crate::guide::llms_txt(version)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -189,7 +87,7 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
         let s =
             aliases.iter().position(|alias| *alias == full).map_or(s, |index| 100 * words.len() as u32 + (aliases.len() - index) as u32);
         if s > 0 {
-            hits.push(Hit { kind, name: full, signature: sig, doc: doc.replace('\n', " "), score: s });
+            hits.push(Hit { kind, name: full, signature: sig, doc: doc.to_string(), score: s });
         }
     };
     let fsig = |f: &Function, p: &str| f.signature(p);
@@ -216,7 +114,20 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
         }
     }
     for t in &api.aliases {
-        push(Kind::Type, &t.name, "", format!("type {} = {}", t.name, t.def), &t.doc);
+        let mut doc = t.doc.clone();
+        if let Some(fields) = &t.fields {
+            for f in fields {
+                if !doc.is_empty() {
+                    doc.push('\n');
+                }
+                let _ = write!(doc, "- `{}`: `{}`", f.name, f.ty);
+                if !f.doc.is_empty() {
+                    doc.push_str(" - ");
+                    doc.push_str(&f.doc.replace('\n', " "));
+                }
+            }
+        }
+        push(Kind::Type, &t.name, "", format!("type {} = {}", t.name, t.def), &doc);
     }
     for v in &api.values {
         push(Kind::Field, &v.name, "", format!("{}: {}", v.name, v.ty), &v.doc);
@@ -259,13 +170,22 @@ mod tests {
     }
 
     #[test]
-    fn reference_lists_everything() {
+    fn reference_index_lists_everything() {
         let api = crate::api();
         let md = markdown(&api, "0.0.0");
+        assert!(md.starts_with("# Spark Luau API reference"));
         for f in &api.functions {
-            assert!(md.contains(&format!("### `{}`", f.name)), "{}", f.name);
+            assert!(md.contains(&format!("`{}", f.name)), "{}", f.name);
         }
-        assert!(md.contains("Mesh.cube(size: number?) -> Mesh"));
-        assert!(md.contains("object:rotate_x("));
+        for n in &api.namespaces {
+            assert!(md.contains(&format!("`{}` (table)", n.name)), "{}", n.name);
+        }
+        for c in &api.classes {
+            assert!(md.contains(&format!("`{}` (class)", c.name)), "{}", c.name);
+        }
+        for a in &api.aliases {
+            assert!(md.contains(&format!("`{}` (type)", a.name)), "{}", a.name);
+        }
+        assert!(md.contains("`camera: Camera` (value)"));
     }
 }

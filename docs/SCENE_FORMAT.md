@@ -106,7 +106,7 @@ colliders = [
 ```
 
 Parts without a `shape` are unit boxes. `friction`, `bounciness`, `sensor`, `layer` and `mass` belong to the body, not
-individual parts. See the [Luau guide](SPARK_API.md#compound-colliders) for the matching script API.
+individual parts. See the [Luau guide](api/physics-3d.md#compound-colliders) for the matching script API.
 
 ### Planar bodies
 

@@ -1,0 +1,155 @@
+# Saving, window and platform
+
+> Saving, platforms, the window, the debug overlay and remaining globals.
+
+Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
+[API_REFERENCE.md](../API_REFERENCE.md).
+
+## Saving
+
+Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (Windows),
+`~/Library/Application Support/SparkGames/<title>/` (macOS), `~/.local/share/SparkGames/<title>/` (Linux).
+Headless runs keep it in memory only. Changes are written once at the end of the frame, by a background thread
+(atomically, so a crash never leaves a half-written file; a slow disk does not stall the game), and on exit;
+`save.flush()` writes immediately and waits for the disk. A damaged file is kept as `save.json.bak`.
+
+- `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
+  numbers (also with gaps) and come back as what they were; NaN and infinity are errors
+- `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`
+
+```lua
+local best = save.get("best_time", 0)
+save.set("settings", { volume = 0.8, fov = 75 })
+```
+
+Whole scenes: `scene.snapshot()` is the current scene as text (objects, materials, bodies with their velocity, object script
+props, environment), `scene.restore(text)` replaces the scene with it. Unlike `scene.save` this works in a packed game:
+
+```lua
+save.set("slot1", { scene = scene.snapshot(), gold = gold })
+local slot = save.get("slot1")
+if slot then scene.restore(slot.scene) gold = slot.gold end
+```
+
+The same limits as `scene.save` apply (meshes and textures made by code are errors); objects found before are gone, look them up again.
+
+## Platforms and versions
+
+- **Same API everywhere.** Windows 10/11 x64 is the most played platform; Linux (X11 / Wayland) and macOS (Apple Silicon)
+  run the same scripts. Paths, saves and `spark build` follow the OS: a build is made for the OS it runs on.
+- **Mouse lock** (`input.lock_mouse`) uses the OS "locked" mode and falls back to "confined" where the platform has no
+  locked mode; `input.mouse_delta` works either way. Test it on the OS you ship to.
+- **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
+  Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`.
+- **API versions.** `spark = "1.0"` in `game.toml` is the API this reference describes. Within 1.x the Luau API stays
+  backward compatible; a breaking change bumps the major version. After installing a new Spark version, run `spark docs .`,
+  read the changes, fix the code, then raise `spark`. `spark check` reports a version mismatch (and a missing `spark` key)
+  under `notes`, not only on stderr.
+
+## Window
+
+- `window.fullscreen` (read/write, borderless), `window.title` (read/write; nil = game title), `window.width`, `window.height` (pixels, read-only)
+- `window:resize(width, height)` requests a content size in logical pixels. `window:min_size(width, height)` sets the minimum
+  and `window:min_size()` clears it. The window manager applies these requests.
+
+## Debug overlay
+
+F1 shows an overlay with FPS, frame time (min / max / average over 120 frames), GPU name, object count,
+draw calls and triangles of the last frame. The same `debug` table still holds the standard Luau
+library (`debug.traceback()`, `debug.info(...)`).
+
+- `debug.enabled` (read/write), `debug.toggle()` -> new state
+- `debug.hotkey = false`: F1 no longer toggles the overlay (games that use F1 themselves)
+- `debug.show_fps`, `debug.show_gpu`, `debug.show_scene`, `debug.show_physics` (read/write sections)
+- `debug.fps`, `debug.frame_time` (ms, read-only), `debug.avg_frame_ms()`
+- `debug.add_line(text, color="white")`: extra line for this frame only (call it every frame); `debug.clear_lines()`
+
+Unknown fields and writes to read-only ones are errors.
+
+## Misc
+
+- `print(...)` -> engine log `[script] ...`
+- `dump_scene()` -> text with every object, position, rotation, bounds (same as `--dump-scene`)
+- `quit()`
+- `restart()` - clears the scene and runs `start()` again at the next frame (like a hot reload; works in shipped builds). Bus and
+  master volumes, effects, pauses and `Font.fallbacks` are as at the first start: apply saved settings in `start()`.
+  The 11th consecutive restart request stops the script with an error.
+
+## API reference
+
+Signatures, field names, defaults and units for the items on this page. The full declarations are in
+[`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+
+### `save` (table)
+
+```luau
+save.set(key: string, value: any)
+save.get<T>(key: string, default: T?) -> T
+save.has(key: string) -> boolean
+save.delete(key: string)
+save.clear()
+save.keys() -> { string }
+save.flush()
+save.path() -> string?
+```
+
+### `window` (table)
+
+```luau
+window.fullscreen: boolean
+window.title: string?
+window.width: number
+window.height: number
+window.resize(self: any, width: number, height: number)
+window.min_size(self: any, width: number?, height: number?)
+```
+
+- `resize`: request a content size in logical pixels (the window manager may adjust it)
+- `min_size`: platform minimum in logical pixels; omit both dimensions to clear
+
+### `storage` (table)
+
+```luau
+storage.read_text(name: string) -> Loading
+storage.write_text(name: string, text: string) -> Loading
+storage.list() -> Loading
+storage.remove(name: string) -> Loading
+```
+
+### `debug` (table)
+
+Spark's debug overlay merged with the standard Luau debug library.
+
+```luau
+debug.enabled: boolean
+debug.hotkey: boolean
+debug.show_fps: boolean
+debug.show_gpu: boolean
+debug.show_scene: boolean
+debug.show_physics: boolean
+debug.fps: number
+debug.frame_time: number
+debug.toggle() -> boolean
+debug.avg_frame_ms() -> number
+debug.add_line(text: string, color: ColorLike?)
+debug.clear_lines()
+debug.traceback(message: string?, level: number?) -> string
+debug.info(...any) -> ...any
+```
+
+- `fps`: read-only
+- `frame_time`: read-only (ms)
+
+### `quit` (function)
+
+```luau
+quit()
+```
+
+### `restart` (function)
+
+```luau
+restart()
+```
+
