@@ -37,8 +37,19 @@ below and run serially with `CARGO_INCREMENTAL=0` and `-j 4`.
 
 ## Current phase
 
-**Phase 0 — release truth.** Branch `dev-1`, tree equal to the old `dev` content plus the 1.0 bump.
-Goal: version, docs, audit and history are consistent before any feature work.
+**Phase 1 — Wave 1: critical foundation.** All ten audit reports are in `docs/dev/audit/1.0/`.
+The studio runs as parallel departments with disjoint file ownership. Only the build gatekeeper runs cargo.
+
+| Department | Wave 1 IDs | Files owned | State |
+|---|---|---|---|
+| Security & Infra | PLAT-01, PLAT-02, PLAT-03 | `spark-net`, CLI git paths, `THIRD_PARTY_LICENSES.md` | running |
+| AI-DX | DOC-01, DOC-02, DOC-03, DOC-04 | `spark-project/template.rs`, `spark-reflect`, `docs/*.md` | running |
+| Render | RD-02, RD-07 | render device limits, GPU skinning | running |
+| Editor | ED-01, ED-02, ED-03, ED-04 | `spark-editor` | running |
+| Architecture | `runtime.md`, `systems.md` | `docs/dev/audit/1.0/` | `runtime.md` done, `systems.md` running |
+| QA | build gate, diff review | — | queued |
+
+Phase 0 evidence is kept below.
 
 | ID | Task | State | Evidence |
 |---|---|---|---|
@@ -46,10 +57,10 @@ Goal: version, docs, audit and history are consistent before any feature work.
 | P0-2 | Squash 1–2 file commits from the last six hours | done | history rebuilt, `76a0394` tree matches `22d3a12` |
 | P0-3 | Move the workspace to 1.0.0 | done | `Cargo.toml`, templates, docs, `llms.txt` |
 | P0-4 | Record FUZZ-01 as an external blocker | done | `docs/dev/AUDIT.md` |
-| P0-5 | Full crate and repo audit | in progress | `docs/dev/audit/1.0/*.md` |
+| P0-5 | Full crate and repo audit | done | `docs/dev/audit/1.0/*.md` |
 | P0-6 | Rewrite roadmap and create this board | done | this file, `ROADMAP.md` |
-| P0-7 | Fix repository hygiene and CI findings | todo | audit `ci-repo.md` |
-| P0-8 | Quick gate on the consolidated audit commit | todo | `tools/verify.ps1 -Quick` |
+| P0-7 | Fix repository hygiene and CI findings | done | `16d0f79` |
+| P0-8 | Quick gate on the consolidated audit commit | in progress | `tools/verify.ps1 -Quick` |
 
 ## Queue
 
@@ -84,21 +95,22 @@ Cargo requests are serialized here. Only `qa-agent` executes them.
 
 | Report | Scope | State |
 |---|---|---|
-| `audit/1.0/core.md` | core, reflect | running |
-| `audit/1.0/runtime.md` | app, window, audio | running |
-| `audit/1.0/render.md` | renderer | running |
+| `audit/1.0/core.md` | core, reflect | done |
+| `audit/1.0/runtime.md` | app, window, audio | done |
+| `audit/1.0/render.md` | renderer | done |
 | `audit/1.0/systems.md` | physics, scene, script | running |
-| `audit/1.0/tooling.md` | CLI, MCP, devtools | running |
-| `audit/1.0/editor.md` | editor | running |
-| `audit/1.0/platform.md` | project, api, net, deps | running |
-| `audit/1.0/docs.md` | AI and game docs | running |
-| `audit/1.0/ci-repo.md` | CI, tools, hygiene | running |
-| `audit/1.0/tests.md` | test coverage | running |
+| `audit/1.0/tooling.md` | CLI, MCP, devtools | done |
+| `audit/1.0/editor.md` | editor | done |
+| `audit/1.0/platform.md` | project, api, net, deps | done |
+| `audit/1.0/docs.md` | AI and game docs | done |
+| `audit/1.0/ci-repo.md` | CI, tools, hygiene | done |
+| `audit/1.0/tests.md` | test coverage | done |
 
 ## External blockers
 
 | ID | Needs | Impact |
 |---|---|---|
+| CI-BILLING | The GitHub account behind `dimskoff/Spark` is locked for billing; Actions refuses to start any runner (`"The job was not started because your account is locked due to a billing issue."`, check-run annotation on `a55b52c`), so `matrix` fails in 3 s with zero steps and the desktop gate is skipped. Nothing in the repository can fix this. | Hosted CI, and with it the only cross-platform evidence |
 | FUZZ-01 | A Linux/macOS/CI host where `cargo fuzz` links | Coverage-guided fuzz campaigns |
 | XPLAT-01 | Native Linux and macOS hosts | Cross-platform gate and editor smoke |
 | MSRV-01 | Toolchains on each accepted platform | Minimum Rust version claims |
