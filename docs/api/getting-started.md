@@ -16,6 +16,7 @@ spark path/to/game            # runs path/to/game/main.luau in a window, hot-rel
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
+spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
 spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
 spark update [0.2.0]          # disabled in the preview; install the release manually
 spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
@@ -131,6 +132,27 @@ shared by `main.luau`, required modules and tasks, but a global can shadow a bui
 | `SPK-1103` | a string names an asset file that does not exist (with the file that was probably meant) |
 | `SPK-1200` | a `.scene` / `.prefab` file that cannot be loaded (syntax, a missing prefab, model or script), used by the game or not |
 | `SPK-1300` | an unfinished package operation (`spark install --recover`), or a declared package that is missing or differs from `spark.lock` |
+
+### Command error codes
+
+The CLI tools carry their own codes, so a command-line failure can be branched on without parsing prose:
+
+| Code | Command | Meaning |
+| --- | --- | --- |
+| `SPK-1401` | `spark logs` | the folder has no `main.luau`, so there is no log to read (run the game or `spark check` first) |
+| `SPK-1402` | `spark state-diff` | an input file is missing, is not JSON, or is not an `inspect --json` report |
+| `SPK-1403` | `spark map` | the folder does not exist or has no `main.luau`; `spark new NAME` creates a game |
+
+### Device errors
+
+The renderer refuses a device it cannot use before a frame runs, and reports a frame whose records stop fitting. The
+same text is the error the game prints, the error the editor shows in place of the viewport, and the `Err` of
+`Renderer::new*` / `from_device`:
+
+| Code | Meaning |
+| --- | --- |
+| `SPK-1501` | this GPU cannot run Spark: it grants fewer than 2 storage buffers per shader stage or less than 16 KiB per storage binding. Spark 1.0 is desktop-only, with no WebGL2 or web fallback. Fix: update the driver, run on a desktop GPU (DirectX 12 or Vulkan), or `spark diagnose` to see what this machine offers |
+| `SPK-1502` | one frame needs more instance records than the single instance storage binding holds (color, shadow cascade and light-cube passes share one buffer). Fix: fewer visible objects or shadow casters (fewer cascades or light shadows, a shorter shadow distance) |
 
 ## Conventions
 

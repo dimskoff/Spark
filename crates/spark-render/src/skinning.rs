@@ -436,8 +436,11 @@ mod tests {
     #[test]
     fn compute_moves_a_skinned_vertex() {
         let _guard = crate::tests::gpu_guard();
-        let renderer = Renderer::new_headless(32, 32).expect("GPU needed for skinning check");
+        let Some(renderer) = crate::tests::gpu_renderer(32, 32) else { return };
         if !renderer.supports_gpu_skinning() {
+            // A capability skip, not a pass: the gate counts adapters that took this test, and
+            // SPARK_REQUIRE_GPU_TESTS turns this into a failure on an adapter without compute.
+            crate::tests::unavailable("the adapter does not support GPU skinning");
             return;
         }
         let device = &renderer.device;

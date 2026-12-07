@@ -35,13 +35,8 @@ pub struct Renderer {
     pub(crate) object_layout: wgpu::BindGroupLayout,
     pub(crate) object_buffer: wgpu::Buffer,
     pub(crate) object_bind_group: wgpu::BindGroup,
-    /// Group 1 is the storage instance buffer (always true today; kept as a field so the draw path never has to
-    /// guess the layout from the record stride).
-    pub(crate) object_storage: bool,
     /// Object buffer size in bytes.
     pub(crate) object_capacity: usize,
-    /// Byte distance between two instance records: their own size in the storage buffer.
-    pub(crate) object_align: u64,
     pub(crate) frame_layout: wgpu::BindGroupLayout,
     pub(crate) adapter_formats: HashMap<wgpu::TextureFormat, wgpu::TextureFormatFeatureFlags>,
     pub(crate) shadow_sampler: wgpu::Sampler,
@@ -167,34 +162,6 @@ pub struct Renderer {
     pub(crate) presented: bool,
 }
 
-impl Renderer {
-    /// Group 1 is the storage instance buffer (see [`Renderer::object_storage`]): records are packed at their own
-    /// size and picked with `first_instance`, not with a dynamic uniform offset.
-    pub(crate) fn instances_are_storage(&self) -> bool {
-        self.object_storage
-    }
-
-    /// Instances one draw may cover: the storage binding limit, or the retired uniform window size (a device
-    /// without storage buffers is refused at init by `check_storage`).
-    pub(crate) fn draw_capacity(&self) -> u32 {
-        if self.instances_are_storage() {
-            instance_capacity(self.device.limits().max_storage_buffer_binding_size)
-        } else {
-            MAX_INSTANCES as u32
-        }
-    }
-
-    /// Dynamic uniform offsets of a batch: none when group 1 is the storage instance buffer.
-    pub(crate) fn object_offsets<'a>(&self, b: &'a Batch3) -> &'a [u32] {
-        if self.instances_are_storage() { &[] } else { std::slice::from_ref(&b.offset) }
-    }
-
-    /// The instance range a batch draws: absolute records with the storage buffer, window-relative with uniforms.
-    pub(crate) fn instance_range(&self, b: &Batch3) -> std::ops::Range<u32> {
-        if self.instances_are_storage() { b.first..b.first + b.count } else { 0..b.count }
-    }
-}
-
 /// The device-lost flag of a device that is shared with someone else: made, and the callbacks installed, once per
 /// device. Devices that are dropped leave the list when nothing else holds their flag.
 fn shared_lost_flag(device: &wgpu::Device) -> Arc<AtomicBool> {
@@ -240,7 +207,7 @@ impl Renderer {
         };
         surface.configure(&device, &config);
 
-        let mut renderer = Self::build(instance, &adapter, device, queue, width, height);
+        let mut renderer = Self::build(&instance, &adapter, device, queue, width, height)?;
         renderer.surface = Some(SurfaceState { surface, config, view_format });
         renderer.surface_factory = Some(Box::new(move |instance| instance.create_surface(window.clone()).ok()));
         Ok(renderer)
@@ -251,11 +218,14 @@ impl Renderer {
         let instance = wgpu::Instance::new(with_backend_env(wgpu::InstanceDescriptor::new_without_display_handle_from_env()));
         let adapter = request_adapter(&instance, None)?;
         let (device, queue) = request_device(&adapter)?;
-        Ok(Self::build(instance, &adapter, device, queue, width, height))
+        Self::build(&instance, &adapter, device, queue, width, height)
     }
 
     /// Renderer on a GPU device owned by someone else (the editor shares egui's device so the
     /// game is drawn straight into a texture shown in the UI). Draw with [`Self::render_to_view`].
+    ///
+    /// Fails with `SPK-1501` (see `init::check_storage`) when the shared device cannot bind the storage buffers of
+    /// the 3D pass; no GPU resource is built in that case.
     pub fn from_device(
         instance: wgpu::Instance,
         adapter: &wgpu::Adapter,
@@ -263,11 +233,11 @@ impl Renderer {
         queue: wgpu::Queue,
         width: u32,
         height: u32,
-    ) -> Self {
+    ) -> Result<Self, String> {
         // A device has one error and one device-lost callback: every renderer on it shares the flag of the first one,
         // so all of them (not only the last made) know when the device is gone.
         let lost = shared_lost_flag(&device);
-        Self::build_with(instance, adapter, device, queue, width.max(1), height.max(1), Some(lost))
+        Self::build_with(&instance, adapter, device, queue, width.max(1), height.max(1), Some(lost))
     }
 
     /// The GPU device (shared with the caller when built by [`Self::from_device`]).
@@ -282,7 +252,7 @@ impl Renderer {
         }
         self.ensure_canvas_pipeline(format);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark view") });
-        let mut stats = self.draw_scene(&mut encoder, world);
+        let mut stats = self.draw_scene(&mut encoder, world)?;
         stats.post_passes = self.draw_post(&mut encoder, view, format, world);
         self.last_stats = stats;
         self.queue.submit([encoder.finish()]);
@@ -294,9 +264,9 @@ impl Renderer {
     }
 
     /// The device profile this renderer runs with: [`GpuProfile::Desktop`] on a native adapter (WebGPU defaults,
-    /// raised to the adapter maxima where it can be), [`GpuProfile::Downlevel`] on a GL / WebGL2 adapter or on an
-    /// adapter that cannot even satisfy the WebGL2 baseline. Diagnostics print this; no draw decision reads it
-    /// directly.
+    /// raised to the adapter maxima where it can be), [`GpuProfile::Downlevel`] on a GL adapter or on one that
+    /// cannot even satisfy the WebGL2 baseline (the limited profile, not a web target: a device below the storage
+    /// requirement is refused at init). Diagnostics print this; no draw decision reads it directly.
     pub fn gpu_profile(&self) -> GpuProfile {
         self.gpu_profile
     }
@@ -344,33 +314,28 @@ impl Renderer {
     /// reconfigured). Assets are re-uploaded on the next frame.
     pub fn recover(&mut self) -> Result<(), String> {
         log::info!("attempting GPU device recovery...");
-        // Nothing is taken out of the renderer before the new device exists: a failed attempt (the adapter is often not
-        // back yet right after a driver reset) leaves it as it was, still lost, so it can be tried again.
+        // Nothing is taken out of the renderer before the new device and the new renderer exist: a failed attempt (the
+        // adapter is often not back yet right after a driver reset, or the replacement device cannot bind the storage
+        // buffers) leaves the old instance, surface and resources as they were, still lost, so it can be tried again.
         let (adapter, device, queue) = {
             let surface = self.surface.as_ref().map(|s| &s.surface);
             let adapter = request_adapter(&self.instance, surface)?;
             let (device, queue) = request_device(&adapter)?;
             (adapter, device, queue)
         };
-        self.device_lost.store(false, std::sync::atomic::Ordering::SeqCst);
-
-        let surface = self.surface.take();
-        let surface_factory = self.surface_factory.take();
         let width = self.width;
         let height = self.height;
 
-        // Move the instance out (replace with a dummy that will be discarded on overwrite).
-        let dummy = wgpu::Instance::new(with_backend_env(wgpu::InstanceDescriptor::new_without_display_handle_from_env()));
-        let instance = std::mem::replace(&mut self.instance, dummy);
-
-        let mut new = Self::build(instance, &adapter, device, queue, width, height);
-        new.surface = surface;
-        new.surface_factory = surface_factory;
+        // `build` borrows the instance and clones it into the new renderer, so a failure here keeps `self.instance`.
+        let mut new = Self::build(&self.instance, &adapter, device, queue, width, height)?;
+        new.surface = self.surface.take();
+        new.surface_factory = self.surface_factory.take();
 
         if let Some(s) = &new.surface {
             s.surface.configure(&new.device, &s.config);
         }
 
+        self.device_lost.store(false, std::sync::atomic::Ordering::SeqCst);
         *self = new;
         Ok(())
     }
@@ -422,7 +387,7 @@ impl Renderer {
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(view_format), ..Default::default() });
         self.ensure_canvas_pipeline(view_format);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark frame") });
-        let mut stats = self.draw_scene(&mut encoder, world);
+        let mut stats = self.draw_scene(&mut encoder, world)?;
         stats.post_passes = self.draw_post(&mut encoder, &view, view_format, world);
         self.last_stats = stats;
         if !capture {

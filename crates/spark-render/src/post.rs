@@ -186,7 +186,7 @@ impl Plan {
                             input: TexRef::Pool(a),
                             aux_view: None,
                             output: TexRef::Pool(b),
-                            aux: [0.70710678, 0.70710678, taps, 0.0],
+                            aux: [std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2, taps, 0.0],
                         });
                     } else {
                         stages.push(Stage {
@@ -309,16 +309,8 @@ impl Plan {
 /// rational curve grades, and the output matrix returns to linear sRGB. It is clamped to `[0, 1]`.
 #[cfg(test)]
 pub(crate) fn aces_fitted(c: [f32; 3]) -> [f32; 3] {
-    const IN: [[f32; 3]; 3] = [
-        [0.59719, 0.35458, 0.04823],
-        [0.07600, 0.90834, 0.01566],
-        [0.02840, 0.13383, 0.83777],
-    ];
-    const OUT: [[f32; 3]; 3] = [
-        [1.60475, -0.53108, -0.07367],
-        [-0.10208, 1.10813, -0.00605],
-        [-0.00327, -0.07276, 1.07602],
-    ];
+    const IN: [[f32; 3]; 3] = [[0.59719, 0.35458, 0.04823], [0.07600, 0.90834, 0.01566], [0.02840, 0.13383, 0.83777]];
+    const OUT: [[f32; 3]; 3] = [[1.60475, -0.53108, -0.07367], [-0.10208, 1.10813, -0.00605], [-0.00327, -0.07276, 1.07602]];
     let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| {
         [
             m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
@@ -328,7 +320,7 @@ pub(crate) fn aces_fitted(c: [f32; 3]) -> [f32; 3] {
     };
     let fit = |x: f32| {
         let a = x * (x + 0.0245786) - 0.000090537;
-        let b = x * (0.983729 * x + 0.4329510) + 0.238081;
+        let b = x * (0.983729 * x + 0.432951) + 0.238081;
         a / b
     };
     let v = mul(&IN, c);
@@ -400,9 +392,10 @@ impl Renderer {
         // so a module that cannot build one loses the whole effect instead of half of it reading a
         // stale pool image (the failure is logged by `ensure_named_pipeline`).
         let mut chain: Vec<_> = chain.into_iter().filter(|e| self.effect_ready(e.0)).collect();
-        if chain.last().is_none_or(|l| {
-            l.1 != output || l.0 == taa || !self.shader(l.0).pipelines.get(&(format, 0, 1)).is_some_and(|p| p.is_some())
-        }) {
+        if chain
+            .last()
+            .is_none_or(|l| l.1 != output || l.0 == taa || !self.shader(l.0).pipelines.get(&(format, 0, 1)).is_some_and(|p| p.is_some()))
+        {
             self.ensure_shader_pipeline(ShaderRef::Copy, (format, 0, 1));
             chain.push((ShaderRef::Copy, output));
         }
@@ -472,10 +465,7 @@ impl Renderer {
                         label: Some("spark post composite"),
                         layout: &self.shader_layout,
                         entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: self.built_in_post[kind as usize].params.as_entire_binding(),
-                            },
+                            wgpu::BindGroupEntry { binding: 0, resource: self.built_in_post[kind as usize].params.as_entire_binding() },
                             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(aux) },
                             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.white.view) },
                             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[3]) },
@@ -488,7 +478,13 @@ impl Renderer {
             let resources = match (&composite, st.shader) {
                 (Some(g), _) => g,
                 (None, ShaderRef::Fx(PostFxKind::Taa)) if st.entry == StageEntry::Spark => {
-                    &self.taa.as_ref().expect("taa history").resources
+                    // The plan only schedules this stage when the history exists; if it vanished, skip the stage
+                    // (logged) instead of taking the frame down.
+                    let Some(taa) = &self.taa else {
+                        log::error!("post: the TAA stage has no history; skipping it");
+                        continue;
+                    };
+                    &taa.resources
                 }
                 (None, ShaderRef::Fx(kind)) => &self.built_in_post[kind as usize].resources,
                 (None, r) => &self.shader(r).resources,
@@ -496,7 +492,13 @@ impl Renderer {
             let key = (if st.output == TexRef::Output { format } else { self.scene_format }, st.entry.variant(), 1);
             let pipeline = match st.shader {
                 ShaderRef::Fx(kind) if st.entry != StageEntry::Spark => {
-                    self.built_in_post[kind as usize].pipelines[&key].as_ref().expect("named pipeline ensured")
+                    // effect_ready() preflighted every named pipeline; a missing one skips the stage instead of
+                    // panicking a running game.
+                    let Some(pipeline) = self.built_in_post[kind as usize].pipelines.get(&key).and_then(|p| p.as_ref()) else {
+                        log::error!("post: {} has no pipeline for this target; skipping the stage", kind.name());
+                        continue;
+                    };
+                    pipeline
                 }
                 r => self.pipeline(r, key),
             };
@@ -511,6 +513,8 @@ impl Renderer {
                     view: out,
                     depth_slice: None,
                     resolve_target: None,
+                    // The fullscreen triangle overwrites every pixel; the clear is only the guaranteed initial
+                    // state (wgpu exposes LoadOp::DontCare behind an unsafe token, which is not worth it here).
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
@@ -527,7 +531,11 @@ impl Renderer {
                 self.draw_canvas_batches(&mut pass, format, &world.canvas.layer_data(Layer::Ui).batches, self.canvas_ui_base);
             }
             drop(pass);
-            if st.link_end && st.shader == taa && st.output != TexRef::Output && let Some(slot) = st.output.slot() {
+            if st.link_end
+                && st.shader == taa
+                && st.output != TexRef::Output
+                && let Some(slot) = st.output.slot()
+            {
                 let taa_target = self.post_targets[slot]._texture.clone();
                 let history = self.taa.as_ref().map(|h| h.texture.clone());
                 if let (Some(history), Some(h)) = (history, self.taa.as_mut()) {
@@ -644,9 +652,7 @@ impl Renderer {
         }
         static LOGGED: std::sync::Once = std::sync::Once::new();
         LOGGED.call_once(|| {
-            log::info!(
-                "post: downlevel GPU profile — bloom uses 5 taps and one diagonal blur, SSAO is limited to 8 samples per pixel"
-            );
+            log::info!("post: downlevel GPU profile — bloom uses 5 taps and one diagonal blur, SSAO is limited to 8 samples per pixel");
         });
         for (kind, params) in passes.iter_mut() {
             if *kind != PostFxKind::Ssao {
@@ -721,10 +727,7 @@ impl Renderer {
             label: Some("spark taa"),
             layout: &self.shader_layout,
             entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.built_in_post[PostFxKind::Taa as usize].params.as_entire_binding(),
-                },
+                wgpu::BindGroupEntry { binding: 0, resource: self.built_in_post[PostFxKind::Taa as usize].params.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(history) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(velocity) },
                 // Clamped at the edges of the screen.

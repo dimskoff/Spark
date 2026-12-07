@@ -18,11 +18,12 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
 - [2D drawing and pictures](api/drawing.md) - 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
 - [UI widgets](api/ui.md) - Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
+- [UI layout](api/ui-layout.md) - Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
 - [Input, time and sound](api/input-audio.md) - Keyboard, mouse, gamepad and IME input; time; sound and buses.
 - [Networking and Discord](api/networking.md) - Host/join multiplayer, named messages, the dedicated server and Discord presence.
 - [Assets, scenes and localization](api/assets.md) - Asset ids, scenes and prefabs, localization and loading.
 - [Saving, window and platform](api/save-misc.md) - Saving, platforms, the window, the debug overlay and remaining globals.
-- [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes and headless scenario tests.
+- [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
 
 ## Running
 
@@ -174,6 +175,18 @@ Immediate-mode widgets with stable ids, layout, text input, views and themes.
 
 [Read UI widgets](api/ui.md#ui-widgets-ui).
 
+## UI layout (ui.flex)
+
+The ui.flex solver: item growth, limits, gaps, padding, alignment and wrapping.
+
+[Read UI layout](api/ui-layout.md#ui-layout-uiflex).
+
+## Retained view layout
+
+The same flex keys on retained-view row and column children and container styles.
+
+[Read UI layout](api/ui-layout.md#retained-view-layout).
+
 ## Input and time
 
 Keys, `input.text()` and `input.repeated(key)`, mouse, gamepad, `time` and frame timing.
@@ -191,6 +204,12 @@ Keys, `input.text()` and `input.repeated(key)`, mouse, gamepad, `time` and frame
 `spark screenshot` and `spark inspect`: render a frame and read the game state.
 
 [Read 2D drawing and pictures](api/drawing.md#pictures-and-inspection).
+
+## The scene as a map (spark map)
+
+The whole scene as one JSON, grouped by role, for an agent to plan against.
+
+[Read Diagnosis and scenario tests](api/tooling.md#the-scene-as-a-map-spark-map).
 
 ## Diagnosis (spark diagnose)
 

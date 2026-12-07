@@ -1096,6 +1096,255 @@ pub fn split(rect: Rect, vertical: bool, sizes: &[f32], gap: f32) -> Vec<Rect> {
         .collect()
 }
 
+/// One child of a [`flex`] layout.
+///
+/// `basis`, `min` and `max` are main-axis sizes in virtual pixels; `grow` and `shrink` are relative
+/// weights (`1.0` is one share). `cross` is the cross-axis size in virtual pixels; `None` fills the
+/// line. Defaults: zero basis, no grow, shrink 1, min 0, no max, cross `None`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlexItem {
+    pub basis: f32,
+    pub grow: f32,
+    pub shrink: f32,
+    pub min: f32,
+    pub max: f32,
+    pub cross: Option<f32>,
+}
+
+impl Default for FlexItem {
+    fn default() -> Self {
+        Self { basis: 0.0, grow: 0.0, shrink: 1.0, min: 0.0, max: f32::INFINITY, cross: None }
+    }
+}
+
+/// Where an item sits on the cross axis of a [`flex`] line. `Stretch` fills the line when the item
+/// has no explicit `cross` size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FlexAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+    Stretch,
+}
+
+/// Where a [`flex`] line sits on the main axis when grow leaves free space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FlexJustify {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+/// A flex container: direction, spacing and line placement. All sizes are virtual pixels.
+///
+/// Defaults: row, no gap, no padding, `align` stretch, `justify` start, no wrap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flex {
+    /// Lay items out top to bottom instead of left to right.
+    pub column: bool,
+    /// Space between items on the main axis.
+    pub gap: f32,
+    /// Inset of the content box: left, top, right, bottom.
+    pub padding: [f32; 4],
+    /// Cross-axis placement of items inside their line.
+    pub align: FlexAlign,
+    /// Main-axis placement of a line that grow did not fill.
+    pub justify: FlexJustify,
+    /// Start a new line when the next item no longer fits on the main axis.
+    pub wrap: bool,
+}
+
+impl Default for Flex {
+    fn default() -> Self {
+        Self { column: false, gap: 0.0, padding: [0.0; 4], align: FlexAlign::Stretch, justify: FlexJustify::Start, wrap: false }
+    }
+}
+
+/// Lays `items` out in `rect` as a row or a column, honoring growth, shrink limits, gaps, padding,
+/// wrapping and alignment. Returns one rect per item, in item order.
+pub fn flex(rect: Rect, layout: &Flex, items: &[FlexItem]) -> Vec<Rect> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    // Callers may pass anything; clamp the numbers the algorithm divides by.
+    let gap = layout.gap.max(0.0);
+    let [left, top, right, bottom] = layout.padding.map(|side| side.max(0.0));
+    let inner = Rect::new(rect.x + left, rect.y + top, (rect.w - left - right).max(0.0), (rect.h - top - bottom).max(0.0));
+    let main = if layout.column { inner.h } else { inner.w };
+    let cross = if layout.column { inner.w } else { inner.h };
+    let items: Vec<FlexItem> = items
+        .iter()
+        .map(|item| {
+            let min = item.min.max(0.0);
+            FlexItem {
+                basis: item.basis.max(0.0),
+                grow: item.grow.max(0.0),
+                shrink: item.shrink.max(0.0),
+                min,
+                max: item.max.max(min),
+                cross: item.cross.map(|size| size.max(0.0)),
+            }
+        })
+        .collect();
+
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    if layout.wrap {
+        let mut line: Vec<usize> = Vec::new();
+        let mut used = 0.0;
+        for (index, item) in items.iter().enumerate() {
+            if line.is_empty() {
+                line.push(index);
+                used = item.basis;
+            } else if used + gap + item.basis <= main {
+                used += gap + item.basis;
+                line.push(index);
+            } else {
+                lines.push(std::mem::take(&mut line));
+                line.push(index);
+                used = item.basis;
+            }
+        }
+        lines.push(line);
+    } else {
+        lines.push((0..items.len()).collect());
+    }
+
+    let mut rects = vec![Rect::default(); items.len()];
+    let mut cross_at = if layout.column { inner.x } else { inner.y };
+    for line in &lines {
+        let line_cross = if layout.wrap {
+            line.iter().filter_map(|&index| items[index].cross).reduce(f32::max).unwrap_or(cross / lines.len() as f32)
+        } else {
+            cross
+        };
+        let mut sizes: Vec<f32> = line.iter().map(|&index| items[index].basis).collect();
+        let total_gap = gap * line.len().saturating_sub(1) as f32;
+        let free = main - total_gap - sizes.iter().sum::<f32>();
+        if free > 0.0 {
+            grow_line(&mut sizes, line, &items, free);
+        } else if free < 0.0 {
+            shrink_line(&mut sizes, line, &items, main, total_gap);
+        }
+        for (slot, &index) in line.iter().enumerate() {
+            sizes[slot] = sizes[slot].max(items[index].min).min(items[index].max);
+        }
+        let leftover = (main - total_gap - sizes.iter().sum::<f32>()).max(0.0);
+        let offset = match layout.justify {
+            FlexJustify::Start => 0.0,
+            FlexJustify::Center => leftover * 0.5,
+            FlexJustify::End => leftover,
+        };
+        let main_start = if layout.column { inner.y } else { inner.x };
+        let mut at = main_start + offset;
+        for (slot, &index) in line.iter().enumerate() {
+            let item_cross = items[index].cross.unwrap_or(line_cross);
+            let cross_pos = match layout.align {
+                FlexAlign::Start | FlexAlign::Stretch => cross_at,
+                FlexAlign::Center => cross_at + (line_cross - item_cross) * 0.5,
+                FlexAlign::End => cross_at + line_cross - item_cross,
+            };
+            let size = sizes[slot];
+            rects[index] =
+                if layout.column { Rect::new(cross_pos, at, item_cross, size) } else { Rect::new(at, cross_pos, size, item_cross) };
+            at += size;
+            if slot + 1 < line.len() {
+                at += gap;
+            }
+        }
+        cross_at += line_cross;
+    }
+    rects
+}
+
+/// Gives `free` pixels of main-axis space to the grow weights in `line`, clamping at each max and
+/// re-sharing the part a clamped item did not take.
+fn grow_line(sizes: &mut [f32], line: &[usize], items: &[FlexItem], free: f32) {
+    let mut spare = free;
+    let mut at_max = vec![false; line.len()];
+    for _ in 0..line.len() {
+        if spare <= 0.0 {
+            break;
+        }
+        let mut weight = 0.0;
+        for (slot, &index) in line.iter().enumerate() {
+            if sizes[slot] >= items[index].max {
+                at_max[slot] = true;
+            }
+            if !at_max[slot] && items[index].grow > 0.0 {
+                weight += items[index].grow;
+            }
+        }
+        if weight <= 0.0 {
+            break;
+        }
+        let mut left = 0.0;
+        for (slot, &index) in line.iter().enumerate() {
+            if at_max[slot] || items[index].grow <= 0.0 {
+                continue;
+            }
+            let share = spare * items[index].grow / weight;
+            let room = (items[index].max - sizes[slot]).max(0.0);
+            let added = share.min(room);
+            sizes[slot] += added;
+            left += share - added;
+            if sizes[slot] >= items[index].max {
+                at_max[slot] = true;
+            }
+        }
+        spare = left;
+    }
+}
+
+/// Takes the negative `space` out of the shrink weights in `line`, freezing items at their min and
+/// recomputing what is left until the line fits or nothing can shrink further.
+fn shrink_line(sizes: &mut [f32], line: &[usize], items: &[FlexItem], main: f32, total_gap: f32) {
+    let mut frozen = vec![false; line.len()];
+    for _ in 0..=line.len() {
+        let space = main - total_gap - sizes.iter().sum::<f32>();
+        if space >= 0.0 {
+            return;
+        }
+        let mut total_weight = 0.0;
+        for (slot, &index) in line.iter().enumerate() {
+            if frozen[slot] {
+                continue;
+            }
+            if sizes[slot] <= items[index].min {
+                frozen[slot] = true;
+                sizes[slot] = items[index].min;
+            } else {
+                total_weight += items[index].shrink * items[index].basis;
+            }
+        }
+        if total_weight <= 0.0 {
+            return;
+        }
+        let mut froze = false;
+        for (slot, &index) in line.iter().enumerate() {
+            if frozen[slot] {
+                continue;
+            }
+            let weight = items[index].shrink * items[index].basis;
+            if weight <= 0.0 {
+                continue;
+            }
+            let target = sizes[slot] + space * weight / total_weight;
+            if target < items[index].min {
+                sizes[slot] = items[index].min;
+                frozen[slot] = true;
+                froze = true;
+            } else {
+                sizes[slot] = target;
+            }
+        }
+        if !froze {
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1320,6 +1569,119 @@ mod tests {
         let ys: Vec<(f32, f32)> = cells.iter().map(|c| (c.y, c.h)).collect();
         assert_eq!(ys, [(10.0, 40.0), (60.0, 40.0), (110.0, 120.0)]);
         assert_eq!(split(Rect::new(0.0, 0.0, 10.0, 5.0), false, &[20.0, -1.0], 0.0)[1].w, 0.0);
+    }
+
+    /// Asserts no two rects share area.
+    fn assert_no_overlap(rects: &[Rect]) {
+        for (index, a) in rects.iter().enumerate() {
+            for b in &rects[index + 1..] {
+                let overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+                assert!(!overlap, "{a:?} overlaps {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn flex_row_grows_to_fill_width() {
+        let layout = Flex { gap: 8.0, ..Flex::default() };
+        let items = [
+            FlexItem { grow: 1.0, ..FlexItem::default() },
+            FlexItem { grow: 1.0, ..FlexItem::default() },
+            FlexItem { grow: 2.0, ..FlexItem::default() },
+        ];
+        for (width, widths) in [(800.0, [196.0, 196.0, 392.0]), (400.0, [96.0, 96.0, 192.0]), (1280.0, [316.0, 316.0, 632.0])] {
+            let rects = flex(Rect::new(0.0, 0.0, width, 200.0), &layout, &items);
+            let want = [
+                Rect::new(0.0, 0.0, widths[0], 200.0),
+                Rect::new(widths[0] + 8.0, 0.0, widths[1], 200.0),
+                Rect::new(widths[0] + widths[1] + 16.0, 0.0, widths[2], 200.0),
+            ];
+            assert_eq!(rects, want, "{width} wide");
+        }
+    }
+
+    #[test]
+    fn flex_shrinks_and_clamps_at_min() {
+        let items =
+            [FlexItem { basis: 300.0, min: 280.0, ..FlexItem::default() }, FlexItem { basis: 300.0, min: 120.0, ..FlexItem::default() }];
+        let rects = flex(Rect::new(0.0, 0.0, 400.0, 100.0), &Flex::default(), &items);
+        assert_eq!(rects, [Rect::new(0.0, 0.0, 280.0, 100.0), Rect::new(280.0, 0.0, 120.0, 100.0)]);
+        assert_no_overlap(&rects);
+        let items = [FlexItem { basis: 300.0, ..FlexItem::default() }; 3];
+        let layout = Flex { gap: 8.0, ..Flex::default() };
+        let rects = flex(Rect::new(0.0, 0.0, 400.0, 100.0), &layout, &items);
+        assert_eq!(rects, [Rect::new(0.0, 0.0, 128.0, 100.0), Rect::new(136.0, 0.0, 128.0, 100.0), Rect::new(272.0, 0.0, 128.0, 100.0)]);
+        assert_no_overlap(&rects);
+    }
+
+    #[test]
+    fn flex_aligns_on_the_cross_axis() {
+        let rect = Rect::new(0.0, 0.0, 800.0, 100.0);
+        let items = [FlexItem { basis: 100.0, cross: Some(40.0), ..FlexItem::default() }; 3];
+        let center = flex(rect, &Flex { align: FlexAlign::Center, ..Flex::default() }, &items);
+        let want: Vec<Rect> = (0..3).map(|i| Rect::new(i as f32 * 100.0, 30.0, 100.0, 40.0)).collect();
+        assert_eq!(center, want);
+        let end = flex(rect, &Flex { align: FlexAlign::End, ..Flex::default() }, &items);
+        let want: Vec<Rect> = (0..3).map(|i| Rect::new(i as f32 * 100.0, 60.0, 100.0, 40.0)).collect();
+        assert_eq!(end, want);
+        let items = [FlexItem { basis: 100.0, ..FlexItem::default() }; 3];
+        let stretch = flex(rect, &Flex::default(), &items);
+        let want: Vec<Rect> = (0..3).map(|i| Rect::new(i as f32 * 100.0, 0.0, 100.0, 100.0)).collect();
+        assert_eq!(stretch, want);
+    }
+
+    #[test]
+    fn flex_wraps_into_lines() {
+        let items = [FlexItem { basis: 140.0, ..FlexItem::default() }; 3];
+        let layout = Flex { gap: 10.0, wrap: true, ..Flex::default() };
+        let rects = flex(Rect::new(0.0, 0.0, 300.0, 120.0), &layout, &items);
+        assert_eq!(rects, [Rect::new(0.0, 0.0, 140.0, 60.0), Rect::new(150.0, 0.0, 140.0, 60.0), Rect::new(0.0, 60.0, 140.0, 60.0)]);
+        assert_no_overlap(&rects);
+    }
+
+    #[test]
+    fn flex_applies_padding_and_justify() {
+        let layout = Flex { padding: [5.0; 4], ..Flex::default() };
+        let items = [FlexItem { basis: 45.0, ..FlexItem::default() }; 2];
+        let rects = flex(Rect::new(10.0, 10.0, 100.0, 50.0), &layout, &items);
+        assert_eq!(rects, [Rect::new(15.0, 15.0, 45.0, 40.0), Rect::new(60.0, 15.0, 45.0, 40.0)]);
+        let layout = Flex { padding: [5.0; 4], justify: FlexJustify::Center, ..Flex::default() };
+        let items = [FlexItem { basis: 20.0, ..FlexItem::default() }; 2];
+        let rects = flex(Rect::new(10.0, 10.0, 100.0, 50.0), &layout, &items);
+        assert_eq!(rects, [Rect::new(40.0, 15.0, 20.0, 40.0), Rect::new(60.0, 15.0, 20.0, 40.0)]);
+    }
+
+    /// One menu tree, laid out at three window sizes.
+    #[test]
+    fn flex_menu_lays_out_at_three_viewports() {
+        let layout = Flex { column: true, gap: 8.0, padding: [16.0; 4], ..Flex::default() };
+        let items = [
+            FlexItem { basis: 40.0, ..FlexItem::default() },
+            FlexItem { grow: 1.0, shrink: 1.0, min: 36.0, ..FlexItem::default() },
+            FlexItem { grow: 1.0, shrink: 1.0, min: 36.0, ..FlexItem::default() },
+            FlexItem { grow: 1.0, shrink: 1.0, min: 36.0, ..FlexItem::default() },
+            FlexItem { basis: 32.0, ..FlexItem::default() },
+        ];
+        for (width, height) in [(1280.0, 720.0), (800.0, 600.0), (400.0, 300.0)] {
+            let rects = flex(Rect::new(0.0, 0.0, width, height), &layout, &items);
+            let inner_width = width - 32.0;
+            let button = (height - 136.0) / 3.0;
+            let y2 = 64.0 + button + 8.0;
+            let y3 = y2 + button + 8.0;
+            let y4 = y3 + button + 8.0;
+            let want = [
+                Rect::new(16.0, 16.0, inner_width, 40.0),
+                Rect::new(16.0, 64.0, inner_width, button),
+                Rect::new(16.0, y2, inner_width, button),
+                Rect::new(16.0, y3, inner_width, button),
+                Rect::new(16.0, y4, inner_width, 32.0),
+            ];
+            assert_eq!(rects, want, "{width}x{height}");
+            assert_no_overlap(&rects);
+            for rect in &rects {
+                assert!(rect.x >= 0.0 && rect.x + rect.w <= width, "{rect:?} leaves {width}x{height} horizontally");
+            }
+        }
     }
 
     /// 1920x1080 window: scale 1.5, virtual 1280x720.

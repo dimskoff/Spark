@@ -1134,11 +1134,72 @@ export type WidgetId = string | number
 export type UiRect = { x: number, y: number, w: number, h: number }
 export type UiSpan = { text: string?, text_key: string?, color: ColorLike? }
 export type UiAnchor = { x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }
-export type UiViewStyle = { pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }
+
+-- One item of a ui.flex layout. Main-axis and cross-axis sizes are virtual pixels, the same space as ui.split.
+export type UiFlexItem = {
+    -- Main-axis size before growing or shrinking: a number of virtual pixels, or "*" / "2*" for a share weight (basis 0 and grow 1 / 2), exactly like a ui.split size. An explicit grow overrides the share weight. Default 0.
+    basis: (number | string)?,
+    -- Unitless weight of the free main-axis space the item takes: 2 takes twice as much as 1. Default 0 (no growth).
+    grow: number?,
+    -- Unitless weight of the overflow the item gives up when space is short: 0 keeps its basis. Default 1.
+    shrink: number?,
+    -- Main-axis minimum, in virtual pixels. Default 0. The name avoids min, which a slider node uses for its range.
+    min_size: number?,
+    -- Main-axis maximum, in virtual pixels. Default no limit (math.huge).
+    max_size: number?,
+    -- Cross-axis size, in virtual pixels. Default nil: fill the line (the cross size the layout gives).
+    cross: number?,
+}
+
+-- Options of ui.flex. All sizes are virtual pixels, the same space as ui.split.
+export type UiFlexOptions = {
+    -- Main axis: "row" (default) lays items left to right, "column" lays them top to bottom.
+    direction: ("row" | "column")?,
+    -- Space between items and between wrapped lines, in virtual pixels. Default 0.
+    gap: number?,
+    -- Space between the rectangle's edge and the content, in virtual pixels; one number for all four sides. Default 0.
+    padding: number?,
+    -- Where items sit on the cross axis (top/bottom in a row, left/right in a column): "start", "center", "end" or "stretch" (fills the line). Default "stretch".
+    align: ("start" | "center" | "end" | "stretch")?,
+    -- Where the items sit as a group on the main axis. Default "start".
+    justify: ("start" | "center" | "end")?,
+    -- Start a new line when the items do not fit. Default false. With no explicit cross, the container's cross axis is divided evenly between the lines.
+    wrap: boolean?,
+    -- The items to lay out, in drawing order. Required: at least one item.
+    items: { UiFlexItem },
+}
+
+-- Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. align/justify/wrap switch a row or column to flex layout (see ui.flex).
+export type UiViewStyle = {
+    -- Space between the container's edge and its children, in virtual pixels. Default 0.
+    pad: number?,
+    -- Space between the children of a row, column or grid, in virtual pixels. Default 0.
+    gap: number?,
+    background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number?,
+    -- Cross-axis alignment of a row/column's children: start, center, end or stretch (default). Uses the ui.flex solver.
+    align: ("start" | "center" | "end" | "stretch")?,
+    -- Main-axis distribution of a row/column's children: start (default), center or end. Uses the ui.flex solver.
+    justify: ("start" | "center" | "end")?,
+    -- Wrap a row/column's children onto new lines (default false); with no explicit cross, lines share the cross axis evenly.
+    wrap: boolean?,
+}
 export type UiViewValue = string | number | boolean
+-- One node of a retained view. A child of a row or column also takes the flex keys below; a slider's min/max stay its value range.
 export type UiViewNode = {
     kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area",
     id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?,
+    -- Flex key of a child of a row/column: unitless weight of the free main-axis space (default 0). Any flex key switches the container to the ui.flex solver.
+    grow: number?,
+    -- Flex key: unitless weight of the overflow the child gives up when space is short (default 1).
+    shrink: number?,
+    -- Flex key: main-axis size in virtual pixels, or "*" / "2*" for a share weight. Default: inherited from size, else 0.
+    basis: (number | string)?,
+    -- Flex key: main-axis minimum in virtual pixels (default 0). Not the slider range, which is min/max.
+    min_size: number?,
+    -- Flex key: main-axis maximum in virtual pixels (default no limit).
+    max_size: number?,
+    -- Flex key: cross-axis size in virtual pixels. Default nil: fill the line.
+    cross: number?,
     columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?,
     value: UiViewValue?, label: string?, min: number?, max: number?,
 }
@@ -1178,6 +1239,8 @@ declare ui: {
     scroll: (id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ()) -> (),
     -- cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
     split: (x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { UiRect },
+    -- flex layout of one row or column: one rect per item, in order (see UiFlexOptions)
+    flex: (x: number, y: number, w: number, h: number, options: UiFlexOptions) -> { UiRect },
     -- grid[row][column]; sizes are pixels or shares, as in ui.split
     grid: (x: number, y: number, w: number, h: number, columns: { number | string }, rows: { number | string }, column_gap: number?, row_gap: number?) -> { { UiRect } },
     -- a row of tab buttons; returns the number of the selected tab (1-based)

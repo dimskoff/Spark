@@ -181,11 +181,18 @@ spark-api`. `spark api show <name>` prints one item.
 - `UiRect` (type)
 - `UiSpan` (type)
 - `UiAnchor` (type)
-- `UiViewStyle` (type)
 - `UiViewValue` (type)
-- `UiViewNode` (type)
 - `UiViewEvent` (type)
 - `UiTheme` (type)
+
+## UI layout
+
+[UI layout](api/ui-layout.md) - Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
+
+- `UiFlexItem` (type) - One item of a ui.flex layout. Main-axis and cross-axis sizes are virtual pixels, the same space as ui.split.
+- `UiFlexOptions` (type) - Options of ui.flex. All sizes are virtual pixels, the same space as ui.split.
+- `UiViewStyle` (type) - Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. align/justify/wrap switch a row or column to flex layout (see ui.flex).
+- `UiViewNode` (type) - One node of a retained view. A child of a row or column also takes the flex keys below; a slider's min/max stay its value range.
 
 ## Input, time and sound
 
@@ -235,7 +242,7 @@ spark-api`. `spark api show <name>` prints one item.
 
 ## Diagnosis and scenario tests
 
-[Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes and headless scenario tests.
+[Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
 
 - `test` (table) - Exists only in files under tests/ run by `spark test`.
 - `TestWidget` (type)

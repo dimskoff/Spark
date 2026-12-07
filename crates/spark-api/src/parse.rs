@@ -251,13 +251,13 @@ fn table_fields_with_docs(def: &str, lines: &[(String, Option<String>)]) -> Opti
         if !pending.is_empty() {
             out[first].doc = std::mem::take(&mut pending).join("\n");
         }
-        if on_line.len() == 1 {
-            if let Some(comment) = comment {
-                if !out[first].doc.is_empty() {
-                    out[first].doc.push('\n');
-                }
-                out[first].doc.push_str(comment);
+        if on_line.len() == 1
+            && let Some(comment) = comment
+        {
+            if !out[first].doc.is_empty() {
+                out[first].doc.push('\n');
             }
+            out[first].doc.push_str(comment);
         }
         next = on_line.last().map_or(next, |last| last + 1);
     }

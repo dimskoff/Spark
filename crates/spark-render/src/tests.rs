@@ -33,7 +33,12 @@ pub(crate) fn gpu_renderer(width: u32, height: u32) -> Option<Renderer> {
     }
 }
 
-fn unavailable(reason: &str) {
+/// The only way a GPU test may stop: under the gate ("SPARK_REQUIRE_GPU_TESTS") it is a failure.
+///
+/// Public to the rest of the crate so a capability check (an adapter without a feature) cannot
+/// return green on its own; the gate counts the tests that reached an adapter against the
+/// checked-in baseline, so a test that stops without this call is a missing test, not a pass.
+pub(crate) fn unavailable(reason: &str) {
     assert!(std::env::var_os("SPARK_REQUIRE_GPU_TESTS").is_none(), "required GPU test unavailable: {reason}");
     eprintln!("skipping GPU test: {reason}");
 }
@@ -76,8 +81,9 @@ pub(crate) fn gpu_guard() -> GpuGuard {
 fn uniforms_are_16_byte_aligned() {
     assert_eq!(size_of::<FrameUniform>() % 16, 0);
     assert_eq!(size_of::<ObjectUniform>() % 16, 0);
-    // 64 objects per draw must fit the 16 KB uniform binding every backend (incl. GL) offers.
-    assert!(size_of::<ObjectUniform>() * MAX_INSTANCES <= 16 * 1024);
+    // The instance record is read by the shader and split into draws by this size: 208 bytes is the ABI, not a
+    // private detail. (The instance buffer is a storage buffer; there is no 64-record uniform window.)
+    assert_eq!(size_of::<ObjectUniform>(), 208);
 }
 
 #[test]
@@ -169,6 +175,28 @@ fn faint_alpha_material_is_still_drawn() {
     let image = r.screenshot(&world).expect("screenshot");
     let center = image.pixel(32, 32);
     assert!(center[0] > 20 && center[0] < 200, "alpha 0.2 should give a dim cube, got {center:?}");
+}
+
+/// The opaque cutoff is the object's Material.alpha_cutoff, not a pipeline constant: a texture at alpha 0.5 is cut
+/// out at cutoff 0.6 and drawn after the same object's cutoff is lowered to 0.4.
+#[test]
+fn opaque_alpha_cutoff_discards_alpha_texels() {
+    use spark_core::ImageData;
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    let texture = world.assets.add_texture(ImageData::new(2, 2, [255, 255, 255, 128].repeat(4)));
+    let cube = world.add_mesh(MeshData::cube(2.0));
+    let id = world.spawn(cube, Material::unlit(Color::WHITE).with_texture(texture));
+    world.scene.get_mut(id).expect("spawned object").material.alpha_cutoff = 0.6;
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    let cut = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(cut[0] < 20, "alpha 0.5 below cutoff 0.6 should be discarded, got {cut:?}");
+    world.scene.get_mut(id).expect("spawned object").material.alpha_cutoff = 0.4;
+    let drawn = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(drawn[0] > 200, "alpha 0.5 above cutoff 0.4 should be drawn, got {drawn:?}");
 }
 
 /// A mesh edited in place with another vertex count is uploaded again (it was silently kept as it was).

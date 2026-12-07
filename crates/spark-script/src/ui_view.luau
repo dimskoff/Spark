@@ -74,6 +74,37 @@ function ui.view_value(id, node_id, value)
     return node.value
 end
 
+-- A child size is pixels (a number) or a share of the line ("*", "2*"): (basis pixels, grow weight).
+local function share(size)
+    if size == nil then return 0, 0 end
+    if type(size) == "number" then return size, 0 end
+    assert(type(size) == "string" and string.sub(size, -1) == "*", "ui.view: a child size is a number or \"*\" / \"2*\"")
+    local weight = tonumber(string.sub(size, 1, #size - 1))
+    assert(weight and weight > 0, "ui.view: a child size is a number or \"*\" / \"2*\"")
+    return 0, weight
+end
+
+-- Flex layout is opt-in: only a container or a child that names a flex key leaves the ui.split path.
+local function flexes(style, children)
+    if style.align ~= nil or style.justify ~= nil or style.wrap ~= nil then return true end
+    for _, child in children do
+        if child.grow ~= nil or child.shrink ~= nil or child.basis ~= nil
+            or child.min_size ~= nil or child.max_size ~= nil or child.cross ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+-- The flex item of a child; a child with no basis keeps its `size` (a number is pixels, a star is a share).
+local function item(child)
+    local basis, weight = share(if child.basis ~= nil then child.basis else child.size)
+    local spec = { basis = basis, grow = child.grow or weight, shrink = child.shrink or 1, min_size = child.min_size or 0 }
+    if child.max_size ~= nil then spec.max_size = child.max_size end
+    if child.cross ~= nil then spec.cross = child.cross end
+    return spec
+end
+
 -- A rect pinned to fractional positions in its parent. Offsets are virtual pixels.
 function ui.anchor(x, y, w, h, left, top, right, bottom, offsets)
     offsets = offsets or {}
@@ -154,9 +185,25 @@ function ui.view(id, x, y, width, height)
                 if row then render(child, row[(i - 1) % #columns + 1], style) end
             end
         elseif kind == "row" or kind == "column" then
-            local sizes = {}
-            for i, child in node.children do sizes[i] = child.size or "*" end
-            local cells = ui.split(x, y, w, h, kind, sizes, gap)
+            local cells
+            if #node.children > 0 and flexes(own, node.children) then
+                local items = {}
+                for i, child in node.children do items[i] = item(child) end
+                -- Flex solves the whole rect; it applies pad and gap itself, so the tree keeps one meaning for both.
+                cells = ui.flex(rect.x, rect.y, rect.w, rect.h, {
+                    direction = kind,
+                    gap = gap,
+                    padding = pad,
+                    align = own.align or "stretch",
+                    justify = own.justify or "start",
+                    wrap = own.wrap or false,
+                    items = items,
+                })
+            else
+                local sizes = {}
+                for i, child in node.children do sizes[i] = child.size or "*" end
+                cells = ui.split(x, y, w, h, kind, sizes, gap)
+            end
             for i, child in node.children do render(child, cells[i], style) end
         else
             for _, child in node.children do

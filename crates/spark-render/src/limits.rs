@@ -1,10 +1,13 @@
 //! Which device profile Spark asks an adapter for, and the limits and features that profile implies.
 //!
-//! A native GPU must not be opened with the WebGL2 baseline: that pins the uniform binding to 16 KiB, the buffer
-//! size to 256 MiB, sampled textures to 16 and bind groups to 4, which caps every later feature. Conversely a GL /
-//! WebGL2 fallback must not be asked for storage buffers or 64 KiB bindings it does not have, because an unsatisfiable
-//! request fails device creation. The decision here is made from the adapter that was actually selected (backend,
-//! limits and features), never from a compile-time cfg, and the result is pure data so it can be tested without a GPU.
+//! Spark 1.0 targets desktop GPUs; there is no web / WebGL2 target and no web export. A native GPU must not be opened
+//! with the WebGL2 baseline: that pins the uniform binding to 16 KiB, the buffer size to 256 MiB, sampled textures to
+//! 16 and bind groups to 4, which caps every later feature. The baseline is only the floor of the limited profile (an
+//! adapter that cannot accept the desktop request), and a GL adapter must not be asked for storage buffers or 64 KiB
+//! bindings it does not have, because an unsatisfiable request fails device creation. A device is then checked for the
+//! storage buffers the 3D pass binds (see `init::check_storage`): one that cannot grant them is refused, not drawn
+//! with a fallback. The decision here is made from the adapter that was actually selected (backend, limits and
+//! features), never from a compile-time cfg, and the result is pure data so it can be tested without a GPU.
 
 use std::fmt;
 
@@ -15,8 +18,11 @@ pub enum GpuProfile {
     /// storage binding sizes, buffer size, sampled textures, bind groups) raised to the adapter's own maxima when
     /// Spark opens the device itself.
     Desktop,
-    /// A GL / WebGL2 (or otherwise downlevel) adapter: the conservative WebGL2 baseline, which every backend can
-    /// open. GPU skinning is still enabled when the adapter happens to offer storage buffers and compute.
+    /// The minimum / limited profile: the conservative WebGL2 baseline, used only when the adapter cannot accept
+    /// the desktop request (a GL / ANGLE adapter, or one whose reported limits are below that baseline). It is not a
+    /// web target: Spark 1.0 has no web export, and a device that cannot grant the two storage buffers of the 3D
+    /// pass is refused by `init::check_storage` whatever profile it was opened with. GPU skinning is still enabled
+    /// when the adapter happens to offer storage buffers and compute.
     Downlevel,
 }
 
@@ -25,8 +31,9 @@ impl GpuProfile {
     /// `device.limits()`.
     ///
     /// The probe is the WebGL2 baseline itself: an adapter that cannot even accept the conservative request is
-    /// downlevel by definition. Every other adapter gets the desktop profile, with its limits clamped to what it
-    /// reports, so "weaker than the WebGPU defaults" alone is not a reason to stay downlevel.
+    /// downlevel (the limited profile) by definition. That is a limits floor, not a web target. Every other adapter
+    /// gets the desktop profile, with its limits clamped to what it reports, so "weaker than the WebGPU defaults"
+    /// alone is not a reason to stay downlevel.
     pub fn of(backend: wgpu::Backend, limits: &wgpu::Limits) -> Self {
         // The GL backend is the one path whose adapter report cannot be trusted to mean "native capability"
         // (ANGLE / WebGL2 adapters expose GLES limits); it always gets the conservative profile.
@@ -41,7 +48,7 @@ impl GpuProfile {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Desktop => "desktop",
-            Self::Downlevel => "webgl2",
+            Self::Downlevel => "limited",
         }
     }
 }
@@ -155,8 +162,9 @@ fn desktop_limits(adapter: &wgpu::Limits) -> wgpu::Limits {
     wanted.or_worse_values_from(adapter)
 }
 
-/// The conservative WebGL2 baseline, with the storage-buffer and compute limits raised only when the adapter really
-/// offers them (that is what keeps GPU skinning available on a GL adapter with SSBO support).
+/// The conservative WebGL2 baseline the limited profile starts from, with the storage-buffer and compute limits
+/// raised only when the adapter really offers them (that is what keeps GPU skinning available on a GL adapter with
+/// SSBO support).
 fn downlevel_limits(adapter: &wgpu::Limits) -> wgpu::Limits {
     let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.clone());
     if adapter.max_storage_buffers_per_shader_stage >= 4
@@ -181,7 +189,7 @@ pub(crate) fn log_request(request: &DeviceRequest) {
 }
 
 /// Logs the limits the device actually granted, at info level: the one line that tells a bug report whether the
-/// renderer is running with desktop or WebGL2 ceilings.
+/// renderer is running with desktop or limited ceilings.
 pub(crate) fn log_limits(profile: GpuProfile, granted: &wgpu::Limits) {
     log::info!(
         "GPU profile {}: uniform binding {} KiB, storage binding {} MiB, buffer {} MiB, \
@@ -248,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn gl_adapters_stay_on_the_webgl2_profile() {
+    fn gl_adapters_stay_on_the_limited_profile() {
         // Even an unusually generous GL adapter keeps the conservative profile: its reported limits are not a
         // trustworthy statement about native capability.
         let request = select(&desktop_adapter(wgpu::Backend::Gl));
@@ -258,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn downlevel_native_adapters_fall_back_to_the_webgl2_profile() {
+    fn downlevel_native_adapters_take_the_limited_profile() {
         // A Vulkan adapter on a GLES-class device: the backend is native but the adapter cannot accept the WebGL2
         // baseline (8 sampled textures where every other adapter reports at least 16).
         let limits = wgpu::Limits { max_sampled_textures_per_shader_stage: 8, ..wgpu::Limits::downlevel_webgl2_defaults() };
@@ -327,7 +335,7 @@ mod tests {
 
     #[test]
     fn downlevel_keeps_storage_buffers_when_the_adapter_has_them() {
-        // GL with SSBOs and compute: the WebGL2 baseline is raised just enough for GPU skinning, as before.
+        // GL with SSBOs and compute: the limited profile's WebGL2 baseline is raised just enough for GPU skinning.
         let limits = wgpu::Limits {
             max_storage_buffers_per_shader_stage: 8,
             max_storage_buffer_binding_size: 128 * 1024 * 1024,

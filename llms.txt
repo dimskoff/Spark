@@ -25,11 +25,12 @@
 - [2D physics](docs/api/physics-2d.md): The XY solver: Y-down gravity, bodies, joints and queries.
 - [2D drawing and pictures](docs/api/drawing.md): 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
 - [UI widgets](docs/api/ui.md): Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
+- [UI layout](docs/api/ui-layout.md): Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
 - [Input, time and sound](docs/api/input-audio.md): Keyboard, mouse, gamepad and IME input; time; sound and buses.
 - [Networking and Discord](docs/api/networking.md): Host/join multiplayer, named messages, the dedicated server and Discord presence.
 - [Assets, scenes and localization](docs/api/assets.md): Asset ids, scenes and prefabs, localization and loading.
 - [Saving, window and platform](docs/api/save-misc.md): Saving, platforms, the window, the debug overlay and remaining globals.
-- [Diagnosis and scenario tests](docs/api/tooling.md): Diagnosis codes and headless scenario tests.
+- [Diagnosis and scenario tests](docs/api/tooling.md): Diagnosis codes, the scene map and headless scenario tests.
 
 ## For tools
 

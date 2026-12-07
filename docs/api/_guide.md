@@ -14,6 +14,7 @@ spark path/to/game            # runs path/to/game/main.luau in a window, hot-rel
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
+spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
 spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
 spark update [0.2.0]          # disabled in the preview; install the release manually
 spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
@@ -129,6 +130,27 @@ shared by `main.luau`, required modules and tasks, but a global can shadow a bui
 | `SPK-1103` | a string names an asset file that does not exist (with the file that was probably meant) |
 | `SPK-1200` | a `.scene` / `.prefab` file that cannot be loaded (syntax, a missing prefab, model or script), used by the game or not |
 | `SPK-1300` | an unfinished package operation (`spark install --recover`), or a declared package that is missing or differs from `spark.lock` |
+
+### Command error codes
+
+The CLI tools carry their own codes, so a command-line failure can be branched on without parsing prose:
+
+| Code | Command | Meaning |
+| --- | --- | --- |
+| `SPK-1401` | `spark logs` | the folder has no `main.luau`, so there is no log to read (run the game or `spark check` first) |
+| `SPK-1402` | `spark state-diff` | an input file is missing, is not JSON, or is not an `inspect --json` report |
+| `SPK-1403` | `spark map` | the folder does not exist or has no `main.luau`; `spark new NAME` creates a game |
+
+### Device errors
+
+The renderer refuses a device it cannot use before a frame runs, and reports a frame whose records stop fitting. The
+same text is the error the game prints, the error the editor shows in place of the viewport, and the `Err` of
+`Renderer::new*` / `from_device`:
+
+| Code | Meaning |
+| --- | --- |
+| `SPK-1501` | this GPU cannot run Spark: it grants fewer than 2 storage buffers per shader stage or less than 16 KiB per storage binding. Spark 1.0 is desktop-only, with no WebGL2 or web fallback. Fix: update the driver, run on a desktop GPU (DirectX 12 or Vulkan), or `spark diagnose` to see what this machine offers |
+| `SPK-1502` | one frame needs more instance records than the single instance storage binding holds (color, shadow cascade and light-cube passes share one buffer). Fix: fewer visible objects or shadow casters (fewer cascades or light shadows, a shorter shadow distance) |
 
 ## Conventions
 
@@ -1131,11 +1153,69 @@ end
 - `ui.scroll(id, x, y, w, h, content_height, function(top) ... end)` - draws what the function draws, cut to the rectangle;
   place things from `top` down, the wheel scrolls
 - `ui.split(x, y, w, h, "column" | "row", { 40, "*", "2*" }, gap = 0)` -> cells `{ x, y, w, h }`: pixels, or shares of the rest
+- Flex rows and columns (grow, shrink, basis, gap, padding, alignment, wrapping): see [UI layout](#ui-layout-uiflex).
 - `ui.navigation(true)`: arrows, Tab, d-pad and left stick move the focus between buttons, checkboxes, sliders and text
   fields; Enter / pad A presses it, Shift + left / right moves a slider. `ui.focus(id)` sets it, `ui.focused(id?)` asks. Off by default.
 - `ui.hovered()` -> true when the mouse is over UI drawn this or the previous frame
 - Widgets never change `draw.layer` or the draw transform. Only the left mouse button interacts.
 
+## UI layout (ui.flex)
+
+`ui.flex(x, y, w, h, options)` returns one `{ x, y, w, h }` per item in `options.items`, in order: the flex layout of
+a row or a column, with growth, shrink, limits, alignment and wrapping. Every size is in virtual pixels (the same
+space as `ui.split`). `options` keys:
+
+- `direction` = `"row"` (default) lays items left to right; `"column"` lays them top to bottom.
+- `gap` = 0: space between items, and between wrapped lines, in virtual pixels.
+- `padding` = 0: space between the rectangle's edge and the content, in virtual pixels; one number for all four sides.
+- `align` = `"stretch"`: where items sit on the **cross axis** (top/bottom in a row, left/right in a column);
+  `"start"`, `"center"`, `"end"` or `"stretch"` (fills the line).
+- `justify` = `"start"`: where the items sit as a group on the **main axis**; `"start"`, `"center"` or `"end"`.
+- `wrap` = false: start a new line when the items do not fit. With no explicit `cross` on the items, the container's
+  cross axis is divided evenly between the lines.
+- `items` (required, at least one), each `{ basis = 0, grow = 0, shrink = 1, min_size = 0, max_size = no limit, cross = nil }`:
+  `grow` and `shrink` are **unitless weights** (2 takes twice the free space, or gives up twice the overflow, of 1);
+  `basis`, `min_size`, `max_size` and `cross` are **virtual pixels**. `basis` is the main-axis size before growing
+  and shrinking, and also takes `"*"` / `"2*"` as a share weight (basis 0, grow 1 / 2; an explicit `grow` overrides
+  the share weight), exactly like a `ui.split` size. `cross = nil` fills the line. The limits are called `min_size` /
+  `max_size` (not `min` / `max`), because a slider node uses `min` / `max` for its range.
+
+```lua
+-- menu row: File and Edit start at 80 px and grow by one share, Help by two; 8 px gaps
+local file, edit, help = ui.flex(16, 16, 480, 32, { gap = 8, items = {
+    { basis = 80, grow = 1 }, { basis = 80, grow = 1 }, { grow = 2 },
+} })
+ui.button("file", file.x, file.y, file.w, file.h, "File")
+ui.button("edit", edit.x, edit.y, edit.w, edit.h, "Edit")
+ui.button("help", help.x, help.y, help.w, help.h, "Help")
+
+-- padded column: 40 px rows with 6 px gaps do not fit 140 px, so it wraps into a second column
+local rows = ui.flex(16, 160, 240, 140, { direction = "column", padding = 12, gap = 6, wrap = true, items = {
+    { basis = 40 }, { basis = 40 }, { basis = 40 }, { basis = 40 },
+} })
+for i, r in rows do ui.button("menu" .. i, r.x, r.y, r.w, r.h, "Item " .. i) end
+```
+
+## Retained view layout
+
+A `row` or `column` container of a retained view lays its children out with the same solver as `ui.flex` when its
+style sets `align`, `justify` or `wrap`, or when any child sets `grow`, `shrink`, `basis`, `min_size`, `max_size`
+or `cross`. `pad` and `gap` keep their meaning, in virtual pixels. On a child, `grow` and `shrink` are unitless
+weights, `basis` is a number of virtual pixels or `"*"` / `"2*"` shares, `min_size` / `max_size` are main-axis
+limits in virtual pixels, and `cross` is the cross-axis size in virtual pixels (omitted: fill the line). A child
+with no `basis` inherits its `size`: a number becomes the basis in pixels, `"*"` / `"2*"` becomes basis 0 with
+grow 1 / 2. A row or column with none of those keys keeps the old `ui.split` behavior exactly. `min` and `max` on
+a `slider` node still mean its value range; that is why the flex limits are called `min_size` / `max_size`.
+
+```lua
+ui.mount("menu", {
+    kind = "row", style = { gap = 8, align = "center" },
+    children = {
+        { kind = "label", text = "File", basis = 64, cross = 24 },
+        { kind = "button", id = "save", text = "Save", grow = 1 },
+    },
+})
+```
 ## Input and time
 
 - `input.down(key)`, `input.pressed(key)` (this frame), `input.released(key)`
@@ -1284,6 +1364,40 @@ is absent unless asked for. `--frames 0 --screenshot` is a usage error: before a
 
 In the MCP server, `spark_inspect` with `screenshot: true` returns the scene and the PNG of one run, and a tool that
 runs a long headless job (check, screenshot, inspect) no longer delays the answers to other requests.
+
+## The scene as a map (spark map)
+
+```
+spark map path/to/game [--frames N] [--json]
+```
+
+`spark map` runs the game through the same headless path as `spark check` (seed 0, no window, no GPU) and then
+describes every object once: its stable node id, name, parent and children, world position, effective visibility,
+the components it really has, the script attached to it with its props, and the prefab it came from. A first
+**role** groups each object, derived from the scene and never from names or tags:
+
+| role | comes from |
+|---|---|
+| `camera` | a `camera` component |
+| `light` | a `light` component |
+| `body3d` / `body2d` | a `body` / `body2d` component |
+| `script` | a `script` component |
+| `prefab_root` / `prefab_member` | a live prefab instance |
+| `mesh` | a mesh |
+| `group` | none of the above (a pivot object) |
+
+Objects are sorted by their first role in that order, then by name, then by node id. One JSON object is printed:
+
+```json
+{"command":"map","ok":true,"exit_code":0,"requested_frames":60,"frames":60,"seed":0,"path":"C:/games/arena","camera":{"position":[0.0,5.0,10.0],"forward":[0.0,-0.4,-0.9],"fov":60.0,"ortho":null,"node":"a1b2c3d4"},"objects":[{"id":"a1b2c3d4","name":"Crate","role":"body3d","roles":["body3d","script","prefab_root","mesh"],"parent":null,"children":[],"world_position":[0.0,0.5,0.0],"visible":true,"components":["transform","mesh","material","body","script"],"script":{"path":"src/turn.luau","props":{"speed":2}},"prefab":{"path":"prefabs/crate.prefab","node":"crate","instance":"a1b2c3d4","root":true}}],"groups":[{"role":"body3d","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"scripts":[{"path":"src/turn.luau","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"audio":{"enabled":false,"buses":["music"]},"ui":[{"name":"save","kind":"button","text":"Save","rect":[40.0,600.0,120.0,40.0]}],"errors":[],"summary":{"total":1,"roles":{"body3d":1},"ui":1}}
+```
+
+A script's `props` are the values the `script` component overrides; a prop still at the default the script declares
+is not listed, so the map stays small. Exit code `0` = the run worked, `1` = the map is complete but a script
+failed (the errors carry their `SPK-` code), `2` = bad usage or no game folder: `SPK-1403` means the folder does
+not exist or has no `main.luau`, so pass the folder that contains `main.luau` or create the game with `spark new NAME`.
+`spark inspect` dumps raw geometry for one frame; `spark map` is the small, grouped picture an agent plans against.
+In the MCP server the same run is `spark_map` (`path`, `frames`).
 
 ## Diagnosis (spark diagnose)
 

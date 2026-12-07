@@ -246,7 +246,7 @@ impl MapReport {
     }
 
     fn print_human(&self) {
-        let groups = ROLE_ORDER.iter().filter(|r| self.objects.iter().any(|o| o.role() == *r)).count();
+        let groups = ROLE_ORDER.iter().filter(|r| self.objects.iter().any(|o| o.role() == **r)).count();
         let scripts: std::collections::BTreeSet<&str> =
             self.objects.iter().filter_map(|o| o.script.as_ref().map(|s| s.path.as_str())).collect();
         println!(
@@ -371,7 +371,9 @@ pub fn map_game(path: &Path, frames: u32) -> Result<MapReport, String> {
     // A folder is meant when the path does not end in `.luau`; a missing folder is then reported as one, not as a
     // missing file inside its parent.
     let main = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("luau")) { path.to_path_buf() } else { path.join("main.luau") };
-    let Some(parent) = main.parent() else { return Err(format!("SPK-1403: game folder not found: '{}'", path.display())); };
+    let Some(parent) = main.parent() else {
+        return Err(format!("SPK-1403: game folder not found: '{}'", path.display()));
+    };
     let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
     let dir = dir.canonicalize().map_err(|e| format!("SPK-1403: game folder not found: '{}': {e}", dir.display()))?;
     let main = dir.join(main.file_name().unwrap_or_default());
@@ -447,23 +449,12 @@ pub fn map_game(path: &Path, frames: u32) -> Result<MapReport, String> {
             prefab,
         });
     }
-    objects.sort_by(|a, b| {
-        role_rank(a.role()).cmp(&role_rank(b.role())).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id))
-    });
+    objects.sort_by(|a, b| role_rank(a.role()).cmp(&role_rank(b.role())).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id)));
 
     let mut buses: Vec<String> = world.audio.bus_names().into_iter().map(str::to_string).collect();
     buses.sort();
     let audio = AudioInfo { enabled: world.audio.has_backend(), buses };
-    Ok(MapReport {
-        dir,
-        requested_frames: frames,
-        frames: ran,
-        objects,
-        camera,
-        audio,
-        ui: world.ui.last_widgets().to_vec(),
-        errors,
-    })
+    Ok(MapReport { dir, requested_frames: frames, frames: ran, objects, camera, audio, ui: world.ui.last_widgets().to_vec(), errors })
 }
 
 /// Live prefab instances, keyed by the world node id of each member. Instances are visited in a fixed order, so an

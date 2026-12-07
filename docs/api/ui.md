@@ -40,6 +40,7 @@ end
 - `ui.scroll(id, x, y, w, h, content_height, function(top) ... end)` - draws what the function draws, cut to the rectangle;
   place things from `top` down, the wheel scrolls
 - `ui.split(x, y, w, h, "column" | "row", { 40, "*", "2*" }, gap = 0)` -> cells `{ x, y, w, h }`: pixels, or shares of the rest
+- Flex rows and columns (grow, shrink, basis, gap, padding, alignment, wrapping): see [UI layout](ui-layout.md#ui-layout-uiflex).
 - `ui.navigation(true)`: arrows, Tab, d-pad and left stick move the focus between buttons, checkboxes, sliders and text
   fields; Enter / pad A presses it, Shift + left / right moves a slider. `ui.focus(id)` sets it, `ui.focused(id?)` asks. Off by default.
 - `ui.hovered()` -> true when the mouse is over UI drawn this or the previous frame
@@ -126,6 +127,7 @@ ui.text_field(id: WidgetId, x: number, y: number, w: number, h: number, text: st
 ui.text_area(id: WidgetId, x: number, y: number, w: number, h: number, text: string, opts: { hint: string?, max: number? }?) -> (string, boolean)
 ui.scroll(id: WidgetId, x: number, y: number, w: number, h: number, content_height: number, body: (top: number) -> ())
 ui.split(x: number, y: number, w: number, h: number, direction: "row" | "column", sizes: { number | string }, gap: number?) -> { UiRect }
+ui.flex(x: number, y: number, w: number, h: number, options: UiFlexOptions) -> { UiRect }
 ui.grid(x: number, y: number, w: number, h: number, columns: { number | string }, rows: { number | string }, column_gap: number?, row_gap: number?) -> { { UiRect } }
 ui.tabs(id: WidgetId, x: number, y: number, w: number, h: number, names: { string }, selected: number, accent: ColorLike?) -> number
 ui.dropdown(id: WidgetId, x: number, y: number, w: number, h: number, options: { string }, selected: number?, placeholder: string?) -> number?
@@ -148,6 +150,7 @@ ui.hovered() -> boolean
 - `text_area`: Enter inserts a line break and Ctrl+Enter submits
 - `scroll`: calls `body(top)` with the y where the content starts; what sticks out is cut off, the wheel scrolls
 - `split`: cells of a rectangle: pixels, or "*" / "2*" for shares of the rest
+- `flex`: flex layout of one row or column: one rect per item, in order (see UiFlexOptions)
 - `grid`: grid[row][column]; sizes are pixels or shares, as in ui.split
 - `tabs`: a row of tab buttons; returns the number of the selected tab (1-based)
 - `dropdown`: a button that opens a list of options below it; returns the number of the selected option
@@ -236,46 +239,11 @@ type UiAnchor = { x0: number?, y0: number?, x1: number?, y1: number?, left: numb
 - `right`: `number?`
 - `bottom`: `number?`
 
-### `UiViewStyle` (type)
-
-```luau
-type UiViewStyle = { pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }
-```
-
-- `pad`: `number?`
-- `gap`: `number?`
-- `background`: `ColorLike?`
-- `border`: `ColorLike?`
-- `color`: `ColorLike?`
-- `text_size`: `number?`
-
 ### `UiViewValue` (type)
 
 ```luau
 type UiViewValue = string | number | boolean
 ```
-
-### `UiViewNode` (type)
-
-```luau
-type UiViewNode = { kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area", id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }
-```
-
-- `kind`: `"row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area"`
-- `id`: `string?`
-- `children`: `{ UiViewNode }?`
-- `style`: `UiViewStyle?`
-- `anchor`: `UiAnchor?`
-- `size`: `(number | string)?`
-- `columns`: `{ number | string }?`
-- `rows`: `{ number | string }?`
-- `text`: `string?`
-- `text_key`: `string?`
-- `spans`: `{ UiSpan }?`
-- `value`: `UiViewValue?`
-- `label`: `string?`
-- `min`: `number?`
-- `max`: `number?`
 
 ### `UiViewEvent` (type)
 

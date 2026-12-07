@@ -139,6 +139,8 @@ pub struct SceneView {
     dragging: Option<Dragging>,
     looking: bool,
     error: Option<String>,
+    /// The GPU refused this device (`SPK-1501`): no renderer is ever built, so the view shows the reason.
+    gpu_error: Option<String>,
 }
 
 impl Default for SceneView {
@@ -165,6 +167,7 @@ impl SceneView {
             dragging: None,
             looking: false,
             error: None,
+            gpu_error: None,
         }
     }
 
@@ -203,9 +206,17 @@ impl SceneView {
 
     fn ensure_gpu(&mut self, size: (u32, u32)) -> bool {
         let Some(rs) = &self.gpu else { return false };
-        let renderer = self.renderer.get_or_insert_with(|| {
-            Renderer::from_device(rs.instance.clone(), &rs.adapter, rs.device.clone(), rs.queue.clone(), size.0, size.1)
-        });
+        if self.renderer.is_none() {
+            match Renderer::from_device(rs.instance.clone(), &rs.adapter, rs.device.clone(), rs.queue.clone(), size.0, size.1) {
+                Ok(r) => self.renderer = Some(r),
+                Err(e) => {
+                    log::error!("scene view: {e}");
+                    self.gpu_error = Some(e);
+                    return false;
+                }
+            }
+        }
+        let Some(renderer) = &mut self.renderer else { return false };
         if self.target.as_ref().is_some_and(|t| t.size == size) {
             return true;
         }
@@ -262,6 +273,10 @@ impl SceneView {
         let ppp = ui.ctx().pixels_per_point();
         let size = ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32);
         if rect.width() < 2.0 || rect.height() < 2.0 || !self.ensure_gpu(size) {
+            // A refused device (`SPK-1501`) builds no renderer, so the view shows the reason instead of nothing.
+            if let Some(e) = &self.gpu_error {
+                ui.put(rect, egui::Label::new(RichText::new(e).color(theme::ERROR)).wrap());
+            }
             return;
         }
         // No keyboard focus is taken: the view's keys work while it is hovered, and Ctrl+Z / Ctrl+S stay with the

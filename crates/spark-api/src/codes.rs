@@ -16,7 +16,8 @@
 //! | `SPK-11xx` | static analysis | `spark check` (syntax, `--types`, asset references and unknown API names) |
 //! | `SPK-12xx` | scene load | `spark check` while loading every `.scene` / `.prefab` |
 //! | `SPK-13xx` | packages | `spark check` and `spark test` (package health and `spark.lock`) |
-//! | `SPK-14xx` | CLI tools | `spark logs` (`1401`) and `spark state-diff` (`1402`) |
+//! | `SPK-14xx` | CLI tools | `spark logs` (`1401`), `spark state-diff` (`1402`) and `spark map` (`1403`) |
+//! | `SPK-15xx` | render device | `spark_render::init` (the GPU is refused at startup) and `spark_render::resources` (a frame over the instance binding) |
 //! | `SPK-<AREA>-<NAME>` | diagnose | `spark diagnose` findings (mnemonic, not numbered) |
 //!
 //! The runtime block is `10xx` because it is the original one; `11xx` onward were added later. Do not move it to `12xx`
@@ -46,6 +47,10 @@ pub enum Surface {
     Logs,
     /// `spark state-diff` (`SPK-14xx`).
     StateDiff,
+    /// `spark map` (`SPK-14xx`).
+    Map,
+    /// GPU bring-up and per-frame render limits (`SPK-15xx`).
+    Render,
 }
 
 impl Surface {
@@ -59,6 +64,8 @@ impl Surface {
             Surface::Diagnose => "diagnose",
             Surface::Logs => "logs",
             Surface::StateDiff => "state-diff",
+            Surface::Map => "map",
+            Surface::Render => "render",
         }
     }
 }
@@ -197,6 +204,21 @@ define_codes! {
         "Bad state-diff input",
         "`spark state-diff` cannot read its input, it is not JSON, or it is not an `inspect --json` report (no `objects` array).",
         "Save both sides with `spark inspect . --json > state.json` at the frames you want and compare those files.";
+
+    MapNotGame => "SPK-1403", Map,
+        "Not a game folder (map)",
+        "`spark map` was given a folder that does not exist, or one without `main.luau`.",
+        "Pass the folder that contains `main.luau`, or create the game with `spark new NAME`.";
+
+    DeviceRefused => "SPK-1501", Render,
+        "GPU cannot run Spark",
+        "The device grants fewer than 2 storage buffers per shader stage or less than 16 KiB per storage binding; the 3D pass binds the scene instance records and the light list, and Spark 1.0 has no WebGL2 or web fallback.",
+        "Update the GPU driver, run on a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark diagnose` to see what this machine offers.";
+
+    InstanceBudget => "SPK-1502", Render,
+        "Frame exceeds the instance binding",
+        "One frame needs more instance records (color, shadow cascade and light-cube passes share one buffer) than the single instance storage binding holds, so binding it would be a validation error that draws nothing reliable.",
+        "Reduce the visible objects or the shadow casters (fewer shadow cascades or light shadows, a shorter shadow distance), then draw again; the message carries the granted and needed numbers.";
 
     CameraFov => "SPK-CAM-FOV", Diagnose,
         "Camera field of view is unusable",

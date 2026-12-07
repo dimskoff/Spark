@@ -35,7 +35,9 @@ fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
 }
 
 impl Renderer {
-    pub(crate) fn draw_scene(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) -> FrameStats {
+    /// Draws the scene. `Err` when the frame cannot be drawn safely (see `check_instance_budget`), instead of
+    /// recording an invalid draw.
+    pub(crate) fn draw_scene(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) -> Result<FrameStats, String> {
         self.sync_assets(&world.assets);
         self.skin_models(encoder, world);
         self.sync_shaders(&world.assets);
@@ -390,6 +392,19 @@ impl Renderer {
             light_ends.push(order.len());
         }
 
+        // Every record of the frame (color, sun cascades and light cubes) goes into one storage buffer bound as one
+        // binding, so the whole frame must fit that binding: refuse it here, before any record is written, instead of
+        // binding more bytes than the device allows and drawing nothing reliable.
+        let frame_records = order.len();
+        let binding = self.device.limits().max_storage_buffer_binding_size;
+        let instance_limit = instance_buffer_limit(binding);
+        if let Err(err) = check_instance_budget(frame_records as u32, binding) {
+            // Hand the frame's scratch buffers back: the error ends the frame before any pass was recorded.
+            self.candidates = cands;
+            self.order = order;
+            return Err(err);
+        }
+
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.clear();
         let mut batches = std::mem::take(&mut self.batches);
@@ -402,15 +417,14 @@ impl Renderer {
         light_batches.clear();
         light_owner.clear();
         light_faces.clear();
-        let align = self.object_align as usize;
-        let capacity = self.draw_capacity();
+        let capacity = instance_capacity(binding);
         let mut owner = 0;
         let mut cascade_batches = std::mem::take(&mut self.cascade_batches);
         cascade_batches.clear();
         cascade_batches.resize(cascades.len(), (0, 0));
         let mut sun_owner = 0;
-        // Instance records written so far: the record index (`first_instance`) of the next batch.
-        let mut records = 0u32;
+        // Every slot writes exactly one instance record, so the record index (`first_instance`) of the
+        // next batch is the slot number itself.
         for (slot, &ci) in order.iter().enumerate() {
             let c = &cands[ci as usize];
             let shadow_part = slot >= scene_count;
@@ -435,10 +449,8 @@ impl Renderer {
             // The first caster of a cascade or of a light starts a batch of its own; the depth pass needs no material.
             let break_run = (sun_part && cascade_batches[sun_owner].1 == 0) || (light_part && light_owner.last() != Some(&owner));
             let key = if shadow_part { BatchKey::shadow(c.mesh, c.skin) } else { c.key() };
-            let offset = scratch.len().div_ceil(align) * align;
             let faces = if light_part { cube_face_mask(c.center - light_render[owner].1, c.radius) } else { 0 };
-            if push_instance(list, key, offset as u32, records, capacity, break_run) {
-                scratch.resize(offset, 0);
+            if push_instance(list, key, slot as u32, capacity, break_run) {
                 if light_part {
                     light_owner.push(owner);
                     light_faces.push(faces);
@@ -451,7 +463,6 @@ impl Renderer {
             } else if light_part {
                 *light_faces.last_mut().expect("light batch") |= faces;
             }
-            records += 1;
             scratch.extend_from_slice(bytemuck::bytes_of(&c.uniform));
         }
         stats.draw_calls = batches.len() as u32;
@@ -460,7 +471,7 @@ impl Renderer {
 
         // The instance buffer holds exactly this frame's records: the whole buffer is bound, no window behind it.
         let needed = scratch.len();
-        if let Some(bytes) = grown_capacity(self.object_capacity, needed) {
+        if let Some(bytes) = grown_capacity(self.object_capacity, needed, instance_limit) {
             self.object_capacity = bytes;
             let (buffer, bind_group) = object_buffer(&self.device, &self.object_layout, self.object_capacity);
             self.object_buffer = buffer;
@@ -564,7 +575,7 @@ impl Renderer {
                     pass.set_bind_group(3, &self.shader(b.shader).resources, &[]);
                     last_shader = Some(b.shader);
                 }
-                pass.set_bind_group(1, &self.object_bind_group, self.object_offsets(b));
+                pass.set_bind_group(1, &self.object_bind_group, &[]);
                 let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
                 let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, nearest);
                 if last_texture != Some(textures) {
@@ -584,7 +595,7 @@ impl Renderer {
                     last_mesh = b.mesh;
                     last_skin = b.skin;
                 }
-                pass.draw_indexed(0..mesh.index_count, 0, self.instance_range(b));
+                pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
             }
         }
         self.batches = batches;
@@ -598,6 +609,6 @@ impl Renderer {
 
         // 2D "scene" layer: drawn into the 3D image, so it goes through the post passes.
         self.draw_scene_canvas(encoder, world);
-        stats
+        Ok(stats)
     }
 }

@@ -235,7 +235,9 @@ impl Viewport {
             return;
         }
         self.profiling = on;
-        if self.mode != Mode::Edit && let Some(session) = &mut self.session {
+        if self.mode != Mode::Edit
+            && let Some(session) = &mut self.session
+        {
             apply_profiling(&mut session.world.profile, on);
         }
     }
@@ -419,11 +421,20 @@ impl Viewport {
 
     fn ensure_gpu(&mut self, size: (u32, u32)) -> bool {
         let Some(rs) = &self.gpu else { return false };
-        let renderer = self.renderer.get_or_insert_with(|| {
-            let r = Renderer::from_device(rs.instance.clone(), &rs.adapter, rs.device.clone(), rs.queue.clone(), size.0, size.1);
-            log::info!("viewport renderer on {}", r.info());
-            r
-        });
+        if self.renderer.is_none() {
+            match Renderer::from_device(rs.instance.clone(), &rs.adapter, rs.device.clone(), rs.queue.clone(), size.0, size.1) {
+                Ok(r) => {
+                    log::info!("viewport renderer on {}", r.info());
+                    self.renderer = Some(r);
+                }
+                Err(e) => {
+                    log::error!("viewport: {e}");
+                    self.gpu_error = Some(e);
+                    return false;
+                }
+            }
+        }
+        let Some(renderer) = &mut self.renderer else { return false };
         if self.target.as_ref().is_some_and(|t| t.size == size) {
             return true;
         }
@@ -507,6 +518,10 @@ impl Viewport {
         let ppp = ctx.pixels_per_point();
         let size = ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32);
         if rect.width() < 2.0 || rect.height() < 2.0 || !self.ensure_gpu(size) {
+            // A refused device (`SPK-1501`) builds no renderer, so the overlay never draws: show the message here.
+            if let Some(e) = &self.gpu_error {
+                ui.put(rect, egui::Label::new(RichText::new(e).color(theme::ERROR)).wrap());
+            }
             return;
         }
         // After a crash nothing is rebuilt on its own (that would crash every frame): Play, Stop or a saved file retries.

@@ -22,27 +22,34 @@ use crate::uniforms::*;
 
 impl Renderer {
     /// A renderer on its own device (window or headless): it installs the device's callbacks itself.
+    ///
+    /// The instance is borrowed, not taken: a caller that is rebuilding over a device loss keeps its own instance
+    /// when this fails (a refused device builds no resource at all).
     pub(crate) fn build(
-        instance: wgpu::Instance,
+        instance: &wgpu::Instance,
         adapter: &wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
         width: u32,
         height: u32,
-    ) -> Self {
+    ) -> Result<Self, String> {
         Self::build_with(instance, adapter, device, queue, width, height, None)
     }
 
     /// `lost`: the flag of a device shared with others (its callbacks are already installed); `None` installs them.
     pub(crate) fn build_with(
-        instance: wgpu::Instance,
+        instance: &wgpu::Instance,
         adapter: &wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
         width: u32,
         height: u32,
         lost: Option<Arc<AtomicBool>>,
-    ) -> Self {
+    ) -> Result<Self, String> {
+        // The whole 3D path depends on a storage instance buffer, so a device that cannot grant it is refused before
+        // a single GPU resource is built (no constructor panics; the caller reports the code and the numbers).
+        let granted_limits = device.limits();
+        check_storage(&granted_limits)?;
         let ai = adapter.get_info();
         let info = GpuInfo {
             name: ai.name.clone(),
@@ -50,16 +57,10 @@ impl Renderer {
             device_type: format!("{:?}", ai.device_type),
             driver: format!("{} {}", ai.driver, ai.driver_info).trim().to_string(),
         };
-        // The profile a device runs with is what its granted limits say: a GL adapter or a downlevel adapter gets
-        // the WebGL2 baseline, every other adapter native (WebGPU default or raised) limits.
-        let granted_limits = device.limits();
+        // The profile a device runs with is what its granted limits say: a GL adapter or an adapter below the
+        // WebGL2 baseline gets the limited profile, every other adapter native (WebGPU default or raised) limits.
         let gpu_profile = GpuProfile::of(ai.backend, &granted_limits);
         limits::log_limits(gpu_profile, &granted_limits);
-        // The scene pass binds two storage buffers (instance records at group 1, lights at group 0 binding 6).
-        // A device that grants fewer would fail pipeline validation on the first frame; refuse it here, loudly.
-        if let Err(e) = check_storage(&granted_limits) {
-            panic!("{e}");
-        }
         let device_lost = lost.unwrap_or_else(|| watch_device(&device));
 
         // HDR scene (values above 1 survive until tonemapping / bloom) where the GPU can render,
@@ -86,7 +87,6 @@ impl Renderer {
             })
             .collect::<HashMap<_, _>>();
         let frame_size = size_of::<FrameUniform>() as u64;
-        let object_size = size_of::<ObjectUniform>() as u64;
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fs = wgpu::ShaderStages::FRAGMENT;
 
@@ -274,8 +274,10 @@ impl Renderer {
         });
 
         // Per-object instance records, indexed by `first_instance` in a storage buffer (packed at their own size).
-        let object_align = object_size;
-        let object_capacity = 64 * 1024;
+        // The initial buffer starts at 64 KiB, but never larger than one whole-buffer binding can address (the bind
+        // group below binds the entire buffer) and never smaller than one record.
+        let binding_records = crate::resources::instance_capacity(granted_limits.max_storage_buffer_binding_size) as usize;
+        let object_capacity = (64 * 1024).min(binding_records * size_of::<ObjectUniform>()).max(size_of::<ObjectUniform>());
         let (object_buffer, object_bind_group) = object_buffer(&device, &object_layout, object_capacity);
 
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -482,8 +484,8 @@ impl Renderer {
         }
         let canvas_vertices = vertex_buffer(&device, 64 * 1024);
 
-        Self {
-            instance,
+        Ok(Self {
+            instance: instance.clone(),
             device,
             queue,
             info,
@@ -498,9 +500,7 @@ impl Renderer {
             object_layout,
             object_buffer,
             object_bind_group,
-            object_storage: granted_limits.max_storage_buffers_per_shader_stage >= 2,
             object_capacity,
-            object_align,
             frame_layout,
             adapter_formats,
             shadow_sampler,
@@ -588,7 +588,7 @@ impl Renderer {
             last_camera: None,
             last_stats: FrameStats::default(),
             presented: false,
-        }
+        })
     }
 }
 
@@ -661,8 +661,10 @@ pub(crate) fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::
 }
 
 /// Opens a device with the profile its adapter calls for (see [`crate::limits::select`]): the full desktop profile on
-/// a native GPU, the WebGL2 baseline on a GL/downlevel adapter. Features are intersected with the adapter's and every
-/// limit is clamped to it, so the device is never asked for more than the adapter reports.
+/// a native GPU, the limited (WebGL2-baseline) profile on a GL adapter or one below that baseline. Features are
+/// intersected with the adapter's and every limit is clamped to it, so the device is never asked for more than the
+/// adapter reports. The granted limits are then checked with [`check_storage`], so a device that cannot run the
+/// storage-based 3D pass is refused here instead of at its first frame.
 pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
     let request = limits::select(&AdapterCaps::of(adapter));
     limits::log_request(&request);
@@ -679,19 +681,32 @@ pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, w
     Ok((device, queue))
 }
 
-/// Spark's scene pass binds two storage buffers per shader stage: the instance records of every drawn object
-/// (group 1) and this frame's lights (group 0, binding 6). A device that cannot grant both would fail pipeline
-/// validation on the first frame, so the device is refused with the numbers instead of drawing nothing.
+/// Proposed stable code for a device Spark refuses: it cannot grant the storage buffers the 3D pass needs.
+/// Registration in `spark-api/src/codes.rs` is still a request to the CEO (the renderer must not edit that file).
+pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
+
+/// The storage-buffer requirement of the 3D pass, exactly: two storage buffers per shader stage (the instance
+/// records of every drawn object in group 1 and this frame's lights in group 0, binding 6) and a binding size of at
+/// least the larger of the 16 KiB light list and one 208-byte instance record.
+///
+/// Spark 1.0 targets desktop GPUs and has no web / WebGL2 target, so a device below this (the WebGL2 baseline grants
+/// 0 storage buffers) is refused with [`SPK_DEVICE_REFUSED`] and an actionable message instead of panicking in a
+/// constructor or failing pipeline validation on the first frame.
 pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
     let buffers = limits.max_storage_buffers_per_shader_stage;
     let binding = limits.max_storage_buffer_binding_size;
-    if buffers >= 2 && binding >= LIGHTS_BUFFER_SIZE.max(size_of::<ObjectUniform>() as u64) {
+    let required = LIGHTS_BUFFER_SIZE.max(size_of::<ObjectUniform>() as u64);
+    if buffers >= 2 && binding >= required {
         return Ok(());
     }
     Err(format!(
-        "this GPU cannot run Spark: it grants {buffers} storage buffer(s) per shader stage and a {binding}-byte \
-         storage binding; Spark needs 2 and at least {} bytes (scene instance records and the light list)",
-        LIGHTS_BUFFER_SIZE.max(size_of::<ObjectUniform>() as u64),
+        "{SPK_DEVICE_REFUSED}: this GPU cannot run Spark. Spark 1.0 targets desktop GPUs and has no WebGL2 or web \
+         fallback: the 3D pass binds two storage buffers (the scene instance records and the light list), which this \
+         device does not grant.\n  \
+         granted:  {buffers} storage buffer(s) per shader stage, {binding} bytes per storage binding\n  \
+         required: 2 storage buffers per shader stage, at least {required} bytes per storage binding\n  \
+         fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark diagnose` \
+         to see what this machine offers."
     ))
 }
 
@@ -737,20 +752,36 @@ mod backend_tests {
         assert!(backends_from_value(Some(OsStr::new("bogus"))).is_empty());
     }
 
-    /// Group 1 (instances) and binding 6 (lights) are both storage buffers: a device that cannot grant that fails
-    /// here with a message instead of failing pipeline validation on its first frame.
+    /// Exactly two storage buffers (group 1 instance records, group 0 binding 6 lights) and a binding that fits the
+    /// bigger of the two: the 16 KiB light list. The WebGL2 baseline grants 0 storage buffers; Spark 1.0 has no web
+    /// target, so that device is refused with SPK-1501 and the numbers, never drawn with a fallback path.
     #[test]
     fn storage_requirement_needs_two_buffers_and_the_light_list() {
-        let mut limits = wgpu::Limits::downlevel_webgl2_defaults();
-        limits.max_storage_buffers_per_shader_stage = 1;
-        limits.max_storage_buffer_binding_size = LIGHTS_BUFFER_SIZE;
-        assert!(check_storage(&limits).is_err(), "one storage buffer is not enough");
+        let required = LIGHTS_BUFFER_SIZE.max(std::mem::size_of::<ObjectUniform>() as u64);
+        assert_eq!(required, 16 * 1024, "the light list is the bigger binding");
+        assert_eq!(std::mem::size_of::<ObjectUniform>(), 208);
 
-        limits.max_storage_buffers_per_shader_stage = 2;
-        limits.max_storage_buffer_binding_size = 64;
-        assert!(check_storage(&limits).is_err(), "the light list needs more than one element");
+        // The WebGL2 baseline is the concrete unsupported device: 0 storage buffers and a 0-byte storage binding.
+        let webgl2 = wgpu::Limits::downlevel_webgl2_defaults();
+        assert_eq!(webgl2.max_storage_buffers_per_shader_stage, 0);
+        let refused = check_storage(&webgl2).expect_err("the WebGL2 baseline cannot bind a storage buffer");
+        assert!(refused.starts_with(SPK_DEVICE_REFUSED), "{refused}");
+        assert!(refused.starts_with("SPK-1501"), "{refused}");
+        assert!(refused.contains("Spark 1.0 targets desktop GPUs"), "{refused}");
+        assert!(refused.contains(&format!("at least {required} bytes")), "{refused}");
+        assert!(refused.contains("spark diagnose"), "{refused}");
 
-        limits.max_storage_buffer_binding_size = LIGHTS_BUFFER_SIZE;
-        assert!(check_storage(&limits).is_ok());
+        // Exact boundary: 2 buffers and "required" bytes pass; one less of either fails.
+        for (buffers, binding, ok) in [(1, required, false), (2, required - 1, false), (2, required, true)] {
+            let limits =
+                wgpu::Limits { max_storage_buffers_per_shader_stage: buffers, max_storage_buffer_binding_size: binding, ..webgl2.clone() };
+            assert_eq!(check_storage(&limits).is_ok(), ok, "buffers={buffers}, binding={binding}");
+        }
+
+        // The message states what was granted next to what is required.
+        let limits = wgpu::Limits { max_storage_buffers_per_shader_stage: 1, max_storage_buffer_binding_size: required, ..webgl2.clone() };
+        let refused = check_storage(&limits).expect_err("one storage buffer is not enough");
+        assert!(refused.contains("granted:  1 storage buffer(s)"), "{refused}");
+        assert!(refused.contains(&format!("{required} bytes per storage binding")), "{refused}");
     }
 }

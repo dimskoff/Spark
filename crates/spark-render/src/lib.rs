@@ -10,7 +10,7 @@
 //! Module map:
 //! - `renderer`     - the [`Renderer`] type, window surface, device recovery, frame entry points
 //! - `init`         - adapter / device selection, building the long-lived GPU resources
-//! - `limits`       - the GPU capability profile (desktop vs WebGL2 limits and features) chosen from the adapter
+//! - `limits`       - the GPU capability profile (desktop vs limited limits and features) chosen from the adapter
 //! - `assets`       - mesh / texture / cubemap upload
 //! - `scene`        - 3D pass: culling, batching, shadow passes, main color pass
 //! - `lighting`     - light collection, sun and point-light shadow maps

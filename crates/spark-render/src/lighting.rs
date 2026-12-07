@@ -305,11 +305,11 @@ impl Renderer {
             pass.set_pipeline(&self.light_shadow_pipeline);
             pass.set_bind_group(0, &self.shadow_bind_group, &[(cascade as u64 * self.light_shadow_stride) as u32]);
             for b in &shadow_batches[start..end] {
-                pass.set_bind_group(1, &self.object_bind_group, self.object_offsets(b));
+                pass.set_bind_group(1, &self.object_bind_group, &[]);
                 let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
                 pass.set_vertex_buffer(0, self.batch_vertices(b));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, self.instance_range(b));
+                pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
             }
         }
 
@@ -336,11 +336,11 @@ impl Renderer {
                     for (b, _) in
                         light_batches.iter().zip(light_owner.iter().zip(light_faces)).filter(|(_, (o, f))| **o == k && **f & bit != 0)
                     {
-                        pass.set_bind_group(1, &self.object_bind_group, self.object_offsets(b));
+                        pass.set_bind_group(1, &self.object_bind_group, &[]);
                         let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
                         pass.set_vertex_buffer(0, self.batch_vertices(b));
                         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..mesh.index_count, 0, self.instance_range(b));
+                        pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
                     }
                 }
             }

@@ -1,10 +1,44 @@
 # Diagnosis and scenario tests
 
-> Diagnosis codes and headless scenario tests.
+> Diagnosis codes, the scene map and headless scenario tests.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
+
+## The scene as a map (spark map)
+
+```
+spark map path/to/game [--frames N] [--json]
+```
+
+`spark map` runs the game through the same headless path as `spark check` (seed 0, no window, no GPU) and then
+describes every object once: its stable node id, name, parent and children, world position, effective visibility,
+the components it really has, the script attached to it with its props, and the prefab it came from. A first
+**role** groups each object, derived from the scene and never from names or tags:
+
+| role | comes from |
+|---|---|
+| `camera` | a `camera` component |
+| `light` | a `light` component |
+| `body3d` / `body2d` | a `body` / `body2d` component |
+| `script` | a `script` component |
+| `prefab_root` / `prefab_member` | a live prefab instance |
+| `mesh` | a mesh |
+| `group` | none of the above (a pivot object) |
+
+Objects are sorted by their first role in that order, then by name, then by node id. One JSON object is printed:
+
+```json
+{"command":"map","ok":true,"exit_code":0,"requested_frames":60,"frames":60,"seed":0,"path":"C:/games/arena","camera":{"position":[0.0,5.0,10.0],"forward":[0.0,-0.4,-0.9],"fov":60.0,"ortho":null,"node":"a1b2c3d4"},"objects":[{"id":"a1b2c3d4","name":"Crate","role":"body3d","roles":["body3d","script","prefab_root","mesh"],"parent":null,"children":[],"world_position":[0.0,0.5,0.0],"visible":true,"components":["transform","mesh","material","body","script"],"script":{"path":"src/turn.luau","props":{"speed":2}},"prefab":{"path":"prefabs/crate.prefab","node":"crate","instance":"a1b2c3d4","root":true}}],"groups":[{"role":"body3d","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"scripts":[{"path":"src/turn.luau","objects":[{"id":"a1b2c3d4","name":"Crate"}]}],"audio":{"enabled":false,"buses":["music"]},"ui":[{"name":"save","kind":"button","text":"Save","rect":[40.0,600.0,120.0,40.0]}],"errors":[],"summary":{"total":1,"roles":{"body3d":1},"ui":1}}
+```
+
+A script's `props` are the values the `script` component overrides; a prop still at the default the script declares
+is not listed, so the map stays small. Exit code `0` = the run worked, `1` = the map is complete but a script
+failed (the errors carry their `SPK-` code), `2` = bad usage or no game folder: `SPK-1403` means the folder does
+not exist or has no `main.luau`, so pass the folder that contains `main.luau` or create the game with `spark new NAME`.
+`spark inspect` dumps raw geometry for one frame; `spark map` is the small, grouped picture an agent plans against.
+In the MCP server the same run is `spark_map` (`path`, `frames`).
 
 ## Diagnosis (spark diagnose)
 

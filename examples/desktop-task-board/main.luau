@@ -200,21 +200,35 @@ end
 local function draw_detail(rect)
     local x, y, w, h = rect.x, rect.y, rect.w, rect.h
     ui.panel(x, y, w, h, palette.panel, palette.edge)
-    ui.label(x + 14, y + 14, tr("selected"), 22, palette.ink)
+    -- A column of labels and buttons: flex places it from the panel rect, so it fits any window size.
+    local items = { { basis = 22 } }
+    if selected then
+        items[#items + 1] = { basis = 38 }
+        items[#items + 1] = { basis = 34 }
+        if h >= 200 then items[#items + 1] = { basis = 0, grow = 1 } end
+    else
+        items[#items + 1] = { basis = 15 }
+    end
+    local cells = ui.flex(x, y, w, h, { direction = "column", gap = 10, padding = 14, items = items })
+    ui.label(cells[1].x, cells[1].y, tr("selected"), 22, palette.ink)
     if not selected then
-        ui.label(x + 14, y + 55, tr("pick"), 15, palette.muted)
+        ui.label(cells[2].x, cells[2].y, tr("pick"), 15, palette.muted)
         return
     end
-    local name, entered = ui.text_field("name", x + 14, y + 46, w - 28, 38, draft, { hint = tr("name"), max = 120 })
+    local name, entered = ui.text_field("name", cells[2].x, cells[2].y, cells[2].w, cells[2].h, draft, { hint = tr("name"), max = 120 })
     draft = name
-    local actions = ui.split(x + 14, y + 94, w - 28, 34, "row", { "*", "*" }, 8)
+    local actions = ui.flex(cells[3].x, cells[3].y, cells[3].w, cells[3].h, {
+        direction = "row",
+        gap = 8,
+        items = { { basis = "*", min_size = 120 }, { basis = "*", min_size = 120 } },
+    })
     local save_button, status_button = actions[1], actions[2]
     if ui.button("save", save_button.x, save_button.y, save_button.w, save_button.h, tr("apply")) or entered then save_name() end
     if ui.button("toggle", status_button.x, status_button.y, status_button.w, status_button.h, tr(if done(selected) then "reopen" else "complete")) then
         toggle_selected()
     end
-    if h >= 200 then
-        local notes, submit = ui.text_area("notes", x + 14, y + 142, w - 28, h - 156, draft_note, { hint = tr("notes"), max = 2048 })
+    if cells[4] then
+        local notes, submit = ui.text_area("notes", cells[4].x, cells[4].y, cells[4].w, cells[4].h, draft_note, { hint = tr("notes"), max = 2048 })
         draft_note = notes
         if submit then save_name() end
     end

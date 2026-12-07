@@ -167,9 +167,7 @@ pub(crate) struct Batch3 {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
-    /// Byte offset of the batch's first object (dynamic uniform offset; unused with a storage instance buffer).
-    pub(crate) offset: u32,
-    /// Instance record index of the batch's first object (`first_instance` with a storage instance buffer).
+    /// Instance record index of the batch's first object (`first_instance`).
     pub(crate) first: u32,
     pub(crate) count: u32,
 }
@@ -177,25 +175,65 @@ pub(crate) struct Batch3 {
 /// Adds one instance of `key` to `batches`, starting a new batch when the run breaks (`break_run`: a cascade or a
 /// light boundary), when the draw identity changes, or when the batch reached the instance limit of one draw.
 /// Returns `true` when a batch was started; the caller appends the record to the instance buffer itself.
-pub(crate) fn push_instance(batches: &mut Vec<Batch3>, key: BatchKey, offset: u32, first: u32, capacity: u32, break_run: bool) -> bool {
+pub(crate) fn push_instance(batches: &mut Vec<Batch3>, key: BatchKey, first: u32, capacity: u32, break_run: bool) -> bool {
     if !break_run && batches.last().is_some_and(|b| b.can_extend(key, capacity)) {
         batches.last_mut().expect("batch").count += 1; // checked is_some() above
         return false;
     }
-    batches.push(Batch3::start(key, offset, first));
+    batches.push(Batch3::start(key, first));
     true
 }
+
+/// Bytes of one instance record: group 1 is bound as a flat `array<Object>`, so the binding limit is a record count.
+const INSTANCE_RECORD_BYTES: u64 = size_of::<ObjectUniform>() as u64;
+
+/// Stable error code of a frame whose instance records do not fit the storage binding.
+pub(crate) const INSTANCE_BUDGET_CODE: &str = "SPK-1502";
 
 /// Instances one storage draw may cover: the binding limit divided by the record size. Never 0, so a pathological
 /// limit still draws one instance at a time instead of stalling.
 pub(crate) fn instance_capacity(max_binding_bytes: u64) -> u32 {
-    (max_binding_bytes / size_of::<ObjectUniform>() as u64).clamp(1, u32::MAX as u64) as u32
+    (max_binding_bytes / INSTANCE_RECORD_BYTES).clamp(1, u32::MAX as u64) as u32
+}
+
+/// Bytes the instance buffer may occupy: the binding limit rounded down to whole records. Growing past this makes
+/// the group-1 storage binding larger than the device's `max_storage_buffer_binding_size`, so the bind group and every
+/// draw using it are invalid.
+pub(crate) fn instance_buffer_limit(max_binding_bytes: u64) -> usize {
+    let bytes = u64::from(instance_capacity(max_binding_bytes)).saturating_mul(INSTANCE_RECORD_BYTES);
+    usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
 /// Capacity (bytes) for an instance buffer that must hold `needed` bytes: the next power of two, so a growing frame
-/// doubles the buffer instead of reallocating it every frame. `None` when the current one is big enough.
-pub(crate) fn grown_capacity(current: usize, needed: usize) -> Option<usize> {
-    if needed > current { Some(needed.next_power_of_two()) } else { None }
+/// doubles the buffer instead of reallocating it every frame, clamped to `max` (the storage binding limit) so the
+/// whole buffer always fits its one binding. `None` when the current one is big enough.
+pub(crate) fn grown_capacity(current: usize, needed: usize, max: usize) -> Option<usize> {
+    if needed <= current {
+        return None;
+    }
+    let grown = needed.next_power_of_two();
+    // A frame that needs more than `max` never gets here: `check_instance_budget` refuses it first.
+    Some(if needed <= max { grown.min(max) } else { max })
+}
+
+/// Whether `records` instance records fit one storage binding of `max_binding_bytes` bytes.
+pub(crate) fn instances_fit(records: u32, max_binding_bytes: u64) -> bool {
+    u64::from(records).checked_mul(INSTANCE_RECORD_BYTES).is_some_and(|bytes| bytes <= max_binding_bytes)
+}
+
+/// Refuses a frame whose instance records (color, sun cascade and light-cube passes share one buffer) do not fit the
+/// binding that holds the whole buffer: binding it would be a validation error that draws nothing reliable.
+pub(crate) fn check_instance_budget(records: u32, max_binding_bytes: u64) -> Result<(), String> {
+    if instances_fit(records, max_binding_bytes) {
+        return Ok(());
+    }
+    let max_records = instance_capacity(max_binding_bytes);
+    Err(format!(
+        "{INSTANCE_BUDGET_CODE}: this frame draws {records} instance records (color + shadow + light passes) but the GPU \
+         binds at most {max_binding_bytes} bytes of instance storage ({max_records} records of {INSTANCE_RECORD_BYTES} \
+         bytes). Reduce the visible objects or the shadow casters (fewer shadow cascades or light shadows, a shorter \
+         shadow distance), then draw again."
+    ))
 }
 
 impl Candidate {
@@ -215,8 +253,8 @@ impl Candidate {
 }
 
 impl Batch3 {
-    /// A batch of one object that starts at instance `first`, recording a byte `offset` in the instance buffer.
-    pub(crate) fn start(key: BatchKey, offset: u32, first: u32) -> Self {
+    /// A batch of one object that starts at instance `first` of the instance buffer.
+    pub(crate) fn start(key: BatchKey, first: u32) -> Self {
         Self {
             shader: key.shader,
             variant: key.variant,
@@ -226,7 +264,6 @@ impl Batch3 {
             normal_map: key.normal_map,
             orm_map: key.orm_map,
             emissive_map: key.emissive_map,
-            offset,
             first,
             count: 1,
         }
@@ -325,7 +362,7 @@ mod tests {
         let mut batches = Vec::new();
         for (first, &key) in keys.iter().enumerate() {
             let first = first as u32;
-            push_instance(&mut batches, key, first * size_of::<ObjectUniform>() as u32, first, capacity, false);
+            push_instance(&mut batches, key, first, capacity, false);
         }
         batches
     }
@@ -354,9 +391,68 @@ mod tests {
     /// A frame that outgrows the instance buffer doubles it (a power of two), it does not reallocate every frame.
     #[test]
     fn instance_buffer_grows_geometrically() {
-        assert_eq!(grown_capacity(64 * 1024, 64 * 1024), None);
-        assert_eq!(grown_capacity(64 * 1024, 64 * 1024 + 1), Some(128 * 1024));
-        assert_eq!(grown_capacity(64 * 1024, 200 * 1024), Some(256 * 1024));
+        assert_eq!(grown_capacity(64 * 1024, 64 * 1024, usize::MAX), None);
+        assert_eq!(grown_capacity(64 * 1024, 64 * 1024 + 1, usize::MAX), Some(128 * 1024));
+        assert_eq!(grown_capacity(64 * 1024, 200 * 1024, usize::MAX), Some(256 * 1024));
+    }
+
+    /// Growth rounds up to a power of two, is clamped to the binding limit, and never leaves the frame short when the
+    /// request itself fits: the instance buffer can never grow past what one storage binding holds.
+    #[test]
+    fn instance_buffer_growth_is_clamped_to_the_storage_binding_limit() {
+        let max = 4 << 20;
+        assert_eq!(grown_capacity(0, 1, max), Some(1));
+        assert_eq!(grown_capacity(1, 2, max), Some(2));
+        assert_eq!(grown_capacity(3, 4, max), Some(4));
+        assert_eq!(grown_capacity(4 << 20, 4 << 20, max), None);
+        // The next power of two is past the limit: clamp to the limit, not to the power of two.
+        assert_eq!(grown_capacity(1 << 20, (1 << 20) + 1, 1_500_000), Some(1_500_000));
+        assert_eq!(grown_capacity(1 << 20, 3 << 20, max), Some(max));
+        for needed in [1usize, 208, 1000, 1 << 20, 3 << 20, 7 << 20] {
+            let got = grown_capacity(0, needed, max).expect("the buffer must grow");
+            assert!(got <= max, "{got} bytes is above the {max}-byte clamp for a {needed}-byte frame");
+            if needed <= max {
+                assert!(got >= needed, "{got} bytes leaves the {needed}-byte frame short");
+            }
+        }
+    }
+
+    /// The record boundary is exact: a binding of exactly three records draws three and refuses the fourth, with the
+    /// coded budget error naming the binding, the records, the maximum and the fix.
+    #[test]
+    fn instance_budget_boundary_is_the_last_record_that_fits() {
+        assert_eq!(size_of::<ObjectUniform>(), 208);
+        let binding = 3 * 208u64;
+        assert_eq!(instance_capacity(binding), 3);
+        assert_eq!(instance_buffer_limit(binding), 3 * 208);
+        assert!(instances_fit(3, binding));
+        assert!(!instances_fit(4, binding));
+        assert!(check_instance_budget(3, binding).is_ok());
+        let err = check_instance_budget(4, binding).expect_err("one record past the binding must be refused");
+        assert!(err.starts_with(INSTANCE_BUDGET_CODE), "the error carries the stable code: {err}");
+        assert!(err.starts_with("SPK-1502"), "{err}");
+        assert!(err.contains(&binding.to_string()), "the binding bytes are named: {err}");
+        assert!(err.contains("4 instance records"), "the drawn record count is named: {err}");
+        assert!(err.contains("3 records"), "the maximum record count is named: {err}");
+        assert!(err.to_lowercase().contains("shadow caster"), "the fix is named: {err}");
+    }
+
+    /// The byte cap the instance buffer grows to is the binding limit rounded down to whole records: it never exceeds
+    /// the binding, and one record past the cap does not fit.
+    #[test]
+    fn instance_buffer_limit_never_exceeds_the_storage_binding() {
+        for binding in [208u64, 3 * 208, 64 * 1024, 128 << 20, 2 << 30] {
+            let limit = instance_buffer_limit(binding);
+            assert!(limit as u64 <= binding, "{limit} bytes above a {binding}-byte binding");
+            assert_eq!(limit, instance_capacity(binding) as usize * 208);
+            let records = instance_capacity(binding);
+            assert!(instances_fit(records, binding), "{records} records above a {binding}-byte binding");
+            assert!(!instances_fit(records + 1, binding), "{records} + 1 records still fit a {binding}-byte binding");
+        }
+        // A pathological limit still holds one record, so a draw can always proceed one instance at a time.
+        assert_eq!(instance_capacity(0), 1);
+        assert_eq!(instance_buffer_limit(0), 208);
+        assert!(!instances_fit(1, 0));
     }
 
     /// A run longer than one draw can cover is split at the limit: every object is drawn exactly once, back to back.

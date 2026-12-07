@@ -34,7 +34,7 @@ impl Renderer {
         self.ensure_capture();
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark screenshot") });
-        let mut stats = self.draw_scene(&mut encoder, world);
+        let mut stats = self.draw_scene(&mut encoder, world)?;
         // ensure_capture() was just called, so self.capture is Some.
         let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
         stats.post_passes = self.draw_post(&mut encoder, &capture.view, COLOR_FORMAT, world);
@@ -53,7 +53,7 @@ impl Renderer {
         self.ensure_capture();
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark bench") });
-        let mut stats = self.draw_scene(&mut encoder, world);
+        let mut stats = self.draw_scene(&mut encoder, world)?;
         let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
         stats.post_passes = self.draw_post(&mut encoder, &capture.view, COLOR_FORMAT, world);
         self.capture = Some(capture);

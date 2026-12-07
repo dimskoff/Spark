@@ -281,12 +281,20 @@ pub const PAGES: &[Page] = &[
             "type:UiRect",
             "type:UiSpan",
             "type:UiAnchor",
-            "type:UiViewStyle",
             "type:UiViewValue",
-            "type:UiViewNode",
             "type:UiViewEvent",
             "type:UiTheme",
         ],
+    },
+    Page {
+        id: "ui-layout",
+        title: "UI layout",
+        summary: "Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.",
+        sections: &[
+            section("UI layout (ui.flex)", "The ui.flex solver: item growth, limits, gaps, padding, alignment and wrapping."),
+            section("Retained view layout", "The same flex keys on retained-view row and column children and container styles."),
+        ],
+        items: &["type:UiFlexItem", "type:UiFlexOptions", "type:UiViewStyle", "type:UiViewNode"],
     },
     Page {
         id: "input-audio",
@@ -348,8 +356,9 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "tooling",
         title: "Diagnosis and scenario tests",
-        summary: "Diagnosis codes and headless scenario tests.",
+        summary: "Diagnosis codes, the scene map and headless scenario tests.",
         sections: &[
+            section("The scene as a map (spark map)", "The whole scene as one JSON, grouped by role, for an agent to plan against."),
             section("Diagnosis (spark diagnose)", "Stable `SPK-` codes that explain why an object is invisible, still or lost."),
             section("Scenario tests (spark test)", "Headless `tests/*.luau` scenarios that drive input and assert outcomes."),
         ],
@@ -365,7 +374,7 @@ pub fn pages() -> &'static [Page] {
 /// The page that owns a registry item (`kind` is `fn`, `table`, `class`, `type` or `value`).
 pub fn page_of(kind: &str, name: &str) -> Option<&'static str> {
     let key = format!("{kind}:{name}");
-    PAGES.iter().find(|p| p.items.iter().any(|item| *item == key.as_str())).map(|p| p.id)
+    PAGES.iter().find(|p| p.items.contains(&key.as_str())).map(|p| p.id)
 }
 
 /// The generated files under `docs/api/`: path relative to the repository and content.

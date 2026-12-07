@@ -12,6 +12,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use mlua::{Function, Lua, Table, Value};
+use spark_core::ui::{Flex, FlexAlign, FlexItem, FlexJustify};
 use spark_core::{Rect, Vec2};
 
 use crate::convert::*;
@@ -284,6 +285,134 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                 Ok(out)
             },
         )?,
+    )?;
+
+    ui.set(
+        "flex",
+        lua.create_function(|lua, (Num(x), Num(y), Num(width), Num(height), options): (Num, Num, Num, Num, Value)| {
+            let options = match options {
+                Value::Table(t) => t,
+                v => return Err(rt(format!("ui.flex: options must be a table, got {}", v.type_name()))),
+            };
+            let mut layout = Flex::default();
+            let mut items = Value::Nil;
+            for pair in options.pairs::<String, Value>() {
+                let (key, value) = pair?;
+                let what = format!("ui.flex: {key}");
+                match key.as_str() {
+                    "direction" => {
+                        layout.column = match to_str(&value, &what)?.as_str() {
+                            "row" => false,
+                            "column" => true,
+                            d => return Err(rt(format!("ui.flex: direction must be \"row\" or \"column\", got '{d}'"))),
+                        };
+                    }
+                    "gap" => layout.gap = non_negative(to_num(&value, &what)?, &what)?,
+                    "padding" => {
+                        let p = non_negative(to_num(&value, &what)?, &what)?;
+                        layout.padding = [p, p, p, p];
+                    }
+                    "align" => {
+                        layout.align = match to_str(&value, &what)?.as_str() {
+                            "start" => FlexAlign::Start,
+                            "center" => FlexAlign::Center,
+                            "end" => FlexAlign::End,
+                            "stretch" => FlexAlign::Stretch,
+                            a => {
+                                return Err(rt(format!("ui.flex: align must be \"start\", \"center\", \"end\" or \"stretch\", got '{a}'")));
+                            }
+                        };
+                    }
+                    "justify" => {
+                        layout.justify = match to_str(&value, &what)?.as_str() {
+                            "start" => FlexJustify::Start,
+                            "center" => FlexJustify::Center,
+                            "end" => FlexJustify::End,
+                            j => return Err(rt(format!("ui.flex: justify must be \"start\", \"center\" or \"end\", got '{j}'"))),
+                        };
+                    }
+                    "wrap" => layout.wrap = to_bool(&value, &what)?,
+                    "items" => items = value,
+                    k => {
+                        return Err(rt(format!(
+                            "ui.flex: unknown option '{k}' (allowed: direction, gap, padding, align, justify, wrap, items)"
+                        )));
+                    }
+                }
+            }
+            let items = match items {
+                Value::Table(t) => t,
+                Value::Nil => return Err(rt("ui.flex: options.items is required (the array of items to lay out)")),
+                v => return Err(rt(format!("ui.flex: options.items must be an array of tables, got {}", v.type_name()))),
+            };
+            let count = items.raw_len();
+            if count == 0 {
+                return Err(rt("ui.flex: options.items is required and may not be empty"));
+            }
+            let mut spec = Vec::with_capacity(count);
+            for (index, item) in items.sequence_values::<Value>().enumerate() {
+                let index = index + 1;
+                let item = match item? {
+                    Value::Table(t) => t,
+                    v => return Err(rt(format!("ui.flex: options.items[{index}] must be a table, got {}", v.type_name()))),
+                };
+                let what = format!("ui.flex: options.items[{index}]");
+                let mut spec_item = FlexItem::default();
+                // A "*" / "2*" basis is a grow weight. Keep it aside until every key was read, so an explicit
+                // "grow" wins whatever order Lua iterates the table in.
+                let mut star_grow: Option<f32> = None;
+                let mut grow_set = false;
+                for pair in item.pairs::<String, Value>() {
+                    let (key, value) = pair?;
+                    let field = format!("{what}.{key}");
+                    match key.as_str() {
+                        "basis" => match &value {
+                            // A share ("*", "2*") grows from a basis of 0 with that weight, as in ui.split.
+                            Value::String(s) => {
+                                let t = s.to_string_lossy();
+                                let share = t.strip_suffix('*').map(|n| if n.is_empty() { Ok(1.0) } else { n.parse::<f32>() });
+                                match share {
+                                    Some(Ok(weight)) if weight > 0.0 && weight.is_finite() => {
+                                        spec_item.basis = 0.0;
+                                        star_grow = Some(weight);
+                                    }
+                                    _ => return Err(rt(format!("{field}: a basis is a number or \"*\" / \"2*\", got \"{t}\""))),
+                                }
+                            }
+                            v => spec_item.basis = non_negative(to_num(v, &field)?, &field)?,
+                        },
+                        "grow" => {
+                            spec_item.grow = non_negative(to_num(&value, &field)?, &field)?;
+                            grow_set = true;
+                        }
+                        "shrink" => spec_item.shrink = non_negative(to_num(&value, &field)?, &field)?,
+                        "min_size" => spec_item.min = non_negative(to_num(&value, &field)?, &field)?,
+                        "max_size" => spec_item.max = non_negative(to_num(&value, &field)?, &field)?,
+                        "cross" => {
+                            spec_item.cross = if value.is_nil() { None } else { Some(non_negative(to_num(&value, &field)?, &field)?) };
+                        }
+                        k => {
+                            return Err(rt(format!("{what}: unknown key '{k}' (allowed: basis, grow, shrink, min_size, max_size, cross)")));
+                        }
+                    }
+                }
+                if !grow_set {
+                    spec_item.grow = star_grow.unwrap_or(spec_item.grow);
+                }
+                spec.push(spec_item);
+            }
+            let cells = spark_core::ui::flex(Rect::new(x, y, width, height), &layout, &spec);
+            let out = lua.create_table()?;
+            for c in cells {
+                let t = lua.create_table()?;
+                t.set("x", c.x)?;
+                t.set("y", c.y)?;
+                t.set("w", c.w)?;
+                t.set("h", c.h)?;
+                out.push(t)?;
+            }
+            Ok(out)
+        })?,
     )?;
 
     ui.set(

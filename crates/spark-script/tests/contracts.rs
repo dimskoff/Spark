@@ -300,3 +300,171 @@ end
     assert_eq!(h.log(), "hits:1", "one click per press");
     assert_eq!(h.error(), None);
 }
+
+/// The rect of the widget whose `ui.view` name ends with `suffix`: `ui.view("old", ...)` names the node with
+/// id "a" "string:old:a". `last_widgets` is the frame that just ended, so run two frames before reading.
+fn widget_rect(h: &Harness, suffix: &str) -> (f32, f32, f32, f32) {
+    let widgets = h.world.ui.last_widgets();
+    let found = widgets.iter().find(|w| w.name.ends_with(suffix));
+    let names: Vec<&str> = widgets.iter().map(|w| w.name.as_str()).collect();
+    let info = found.unwrap_or_else(|| panic!("no widget ending in {suffix:?}: {names:?}"));
+    (info.rect.x, info.rect.y, info.rect.w, info.rect.h)
+}
+
+#[test]
+fn ui_flex_grows_a_menu_row_at_any_width() {
+    let mut h = Harness::new(
+        "ui-flex-grow",
+        &[],
+        r#"
+-- grow shares the space the gaps leave; the same items fit any width and never overlap.
+local function near(a, b) return math.abs(a - b) < 0.001 end
+local function at(c, x, y, w, h) return near(c.x, x) and near(c.y, y) and near(c.w, w) and near(c.h, h) end
+local function overlap(a, b) return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h end
+local function fits(cells, width)
+    for i = 1, #cells do
+        assert(cells[i].x >= 0 and cells[i].x + cells[i].w <= width + 0.001, "a cell stays inside the width")
+        for j = i + 1, #cells do assert(not overlap(cells[i], cells[j]), "no two cells overlap") end
+    end
+end
+
+local wide = ui.flex(0, 0, 800, 200, { direction = "row", gap = 8, items = { { grow = 1 }, { grow = 1 }, { grow = 2 } } })
+assert(#wide == 3, "flex returns one rect per item")
+assert(at(wide[1], 0, 0, 196, 200), "grow 1 takes a quarter of 800 - 2 gaps: " .. tostring(wide[1].w))
+assert(at(wide[2], 204, 0, 196, 200), "the second cell follows the gap")
+assert(at(wide[3], 408, 0, 392, 200), "grow 2 takes twice as much")
+fits(wide, 800)
+
+local narrow = ui.flex(0, 0, 400, 100, { direction = "row", gap = 8, items = { { grow = 1 }, { grow = 1 }, { grow = 2 } } })
+assert(at(narrow[1], 0, 0, 96, 100) and at(narrow[2], 104, 0, 96, 100) and at(narrow[3], 208, 0, 192, 100),
+    "the same row fits half the width")
+fits(narrow, 400)
+
+-- A star basis is a grow weight, but an explicit grow wins whatever order the keys are read in.
+local weighted = ui.flex(0, 0, 300, 40, { items = { { basis = "2*", grow = 5 }, { basis = "*" } } })
+assert(at(weighted[1], 0, 0, 250, 40), "an explicit grow overrides a star basis: " .. tostring(weighted[1].w))
+assert(at(weighted[2], 250, 0, 50, 40), "a star basis is one share: " .. tostring(weighted[2].w))
+
+local ok, err = pcall(function() ui.flex(0, 0, 100, 40, { direction = "diagonal", items = { { grow = 1 } } }) end)
+assert(not ok and string.find(tostring(err), "ui.flex", 1, true), "a bad direction errors and names ui.flex")
+ok, err = pcall(function() ui.flex(0, 0, 100, 40, { items = { { grow = -1 } } }) end)
+assert(not ok and string.find(tostring(err), "ui.flex", 1, true), "a negative grow errors and names ui.flex")
+"#,
+    );
+    h.frame();
+    assert_eq!(h.error(), None);
+}
+
+#[test]
+fn ui_flex_clamps_at_min_size_instead_of_overlapping() {
+    let mut h = Harness::new(
+        "ui-flex-clamp",
+        &[],
+        r#"
+local function near(a, b) return math.abs(a - b) < 0.001 end
+local function at(c, x, y, w, h) return near(c.x, x) and near(c.y, y) and near(c.w, w) and near(c.h, h) end
+
+-- The overflow is taken from the items that can still shrink: the first stops at 280, the second takes the rest.
+local clamped = ui.flex(0, 0, 400, 100, { direction = "row", items = { { basis = 300, min_size = 280 }, { basis = 300, min_size = 120 } } })
+assert(at(clamped[1], 0, 0, 280, 100), "the first item stops at its min_size: " .. tostring(clamped[1].w))
+assert(at(clamped[2], 280, 0, 120, 100), "what the first gives up goes to the second: " .. tostring(clamped[2].w))
+
+-- Shrink is weighted by basis: three 300 px items share the 516 px of overflow evenly.
+local shrunk = ui.flex(0, 0, 400, 100, { direction = "row", gap = 8, items = { { basis = 300 }, { basis = 300 }, { basis = 300 } } })
+assert(at(shrunk[1], 0, 0, 128, 100) and at(shrunk[2], 136, 0, 128, 100) and at(shrunk[3], 272, 0, 128, 100),
+    "shrink is weighted by basis")
+for _, cells in { clamped, shrunk } do
+    assert(cells[1].x >= 0, "no cell starts left of the row")
+    for i = 1, #cells do
+        for j = i + 1, #cells do
+            local a, b = cells[i], cells[j]
+            assert(not (a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h), "no two cells overlap")
+        end
+    end
+end
+"#,
+    );
+    h.frame();
+    assert_eq!(h.error(), None);
+}
+
+#[test]
+fn ui_view_old_rows_lay_out_exactly_as_before() {
+    let mut h = Harness::new(
+        "view-old-layout",
+        &[],
+        r#"
+-- A row with no flex key keeps the ui.split math it always had.
+function start()
+    ui.mount("old", { kind = "row", style = { gap = 8 }, children = {
+        { kind = "button", id = "a", size = 100, text = "A" },
+        { kind = "slider", id = "b", value = 0.5 },
+        { kind = "button", id = "c", size = 60, text = "C" },
+    } })
+    -- pad insets the container; two 20 px labels split the 92 px that are left, 4 px apart.
+    ui.mount("old-col", { kind = "column", style = { gap = 4, pad = 4 }, children = {
+        { kind = "label", text = "x", size = 20 },
+        { kind = "label", text = "y", size = 20 },
+        { kind = "button", id = "probe", size = "*", text = "" },
+    } })
+end
+function render()
+    ui.view("old", 0, 0, 400, 40)
+    ui.view("old-col", 0, 0, 200, 100)
+end
+"#,
+    );
+    // last_widgets() is the last finished frame, so the second frame carries the first one's widgets.
+    h.frame();
+    h.frame();
+    assert_eq!(h.error(), None);
+    assert_eq!(widget_rect(&h, ":a"), (0.0, 0.0, 100.0, 40.0), "a fixed first cell");
+    assert_eq!(widget_rect(&h, ":b"), (108.0, 0.0, 224.0, 40.0), "the star takes what the fixed cells and gaps leave");
+    assert_eq!(widget_rect(&h, ":c"), (340.0, 0.0, 60.0, 40.0), "the last cell sits after the gap");
+    // Labels have no rect of their own; a probe button after them pins the same split + pad math (4 + 20 + 4 + 20 + 4).
+    assert_eq!(widget_rect(&h, ":probe"), (4.0, 52.0, 192.0, 44.0), "pad and gap are unchanged for a column");
+    let texts = h.world.canvas.drawn_texts();
+    assert!(texts.iter().any(|t| t == "x") && texts.iter().any(|t| t == "y"), "both labels drew: {texts:?}");
+}
+
+#[test]
+fn ui_view_flex_column_grows_buttons_inside_the_view() {
+    let mut h = Harness::new(
+        "view-flex-layout",
+        &[],
+        r#"
+-- grow and min_size put the column in flex mode: pad 8 and gap 6 hold at any view size.
+local drawn = 0
+function start()
+    ui.mount("menu", { kind = "column", style = { pad = 8, gap = 6 }, children = {
+        { kind = "button", id = "a", grow = 1, min_size = 24, text = "A" },
+        { kind = "button", id = "b", grow = 1, min_size = 24, text = "B" },
+    } })
+end
+function render()
+    drawn = drawn + 1
+    local small = drawn <= 2
+    ui.view("menu", 0, 0, small and 300 or 600, small and 100 or 200)
+end
+"#,
+    );
+    // Two frames per size: last_widgets() is the frame that just ended.
+    h.frame();
+    h.frame();
+    assert_eq!(h.error(), None);
+    assert_eq!(widget_rect(&h, ":a"), (8.0, 8.0, 284.0, 39.0), "pad 8, then an even share of 100 - 16 - 6");
+    assert_eq!(widget_rect(&h, ":b"), (8.0, 53.0, 284.0, 39.0), "the second button follows the 6 px gap");
+    let (ax, ay, aw, ah) = widget_rect(&h, ":a");
+    let (bx, by, bw, bh) = widget_rect(&h, ":b");
+    assert_eq!(ah, bh, "both grow the same");
+    assert_eq!(by - (ay + ah), 6.0, "the gap is 6");
+    assert!(ax >= 0.0 && ay >= 0.0 && ax + aw <= 300.0 && ay + ah <= 100.0, "a stays inside 300x100");
+    assert!(bx >= 0.0 && by >= 0.0 && bx + bw <= 300.0 && by + bh <= 100.0, "b stays inside 300x100");
+    assert!(ay + ah <= by, "the buttons do not overlap");
+
+    h.frame();
+    h.frame();
+    assert_eq!(h.error(), None);
+    assert_eq!(widget_rect(&h, ":a"), (8.0, 8.0, 584.0, 89.0), "the same column at 600x200");
+    assert_eq!(widget_rect(&h, ":b"), (8.0, 103.0, 584.0, 89.0), "still 6 px apart");
+}

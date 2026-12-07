@@ -155,6 +155,8 @@ Read [the short game guide](docs/AI_GUIDE.md) for the workflow. Start from the g
 2. Make the smallest complete change to the mechanic and run `spark check . --json`.
 3. Drive the behavior with a scenario in `tests/*.luau` and run `spark test . --json`.
 4. For visual changes, render and inspect an image with `spark screenshot . --out shot.png`.
+5. Read the whole scene before restructuring it with `spark map . --json`: every object with its id, script and
+   prefab, grouped by role. `spark diagnose . --json` explains an object that is invisible, still or broken.
 
 For existing patterns, use the [recipes](docs/GAME_RECIPES.md). The [game API router](docs/SPARK_API.md)
 links one page per system under `docs/api/`; open only the page you need. Keep type definitions and
@@ -183,6 +185,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("docs/api/physics-2d.md", include_str!("../../../docs/api/physics-2d.md")),
     ("docs/api/drawing.md", include_str!("../../../docs/api/drawing.md")),
     ("docs/api/ui.md", include_str!("../../../docs/api/ui.md")),
+    ("docs/api/ui-layout.md", include_str!("../../../docs/api/ui-layout.md")),
     ("docs/api/input-audio.md", include_str!("../../../docs/api/input-audio.md")),
     ("docs/api/networking.md", include_str!("../../../docs/api/networking.md")),
     ("docs/api/assets.md", include_str!("../../../docs/api/assets.md")),

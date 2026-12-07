@@ -10,8 +10,9 @@
 //!
 //! Everything is generated from the `Sky` the scene actually has (the gradient mixed with its
 //! cubemap, exactly like `sky_color`), never from a built-in environment, and regenerated when
-//! that sky's colors, blend or cubemap changes. The CPU work is a few hundred thousand texture
-//! reads on a change, not per frame.
+//! that sky's colors, blend or cubemap changes — and only while the sky's `lighting` is on: at 0
+//! the shaders ignore the maps, so no prefilter runs and the existing maps stay disabled. The CPU
+//! work is a few hundred thousand texture reads on a change, not per frame.
 //!
 //! The shading half lives in `spark-core/src/shaders/sky.wgsl` (`ibl_diffuse`, `ibl_specular`,
 //! `ibl_brdf`) and `surface.wgsl` (`pbr_direct`, `pbr_ambient`); the formulas here are the CPU
@@ -48,6 +49,9 @@ pub(crate) struct IblKey {
     bottom: [u32; 3],
     blend: u32,
     cube: Option<u64>,
+    /// 1 when the sky's `lighting` is above 0, 0 when it is off. Not the strength itself: the shader
+    /// scales the maps by it, so any value above 0 prefiltered the same environment.
+    lighting: u32,
 }
 
 impl IblKey {
@@ -60,7 +64,14 @@ impl IblKey {
             bottom: [bottom[0].to_bits(), bottom[1].to_bits(), bottom[2].to_bits()],
             blend: blend.to_bits(),
             cube,
+            lighting: u32::from(sky.lighting > 0.0),
         }
+    }
+
+    /// Whether the sky wants image-based lighting. At 0 the shaders read `sky_color` / ambient instead
+    /// (`frame.sky.z > 0.0` in `surface.wgsl` and `sky.wgsl`), so the maps would never be sampled.
+    pub(crate) fn is_lit(&self) -> bool {
+        self.lighting != 0
     }
 }
 
@@ -112,6 +123,20 @@ impl Renderer {
         if self.ibl.key == Some(key) {
             return;
         }
+        // Lighting 0 disables the maps in the shaders, so prefiltering now would be CPU work nothing samples: store
+        // the key (turning lighting back on must regenerate) and leave the existing maps disabled. They are kept, not
+        // replaced: a sky that turns its lighting back on regenerates from the new key.
+        if !key.is_lit() {
+            let was_enabled = self.ibl.enabled;
+            self.ibl.key = Some(key);
+            self.ibl.enabled = false;
+            if was_enabled {
+                // The frame bind group was built from the enabled maps.
+                self.ibl.generation = self.ibl.generation.wrapping_add(1);
+                self.frame_group_stale = true;
+            }
+            return;
+        }
         let source = SkySource::new(&sky, cube.and_then(|c| assets.cubemap(c)));
         let diffuse = upload_cube(
             &self.device,
@@ -134,7 +159,8 @@ impl Renderer {
 }
 
 /// The scene sky as the prefilter reads it: the gradient mixed with its cubemap, before the
-/// `lighting` strength (the shader applies that, so changing strength alone is free).
+/// `lighting` strength (the shader applies that, so changing the strength above 0 alone is free;
+/// 0 turns the maps off and skips the prefilter entirely).
 pub(crate) struct SkySource {
     top: [f32; 3],
     bottom: [f32; 3],
@@ -385,13 +411,9 @@ fn hammersley(i: u32, n: u32) -> [f32; 2] {
 }
 
 /// Van der Corput radical inverse in base 2 (bit reversal).
-fn radical_inverse_vdc(mut bits: u32) -> f32 {
-    bits = (bits << 16) | (bits >> 16);
-    bits = ((bits & 0x5555_5555) << 1) | ((bits & 0xAAAA_AAAA) >> 1);
-    bits = ((bits & 0x3333_3333) << 2) | ((bits & 0xCCCC_CCCC) >> 2);
-    bits = ((bits & 0x0F0F_0F0F) << 4) | ((bits & 0xF0F0_F0F0) >> 4);
-    bits = ((bits & 0x00FF_00FF) << 8) | ((bits & 0xFF00_FF00) >> 8);
-    bits as f32 * 2.328_306_4e-10
+fn radical_inverse_vdc(bits: u32) -> f32 {
+    // The masked swaps below are exactly a 32-bit reversal; 1/2^32 turns the reversed word into 0..1.
+    bits.reverse_bits() as f32 * 2.328_306_4e-10
 }
 
 /// A tangent frame around `n`: two unit vectors perpendicular to each other and to `n`.
@@ -442,11 +464,7 @@ fn face_direction(face: usize, u: f32, v: f32) -> [f32; 3] {
 
 fn normalize(v: [f32; 3]) -> [f32; 3] {
     let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if len < 1e-8 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [v[0] / len, v[1] / len, v[2] / len]
-    }
+    if len < 1e-8 { [0.0, 1.0, 0.0] } else { [v[0] / len, v[1] / len, v[2] / len] }
 }
 
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -489,10 +507,8 @@ pub(crate) fn upload_cube(
         view_formats: &[],
     });
     write_levels(queue, &texture, levels);
-    let view = texture.create_view(&wgpu::TextureViewDescriptor {
-        dimension: Some(wgpu::TextureViewDimension::Cube),
-        ..Default::default()
-    });
+    let view =
+        texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
     GpuCube { view, mips: levels.len() as u32 }
 }
 
@@ -685,16 +701,112 @@ mod tests {
         }
     }
 
-    /// Mip 0 is a mirror: looking up the sky's top direction gives the top color, its bottom gives
-    /// the bottom color. Rough mips average the two.
+    /// One texel of one face of a generated level: face-major, then rows from the top of the face.
+    fn texel(level: &[[f32; 4]], face: usize, size: u32, x: u32, y: u32) -> [f32; 4] {
+        level[face * (size * size) as usize + (y * size + x) as usize]
+    }
+
+    /// Bilinear sample of one face of a generated level at `(u, v)` in 0..1 (v = row 0 at the top of the
+    /// face, the convention `face_uv` uses). The centre of the +Y face is the +Y direction itself on every mip,
+    /// at any resolution: on an odd face it is exactly one texel, on an even one the four centre texels interpolate.
+    fn sample_face(level: &[[f32; 4]], face: usize, size: u32, u: f32, v: f32) -> [f32; 4] {
+        let at = |x: i32, y: i32| texel(level, face, size, x.clamp(0, size as i32 - 1) as u32, y.clamp(0, size as i32 - 1) as u32);
+        let (fx, fy) = (u * size as f32 - 0.5, v * size as f32 - 0.5);
+        let (x0, y0) = (fx.floor() as i32, fy.floor() as i32);
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let lerp = |a: [f32; 4], b: [f32; 4], t: f32| -> [f32; 4] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t) };
+        let top = lerp(at(x0, y0), at(x0 + 1, y0), tx);
+        let bottom = lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), tx);
+        lerp(top, bottom, ty)
+    }
+
+    /// The GGX prefilter with an independent, much larger sample count: the closed-form lobe at 8192 Hammersley
+    /// samples. It deliberately does not share `SPECULAR_SAMPLES`, so the generated map must land near it.
+    fn prefilter_reference(source: &SkySource, n: [f32; 3], roughness: f32) -> [f32; 3] {
+        const REFERENCE_SAMPLES: u32 = 8192;
+        let alpha = (roughness * roughness).max(1e-6);
+        let a2 = alpha * alpha;
+        let (t, b) = tangent_frame(n);
+        let mut sum = [0.0f32; 3];
+        let mut weight = 0.0;
+        for i in 0..REFERENCE_SAMPLES {
+            let xi = hammersley(i, REFERENCE_SAMPLES);
+            let phi = std::f32::consts::TAU * xi[0];
+            let cos_theta = ((1.0 - xi[1]) / (1.0 + (a2 - 1.0) * xi[1]).max(1e-6)).max(0.0).sqrt();
+            let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+            let local = [sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta];
+            let h = direction(t, b, n, local);
+            let v_dot_h = dot(n, h);
+            let l = [2.0 * v_dot_h * h[0] - n[0], 2.0 * v_dot_h * h[1] - n[1], 2.0 * v_dot_h * h[2] - n[2]];
+            let n_dot_l = dot(n, l);
+            if n_dot_l > 0.0 {
+                let c = source.sample(l);
+                sum = [sum[0] + c[0] * n_dot_l, sum[1] + c[1] * n_dot_l, sum[2] + c[2] * n_dot_l];
+                weight += n_dot_l;
+            }
+        }
+        if weight <= 1e-6 {
+            return source.sample(n);
+        }
+        [sum[0] / weight, sum[1] / weight, sum[2] / weight]
+    }
+
+    /// Mip 0 is a mirror, and every following mip is rougher: the +Y face darkens mip by mip for a
+    /// white-top/black-bottom sky, a mid mip matches the closed-form GGX lobe at 8192 samples, and a
+    /// multi-texel mip really varies across the face (a 1x1 face cannot show that).
     #[test]
     fn specular_prefilter_runs_from_mirror_to_rough() {
-        let levels = specular(&gradient(Color::WHITE, Color::BLACK), 8, 4);
-        let (up0, _) = face_stats(&levels[0], 2, 8);
-        let (down0, _) = face_stats(&levels[0], 3, 8);
-        // Mip 0 samples the sky directly; an 8x8 +Y face of a smooth white->black gradient averages
+        // 12, 6, 3, 1: the 3x3 mip 2 has a texel whose direction is exactly +Y (the reference direction
+        // below) and keeps the 2/3 roughness of a mid mip; the 6x6 mip 1 has a real spread.
+        const SIZE: u32 = 12;
+        const MIPS: u32 = 4;
+        let sky = gradient(Color::WHITE, Color::BLACK);
+        let levels = specular(&sky, SIZE, MIPS);
+        assert_eq!(levels.len(), MIPS as usize);
+
+        let (up0, _) = face_stats(&levels[0], 2, SIZE);
+        let (down0, _) = face_stats(&levels[0], 3, SIZE);
+        // Mip 0 samples the sky directly; a 12x12 +Y face of a smooth white->black gradient averages
         // closer to 0.9, so assert the poles stay clearly apart rather than pure white/black.
         assert!(up0[0] > 0.8 && down0[0] < 0.2, "mirror keeps the poles: {up0:?} {down0:?}");
+
+        // (a) Rougher, and darker, at every step. The value is read at the SAME direction (+Y) on every mip: a face
+        // *mean* is not comparable across resolutions, because each mip's +Y face covers a different solid angle (the
+        // 3x3 face reaches ~45 deg off-axis, the 1x1 face is the pole only). Face means measured here:
+        // 0.8970 / 0.8760 / 0.8178 / 0.8438 - not monotonic. The closed-form value at the +Y direction is
+        // ~1.0000 / 0.9738 / 0.8911 / 0.8333, and what bilinear sampling of these texel grids gives is printed
+        // below: 0.9966 / 0.9609 / 0.8940 / 0.8438 - strictly decreasing.
+        let mut at_plus_y = Vec::with_capacity(MIPS as usize);
+        for (mip, level) in levels.iter().enumerate() {
+            let size = (SIZE >> mip).max(1);
+            let value = sample_face(level, 2, size, 0.5, 0.5);
+            println!(
+                "specular mip {mip} ({size}x{size}, roughness {:.2}) +Y value at (0.5, 0.5): {:.4}",
+                mip as f32 / (MIPS - 1) as f32,
+                value[0]
+            );
+            at_plus_y.push(value[0]);
+        }
+        for (mip, pair) in at_plus_y.windows(2).enumerate() {
+            assert!(pair[1] < pair[0], "mip {} +Y value {:.4} is not below mip {mip}'s {:.4}", mip + 1, pair[1], pair[0]);
+        }
+
+        // (b) The mid mip (2 of 4: roughness 2/3) against an independent closed-form reference at 8192
+        // samples. The centre texel of the 3x3 +Y face points exactly up, so there is no interpolation to hide behind.
+        let (mid, mid_size) = (2usize, (SIZE >> 2).max(1));
+        let centre = texel(&levels[mid], 2, mid_size, mid_size / 2, mid_size / 2);
+        let reference = prefilter_reference(&sky, [0.0, 1.0, 0.0], mid as f32 / (MIPS - 1) as f32);
+        println!("specular mip {mid} +Y centre: {centre:?}, 8192-sample reference: {reference:?}");
+        for (got, want) in centre.iter().zip(reference.iter()) {
+            assert!((got - want).abs() < 0.02, "mip {mid} +Y centre {centre:?} is not the closed-form lobe {reference:?}");
+        }
+
+        // (c) A mip with more than one texel varies across the +Y face: the old spread check on a 1x1
+        // face (identically 0) proved nothing.
+        let (_, spread) = face_stats(&levels[1], 2, (SIZE >> 1).max(1));
+        println!("specular mip 1 +Y spread: {spread:.4}");
+        assert!(spread > 0.02, "the 6x6 +Y face of mip 1 is flat: {spread}");
+
         let last = levels.len() - 1;
         let (up, up_spread) = face_stats(&levels[last], 2, 1);
         let (down, _) = face_stats(&levels[last], 3, 1);
@@ -702,6 +814,22 @@ mod tests {
         // Rougher is closer to the sky average (0.5 from white over black) than the mirror is.
         assert!(up[0] < up0[0] && down[0] > down0[0], "rough: {up:?} {down:?}, mirror: {up0:?} {down0:?}");
         assert!((0.25..0.95).contains(&up[0]), "{up:?}");
+    }
+
+    /// A lighting strength of 0 turns image-based lighting off in the shaders, so the key must change when
+    /// it crosses zero (the maps must regenerate) but not for a strength change above 0 (the shader scales the
+    /// same prefiltered maps).
+    #[test]
+    fn ibl_key_changes_only_when_lighting_crosses_zero() {
+        let sky = Sky::gradient(Color::WHITE, Color::BLACK);
+        let off = IblKey::new(&sky.with_lighting(0.0), None);
+        let half = IblKey::new(&sky.with_lighting(0.5), None);
+        let full = IblKey::new(&sky.with_lighting(1.0), None);
+        assert!(!off.is_lit(), "lighting 0 must mark the maps off: {off:?}");
+        assert!(half.is_lit() && full.is_lit(), "any strength above 0 uses the maps: {half:?} {full:?}");
+        assert_ne!(off, half, "turning lighting on must regenerate the maps");
+        assert_ne!(off, full, "turning lighting on must regenerate the maps");
+        assert_eq!(half, full, "the prefilter does not depend on the strength above 0");
     }
 
     /// An orange sky on the +X side of a cubemap reaches the +X specular texel: the map is built
@@ -769,9 +897,8 @@ mod tests {
                             let h = normalize([v[0] + l[0], v[1] + l[1], v[2] + l[2]]);
                             let n_dot_h = h[2].max(0.0);
                             let v_dot_h = dot(v, h).clamp(0.0, 1.0);
-                            let spec = distribution_ggx(n_dot_h, alpha)
-                                * visibility_smith(n_dot_v, n_dot_l, alpha)
-                                * fresnel_schlick(v_dot_h, f0);
+                            let spec =
+                                distribution_ggx(n_dot_h, alpha) * visibility_smith(n_dot_v, n_dot_l, alpha) * fresnel_schlick(v_dot_h, f0);
                             let diffuse = (1.0 - fresnel_schlick(n_dot_v, f0)) * (1.0 - metallic);
                             // `surface.wgsl` returns (diffuse + PI * specular); the physical
                             // reflectance divides that back by PI.
