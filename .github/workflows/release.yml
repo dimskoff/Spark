@@ -51,9 +51,10 @@ jobs:
           pattern: spark-*-*.*
           merge-multiple: true
       - name: Collect checksums
+        # No sed repair: verify.py writes LF checksums by construction and test_verify.py asserts it.
+        # A CRLF file here means the generator regressed, and sha256sum must be allowed to fail on it.
         run: |
           cd dl
-          sed -i 's/\r$//' ./*.sha256
           sha256sum -c -- *.sha256
           cat *.sha256 | sort -k2 > SHA256SUMS
           cat SHA256SUMS

@@ -7,21 +7,28 @@ prerequisite and is not the source of truth.
 
 1. Close every release-blocking item in `AUDIT.md` or state the platform the release does not support.
 2. Update `[workspace.package].version` in `Cargo.toml` and the matching `CHANGELOG.md` section.
-3. Prepare the exact candidate commit in a clean checkout on each platform being accepted. Install Python 3.11+
-   and Rustup. On Windows, install Git for Windows. On Linux, install the ALSA, udev, xkbcommon and D-Bus development
-   libraries and use a running display server. CI uses Xvfb on Linux. A usable wgpu adapter is required.
+3. Prepare the exact candidate commit in a clean checkout on each platform being accepted. Install Python 3.11+ and Rustup. On
+   Windows, install Git for Windows. On Linux, install the ALSA, udev, xkbcommon and D-Bus development libraries and
+   use a running display server. CI uses Xvfb on Linux. A usable wgpu adapter is required: a renderer test that
+   cannot create a device fails the gate instead of skipping.
 4. Install the pinned dependency checkers and the pinned luau-lsp analyzer with
    `python tools/verify.py --install-tools` (`python3` on Unix if needed). The analyzer is downloaded from its
    GitHub release and checked against `tools/release-matrix.toml`; the gate runs `spark check --types` with it.
    Run the desktop gate:
 
 ```powershell
-pwsh tools/verify.ps1 -Jobs 2
+pwsh tools/verify.ps1 -Snapshot -Jobs 2
 ```
 
 ```sh
-JOBS=2 sh tools/verify.sh
+JOBS=2 sh tools/verify.sh --snapshot
 ```
+
+   `-Snapshot` exports HEAD to `target/gate-snapshot/<sha>` and runs the gate there, so the evidence names a
+   commit and not a working tree. The full gate refuses a dirty checkout on purpose; use
+   `pwsh tools/verify.ps1 -Quick` (format, Clippy, the gate's regressions, debug workspace tests) while iterating.
+   The gate runs the ignored measurement tests with their recorded budgets and compares every golden, including
+   the packed game, against the committed image.
 
 5. Read `target/release-gate/report.json`. It records the commit SHA, platform, architecture, detected GPU, and
    each check's result and any failure or skip reason. Every required check must pass. Preserve the report

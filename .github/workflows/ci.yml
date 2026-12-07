@@ -73,12 +73,27 @@ jobs:
       - name: macOS desktop gate
         if: runner.os == 'macOS'
         run: JOBS=2 sh tools/verify.sh
+      # Catch-all: a platform row whose `os` matches none of the steps above used to produce a
+      # green job with zero checks. The report is the only evidence, so require it here.
+      - name: The gate ran and passed
+        if: always()
+        shell: bash
+        run: |
+          python - <<'EOF'
+          import json, sys
+          with open("target/release-gate/report.json", encoding="utf-8") as stream:
+              report = json.load(stream)
+          if report.get("mode") != "desktop" or not report.get("passed") or not report.get("checks"):
+              sys.exit("the desktop gate did not run or did not pass: " + json.dumps(report)[:600])
+          print(f"{len(report['checks'])} checks passed for {report['sha']} on {report['platform']}")
+          EOF
       - name: Verification report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: verify-${{ matrix.name }}
           path: target/release-gate/report.json
+          if-no-files-found: error
       - name: Verified desktop archive
         if: always()
         uses: actions/upload-artifact@v4
@@ -87,4 +102,4 @@ jobs:
           path: |
             target/release-gate/${{ matrix.archive }}
             target/release-gate/${{ matrix.archive }}.sha256
-          if-no-files-found: warn
+          if-no-files-found: error

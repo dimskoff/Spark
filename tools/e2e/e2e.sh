@@ -7,9 +7,14 @@ set -eu
 spark="$1"
 case "$spark" in */*) ;; *) spark="./$spark" ;; esac
 spark="$(cd "$(dirname "$spark")" && pwd)/$(basename "$spark")"
+# Resolved before cd, because $0 may be relative to the directory this script was started from.
+here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
+# The gate's parser for JSON-RPC results, not a second implementation of it.
+PY="${PYTHON:-python3}"
+command -v "$PY" >/dev/null 2>&1 || PY=python
 
 step() { echo "== $*"; }
 die() { echo "e2e: $*" >&2; exit 1; }
@@ -43,7 +48,10 @@ step "zero frames report startup, not gameplay"
 "$spark" new zero --template empty >/dev/null
 printf 'function update(dt) input.down("nokey") end\n' >zero/main.luau
 "$spark" check zero --frames 0 --json >zero.json
-grep -q '"profile":"startup","requested_frames":0,"frames":0' zero.json || { cat zero.json; die "zero-frame check must report startup"; }
+# Read the values, not a key order: check.rs emits "ended" between profile and requested_frames,
+# so the old one-line grep was red on any fresh build and said nothing about the numbers.
+"$PY" -c "import json; d=json.load(open('zero.json')); assert d['profile'] == 'startup' and d['requested_frames'] == 0 and d['frames'] == 0, d" \
+    || { cat zero.json; die "zero-frame check must report startup with the requested frames"; }
 must_fail "$spark" check zero --frames 1
 grep -q nokey out.txt || die "one frame must reach the broken input"
 "$spark" inspect zero --frames 0 --json >inspect.json
@@ -53,11 +61,14 @@ grep -q '"frames":0' inspect.json || { cat inspect.json; die "zero-frame inspect
 step "build, and run the packed game from another folder"
 "$spark" build game-scene --out out --json >build.json
 grep -q '"ok":true' build.json || { cat build.json; die "build"; }
+grep -q '"kind":"executable"' build.json || { cat build.json; die "build reported no executable artifact"; }
 if [ -f out/game-scene.exe ]; then packed=out/game-scene.exe; else packed=out/game-scene; fi
-[ -f "$packed" ] || packed="$(find out -maxdepth 1 -type f ! -name '*.txt' ! -name '*.zip' ! -name '*.gz' | head -n 1)"
+[ -f "$packed" ] || die "spark build produced no executable at $packed"
 mkdir elsewhere
 cp "$packed" elsewhere/
-(cd elsewhere && "./$(basename "$packed")" --headless --frames 5)
+# Exit 0 alone only proves the process did not crash. Demand a picture, from the other folder.
+(cd elsewhere && "./$(basename "$packed")" --headless --frames 5 --screenshot "$work/packed.png")
+[ -s "$work/packed.png" ] || die "the packed game wrote no screenshot"
 must_fail "$spark" build game-scene --loose --no-zip --out .
 
 step "MCP handshake"
@@ -66,20 +77,32 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 grep -q '"protocolVersion":"2025-06-18"' mcp.txt || { cat mcp.txt; die "mcp initialize"; }
 grep -q scene_apply mcp.txt || die "mcp tools/list"
 
-step "MCP image diff and scene migration"
-"$spark" game-scene --headless --frames 1 --screenshot sample.png
+step "MCP image diff: two distinct frames differ, an identical pair does not"
+# The old check compared sample.png with itself, so a constant 0 - or a stubbed diff - was green.
+# Render two frames that must differ and a second run of the first frame that must not.
+"$spark" game-scene --headless --frames 1 --screenshot first.png
+"$spark" game-scene --headless --frames 40 --screenshot later.png
+"$spark" game-scene --headless --frames 1 --screenshot again.png
+for f in first.png later.png again.png; do [ -s "$f" ] || die "no screenshot $f"; done
 printf '[scene]\nformat_version = 1\n' >legacy.scene
 printf '%s\n' \
-    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"spark_diff","arguments":{"before":"sample.png","after":"sample.png"}}}' \
-    '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spark_migrate","arguments":{"path":"legacy.scene"}}}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"spark_diff","arguments":{"before":"first.png","after":"later.png"}}}' \
+    '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spark_diff","arguments":{"before":"first.png","after":"again.png"}}}' \
+    '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"spark_migrate","arguments":{"path":"legacy.scene"}}}' \
     | "$spark" mcp >mcp.txt
-grep -q 'bad_fraction' mcp.txt || die "mcp diff result"
+changed="$("$PY" "$here/bad_fraction.py" mcp.txt 3)"
+same="$("$PY" "$here/bad_fraction.py" mcp.txt 4)"
+echo "   distinct frames: bad_fraction $changed; identical pair: $same"
+awk -v b="$changed" 'BEGIN { exit !(b > 0) }' \
+    || die "two different frames diffed to bad_fraction $changed: the image diff cannot see a change"
+awk -v b="$same" 'BEGIN { exit !(b == 0) }' \
+    || die "the identical pair diffed to bad_fraction $same: the image diff is not deterministic"
 grep -q '"id":3.*"isError":false' mcp.txt || die "mcp diff failed"
 grep -q 'needs_migration' mcp.txt || die "mcp migration check"
 grep -q 'format_version = 1' legacy.scene || die "mcp migration check changed the file"
 printf '%s\n' \
-    '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"spark_migrate","arguments":{"path":"legacy.scene","apply":true}}}' \
+    '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"spark_migrate","arguments":{"path":"legacy.scene","apply":true}}}' \
     | "$spark" mcp >mcp.txt
-grep -q '"id":5.*"isError":false' mcp.txt || die "mcp migration failed"
+grep -q '"id":6.*"isError":false' mcp.txt || die "mcp migration failed"
 grep -q 'format_version = 2' legacy.scene || die "mcp migration did not update the file"
 echo "e2e: ok"

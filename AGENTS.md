@@ -25,13 +25,23 @@ using the CLI/MCP, or a person in the editor), and a test proves it. The test is
 ## Before you commit
 
 ```sh
-pwsh tools/verify.ps1          # Windows; or: sh tools/verify.sh
+pwsh tools/verify.ps1 -Quick   # Windows; or: sh tools/verify.sh --quick
 ```
 
-Use `-Quick` / `--quick` for format, Clippy and tests while iterating. Run the full gate on the exact candidate
-commit in a clean checkout before it is accepted or published. It verifies dependencies, minimum Rust versions,
-release binaries, examples, golden images and the installed user workflow. See [the release checklist](docs/dev/RELEASING.md)
-for prerequisites and evidence.
+`-Quick` runs exactly: format, Clippy, the gate's own regressions and the debug workspace tests (with the strict
+GPU policy). It is the iteration loop, not release evidence.
+
+The full gate refuses a dirty tree, because a report must describe the commit it names. Run it on an exported
+snapshot of the commit instead of the shared checkout:
+
+```sh
+pwsh tools/verify.ps1 -Snapshot        # Windows; or: sh tools/verify.sh --snapshot
+```
+
+That exports HEAD into `target/gate-snapshot/<sha>` and runs the full gate there. It verifies dependencies, minimum
+Rust versions, release binaries, examples and strict golden images, the measurement budgets, and the installed user
+workflow. It needs a machine with an adapter (a skipped GPU test fails). See [the release
+checklist](docs/dev/RELEASING.md) for prerequisites and evidence.
 
 ## What to read
 

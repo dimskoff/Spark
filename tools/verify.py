@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import platform
@@ -25,8 +26,19 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 WINDOWS = platform.system() == "Windows"
 SUFFIX = ".exe" if WINDOWS else ""
 RELEASE = TARGET / "release"
-DIST = ROOT / "target/release-gate"
+DIST = TARGET / "release-gate"
 FILES = ["spark" + SUFFIX, "spark-editor" + SUFFIX, "LICENSE", "THIRD_PARTY_LICENSES.md", "README.md"]
+# A snapshot of HEAD is the only release evidence: this checkout is shared, and a report must not
+# describe a tree that is not the commit it names. --snapshot exports the commit here.
+SNAPSHOT = ".gate-snapshot"
+# The gate is a CI environment on purpose. "spark test" writes a missing snapshot unless CI is set,
+# so the gate sets CI explicitly and also passes --ci: a green run must never bless its own output.
+CI = "1"
+GPU_INIT = "Spark GPU test initialized"
+# Real timeouts: a hung cargo or network call must fail the gate instead of hanging the machine.
+BUILD_TIMEOUT = 3600
+LINT_TIMEOUT = 1800
+NET_TIMEOUT = 120
 
 
 def run(*args, cwd=ROOT, env=None, capture=False, timeout=None):
@@ -42,10 +54,59 @@ def run(*args, cwd=ROOT, env=None, capture=False, timeout=None):
     return out.stdout.decode("utf-8", errors="replace").strip() if capture else None
 
 
+def total_memory():
+    """Physical memory in bytes, or 0 when the platform cannot report it."""
+    if WINDOWS:
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                ("total", ctypes.c_ulonglong), ("available", ctypes.c_ulonglong),
+                ("commit_total", ctypes.c_ulonglong), ("commit_limit", ctypes.c_ulonglong),
+                ("virtual_total", ctypes.c_ulonglong), ("virtual_available", ctypes.c_ulonglong),
+                ("extended_available", ctypes.c_ulonglong),
+            ]
+
+        status = Status()
+        status.length = ctypes.sizeof(Status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status.total
+        return 0
+    try:
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, ValueError, OSError):
+        return 0
+
+
+def default_jobs():
+    """Two jobs on a 16 GiB machine: rust-lld dies with os error 1455 (out of memory) at four.
+
+    Measured in the CEO gate audit on this box (15.9 GiB, 12 threads); .github/workflows/ci.yml
+    passes -Jobs 2 for the same reason. --jobs overrides this.
+    """
+    return 2 if 0 < total_memory() <= 18 * 1024**3 else 4
+
+
+def snapshot_root(sha):
+    """Export HEAD into target/gate-snapshot/<sha>; the gate then runs that immutable tree."""
+    dest = TARGET / "gate-snapshot" / sha
+    marker = dest / SNAPSHOT
+    if not (marker.is_file() and marker.read_text(encoding="ascii").strip() == sha):
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir(parents=True, exist_ok=True)
+        archive = subprocess.run(["git", "archive", "--format=tar", sha], cwd=ROOT, check=True, capture_output=True)
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as bundle:
+            bundle.extractall(dest)
+        marker.write_text(sha + "\n", encoding="ascii")
+    return dest
+
+
 class Gate:
     def __init__(self, mode):
         self.report = {
-            "sha": run("git", "rev-parse", "HEAD", capture=True),
+            "sha": head_sha(),
+            "source": "snapshot of HEAD" if (ROOT / SNAPSHOT).is_file() else "working tree",
             "platform": platform.platform(),
             "architecture": platform.machine(),
             "mode": mode,
@@ -86,6 +147,10 @@ class Gate:
 
     def finish(self):
         passed = all(row["status"] == "passed" for row in self.report["checks"] if row["required"])
+        if not self.report["checks"]:
+            # all() over an empty list is True; a gate that ran no check is not evidence.
+            passed = False
+            print("no check ran: an empty report cannot pass", flush=True)
         self.report.update(completed=True, passed=passed)
         path = self.save()
         print(f"verify ({self.report['mode']}): {'passed' if passed else 'FAILED'} [{self.report['sha']}]")
@@ -93,12 +158,26 @@ class Gate:
         return 0 if passed else 1
 
 
+def head_sha():
+    marker = ROOT / SNAPSHOT
+    if marker.is_file():
+        return marker.read_text(encoding="ascii").strip()
+    return run("git", "rev-parse", "HEAD", capture=True)
+
+
 def clean(sha):
+    """The report must be evidence about a commit, not about whatever the shared tree holds now."""
+    marker = ROOT / SNAPSHOT
+    if marker.is_file():
+        if marker.read_text(encoding="ascii").strip() != sha:
+            raise ValueError("the snapshot marker does not name HEAD")
+        # A snapshot has no .git, and nothing writes to it except this gate's own artifacts.
+        return f"immutable snapshot of {sha[:12]}"
     if run("git", "rev-parse", "HEAD", capture=True) != sha:
         raise ValueError("HEAD changed during verification")
     status = run("git", "status", "--porcelain", "--untracked-files=all", capture=True)
     if status:
-        raise ValueError(f"use a clean checkout\n{status}")
+        raise ValueError(f"use a clean checkout, or run the full gate with --snapshot\n{status}")
 
 
 def local_platform():
@@ -148,6 +227,8 @@ def artifact_env(work):
     else:
         env["PATH"] = "/usr/bin:/bin"
     env["TMPDIR" if not WINDOWS else "TEMP"] = str(work)
+    # Explicit, not inherited: the installed CLI must behave like the gate's CI in the smoke too.
+    env["CI"] = CI
     if WINDOWS:
         env["TMP"] = str(work)
     for tool in ("cargo", "rustc", "rustup"):
@@ -257,7 +338,9 @@ def probe_gpu(spark, work, env, gate):
 
 def test_project(spark, project, scenario, work, env):
     require_scenario(project, scenario)
-    run(spark, "test", project, cwd=work, env=env, timeout=120)
+    # --ci: a test that forgot its snapshot fails instead of writing it. Without this the first run
+    # of every new snapshot passed, so a deleted snapshot was indistinguishable from a green test.
+    run(spark, "test", project, "--ci", cwd=work, env=env, timeout=120)
 
 
 def find_shell():
@@ -325,6 +408,7 @@ def copy_example(source, project):
 
 
 def pack_and_launch(spark, scene, work, env):
+    checks = MATRIX["checks"]
     output = work / "build output"
     run(spark, "build", scene, "--out", output, cwd=work, env=env, timeout=180)
     elsewhere = work / "outside the project"
@@ -332,20 +416,40 @@ def pack_and_launch(spark, scene, work, env):
     packed = elsewhere / (scene.name + SUFFIX)
     shutil.copy2(file(output / packed.name), packed)
     screenshot = elsewhere / "packed.png"
-    run(packed, "--headless", "--frames", 5, "--screenshot", screenshot, cwd=elsewhere, env=env, timeout=120)
-    if file(screenshot).stat().st_size == 0:
-        raise ValueError("packed game did not produce an image")
-    return "rendered from a directory containing only the exported executable"
+    run(packed, "--headless", "--frames", checks["pack_frames"], "--screenshot", screenshot,
+        cwd=elsewhere, env=env, timeout=120)
+    # A file with any bytes at all passed before, so a black or wrong picture was green. Compare the
+    # packed build against the committed render of the same scene at the same frame count instead.
+    shot = run(spark, "diff", file(screenshot), file(PACK_GOLDEN),
+               "--tolerance", checks["golden_tolerance"], "--max-bad", checks["golden_max_bad"],
+               "--json", cwd=work, env=env, timeout=60, capture=True)
+    print(f"   packed vs {PACK_GOLDEN.name}: {shot}", flush=True)
+    return "the packed render matches its committed golden, from a directory with only the executable"
+
+
+PACK_GOLDEN = TOOLS / MATRIX["checks"]["pack_golden"]
+
+
+def gpu_minimum():
+    """Every renderer test that can reach an adapter must be counted, or a skip is a pass again."""
+    return int(MATRIX["checks"]["gpu_render_tests_min"])
+
+
+def gpu_reached(count):
+    minimum = gpu_minimum()
+    if count < minimum:
+        raise ValueError(
+            f"only {count} renderer tests reached a GPU adapter; at least {minimum} are required "
+            f"(the checked-in baseline in release-matrix.toml). A skipped GPU test is not a pass."
+        )
+    return f"{count} renderer tests reached a GPU adapter (baseline {minimum})"
 
 
 def test_gpu(cargo, jobs, env):
     strict = {**env, "SPARK_REQUIRE_GPU_TESTS": "1"}
     output = run(*cargo, "test", "--locked", "--release", "-p", "spark-render", "--lib", "-j", jobs,
-                 "--", "--show-output", env=strict, capture=True)
-    count = output.count("Spark GPU test initialized")
-    if not count:
-        raise ValueError("no renderer tests used a GPU")
-    return f"{count} renderer tests initialized a GPU"
+                 "--", "--show-output", env=strict, capture=True, timeout=BUILD_TIMEOUT)
+    return gpu_reached(output.count(GPU_INIT))
 
 
 def analysis_tool():
@@ -361,7 +465,9 @@ def analysis_tool():
         archive = dest / entry["asset"]
         if not archive.is_file():
             url = f"https://github.com/JohnnyMorganz/luau-lsp/releases/download/{version}/{entry['asset']}"
-            urllib.request.urlretrieve(url, archive)
+            # A download with no timeout can hang the gate forever; urlretrieve has none.
+            with urllib.request.urlopen(url, timeout=NET_TIMEOUT) as response, archive.open("wb") as stream:
+                shutil.copyfileobj(response, stream)
         digest = checksum(archive)
         if digest != entry["sha256"]:
             archive.unlink()
@@ -382,36 +488,106 @@ def analysis_tool():
 
 def install_tools(jobs):
     for name, version in MATRIX["dependency_tools"].items():
-        run("cargo", f"+{PIN}", "install", "--locked", name, "--version", version, "-j", jobs)
+        run("cargo", f"+{PIN}", "install", "--locked", name, "--version", version, "-j", jobs,
+            timeout=BUILD_TIMEOUT)
     print(f"luau-lsp {MATRIX['analysis_tools']['luau-lsp']['version']}: {analysis_tool()}", flush=True)
 
 
 def workspace_tests(cargo, jobs, env):
-    """Run the debug tests and report how many renderer tests actually reached a GPU.
+    """Run the debug tests with the strict GPU policy and count the tests that reached an adapter.
 
-    A silent skip is not a pass: the count is recorded so `verify-quick.json` says whether the
-    graphics path was exercised at all, instead of leaving a green result indistinguishable from
-    one where every GPU test skipped.
+    SPARK_REQUIRE_GPU_TESTS turns a renderer test that cannot create a device into a failure, and
+    the count is compared with the checked-in baseline. Before this the step returned a green
+    string when every GPU test skipped, so a broken device path looked like a passing workspace.
     """
+    strict = {**env, "SPARK_REQUIRE_GPU_TESTS": "1"}
     output = run(*cargo, "test", "--locked", "--workspace", *jobs, "--", "--show-output",
-                 env=env, capture=True)
-    count = output.count("Spark GPU test initialized")
-    if not count:
-        return "no renderer test found a GPU adapter (expected on a machine without a GPU)"
-    return f"{count} renderer tests initialized a GPU"
+                 env=strict, capture=True, timeout=BUILD_TIMEOUT)
+    return gpu_reached(output.count(GPU_INIT))
+
+
+def measurement_budgets(cargo, jobs, env):
+    """Run the ignored measurement tests, which assert recorded budgets instead of printing numbers.
+
+    The budgets live next to the measurement (comments record the machine, the measured value and
+    the headroom). Running them only by hand made them documentation; the gate runs them.
+    """
+    ran = []
+    for target in MATRIX["budgets"]["target"]:
+        label = f"{target['package']}/{target['test']}"
+        # --test-threads=1: two benchmark tests running at once measure each other's CPU time.
+        output = run(*cargo, "test", "--locked", "--release", "-p", target["package"],
+                     "--test", target["test"], *jobs, "--", "--ignored", "--nocapture", "--test-threads=1",
+                     env=env, capture=True, timeout=BUILD_TIMEOUT)
+        match = re.search(r"(\d+) passed; (\d+) failed", output)
+        if not match:
+            raise ValueError(f"{label}: the test binary printed no result line, so nothing was measured")
+        if int(match[2]):
+            raise ValueError(f"{label}: {match[2]} budget test(s) failed\n{output[-1200:]}")
+        if int(match[1]) == 0:
+            raise ValueError(f"{label}: no measurement test ran; an empty --ignored run is not a pass")
+        print(output, flush=True)
+        ran.append(f"{label} ({match[1]} budget{'s' if match[1] != '1' else ''})")
+    return "; ".join(ran) + " within the budgets recorded in the tests"
+
+
+def release_workspace_tests(cargo, jobs, env):
+    """The release half of the suite gets the same strict GPU policy and the same baseline."""
+    strict = {**env, "SPARK_REQUIRE_GPU_TESTS": "1"}
+    output = run(*cargo, "test", "--locked", "--release", "--workspace", *jobs, "--", "--show-output",
+                 env=strict, capture=True, timeout=BUILD_TIMEOUT)
+    return gpu_reached(output.count(GPU_INIT))
+
+
+def bless_pack_golden():
+    """Rewrite the committed packed-game golden from the release build. Manual; review the picture."""
+    spark = file(RELEASE / ("spark" + SUFFIX))
+    with tempfile.TemporaryDirectory(prefix="spark pack golden ") as tmp:
+        work = Path(tmp)
+        scene = work / "scene"
+        run(spark, "new", scene, "--template", "scene", cwd=work, timeout=60)
+        output = work / "build output"
+        run(spark, "build", scene, "--out", output, cwd=work, timeout=180)
+        elsewhere = work / "elsewhere"
+        elsewhere.mkdir()
+        packed = elsewhere / ("scene" + SUFFIX)
+        shutil.copy2(file(output / packed.name), packed)
+        screenshot = elsewhere / "packed.png"
+        run(packed, "--headless", "--frames", MATRIX["checks"]["pack_frames"], "--screenshot", screenshot,
+            cwd=elsewhere, timeout=120)
+        PACK_GOLDEN.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(file(screenshot), PACK_GOLDEN)
+    print(f"wrote {PACK_GOLDEN}; review the picture before committing it")
+    return 0
 
 
 def development_checks(gate, cargo, jobs, env):
-    gate.check("format", lambda: run(*cargo, "fmt", "--all", "--check", env=env))
-    gate.check("Clippy", lambda: run(*cargo, "clippy", "--locked", "--workspace", "--all-targets", *jobs, "--", "-D", "warnings", env=env))
+    gate.check("format", lambda: run(*cargo, "fmt", "--all", "--check", env=env, timeout=LINT_TIMEOUT))
+    gate.check("Clippy", lambda: run(*cargo, "clippy", "--locked", "--workspace", "--all-targets", *jobs,
+                                     "--", "-D", "warnings", env=env, timeout=LINT_TIMEOUT))
     gate.check("debug workspace tests", lambda: workspace_tests(cargo, jobs, env))
 
 
 def verify(args):
+    if args.snapshot and not (ROOT / SNAPSHOT).is_file():
+        sha = run("git", "rev-parse", "HEAD", capture=True)
+        dest = snapshot_root(sha)
+        forwarded = ["--jobs", str(args.jobs)] + (["--quick"] if args.quick else [])
+        print(f"== snapshot of {sha[:12]} at {dest}", flush=True)
+        return subprocess.run([sys.executable, "-B", str(dest / "tools/verify.py"), *forwarded],
+                              cwd=dest, env={**os.environ, "CARGO_TARGET_DIR": str(TARGET)}, check=False).returncode
     gate = Gate("quick" if args.quick else "desktop")
-    env = {**os.environ, "CARGO_INCREMENTAL": "0", "CARGO_TARGET_DIR": str(TARGET)}
+    # CARGO_PROFILE_DEV_DEBUG=0 and the job count keep rust-lld inside this machine's memory: the
+    # CEO gate audit reproduced os error 1455 (out of memory) with debug info at -j 4.
+    env = {
+        **os.environ,
+        "CARGO_INCREMENTAL": "0",
+        "CARGO_TARGET_DIR": str(TARGET),
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "CI": CI,
+    }
     cargo = ("cargo", f"+{PIN}")
-    jobs = ("-j", args.jobs)
+    jobs = ("-j", str(args.jobs))
     sha = gate.report["sha"]
     ready = True
     if not args.quick:
@@ -421,10 +597,13 @@ def verify(args):
         if not gate.check("native platform", lambda: local_platform()[0]):
             return gate.finish()
         gate.check("example and golden catalog", check_catalog)
-    gate.check("release verifier regressions", lambda: run(sys.executable, "-B", TOOLS / "test_verify.py"))
+    gate.check("release verifier regressions", lambda: run(sys.executable, "-B", TOOLS / "test_verify.py",
+                                                          timeout=300))
     if args.quick:
         development_checks(gate, cargo, jobs, env)
-        gate.check("desktop release checks", lambda: None, needs="quick development mode", required=False)
+        gate.check("-Quick scope", lambda: "-Quick is format, Clippy, the gate's own regressions and the "
+                                          "debug workspace tests; desktop release steps did not run",
+                   needs="quick development mode", required=False)
         return gate.finish()
 
     for name, checks in (("audit", ()), ("deny", ("--locked", "check", "--hide-inclusion-graph", "licenses", "bans", "sources"))):
@@ -438,10 +617,15 @@ def verify(args):
         msrv = config["package"]["rust-version"] if package == "spark-cli" else config["rust-version"]
         version = msrv if msrv.count(".") == 2 else f"{msrv}.0"
 
+        msrv_target = TARGET / ("msrv-" + package.removeprefix("spark-"))
+
         def check_msrv():
-            run("rustup", "toolchain", "install", version, "--profile", "minimal", "--no-self-update")
+            run("rustup", "toolchain", "install", version, "--profile", "minimal", "--no-self-update",
+                timeout=NET_TIMEOUT * 5)
             run("cargo", f"+{version}", "check", "--locked", "-p", package, *features, *jobs,
-                env={**env, "CARGO_TARGET_DIR": str(TARGET / ("msrv-" + package.removeprefix("spark-")))})
+                env={**env, "CARGO_TARGET_DIR": str(msrv_target)}, timeout=BUILD_TIMEOUT)
+            # The MSRV target directories are 4+ GiB each; a green gate does not need to keep them.
+            shutil.rmtree(msrv_target, ignore_errors=True)
 
         gate.check(f"MSRV/{package}/{msrv}", check_msrv)
     built_cli = gate.check("locked release CLI", lambda: run(*cargo, "build", "--locked", "--release", "-p", "spark-cli", *jobs, env=env))
@@ -482,7 +666,8 @@ def verify(args):
                    lambda: run(sys.executable, "-B", TOOLS / "e2e/packages.py", spark,
                                shutil.which("git") or "git", work, cwd=work, env=isolated, timeout=150, capture=True),
                    needs=installed and gpu)
-        gate.check("required GPU renderer tests", lambda: test_gpu(cargo, args.jobs, env), needs=gpu)
+        gate.check("required GPU renderer tests", lambda: test_gpu(cargo, jobs[1], env), needs=gpu)
+        gate.check("measurement budgets", lambda: measurement_budgets(cargo, jobs[1], env))
         scene = check_templates(spark, work, isolated, gate, installed)
         check_examples(spark, work, isolated, gate, installed, gpu)
         game_ready = (scene / "game.toml").is_file()
@@ -495,7 +680,7 @@ def verify(args):
                    lambda: run(sys.executable, "-B", TOOLS / "e2e/mcp_parallel.py", spark.as_posix(),
                                cwd=work, env=isolated, timeout=180, capture=True),
                    needs=installed and gpu)
-    gate.check("release workspace tests", lambda: run(*cargo, "test", "--locked", "--release", "--workspace", *jobs, env=env))
+    gate.check("release workspace tests", lambda: release_workspace_tests(cargo, jobs[1], env))
     development_checks(gate, cargo, jobs, env)
     gate.check("checkout unchanged", lambda: clean(sha))
     return gate.finish()
@@ -507,8 +692,14 @@ def main():
     mode.add_argument("--quick", action="store_true")
     mode.add_argument("--matrix", action="store_true", help="print the GitHub Actions runner matrix")
     mode.add_argument("--install-tools", action="store_true", help="install the pinned Cargo dependency checkers")
-    parser.add_argument("--jobs", type=int, default=4)
+    mode.add_argument("--snapshot", action="store_true",
+                      help="export HEAD and run the full gate there: a shared working tree is not release evidence")
+    mode.add_argument("--bless-pack-golden", action="store_true",
+                      help="rewrite the packed-game golden from the release build (review the picture)")
+    parser.add_argument("--jobs", type=int, default=None, help="parallel cargo jobs (default: memory-aware)")
     args = parser.parse_args()
+    if args.jobs is None:
+        args.jobs = default_jobs()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.matrix:
@@ -517,6 +708,8 @@ def main():
     if args.install_tools:
         install_tools(args.jobs)
         return 0
+    if args.bless_pack_golden:
+        return bless_pack_golden()
     return verify(args)
 
 

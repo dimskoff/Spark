@@ -1,7 +1,7 @@
+use spark_core::physics::CharacterConfig;
 use spark_core::{
     Body, BodyKind, Game, Joint, JointKind, JointMotor, Material, MeshData, ObjectId, Quat, QueryOptions, Shape, Vec3, World, run_frame,
 };
-use spark_core::physics::CharacterConfig;
 use spark_physics::RapierBackend;
 
 struct Nothing;
@@ -363,11 +363,7 @@ fn ccd_stops_fast_bodies_and_widens_the_sweep_to_moving_walls() {
 fn character_at(world: &mut World, at: Vec3) -> ObjectId {
     let id = world.spawn_empty();
     world.scene[id].transform.position = at;
-    world.scene[id].body = Some(Body {
-        kind: BodyKind::Kinematic,
-        shape: Shape::Capsule { radius: 0.4, height: 1.8 },
-        ..Body::dynamic()
-    });
+    world.scene[id].body = Some(Body { kind: BodyKind::Kinematic, shape: Shape::Capsule { radius: 0.4, height: 1.8 }, ..Body::dynamic() });
     id
 }
 
@@ -407,7 +403,10 @@ fn a_character_climbs_a_step_a_ramp_and_snaps_to_the_ground() {
     let mut pos = Vec3::new(8.0, 0.9, 0.0);
     let mut ramp_end = None;
     for _ in 0..30 {
-        let m = world.physics.move_character_configured(ramp_hero, pos, Quat::IDENTITY, Vec3::new(0.15, 0.0, 0.0), 1.0 / 60.0, &options).unwrap();
+        let m = world
+            .physics
+            .move_character_configured(ramp_hero, pos, Quat::IDENTITY, Vec3::new(0.15, 0.0, 0.0), 1.0 / 60.0, &options)
+            .unwrap();
         pos += m.translation;
         ramp_end = Some(pos);
     }
@@ -443,10 +442,6 @@ fn a_character_climbs_a_step_a_ramp_and_snaps_to_the_ground() {
     // The 0.1 m drop happens on the one frame that leaves the ledge, so compare the heights it ended at.
     assert!(snap.grounded && (pos.y - 0.9).abs() < 0.05, "snap keeps it on the ground: end {pos:?} {snap:?}");
     assert!(!loose.grounded && (pos2.y - 1.0).abs() < 0.03, "without snap it stays above the ground: end {pos2:?} {loose:?}");
-}
-
-fn vec3_move(world: &World, id: ObjectId, at: Vec3, delta: Vec3, options: &CharacterConfig) -> spark_core::CharacterMove {
-    world.physics.move_character_configured(id, at, Quat::IDENTITY, delta, 1.0, options).unwrap()
 }
 
 #[test]
@@ -489,31 +484,63 @@ fn a_mirrored_mesh_collides_where_it_is_drawn() {
     assert!(down(-3.0).is_some() && down(3.0).is_none());
 }
 
-/// Measured, not asserted: `cargo test -p spark-physics --release -- --ignored --nocapture ten_thousand`.
+/// Every budget is this many times the value measured on the gate machine, so scheduler noise or a loaded
+/// machine cannot fail a run that has not actually regressed.
+const BUDGET_HEADROOM: f64 = 2.0;
+
+/// Complete scenarios to measure; the best (lowest) per phase is recorded, because a single pass on a machine
+/// that is also running a build can be more than twice as slow as a quiet one.
+const BUDGET_RUNS: usize = 3;
+
+/// Asserted measurement of 10k dynamic bodies: `cargo test -p spark-physics --release --test physics -- --ignored --nocapture ten_thousand_bodies`.
 #[test]
-#[ignore = "a measurement"]
+#[ignore = "release-only budget test: --release --ignored --nocapture ten_thousand_bodies"]
 fn ten_thousand_bodies() {
-    let mut world = setup();
-    let plane = world.add_mesh(MeshData::plane(200.0, 200.0));
-    let ground = world.spawn(plane, Material::default());
-    world.scene[ground].body = Some(Body::fixed());
-    let cube = world.add_mesh(MeshData::cube(0.5));
-    for i in 0..10_000u32 {
-        let id = world.spawn(cube, Material::default());
-        world.scene[id].transform.position = Vec3::new((i % 100) as f32 - 50.0, 0.3, (i / 100) as f32 - 50.0);
-        world.scene[id].body = Some(Body::dynamic());
+    if cfg!(debug_assertions) {
+        // A debug build is an order of magnitude slower, so it says nothing about these budgets. The release gate
+        // runs this test with --release; a debug run reports that it skipped instead of passing silently.
+        println!("skipped in a debug build: these budgets are release-mode numbers, run with --release");
+        return;
     }
-    let mut step = |label: &str, frames: u32| {
-        let start = std::time::Instant::now();
-        for _ in 0..frames {
-            run_frame(&mut Nothing, &mut world, 1.0 / 60.0);
+    // Each scenario spawns its own 10k cubes, so the phase timings describe the same cold world every run.
+    let labels = ["first frame", "settling", "resting", "asleep"];
+    let frames = [1u32, 60, 300, 120];
+    let mut best = [f64::INFINITY; 4];
+    for run in 0..BUDGET_RUNS {
+        let mut world = setup();
+        let plane = world.add_mesh(MeshData::plane(200.0, 200.0));
+        let ground = world.spawn(plane, Material::default());
+        world.scene[ground].body = Some(Body::fixed());
+        let cube = world.add_mesh(MeshData::cube(0.5));
+        for i in 0..10_000u32 {
+            let id = world.spawn(cube, Material::default());
+            world.scene[id].transform.position = Vec3::new((i % 100) as f32 - 50.0, 0.3, (i / 100) as f32 - 50.0);
+            world.scene[id].body = Some(Body::dynamic());
         }
-        println!("{label}: {:.2} ms per frame", start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames));
-    };
-    step("first frame", 1);
-    step("settling", 60);
-    step("resting", 300);
-    step("asleep", 120);
+        for (i, &count) in frames.iter().enumerate() {
+            let start = std::time::Instant::now();
+            for _ in 0..count {
+                run_frame(&mut Nothing, &mut world, 1.0 / 60.0);
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(count);
+            println!("run {run} {}: {ms:.2} ms per frame", labels[i]);
+            best[i] = best[i].min(ms);
+        }
+    }
+    // Measured on an AMD Ryzen 5 5500 (12 threads, Windows 11, Rust 1.99.1) in release on 2026-12-08, best of
+    // BUDGET_RUNS runs: first frame 23.90, settling 16.76, resting 4.97, asleep 4.69 ms per frame. Each budget is
+    // 2x the measured value (budget 47.79 / 33.52 / 9.95 / 9.38). Later sessions on the same box measured
+    // best-of-3 up to 34.74 / 20.42 / 6.06 / 5.60 (once at 100% CPU load), so the 2x is the noise band, not slack
+    // for a regression: a debug build is far slower and is not what these numbers describe.
+    for (i, measured) in [23.90, 16.76, 4.97, 4.69].into_iter().enumerate() {
+        let (label, ms) = (labels[i], best[i]);
+        let budget = measured * BUDGET_HEADROOM;
+        assert!(
+            ms <= budget,
+            "{label}: {ms:.2} ms per frame is over the {budget:.2} ms budget (2x the {measured:.2} ms measured on the gate machine)"
+        );
+    }
+    println!("best of {BUDGET_RUNS}: {best:?} ms per frame");
 }
 
 #[test]

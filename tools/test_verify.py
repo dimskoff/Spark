@@ -67,6 +67,64 @@ class VerifyTests(unittest.TestCase):
             self.assertNotIn(b"\r", data, "a CRLF checksum breaks sha256sum -c on the Linux publish job")
             self.assertTrue(data.endswith(b"\n"))
 
+    def test_scenario_tests_run_with_ci_so_a_missing_snapshot_fails(self):
+        # Without --ci, spark test writes a missing snapshot and exits 0: the first run blesses
+        # whatever the game happens to render. The gate must pass --ci.
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "game"
+            (project / "tests").mkdir(parents=True)
+            (project / "main.luau").touch()
+            (project / "tests" / "sequence.luau").touch()
+            calls = []
+            with patch.object(verify, "run", lambda *args, **kwargs: calls.append([str(a) for a in args])):
+                verify.test_project("spark", project, "sequence", Path(tmp), {})
+            self.assertEqual(calls[0][:2], ["spark", "test"])
+            self.assertIn("--ci", calls[0], "the gate must not let spark test write a snapshot")
+
+    def test_a_gpu_run_below_the_baseline_is_not_a_pass(self):
+        baseline = verify.gpu_minimum()
+        self.assertGreater(baseline, 1, "a baseline of one test cannot tell a skip from a pass")
+        with self.assertRaisesRegex(ValueError, "reached a GPU adapter"):
+            verify.gpu_reached(baseline - 1)
+        self.assertIn(str(baseline), verify.gpu_reached(baseline))
+
+    def test_workspace_tests_fail_when_every_gpu_test_skipped(self):
+        # The old step returned the prose "no renderer test found a GPU adapter" as a PASS.
+        with patch.object(verify, "run", lambda *args, **kwargs: "test result: ok. 63 passed"):
+            with self.assertRaisesRegex(ValueError, "GPU adapter"):
+                verify.workspace_tests(("cargo",), "2", {})
+
+    def test_measurement_budget_step_refuses_an_empty_ignored_run(self):
+        with patch.object(verify, "run", lambda *args, **kwargs: "test result: ok. 0 passed; 0 failed"):
+            with self.assertRaisesRegex(ValueError, "no measurement test ran"):
+                verify.measurement_budgets(("cargo",), "2", {})
+
+    def test_snapshot_marker_is_immutable_evidence_for_its_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / verify.SNAPSHOT
+            marker.write_text("a" * 40 + "\n", encoding="ascii")
+            with patch.object(verify, "ROOT", Path(tmp)):
+                self.assertEqual(verify.head_sha(), "a" * 40)
+                self.assertIn("immutable snapshot", verify.clean("a" * 40))
+                with self.assertRaisesRegex(ValueError, "does not name HEAD"):
+                    verify.clean("b" * 40)
+
+    def test_default_jobs_keeps_a_16_gib_machine_at_two(self):
+        # rust-lld died with os error 1455 at -j 4 on the 15.9 GiB gate machine.
+        with patch.object(verify, "total_memory", lambda: 16 * 1024**3):
+            self.assertEqual(verify.default_jobs(), 2)
+        with patch.object(verify, "total_memory", lambda: 32 * 1024**3):
+            self.assertEqual(verify.default_jobs(), 4)
+
+    def test_goldens_stay_strict_enough_to_see_an_object_vanish(self):
+        # 0.15 passed while 19,440 of 129,600 px (a 139x139 object) differed arbitrarily.
+        checks = verify.MATRIX["checks"]
+        self.assertLessEqual(checks["golden_max_bad"], 0.01, "a loose golden hides a missing object")
+        self.assertLessEqual(checks["golden_tolerance"], 0.01)
+        for target in verify.MATRIX["budgets"]["target"]:
+            self.assertIn("package", target)
+            self.assertIn("test", target)
+
     def test_unavailable_required_gpu_work_blocks_release(self):
         with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "DIST", Path(tmp)),
               contextlib.redirect_stdout(io.StringIO())):

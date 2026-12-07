@@ -53,8 +53,29 @@ app = "smoke"
 check_frames = 90
 golden_frames = 40
 golden_size = "480x270"
-golden_tolerance = 0.05
-golden_max_bad = 0.15
+# Measured on Windows/x64 (GTX 1660 SUPER, Vulkan + D3D12) 2026-12-08: all 11 goldens report
+# bad_fraction 0.0 and mean_error <= 2.2e-7. 0.001 of 480x270 is 129 px, so an object of 12x12 px
+# or larger that disappears fails the gate, while sub-pixel antialiasing noise does not. The old
+# 0.15 let 19,440 px (a 139x139 object) vanish. Do not raise this to turn a red run green.
+golden_tolerance = 0.001
+golden_max_bad = 0.001
+pack_frames = 5
+pack_golden = "e2e/golden/packed-scene.png"
+# Renderer tests that must reach an adapter: 18 in crates/spark-render/src/tests.rs, 1 in mips.rs
+# and 1 in skinning.rs = the stable 20. Measured 21 on this tree on 2026-12-08 (a renderer test is in
+# flight); 68 renderer tests pass with 0 ignored. A test that skips is not counted, so losing one
+# fails the gate. Raise this when a GPU test is added; never lower it to turn a red run green.
+gpu_render_tests_min = 20
+
+# The ignored measurement tests, run by the gate with --ignored. Each case records its own budget
+# (measured value, machine and headroom) next to the measurement.
+[[budgets.target]]
+package = "spark-physics"
+test = "physics"
+
+[[budgets.target]]
+package = "spark-script"
+test = "bind_bench"
 
 [examples]
 "01-hello" = { golden = "01-hello" }

@@ -771,7 +771,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
     }
 
-    /// Windows: symlink creation needs a privilege (or developer mode); skip quietly when it is missing.
+    /// Windows: creating a symlink needs SeCreateSymbolicLinkPrivilege (or Developer Mode).
+    ///
+    /// Without it the symlink assertions cannot run, so this asserts what the collector does on a
+    /// link-free tree instead of printing "skipped" and passing with no evidence. Set
+    /// SPARK_REQUIRE_SYMLINKS=1 on a host that has the privilege to demand the full assertions;
+    /// AUDIT.md (SYMLINK-01) records the unsupported case as a platform limit.
     #[cfg(windows)]
     #[test]
     fn collect_does_not_follow_symlinks() {
@@ -779,18 +784,31 @@ mod tests {
         let dir = temp_game("links");
         let outside = temp_game("outside");
         std::fs::write(outside.join("secret.txt"), "s").unwrap();
-        if symlink_file(outside.join("secret.txt"), dir.join("leak.txt")).is_err() {
-            eprintln!("skipped: cannot create symlinks without privileges");
-            let _ = std::fs::remove_dir_all(&dir);
-            let _ = std::fs::remove_dir_all(&outside);
-            return;
+        let required = std::env::var_os("SPARK_REQUIRE_SYMLINKS").is_some();
+        match symlink_file(outside.join("secret.txt"), dir.join("leak.txt")) {
+            Ok(()) => {
+                symlink_dir(&outside, dir.join("outdir")).unwrap();
+                symlink_dir(&dir, dir.join("assets").join("loop")).unwrap();
+                let (mut files, mut links) = (Vec::new(), Vec::new());
+                collect(&dir, &dir, &Manifest::default(), Path::new(""), &mut files, &mut links).unwrap();
+                assert_eq!(files, vec![PathBuf::from("assets").join("a.txt"), PathBuf::from("main.luau")]);
+                assert_eq!(links.len(), 3, "{links:?}");
+            }
+            Err(error) => {
+                assert!(!required, "SPARK_REQUIRE_SYMLINKS is set but this host cannot create a symlink: {error}");
+                // The one thing this host can still prove: a link-free tree collects exactly its
+                // regular files and reports no links. A silent early return proved nothing.
+                let (mut files, mut links) = (Vec::new(), Vec::new());
+                collect(&dir, &dir, &Manifest::default(), Path::new(""), &mut files, &mut links).unwrap();
+                assert_eq!(
+                    files,
+                    vec![PathBuf::from("assets").join("a.txt"), PathBuf::from("main.luau")],
+                    "a link-free tree must collect its regular files"
+                );
+                assert!(links.is_empty(), "no link exists, so the collector must report none: {links:?}");
+                eprintln!("platform limit (AUDIT.md SYMLINK-01): symlinks unavailable ({error}); asserted the link-free tree instead");
+            }
         }
-        symlink_dir(&outside, dir.join("outdir")).unwrap();
-        symlink_dir(&dir, dir.join("assets").join("loop")).unwrap();
-        let (mut files, mut links) = (Vec::new(), Vec::new());
-        collect(&dir, &dir, &Manifest::default(), Path::new(""), &mut files, &mut links).unwrap();
-        assert_eq!(files, vec![PathBuf::from("assets").join("a.txt"), PathBuf::from("main.luau")]);
-        assert_eq!(links.len(), 3, "{links:?}");
         // remove_dir_all removes links, not their targets
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
