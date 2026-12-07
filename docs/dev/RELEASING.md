@@ -10,7 +10,9 @@ prerequisite and is not the source of truth.
 3. Prepare the exact candidate commit in a clean checkout on each platform being accepted. Install Python 3.11+
    and Rustup. On Windows, install Git for Windows. On Linux, install the ALSA, udev, xkbcommon and D-Bus development
    libraries and use a running display server. CI uses Xvfb on Linux. A usable wgpu adapter is required.
-4. Install the pinned dependency checkers with `python tools/verify.py --install-tools` (`python3` on Unix if needed).
+4. Install the pinned dependency checkers and the pinned luau-lsp analyzer with
+   `python tools/verify.py --install-tools` (`python3` on Unix if needed). The analyzer is downloaded from its
+   GitHub release and checked against `tools/release-matrix.toml`; the gate runs `spark check --types` with it.
    Run the desktop gate:
 
 ```powershell

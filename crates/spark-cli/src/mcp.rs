@@ -46,8 +46,8 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_check",
-            "Compile every .luau file and run the game headless for N frames (0 = start() only). Returns {ok, profile, requested_frames, frames, errors:[{file,line,message}], notes}. Run after every edit.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0, "maximum": 3600 }, "types": { "type": "boolean", "description": "also type-check with luau-lsp when installed" } }),
+            "Compile every .luau file and run the game headless for N frames (0 = start() only). Returns {ok, profile, requested_frames, frames, types, errors:[{file,line,message}], notes}. Run after every edit.",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0, "maximum": 3600 }, "types": { "type": "boolean", "description": "also type-check with luau-lsp (fails if the analyzer is missing)" } }),
             &["path"],
         ),
         tool(

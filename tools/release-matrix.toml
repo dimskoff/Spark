@@ -21,6 +21,22 @@ archive = "spark-macos-arm64.tar.gz"
 cargo-audit = "0.23.0"
 cargo-deny = "0.22.3"
 
+# The analyzer behind `spark check --types`. Pinned so a clean gate and a clean game see the same diagnostics.
+[analysis_tools.luau-lsp]
+version = "1.70.1"
+
+[analysis_tools.luau-lsp.windows-x64]
+asset = "luau-lsp-win64.zip"
+sha256 = "64225b9738102a30de6ee09fb28e5a3827edc402ecf2a6364af570312468159f"
+
+[analysis_tools.luau-lsp.linux-x64]
+asset = "luau-lsp-linux-x86_64.zip"
+sha256 = "1a2ea1ae4f98f8946cefd970a4b54853e11ab4775e6932faa7f60cf920346567"
+
+[analysis_tools.luau-lsp.macos-arm64]
+asset = "luau-lsp-macos.zip"
+sha256 = "7d3936e8dec6dc77547abd061d2e950da392562a5f94858b880f23dba50d84cd"
+
 [templates]
 3d = "smoke"
 2d = "smoke"

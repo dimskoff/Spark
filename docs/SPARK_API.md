@@ -680,7 +680,7 @@ spark:particles({ rate = 0, life = 0.4, speed = { 2, 6 }, spread = math.pi, blen
   one number: `life` (s), `speed` (m/s), `spin` (rad/s) are picked per particle; `size` and `color` go from birth to death.
   `color = { 1, 0.5, 0 }` is one color; a fade is two colors, `{ "red", "#ff000000" }`.
 - `direction` (object space, up) and `spread` (half angle, radians), `shape` (a radius or a box size), `gravity`, `drag`,
-  `texture` + `grid = { columns, rows }` (cells play over the life), `blend` = `alpha` / `additive`, `local = true` (move with the
+  `texture` + `grid = { columns, rows }` (cells play over the life), `blend` = `alpha` / `additive`, `["local"] = true` (move with the
   object), `max` 1000 (20000 at most), `duration` (s)
 - `p.emitting`, `p.rate`, `p.count`, `p:burst(n)`, `p:remove()`. When the object is destroyed its particles finish.
 - Simulated on the CPU, the same in every run; not part of saved scenes (set them up in an object script).
@@ -1219,7 +1219,7 @@ spark check path/to/game [--frames N] [--json] [--types]
 Prints `file:line: message` per error and exits with code 1 (0 = ok). `--json` prints one line:
 
 ```json
-{"ok":false,"errors":[{"file":"src/player.luau","line":12,"message":"attempt to index nil with 'x'"}],"profile":"frames","requested_frames":60,"frames":4,"objects":17,"files":5,"notes":[]}
+{"ok":false,"errors":[{"file":"src/player.luau","line":12,"message":"attempt to index nil with 'x'"}],"profile":"frames","requested_frames":60,"frames":4,"objects":17,"files":5,"types":null,"notes":[]}
 ```
 
 `profile` says how far the check got: `static` (a static check failed, the game never started), `startup`
@@ -1228,9 +1228,17 @@ for and `frames` the number that ran. A zero-frame check (`--frames 0`) proves s
 `fixed_update`, `render`, timers and input-driven code are not exercised, and the report says
 `profile: "startup"` with a note.
 
-`--types` also runs luau-lsp (if it is on PATH) with `docs/spark.d.luau` and reports its type errors the same way:
-unknown globals, misspelled fields, wrong argument types. Without luau-lsp it is an error: nothing was
-type-checked, so a green check never hides a missing analyzer.
+`--types` also runs luau-lsp with `docs/spark.d.luau` and reports its type errors the same way: unknown globals,
+misspelled fields, wrong argument types, a `string` passed where a `Key` is expected. Its report names what ran:
+
+```json
+{"types":{"requested":true,"ran":true,"tool":"luau-lsp","version":"1.70.1","files":5}}
+```
+
+Without `--types` the field is `null`. Without luau-lsp it is an error, not a note: nothing was type-checked,
+so a green check never hides a missing analyzer. The release gate downloads the pinned luau-lsp (version and
+checksum in `tools/release-matrix.toml`) with `python tools/verify.py --install-tools`, so a clean checkout and a
+clean game receive the same diagnostics. `spark doctor` reports the analyzer on PATH.
 
 `line` is `null` when the error has no location (e.g. a `game.toml` mistake). Input is empty during the check:
 code behind `input.pressed(...)` only runs in a real session (`spark . --headless` with a script that drives it, or a window).

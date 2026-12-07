@@ -617,7 +617,7 @@ type ParticleSpec = {
     rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?,
     shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?,
     spin: (number | { number })?, blend: ("alpha" | "additive")?, texture: (Texture | string)?, grid: { number }?,
-    local: boolean?, max: number?, duration: number?,
+    ["local"]: boolean?, max: number?, duration: number?,
 }
 declare extern type Particles with
     emitting: boolean

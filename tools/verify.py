@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -345,9 +346,42 @@ def test_gpu(cargo, jobs, env):
     return f"{count} renderer tests initialized a GPU"
 
 
+def analysis_tool():
+    """The pinned `luau-lsp` for this platform, downloaded once into target/tools."""
+    spec = MATRIX["analysis_tools"]["luau-lsp"]
+    name, _ = local_platform()
+    entry = spec[name]
+    version = spec["version"]
+    dest = TARGET / "tools" / f"luau-lsp-{version}"
+    dest.mkdir(parents=True, exist_ok=True)
+    exe = dest / ("luau-lsp.exe" if WINDOWS else "luau-lsp")
+    if not exe.is_file():
+        archive = dest / entry["asset"]
+        if not archive.is_file():
+            url = f"https://github.com/JohnnyMorganz/luau-lsp/releases/download/{version}/{entry['asset']}"
+            urllib.request.urlretrieve(url, archive)
+        digest = checksum(archive)
+        if digest != entry["sha256"]:
+            archive.unlink()
+            raise ValueError(f"luau-lsp {version} checksum is {digest}, expected {entry['sha256']}")
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(dest)
+        found = [path for path in dest.rglob(exe.name) if path.is_file()]
+        if not found:
+            raise ValueError(f"{entry['asset']} has no {exe.name}")
+        exe = found[0]
+        if not WINDOWS:
+            exe.chmod(0o755)
+    got = run(exe, "--version", capture=True).strip()
+    if got != version:
+        raise ValueError(f"luau-lsp is {got}, expected {version}")
+    return exe
+
+
 def install_tools(jobs):
     for name, version in MATRIX["dependency_tools"].items():
         run("cargo", f"+{PIN}", "install", "--locked", name, "--version", version, "-j", jobs)
+    print(f"luau-lsp {MATRIX['analysis_tools']['luau-lsp']['version']}: {analysis_tool()}", flush=True)
 
 
 def development_checks(gate, cargo, jobs, env):
@@ -412,6 +446,19 @@ def verify(args):
         installed = gate.check("install release archive", lambda: install_archive(archive, install, work, isolated),
                                needs=packaged and isolated_ok)
         gate.check("installed CLI launch", lambda: run(spark, "--version", cwd=work, env=isolated, timeout=30), needs=installed)
+        analyzer = {}
+
+        def pinned_analyzer():
+            analyzer["path"] = analysis_tool()
+            return str(analyzer["path"])
+
+        analyzer_ok = gate.check("pinned type analyzer", pinned_analyzer, needs=installed)
+        gate.check(
+            "type checking end to end",
+            lambda: run(sys.executable, "-B", TOOLS / "e2e/typecheck.py", spark, work, analyzer["path"],
+                        cwd=work, env=isolated, timeout=180, capture=True),
+            needs=analyzer_ok,
+        )
         gate.check("preview self-update refusal", lambda: check_preview_update(spark, work, isolated, archive), needs=installed)
         gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, isolated, gate), needs=installed)
         gate.check("locked package checkout and recovery",

@@ -50,6 +50,16 @@ impl Phase {
     }
 }
 
+/// What `--types` did. `ran` is false when the analyzer or the definitions were missing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Types {
+    pub requested: bool,
+    pub ran: bool,
+    pub version: Option<String>,
+    /// `.luau` files the analyzer read.
+    pub files: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub errors: Vec<Problem>,
@@ -62,7 +72,9 @@ pub struct Report {
     pub objects: usize,
     /// `.luau` files compiled.
     pub files: usize,
-    /// Things that did not fail the check but the reader should know (e.g. `--types` without luau-lsp).
+    /// Set when `--types` was asked for; says which analyzer ran (or why none did).
+    pub types: Option<Types>,
+    /// Things that did not fail the check but the reader should know.
     pub notes: Vec<String>,
 }
 
@@ -98,8 +110,18 @@ impl Report {
             })
             .collect();
         let notes: Vec<String> = self.notes.iter().map(|n| json_str(n)).collect();
+        let types = match &self.types {
+            None => "null".to_string(),
+            Some(t) => format!(
+                "{{\"requested\":{},\"ran\":{},\"tool\":\"luau-lsp\",\"version\":{},\"files\":{}}}",
+                t.requested,
+                t.ran,
+                t.version.as_ref().map(|v| json_str(v)).unwrap_or_else(|| "null".into()),
+                t.files
+            ),
+        };
         format!(
-            "{{\"ok\":{},\"errors\":[{}],\"profile\":\"{}\",\"requested_frames\":{},\"frames\":{},\"objects\":{},\"files\":{},\"notes\":[{}]}}",
+            "{{\"ok\":{},\"errors\":[{}],\"profile\":\"{}\",\"requested_frames\":{},\"frames\":{},\"objects\":{},\"files\":{},\"types\":{},\"notes\":[{}]}}",
             self.ok(),
             errors.join(","),
             self.phase.as_str(),
@@ -107,6 +129,7 @@ impl Report {
             self.frames,
             self.objects,
             self.files,
+            types,
             notes.join(",")
         )
     }
@@ -202,6 +225,14 @@ pub fn run(args: &[String]) -> i32 {
         }
         for n in &report.notes {
             eprintln!("spark check: note: {n}");
+        }
+        if let Some(t) = &report.types {
+            if t.ran {
+                let version = t.version.as_deref().unwrap_or("unknown version");
+                eprintln!("spark check: types checked by luau-lsp {version} ({} files)", t.files);
+            } else {
+                eprintln!("spark check: types were not checked (luau-lsp did not run)");
+            }
         }
         let profile = report.phase.as_str();
         if report.ok() {
@@ -507,6 +538,7 @@ fn check_scene(dir: &Path, rel: &Path, name: &str, report: &mut Report) -> Resul
 /// `--types`: type-checks the game with luau-lsp against `docs/spark.d.luau` (wrong API names, arguments and
 /// field types that only fail at runtime otherwise). Asked for explicitly, so a check that could not run is an error.
 fn check_types(path: &Path, report: &mut Report) {
+    report.types = Some(Types { requested: true, version: analyzer_version(), ..Types::default() });
     let dir = if path.is_dir() { path.to_path_buf() } else { path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")) };
     let defs = dir.join("docs/spark.d.luau");
     if !defs.is_file() {
@@ -516,9 +548,10 @@ fn check_types(path: &Path, report: &mut Report) {
     let mut files = Vec::new();
     luau_files(&dir, &dir, &mut files);
     let files: Vec<String> = files.iter().map(|f| f.to_string_lossy().replace('\\', "/")).collect();
+    // `standard` is Spark's platform: no Roblox DataModel globals and no missing-definitions warning.
     let output = std::process::Command::new("luau-lsp")
         .current_dir(&dir)
-        .args(["analyze", "--definitions=@spark=docs/spark.d.luau", "--formatter=gnu"])
+        .args(["analyze", "--platform=standard", "--definitions=@spark=docs/spark.d.luau", "--formatter=gnu"])
         .args(&files)
         .output();
     let output = match output {
@@ -533,6 +566,10 @@ fn check_types(path: &Path, report: &mut Report) {
             return;
         }
     };
+    if let Some(t) = report.types.as_mut() {
+        t.ran = true;
+        t.files = files.len();
+    }
     let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     let mut found = parse_lsp_output(&text);
     if found.is_empty() && !output.status.success() {
@@ -541,6 +578,17 @@ fn check_types(path: &Path, report: &mut Report) {
         report.errors.push(problem("luau-lsp", None, &message));
     }
     report.errors.append(&mut found);
+}
+
+/// The analyzer's own version, so a report says which tool produced it.
+fn analyzer_version() -> Option<String> {
+    let out = std::process::Command::new("luau-lsp").arg("--version").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(line.strip_prefix("luau-lsp ").unwrap_or(line).to_string())
 }
 
 /// Errors from `luau-lsp analyze` output: `file.luau:12.5-12.9: TypeError: message` (gnu), `file.luau:12:5: error: message`
@@ -683,6 +731,8 @@ mod tests {
         let r = check(&dir, 10);
         assert!(r.ok(), "{:?}", r.errors);
         assert_eq!((r.frames, r.objects, r.files), (10, 1, 2));
+        assert!(r.types.is_none(), "types are only reported when --types was asked for");
+        assert!(r.to_json().contains("\"types\":null"), "{}", r.to_json());
         assert!(
             r.to_json()
                 .starts_with("{\"ok\":true,\"errors\":[],\"profile\":\"frames\",\"requested_frames\":10,\"frames\":10,\"objects\":1"),
@@ -758,6 +808,17 @@ mod tests {
         assert!(!r.ok(), "one frame must reach the broken input");
         assert_eq!((r.phase, r.frames), (Phase::Frames, 1), "{:?}", r.errors);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn type_analysis_is_named_in_json() {
+        let r =
+            Report { types: Some(Types { requested: true, ran: true, version: Some("1.70.1".into()), files: 3 }), ..Default::default() };
+        assert!(
+            r.to_json().contains("\"types\":{\"requested\":true,\"ran\":true,\"tool\":\"luau-lsp\",\"version\":\"1.70.1\",\"files\":3}"),
+            "{}",
+            r.to_json()
+        );
     }
 
     #[test]
@@ -840,12 +901,17 @@ mod tests {
         let mut r = check(&dir, 3);
         check_types(&dir, &mut r);
         assert!(!r.ok() && r.errors[0].message.contains("spark docs"), "{:?}", r.errors);
+        let types = r.types.as_ref().expect("--types always reports what it did");
+        assert!(types.requested && !types.ran, "{types:?}");
         std::fs::create_dir_all(dir.join("docs")).unwrap();
         std::fs::write(dir.join("docs/spark.d.luau"), "").unwrap();
         let mut r = check(&dir, 3);
         check_types(&dir, &mut r);
         let installed = std::process::Command::new("luau-lsp").arg("--version").output().is_ok();
         assert_eq!(r.ok(), installed, "{:?}", r.errors);
+        let types = r.types.as_ref().expect("--types always reports what it did");
+        assert_eq!(types.ran, installed, "{types:?}");
+        assert!(types.requested);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

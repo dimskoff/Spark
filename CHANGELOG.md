@@ -17,6 +17,9 @@ read the entries below for your old version and the new one, fix the code, then 
 ### Correctness
 - `spark check` and `spark inspect` report the validation profile and both requested and executed frames.
   `--frames 0` is a startup-only check and says so instead of looking like a completed run.
+- `spark check --types` reports the analyzer and version that ran, and the shipped `docs/spark.d.luau` now
+  loads in luau-lsp (the reserved `local` key is quoted). The release gate downloads a pinned luau-lsp with
+  a checked checksum, so type diagnostics are reproducible from a clean checkout.
 - Package recovery can run on its own (`spark install --recover`), even when the source is offline. Builds refuse
   unfinished package transactions or declared packages that do not match `spark.lock`. New projects preserve exact
   package and lock bytes in Git checkouts.
