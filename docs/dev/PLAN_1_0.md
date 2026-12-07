@@ -92,24 +92,33 @@ Ordered by leverage. A worker takes the first item whose state is `ready`.
 | Q4 | W2-REPLAY | Replay file format and `--replay` on check/inspect/screenshot | ready | eng-ai-mcp |
 | Q5 | W2-DIFF | Structured run/scene diff | ready | eng-ai-mcp |
 | Q6 | W2-MAP | Semantic scene map JSON | ready | eng-ai-mcp |
-| Q7 | W3-PROFILE | Per-system CPU frame report with JSON export | ready | eng-render |
+| Q7 | W3-PROFILE | Per-system CPU frame report with JSON export | done | eng-render |
 | Q8 | W4-PASS | Declarative pass graph | ready | eng-render |
-| Q9 | W4-BATCH | Instancing and batching past the 64-object window | ready | eng-render |
-| Q10 | W5-PHYS | Joints, ragdoll, character controller, CCD | ready | eng-systems |
-| Q11 | W6-PROFILER | Editor profile panel fed by the same frame report | ready | editor-lead |
+| Q9 | W4-BATCH | Instancing and batching past the 64-object window | done | eng-render |
+| Q10 | W5-PHYS | Joints, ragdoll, character controller, CCD | running | eng-systems |
+| Q11 | W6-PROFILER | Editor profile panel fed by the same frame report | running | editor-lead |
 | Q12 | W7-BENCH | Record baseline frame/load/memory numbers | running | qa-agent |
-| Q13 | W3-CLOCK | One clock: real / simulation / fixed time, honest frame accounting (RT-01, RT-02, RT-11, RT-18) | ready | eng-systems |
+| Q13 | W3-CLOCK | One clock: real / simulation / fixed time, honest frame accounting (RT-01, RT-02, RT-11, RT-18) | running | eng-systems |
 | Q14 | W5-PHYS | World-space axes, 2D `on_collision`, named joint limits (SYS-01, SYS-02, SYS-03) | done | eng-systems |
 | Q15 | W5-SCENE | Reject non-instance `[node.overrides]` instead of silently dropping them (SYS-05) | done | eng-systems |
-| Q16 | W5-PHYS | Layer budget lives in core and rejects a 33rd name from every path (SYS-04, SYS-10) | running | eng-systems |
-| Q17 | W3-EXIT | One shutdown path for window close, errors, headless runs (RT-09, RT-10, RT-20) | ready | eng-systems |
+| Q16 | W5-PHYS | Layer budget lives in core and rejects a 33rd name from every path (SYS-04, SYS-10) | done | eng-systems |
+| Q17 | W3-EXIT | One shutdown path for window close, errors, headless runs (RT-09, RT-10, RT-20) | running | eng-systems |
 | Q18 | W5-SCENE | Environment survives staging and additive loads; `on_destroy` errors surface (SYS-06, SYS-07) | ready | eng-systems |
-| Q19 | W4-BATCH | Instance buffer: one draw per batch, 5000 objects under 100 calls (RD-01, RD-05) | running | eng-render |
-| Q20 | W4-LIGHT | Lights in a storage buffer with an honest `lights_dropped` (RD-03, RD-04) | running | eng-render |
-| Q21 | W2-DOCS | Split the API reference into routed pages (DOC-09, DOC-10, DOC-13, DOC-20) | running | eng-ai-mcp |
-| Q22 | W2-TOOLS | `spark logs`, `spark schema`, `spark state-diff` + MCP (W2) | running | eng-ai-mcp |
-| Q23 | W3-PROFILE | Per-system CPU frame report with JSON export | running | eng-render |
+| Q19 | W4-BATCH | Instance buffer: one draw per batch, 5000 objects under 100 calls (RD-01, RD-05) | done | eng-render |
+| Q20 | W4-LIGHT | Lights in a storage buffer with an honest `lights_dropped` (RD-03, RD-04) | done | eng-render |
+| Q21 | W2-DOCS | Split the API reference into routed pages (DOC-09, DOC-10, DOC-13, DOC-20) | done | eng-ai-mcp |
+| Q22 | W2-TOOLS | `spark logs`, `spark schema`, `spark state-diff` + MCP (W2) | done | eng-ai-mcp |
+| Q23 | W3-PROFILE | Per-system CPU frame report with JSON export | done | eng-render |
 | Q24 | W7-AGENT | AI playtest of the 20-task benchmark on the current binary | running | qa-agent |
+| Q25 | W4-PBR | Metallic-roughness BRDF and IBL from the scene sky (RD-10) | running | eng-render |
+| Q26 | W4-POST | GTAO, bloom, velocity-TAA, ACES tone mapping as ordered passes (RD-20..RD-23) | running | eng-render |
+| Q27 | W2-MAP | Semantic scene map JSON + MCP `spark_map` (Q6) | running | eng-ai-mcp |
+| Q28 | W1-REPO | One owner per proof; dead tools removed; CI triggers cleaned (Q1) | running | eng-docs-clean |
+| Q29 | W4-CULL | Hi-Z occlusion culling and a depth prepass (RD-06) | ready | eng-render |
+| Q30 | W4-DEBUG | Debug views: overdraw, normals, light complexity, culling (W4-DEBUG) | ready | eng-render |
+| Q31 | W4-TEX | BC5/BC7 compressed textures through the importer (RD-29) | ready | eng-render |
+| Q32 | W4-PASS | Declarative pass graph that orders everything above (Q8) | ready | eng-render |
+| Q33 | W5-SCENE | `SYS-06` additive load skips the ignored environment; `on_destroy` failures surface (Q18) | ready | eng-systems |
 
 ## Build queue
 
