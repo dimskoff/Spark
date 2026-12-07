@@ -20,3 +20,5 @@ Thumbs.db
 .claude/worktrees/
 .codex/
 .opencode/
+__pycache__/
+*.pyc

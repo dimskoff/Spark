@@ -386,10 +386,25 @@ def install_tools(jobs):
     print(f"luau-lsp {MATRIX['analysis_tools']['luau-lsp']['version']}: {analysis_tool()}", flush=True)
 
 
+def workspace_tests(cargo, jobs, env):
+    """Run the debug tests and report how many renderer tests actually reached a GPU.
+
+    A silent skip is not a pass: the count is recorded so `verify-quick.json` says whether the
+    graphics path was exercised at all, instead of leaving a green result indistinguishable from
+    one where every GPU test skipped.
+    """
+    output = run(*cargo, "test", "--locked", "--workspace", *jobs, "--", "--show-output",
+                 env=env, capture=True)
+    count = output.count("Spark GPU test initialized")
+    if not count:
+        return "no renderer test found a GPU adapter (expected on a machine without a GPU)"
+    return f"{count} renderer tests initialized a GPU"
+
+
 def development_checks(gate, cargo, jobs, env):
     gate.check("format", lambda: run(*cargo, "fmt", "--all", "--check", env=env))
     gate.check("Clippy", lambda: run(*cargo, "clippy", "--locked", "--workspace", "--all-targets", *jobs, "--", "-D", "warnings", env=env))
-    gate.check("debug workspace tests", lambda: run(*cargo, "test", "--locked", "--workspace", *jobs, env=env))
+    gate.check("debug workspace tests", lambda: workspace_tests(cargo, jobs, env))
 
 
 def verify(args):

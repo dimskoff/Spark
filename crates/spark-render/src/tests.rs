@@ -9,8 +9,18 @@ use spark_core::glam::Quat;
 use spark_core::*;
 use spark_core::{Material, MeshData};
 
+thread_local! {
+    /// Set by [`gpu_guard`] for the lifetime of a GPU test, so [`gpu_renderer`] can prove the
+    /// process-wide lock is held. Creating a second device without it deadlocked the Windows driver.
+    static GPU_LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Allow GPU-less development, and make every skipped GPU test a failure in the desktop gate.
 pub(crate) fn gpu_renderer(width: u32, height: u32) -> Option<Renderer> {
+    debug_assert!(
+        GPU_LOCKED.with(|f| f.get()),
+        "gpu_renderer called without gpu_guard(); holding the guard keeps the process-wide GPU lock and arms the watchdog"
+    );
     match Renderer::new_headless(width, height) {
         Ok(renderer) => {
             eprintln!("Spark GPU test initialized");
@@ -41,6 +51,7 @@ pub(crate) struct GpuGuard {
 
 impl Drop for GpuGuard {
     fn drop(&mut self) {
+        GPU_LOCKED.with(|f| f.set(false));
         let _ = self.done.send(());
     }
 }
@@ -48,6 +59,7 @@ impl Drop for GpuGuard {
 pub(crate) fn gpu_guard() -> GpuGuard {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    GPU_LOCKED.with(|f| f.set(true));
     let name = std::thread::current().name().unwrap_or("?").to_string();
     let (done, rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
@@ -448,6 +460,7 @@ fn reloads_keep_unchanged_textures_on_the_gpu() {
 /// A freed texture is replaced on the GPU (also where a material map or a shader is bound to it); the file can be loaded again.
 #[test]
 fn freed_textures_leave_the_gpu() {
+    let _gpu = gpu_guard();
     let Some(mut r) = gpu_renderer(64, 64) else { return };
     let dir = std::env::temp_dir().join(format!("spark-render-free-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
