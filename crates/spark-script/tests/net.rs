@@ -76,7 +76,15 @@ fn until(a: &mut Run, b: &mut Run, mut done: impl FnMut(&Run, &Run) -> bool) {
     }
 }
 
-/// A free port on 127.0.0.1 (taken and given back; nothing else on this machine grabs it in the next milliseconds).
+/// Ports are process-wide: a test that opens one holds this for its whole run, so a port taken by another
+/// test's client cannot collide with the host that is about to bind it.
+static NET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn net_lock() -> std::sync::MutexGuard<'static, ()> {
+    NET.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A free port on 127.0.0.1. Tests hold [`net_lock`] while they use it.
 fn free_port() -> u16 {
     std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
@@ -109,6 +117,7 @@ fails("e_channel", function() net.send("all", "x", 1, {{ channel = "reliabel" }}
 
 #[test]
 fn a_host_and_a_client_exchange_messages() {
+    let _net = net_lock();
     let port = free_port();
     let mut host = Run::new("Net Test", &host_src(port));
     for e in ["e_fn", "e_twice", "e_key", "e_name", "e_member", "e_to", "e_channel"] {
@@ -136,6 +145,7 @@ function update() if input.pressed("q") then net.close() end end
 
 #[test]
 fn another_game_is_refused() {
+    let _net = net_lock();
     let port = free_port();
     let mut host = Run::new("Game A", &host_src(port));
     let mut other = Run::new(
@@ -171,6 +181,7 @@ fn x_of(run: &Run, name: &str) -> Option<f32> {
 /// its synced field, is kinematic there, and goes away when the host destroys it.
 #[test]
 fn replicated_objects_follow_the_host() {
+    let _net = net_lock();
     let port = free_port();
     let host_src = format!(
         r#"
@@ -224,6 +235,7 @@ end
 
 #[test]
 fn closing_and_rehosting_clears_the_previous_replication_session() {
+    let _net = net_lock();
     let port = free_port();
     let _host = Run::new(
         "Net Test",
@@ -245,6 +257,7 @@ assert(net.replicated(obj))
 
 #[test]
 fn closing_and_rejoining_removes_old_client_replicas() {
+    let _net = net_lock();
     let port = free_port();
     let mut host = Run::new(
         "Net Test",
@@ -306,6 +319,7 @@ end
 
 #[test]
 fn owner_is_visible_to_other_clients_and_returns_to_host_on_leave() {
+    let _net = net_lock();
     let port = free_port();
     let mut host = Run::new(
         "Net Test",
@@ -368,6 +382,7 @@ end
 /// A field bigger than one send's credit must not permanently block later objects.
 #[test]
 fn large_sync_field_does_not_starve_other_objects() {
+    let _net = net_lock();
     let port = free_port();
     let mut host = Run::new(
         "Net Test",
@@ -399,6 +414,7 @@ end
 /// and the client sees all of them move.
 #[test]
 fn a_hundred_moving_objects_fit_the_bandwidth_budget() {
+    let _net = net_lock();
     let port = free_port();
     let host_src = format!(
         r#"
@@ -532,6 +548,7 @@ fn y_of(run: &Run, name: &str) -> f32 {
 /// corrected on the client; RPCs run `rpc_` methods of object scripts on the other side, other methods cannot be called.
 #[test]
 fn owners_move_their_objects_and_rpcs_call_scripts() {
+    let _net = net_lock();
     let port = free_port();
     let door = "local Door = {}\n\
                 function Door:rpc_open(peer, n) spawn(Mesh.cube(), 'red', { name = 'opened_by_' .. peer .. '_' .. n }) end\n\
@@ -594,6 +611,7 @@ end
 /// net.relevance: an object far from a player's own object gets no states there; when it comes near, it is sent.
 #[test]
 fn far_objects_get_no_states_until_they_come_near() {
+    let _net = net_lock();
     let port = free_port();
     let host_src = format!(
         r#"
