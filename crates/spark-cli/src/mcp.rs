@@ -484,6 +484,9 @@ fn structured_content(text: &str) -> Option<Value> {
 /// When the tool's answer is a JSON object it is also returned as `structuredContent`, so a client
 /// can read fields without parsing the text blob and a model can rely on the shape.
 fn tool_response(id: &Value, name: &str, args: &Value) -> Value {
+    // Two tools that write inside one game (`test` + `screenshot`, `build` + `golden`) must not overlap: the
+    // server answers calls on worker threads, so a model will issue them together. Read-only tools skip this.
+    let _held = crate::mcp_lock::hold(name, args);
     match call(name, args) {
         Ok(o) => {
             let mut content = vec![json!({ "type": "text", "text": o.text })];

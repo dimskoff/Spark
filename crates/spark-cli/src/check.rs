@@ -60,11 +60,41 @@ pub struct Types {
     pub files: usize,
 }
 
+/// Why the run stopped. Only `Limit` means the whole check ran.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Ended {
+    /// Static validation failed, so the game never started.
+    #[default]
+    Static,
+    /// The game started but no frame ran (0 requested, or startup failed).
+    Startup,
+    /// The game called `quit()` before the requested frames.
+    Quit,
+    /// A frame failed.
+    Error,
+    /// Every requested frame ran.
+    Limit,
+}
+
+impl Ended {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Ended::Static => "static",
+            Ended::Startup => "startup",
+            Ended::Quit => "quit",
+            Ended::Error => "error",
+            Ended::Limit => "limit",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub errors: Vec<Problem>,
     /// How far validation got.
     pub phase: Phase,
+    /// Why the run stopped: static validation, startup, `quit()`, a failing frame, or the requested limit.
+    pub ended: Ended,
     /// Frames the caller asked for.
     pub requested_frames: u32,
     /// Frames that ran.
@@ -123,10 +153,11 @@ impl Report {
             ),
         };
         format!(
-            "{{\"ok\":{},\"errors\":[{}],\"profile\":\"{}\",\"requested_frames\":{},\"frames\":{},\"objects\":{},\"files\":{},\"types\":{},\"notes\":[{}],\"seed\":{}}}",
+            "{{\"ok\":{},\"errors\":[{}],\"profile\":\"{}\",\"ended\":\"{}\",\"requested_frames\":{},\"frames\":{},\"objects\":{},\"files\":{},\"types\":{},\"notes\":[{}],\"seed\":{}}}",
             self.ok(),
             errors.join(","),
             self.phase.as_str(),
+            self.ended.as_str(),
             self.requested_frames,
             self.frames,
             self.objects,
@@ -238,14 +269,15 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
         let profile = report.phase.as_str();
+        let ended = report.ended.as_str();
         if report.ok() {
             println!(
-                "spark check: ok ({} files, {}/{} frames, {} objects, profile {profile})",
+                "spark check: ok ({} files, {}/{} frames, {} objects, profile {profile}, ended {ended})",
                 report.files, report.frames, report.requested_frames, report.objects
             );
         } else {
             eprintln!(
-                "spark check: {} error(s) after {}/{} frames (profile {profile})",
+                "spark check: {} error(s) after {}/{} frames (profile {profile}, ended {ended})",
                 report.errors.len(),
                 report.frames,
                 report.requested_frames
@@ -370,6 +402,22 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
         && let Err(e) = package_access.verify()
     {
         package_error(&mut report, "game.toml".into(), e);
+    }
+    // Why the run stopped. `Limit` is the only answer that means every requested frame was exercised.
+    report.ended = if game.error().is_some() || !report.errors.is_empty() {
+        Ended::Error
+    } else if world.quit_requested() {
+        Ended::Quit
+    } else if frames > 0 && report.frames >= frames {
+        Ended::Limit
+    } else {
+        Ended::Startup
+    };
+    if report.ended == Ended::Quit {
+        report.notes.push(format!(
+            "the game called quit() after {}/{} frames: update and render were not exercised past that point",
+            report.frames, frames
+        ));
     }
     report
 }
@@ -707,6 +755,20 @@ mod tests {
             std::fs::write(p, text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn check_reports_why_the_run_stopped() {
+        let dir = game(&[("main.luau", "local n = 0\nfunction update(dt)\n  n = n + 1\n  if n == 3 then quit() end\nend\n")]);
+        let r = check(&dir, 30);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert_eq!((r.ended, r.frames), (Ended::Quit, 3), "{}", r.to_json());
+        assert!(r.to_json().contains("\"ended\":\"quit\""), "{}", r.to_json());
+        assert!(r.notes.iter().any(|n| n.contains("quit()")), "{:?}", r.notes);
+        assert_eq!(check(&dir, 0).ended, Ended::Startup, "a startup-only check ran no frame");
+
+        let full = game(&[("main.luau", "function update(dt) end\n")]);
+        assert_eq!(check(&full, 5).ended, Ended::Limit);
     }
 
     #[test]

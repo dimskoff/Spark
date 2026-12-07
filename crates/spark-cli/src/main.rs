@@ -26,6 +26,7 @@ mod editor;
 mod icon;
 mod import_cmd;
 mod mcp;
+mod mcp_lock;
 mod mcp_scene;
 mod migrate;
 mod names_check;
