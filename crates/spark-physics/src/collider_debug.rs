@@ -74,7 +74,7 @@ mod tests {
         w.scene[floor].body = Some(Body::fixed());
 
         let mut backend = RapierBackend::new();
-        backend.sync_bodies(&mut w, false);
+        backend.sync_bodies(&mut w, false).unwrap();
         let mut debug = ColliderDebug::default();
         let mut expected = Vec::new();
         debug.0.render_colliders(&mut Lines(|line| expected.push(line)), &backend.world.bodies, &backend.world.colliders);

@@ -179,6 +179,7 @@ pub(crate) fn place_body(w: &mut spark_core::World, id: ObjectId, body: Option<B
             return Err(rt(format!("{what}: remove the 2D body before adding a 3D body")));
         }
         spark_core::physics::check_new_layer(w, &b.layer).map_err(|e| rt(format!("{what}: {e}")))?;
+        w.physics.claim_layers(&[&b.layer]);
     }
     w.scene[id].body = body;
     Ok(())
@@ -272,6 +273,8 @@ impl UserData for PhysicsRef {
         m.add_function("layers_collide", |lua, (a, b, on): (String, String, Option<bool>)| {
             with(lua, |w| {
                 if let Some(on) = on {
+                    w.physics.check_new_layers(&[&a, &b]).map_err(|e| rt(format!("physics.layers_collide: {e}")))?;
+                    w.physics.claim_layers(&[&a, &b]);
                     w.physics.set_layers_collide(&a, &b, on);
                 }
                 Ok(w.physics.layers_collide(&a, &b))
@@ -284,7 +287,7 @@ impl UserData for PhysicsRef {
                 check_layers(w, &opts, "raycast_all")?;
                 let o = to_point(w, &origin, "raycast_all origin")?;
                 let d = to_vec3(&dir, "raycast_all direction")?;
-                spark_core::physics::sync(w);
+                spark_core::physics::sync(w).map_err(|e| rt(format!("physics: {e}")))?;
                 Ok(w.physics.raycast_all(o, d, max, &opts))
             })?;
             hits.into_iter().map(|h| hit_table(lua, h)).collect::<LuaResult<Vec<_>>>()
@@ -296,7 +299,7 @@ impl UserData for PhysicsRef {
             with(lua, |w| {
                 check_layers(w, &opts, "overlap")?;
                 let at = to_point(w, &at, "overlap position")?;
-                spark_core::physics::sync(w);
+                spark_core::physics::sync(w).map_err(|e| rt(format!("physics: {e}")))?;
                 Ok(w.physics.overlap(shape, at, rotation, &opts).into_iter().map(Obj).collect::<Vec<_>>())
             })
         });
@@ -309,7 +312,7 @@ impl UserData for PhysicsRef {
                 check_layers(w, &opts, "sweep")?;
                 let from = to_point(w, &from, "sweep position")?;
                 let dir = to_vec3(&dir, "sweep direction")?;
-                spark_core::physics::sync(w);
+                spark_core::physics::sync(w).map_err(|e| rt(format!("physics: {e}")))?;
                 Ok(w.physics.sweep(shape, from, rotation, dir, max, &opts))
             })?;
             hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))
@@ -546,7 +549,7 @@ fn raycast(lua: &Lua, (origin, dir, max, opts): (Value, Value, ONum, Option<Tabl
         check_layers(w, &opts, "raycast")?;
         let o = to_point(w, &origin, "raycast origin")?;
         let d = to_vec3(&dir, "raycast direction")?;
-        spark_core::physics::sync(w);
+        spark_core::physics::sync(w).map_err(|e| rt(format!("physics: {e}")))?;
         Ok(w.physics.raycast_with(o, d, max, &opts))
     })?;
     hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))

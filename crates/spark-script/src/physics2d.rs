@@ -172,6 +172,7 @@ pub(crate) fn place_body(w: &mut World, id: ObjectId, body: Option<Body2d>, what
             return Err(rt(format!("{what}: remove the 3D body before adding a 2D body")));
         }
         physics2d::check_new_layers(w, &[&b.layer]).map_err(|e| rt(format!("{what}: {e}")))?;
+        w.physics2d.claim_layers(&[&b.layer]);
     }
     w.scene[id].body2d = body;
     Ok(())
@@ -268,7 +269,7 @@ fn move_character(lua: &Lua, o: &Obj, (v, opts): (Value, Option<Table>)) -> LuaR
         if !b.is_some_and(|b| b.kind == BodyKind::Kinematic && !b.sensor) {
             return Err(rt("move2d: requires a solid kinematic 2D body"));
         }
-        physics2d::sync(w);
+        physics2d::sync(w).map_err(|e| rt(format!("physics2d: {e}")))?;
         let at = physics2d::world_pose(&w.scene, o.0);
         let m =
             w.physics2d.move_character(o.0, at, delta, w.time.fixed_dt, &c).ok_or_else(|| rt("move2d: no valid 2D body in the backend"))?;
@@ -303,7 +304,7 @@ fn query_shape(v: &Value, what: &str) -> LuaResult<Shape2d> {
 fn query<T>(lua: &Lua, what: &str, opts: &QueryOptions, f: impl FnOnce(&World) -> LuaResult<T>) -> LuaResult<T> {
     with(lua, |w| {
         physics2d::check_query_layers(w, &opts.layers).map_err(|e| rt(format!("{what}: {e}")))?;
-        physics2d::sync(w);
+        physics2d::sync(w).map_err(|e| rt(format!("physics2d: {e}")))?;
         f(w)
     })
 }
@@ -366,6 +367,7 @@ impl UserData for PhysicsRef {
             with(lua, |w| {
                 if let Some(on) = on {
                     physics2d::check_new_layers(w, &[&a, &b]).map_err(|e| rt(format!("physics2d.layers_collide: {e}")))?;
+                    w.physics2d.claim_layers(&[&a, &b]);
                     w.physics2d.set_layers_collide(&a, &b, on);
                 }
                 Ok(w.physics2d.layers_collide(&a, &b))

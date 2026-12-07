@@ -25,7 +25,7 @@ fn box_body(w: &mut World, at: Vec2, size: Vec2, kind: BodyKind) -> ObjectId {
 
 fn tick(w: &mut World, n: usize) {
     for _ in 0..n {
-        physics2d::step(w, DT);
+        physics2d::step(w, DT).unwrap();
     }
 }
 
@@ -84,7 +84,7 @@ fn queries_see_the_edited_scene_before_a_step_and_ignore_visual_scale() {
     w.scene[spatial].body = Some(Body::fixed());
     let origin = vec2(0.0, 2.0);
     let query = QueryOptions::default();
-    physics2d::sync(&mut w);
+    physics2d::sync(&mut w).unwrap();
     let hit = w.physics2d.raycast(origin, Vec2::X * 2.0, 10.0, &query).unwrap();
     assert_eq!(hit.object, platform);
     assert_eq!(hit.point, vec2(4.0, 2.0));
@@ -98,11 +98,11 @@ fn queries_see_the_edited_scene_before_a_step_and_ignore_visual_scale() {
     assert!(swept.normal.abs_diff_eq(Vec2::NEG_X, 0.01));
     w.scene[platform].transform.position.x = 8.0;
     w.scene[platform].transform.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
-    physics2d::sync(&mut w);
+    physics2d::sync(&mut w).unwrap();
     assert!((w.physics2d.raycast(origin, Vec2::X, 20.0, &query).unwrap().distance - 6.0).abs() < 0.01);
     assert!(w.physics2d.raycast(origin, Vec2::X, 20.0, &QueryOptions { ignore: Some(platform), ..query.clone() }).is_none());
     w.scene.destroy(platform);
-    physics2d::sync(&mut w);
+    physics2d::sync(&mut w).unwrap();
     assert!(w.physics2d.raycast(origin, Vec2::X, 20.0, &query).is_none());
 }
 
@@ -147,7 +147,7 @@ fn character_grounds_blocks_and_passes_sensors_or_filtered_layers() {
     w.scene[player].body2d.as_mut().unwrap().layer = "player".into();
     let ghost = box_body(&mut w, vec2(1.0, 0.0), vec2(0.25, 8.0), BodyKind::Static);
     w.scene[ghost].body2d.as_mut().unwrap().sensor = true;
-    physics2d::sync(&mut w);
+    physics2d::sync(&mut w).unwrap();
     let at = world_pose(&w.scene, player);
     let config = CharacterConfig2d::default();
     let down = w.physics2d.move_character(player, at, vec2(0.0, 8.0), DT, &config).unwrap();
@@ -156,7 +156,7 @@ fn character_grounds_blocks_and_passes_sensors_or_filtered_layers() {
     let right = w.physics2d.move_character(player, (down.translation, 0.0), vec2(8.0, 0.0), DT, &config).unwrap();
     assert!((1.95..2.01).contains(&right.translation.x), "{right:?}");
     w.physics2d.set_layers_collide("player", "wall", false);
-    physics2d::sync(&mut w);
+    physics2d::sync(&mut w).unwrap();
     let right = w.physics2d.move_character(player, (down.translation, 0.0), vec2(8.0, 0.0), DT, &config).unwrap();
     assert!((right.translation.x - 8.0).abs() < 0.01, "{right:?}");
 }
@@ -191,7 +191,7 @@ fn dynamic_child_keeps_its_own_xy_pose_and_forces_survive_query_sync() {
     w.scene[parent].transform.scale = vec3(2.0, 3.0, 1.0);
     w.scene.set_parent(child, Some(parent)).unwrap();
     let original = w.scene.world_position(child);
-    physics2d::sync(&mut w);
+    physics2d::sync(&mut w).unwrap();
     assert_eq!(w.scene[parent].body2d.as_ref().unwrap().impulse, vec2(4.0, 0.0));
     tick(&mut w, 6);
     assert!((w.scene[parent].transform.position.x - 0.2).abs() < 0.002);

@@ -95,6 +95,32 @@ end
 }
 
 #[test]
+fn layer_pair_setters_reject_a_thirty_third_name_and_keep_normal_pairs() {
+    run(r#"
+function start()
+    -- `default` is layer 1, so 31 more names fill the 32 bits.
+    for i = 1, 31 do
+        assert(physics.layers_collide('layer' .. i, 'default', false) == false)
+    end
+    local ok, err = pcall(function() physics.layers_collide('layer32', 'default', false) end)
+    assert(not ok and tostring(err):find('32') and tostring(err):find('collision'), tostring(err))
+    assert(physics.layers_collide('layer1', 'default', true))
+    local o = spawn(Mesh.cube(), 'white', { body = 'dynamic' })
+    o.layer = 'layer1'
+    assert(o.layer == 'layer1')
+    o.layer = 'default'
+    local ok2, err2 = pcall(function() o.layer = 'layer32' end)
+    assert(not ok2 and tostring(err2):find('32') and tostring(err2):find('collision'), tostring(err2))
+    assert(o.layer == 'default')
+    assert(physics2d.layers_collide('mover', 'triggers', false) == false)
+    assert(physics2d.layers_collide('mover', 'triggers') == false)
+    physics2d.layers_collide('mover', 'triggers', true)
+    assert(physics2d.layers_collide('mover', 'triggers'))
+end
+"#);
+}
+
+#[test]
 fn luau_character_returns_corrected_world_translation() {
     run(r#"
 function start()

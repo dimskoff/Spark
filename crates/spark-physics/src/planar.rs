@@ -9,6 +9,7 @@ use rapier2d::prelude::{
     InteractionGroups, InteractionTestMode, JointAxesMask, JointAxis, PhysicsWorld, QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle,
     RigidBodyType, RopeJointBuilder, SharedShape, SpringJointBuilder,
 };
+use spark_core::physics::MAX_LAYERS;
 use spark_core::physics2d::{self, Body2d, CharacterConfig2d, CharacterMove2d, ColliderPart2d, Hit2d, Joint2d, PhysicsBackend2d, Shape2d};
 use spark_core::{BodyKind, Collision, JointKind, ObjectId, QueryOptions, Vec2, World, layer_name};
 
@@ -133,8 +134,12 @@ struct Layers {
 }
 
 impl Layers {
-    fn read(world: &World) -> Self {
-        let names: Vec<_> = physics2d::layers(world).into_iter().take(32).collect();
+    fn read(world: &World) -> Result<Self, String> {
+        let all = physics2d::layers(world);
+        if all.len() > MAX_LAYERS {
+            return Err(format!("physics2d: {} collision layers; the most is {MAX_LAYERS}", all.len()));
+        }
+        let names: Vec<_> = all.into_iter().collect();
         let filters = names
             .iter()
             .map(|a| {
@@ -145,7 +150,7 @@ impl Layers {
                     .fold(Group::NONE, |mask, (i, _)| mask | Group::from_bits_retain(1 << i))
             })
             .collect();
-        Self { names, filters }
+        Ok(Self { names, filters })
     }
 
     fn bit(&self, name: &str) -> Group {
@@ -166,6 +171,8 @@ pub struct RapierBackend2d {
     layers: Layers,
     joints: BTreeMap<u64, (ImpulseJointHandle, Joint2d)>,
     contacts: BTreeMap<(ObjectId, ObjectId), bool>,
+    /// The last step / sync failure (a layer beyond the budget), waiting for [`PhysicsBackend2d::take_error`].
+    error: Option<String>,
 }
 
 impl RapierBackend2d {
@@ -173,7 +180,7 @@ impl RapierBackend2d {
         Self::default()
     }
 
-    fn sync_bodies(&mut self, world: &World, stepping: bool) {
+    fn sync_bodies(&mut self, world: &World, stepping: bool) -> Result<(), String> {
         let scene = &world.scene;
         let valid_pose = |id| {
             let (p, a) = physics2d::world_pose(scene, id);
@@ -198,10 +205,10 @@ impl RapierBackend2d {
                 false
             }
         });
+        self.layers = Layers::read(world)?;
         if bodies.is_empty() {
-            return;
+            return Ok(());
         }
-        self.layers = Layers::read(world);
         for (id, body, at) in bodies {
             let settings = ColliderSettings::of(body, self.layers.groups(&body.layer));
             let motion = MotionSettings::from(body);
@@ -278,6 +285,7 @@ impl RapierBackend2d {
                 co.set_position(co_pose);
             }
         }
+        Ok(())
     }
 
     fn sync_joints(&mut self, world: &mut World) {
@@ -357,7 +365,10 @@ impl PhysicsBackend2d for RapierBackend2d {
     fn step(&mut self, world: &mut World, dt: f32) {
         self.world.gravity = rv(world.physics2d.gravity);
         self.world.integration_parameters.dt = dt;
-        self.sync_bodies(world, true);
+        if let Err(e) = self.sync_bodies(world, true) {
+            self.error = Some(e);
+            return;
+        }
         self.sync_joints(world);
         if self.entries.is_empty() {
             self.record_contacts(world);
@@ -416,11 +427,18 @@ impl PhysicsBackend2d for RapierBackend2d {
     }
 
     fn sync(&mut self, world: &World) {
-        self.sync_bodies(world, false);
+        if let Err(e) = self.sync_bodies(world, false) {
+            self.error = Some(e);
+            return;
+        }
         for e in self.entries.values() {
             let c = &self.world.colliders[e.collider];
             self.world.broad_phase.set_aabb(&self.world.integration_parameters, e.collider, c.compute_aabb());
         }
+    }
+
+    fn take_error(&mut self) -> Option<String> {
+        self.error.take()
     }
 
     fn clear(&mut self) {

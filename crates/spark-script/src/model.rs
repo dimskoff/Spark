@@ -537,7 +537,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             }
             let compound = !body.colliders.is_empty();
             if !w.physics.has_backend() { return Err(rt("move: no physics backend is available")); }
-            spark_core::physics::sync(w);
+            spark_core::physics::sync(w).map_err(|e| rt(format!("move: {e}")))?;
             let (rot, pos) = if compound {
                 (w.scene.rigid_rotation(this.0), w.scene.world_position(this.0))
             } else {

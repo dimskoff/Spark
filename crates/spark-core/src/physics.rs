@@ -312,6 +312,11 @@ pub trait PhysicsBackend: Send {
     /// Brings bodies and colliders in line with the scene for queries, without simulating (nothing moves, no events, forces
     /// and impulses stay for the next step).
     fn sync(&mut self, _world: &mut World) {}
+    /// The failure of the last [`PhysicsBackend::step`] / [`PhysicsBackend::sync`], once (a collision layer beyond
+    /// [`MAX_LAYERS`]). The core returns it to the caller instead of letting the backend alias the layer.
+    fn take_error(&mut self) -> Option<String> {
+        None
+    }
     /// Casts a ray against the state of the last step. `dir` doesn't need to be normalized.
     fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32, ignore: Option<ObjectId>) -> Option<RayHit>;
     /// [`PhysicsBackend::raycast`] with options.
@@ -406,6 +411,9 @@ pub struct Physics {
     next_joint: u64,
     /// Pairs of layers (sorted names) that do not collide.
     ignored: BTreeSet<(String, String)>,
+    /// Every collision layer name this world has handed out, in bit order (`"default"` first). It never shrinks
+    /// while the world lives: destroying the last body of a layer keeps its bit taken until [`Physics::clear`].
+    layers: Vec<String>,
     backend: Option<Box<dyn PhysicsBackend>>,
 }
 
@@ -419,6 +427,7 @@ impl Default for Physics {
             joints: BTreeMap::new(),
             next_joint: 0,
             ignored: BTreeSet::new(),
+            layers: vec!["default".into()],
             backend: None,
         }
     }
@@ -502,6 +511,45 @@ impl Physics {
         self.joints.iter().map(|(id, j)| (*id, j))
     }
 
+    /// Every collision layer this world has handed out, in bit order (`"default"` first). Independent of live bodies:
+    /// destroying the last body of a layer keeps its bit taken until [`Physics::clear`].
+    pub fn layers(&self) -> &[String] {
+        &self.layers
+    }
+
+    /// Checks that `added` fit in [`MAX_LAYERS`] together with the layers already handed out. Nothing is added.
+    pub fn check_new_layers(&self, added: &[&str]) -> Result<(), String> {
+        let mut names = self.layers.clone();
+        for layer in added {
+            let name = layer_name(layer);
+            if names.iter().any(|l| l == name) {
+                continue;
+            }
+            if names.len() >= MAX_LAYERS {
+                return Err(format!("layer '{name}' would exceed the {MAX_LAYERS} collision layers"));
+            }
+            names.push(name.to_string());
+        }
+        Ok(())
+    }
+
+    /// Hands `added` out to the world. Call [`Physics::check_new_layers`] first: a full table is not exceeded.
+    pub fn claim_layers(&mut self, added: &[&str]) {
+        for layer in added {
+            let name = layer_name(layer);
+            if !self.layers.iter().any(|l| l == name) && self.layers.len() < MAX_LAYERS {
+                self.layers.push(name.to_string());
+            }
+        }
+    }
+
+    /// Checks and hands out one layer (a body or a `layers_collide` pair).
+    pub fn claim_layer(&mut self, layer: &str) -> Result<(), String> {
+        self.check_new_layers(&[layer])?;
+        self.claim_layers(&[layer]);
+        Ok(())
+    }
+
     /// Whether bodies of two layers collide (they do by default).
     pub fn set_layers_collide(&mut self, a: &str, b: &str, collide: bool) {
         let pair = layer_pair(a, b);
@@ -562,6 +610,7 @@ impl Physics {
         self.events.clear();
         self.joints.clear();
         self.ignored.clear();
+        self.layers = vec!["default".into()];
         if let Some(b) = self.backend.as_mut() {
             b.clear();
         }
@@ -571,9 +620,11 @@ impl Physics {
 /// Most collision layers: one bit each in the backend's groups.
 pub const MAX_LAYERS: usize = 32;
 
-/// The collision layers of the world: `"default"`, those of bodies, and those named by `layers_collide`.
+/// The collision layers of the world: `"default"`, those handed out by [`Physics::layers`], those of bodies, and
+/// those named by `layers_collide`. Queries may only name one of these.
 pub fn collision_layers(world: &crate::World) -> BTreeSet<String> {
-    let mut out: BTreeSet<String> = ["default".to_string()].into();
+    let mut out: BTreeSet<String> = world.physics.layers().iter().cloned().collect();
+    out.insert("default".to_string());
     for (_, o) in world.scene.iter() {
         if let Some(b) = &o.body {
             out.insert(layer_name(&b.layer).to_string());
@@ -601,11 +652,12 @@ pub fn check_query_layers(world: &crate::World, names: &[String]) -> Result<(), 
 
 /// A body may go on `layer` unless it would be layer 33 (the backend has 32 bits).
 pub fn check_new_layer(world: &crate::World, layer: &str) -> Result<(), String> {
-    let known = collision_layers(world);
-    if known.contains(layer_name(layer)) || known.len() < MAX_LAYERS {
-        return Ok(());
-    }
-    Err(format!("layer '{layer}' would be the {}th collision layer; the most is {MAX_LAYERS}", known.len() + 1))
+    world.physics.check_new_layers(&[layer])
+}
+
+/// [`check_new_layer`] for several names at once (a document instantiates its nodes together).
+pub fn check_new_layers(world: &crate::World, added: &[&str]) -> Result<(), String> {
+    world.physics.check_new_layers(added)
 }
 
 /// The name of a layer (empty = `"default"`).
@@ -619,20 +671,51 @@ fn layer_pair(a: &str, b: &str) -> (String, String) {
 }
 
 /// Lets queries see what was spawned, moved or destroyed since the last step.
-pub fn sync(world: &mut World) {
-    if let Some(mut backend) = world.physics.backend.take() {
-        backend.sync(world);
-        world.physics.backend = Some(backend);
-    }
+pub fn sync(world: &mut World) -> Result<(), String> {
+    let Some(mut backend) = world.physics.backend.take() else { return Ok(()) };
+    backend.sync(world);
+    let error = backend.take_error();
+    world.physics.backend = Some(backend);
+    error.map_or(Ok(()), Err)
 }
 
 /// Runs one physics step of `dt` seconds (no-op without a backend or when disabled).
-pub fn step(world: &mut World, dt: f32) {
+pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
     if !world.physics.enabled {
-        return;
+        return Ok(());
     }
-    if let Some(mut backend) = world.physics.backend.take() {
-        backend.step(world, dt);
-        world.physics.backend = Some(backend);
+    let Some(mut backend) = world.physics.backend.take() else { return Ok(()) };
+    backend.step(world, dt);
+    let error = backend.take_error();
+    world.physics.backend = Some(backend);
+    error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::World;
+
+    #[test]
+    fn thirty_two_layers_fit_and_the_thirty_third_is_rejected_after_the_bodies_die() {
+        let mut world = World::new();
+        // `default` is the first of the 32 bits.
+        for i in 1..MAX_LAYERS {
+            let layer = format!("layer{i}");
+            world.physics.claim_layer(&layer).unwrap();
+            let id = world.spawn_empty();
+            world.scene[id].body = Some(Body { layer, ..Body::fixed() });
+        }
+        assert_eq!(world.physics.layers().len(), MAX_LAYERS);
+
+        let bodies: Vec<_> = world.scene.iter().map(|(id, _)| id).collect();
+        for id in bodies {
+            world.scene.destroy(id);
+        }
+        assert_eq!(world.physics.layers().len(), MAX_LAYERS, "destroying a body does not free its layer");
+
+        let error = world.physics.claim_layer("late").unwrap_err();
+        assert!(error.contains("32") && error.contains("collision"), "{error}");
+        assert_eq!(world.physics.layers().len(), MAX_LAYERS);
     }
 }

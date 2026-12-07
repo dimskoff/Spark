@@ -368,3 +368,15 @@ fn baking_sees_the_present_and_changes_nothing() {
     let p = world.scene[id].transform.position;
     assert!((p.y - 0.5).abs() < 0.05 && p.x > 0.3, "pushed and landed: {p}");
 }
+
+#[test]
+fn a_thirty_third_layer_fails_instead_of_aliasing_the_last_bit() {
+    let mut world = setup();
+    // `default` (the ground) is layer 1, so 32 more names would be 33.
+    for i in 0..32 {
+        let id = world.spawn_empty();
+        world.scene[id].body = Some(Body { layer: format!("layer{i}"), ..Body::fixed() });
+    }
+    let error = spark_core::physics::sync(&mut world).unwrap_err();
+    assert!(error.contains("32") && error.contains("collision"), "{error}");
+}

@@ -25,6 +25,7 @@ use rapier3d::prelude::{
     GenericJointBuilder, Group, ImpulseJointHandle, InteractionGroups, InteractionTestMode, JointAxesMask, JointAxis, PhysicsWorld,
     QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RopeJointBuilder, SharedShape, SpringJointBuilder,
 };
+use spark_core::physics::MAX_LAYERS;
 use spark_core::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
     QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, World, layer_name,
@@ -161,8 +162,8 @@ pub struct RapierBackend {
     layers: Vec<String>,
     /// The joints in rapier, with the description and the bodies they were made of.
     joints: BTreeMap<u64, (ImpulseJointHandle, Joint, RigidBodyHandle, RigidBodyHandle)>,
-    /// More than 32 layer names: said once.
-    warned: bool,
+    /// The last step / sync failure (a layer beyond the budget), waiting for [`PhysicsBackend::take_error`].
+    error: Option<String>,
 }
 
 impl Default for RapierBackend {
@@ -178,7 +179,7 @@ impl RapierBackend {
             entries: BTreeMap::new(),
             layers: vec!["default".into()],
             joints: BTreeMap::new(),
-            warned: false,
+            error: None,
         }
     }
 
@@ -187,35 +188,28 @@ impl RapierBackend {
         self.entries.len()
     }
 
-    /// The bit of a layer. Beyond 32 names the rest share the last bit.
-    fn layer_bit(&mut self, name: &str) -> u32 {
+    /// The bit of a layer. A name beyond [`MAX_LAYERS`] is an error, never an alias of the last bit.
+    fn layer_bit(&mut self, name: &str) -> Result<u32, String> {
         let name = layer_name(name);
-        let at = match self.layers.iter().position(|l| l == name) {
-            Some(i) => i,
-            None if self.layers.len() < 32 => {
-                self.layers.push(name.to_string());
-                self.layers.len() - 1
-            }
-            None => {
-                if !self.warned {
-                    self.warned = true;
-                    log::warn!("physics: more than 32 collision layers; '{name}' and later ones behave like '{}'", self.layers[31]);
-                }
-                31
-            }
-        };
-        1 << at
+        if let Some(i) = self.layers.iter().position(|l| l == name) {
+            return Ok(1 << i);
+        }
+        if self.layers.len() >= MAX_LAYERS {
+            return Err(format!("physics: layer '{name}' would exceed the {MAX_LAYERS} collision layers"));
+        }
+        self.layers.push(name.to_string());
+        Ok(1 << (self.layers.len() - 1))
     }
 
     /// Bit of every layer and the layers it collides with. Recomputed every step: 32 entries.
-    fn layer_filters(&mut self, world: &World) -> Vec<u32> {
-        let mut filters = vec![u32::MAX; 32];
+    fn layer_filters(&mut self, world: &World) -> Result<Vec<u32>, String> {
+        let mut filters = vec![u32::MAX; MAX_LAYERS];
         for (a, b) in world.physics.ignored_layers() {
-            let (a, b) = (self.layer_bit(a), self.layer_bit(b));
+            let (a, b) = (self.layer_bit(a)?, self.layer_bit(b)?);
             filters[a.trailing_zeros() as usize] &= !b;
             filters[b.trailing_zeros() as usize] &= !a;
         }
-        filters
+        Ok(filters)
     }
 
     fn filter<'a>(&self, opts: &QueryOptions) -> QueryFilter<'a> {
@@ -319,7 +313,7 @@ impl RapierBackend {
     }
 
     /// Brings rapier in line with the scene (creates / removes / updates bodies; applies impulses when a step follows).
-    fn sync_bodies(&mut self, world: &mut World, step: bool) {
+    fn sync_bodies(&mut self, world: &mut World, step: bool) -> Result<(), String> {
         let ids: Vec<ObjectId> = world.scene.iter().filter(|(_, o)| o.body.is_some()).map(|(id, _)| id).collect();
         // Both lists are in object order.
         if self.entries.len() != ids.len() || self.entries.keys().zip(&ids).any(|(a, b)| a != b) {
@@ -329,7 +323,7 @@ impl RapierBackend {
                 self.remove(id);
             }
         }
-        let filters = self.layer_filters(world);
+        let filters = self.layer_filters(world)?;
 
         for id in ids {
             let o = &world.scene[id];
@@ -347,13 +341,7 @@ impl RapierBackend {
                 (scale, rot, pos, None)
             };
             let layer = &body.layer;
-            let bit = match self.layers.iter().position(|l| l == layer_name(layer)) {
-                Some(i) => 1u32 << i,
-                None => {
-                    let layer = layer.clone();
-                    self.layer_bit(&layer)
-                }
-            };
+            let bit = self.layer_bit(layer)?;
             // Keep the previous scale when it only differs by float noise.
             let scale = match self.entries.get(&id) {
                 Some(e) if basis.is_none() && (e.key.scale - scale).abs().cmple(e.key.scale.abs().max(Vec3::splat(1e-3)) * 1e-4).all() => {
@@ -463,6 +451,7 @@ impl RapierBackend {
                 b.force = Vec3::ZERO;
             }
         }
+        Ok(())
     }
 
     /// Copies simulated transforms and velocities back into the scene.
@@ -562,7 +551,10 @@ impl PhysicsBackend for RapierBackend {
         self.world.gravity = rv(world.physics.gravity);
         self.world.integration_parameters.dt = dt;
         // (Relative speeds of impacts are the ones before the solver resolves them: `Entry::before`.)
-        self.sync_bodies(world, true);
+        if let Err(e) = self.sync_bodies(world, true) {
+            self.error = Some(e);
+            return;
+        }
         self.sync_joints(world);
 
         let (collision_send, collision_recv) = mpsc::channel();
@@ -591,7 +583,10 @@ impl PhysicsBackend for RapierBackend {
     }
 
     fn sync(&mut self, world: &mut World) {
-        self.sync_bodies(world, false);
+        if let Err(e) = self.sync_bodies(world, false) {
+            self.error = Some(e);
+            return;
+        }
         // What a step does for its queries, without the step.
         self.world.bodies.propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
         for e in self.entries.values() {
@@ -599,6 +594,10 @@ impl PhysicsBackend for RapierBackend {
                 self.world.broad_phase.set_aabb(&self.world.integration_parameters, e.collider, c.compute_aabb());
             }
         }
+    }
+
+    fn take_error(&mut self) -> Option<String> {
+        self.error.take()
     }
 
     fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32, ignore: Option<ObjectId>) -> Option<RayHit> {
@@ -673,7 +672,7 @@ impl PhysicsBackend for RapierBackend {
         self.world = PhysicsWorld::new();
         self.layers = vec!["default".into()];
         self.joints.clear();
-        self.warned = false;
+        self.error = None;
         self.entries.clear();
     }
 
@@ -879,14 +878,14 @@ mod tests {
         let id = world.spawn_empty();
         world.scene[id].body = Some(spark_core::Body::dynamic());
         let mut physics = RapierBackend::new();
-        physics.sync_bodies(&mut world, true);
+        physics.sync_bodies(&mut world, true).unwrap();
         world.time.frame = 1;
         world.scene[id].transform.position.x = 2.0;
-        physics.sync_bodies(&mut world, true);
+        physics.sync_bodies(&mut world, true).unwrap();
         assert!(!physics.entries[&id].warned_teleport);
         world.time.frame = 2;
         world.scene[id].transform.position.x = 4.0;
-        physics.sync_bodies(&mut world, true);
+        physics.sync_bodies(&mut world, true).unwrap();
         assert!(physics.entries[&id].warned_teleport);
     }
 

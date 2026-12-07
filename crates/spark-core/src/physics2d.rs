@@ -302,6 +302,11 @@ pub struct CharacterMove2d {
 pub trait PhysicsBackend2d: Send {
     fn step(&mut self, world: &mut World, dt: f32);
     fn sync(&mut self, world: &World);
+    /// The failure of the last [`PhysicsBackend2d::step`] / [`PhysicsBackend2d::sync`], once (a collision layer
+    /// beyond [`MAX_LAYERS`]). The core returns it to the caller instead of letting the backend alias the layer.
+    fn take_error(&mut self) -> Option<String> {
+        None
+    }
     fn clear(&mut self);
     fn raycast(&self, origin: Vec2, dir: Vec2, max: f32, opts: &QueryOptions) -> Option<Hit2d>;
     fn raycast_all(&self, origin: Vec2, dir: Vec2, max: f32, opts: &QueryOptions) -> Vec<Hit2d>;
@@ -316,6 +321,9 @@ pub struct Physics2d {
     pub events: Vec<Collision>,
     pub recent: VecDeque<(u64, Collision)>,
     ignored_layers: BTreeSet<(String, String)>,
+    /// Every 2D collision layer name this world has handed out, in bit order (`"default"` first). It never shrinks
+    /// while the world lives: destroying the last body of a layer keeps its bit taken until [`Physics2d::clear`].
+    layers: Vec<String>,
     joints: BTreeMap<u64, Joint2d>,
     next_joint: u64,
     backend: Option<Box<dyn PhysicsBackend2d>>,
@@ -329,6 +337,7 @@ impl Default for Physics2d {
             events: Vec::new(),
             recent: VecDeque::new(),
             ignored_layers: BTreeSet::new(),
+            layers: vec!["default".into()],
             joints: BTreeMap::new(),
             next_joint: 0,
             backend: None,
@@ -360,6 +369,7 @@ impl Physics2d {
         self.events.clear();
         self.recent.clear();
         self.ignored_layers.clear();
+        self.layers = vec!["default".into()];
         if let Some(backend) = &mut self.backend {
             backend.clear();
         }
@@ -425,6 +435,43 @@ impl Physics2d {
         self.joints.iter().map(|(&id, joint)| (id, joint))
     }
 
+    pub fn layers(&self) -> &[String] {
+        &self.layers
+    }
+
+    /// Checks that `added` fit in [`MAX_LAYERS`] together with the layers already handed out. Nothing is added.
+    pub fn check_new_layers(&self, added: &[&str]) -> Result<(), String> {
+        let mut names = self.layers.clone();
+        for layer in added {
+            let name = layer_name(layer);
+            if names.iter().any(|l| l == name) {
+                continue;
+            }
+            if names.len() >= MAX_LAYERS {
+                return Err(format!("layer '{name}' would exceed the {MAX_LAYERS} 2D collision layers"));
+            }
+            names.push(name.to_string());
+        }
+        Ok(())
+    }
+
+    /// Hands `added` out to the world. Call [`Physics2d::check_new_layers`] first: a full table is not exceeded.
+    pub fn claim_layers(&mut self, added: &[&str]) {
+        for layer in added {
+            let name = layer_name(layer);
+            if !self.layers.iter().any(|l| l == name) && self.layers.len() < MAX_LAYERS {
+                self.layers.push(name.to_string());
+            }
+        }
+    }
+
+    /// Checks and hands out one layer (a body or a `layers_collide` pair).
+    pub fn claim_layer(&mut self, layer: &str) -> Result<(), String> {
+        self.check_new_layers(&[layer])?;
+        self.claim_layers(&[layer]);
+        Ok(())
+    }
+
     pub fn set_layers_collide(&mut self, a: &str, b: &str, on: bool) {
         let pair = layer_pair(a, b);
         if on {
@@ -449,7 +496,8 @@ fn layer_pair(a: &str, b: &str) -> (String, String) {
 }
 
 pub fn layers(world: &World) -> BTreeSet<String> {
-    let mut names: BTreeSet<_> = ["default".into()].into();
+    let mut names: BTreeSet<_> = world.physics2d.layers().iter().cloned().collect();
+    names.insert("default".into());
     names.extend(world.scene.iter().filter_map(|(_, o)| o.body2d.as_ref().map(|b| layer_name(&b.layer).to_string())));
     for (a, b) in &world.physics2d.ignored_layers {
         names.extend([a.clone(), b.clone()]);
@@ -458,13 +506,7 @@ pub fn layers(world: &World) -> BTreeSet<String> {
 }
 
 pub fn check_new_layers(world: &World, added: &[&str]) -> Result<(), String> {
-    let mut names = layers(world);
-    for &name in added {
-        if names.insert(layer_name(name).into()) && names.len() > MAX_LAYERS {
-            return Err(format!("layer '{name}' would exceed the {MAX_LAYERS} 2D collision layers"));
-        }
-    }
-    Ok(())
+    world.physics2d.check_new_layers(added)
 }
 
 pub fn check_query_layers(world: &World, names: &[String]) -> Result<(), String> {
@@ -482,20 +524,21 @@ pub fn check_query_layers(world: &World, names: &[String]) -> Result<(), String>
     Ok(())
 }
 
-pub fn sync(world: &mut World) {
-    if let Some(mut backend) = world.physics2d.backend.take() {
-        backend.sync(world);
-        world.physics2d.backend = Some(backend);
-    }
+pub fn sync(world: &mut World) -> Result<(), String> {
+    let Some(mut backend) = world.physics2d.backend.take() else { return Ok(()) };
+    backend.sync(world);
+    let error = backend.take_error();
+    world.physics2d.backend = Some(backend);
+    error.map_or(Ok(()), Err)
 }
 
-pub fn step(world: &mut World, dt: f32) {
-    if world.physics2d.enabled
-        && dt.is_finite()
-        && dt > 0.0
-        && let Some(mut backend) = world.physics2d.backend.take()
-    {
-        backend.step(world, dt);
-        world.physics2d.backend = Some(backend);
+pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
+    if !world.physics2d.enabled || !dt.is_finite() || dt <= 0.0 {
+        return Ok(());
     }
+    let Some(mut backend) = world.physics2d.backend.take() else { return Ok(()) };
+    backend.step(world, dt);
+    let error = backend.take_error();
+    world.physics2d.backend = Some(backend);
+    error.map_or(Ok(()), Err)
 }

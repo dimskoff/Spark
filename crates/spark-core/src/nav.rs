@@ -292,7 +292,7 @@ pub fn bake(world: &mut World, spec: &NavSpec) -> Result<NavGrid, String> {
     if !world.physics.has_backend() {
         return Err("nav: there is no physics".into());
     }
-    crate::physics::sync(world);
+    crate::physics::sync(world).map_err(|e| format!("nav: {e}"))?;
     let physics = &world.physics;
     let flat = spec.slope.clamp(0.0, 1.57).cos();
     // The capsule stands a step above the ground, so that the next stair is not an obstacle.

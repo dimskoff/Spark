@@ -81,6 +81,10 @@ read the entries below for your old version and the new one, fix the code, then 
   `vec3(x, y, 0)`, and a test rejects any default that names a constructor the API does not declare.
 
 ### Correctness
+- The 32-layer budget is now enforced by the world, not by whichever bodies happen to be alive. Destroying every
+  body that used a name no longer frees it, and a 33rd name from any path (`physics.layers_collide`,
+  `physics2d.layers_collide`, `obj.layer = ...`, placing a body, or loading a scene) is an error that names the limit
+  instead of being silently aliased to the last bit. Scene loading checks every layer name before it spawns anything.
 - An object script's `on_collision` now runs for **2D** bodies as well. It was gated to the 3D solver, so a pickup or
   a door script that worked in a 3D game was silently dead in a 2D one (`collision2d` events did fire).
 - `physics.joint(..., { limits = { min = -1, max = 1 } })` works as documented. It used to read only the positional

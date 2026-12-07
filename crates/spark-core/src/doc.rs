@@ -891,6 +891,28 @@ fn build_staged(
     for n in &doc.nodes {
         docs.push(Some(node_doc(n, world, &mut warnings)?));
     }
+    // A document may not introduce a 33rd collision layer. Check every layer it carries against the world's
+    // authoritative table before anything is spawned: a failed load leaves the world alone.
+    let mut new3d: Vec<String> = Vec::new();
+    let mut new2d: Vec<String> = Vec::new();
+    for d in docs.iter().filter_map(Option::as_ref) {
+        if let Some(body) = &d.body {
+            let name = crate::physics::layer_name(&body.layer).to_string();
+            if !new3d.contains(&name) {
+                new3d.push(name);
+            }
+        }
+        if let Some(body) = &d.body2d {
+            let name = crate::physics::layer_name(&body.layer).to_string();
+            if !new2d.contains(&name) {
+                new2d.push(name);
+            }
+        }
+    }
+    let names3d: Vec<&str> = new3d.iter().map(String::as_str).collect();
+    let names2d: Vec<&str> = new2d.iter().map(String::as_str).collect();
+    world.physics.check_new_layers(&names3d).map_err(|e| InstantiateError::Spawn(CommandError::Invalid(e)))?;
+    world.physics2d.check_new_layers(&names2d).map_err(|e| InstantiateError::Spawn(CommandError::Invalid(e)))?;
     // Tree shape: children lists in file order.
     let index: HashMap<&NodeId, usize> = doc.nodes.iter().enumerate().map(|(i, n)| (&n.id, i)).collect();
     let parent_of: Vec<Option<usize>> = doc.nodes.iter().map(|n| n.parent.as_ref().map(|p| index[p])).collect();
@@ -942,6 +964,9 @@ fn build_staged(
             return Err(InstantiateError::Spawn(e));
         }
     };
+    // The document loaded: its layer names now belong to the world, where they stay after its bodies die.
+    world.physics.claim_layers(&names3d);
+    world.physics2d.claim_layers(&names2d);
     if doc.kind == FileKind::Scene {
         doc.environment.apply_to(&mut world.scene);
         if let (Some(c), Some(sky)) = (cubemap, &mut world.scene.sky) {
@@ -1167,6 +1192,22 @@ mod tests {
         assert!(instantiate(&doc, &mut w).is_err());
         assert_eq!(w.assets.mesh_count(), before, "the cube of the first node went with the failed document");
         assert!(w.scene.is_empty());
+    }
+
+    #[test]
+    fn a_scene_with_a_thirty_third_layer_fails_to_load() {
+        let mut doc = SceneFile::new(FileKind::Scene);
+        for i in 0..32 {
+            let mut n = FileNode::new(nid(&format!("n{i}")));
+            n.components.push(("body".into(), Value::Map(vec![("layer".into(), Value::Str(format!("layer{i}")))])));
+            doc.nodes.push(n);
+        }
+        let mut w = World::new();
+        let error = instantiate(&doc, &mut w).unwrap_err().to_string();
+        assert!(error.contains("32") && error.contains("collision"), "{error}");
+        assert!(w.scene.is_empty(), "nothing of the failed scene was spawned");
+        assert_eq!(w.physics.layers().len(), 1, "a failed load hands out no layer");
+        assert_eq!(w.physics.layers()[0].as_str(), "default");
     }
 
     #[test]

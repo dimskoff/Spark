@@ -355,13 +355,33 @@ pub(crate) fn add_fields<F: UserDataFields<Obj>>(f: &mut F) {
     for (lua_name, path) in bound_fields() {
         let acc = ACCESSORS.iter().find(|a| a.path == path).expect("filtered by bound_fields");
         let (get, stage, set) = (acc.get, acc.stage, acc.set);
+        // `obj.layer` is the one bound field that may hand out a collision layer: it goes through the world's
+        // authoritative 32-name table like `add_body` / `obj.body = {...}` do.
+        let is_layer = path == "body.layer";
         let what = what_of(&path, lua_name);
         f.add_field_method_get(lua_name, move |lua, this| read(lua, this.0, |_, o| get(lua, o))?);
         f.add_field_method_set(lua_name, move |lua, this, v: Value| {
             let staged = stage(&v, &Ctx { what: &what, name: lua_name, spawn: false })?;
             with(lua, |w| {
+                let new_layer = if is_layer {
+                    match &staged {
+                        Staged::Str(name) => Some(name.clone()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(name) = &new_layer {
+                    let o = w.scene.get(this.0).ok_or_else(dead)?;
+                    o.body.as_ref().ok_or_else(|| crate::physics::no_body(&what))?;
+                    spark_core::physics::check_new_layer(w, name).map_err(|e| rt(format!("{what}: {e}")))?;
+                }
                 let o = w.scene.get_mut(this.0).ok_or_else(dead)?;
-                set(o, staged, &what)
+                set(o, staged, &what)?;
+                if let Some(name) = new_layer {
+                    w.physics.claim_layers(&[&name]);
+                }
+                Ok(())
             })
         });
     }
