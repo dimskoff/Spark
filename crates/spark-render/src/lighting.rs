@@ -303,7 +303,7 @@ impl Renderer {
             for b in &shadow_batches[start..end] {
                 pass.set_bind_group(1, &self.object_bind_group, &[b.offset]);
                 let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(0, self.batch_vertices(b));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..b.count);
             }
@@ -334,7 +334,7 @@ impl Renderer {
                     {
                         pass.set_bind_group(1, &self.object_bind_group, &[b.offset]);
                         let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
-                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                        pass.set_vertex_buffer(0, self.batch_vertices(b));
                         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..mesh.index_count, 0, 0..b.count);
                     }

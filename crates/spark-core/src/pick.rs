@@ -105,7 +105,7 @@ impl World {
             }
             let Some(mesh_id) = self.scene.get(id).and_then(|o| o.mesh) else { continue };
             let Some(mesh) = self.assets.mesh(mesh_id) else { continue };
-            let gpu_skin = self.animator.gpu_job(mesh_id).and_then(|job| {
+            let gpu_skin = self.animator.gpu_job(id).filter(|job| job.mesh == mesh_id).and_then(|job| {
                 let prim = self.assets.model(job.model)?.meshes.get(job.mesh_index)?.get(job.primitive)?;
                 Some((job, self.assets.mesh(prim.mesh)?, prim.skin.as_ref()?))
             });

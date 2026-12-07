@@ -142,12 +142,15 @@ pub struct Animator {
     spare: HashMap<(ModelId, usize, usize), Vec<MeshId>>,
     events: Vec<AnimationEvent>,
     warned_events: bool,
-    gpu_jobs: BTreeMap<MeshId, GpuSkinJob>,
+    /// One job per posed object: two instances of one mesh keep their own pose, never a shared one.
+    gpu_jobs: BTreeMap<ObjectId, GpuSkinJob>,
 }
 
 /// A posed skin to deform on the renderer's device. The source mesh and influences stay in the model.
 #[derive(Clone, Debug)]
 pub struct GpuSkinJob {
+    /// The instance whose pose this is (the renderer keys palettes and deformed vertices by it).
+    pub object: ObjectId,
     pub mesh: MeshId,
     pub model: ModelId,
     pub mesh_index: usize,
@@ -180,8 +183,8 @@ impl Animator {
         self.gpu_jobs.values()
     }
 
-    pub fn gpu_job(&self, mesh: MeshId) -> Option<&GpuSkinJob> {
-        self.gpu_jobs.get(&mesh)
+    pub fn gpu_job(&self, object: ObjectId) -> Option<&GpuSkinJob> {
+        self.gpu_jobs.get(&object)
     }
 
     pub fn take_events(&mut self) -> Vec<AnimationEvent> {
@@ -579,7 +582,7 @@ pub fn update(world: &mut World, dt: f32) {
     for r in dead {
         if let Some(inst) = world.animator.instances.remove(&r) {
             for p in inst.parts {
-                world.animator.gpu_jobs.remove(&p.mesh);
+                world.animator.gpu_jobs.remove(&p.object);
                 world.animator.spare.entry((inst.model, p.mesh_index, p.prim)).or_default().push(p.mesh);
             }
         }
@@ -895,7 +898,7 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
             let bounds = ready.iter().fold(base_bounds, |bounds, joint| bounds.union(&base_bounds.transform(joint)));
             gpu_jobs.push((
                 p.object,
-                GpuSkinJob { mesh: p.mesh, model: model_id, mesh_index: p.mesh_index, primitive: p.prim, joints: ready },
+                GpuSkinJob { object: p.object, mesh: p.mesh, model: model_id, mesh_index: p.mesh_index, primitive: p.prim, joints: ready },
                 bounds,
             ));
             continue;
@@ -938,7 +941,7 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
         jobs.push((p.object, p.mesh, vertices));
     }
     for (object, mesh, vertices) in jobs {
-        world.animator.gpu_jobs.remove(&mesh);
+        world.animator.gpu_jobs.remove(&object);
         world.assets.update_mesh_vertices(mesh, vertices);
         let b = world.assets.mesh_bounds(mesh);
         if let Some(o) = world.scene.get_mut(object) {
@@ -949,7 +952,7 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
         if let Some(o) = world.scene.get_mut(object) {
             o.local_bounds = bounds;
         }
-        world.animator.gpu_jobs.insert(job.mesh, job);
+        world.animator.gpu_jobs.insert(job.object, job);
     }
     if let Some(inst) = world.animator.instances.get_mut(&root) {
         inst.skinned_once = true;

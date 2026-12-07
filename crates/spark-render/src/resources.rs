@@ -113,6 +113,8 @@ pub(crate) struct Candidate {
     pub(crate) shader: ShaderRef,
     pub(crate) variant: u8,
     pub(crate) mesh: usize,
+    /// The instance whose own deformed vertices are drawn, when it is skinned.
+    pub(crate) skin: Option<spark_core::ObjectId>,
     pub(crate) texture: Option<usize>,
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
@@ -135,6 +137,8 @@ pub(crate) struct Batch3 {
     pub(crate) shader: ShaderRef,
     pub(crate) variant: u8,
     pub(crate) mesh: usize,
+    /// The skinned instance whose deformed vertices this batch draws (each skinned draw is its own batch).
+    pub(crate) skin: Option<spark_core::ObjectId>,
     pub(crate) texture: Option<usize>,
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,

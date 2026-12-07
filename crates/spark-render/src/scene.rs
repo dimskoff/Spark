@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use spark_core::material::BlendMode;
-use spark_core::{Mat4, ShaderKind, TextureFilter, Vec3, World};
+use spark_core::{Mat4, ObjectId, ShaderKind, TextureFilter, Vec3, World};
 
 use crate::consts::*;
 use crate::culling::*;
@@ -272,6 +272,11 @@ impl Renderer {
             let emissive = m.emissive.to_linear();
             // Blended pixels are only skipped when invisible; opaque ones are cut out below the material's cutoff.
             let cutoff = if transparent { 0.004 } else { m.alpha_cutoff };
+            // A skinned instance is drawn from its own deformed vertices, which only exist for the mesh
+            // its own skin deforms (an LOD swap would need another pose and is left to the base mesh).
+            let skin = (world.animator.gpu_job(id).is_some_and(|job| job.mesh.0 as usize == mesh)
+                && self.skinning.as_ref().is_some_and(|skinning| skinning.draw(id).is_some()))
+            .then_some(id);
             cands.push(Candidate {
                 id,
                 uniform: ObjectUniform {
@@ -291,6 +296,7 @@ impl Renderer {
                 shader: self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback),
                 variant,
                 mesh,
+                skin,
                 texture: m.texture.map(|t| t.0 as usize).filter(|&t| t < self.textures.len()),
                 normal_map,
                 orm_map,
@@ -414,6 +420,8 @@ impl Renderer {
                 !(sun_part && cascade_batches[sun_owner].1 == 0)
                     && (b.count as usize) < MAX_INSTANCES
                     && b.mesh == c.mesh
+                    // Each skinned instance draws its own deformed vertices, so it is never instanced.
+                    && b.skin == c.skin
                     && (!light_part || light_owner.last() == Some(&owner))
                     && (shadow_part
                         || (b.shader == c.shader
@@ -439,6 +447,7 @@ impl Renderer {
                     shader: c.shader,
                     variant: c.variant,
                     mesh: c.mesh,
+                    skin: c.skin,
                     texture: c.texture,
                     normal_map: c.normal_map,
                     orm_map: c.orm_map,
@@ -554,6 +563,7 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
             let (mut last_pipe, mut last_shader, mut last_mesh, mut last_texture) = (None, None, usize::MAX, None::<MaterialMapsKey>);
+            let mut last_skin: Option<ObjectId> = None;
             for b in &batches {
                 if last_pipe != Some((b.shader, b.variant)) {
                     pass.set_pipeline(self.pipeline(b.shader, (self.scene_format, b.variant, samples)));
@@ -577,10 +587,11 @@ impl Renderer {
                     pass.set_bind_group(2, group, &[]);
                     last_texture = Some(textures);
                 }
-                if last_mesh != b.mesh {
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                if last_mesh != b.mesh || last_skin != b.skin {
+                    pass.set_vertex_buffer(0, self.batch_vertices(b));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     last_mesh = b.mesh;
+                    last_skin = b.skin;
                 }
                 pass.draw_indexed(0..mesh.index_count, 0, 0..b.count);
             }

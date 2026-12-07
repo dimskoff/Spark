@@ -50,6 +50,10 @@ read the entries below for your old version and the new one, fix the code, then 
   longer contains the unfilled `{yyyy}` appendix of the Apache text; `cargo test -p licenses` fails if it goes stale.
 
 ### Rendering
+- GPU skinning keeps one palette per **drawn instance**, not one per mesh: two animated instances of the same mesh no
+  longer overwrite each other's pose. The renderer packs every pose of a frame into one palette buffer, uploads it
+  once when anything moved, dispatches one compute pass for the frame, and shadow passes read the same deformed
+  vertices. `Batch3::skin` is now an `ObjectId`, so a skinned instance is never merged into an instanced batch.
 - A native desktop GPU is no longer opened with the WebGL2 limit baseline. The device is chosen from an explicit
   profile: `desktop` (the WebGPU defaults raised to what the adapter reports, plus `TIMESTAMP_QUERY`,
   `INDIRECT_FIRST_INSTANCE`, `MULTIVIEW` and `PIPELINE_CACHE` when the adapter offers them) or `webgl2` (the previous
