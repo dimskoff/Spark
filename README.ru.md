@@ -204,6 +204,7 @@ spark check path/to/game [--frames N] [--json] [--types]   проверка ош
 spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   сценарные тесты (tests/*.luau)
 spark api search <слово> | show <имя> | list      поиск по API
 spark screenshot | inspect | golden | bench path/to/game   снимок, сцена, сравнение, время кадра (всё без окна)
+spark diagnose path/to/game           почему объект невидим, стоит или сломан (коды SPK-, код выхода 1 при ошибках)
 spark diff a.png b.png               сравнить две картинки
 spark migrate <путь>...              привести файлы .scene / .prefab к текущему формату
 spark doctor [path/to/game]          проверить машину и документацию игры

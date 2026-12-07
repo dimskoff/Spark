@@ -72,6 +72,12 @@ fn base_tools() -> Vec<Value> {
             &["path"],
         ),
         tool(
+            "spark_diagnose",
+            "Explain why the scene is not doing what you expect: runs the game headless and returns stable SPK- codes for invisible, collapsed, detached, outside-frustum, hidden-by-parent and idle objects, each with the cause and a fix. Same run as spark_inspect, so seed/input/frames select the state.",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0 }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "object": { "type": "string", "description": "only this object name (case-insensitive substring)" } }),
+            &["path"],
+        ),
+        tool(
             "spark_bench",
             "Run the game headless, draw every frame and report frame times (p50 / p95 / max).",
             json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" } }),
@@ -309,6 +315,29 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
                 let _ = std::fs::remove_file(path);
             }
             o
+        }
+        "spark_diagnose" => {
+            // Same headless run as inspect, analyzed: stable SPK- codes with a fix for each finding.
+            let mut args = vec![s("diagnose"), path(true)?.unwrap_or_default(), s("--json")];
+            if let Some(n) = a.get("frames").and_then(Value::as_u64) {
+                args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
+            }
+            if let Some(n) = a.get("seed").and_then(Value::as_u64) {
+                args.extend([s("--seed"), n.to_string()]);
+            }
+            if let Some(f) = str_arg(a, "input") {
+                if f.starts_with('-') {
+                    return Err("input must not start with '-'".into());
+                }
+                args.extend([s("--input"), f.to_string()]);
+            }
+            if let Some(sz) = str_arg(a, "size").filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X')) {
+                args.extend([s("--size"), sz.to_string()]);
+            }
+            if let Some(name) = str_arg(a, "object").filter(|n| !n.is_empty() && !n.starts_with('-')) {
+                args.extend([s("--object"), name.to_string()]);
+            }
+            from_child(&args)
         }
         "spark_bench" => {
             let mut args = vec![s("bench"), path(true)?.unwrap_or_default(), s("--json")];

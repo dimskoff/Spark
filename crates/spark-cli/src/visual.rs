@@ -175,6 +175,34 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
     }
 }
 
+/// Runs one headless scene dump. Returns the child exit code, the parsed scene (if any) and its stderr.
+fn dump_scene(
+    dir: &Path,
+    frames: u32,
+    size: &str,
+    seed: Option<u64>,
+    input: Option<&str>,
+    shot: Option<&Path>,
+) -> Result<(i32, Option<Value>, String), String> {
+    let mut child_args: Vec<String> =
+        [&dir.display().to_string(), "--headless", "--mute", "--frames", &frames.to_string(), "--size", size, "--dump-scene-json", "-"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    if let Some(seed) = seed {
+        child_args.extend(["--seed".into(), seed.to_string()]);
+    }
+    if let Some(input) = input {
+        child_args.extend(["--input".into(), input.into()]);
+    }
+    if let Some(path) = shot {
+        child_args.extend(["--screenshot".into(), path.display().to_string()]);
+    }
+    let c = run_self(&child_args, None)?;
+    let scene = c.stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).and_then(|l| serde_json::from_str(l).ok());
+    Ok((c.code, scene, c.stderr))
+}
+
 pub fn inspect(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, INSPECT_USAGE) {
         return code;
@@ -212,35 +240,14 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
     {
         return fail("inspect", json, EXIT_USAGE, &format!("cannot create '{}': {e}", parent.display()));
     }
-    let mut child_args: Vec<String> = vec![
-        dir.display().to_string(),
-        "--headless".into(),
-        "--mute".into(),
-        "--frames".into(),
-        frames.to_string(),
-        "--size".into(),
-        size.clone(),
-        "--dump-scene-json".into(),
-        "-".into(),
-    ];
-    if let Some(seed) = seed {
-        child_args.extend(["--seed".into(), seed.to_string()]);
-    }
-    if let Some(input) = &input {
-        child_args.extend(["--input".into(), input.clone()]);
-    }
-    if let Some(path) = &shot {
-        child_args.extend(["--screenshot".into(), path.display().to_string()]);
-    }
-    let c = match run_self(&child_args, None) {
-        Ok(c) => c,
+    let (code, scene, stderr) = match dump_scene(&dir, frames, &size, seed, input.as_deref(), shot.as_deref()) {
+        Ok(v) => v,
         Err(e) => return fail("inspect", json, EXIT_USAGE, &e),
     };
-    let scene: Option<Value> = c.stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).and_then(|l| serde_json::from_str(l).ok());
-    if c.code == 0 && shot.as_ref().is_some_and(|p| !p.is_file()) {
-        return fail("inspect", json, EXIT_FAILED, &format!("the game did not save the screenshot:\n{}", tail(&c.stderr, 20)));
+    if code == 0 && shot.as_ref().is_some_and(|p| !p.is_file()) {
+        return fail("inspect", json, EXIT_FAILED, &format!("the game did not save the screenshot:\n{}", tail(&stderr, 20)));
     }
-    match (c.code, scene) {
+    match (code, scene) {
         (0, Some(scene)) => {
             let objects = scene.get("objects").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
             // What the game ran, not what was asked: `--frames 0` is a startup snapshot.
@@ -277,9 +284,285 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
             "inspect",
             json,
             if code == 0 { EXIT_FAILED } else { code },
-            &format!("the game did not produce a scene dump:\n{}", tail(&c.stderr, 20)),
+            &format!("the game did not produce a scene dump:\n{}", tail(&stderr, 20)),
         ),
     }
+}
+
+const DIAGNOSE_USAGE: &str =
+    "usage: spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]";
+
+fn vector(v: Option<&Value>) -> Option<[f64; 3]> {
+    let a = v?.as_array()?;
+    if a.len() != 3 {
+        return None;
+    }
+    Some([a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?])
+}
+
+fn note(code: &str, severity: &str, object: &Value, problem: String, fix: String) -> Value {
+    json!({
+        "code": code,
+        "severity": severity,
+        "object": object.get("name").and_then(Value::as_str).unwrap_or(""),
+        "id": object.get("id").cloned().unwrap_or(Value::Null),
+        "node_id": object.get("node_id").cloned().unwrap_or(Value::Null),
+        "problem": problem,
+        "fix": fix,
+    })
+}
+
+/// Why is the scene not doing what the author expects? A pure analysis of one `spark inspect` dump.
+///
+/// Codes are stable: an agent may branch on them. `error` means the object cannot work; `warn` means it
+/// probably does not work; `info` explains a plausible surprise.
+fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
+    use std::collections::HashMap;
+    let empty = Vec::new();
+    let objects = scene.get("objects").and_then(Value::as_array).unwrap_or(&empty);
+    let by_id: HashMap<i64, &Value> = objects.iter().filter_map(|o| Some((o.get("id")?.as_i64()?, o))).collect();
+    let mut issues: Vec<Value> = Vec::new();
+
+    if only.is_none() {
+        if let Some(fov) = scene.pointer("/camera/fov").and_then(Value::as_f64)
+            && !(fov > 0.0 && fov < 180.0)
+        {
+            issues.push(json!({
+                "code": "SPK-CAM-FOV", "severity": "error", "object": "<camera>", "id": Value::Null, "node_id": Value::Null,
+                "problem": format!("camera fov is {fov}, which cannot produce a usable projection"),
+                "fix": "set camera.fov between 1 and 179 degrees",
+            }));
+        }
+        let mut nodes: HashMap<&str, usize> = HashMap::new();
+        for o in objects {
+            if let Some(n) = o.get("node_id").and_then(Value::as_str) {
+                *nodes.entry(n).or_default() += 1;
+            }
+        }
+        for (node, count) in nodes {
+            if count > 1 {
+                issues.push(json!({
+                    "code": "SPK-DOC-DUP-NODE", "severity": "error", "object": "", "id": Value::Null, "node_id": node,
+                    "problem": format!("{count} objects share the persistent node id {node}"),
+                    "fix": "give each object a unique node id (scenes are saved by node id; duplicates overwrite each other)",
+                }));
+            }
+        }
+    }
+
+    let only = only.map(str::to_ascii_lowercase);
+    for o in objects {
+        let name = o.get("name").and_then(Value::as_str).unwrap_or("");
+        if let Some(want) = &only
+            && !name.to_ascii_lowercase().contains(want.as_str())
+        {
+            continue;
+        }
+        let visible = o.get("visible").and_then(Value::as_bool).unwrap_or(true);
+        let mesh = o.get("mesh").and_then(Value::as_u64);
+        let light = o.get("light").and_then(Value::as_bool).unwrap_or(false);
+        let script = o.get("script").and_then(Value::as_str);
+        let parent = o.get("parent").and_then(Value::as_i64);
+        let id = o.get("id").and_then(Value::as_i64);
+        let pos = vector(o.get("position"));
+        let world = vector(o.get("world_position"));
+        let scale = vector(o.get("scale"));
+
+        // A non-finite transform cannot be saved or rendered.
+        if pos.is_none() || world.is_none() || scale.is_none() {
+            issues.push(note(
+                "SPK-TRS-NONFINITE",
+                "error",
+                o,
+                "position or scale is NaN or infinite".into(),
+                "reset the transform in the scene or guard the script math (division by zero, sqrt of a negative number)".into(),
+            ));
+            continue;
+        }
+        let scale = scale.unwrap();
+        if scale.iter().any(|s| s.abs() < 1e-6) {
+            issues.push(note(
+                "SPK-TRS-ZERO-SCALE",
+                "error",
+                o,
+                format!("scale is {scale:?}, so the object collapses to nothing"),
+                "set every scale component away from zero (use 1.0 for the default size)".into(),
+            ));
+        }
+        if let Some(p) = parent
+            && !by_id.contains_key(&p)
+        {
+            issues.push(note(
+                "SPK-HIER-ORPHAN",
+                "error",
+                o,
+                format!("parent id {p} does not exist"),
+                "clear the parent or recreate the missing parent object".into(),
+            ));
+        }
+        if !visible {
+            let severity = if mesh.is_some() || light { "error" } else { "info" };
+            issues.push(note(
+                "SPK-VIS-HIDDEN",
+                severity,
+                o,
+                "visible = false".into(),
+                "set visible = true, or remove the code or parent that hides it".into(),
+            ));
+        }
+        if visible && mesh.is_some() && o.get("bounds").is_some_and(Value::is_null) {
+            issues.push(note(
+                "SPK-MESH-NO-BOUNDS",
+                "warn",
+                o,
+                "the mesh has no bounds, so in_view is unknown and culling cannot work".into(),
+                "re-import the mesh or use a primitive (Mesh.cube, Mesh.sphere) that has bounds".into(),
+            ));
+        }
+        if visible && mesh.is_none() && !light && script.is_none() {
+            let has_children = objects.iter().any(|c| c.get("parent").and_then(Value::as_i64) == id);
+            if !has_children {
+                issues.push(note(
+                    "SPK-DRAW-NOTHING",
+                    "warn",
+                    o,
+                    "nothing to draw: no mesh, no light, no script and no children".into(),
+                    "give it a mesh or light, attach a script, or delete the object".into(),
+                ));
+            }
+        }
+        if visible && mesh.is_some() && o.get("in_view").and_then(Value::as_bool) == Some(false) {
+            let hidden_parent = std::iter::successors(parent, |p| by_id.get(p).and_then(|o| o.get("parent")).and_then(Value::as_i64))
+                .any(|p| by_id.get(&p).is_some_and(|o| o.get("visible").and_then(Value::as_bool) == Some(false)));
+            if hidden_parent {
+                issues.push(note(
+                    "SPK-VIS-PARENT-HIDDEN",
+                    "error",
+                    o,
+                    "the object is visible, but one of its parents is hidden".into(),
+                    "set the parent visible = true".into(),
+                ));
+            } else {
+                let cam = vector(scene.pointer("/camera/position"));
+                let distance = match (cam, world) {
+                    (Some(c), Some(w)) => {
+                        format!(", {:.1} m from the camera", ((w[0] - c[0]).powi(2) + (w[1] - c[1]).powi(2) + (w[2] - c[2]).powi(2)).sqrt())
+                    }
+                    _ => String::new(),
+                };
+                issues.push(note(
+                    "SPK-CAM-OUTSIDE",
+                    "warn",
+                    o,
+                    format!("visible and drawable, but outside the camera frustum{distance}"),
+                    "move it in front of the camera, or aim the camera at it (spark inspect . --json shows both)".into(),
+                ));
+            }
+        }
+        if let Some(body) = o.get("body").filter(|b| !b.is_null()) {
+            let dynamic = body.get("kind").and_then(Value::as_str) == Some("dynamic");
+            let speed_sq = body.get("velocity").and_then(|v| vector(Some(v))).map_or(0.0, |v| v.iter().map(|x| x * x).sum::<f64>());
+            if dynamic && script.is_none() && speed_sq < 1e-8 {
+                issues.push(note(
+                    "SPK-PHYS-IDLE",
+                    "info",
+                    o,
+                    "a dynamic body with zero velocity and no script only moves when something hits it".into(),
+                    "add a script or an impulse if it should move on its own".into(),
+                ));
+            }
+        }
+    }
+    let rank = |sev: Option<&str>| match sev {
+        Some("error") => 0,
+        Some("warn") => 1,
+        _ => 2,
+    };
+    issues
+        .sort_by(|a, b| rank(a["severity"].as_str()).cmp(&rank(b["severity"].as_str())).then(a["code"].as_str().cmp(&b["code"].as_str())));
+    let count = |sev: &str| issues.iter().filter(|i| i["severity"] == sev).count();
+    let (errors, warns, infos) = (count("error"), count("warn"), count("info"));
+    json!({
+        "objects": objects.len(),
+        "issues": issues,
+        "summary": { "error": errors, "warn": warns, "info": infos },
+    })
+}
+
+/// `spark diagnose`: run the game headless and explain, in stable codes, why the scene is not doing
+/// what the author expects. Reads exactly the state `spark inspect` prints.
+pub fn diagnose(mut args: Vec<String>) -> i32 {
+    if let Some(code) = help(&args, DIAGNOSE_USAGE) {
+        return code;
+    }
+    let json = take_flag(&mut args, "--json");
+    let parse = |args: &mut Vec<String>| -> Result<(u32, String, Option<u64>, Option<String>, Option<String>), String> {
+        let frames = match take_value(args, "--frames")? {
+            Some(v) => v.parse::<u32>().map_err(|_| format!("--frames: expected a whole number, got '{v}'"))?,
+            None => 60,
+        };
+        let size = size_arg(args)?;
+        let seed = seed_arg(args, "--seed")?;
+        let input = input_arg(take_value(args, "--input")?)?;
+        let only = take_value(args, "--object")?.filter(|s| !s.is_empty());
+        leftover(args, 1)?;
+        Ok((frames, size, seed, input, only))
+    };
+    let (frames, size, seed, input, only) = match parse(&mut args) {
+        Ok(v) => v,
+        Err(e) => return fail("diagnose", json, EXIT_USAGE, &e),
+    };
+    let dir = game_dir(args.first());
+    let (code, scene, stderr) = match dump_scene(&dir, frames, &size, seed, input.as_deref(), None) {
+        Ok(v) => v,
+        Err(e) => return fail("diagnose", json, EXIT_USAGE, &e),
+    };
+    let Some(scene) = scene.filter(|_| code == 0) else {
+        let code = if code == 0 { EXIT_FAILED } else { code };
+        return fail("diagnose", json, code, &format!("the game did not produce a scene dump:\n{}", tail(&stderr, 20)));
+    };
+    let report = diagnose_scene(&scene, only.as_deref());
+    let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
+    let errors = report.pointer("/summary/error").and_then(Value::as_u64).unwrap_or(0);
+    if json {
+        let mut out = json!({
+            "command": "diagnose",
+            "ok": errors == 0,
+            "exit_code": if errors == 0 { EXIT_OK } else { EXIT_FAILED },
+            "objects": report["objects"],
+            "frames": ran,
+            "run": { "seed": seed, "frame": ran, "viewport": viewport(&size), "input": input },
+            "issues": report["issues"],
+            "summary": report["summary"],
+        });
+        if let Some(only) = &only {
+            out["object_filter"] = json!(only);
+        }
+        print_json(&out);
+    } else {
+        let objects = report["objects"].as_u64().unwrap_or(0);
+        let warns = report.pointer("/summary/warn").and_then(Value::as_u64).unwrap_or(0);
+        let infos = report.pointer("/summary/info").and_then(Value::as_u64).unwrap_or(0);
+        println!("spark diagnose: {objects} objects, {errors} error(s), {warns} warning(s), {infos} note(s) after {ran} frames");
+        for issue in report["issues"].as_array().into_iter().flatten() {
+            let mark = match issue["severity"].as_str() {
+                Some("error") => "FAIL",
+                Some("warn") => "warn",
+                _ => "note",
+            };
+            println!(
+                "[{mark}] {} ({}): {}",
+                issue["object"].as_str().unwrap_or(""),
+                issue["code"].as_str().unwrap_or(""),
+                issue["problem"].as_str().unwrap_or("")
+            );
+            println!("       fix: {}", issue["fix"].as_str().unwrap_or(""));
+        }
+        if errors == 0 {
+            println!("nothing broken found; `spark inspect . --json` has the full state");
+        }
+    }
+    if errors == 0 { EXIT_OK } else { EXIT_FAILED }
 }
 
 const BENCH_USAGE: &str = "usage: spark bench path/to/game [--frames N] [--size WxH] [--json]";
@@ -527,9 +810,91 @@ mod tests {
             let a = vec![flag.to_string()];
             assert_eq!(screenshot(a.clone()), EXIT_OK);
             assert_eq!(inspect(a.clone()), EXIT_OK);
+            assert_eq!(diagnose(a.clone()), EXIT_OK);
             assert_eq!(diff(a.clone()), EXIT_OK);
             assert_eq!(golden(a), EXIT_OK);
         }
+    }
+
+    fn obj(id: i64, node: &str, name: &str, mesh: Option<u64>, visible: bool, in_view: Option<bool>) -> Value {
+        json!({
+            "id": id, "node_id": node, "name": name, "parent": Value::Null, "mesh": mesh,
+            "position": [0.0, 0.0, -5.0], "world_position": [0.0, 0.0, -5.0], "rotation_deg": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0], "visible": visible, "bounds": [[-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]],
+            "body": Value::Null, "body2d": Value::Null, "light": false, "in_view": in_view,
+            "tags": [], "script": Value::Null,
+        })
+    }
+
+    fn scene(objects: Vec<Value>) -> Value {
+        json!({ "camera": { "position": [0.0, 0.0, 0.0], "forward": [0.0, 0.0, -1.0], "fov": 60.0, "ortho": Value::Null }, "objects": objects })
+    }
+
+    fn codes(report: &Value) -> Vec<String> {
+        report["issues"].as_array().unwrap().iter().map(|i| i["code"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn diagnose_explains_why_objects_are_missing_or_broken() {
+        let mut hidden = obj(2, "n2", "Lamp", Some(1), false, Some(false));
+        hidden["light"] = json!(true);
+        let mut outside = obj(3, "n3", "Far", Some(1), true, Some(false));
+        outside["world_position"] = json!([100.0, 0.0, 0.0]);
+        let mut collapsed = obj(4, "n4", "Flat", Some(1), true, Some(true));
+        collapsed["scale"] = json!([1.0, 0.0, 1.0]);
+        let mut orphan = obj(5, "n5", "Child", Some(1), true, Some(true));
+        orphan["parent"] = json!(99);
+        let marker = obj(6, "n6", "Marker", None, true, None);
+
+        let report = diagnose_scene(
+            &scene(vec![obj(1, "n1", "Player", Some(1), true, Some(true)), hidden, outside, collapsed, orphan, marker]),
+            None,
+        );
+        let got = codes(&report);
+        for code in ["SPK-VIS-HIDDEN", "SPK-CAM-OUTSIDE", "SPK-TRS-ZERO-SCALE", "SPK-HIER-ORPHAN", "SPK-DRAW-NOTHING"] {
+            assert!(got.contains(&code.to_string()), "{code} missing from {got:?}");
+        }
+        assert_eq!(report["summary"]["error"], 3, "hidden drawable, collapsed and orphan are errors");
+        assert_eq!(report["summary"]["warn"], 2, "outside frustum and empty object are warnings");
+        assert!(report["issues"].as_array().unwrap().iter().all(|i| i["severity"] == "error" || i["severity"] == "warn"));
+    }
+
+    #[test]
+    fn diagnose_blames_a_hidden_parent_not_the_frustum() {
+        let mut parent = obj(1, "n1", "Rig", Some(1), false, Some(false));
+        parent["bounds"] = Value::Null;
+        let mut child = obj(2, "n2", "Arm", Some(1), true, Some(false));
+        child["parent"] = json!(1);
+        child["bounds"] = Value::Null;
+        let report = diagnose_scene(&scene(vec![parent, child]), None);
+        let got = codes(&report);
+        assert!(got.contains(&"SPK-VIS-PARENT-HIDDEN".to_string()), "{got:?}");
+        assert!(got.contains(&"SPK-MESH-NO-BOUNDS".to_string()), "{got:?}");
+        assert!(!got.contains(&"SPK-CAM-OUTSIDE".to_string()), "a hidden parent is the cause, not geometry");
+    }
+
+    #[test]
+    fn diagnose_reports_a_healthy_scene_and_filters_one_object() {
+        let healthy = scene(vec![obj(1, "n1", "Player", Some(1), true, Some(true))]);
+        let report = diagnose_scene(&healthy, None);
+        assert_eq!(report["summary"]["error"], 0);
+        assert!(report["issues"].as_array().unwrap().is_empty(), "{:?}", report["issues"]);
+
+        let mut bad = obj(2, "n2", "Lamp", Some(1), true, Some(false));
+        bad["world_position"] = json!([50.0, 0.0, 0.0]);
+        let report = diagnose_scene(&scene(vec![obj(1, "n1", "Player", Some(1), true, Some(true)), bad]), Some("lamp"));
+        let got = codes(&report);
+        assert_eq!(got, vec!["SPK-CAM-OUTSIDE".to_string()]);
+        assert_eq!(report["objects"], 2, "the filter narrows findings, not the scene");
+    }
+
+    #[test]
+    fn diagnose_rejects_duplicate_node_ids_and_an_impossible_fov() {
+        let mut s = scene(vec![obj(1, "same", "A", Some(1), true, Some(true)), obj(2, "same", "B", Some(1), true, Some(true))]);
+        s["camera"]["fov"] = json!(0.0);
+        let got = codes(&diagnose_scene(&s, None));
+        assert!(got.contains(&"SPK-DOC-DUP-NODE".to_string()), "{got:?}");
+        assert!(got.contains(&"SPK-CAM-FOV".to_string()), "{got:?}");
     }
 
     #[test]

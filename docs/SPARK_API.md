@@ -1283,6 +1283,38 @@ is absent unless asked for. `--frames 0 --screenshot` is a usage error: before a
 In the MCP server, `spark_inspect` with `screenshot: true` returns the scene and the PNG of one run, and a tool that
 runs a long headless job (check, screenshot, inspect) no longer delays the answers to other requests.
 
+## Diagnosis (spark diagnose)
+
+```
+spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
+```
+
+`spark diagnose` runs exactly the same headless state as `spark inspect` and explains why the scene is not doing
+what the author expects. Every finding is a stable code, so an agent can branch on it without parsing prose:
+
+| code | severity | meaning |
+|---|---|---|
+| `SPK-TRS-NONFINITE` | error | a position or scale is NaN/infinite |
+| `SPK-TRS-ZERO-SCALE` | error | a scale component is zero, so the object collapses |
+| `SPK-HIER-ORPHAN` | error | the parent id does not exist |
+| `SPK-VIS-HIDDEN` | error/info | `visible = false` (error when it would otherwise draw) |
+| `SPK-VIS-PARENT-HIDDEN` | error | the object is visible, but a parent is hidden |
+| `SPK-CAM-OUTSIDE` | warn | drawable but outside the camera frustum; the fix names the camera |
+| `SPK-MESH-NO-BOUNDS` | warn | the mesh has no bounds, so `in_view` and culling cannot work |
+| `SPK-DRAW-NOTHING` | warn | no mesh, light, script or children: nothing can happen |
+| `SPK-PHYS-IDLE` | info | a dynamic body with zero velocity and no script only moves when hit |
+| `SPK-CAM-FOV` | error | the camera field of view cannot produce a projection |
+| `SPK-DOC-DUP-NODE` | error | two objects share a persistent node id and will overwrite each other |
+
+`--object NAME` narrows the report to matching names (case-insensitive substring). Exit code is `1` when any
+finding is an error and `0` otherwise; with `--json` the report is one object:
+
+```json
+{"command":"diagnose","ok":false,"exit_code":1,"objects":2,"frames":5,"run":{"seed":0,"frame":5,"viewport":[1280,720],"input":null},"issues":[{"code":"SPK-VIS-HIDDEN","severity":"error","object":"Ghost","id":0,"node_id":null,"problem":"visible = false","fix":"set visible = true, or remove the code or parent that hides it"}],"summary":{"error":1,"warn":0,"info":0}}
+```
+
+In the MCP server the same check is `spark_diagnose` (`path`, `frames`, `seed`, `input`, `size`, `object`).
+
 ## Scenario tests (spark test)
 
 ```

@@ -11,6 +11,12 @@ read the entries below for your old version and the new one, fix the code, then 
 - Spark reports 1.0.0 across the workspace, CLI, editor and generated templates. `spark new` writes `spark = "1.0"`;
   the API reference, status and roadmap describe the 1.0 line.
 
+### AI tooling
+
+- `spark diagnose` (MCP `spark_diagnose`) runs the same headless state as `spark inspect` and explains why an object
+  is invisible, still or detached. Every finding carries a stable `SPK-` code, the cause and the fix, so an agent can
+  act without reading prose. `--object NAME` narrows the report; exit code 1 means a real defect.
+
 ### Release verification
 
 - Local verification and CI share a desktop gate for clean commits, minimum Rust versions, GPU checks and installed

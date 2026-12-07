@@ -26,6 +26,9 @@ spark screenshot . --frames 120 --out shot.png
   UI state. An object's `in_view` flag describes camera bounds. Check the image for occlusion.
   To look at exactly the state that was inspected, add `--screenshot shot.png` to `inspect`; it saves the picture of
   the same seed, input and frame. `--seed N` makes a run with randomness repeatable.
+- When an object is invisible, still or lost, run `spark diagnose . --json`. It explains the cause in stable
+  `SPK-` codes (hidden, outside the camera, zero scale, orphaned parent, nothing to draw) and gives the fix.
+  Add `--object name` to focus one object.
 - Use `spark .` to play in a window and `spark build .` to export the game.
 
 ## Look up the next thing you need
@@ -44,7 +47,7 @@ Use game-relative paths and finite numbers. Look up names and option keys before
 
 ## Use MCP
 
-Use `spark_check`, `spark_test`, `spark_inspect` and `spark_screenshot` for the same workflow.
+Use `spark_check`, `spark_test`, `spark_inspect`, `spark_diagnose` and `spark_screenshot` for the same workflow.
 With `spark_guide`, request `{"topic":"contents"}`, then a relevant section, for example
 `{"topic":"guide","section":"Physics"}`. Use `{"topic":"recipes"}` for runnable examples.
 Use scenario tests to drive input and reach the state you want to test.

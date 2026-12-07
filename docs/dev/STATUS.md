@@ -15,7 +15,8 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   navigation, animation, 2D drawing, Tiled maps, UI, audio, localization and persistent game data.
   Some systems are driven by Luau. Editor authoring and serialization vary by component.
 - **Agent workflow.** Templates ship version-matched docs. The CLI and MCP expose API lookup,
-  checks, scenarios, inspection, screenshots and game export. Static typing requires luau-lsp
+  checks, scenarios, inspection, screenshots, diagnosis and game export. `spark diagnose` explains why an
+  object is invisible, still or detached with stable `SPK-` codes and a fix. Static typing requires luau-lsp
   when requested, reports the analyzer that ran and ships pinned definitions. The first API areas
   have written contracts that the gate executes. A check, an inspection and a screenshot can share
   a seed, input, frame and viewport, and the MCP server answers other requests while a long tool runs.

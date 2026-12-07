@@ -203,6 +203,7 @@ spark check path/to/game [--frames N] [--json] [--types]   headless error check,
 spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   scenario tests (tests/*.luau)
 spark api search <word> | show <name> | list      look the API up
 spark screenshot | inspect | golden | bench path/to/game   a picture, the scene, a comparison, frame times (all headless)
+spark diagnose path/to/game           why objects are invisible, still or broken (SPK- codes, exit 1 on errors)
 spark diff a.png b.png               compare two images
 spark migrate <path>...              bring .scene / .prefab files to the current format
 spark doctor [path/to/game]          check this machine and the game's docs

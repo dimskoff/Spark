@@ -67,6 +67,8 @@ const USAGE: &str = "Usage:
   spark inspect path/to/game              dump the scene (objects, positions, bounds, UI) after N frames
                           [--frames N]   0 = startup snapshot  [--seed N] [--input FILE] [--size WxH]
                           [--screenshot FILE]  also save the picture of the same frame  [--json]
+  spark diagnose path/to/game             explain why objects are invisible, still or broken (stable SPK- codes)
+                          [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
   spark bench path/to/game                frame times over many frames, p50 / p95 / max [--frames N] [--size WxH] [--json]
   spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
@@ -142,6 +144,7 @@ fn main() {
         Some("mcp") => std::process::exit(mcp::run(rest)),
         Some("screenshot") => std::process::exit(visual::screenshot(rest)),
         Some("inspect") => std::process::exit(visual::inspect(rest)),
+        Some("diagnose") => std::process::exit(visual::diagnose(rest)),
         Some("diff") => std::process::exit(visual::diff(rest)),
         Some("bench") => std::process::exit(visual::bench(rest)),
         Some("golden") => std::process::exit(visual::golden(rest)),
