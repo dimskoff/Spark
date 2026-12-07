@@ -1,5 +1,10 @@
 //! `spark build path/to/game [--out DIR] [--loose] [--no-zip]`: a build that players double-click.
 //!
+//! A build validates the game first, with the same `spark check` pass an author would run: a game with a syntax
+//! error, a broken prefab or a missing asset is refused before anything is written, because a successful build is
+//! what a player (and an AI agent) reads as "this works". `--skip-check` packages without looking; `--allow-broken`
+//! packages despite errors and says so in the report; `--check-frames N` also exercises N frames of the game.
+//!
 //! Default: ONE executable (`<Name>.exe` on Windows, `<Name>` with the executable bit on Linux / macOS).
 //! It is a copy of the running `spark` binary (on Windows with the subsystem
 //! switched to GUI: no console window) and every game file (scripts, textures, sounds, models,
@@ -36,6 +41,8 @@ struct Log {
     keep: bool,
     out: Vec<String>,
     warnings: Vec<String>,
+    /// What the pre-build `spark check` found. `None` when `--skip-check` asked for a packaging-only build.
+    validation: Option<crate::check::Report>,
 }
 
 impl Log {
@@ -85,11 +92,18 @@ pub fn run_json(args: &[String]) -> i32 {
             serde_json::json!({ "kind": a.kind, "path": crate::util::plain_path(&a.path), "bytes": bytes })
         })
         .collect();
+    // The validation report is the `spark check` report, embedded as-is so a caller parses one shape.
+    let validation = match &log.validation {
+        Some(report) => serde_json::from_str(&report.to_json()).unwrap_or(serde_json::Value::Null),
+        None => serde_json::Value::Null,
+    };
     crate::util::print_json(&serde_json::json!({
         "command": "build",
         "ok": code == 0,
         "exit_code": code,
         "path": args.iter().find(|a| !a.starts_with("--")),
+        "validated": log.validation.is_some(),
+        "validation": validation,
         "artifacts": artifacts,
         "warnings": log.warnings,
         "stdout": log.out.join("\n"),
@@ -220,12 +234,53 @@ fn check_targets(game: &Path, out_root: &Path, name: &str, exe_name: &str, names
     Ok(())
 }
 
+/// What the pre-build check means for packaging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// No errors: build normally.
+    Clear,
+    /// Errors exist, but `--allow-broken` asked to package anyway.
+    Overridden,
+    /// Errors exist and the build must stop.
+    Refused,
+}
+
+/// The one decision `spark build` makes from a `spark check` report. `--skip-check` short-circuits this entirely.
+fn verdict(report: &crate::check::Report, allow_broken: bool) -> Verdict {
+    if report.ok() {
+        Verdict::Clear
+    } else if allow_broken {
+        Verdict::Overridden
+    } else {
+        Verdict::Refused
+    }
+}
+
+/// The first `max` problems as `file:line: message` lines for the build error and the human log.
+fn summarize(errors: &[crate::check::Problem], max: usize) -> String {
+    let mut lines: Vec<String> = errors
+        .iter()
+        .take(max)
+        .map(|e| match e.line {
+            Some(line) => format!("  {}:{}: {}", e.file, line, e.message),
+            None => format!("  {}: {}", e.file, e.message),
+        })
+        .collect();
+    if errors.len() > max {
+        lines.push(format!("  ... and {} more", errors.len() - max));
+    }
+    lines.join("\n")
+}
+
 fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut game: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut zip = true;
     let mut loose = false;
     let mut app = false;
+    let mut skip_check = false;
+    let mut allow_broken = false;
+    let mut check_frames = 0u32;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -233,6 +288,12 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             "--no-zip" => zip = false,
             "--loose" => loose = true,
             "--app" => app = true,
+            "--skip-check" => skip_check = true,
+            "--allow-broken" => allow_broken = true,
+            "--check-frames" => {
+                let value = it.next().ok_or("--check-frames needs a frame count")?;
+                check_frames = value.parse().map_err(|_| format!("--check-frames needs a frame count, got '{value}'"))?;
+            }
             _ if game.is_none() && !a.starts_with("--") => game = Some(PathBuf::from(a)),
             _ => return Err(format!("unexpected argument '{a}'\n{}", crate::USAGE)),
         }
@@ -247,6 +308,27 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let dir = dir.canonicalize().map_err(|e| format!("cannot open '{}': {e}", game.display()))?;
     if !dir.join("main.luau").is_file() {
         return Err(format!("'{}' has no main.luau", dir.display()));
+    }
+    // A build that ships a game which cannot even start is a lie to its author and to an agent reading exit code 0.
+    if !skip_check {
+        let report = crate::check::check_seeded(&dir, check_frames, 0);
+        let verdict = verdict(&report, allow_broken);
+        let count = report.errors.len();
+        let plural = if count == 1 { "" } else { "s" };
+        let detail = summarize(&report.errors, 10);
+        log.validation = Some(report);
+        match verdict {
+            Verdict::Clear => log.say("check: the game passed validation".into()),
+            Verdict::Overridden => {
+                log.warn(format!("packaging a game with {count} `spark check` error{plural} (--allow-broken):\n{detail}"))
+            }
+            Verdict::Refused => {
+                return Err(format!(
+                    "the game fails `spark check` ({count} error{plural}):\n{detail}\n\
+                     fix them, or pass --skip-check to package it anyway"
+                ));
+            }
+        }
     }
     let package_access = spark_project::packages::read_access(&dir)?;
     let installed = package_access.installed()?;
@@ -614,6 +696,42 @@ mod tests {
         assert!(skipped(Path::new("notes/a.txt"), false, &m));
         assert!(skipped(Path::new("error.log"), false, &m));
         assert!(!skipped(Path::new("sounds/a.ogg"), false, &m));
+    }
+
+    #[test]
+    fn validation_blocks_a_broken_game_unless_overridden() {
+        use crate::check::{Problem, Report};
+
+        let clean = Report::default();
+        assert_eq!(verdict(&clean, false), Verdict::Clear);
+        assert_eq!(verdict(&clean, true), Verdict::Clear);
+
+        let mut broken = Report::default();
+        broken.errors.push(Problem {
+            file: "main.luau".into(),
+            line: Some(3),
+            code: "SPK-1100",
+            message: "unexpected symbol".into(),
+            node: None,
+        });
+        assert_eq!(verdict(&broken, false), Verdict::Refused);
+        assert_eq!(verdict(&broken, true), Verdict::Overridden);
+        assert_eq!(summarize(&broken.errors, 10), "  main.luau:3: unexpected symbol");
+    }
+
+    #[test]
+    fn build_refuses_a_game_with_a_syntax_error_before_writing_anything() {
+        let dir = temp_game("broken");
+        std::fs::write(dir.join("game.toml"), "title = \"broken\"\nspark = \"1.0\"\n").unwrap();
+        std::fs::write(dir.join("main.luau"), "local = = 1\n").unwrap();
+        let mut log = Log { keep: true, ..Default::default() };
+        let err = build(&[dir.display().to_string()], &mut log).expect_err("a game that fails check must not be packaged");
+        assert!(err.contains("spark check"), "{err}");
+        let report = log.validation.expect("the failing check must be reported");
+        assert!(!report.ok());
+        assert!(report.errors.iter().any(|e| e.file.ends_with("main.luau")), "{:?}", report.errors);
+        assert!(!dir.join("dist").exists(), "the build must write nothing before validation passes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn temp_game(tag: &str) -> PathBuf {

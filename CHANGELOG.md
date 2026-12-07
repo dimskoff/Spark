@@ -19,6 +19,10 @@ read the entries below for your old version and the new one, fix the code, then 
 - MCP `isError` now means the call itself failed: bad arguments, a broken environment or a timeout. A check, test,
   screenshot or diagnose that legitimately finds a problem returns `isError:false` with the structured errors, so an
   agent reads the result instead of retrying a call that already ran.
+- `spark build` validates the game before packaging. A syntax error, a broken prefab or a missing asset now fails the
+  build (exit 1) instead of producing an executable and exiting 0, and `build --json` carries the whole `spark check`
+  report as `validation`. `--skip-check` packages without validating; `--allow-broken` packages despite errors and
+  reports them as a warning; `--check-frames N` also exercises N frames before packaging.
 
 ### Release verification
 

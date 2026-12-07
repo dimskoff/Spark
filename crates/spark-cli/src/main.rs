@@ -87,8 +87,11 @@ const USAGE: &str = "Usage:
   spark --version
   spark build path/to/game [--out DIR]    make a player build: one executable with everything inside (+ .zip / .tar.gz)
                            [--loose]      exe + game files in a folder instead
-                           [--no-zip]     [--json] (the artifacts that were made)
-                           [--app]        macOS: also wrap it in a <Name>.app bundle";
+                           [--no-zip]     [--json] (the artifacts that were made, and the validation report)
+                           [--app]        macOS: also wrap it in a <Name>.app bundle
+                           [--skip-check] package without validating
+                           [--allow-broken] package even if validation fails (reported as a warning)
+                           [--check-frames N] validate by running N frames of the game (default 0: start only)";
 
 fn main() {
     // A player build: the game is packed inside this executable.

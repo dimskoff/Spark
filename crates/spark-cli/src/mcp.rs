@@ -103,7 +103,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_build",
-            "Build a player executable (dist/<Name>) with everything packed inside.",
+            "Build a player executable (dist/<Name>) with everything packed inside. Validates the game with `spark check` first, so a syntax error or a missing asset fails the build instead of shipping; pass skip_check to package without validating or allow_broken to package despite errors (reported in validation).",
             json!({ "path": path_prop() }),
             &["path"],
         ),
