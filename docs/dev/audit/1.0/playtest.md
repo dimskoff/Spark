@@ -18,6 +18,8 @@ department rather than a bug list for the engine.
 
 Reproduction games are kept by the playtest under `%TEMP%\spark-playtest\` (`task1-3d-controller`,
 `task2-2d-platformer`, `task3-physics`, `task4-ui-menu`), each with its `main.luau`, tests and a screenshot.
+Re-verified on the landed HEAD after the physics, docs, instancing and lighting changes: all four `spark check`
+clean at 60/60 frames and all scenario tests pass.
 
 What would most raise first-attempt success: fix the UI test timing note (PLT-01), remove the stale template test
 (PLT-02, done), and put default mass/density in the physics guide (PLT-04). Next: the 2D recipe (PLT-03).
