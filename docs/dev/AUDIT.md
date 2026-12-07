@@ -7,7 +7,6 @@ counts and command transcripts do not. Severity describes possible user impact, 
 
 | ID | Severity | Evidence | Risk | Closure criterion |
 |---|---|---|---|---|
-| PERF-01 | Medium | Cargo serializes work in a shared build directory; the full gate includes several profiles | Cold verification time and link memory can obscure the bottleneck | Measure cold and warm builds, linking and edit-to-frame latency on named hardware |
 | PKG-01 | High | Windows process-kill and recovery tests pass; storage power removal has not been exercised | A package install may be lost or partially visible if the filesystem or device does not honour flush and atomic-rename guarantees during sudden power loss | Run the documented fault-injection plan on Windows, Linux and macOS filesystems; after every cut point the previous or new package set opens, the lock is consistent and no mixed state is observable |
 | NET-03 | Medium | Conditioned loopback and Windows UDP tests pass | Replication ordering, reconnect and fairness may differ on Unix socket implementations | Run the ADR 0010 acceptance matrix on Linux and macOS, including loss, reorder, starvation, reconnect, late join and 100 moving objects |
 | XPLAT-01 | High | The full local release gate passed on Windows; Linux and macOS acceptance is open | Filesystem case rules, renderer backends, audio, input and process handling can fail on Linux or macOS | Full `tools/verify.sh` passes on both platforms, followed by editor, audio and input smoke checks |
