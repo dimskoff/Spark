@@ -572,6 +572,13 @@ pub fn seek(world: &mut World, root: ObjectId, time: f32) -> Result<(), String> 
     Ok(())
 }
 
+/// Deforms the skinned meshes of `root` from the bone transforms that are in the scene right now, without
+/// advancing a clip. Physics uses this after it moved the bones of a ragdoll.
+pub(crate) fn skin(world: &mut World, root: ObjectId) {
+    attach(world, root);
+    skin_and_pose(world, root, false);
+}
+
 /// Advances all instances, poses their node objects and deforms skinned meshes.
 pub fn update(world: &mut World, dt: f32) {
     if world.animator.instances.is_empty() {

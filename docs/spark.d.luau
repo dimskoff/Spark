@@ -348,6 +348,19 @@ export type JointOptions2d = {
     damping: number?,
     collide: boolean?,
 }
+export type RagdollOptions = {
+    layer: string?,
+    friction: number?,
+    bounciness: number?,
+    radius: number?,
+    collide: boolean?,
+}
+-- A dynamic body per skin joint and a ball joint between each bone and its parent bone.
+export type Ragdoll = {
+    root: Object,
+    bodies: { Object },
+    joints: { Joint },
+}
 export type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
 export type TweenOptions = {
     ease: Ease?,
@@ -1058,6 +1071,7 @@ declare physics: {
     overlap: (shape: QueryShape, position: vector | Object, opts: ShapeQueryOptions?) -> { Object },
     sweep: (shape: QueryShape, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions?) -> Hit?,
     joint: (a: Object, b: Object, opts: JointOptions?) -> Joint,
+    ragdoll: (model: Object, opts: RagdollOptions?) -> Ragdoll,
 }
 declare function raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?): Hit?
 declare function pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?): Hit?

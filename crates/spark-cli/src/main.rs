@@ -9,6 +9,7 @@
 //! `spark check path/to/game [--frames N] [--json]` - find script errors headless, without a window or GPU.
 //! `spark test path/to/game [NAME...] [--update] [--json]` - scenario tests in `tests/` (see `test.rs`).
 //! `spark migrate [--check] [--json] <path>...` - bring `.scene` / `.prefab` files to the current format (see `migrate.rs`).
+//! `spark map path/to/game [--frames N] [--json]` - the scene for an agent: objects grouped by role (see `map_cmd.rs`).
 //! `spark logs path/to/game [--tail N] [--json]` - what the last run wrote (see `logs_cmd.rs`).
 //! `spark schema [--json]` - the machine-readable contract an agent plans against (see `schema_cmd.rs`).
 //! `spark state-diff a.json b.json [--json]` - what changed between two `spark inspect --json` reports (see `state_diff.rs`).
@@ -29,6 +30,7 @@ mod editor;
 mod icon;
 mod import_cmd;
 mod logs_cmd;
+mod map_cmd;
 mod mcp;
 mod mcp_lock;
 mod mcp_scene;
@@ -64,6 +66,7 @@ const USAGE: &str = "Usage:
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
   spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
+  spark map path/to/game [--frames N] [--json]       the scene for an agent: objects grouped by role, scripts, prefabs
   spark check path/to/game [--frames N]   find script errors without a window or GPU (default 60 frames)
                            [--seed N]     math.random seed of the run (default 0)
                            [--json]       machine-readable report: {ok, errors:[{file,line,message}], frames, seed, objects, files, notes}
@@ -143,6 +146,7 @@ fn main() {
         Some("docs") => std::process::exit(new::run_docs(&raw[1..])),
         Some("check") => std::process::exit(check::run(&raw[1..])),
         Some("profile") => std::process::exit(profile::run(&raw[1..])),
+        Some("map") => std::process::exit(map_cmd::run(&rest)),
         Some("test") => std::process::exit(test::run(&raw[1..])),
         Some("update") => std::process::exit(update::run(&raw[1..])),
         Some("api") => std::process::exit(api_cmd::run(rest)),

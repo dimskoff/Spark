@@ -16,7 +16,7 @@ pub(crate) struct GpuMesh {
     pub(crate) version: u64,
 }
 
-/// Sky cubemap on the GPU (full mip chain: blurrier mips light rough surfaces).
+/// Cube texture on the GPU: the sky or one of the IBL maps (full mip chain where the map has one).
 pub(crate) struct GpuCube {
     pub(crate) view: wgpu::TextureView,
     pub(crate) mips: u32,

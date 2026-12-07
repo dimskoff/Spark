@@ -143,6 +143,29 @@ impl Renderer {
                     count: None,
                 },
                 light_entry(vf),
+                // Image-based lighting of the scene sky (see `ibl.rs` and `sky.wgsl`):
+                // irradiance cube, GGX-prefiltered specular cube, split-sum BRDF LUT.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: fs,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: fs,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                texture_entry(9, fs),
             ],
         );
         // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`.
@@ -212,6 +235,20 @@ impl Renderer {
         });
         let mip_gen = crate::mips::MipGen::new(&device);
         let sky_dummy = upload_cube(&device, &queue, &mip_gen, &std::array::from_fn(|_| ImageData::solid(Color::WHITE)));
+        // Prefiltered sky maps: Rgba16Float when the device can filter it (HDR skies survive),
+        // plain Rgba8Unorm otherwise, with the reason logged once.
+        let ibl_features = adapter.get_texture_format_features(HDR_FORMAT);
+        let ibl_hdr = ibl_features.allowed_usages.contains(wgpu::TextureUsages::TEXTURE_BINDING)
+            && ibl_features.flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
+        let ibl_format = if ibl_hdr {
+            HDR_FORMAT
+        } else {
+            log::info!(
+                "image-based lighting: this GPU cannot filter {HDR_FORMAT:?}; prefiltered sky maps use {DATA_FORMAT:?} (values above 1.0 clip)"
+            );
+            DATA_FORMAT
+        };
+        let ibl = crate::ibl::Ibl::new(&device, &queue, ibl_format);
         let frame_bind_group = frame_bind_group(
             &device,
             &frame_layout,
@@ -222,6 +259,9 @@ impl Renderer {
             &sky_dummy.view,
             &sky_sampler,
             &light_shadow_dummy.view,
+            &ibl.diffuse.view,
+            &ibl.specular.view,
+            &ibl.lut,
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark sky"),
@@ -468,10 +508,11 @@ impl Renderer {
             shadow: None,
             sky_sampler,
             sky_dummy,
+            ibl,
             mip_gen,
             skinning: None,
             cubemaps: Vec::new(),
-            frame_group_key: (None, None, None),
+            frame_group_key: (None, None, None, 0),
             light_shadow_dummy,
             light_shadow: None,
             light_slots: [None; MAX_SHADOWED],

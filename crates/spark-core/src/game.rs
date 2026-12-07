@@ -41,14 +41,28 @@ pub trait Game {
 
 /// Runs one frame of game logic (steps 2-7). Used by every runner so they behave identically.
 ///
+/// `real_dt` is the measured wall-clock delta. The simulation delta is clamped and scaled by `world.time`; a hitch
+/// is reported through `time.unscaled_*` without fast-forwarding the game.
+///
 /// `world.profile` is off by default; when a caller enables it, every phase is timed with [`std::time::Instant`].
 /// Profiling adds no allocation per frame and reads no clock when it is disabled.
 pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32) {
+    world.time.advance(real_dt);
+    run_frame_after_advance(game, world);
+}
+
+/// Like [`run_frame`], but the caller supplies the simulation delta explicitly (deterministic headless runs: one
+/// simulated step per frame). `real_dt` is still recorded as real time, so `time.unscaled_*` never lies.
+pub fn run_frame_fixed<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32, sim_dt: f32) {
+    world.time.advance_fixed(real_dt, sim_dt);
+    run_frame_after_advance(game, world);
+}
+
+fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     let frame_start = world.profile.begin_frame();
     let mut t = world.profile.mark();
-    world.time.advance(real_dt);
     // As it was when the frame began: the key that ends the pause belongs to the pause.
-    let paused = world.time.scale <= 0.0;
+    let paused = world.time.is_paused();
     let (w, h) = world.canvas.output_size();
     let internal = world.render.internal_size(w, h);
     world.canvas.begin_frame(internal);

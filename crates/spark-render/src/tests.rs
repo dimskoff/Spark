@@ -404,6 +404,40 @@ fn sky_lights_the_scene() {
     assert!(metal[0] > 150, "metal reflects the sky: {metal:?}");
 }
 
+/// Image-based lighting comes from the scene sky: a PBR surface lit only by a white sky is bright,
+/// and the same surface under a red sky turns red. The prefiltered maps are rebuilt when the sky
+/// changes (so they are never a fixed built-in environment).
+#[test]
+fn ibl_follows_the_scene_sky() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.scene.ambient = Color::BLACK;
+    world.scene.sun.intensity = 0.0;
+    let cube = world.add_mesh(MeshData::cube(2.0));
+    let id = world.spawn(cube, Material::pbr(Color::WHITE, 0.0, 0.5));
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    // Constant gradients, so every sampled direction has the same color.
+    let white = Sky::gradient(Color::WHITE, Color::WHITE).with_lighting(1.0);
+    let red = Sky::gradient(Color::rgb(1.0, 0.0, 0.0), Color::rgb(1.0, 0.0, 0.0)).with_lighting(1.0);
+    let scope = r.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    world.scene.sky = Some(white);
+    let lit = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(r.ibl.enabled && r.ibl.specular.mips > 1, "prefiltered sky maps: {lit:?}");
+    assert!(lit.iter().take(3).all(|&c| c > 120), "the white sky lights the PBR cube: {lit:?}");
+    world.scene.sky = Some(red);
+    let red_lit = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(red_lit[0] > 120 && red_lit[1] < 40 && red_lit[2] < 40, "IBL follows the sky: {red_lit:?}");
+    // A metal reads the prefiltered specular map, not just the irradiance.
+    world.scene.get_mut(id).unwrap().material = Material::pbr(Color::WHITE, 1.0, 0.2);
+    let metal = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(metal[0] > 120 && metal[1] < 40, "metal reflects the sky: {metal:?}");
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "GPU validation error: {error:?}");
+}
+
 /// Values above 1 reach the tonemapper: Reinhard x / (1 + x) stays above 0.5 (sRGB 188) only
 /// if the scene kept x > 1; an 8-bit scene clips to 1.0 first and gives exactly ~188.
 #[test]

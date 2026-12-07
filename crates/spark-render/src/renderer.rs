@@ -53,8 +53,12 @@ pub struct Renderer {
     /// 1x1 white cube bound when the sky has no cubemap.
     pub(crate) sky_dummy: GpuCube,
     pub(crate) cubemaps: Vec<GpuCube>,
-    /// What `frame_bind_group` was built with: shadow map size * 8 + cascades (None = dummy), sky cubemap, light shadow face size.
-    pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>),
+    /// Irradiance / prefiltered specular cubes and the split-sum BRDF LUT of the scene sky
+    /// (group 0, bindings 7, 8 and 9).
+    pub(crate) ibl: crate::ibl::Ibl,
+    /// What `frame_bind_group` was built with: shadow map size * 8 + cascades (None = dummy), sky cubemap,
+    /// light shadow face size, IBL generation.
+    pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>, u64),
     /// One-layer map bound when no light casts shadows.
     pub(crate) light_shadow_dummy: LightShadowMap,
     pub(crate) light_shadow: Option<LightShadowMap>,

@@ -228,6 +228,8 @@ pub const PAGES: &[Page] = &[
             "type:ShapeQueryOptions",
             "type:QueryShape",
             "type:JointOptions",
+            "type:RagdollOptions",
+            "type:Ragdoll",
             "type:NavMode",
             "type:NavArea",
             "type:NavLink",

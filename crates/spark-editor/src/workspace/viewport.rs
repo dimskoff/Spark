@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Pos2, Rect, RichText};
 use eframe::egui_wgpu::{self, wgpu};
 use engine::script::ScriptGame;
-use engine::{Camera, Game, Key as SKey, MouseButton as SButton, Quat, Renderer, Vec2, Vec3, World, run_frame};
+use engine::{Camera, FrameProfile, Game, Key as SKey, MouseButton as SButton, Quat, Renderer, Vec2, Vec3, World, run_frame};
 
 use crate::i18n::{t, tf};
 use crate::process::{JobKind, Level, LogLine, editor_line};
@@ -28,6 +28,8 @@ const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const EDIT_DT: f32 = 1.0 / 60.0;
 /// Saved files are applied to the frozen preview after this pause (editors save in bursts).
 const RELOAD_DELAY: Duration = Duration::from_millis(250);
+/// `Instant` pairs measured once per profiled game, so the report states the profiler's own cost instead of guessing.
+const PROFILE_CALIBRATION: u32 = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -163,6 +165,8 @@ pub struct Viewport {
     last_frame: Instant,
     last_error: Option<String>,
     gpu_error: Option<String>,
+    /// The Profiler panel is open: the running game times its phases (a game built from now on starts with timing on).
+    profiling: bool,
     /// The game panicked: no automatic rebuild until Play / Stop / a saved file.
     crashed: bool,
     events: Vec<ViewportEvent>,
@@ -192,6 +196,7 @@ impl Viewport {
             last_frame: Instant::now(),
             last_error: None,
             gpu_error: None,
+            profiling: false,
             crashed: false,
             events: Vec::new(),
             fps: 0.0,
@@ -220,6 +225,31 @@ impl Viewport {
     /// Playing, held on the current frame.
     pub fn is_paused(&self) -> bool {
         self.mode == Mode::Pause
+    }
+
+    /// The Profiler panel is open: a running game times its phases. Timing starts or stops at once on the current
+    /// game (a disabled profile reads no clock, the numbers stay); a game built from now on starts with it. The frozen
+    /// preview never runs a frame, so it is left alone; a Play build applies the switch when it arrives.
+    pub fn set_profiling(&mut self, on: bool) {
+        if self.profiling == on {
+            return;
+        }
+        self.profiling = on;
+        if self.mode != Mode::Edit && let Some(session) = &mut self.session {
+            apply_profiling(&mut session.world.profile, on);
+        }
+    }
+
+    /// The in-editor game's frame profile: the Profiler panel reads its report (and never times anything itself).
+    pub fn profile(&self) -> Option<&FrameProfile> {
+        self.session.as_ref().map(|s| &s.world.profile)
+    }
+
+    /// Clears the counters (the Profiler panel's Reset). The enabled flag stays: timing goes on.
+    pub fn reset_profile(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.world.profile.reset();
+        }
     }
 
     pub fn take_events(&mut self) -> Vec<ViewportEvent> {
@@ -253,7 +283,8 @@ impl Viewport {
         }
     }
 
-    /// Starts a fresh game; it plays as soon as it is built.
+    /// Starts a fresh game; it plays as soon as it is built. A new game starts with an empty profile (the Profiler
+    /// panel's numbers are this run's, never last run's).
     pub fn play(&mut self) {
         self.build(true);
     }
@@ -299,8 +330,10 @@ impl Viewport {
         crate::logcap::capture(true);
         let (entry, mute, size) = (self.entry.clone(), self.mute, self.target.as_ref().map(|t| t.size));
         let (tx, rx) = std::sync::mpsc::channel();
+        // The frozen preview never runs frames, so only a played game pays for timing.
+        let profile = play && self.profiling;
         let spawned = std::thread::Builder::new().name("spark-viewport-build".into()).spawn(move || {
-            let built = run_guarded(move || build_session(entry, play, mute, size)).map(Built);
+            let built = run_guarded(move || build_session(entry, play, mute, size, profile)).map(Built);
             // A newer build replaced this one: the receiver is gone and the session is dropped here.
             let _ = tx.send(built);
         });
@@ -327,6 +360,10 @@ impl Viewport {
                 }
                 if let Some(old) = self.session.replace(session) {
                     let _ = run_guarded(move || drop(old));
+                }
+                // The panel may have been opened or closed while the game was building.
+                if let Some(session) = &mut self.session {
+                    apply_profiling(&mut session.world.profile, play && self.profiling);
                 }
                 if play {
                     self.mode = Mode::Play;
@@ -822,12 +859,24 @@ impl Viewport {
     }
 }
 
-/// The game of a build (runs on the build thread).
-fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)>) -> Session {
+/// Turns timing on or off for one game. Turning it on also measures the timer's own cost once, so the report states
+/// its overhead instead of guessing.
+fn apply_profiling(profile: &mut FrameProfile, on: bool) {
+    if on && profile.timer_overhead().is_zero() {
+        profile.calibrate(PROFILE_CALIBRATION);
+    }
+    profile.set_enabled(on);
+}
+
+/// The game of a build (runs on the build thread). `profile`: the Profiler panel is open and this is a played game.
+fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)>, profile: bool) -> Session {
     // The watchdog turns `while true do end` into a script error instead of a build that never ends.
     let mut game = ScriptGame::new(entry).hot_reload(play).network(play).timeout(Some(SCRIPT_TIMEOUT));
     let mut world = World::new();
     engine::physics::install(&mut world);
+    if profile {
+        apply_profiling(&mut world.profile, true);
+    }
     if !mute && let Some(audio) = engine::audio::KiraBackend::new() {
         world.audio.set_backend(Box::new(audio));
     }

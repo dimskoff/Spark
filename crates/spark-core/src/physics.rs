@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::{Quat, Vec3};
 use spark_reflect::{Reflect, ReflectEnum};
 
+use crate::animation;
 use crate::reflect::GREATER_THAN_ZERO;
 use crate::scene::ObjectId;
 use crate::world::World;
@@ -393,6 +394,148 @@ pub struct CharacterMove {
     pub grounded: bool,
 }
 
+/// How [`spawn_ragdoll`] builds the bodies of a skinned model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RagdollOptions {
+    /// Collision layer of every bone body (empty = `"default"`, at most 32 names in the world).
+    pub layer: String,
+    /// Surface friction of the bones.
+    pub friction: f32,
+    /// 0 = no bounce, 1 = perfectly elastic.
+    pub bounciness: f32,
+    /// Radius of the capsule-shaped bones in world units.
+    pub radius: f32,
+    /// Joined bones still collide with each other.
+    pub collide: bool,
+}
+
+impl Default for RagdollOptions {
+    fn default() -> Self {
+        Self { layer: String::new(), friction: 0.6, bounciness: 0.0, radius: 0.08, collide: false }
+    }
+}
+
+/// What [`spawn_ragdoll`] made: a dynamic body per skin joint and a ball joint between each bone and
+/// its parent bone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ragdoll {
+    /// The model root the bodies belong to (not a body itself).
+    pub root: ObjectId,
+    /// One body per skin joint, in skin order (the first skin that lists it).
+    pub bodies: Vec<ObjectId>,
+    /// The joints that hold the bones together, in the same order as the bone links.
+    pub joints: Vec<u64>,
+}
+
+/// Turns the bones of a skinned model into dynamic bodies held by ball joints. The model's clips are
+/// stopped so physics owns the bones; a bone that already has a body is an error.
+pub fn spawn_ragdoll(world: &mut World, model: ObjectId, options: &RagdollOptions) -> Result<Ragdoll, String> {
+    if !options.friction.is_finite() || options.friction < 0.0 {
+        return Err("ragdoll: friction must be finite and at least 0".into());
+    }
+    if !options.bounciness.is_finite() || options.bounciness < 0.0 {
+        return Err("ragdoll: bounciness must be finite and at least 0".into());
+    }
+    if !options.radius.is_finite() || options.radius <= 0.0 {
+        return Err("ragdoll: radius must be finite and greater than zero".into());
+    }
+    // A tree that came from a file becomes an animated instance here too.
+    if !animation::attach(world, model) {
+        return Err("ragdoll: expected a model with a skeleton (spawn one from a model file)".into());
+    }
+    let Some((model_id, node_objects)) = world.animator.instance(model).map(|i| (i.model, i.nodes.clone())) else {
+        return Err("ragdoll: expected a model with a skeleton (spawn one from a model file)".into());
+    };
+    let Some(data) = world.assets.model(model_id).cloned() else { return Err("ragdoll: the model was unloaded".into()) };
+    let mut bones: Vec<usize> = Vec::new();
+    for skin in &data.skins {
+        for &node in &skin.joints {
+            if !bones.contains(&node) {
+                bones.push(node);
+            }
+        }
+    }
+    if bones.is_empty() {
+        return Err("ragdoll: the model has no skeleton".into());
+    }
+    let bone_set: BTreeSet<usize> = bones.iter().copied().collect();
+    // Everything is checked before the first body exists.
+    let mut objects = Vec::with_capacity(bones.len());
+    for &node in &bones {
+        let id = node_objects.get(node).copied().ok_or("ragdoll: the skeleton does not match the model nodes")?;
+        let o = world.scene.get(id).ok_or("ragdoll: a bone was destroyed")?;
+        if o.body.is_some() {
+            return Err(format!("ragdoll: bone '{}' already has a body", o.name));
+        }
+        if o.body2d.is_some() {
+            return Err(format!("ragdoll: bone '{}' has a 2D body", o.name));
+        }
+        objects.push(id);
+    }
+    // Check and claim in one step: the bodies created below must stay inside the 32-name budget.
+    world.physics.claim_layer(&options.layer).map_err(|e| format!("ragdoll: {e}"))?;
+
+    // Physics owns the bones from here on: stop every clip and freeze the instance so the next update
+    // cannot write a pose over the simulated transforms.
+    animation::stop(world, model, 0.0);
+    animation::set_speed(world, model, 0.0);
+    animation::update(world, 0.0);
+    let (mut world_pos, mut world_rot, mut world_scale) = (Vec::new(), Vec::new(), Vec::new());
+    for &id in &objects {
+        let (scale, rot, pos) = world.scene.world_parts(id);
+        world_scale.push(scale.max(Vec3::splat(1e-3)).max_element().max(1e-3));
+        world_rot.push(rot);
+        world_pos.push(pos);
+    }
+    let index_of: BTreeMap<usize, usize> = bones.iter().enumerate().map(|(i, &node)| (node, i)).collect();
+    let mut bodies = Vec::with_capacity(bones.len());
+    for (i, &node) in bones.iter().enumerate() {
+        let id = objects[i];
+        let (pos, rot, scale) = (world_pos[i], world_rot[i], world_scale[i]);
+        let radius = options.radius / scale;
+        // A ball at the joint fills the gap between limbs; a capsule reaches every child bone.
+        let mut parts = vec![ColliderPart { shape: Shape::Sphere { radius }, position: Vec3::ZERO, rotation: Quat::IDENTITY }];
+        for &child in &data.nodes[node].children {
+            let Some(&j) = index_of.get(&child).filter(|_| bone_set.contains(&child)) else { continue };
+            let delta = world_pos[j] - pos;
+            let length = delta.length();
+            if length < 1e-4 {
+                continue;
+            }
+            let local_dir = (rot.inverse() * (delta / length)).normalize_or(Vec3::Y);
+            let local_length = length / scale;
+            parts.push(ColliderPart {
+                shape: Shape::Capsule { radius, height: local_length.max(2.0 * radius + 1e-4) },
+                position: local_dir * (local_length * 0.5),
+                rotation: Quat::from_rotation_arc(Vec3::Y, local_dir),
+            });
+        }
+        let mut body = Body::dynamic();
+        body.colliders = parts;
+        body.layer = options.layer.clone();
+        body.friction = options.friction;
+        body.bounciness = options.bounciness;
+        // Ragdolls should settle instead of twitching until the heat death of the level.
+        body.linear_damping = 0.05;
+        body.angular_damping = 0.5;
+        world.scene[id].body = Some(body);
+        bodies.push(id);
+    }
+    let mut joints = Vec::new();
+    for (i, &node) in bones.iter().enumerate() {
+        for &child in &data.nodes[node].children {
+            let Some(&j) = index_of.get(&child).filter(|_| bone_set.contains(&child)) else { continue };
+            let mut joint = Joint::at(world, objects[i], objects[j], JointKind::Ball, world_pos[j], Vec3::Y)?;
+            joint.collide = options.collide;
+            joints.push(world.physics.add_joint(joint));
+        }
+    }
+    if !world.physics.ragdolls.contains(&model) {
+        world.physics.ragdolls.push(model);
+    }
+    Ok(Ragdoll { root: model, bodies, joints })
+}
+
 /// How many past collisions [`Physics::recent`] keeps.
 pub const RECENT_COLLISIONS: usize = 64;
 
@@ -414,6 +557,8 @@ pub struct Physics {
     /// Every collision layer name this world has handed out, in bit order (`"default"` first). It never shrinks
     /// while the world lives: destroying the last body of a layer keeps its bit taken until [`Physics::clear`].
     layers: Vec<String>,
+    /// Roots of models whose bones are simulated; their meshes are skinned again after every step.
+    ragdolls: Vec<ObjectId>,
     backend: Option<Box<dyn PhysicsBackend>>,
 }
 
@@ -428,6 +573,7 @@ impl Default for Physics {
             next_joint: 0,
             ignored: BTreeSet::new(),
             layers: vec!["default".into()],
+            ragdolls: Vec::new(),
             backend: None,
         }
     }
@@ -611,6 +757,7 @@ impl Physics {
         self.joints.clear();
         self.ignored.clear();
         self.layers = vec!["default".into()];
+        self.ragdolls.clear();
         if let Some(b) = self.backend.as_mut() {
             b.clear();
         }
@@ -688,6 +835,12 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
     backend.step(world, dt);
     let error = backend.take_error();
     world.physics.backend = Some(backend);
+    // The step moved the bones of a ragdoll; deform its meshes from those transforms.
+    world.physics.ragdolls.retain(|root| world.scene.contains(*root));
+    let roots = world.physics.ragdolls.clone();
+    for root in roots {
+        animation::skin(world, root);
+    }
     error.map_or(Ok(()), Err)
 }
 

@@ -15,6 +15,7 @@
 //! - `scene`        - 3D pass: culling, batching, shadow passes, main color pass
 //! - `lighting`     - light collection, sun and point-light shadow maps
 //! - `scene_target` - scene color / depth targets, MSAA, sky pipeline
+//! - `ibl`          - the scene sky prefiltered into irradiance / specular cubes and the BRDF LUT
 //! - `post`         - post chain and the final 2D "ui" layer
 //! - `canvas`       - 2D canvas drawing
 //! - `shaders`      - game / built-in shader modules and pipelines
@@ -28,6 +29,7 @@ mod capture;
 mod consts;
 mod culling;
 mod gpu_util;
+mod ibl;
 mod init;
 mod lighting;
 mod limits;

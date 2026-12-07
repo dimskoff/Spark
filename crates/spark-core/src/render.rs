@@ -156,12 +156,18 @@ mod tests {
 // ── Built-in post-processing effects ─────────────────────────────────────────
 
 /// Tonemapping operator: maps the HDR scene (values above 1) into the displayable range.
+///
+/// The pass runs after exposure (color grading) and before the sRGB encode of the final target, so
+/// a curve here sees the exposed linear image. `Off` stays the default: an existing project keeps
+/// its current clipped look until it opts in, while a new project should set
+/// `graphics.tonemap = "aces"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Tonemap {
     /// No tonemapping: values above 1 are clipped (default, unchanged look of existing games).
     #[default]
     Off,
-    /// ACES filmic — cinematic contrast, good choice with bloom / bright lights.
+    /// ACES: the fitted RRT + ODT curve (Hill) with the ACEScg input and output matrices.
+    /// Cinematic contrast and a smooth roll-off into white; the recommended curve for a lit scene.
     Aces,
     /// Reinhard — simple, gentle.
     Reinhard,
@@ -170,15 +176,21 @@ pub enum Tonemap {
 }
 
 /// Bloom settings.
+///
+/// The renderer thresholds and downsamples to half resolution, blurs there (two separable passes on
+/// the desktop profile, one diagonal pass on the downlevel profile) and composites at full
+/// resolution, so a wide radius costs a half-res pass instead of a full-res wide kernel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bloom {
-    /// Brightness where bloom starts (linear; the HDR scene can go above 1).
+    /// Brightness where bloom starts: the middle of the soft-knee ramp
+    /// `[threshold - knee, threshold + knee]` (linear; the HDR scene can go above 1).
     pub threshold: f32,
-    /// Soft knee width for smooth threshold transition.
+    /// Soft knee width for smooth threshold transition (0 = hard cutoff).
     pub knee: f32,
-    /// Bloom intensity multiplier.
+    /// Bloom intensity multiplier in the composite.
     pub strength: f32,
-    /// Blur radius in pixels (larger = softer, wider bloom).
+    /// Blur radius in full-resolution pixels (larger = softer, wider bloom). The blur runs at half
+    /// resolution, so its kernel uses `radius * 0.5` texels.
     pub radius: f32,
 }
 
@@ -189,11 +201,15 @@ impl Default for Bloom {
 }
 
 /// Screen-space ambient occlusion settings.
+///
+/// AO is computed at half resolution from the scene depth buffer, then upsampled bilinearly with a
+/// depth-aware (bilateral) weight and multiplied into the image.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ssao {
     /// Sampling radius in world units.
     pub radius: f32,
-    /// Number of samples (1–64, more = higher quality).
+    /// Number of hemisphere samples (1–64, more = higher quality). The downlevel profile clamps this
+    /// to 8 and logs why.
     pub samples: u32,
     /// Effect strength (0–2).
     pub strength: f32,
@@ -327,7 +343,9 @@ pub struct PostProcessing {
     pub dof: Option<DepthOfField>,
     pub color_grading: Option<ColorGrading>,
     pub fxaa: bool,
-    /// Temporal antialiasing: steadier edges and thin lines over several frames.
+    /// Temporal antialiasing: jitters the scene by a sub-pixel offset each frame and blends it with a
+    /// reprojected, neighbourhood-clamped history (velocity from the depth buffer). Steadier edges and
+    /// thin lines over several frames; a camera cut starts over.
     pub taa: bool,
     pub chromatic_aberration: Option<ChromaticAberration>,
     pub film_grain: Option<FilmGrain>,

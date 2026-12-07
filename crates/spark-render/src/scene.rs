@@ -126,10 +126,15 @@ impl Renderer {
         }
         let sky = scene.sky;
         let sky_cube = sky.and_then(|s| s.cubemap).map(|c| c.0 as usize).filter(|&c| c < self.cubemaps.len());
+        let sky_cube_id = sky.and_then(|s| s.cubemap).filter(|c| (c.0 as usize) < self.cubemaps.len());
+        // The prefiltered sky (irradiance / specular cubes) is regenerated when the sky changes;
+        // its generation is part of the bind group key. Do this before the key is compared.
+        self.sync_ibl(&world.assets, sky, sky_cube_id);
         let key = (
             self.shadow.as_ref().map(|m| m.size * 8 + m.layers.len() as u32),
             sky_cube,
             self.light_shadow.as_ref().map(|m| m.size * 64 + m.layers.len() as u32),
+            self.ibl.generation,
         );
         if key != self.frame_group_key || std::mem::take(&mut self.frame_group_stale) {
             let shadow_view = self.shadow.as_ref().map_or(&self.shadow_dummy.view, |m| &m.view);
@@ -145,6 +150,9 @@ impl Renderer {
                 sky_view,
                 &self.sky_sampler,
                 light_shadow_view,
+                &self.ibl.diffuse.view,
+                &self.ibl.specular.view,
+                &self.ibl.lut,
             );
             self.frame_group_key = key;
         }
@@ -200,6 +208,8 @@ impl Renderer {
             shadow_splits: std::array::from_fn(|i| cascade(i).1),
             shadow_offsets: std::array::from_fn(|i| cascade(i).2 * 1.5),
             shadow_count: [cascades.len() as u32, 0, 0, 0],
+            // One mip per roughness level: the shader turns roughness into a level with this.
+            ibl: if self.ibl.enabled { [self.ibl.specular.mips as f32, 0.0, 0.0, 0.0] } else { [0.0; 4] },
         };
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         // The light list is its own storage buffer (group 0, binding 6): upload it once, after the shadow slots

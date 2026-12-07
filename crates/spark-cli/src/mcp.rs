@@ -90,6 +90,12 @@ fn base_tools() -> Vec<Value> {
             &["path"],
         ),
         tool(
+            "spark_map",
+            "Map the scene for an agent: runs the game headless and groups every object by its role (camera, light, body3d, body2d, script, prefab_root, prefab_member, mesh, group) with node id, parent/children, world position, visibility, the components it really has, attached script props and the prefab it came from. Same bytes for the same game and frames.",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "frames to run before the map (default 60; 0 = after start only)" } }),
+            &["path"],
+        ),
+        tool(
             "spark_assets",
             "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). update=true writes spark.assets.toml; rename_from + rename_to move an asset and rewrite every reference (dry_run=true only lists the edits).",
             json!({ "path": path_prop(), "update": { "type": "boolean" }, "rename_from": { "type": "string" }, "rename_to": { "type": "string" }, "dry_run": { "type": "boolean" } }),
@@ -216,7 +222,7 @@ fn text(s: String) -> Out {
 /// Longest a tool may run before its child is killed (the server answers one request at a time). A build gets longer.
 const TOOL_LIMIT: Duration = Duration::from_secs(300);
 const BUILD_LIMIT: Duration = Duration::from_secs(1800);
-/// Most frames `spark_check`, `spark_screenshot` and `spark_inspect` run.
+/// Most frames `spark_check`, `spark_map`, `spark_screenshot` and `spark_inspect` run.
 const MAX_FRAMES: u64 = 3600;
 
 /// A unique temporary PNG for one tool call. Calls run at the same time, so the process id alone is not enough.
@@ -395,6 +401,13 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             let mut args = vec![s("profile"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
+            }
+            from_child(&args)
+        }
+        "spark_map" => {
+            let mut args = vec![s("map"), path(true)?.unwrap_or_default(), s("--json")];
+            if let Some(n) = a.get("frames").and_then(Value::as_u64) {
+                args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
             }
             from_child(&args)
         }

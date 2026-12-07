@@ -1,16 +1,22 @@
-// Screen-space ambient occlusion (hemisphere sampling in view space).
+// Screen-space ambient occlusion (hemisphere sampling in view space), at half resolution.
 //
-// Darkens creases and contact areas using only the depth buffer: for every pixel the view-space
-// position is rebuilt from depth, a normal is derived from neighbouring depths, and `samples`
-// points in the normal-oriented hemisphere of `radius` meters are tested against the depth buffer.
-// Runs on the lit image (multiplies it), so it also darkens direct light slightly.
+// Stage 1 (`ssao_ao`) runs at half the scene resolution: for every pixel the view-space position is
+// rebuilt from the depth buffer the renderer already produces, a normal is derived from neighbouring
+// depths, and `samples` points in the normal-oriented hemisphere of `radius` meters are tested
+// against the same depth buffer. A per-pixel rotation breaks the sample pattern into noise.
+//
+// Stage 2 (`post`) upsamples the AO image bilinearly with a depth-aware bilateral weight (a half-res
+// AO sample only counts if it belongs to the same surface) and multiplies the image by it.
+//
+// AO still multiplies the lit image: the engine has no separate ambient/indirect target yet, so it
+// also darkens direct light slightly. That is a known limit of the forward scene pass, not a stub.
 
 struct Params {
     radius: f32,    // sampling radius in meters
     samples: u32,   // samples per pixel (1..64)
     strength: f32,  // 0 = off, 1 = full occlusion
     bias: f32,      // depth bias in meters against self-occlusion on flat surfaces
-};
+}
 
 // View-space position of the surface at uv (camera at origin, looking down -Z).
 fn view_pos_at(uv: vec2<f32>) -> vec3<f32> {
@@ -23,22 +29,30 @@ fn ssao_hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
 }
 
-fn post(p: PostInput) -> vec4<f32> {
-    let input = input_color(p.uv);
-    if (scene_depth(p.uv) >= 1.0) {
-        return input; // sky / nothing drawn
+@fragment
+fn ssao_ao(p: PostInput) -> @location(0) vec4<f32> {
+    let uv = p.uv;
+    if (scene_depth(uv) >= 1.0) {
+        return vec4<f32>(1.0, 1.0, 1.0, 1.0); // sky / nothing drawn
     }
-    let pos = view_pos_at(p.uv);
+    let pos = view_pos_at(uv);
     let texel = 1.0 / vec2<f32>(textureDimensions(depth_texture));
+    let radius = max(params.radius, 0.0001);
 
     // Normal from the neighbour on the side with the smaller depth step (no halos at edges).
-    let pr = view_pos_at(p.uv + vec2<f32>(texel.x, 0.0));
-    let pl = view_pos_at(p.uv - vec2<f32>(texel.x, 0.0));
-    let pd = view_pos_at(p.uv + vec2<f32>(0.0, texel.y));
-    let pu = view_pos_at(p.uv - vec2<f32>(0.0, texel.y));
+    let pr = view_pos_at(uv + vec2<f32>(texel.x, 0.0));
+    let pl = view_pos_at(uv - vec2<f32>(texel.x, 0.0));
+    let pd = view_pos_at(uv + vec2<f32>(0.0, texel.y));
+    let pu = view_pos_at(uv - vec2<f32>(0.0, texel.y));
     let dx = select(pr - pos, pos - pl, abs(pl.z - pos.z) < abs(pr.z - pos.z));
     let dy = select(pd - pos, pos - pu, abs(pu.z - pos.z) < abs(pd.z - pos.z));
-    var n = normalize(cross(dx, dy));
+    // A depth step of zero (screen border, a degenerate pair) has no normal; treating it as
+    // unoccluded is better than a normalized zero vector (NaN) that would spread through TAA.
+    let c = cross(dx, dy);
+    if (dot(c, c) < 1e-12) {
+        return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+    }
+    var n = normalize(c);
     if (dot(n, pos) > 0.0) {
         n = -n; // face the camera
     }
@@ -61,7 +75,7 @@ fn post(p: PostInput) -> vec4<f32> {
         let phi = fi * 2.39996323;
         let dir = t * (r * cos(phi)) + b * (r * sin(phi)) + n * z;
         let k = (fi + 1.0) / f32(count);
-        let sample_pos = pos + dir * params.radius * mix(0.1, 1.0, k * k);
+        let sample_pos = pos + dir * radius * mix(0.1, 1.0, k * k);
 
         let clip = frame.proj * vec4<f32>(sample_pos, 1.0);
         let suv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
@@ -71,10 +85,36 @@ fn post(p: PostInput) -> vec4<f32> {
         let scene_z = view_pos_at(suv).z;
         // Ignore occluders far outside the radius (e.g. a wall far in front of the pixel).
         let dist = abs(pos.z - scene_z);
-        let range = smoothstep(params.radius, 0.0, dist);
+        let range = 1.0 - smoothstep(0.0, radius, dist);
         occlusion = occlusion + select(0.0, 1.0, scene_z >= sample_pos.z + params.bias) * range;
     }
     let ao_linear = clamp(1.0 - occlusion / f32(count) * params.strength, 0.0, 1.0);
     let ao = ao_linear * ao_linear;
-    return vec4<f32>(input.rgb * ao, input.a);
+    return vec4<f32>(ao, ao, ao, 1.0);
+}
+
+// Apply: input is the half-res AO image, texture1 is the full-res image so far. The four nearest
+// half-res samples are weighted by how close their linear depth is to the full-res pixel's depth,
+// so an AO value from the object behind does not bleed onto the foreground edge.
+fn post(p: PostInput) -> vec4<f32> {
+    let src = textureSampleLevel(texture1, linear_sampler, p.uv, 0.0);
+    let dims = vec2<f32>(textureDimensions(input_texture));
+    let center_depth = linear_depth(p.uv);
+    let base = floor(p.uv * dims - vec2<f32>(0.5));
+    var ao = 0.0;
+    var wsum = 0.0;
+    for (var y = 0; y < 2; y = y + 1) {
+        for (var x = 0; x < 2; x = x + 1) {
+            let texel = base + vec2<f32>(f32(x), f32(y));
+            let uv = (texel + vec2<f32>(0.5)) / dims;
+            let a = textureSampleLevel(input_texture, nearest_sampler, uv, 0.0).r;
+            let d = linear_depth(uv);
+            // 1 / (1 + metres) is smooth, steep enough to reject a surface 0.1 m behind.
+            let w = 1.0 / (1.0 + abs(d - center_depth) * 8.0);
+            ao = ao + a * w;
+            wsum = wsum + w;
+        }
+    }
+    let applied = select(1.0, ao / max(wsum, 0.0001), wsum > 0.0);
+    return vec4<f32>(src.rgb * applied, src.a);
 }

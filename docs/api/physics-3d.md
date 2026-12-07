@@ -142,6 +142,7 @@ physics.raycast_all(origin: vector | Object, dir: vector, max: number?, opts: Qu
 physics.overlap(shape: QueryShape, position: vector | Object, opts: ShapeQueryOptions?) -> { Object }
 physics.sweep(shape: QueryShape, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions?) -> Hit?
 physics.joint(a: Object, b: Object, opts: JointOptions?) -> Joint
+physics.ragdoll(model: Object, opts: RagdollOptions?) -> Ragdoll
 ```
 
 ### `nav` (table)
@@ -295,6 +296,30 @@ type JointOptions = { type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "s
 - `stiffness`: `number?`
 - `damping`: `number?`
 - `collide`: `boolean?`
+
+### `RagdollOptions` (type)
+
+```luau
+type RagdollOptions = { layer: string?, friction: number?, bounciness: number?, radius: number?, collide: boolean?, }
+```
+
+- `layer`: `string?`
+- `friction`: `number?`
+- `bounciness`: `number?`
+- `radius`: `number?`
+- `collide`: `boolean?`
+
+### `Ragdoll` (type)
+
+```luau
+type Ragdoll = { root: Object, bodies: { Object }, joints: { Joint }, }
+```
+
+A dynamic body per skin joint and a ball joint between each bone and its parent bone.
+
+- `root`: `Object`
+- `bodies`: `{ Object }`
+- `joints`: `{ Joint }`
 
 ### `NavMode` (type)
 

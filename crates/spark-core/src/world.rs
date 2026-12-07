@@ -313,8 +313,10 @@ impl World {
         self.level.generation += 1;
         let fresh = Time::default();
         self.time.scale = fresh.scale;
+        self.time.resume_scale = fresh.resume_scale;
         self.time.fixed_dt = fresh.fixed_dt;
         self.time.max_fixed_steps = fresh.max_fixed_steps;
+        self.time.max_frame_time = fresh.max_frame_time;
         self.time.fixed_accumulator = 0.0;
         self.input.lock_mouse = false;
         self.input.actions.clear();

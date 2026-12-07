@@ -68,7 +68,7 @@ pub use command::{Applied, Command, CommandError, ComponentState, MeshDoc, MeshS
 pub use debug::{DebugLine, DebugOverlay};
 pub use doc::{Environment, FileKind, FileNode, InstantiateError, Instantiated, SceneFile};
 pub use events::{EventBus, ListenerId};
-pub use game::{Game, run_frame};
+pub use game::{Game, run_frame, run_frame_fixed};
 pub use history::{Entry, History};
 pub use input::{Gamepad, Input, Key, MouseButton, PadAxis, PadButton};
 pub use material::{MATERIAL_ASSETS, Material};

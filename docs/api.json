@@ -747,6 +747,60 @@
       ]
     },
     {
+      "name": "RagdollOptions",
+      "def": "{ layer: string?, friction: number?, bounciness: number?, radius: number?, collide: boolean?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "layer",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "friction",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "bounciness",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "collide",
+          "ty": "boolean?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "Ragdoll",
+      "def": "{ root: Object, bodies: { Object }, joints: { Joint }, }",
+      "doc": "A dynamic body per skin joint and a ball joint between each bone and its parent bone.",
+      "fields": [
+        {
+          "name": "root",
+          "ty": "Object",
+          "doc": ""
+        },
+        {
+          "name": "bodies",
+          "ty": "{ Object }",
+          "doc": ""
+        },
+        {
+          "name": "joints",
+          "ty": "{ Joint }",
+          "doc": ""
+        }
+      ]
+    },
+    {
       "name": "ListenerOptions",
       "def": "{ priority: number?, owner: Object?, once: boolean? }",
       "doc": "",
@@ -5328,6 +5382,26 @@
               }
             ],
             "ret": "Joint",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "ragdoll",
+            "generics": "",
+            "params": [
+              {
+                "name": "model",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "RagdollOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Ragdoll",
             "doc": ""
           }
         }

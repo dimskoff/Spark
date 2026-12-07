@@ -1,4 +1,4 @@
-//! An open project: menu, run toolbar, dockable panels (explorer, code tabs, console, problems, debug, scene),
+//! An open project: menu, run toolbar, dockable panels (explorer, code tabs, console, problems, debug, profiler, scene),
 //! status bar, shortcuts and file dialogs.
 //!
 //! Panels never act directly: they push [`Action`]s, the workspace applies them after drawing. That keeps
@@ -10,6 +10,7 @@ mod documents;
 mod explorer;
 mod game;
 mod problems;
+mod profiler;
 mod viewport;
 mod watcher;
 
@@ -42,6 +43,7 @@ use documents::{Documents, EditorEvent};
 use explorer::Explorer;
 use game::{GameSession, GameState, SessionEvent};
 use problems::Problems;
+use profiler::{GameRun, ProfilerPanel};
 use viewport::{Viewport, ViewportEvent};
 use watcher::Watcher;
 
@@ -80,6 +82,8 @@ pub enum Action {
     TogglePlay,
     /// Rebuild the in-editor Viewport from the files on disk after saving the dirty scene.
     ReloadViewport,
+    /// Clear the frame counters the Profiler panel shows.
+    ResetProfile,
     Check,
     Build,
     ShowTab(Tab),
@@ -128,6 +132,8 @@ pub enum Tab {
     Console,
     Problems,
     Debug,
+    /// Per-phase CPU time of the in-editor game (the same frame report `spark profile` exports).
+    Profiler,
     Scene,
     /// The game drawn inside the editor: fly camera + Play mode.
     Viewport,
@@ -202,6 +208,7 @@ pub struct Workspace {
     explorer: Explorer,
     console: Console,
     problems: Problems,
+    profiler: ProfilerPanel,
     game: GameSession,
     viewport: Viewport,
     assets: AssetPreviews,
@@ -235,9 +242,17 @@ fn default_layout() -> DockState<Tab> {
     let tree = dock.main_surface_mut();
     let [center, left] = tree.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
     let [_hierarchy, _explorer] = tree.split_below(left, 0.5, vec![Tab::Explorer]);
-    let [center, _right] = tree.split_right(center, 0.76, vec![Tab::Inspector, Tab::Debug, Tab::Scene]);
+    let [center, _right] = tree.split_right(center, 0.76, vec![Tab::Inspector, Tab::Debug, Tab::Profiler, Tab::Scene]);
     let [_center, _bottom] = tree.split_below(center, 0.72, vec![Tab::Console, Tab::Problems]);
     dock
+}
+
+/// Whether a tab is the visible one of its leaf. A tab behind another (or in a collapsed leaf) is not drawn, and a
+/// panel that is not drawn must not cost anything.
+fn tab_visible(dock: &DockState<Tab>, tab: &Tab) -> bool {
+    let Some(path) = dock.find_tab(tab) else { return false };
+    let Some(surface) = dock.get_surface(path.surface) else { return false };
+    surface[path.node].get_leaf().is_some_and(|leaf| leaf.active == path.tab && !leaf.collapsed)
 }
 
 /// The scene a project opens with: `scenes/main.scene`, else the first `.scene` found near the top of the game.
@@ -278,6 +293,7 @@ impl Workspace {
             docs: Documents::default(),
             console: Console::default(),
             problems: Problems::default(),
+            profiler: ProfilerPanel::new(),
             watcher: None,
             dialog: None,
             focus_dialog: false,
@@ -454,6 +470,9 @@ impl Workspace {
         self.viewport.set_gpu(gpu);
         self.scene_view.set_gpu(gpu);
         self.assets.set_gpu(gpu);
+        // The Profiler panel is the only reason the in-editor game pays for frame timing (a disabled profile reads no
+        // clock). Do this before the panels draw: the game may advance in this very frame.
+        self.sync_profiler();
         if !self.watcher_started {
             self.watcher_started = true;
             match Watcher::new(&self.project.root, &ctx) {
@@ -835,6 +854,7 @@ impl Workspace {
                     (Tab::Console, t("tab.console")),
                     (Tab::Problems, t("tab.problems")),
                     (Tab::Debug, t("tab.debug")),
+                    (Tab::Profiler, t("tab.profiler")),
                     (Tab::Scene, t("tab.scene")),
                     (Tab::Viewport, t("tab.viewport")),
                 ] {
@@ -1011,6 +1031,7 @@ impl Workspace {
             explorer: &mut self.explorer,
             console: &mut self.console,
             problems: &mut self.problems,
+            profiler: &mut self.profiler,
             game: &mut self.game,
             viewport: &mut self.viewport,
             assets: &mut self.assets,
@@ -1478,6 +1499,8 @@ impl Workspace {
                     if self.game.is_running() {
                         self.game.stop();
                     }
+                    // A new run measures from zero; the last run's report is not this one's.
+                    self.profiler.on_play();
                     self.viewport.play();
                     self.show_tab(Tab::Viewport);
                 } else {
@@ -1488,8 +1511,16 @@ impl Workspace {
                 if !self.prepare_play(settings, toasts) {
                     return None;
                 }
+                // Reloading a played game starts a new run: the profiler shows it from its first frame.
+                if !self.viewport.is_edit() {
+                    self.profiler.on_play();
+                }
                 self.viewport.reload();
                 self.show_tab(Tab::Viewport);
+            }
+            Action::ResetProfile => {
+                self.viewport.reset_profile();
+                self.profiler.on_reset();
             }
             // Play, pause and step follow the game the user is watching: the panel while it plays, the process otherwise.
             Action::Stop => {
@@ -1745,6 +1776,13 @@ impl Workspace {
         }
     }
 
+    /// The Profiler panel is the visible tab: the in-editor game times its phases only then. Called every frame; it is
+    /// the whole on/off switch, so a game nobody profiles reads no clock.
+    fn sync_profiler(&mut self) {
+        self.profiler.set_visible(tab_visible(&self.dock, &Tab::Profiler));
+        self.viewport.set_profiling(self.profiler.wants_profiling());
+    }
+
     fn show_tab(&mut self, tab: Tab) {
         match self.dock.find_tab(&tab) {
             Some(at) => {
@@ -1755,8 +1793,8 @@ impl Workspace {
                     let near = self.dock.find_tab(&Tab::Console).or_else(|| self.dock.find_tab(&Tab::Problems));
                     self.push_near(near, tab);
                 }
-                Tab::Debug | Tab::Scene | Tab::Inspector => {
-                    let near = [Tab::Inspector, Tab::Debug, Tab::Scene].iter().find_map(|t| self.dock.find_tab(t));
+                Tab::Debug | Tab::Profiler | Tab::Scene | Tab::Inspector => {
+                    let near = [Tab::Inspector, Tab::Debug, Tab::Profiler, Tab::Scene].iter().find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
                 Tab::Hierarchy => {
@@ -1859,6 +1897,7 @@ struct Viewer<'a> {
     explorer: &'a mut Explorer,
     console: &'a mut Console,
     problems: &'a mut Problems,
+    profiler: &'a mut ProfilerPanel,
     game: &'a mut GameSession,
     viewport: &'a mut Viewport,
     assets: &'a mut AssetPreviews,
@@ -1982,6 +2021,7 @@ impl TabViewer for Viewer<'_> {
                 }
             }
             Tab::Debug => format!("{} {}", icon::BUG, t("tab.debug")).into(),
+            Tab::Profiler => format!("{} {}", profiler::ICON, t("tab.profiler")).into(),
             Tab::Scene => format!("{} {}", icon::SCENE, t("tab.scene")).into(),
             Tab::Viewport => format!("{} {}", icon::VIEWPORT, t("tab.viewport")).into(),
             Tab::Hierarchy => format!("{} {}", icon::SCENE, t("tab.hierarchy")).into(),
@@ -2016,6 +2056,16 @@ impl TabViewer for Viewer<'_> {
             Tab::Problems => self.problems.ui(ui, self.actions),
             Tab::Debug => {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.game.debug_ui(ui, self.actions));
+            }
+            Tab::Profiler => {
+                let run = if self.viewport.is_edit() {
+                    GameRun::Stopped
+                } else if self.viewport.is_paused() {
+                    GameRun::Paused
+                } else {
+                    GameRun::Playing
+                };
+                self.profiler.ui(ui, self.viewport.profile(), run, self.actions);
             }
             Tab::Scene => self.game.scene_ui(ui),
             Tab::Viewport => self.viewport.ui(ui, &mut *self.actions),
@@ -2642,7 +2692,7 @@ mod tests {
         let (root, mut ws, mut settings, mut toasts) = workspace("view-family");
         let code = root.join("main.luau");
         ws.handle(Action::OpenFile(code.clone()), &mut settings, &mut toasts);
-        for tab in [Tab::Console, Tab::Problems, Tab::Debug, Tab::Scene, Tab::Hierarchy, Tab::Inspector] {
+        for tab in [Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene, Tab::Hierarchy, Tab::Inspector] {
             ws.handle(Action::ShowTab(tab.clone()), &mut settings, &mut toasts);
             assert!(ws.dock.find_tab(&tab).is_some(), "{tab:?}");
         }
@@ -2669,6 +2719,7 @@ mod tests {
             Tab::Console,
             Tab::Problems,
             Tab::Debug,
+            Tab::Profiler,
             Tab::Scene,
             Tab::Viewport,
             Tab::Hierarchy,
@@ -2677,6 +2728,27 @@ mod tests {
         ] {
             assert!(dock.find_tab(&tab).is_some(), "{tab:?}");
         }
+    }
+
+    /// The in-editor game pays for frame timing only while the Profiler tab is the one showing.
+    #[test]
+    fn the_profiler_times_the_game_only_while_its_tab_is_visible() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("profiler-tab");
+        assert!(!tab_visible(&ws.dock, &Tab::Profiler), "behind the other tabs by default");
+        ws.sync_profiler();
+        assert!(!ws.profiler.wants_profiling(), "a closed panel turns timing off");
+
+        ws.handle(Action::ShowTab(Tab::Profiler), &mut settings, &mut toasts);
+        ws.sync_profiler();
+        assert!(ws.profiler.wants_profiling(), "the open panel turns timing on");
+
+        ws.handle(Action::ShowTab(Tab::Debug), &mut settings, &mut toasts);
+        ws.sync_profiler();
+        assert!(!ws.profiler.wants_profiling(), "hidden again: no clock reads");
+
+        ws.handle(Action::ResetProfile, &mut settings, &mut toasts);
+        assert!(ws.profiler.report().is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

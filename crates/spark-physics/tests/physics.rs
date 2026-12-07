@@ -1,6 +1,7 @@
 use spark_core::{
-    Body, Game, Joint, JointKind, JointMotor, Material, MeshData, ObjectId, Quat, QueryOptions, Shape, Vec3, World, run_frame,
+    Body, BodyKind, Game, Joint, JointKind, JointMotor, Material, MeshData, ObjectId, Quat, QueryOptions, Shape, Vec3, World, run_frame,
 };
+use spark_core::physics::CharacterConfig;
 use spark_physics::RapierBackend;
 
 struct Nothing;
@@ -223,6 +224,253 @@ fn joints_hold_limit_and_drive() {
     run(&mut world, 0.1);
     world.physics.clear();
     assert_eq!(world.physics.joints().count(), 0);
+}
+
+#[test]
+fn each_joint_type_holds_its_exact_constraint() {
+    let mut world = setup();
+    let free = || Body { gravity_scale: 0.0, ..Body::dynamic() };
+
+    // A hinge turns but its two bodies stay at the anchor.
+    let post = ball_at(&mut world, Vec3::new(0.0, 4.0, 0.0), Body::fixed());
+    let wheel = ball_at(&mut world, Vec3::new(0.0, 4.0, 0.0), free());
+    let hinge = Joint::at(&world, post, wheel, JointKind::Hinge { limits: None }, Vec3::new(0.0, 4.0, 0.0), Vec3::Z).unwrap();
+    world.physics.add_joint(hinge);
+    world.scene[wheel].body.as_mut().unwrap().angular_velocity = Vec3::new(0.0, 0.0, 4.0);
+
+    // A slider only translates along its axis, even with velocity across it.
+    let rail = ball_at(&mut world, Vec3::new(5.0, 4.0, 0.0), Body::fixed());
+    let cart = ball_at(&mut world, Vec3::new(5.0, 4.0, 0.0), free());
+    let slider = Joint::at(&world, rail, cart, JointKind::Slider { limits: None }, Vec3::new(5.0, 4.0, 0.0), Vec3::X).unwrap();
+    world.physics.add_joint(slider);
+    world.scene[cart].body.as_mut().unwrap().velocity = Vec3::new(1.0, 2.0, 2.0);
+
+    // A ball turns freely around a fixed point.
+    let ball_post = ball_at(&mut world, Vec3::new(10.0, 4.0, 0.0), Body::fixed());
+    let ball = ball_at(&mut world, Vec3::new(10.0, 4.0, 0.0), free());
+    let ball_joint = Joint::at(&world, ball_post, ball, JointKind::Ball, Vec3::new(10.0, 4.0, 0.0), Vec3::Y).unwrap();
+    world.physics.add_joint(ball_joint);
+    world.scene[ball].body.as_mut().unwrap().angular_velocity = Vec3::new(4.0, 0.0, 0.0);
+
+    // Fixed keeps both the distance and the relative rotation.
+    let glued = ball_at(&mut world, Vec3::new(15.0, 4.0, 0.0), Body::fixed());
+    let follower = ball_at(&mut world, Vec3::new(16.0, 4.0, 0.0), free());
+    let glue = Joint::at(&world, glued, follower, JointKind::Fixed, Vec3::new(16.0, 4.0, 0.0), Vec3::Y).unwrap();
+    world.physics.add_joint(glue);
+    world.scene[follower].body.as_mut().unwrap().velocity = Vec3::new(0.0, 0.0, 3.0);
+    world.scene[follower].body.as_mut().unwrap().angular_velocity = Vec3::new(0.0, 3.0, 0.0);
+
+    // A rope stops the fall at its length.
+    let hook = ball_at(&mut world, Vec3::new(20.0, 10.0, 0.0), Body::fixed());
+    let weight = ball_at(&mut world, Vec3::new(20.0, 8.0, 0.0), Body::dynamic());
+    let mut rope = Joint::at(&world, hook, weight, JointKind::Rope { length: 3.0 }, Vec3::ZERO, Vec3::Y).unwrap();
+    rope.frame_a.0 = Vec3::ZERO;
+    rope.frame_b.0 = Vec3::ZERO;
+    world.physics.add_joint(rope);
+
+    // A spring pulls the anchors toward its rest length.
+    let spring_post = ball_at(&mut world, Vec3::new(25.0, 10.0, 0.0), Body::fixed());
+    let spring_weight = ball_at(&mut world, Vec3::new(25.0, 6.0, 0.0), free());
+    let mut spring = Joint::at(
+        &world,
+        spring_post,
+        spring_weight,
+        JointKind::Spring { length: 1.0, stiffness: 300.0, damping: 20.0 },
+        Vec3::ZERO,
+        Vec3::Y,
+    )
+    .unwrap();
+    spring.frame_a.0 = Vec3::ZERO;
+    spring.frame_b.0 = Vec3::ZERO;
+    world.physics.add_joint(spring);
+
+    run(&mut world, 2.0);
+
+    let hinge_at = world.scene[wheel].transform.position;
+    assert!(hinge_at.distance(Vec3::new(0.0, 4.0, 0.0)) < 0.05, "a hinge does not translate: {hinge_at}");
+    assert!(
+        world.scene[wheel].transform.rotation.dot(Quat::IDENTITY).abs() < 0.9,
+        "and it does turn: {}",
+        world.scene[wheel].transform.rotation
+    );
+
+    let cart_at = world.scene[cart].transform.position;
+    assert!((cart_at.y - 4.0).abs() < 0.1 && cart_at.z.abs() < 0.1, "a slider locks the other axes: {cart_at}");
+    assert!(cart_at.x > 5.5, "and moves freely along its axis: {cart_at}");
+
+    let ball_at_pos = world.scene[ball].transform.position;
+    assert!(ball_at_pos.distance(Vec3::new(10.0, 4.0, 0.0)) < 0.05, "a ball does not translate: {ball_at_pos}");
+    assert!(
+        world.scene[ball].transform.rotation.dot(Quat::IDENTITY).abs() < 0.9,
+        "and it does turn: {}",
+        world.scene[ball].transform.rotation
+    );
+
+    let follower_at = world.scene[follower].transform.position;
+    assert!((follower_at.distance(Vec3::new(15.0, 4.0, 0.0)) - 1.0).abs() < 0.05, "fixed keeps the distance: {follower_at}");
+    assert!(
+        world.scene[follower].transform.rotation.dot(Quat::IDENTITY).abs() > 0.95,
+        "and the rotation: {}",
+        world.scene[follower].transform.rotation
+    );
+
+    let rope_distance = world.scene[weight].transform.position.distance(Vec3::new(20.0, 10.0, 0.0));
+    assert!((rope_distance - 3.0).abs() < 0.1, "a rope stops the fall at its length: {rope_distance}");
+
+    let spring_distance = world.scene[spring_weight].transform.position.distance(Vec3::new(25.0, 10.0, 0.0));
+    assert!((spring_distance - 1.0).abs() < 0.3, "a spring pulls to its rest length: {spring_distance}");
+}
+
+#[test]
+fn ccd_stops_fast_bodies_and_widens_the_sweep_to_moving_walls() {
+    fn ccd_world(wall: BodyKind, ccd: bool) -> (World, ObjectId) {
+        let mut world = setup();
+        let cube = world.add_mesh(MeshData::cube(1.0));
+        let wall_id = world.spawn(cube, Material::default());
+        world.scene[wall_id].transform.scale = Vec3::new(0.02, 4.0, 4.0);
+        world.scene[wall_id].transform.position = Vec3::new(0.0, 2.0, 0.0);
+        world.scene[wall_id].body = Some(Body { kind: wall, ..Body::fixed() });
+        let bullet_mesh = world.add_mesh(MeshData::sphere(0.05, 12));
+        let bullet = world.spawn(bullet_mesh, Material::default());
+        world.scene[bullet].transform.position = Vec3::new(-4.0, 2.0, 0.0);
+        world.scene[bullet].body = Some(Body {
+            shape: Shape::Sphere { radius: 0.05 },
+            ccd,
+            velocity: Vec3::new(200.0, 0.0, 0.0),
+            gravity_scale: 0.0,
+            ..Body::dynamic()
+        });
+        (world, bullet)
+    }
+
+    // Fast dynamic bodies sweep fixed colliders even without the flag.
+    let (mut world, bullet) = ccd_world(BodyKind::Static, false);
+    run(&mut world, 0.2);
+    let x = world.scene[bullet].transform.position.x;
+    assert!(x < 0.5, "a thin static wall stops the bullet: x = {x}");
+
+    // A moving wall is only swept when the body asks for CCD.
+    let (mut world, bullet) = ccd_world(BodyKind::Kinematic, false);
+    run(&mut world, 0.2);
+    let x = world.scene[bullet].transform.position.x;
+    assert!(x > 5.0, "without ccd the bullet passes the moving wall: x = {x}");
+    let (mut world, bullet) = ccd_world(BodyKind::Kinematic, true);
+    run(&mut world, 0.2);
+    let x = world.scene[bullet].transform.position.x;
+    assert!(x < 0.5, "ccd stops it at the moving wall: x = {x}");
+}
+
+fn character_at(world: &mut World, at: Vec3) -> ObjectId {
+    let id = world.spawn_empty();
+    world.scene[id].transform.position = at;
+    world.scene[id].body = Some(Body {
+        kind: BodyKind::Kinematic,
+        shape: Shape::Capsule { radius: 0.4, height: 1.8 },
+        ..Body::dynamic()
+    });
+    id
+}
+
+#[test]
+fn a_character_climbs_a_step_a_ramp_and_snaps_to_the_ground() {
+    let mut world = setup();
+    let options = CharacterConfig { step_height: 0.35, snap: 0.25, ..Default::default() };
+    // A 0.3 m step and a 19 degree ramp, both with their bottom at y = 0.
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    let step = world.spawn(cube, Material::default());
+    world.scene[step].transform.scale = Vec3::new(2.0, 0.3, 2.0);
+    world.scene[step].transform.position = Vec3::new(2.0, 0.15, 0.0);
+    world.scene[step].body = Some(Body::fixed());
+    let corner = |x: f32, y: f32, z: f32| spark_core::Vertex { position: [x, y, z], ..Default::default() };
+    let ramp_mesh = world.add_mesh(MeshData::new(
+        vec![corner(11.0, 0.0, -1.0), corner(11.0, 0.0, 1.0), corner(15.0, 1.4, 1.0), corner(15.0, 1.4, -1.0)],
+        vec![0, 1, 2, 0, 2, 3],
+    ));
+    let ramp = world.spawn(ramp_mesh, Material::default());
+    world.scene[ramp].body = Some(Body::fixed());
+
+    let hero = character_at(&mut world, Vec3::new(0.0, 0.9, 0.0));
+    let ramp_hero = character_at(&mut world, Vec3::new(8.0, 0.9, 0.0));
+    spark_core::physics::sync(&mut world).unwrap();
+
+    // A game moves the controller a little every frame; drive it that way, not with one huge step.
+    let mut pos = Vec3::new(0.0, 0.9, 0.0);
+    let mut on_step = None;
+    for _ in 0..20 {
+        let m = world.physics.move_character_configured(hero, pos, Quat::IDENTITY, Vec3::new(0.1, 0.0, 0.0), 1.0 / 60.0, &options).unwrap();
+        pos += m.translation;
+        on_step = Some((m, pos));
+    }
+    let (step_move, end) = on_step.unwrap();
+    assert!(end.y > 1.1 && step_move.grounded, "a 0.3 m step is climbed and stood on: {end:?} {step_move:?}");
+
+    let mut pos = Vec3::new(8.0, 0.9, 0.0);
+    let mut ramp_end = None;
+    for _ in 0..30 {
+        let m = world.physics.move_character_configured(ramp_hero, pos, Quat::IDENTITY, Vec3::new(0.15, 0.0, 0.0), 1.0 / 60.0, &options).unwrap();
+        pos += m.translation;
+        ramp_end = Some(pos);
+    }
+    let top = ramp_end.unwrap();
+    assert!(top.y > 1.2, "a ramp below the slope limit is climbed: {top:?}");
+
+    // Walking off a 0.1 m ledge: snap pulls the character down, 0 leaves it in the air.
+    let ledge = world.spawn(cube, Material::default());
+    world.scene[ledge].transform.scale = Vec3::new(2.0, 0.1, 2.0);
+    world.scene[ledge].transform.position = Vec3::new(-6.0, 0.05, 0.0);
+    world.scene[ledge].body = Some(Body::fixed());
+    let off_a_ledge = character_at(&mut world, Vec3::new(-6.0, 1.0, 0.0));
+    spark_core::physics::sync(&mut world).unwrap();
+    let from = Vec3::new(-6.0, 1.0, 0.0);
+    let walk = Vec3::new(0.1, 0.0, 0.0);
+    let mut pos = from;
+    let mut snap = None;
+    for _ in 0..20 {
+        let m = world.physics.move_character_configured(off_a_ledge, pos, Quat::IDENTITY, walk, 1.0 / 60.0, &options).unwrap();
+        pos += m.translation;
+        snap = Some(m);
+    }
+    let snap = snap.unwrap();
+    let mut pos2 = from;
+    let no_snap = CharacterConfig { snap: 0.0, ..options };
+    let mut loose = None;
+    for _ in 0..20 {
+        let m = world.physics.move_character_configured(off_a_ledge, pos2, Quat::IDENTITY, walk, 1.0 / 60.0, &no_snap).unwrap();
+        pos2 += m.translation;
+        loose = Some(m);
+    }
+    let loose = loose.unwrap();
+    // The 0.1 m drop happens on the one frame that leaves the ledge, so compare the heights it ended at.
+    assert!(snap.grounded && (pos.y - 0.9).abs() < 0.05, "snap keeps it on the ground: end {pos:?} {snap:?}");
+    assert!(!loose.grounded && (pos2.y - 1.0).abs() < 0.03, "without snap it stays above the ground: end {pos2:?} {loose:?}");
+}
+
+fn vec3_move(world: &World, id: ObjectId, at: Vec3, delta: Vec3, options: &CharacterConfig) -> spark_core::CharacterMove {
+    world.physics.move_character_configured(id, at, Quat::IDENTITY, delta, 1.0, options).unwrap()
+}
+
+#[test]
+fn a_character_does_not_climb_a_slope_past_its_limit() {
+    let mut world = setup();
+    let corner = |x: f32, y: f32, z: f32| spark_core::Vertex { position: [x, y, z], ..Default::default() };
+    let steep = world.add_mesh(MeshData::new(
+        vec![corner(0.0, 0.0, -1.0), corner(0.0, 0.0, 1.0), corner(2.0, 3.46, 1.0), corner(2.0, 3.46, -1.0)],
+        vec![0, 1, 2, 0, 2, 3],
+    ));
+    let slope = world.spawn(steep, Material::default());
+    world.scene[slope].body = Some(Body::fixed());
+    let hero = character_at(&mut world, Vec3::new(-1.5, 0.9, 0.0));
+    spark_core::physics::sync(&mut world).unwrap();
+    let at = Vec3::new(-1.5, 0.9, 0.0);
+    let blocked = CharacterConfig { max_slope: 50f32.to_radians(), slide_slope: 40f32.to_radians(), ..Default::default() };
+    let stop = world.physics.move_character_configured(hero, at, Quat::IDENTITY, Vec3::new(3.0, 0.0, 0.0), 1.0, &blocked).unwrap();
+    assert!(stop.translation.y < 0.5, "a 60 degree slope is past the 50 degree limit: {stop:?}");
+    let allowed = CharacterConfig { max_slope: 75f32.to_radians(), slide_slope: 65f32.to_radians(), ..Default::default() };
+    let climb = world.physics.move_character_configured(hero, at, Quat::IDENTITY, Vec3::new(3.0, 0.0, 0.0), 1.0, &allowed).unwrap();
+    assert!(
+        climb.translation.y > 0.2 && climb.translation.y > stop.translation.y + 0.2,
+        "the same slope is climbed with a 75 degree limit: blocked {stop:?}, allowed {climb:?}"
+    );
 }
 
 #[test]

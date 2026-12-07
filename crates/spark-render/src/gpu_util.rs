@@ -75,6 +75,9 @@ pub(crate) fn frame_bind_group(
     sky: &wgpu::TextureView,
     sky_sampler: &wgpu::Sampler,
     light_shadow: &wgpu::TextureView,
+    ibl_diffuse: &wgpu::TextureView,
+    ibl_specular: &wgpu::TextureView,
+    ibl_lut: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spark frame"),
@@ -87,6 +90,9 @@ pub(crate) fn frame_bind_group(
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(sky_sampler) },
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(light_shadow) },
             wgpu::BindGroupEntry { binding: LIGHT_BINDING, resource: lights.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(ibl_diffuse) },
+            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(ibl_specular) },
+            wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(ibl_lut) },
         ],
     })
 }

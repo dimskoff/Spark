@@ -211,13 +211,24 @@ fn surface_normal(world_pos: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec
 
 const PI: f32 = 3.14159265359;
 
-// Split-sum environment BRDF, analytic fit (Karis, "Physically Based Shading on Mobile").
-fn env_brdf_approx(roughness: f32, n_dot_v: f32) -> vec2<f32> {
-    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
-    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
-    let r = roughness * c0 + c1;
-    let a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
-    return vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+// GGX / Trowbridge-Reitz normal distribution. `alpha` = perceptual roughness squared.
+fn distribution_ggx(n_dot_h: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 1e-7);
+}
+
+// Height-correlated Smith visibility (Heitz 2014): G / (4 NdotV NdotL) in one term.
+fn visibility_smith(n_dot_v: f32, n_dot_l: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let gv = n_dot_l * sqrt(max(n_dot_v * n_dot_v * (1.0 - a2) + a2, 0.0));
+    let gl = n_dot_v * sqrt(max(n_dot_l * n_dot_l * (1.0 - a2) + a2, 0.0));
+    return 0.5 / max(gv + gl, 1e-7);
+}
+
+// Schlick Fresnel.
+fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
+    return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
 
 // Reflected light for one light direction `l` with irradiance `radiance` (light color * attenuation).
@@ -231,28 +242,35 @@ fn pbr_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, bas
     let n_dot_v = max(dot(n, v), 1e-4);
     let h = normalize(v + l);
     let n_dot_h = max(dot(n, h), 0.0);
-    let alpha = roughness * roughness;
-    let a2 = alpha * alpha;
-    let d_denom = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
-    let d = a2 / (PI * d_denom * d_denom);
-    let k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
-    let g = (n_dot_v / (n_dot_v * (1.0 - k) + k)) * (n_dot_l / (n_dot_l * (1.0 - k) + k));
+    let v_dot_h = clamp(dot(v, h), 0.0, 1.0);
+    let alpha = max(roughness * roughness, 1e-4);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
-    let f = f0 + (1.0 - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
-    let specular = d * g * f / (4.0 * n_dot_v * n_dot_l);
-    let diffuse = (1.0 - f) * (1.0 - metallic) * base;
+    let f = fresnel_schlick(v_dot_h, f0);
+    let specular = distribution_ggx(n_dot_h, alpha) * visibility_smith(n_dot_v, n_dot_l, alpha) * f;
+    // Diffuse loses the light reflected at the view angle (Fresnel transmittance), not the
+    // direction-dependent highlight's Fresnel: keeping the two fractions complementary here is
+    // what keeps the whole lobe at or below unit reflectance at grazing angles.
+    let diffuse = (vec3<f32>(1.0) - fresnel_schlick(n_dot_v, f0)) * (1.0 - metallic) * base;
     return (diffuse + specular * PI) * radiance * n_dot_l;
 }
 
-// Ambient light on a PBR surface: diffuse plus the environment reflection (the sky with sky
-// lighting on, else the ambient color), so metals are not black without lights.
+// Ambient light on a PBR surface: the split-sum of the prefiltered sky (diffuse irradiance and
+// GGX-prefiltered specular from `ibl.rs`), or the flat ambient color when the sky does not light
+// the scene. Keeps metals from going black without direct lights.
 fn pbr_ambient(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
-    let env = env_brdf_approx(roughness, n_dot_v);
-    let specular = f0 * env.x + env.y;
-    let diffuse = ambient_light(n) * (1.0 - specular) * (1.0 - metallic) * base;
-    return diffuse + ambient_reflection(reflect(-v, n), roughness) * specular;
+    let r = reflect(-v, n);
+    if (frame.sky.z > 0.0 && frame.ibl.x > 0.0) {
+        let ab = ibl_brdf(n_dot_v, roughness);
+        let specular = f0 * ab.x + vec3<f32>(ab.y);
+        let diffuse = ibl_diffuse(n) * (vec3<f32>(1.0) - specular) * (1.0 - metallic) * base;
+        return (diffuse + ibl_specular(r, roughness) * specular) * frame.sky.z;
+    }
+    // No sky lighting (or no prefiltered maps): a flat split by the normal-incidence Fresnel.
+    let specular = f0;
+    let diffuse = ambient_light(n) * (vec3<f32>(1.0) - specular) * (1.0 - metallic) * base;
+    return diffuse + ambient_reflection(r, roughness) * specular;
 }
 
 // Full PBR lighting of a surface point: ambient + sun (with shadows) + point / spot lights.

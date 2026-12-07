@@ -40,6 +40,8 @@ pub(crate) struct FrameUniform {
     pub(crate) shadow_splits: [f32; 4],
     pub(crate) shadow_offsets: [f32; 4],
     pub(crate) shadow_count: [u32; 4],
+    /// x = prefiltered specular mip count (0 = no image-based lighting maps), y/z/w reserved.
+    pub(crate) ibl: [f32; 4],
 }
 
 /// Cascades of the sun shadow map. Must match `shadow_cascades` in `common.wgsl`.
@@ -127,7 +129,8 @@ mod tests {
     #[test]
     fn frame_block_and_lights_fit_their_bindings() {
         // RD-04: the frame block must stay small enough to leave room in the 16 KiB uniform binding (clusters,
-        // decals, a second object page). Moving the light array out took it from 8,096 to 4,000 bytes.
+        // decals, a second object page). Moving the light array out took it from 8,096 to 4,000 bytes; the
+        // image-based lighting word (RD-10) brought it to 4,016.
         assert!(std::mem::size_of::<FrameUniform>() <= 4096);
         // The lights are a storage buffer with a runtime-sized array: one 64-byte element, no padding.
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
