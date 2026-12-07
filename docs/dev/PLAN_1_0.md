@@ -49,8 +49,21 @@ below and run serially with `CARGO_INCREMENTAL=0` and `-j 4`.
 | AI-DX tooling | TOOL-04, TOOL-06, TOOL-08 | `59e4b1f`, `842384d` | done |
 | Architecture | `runtime.md`, `systems.md` | `c3954f7` | done |
 
-Wave 2 runs in parallel on disjoint files: RD-01/RD-05 instancing, RD-03/RD-04 lighting storage buffer,
-DOC-09/10/13 page split, `spark state-diff`/`schema`/`logs`, W3-PROFILE, SYS-04/SYS-10 layer budget.
+Wave 2 is landed. Evidence: RD-01/03/04/05 `206cf4e` (5000 identical objects = 1 draw call, 256 lights in a
+storage buffer with `lights_dropped`); SYS-04/10 `ff609d7`; `spark logs`/`schema`/`state-diff`/`profile` and
+per-system frame timing `6b5824c`; API page split `4bbfeb8`; starter test rename `01660b3`.
+
+**Phase 3 — Wave 3: the technology jump.** Six departments run in parallel on disjoint files: one clock and one
+shutdown path (RT-01/02/11/18, RT-09/10/20), PBR + IBL (RD-10), the post chain GTAO/Bloom/Velocity-TAA/ACES
+(RD-20..23), joints/ragdoll/character/CCD (W5-PHYS), the editor profiler panel (W6-PROFILER), and the playtest doc
+fixes. The AI playtest scored **2/4 tasks on the first authored attempt (50%), 4/4 after its own fixes**; every
+retry was a doc-level gap, and the findings are the doc department's input. Baseline frame numbers are recorded by
+`spark run --bench --json`.
+
+Measured after the instancing change (`spark bench` on a generated 5000-cube scene, 1280x720, GTX 1660 SUPER
+Vulkan, 120 frames, first 12 skipped): **1 draw call**, frame p50 2.86 ms / p95 4.12 ms, GPU p50 1.14 ms, update p50
+0.17 ms, 0/108 frames over the 60 Hz budget. The audit baseline for the same scene was 79 draws (64-object window).
+This is the W4-BATCH target (5000 objects under 100 calls) met with margin.
 
 Wave 1 evidence is kept below.
 
@@ -84,7 +97,7 @@ Ordered by leverage. A worker takes the first item whose state is `ready`.
 | Q9 | W4-BATCH | Instancing and batching past the 64-object window | ready | eng-render |
 | Q10 | W5-PHYS | Joints, ragdoll, character controller, CCD | ready | eng-systems |
 | Q11 | W6-PROFILER | Editor profile panel fed by the same frame report | ready | editor-lead |
-| Q12 | W7-BENCH | Record baseline frame/load/memory numbers | ready | qa-agent |
+| Q12 | W7-BENCH | Record baseline frame/load/memory numbers | running | qa-agent |
 | Q13 | W3-CLOCK | One clock: real / simulation / fixed time, honest frame accounting (RT-01, RT-02, RT-11, RT-18) | ready | eng-systems |
 | Q14 | W5-PHYS | World-space axes, 2D `on_collision`, named joint limits (SYS-01, SYS-02, SYS-03) | done | eng-systems |
 | Q15 | W5-SCENE | Reject non-instance `[node.overrides]` instead of silently dropping them (SYS-05) | done | eng-systems |
