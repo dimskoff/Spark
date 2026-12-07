@@ -28,9 +28,18 @@ spark screenshot . --frames 120 --out shot.png
   UI state. An object's `in_view` flag describes camera bounds. Check the image for occlusion.
   To look at exactly the state that was inspected, add `--screenshot shot.png` to `inspect`; it saves the picture of
   the same seed, input and frame. `--seed N` makes a run with randomness repeatable.
+- To reproduce one run exactly, record it: `spark replay record . --out replay.json --frames 40 --seed 7 --input
+  inputs/jump.txt` writes the seed, viewport, frame count, fixed step, game path and every input event in frame order,
+  plus the state and image hash the run produced. `spark replay verify replay.json` replays it and compares both hashes
+  (exit 0 reproduced, 1 different, 2 not a replay file); `inspect` and `screenshot` take `--replay replay.json` to run
+  the recorded run instead of the flags, and `check --replay replay.json` reruns its frames and seed.
 - When an object is invisible, still or lost, run `spark diagnose . --json`. It explains the cause in stable
   `SPK-` codes (hidden, outside the camera, zero scale, orphaned parent, nothing to draw) and gives the fix.
   Add `--object name` to focus one object.
+- Run `spark map . --json` to read the whole scene before changing it: every object with its stable node id, parent,
+  world position, visibility, components, attached script and prefab, grouped by role (`camera`, `light`, `body3d`,
+  `body2d`, `script`, `prefab_root`, `prefab_member`, `mesh`, `group`), plus the script errors. `--frames N` picks the
+  frame (default 60). A folder without `main.luau` is `SPK-1403`: pass the game folder or create one with `spark new NAME`.
 - Use `spark .` to play in a window and `spark build .` to export the game.
 
 ## Look up the next thing you need

@@ -26,9 +26,9 @@ fn help(args: &[String], usage: &str) -> Option<i32> {
 }
 
 const SCREENSHOT_USAGE: &str =
-    "usage: spark screenshot path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json]";
+    "usage: spark screenshot path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--replay FILE] [--json]";
 const INSPECT_USAGE: &str =
-    "usage: spark inspect path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--screenshot FILE] [--json]";
+    "usage: spark inspect path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--screenshot FILE] [--replay FILE] [--json]";
 const DIFF_USAGE: &str = "usage: spark diff a.png b.png [--tolerance 0.01] [--max-bad 0.02] [--out diff.png] [--json]";
 const GOLDEN_USAGE: &str =
     "usage: spark golden path/to/game [--golden FILE] [--update] [--frames N] [--size WxH] [--tolerance T] [--max-bad F] [--json]";
@@ -138,6 +138,15 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
         return code;
     }
     let json = take_flag(&mut args, "--json");
+    let replay = match crate::replay::take(&mut args) {
+        Ok(v) => v,
+        Err(e) => return fail("screenshot", json, EXIT_USAGE, &e.message),
+    };
+    if replay.is_some()
+        && let Some(flag) = ["--frames", "--size", "--seed", "--input"].into_iter().find(|f| args.iter().any(|a| a == f))
+    {
+        return fail("screenshot", json, EXIT_USAGE, &format!("--replay owns {flag}: the replay file records it"));
+    }
     let parse = |args: &mut Vec<String>| -> Result<ScreenshotOptions, String> {
         let frames = take_value(args, "--frames")?
             .map(|v| v.parse::<u32>().map_err(|_| "--frames: expected a whole number".to_string()))
@@ -154,7 +163,18 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
         Ok(v) => v,
         Err(e) => return fail("screenshot", json, EXIT_USAGE, &e),
     };
-    let dir = game_dir(args.first());
+    // A replay file owns the run: its frames, viewport, seed and input replace the flags.
+    let prepared = match &replay {
+        Some(r) => match crate::replay::prepare(r, args.first().map(String::as_str)) {
+            Ok(p) => Some(p),
+            Err(e) => return fail("screenshot", json, EXIT_USAGE, &e.message),
+        },
+        None => None,
+    };
+    let (frames, size, seed, input, dir) = match &prepared {
+        Some(p) => (p.frames, p.size.clone(), Some(p.seed), p.input().map(str::to_string), p.game.clone()),
+        None => (frames, size, seed, input, game_dir(args.first())),
+    };
     let out = PathBuf::from(out.unwrap_or_else(|| "screenshots/shot.png".into()));
     match render(&dir, frames, &size, &out, seed, input.as_deref()) {
         Ok(()) => {
@@ -208,6 +228,15 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
         return code;
     }
     let json = take_flag(&mut args, "--json");
+    let replay = match crate::replay::take(&mut args) {
+        Ok(v) => v,
+        Err(e) => return fail("inspect", json, EXIT_USAGE, &e.message),
+    };
+    if replay.is_some()
+        && let Some(flag) = ["--frames", "--size", "--seed", "--input"].into_iter().find(|f| args.iter().any(|a| a == f))
+    {
+        return fail("inspect", json, EXIT_USAGE, &format!("--replay owns {flag}: the replay file records it"));
+    }
     let parse = |args: &mut Vec<String>| -> Result<InspectOptions, String> {
         let frames = match take_value(args, "--frames")? {
             Some(v) => v.parse::<u32>().map_err(|_| format!("--frames: expected a whole number, got '{v}'"))?,
@@ -232,7 +261,18 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
         Ok(v) => v,
         Err(e) => return fail("inspect", json, EXIT_USAGE, &e),
     };
-    let dir = game_dir(args.first());
+    // A replay file owns the run: its frames, viewport, seed and input replace the flags.
+    let prepared = match &replay {
+        Some(r) => match crate::replay::prepare(r, args.first().map(String::as_str)) {
+            Ok(p) => Some(p),
+            Err(e) => return fail("inspect", json, EXIT_USAGE, &e.message),
+        },
+        None => None,
+    };
+    let (frames, size, seed, input, dir) = match &prepared {
+        Some(p) => (p.frames, p.size.clone(), Some(p.seed), p.input().map(str::to_string), p.game.clone()),
+        None => (frames, size, seed, input, game_dir(args.first())),
+    };
     let shot = screenshot.as_ref().map(PathBuf::from);
     if let Some(path) = &shot
         && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
@@ -489,6 +529,9 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
     })
 }
 
+/// What `--frames`, the viewport, `--seed`, `--input` and `--object` parsed to before the run.
+type DiagnoseFlags = (u32, String, Option<u64>, Option<String>, Option<String>);
+
 /// `spark diagnose`: run the game headless and explain, in stable codes, why the scene is not doing
 /// what the author expects. Reads exactly the state `spark inspect` prints.
 pub fn diagnose(mut args: Vec<String>) -> i32 {
@@ -496,7 +539,7 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
         return code;
     }
     let json = take_flag(&mut args, "--json");
-    let parse = |args: &mut Vec<String>| -> Result<(u32, String, Option<u64>, Option<String>, Option<String>), String> {
+    let parse = |args: &mut Vec<String>| -> Result<DiagnoseFlags, String> {
         let frames = match take_value(args, "--frames")? {
             Some(v) => v.parse::<u32>().map_err(|_| format!("--frames: expected a whole number, got '{v}'"))?,
             None => 60,

@@ -13,6 +13,7 @@
 //! `spark logs path/to/game [--tail N] [--json]` - what the last run wrote (see `logs_cmd.rs`).
 //! `spark schema [--json]` - the machine-readable contract an agent plans against (see `schema_cmd.rs`).
 //! `spark state-diff a.json b.json [--json]` - what changed between two `spark inspect --json` reports (see `state_diff.rs`).
+//! `spark replay record|verify` - record one headless run to a file and replay it byte-for-byte (see `replay.rs`).
 //!
 //! `spark build path/to/game` - a player build: ONE executable (this binary, no console window) with
 //! every game file packed inside, plus a .zip. When such an executable starts it runs its packed game.
@@ -39,6 +40,7 @@ mod names_check;
 mod new;
 mod packages;
 mod profile;
+mod replay;
 mod schema_cmd;
 mod state_diff;
 mod test;
@@ -70,6 +72,7 @@ const USAGE: &str = "Usage:
   spark check path/to/game [--frames N]   find script errors without a window or GPU (default 60 frames)
                            [--seed N]     math.random seed of the run (default 0)
                            [--json]       machine-readable report: {ok, errors:[{file,line,message}], frames, seed, objects, files, notes}
+                           [--replay FILE] run the frames and seed of a replay file (no scripted input in check)
                            [--types]      also type-check with luau-lsp + docs/spark.d.luau (when luau-lsp is installed)
   spark test path/to/game [NAME...]       run scenario tests (tests/*.luau) headless; snapshots in tests/snapshots/
                           [--update]      accept changed snapshots   [--json]   [--max-time SECONDS]
@@ -77,9 +80,11 @@ const USAGE: &str = "Usage:
   spark schema [--json]                   the machine-readable contract: components (type, unit, default), events, globals
   spark doctor [path/to/game]             check this machine (GPU, editor, luau-lsp) and the game's docs [--json]
   spark screenshot path/to/game           render a PNG headless [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json]
+                          [--replay FILE]  use the frames, viewport, seed and input of a recorded replay file
   spark inspect path/to/game              dump the scene (objects, positions, bounds, UI) after N frames
                           [--frames N]   0 = startup snapshot  [--seed N] [--input FILE] [--size WxH]
                           [--screenshot FILE]  also save the picture of the same frame  [--json]
+                          [--replay FILE]  use the frames, viewport, seed and input of a recorded replay file
   spark diagnose path/to/game             explain why objects are invisible, still or broken (stable SPK- codes)
                           [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
   spark logs path/to/game                 what the last run wrote: error.log and other *.log files, newest first
@@ -89,6 +94,10 @@ const USAGE: &str = "Usage:
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
   spark state-diff a.json b.json          what changed between two `spark inspect --json` reports
                           [--json]        added / removed / changed fields; exit 1 when they differ
+  spark replay record path/to/game --out FILE   record a headless run: seed, input, viewport, frames + the hashes it made
+                          [--frames N] [--seed N] [--size WxH] [--input FILE] [--screenshot FILE] [--fixed-dt S] [--json]
+  spark replay verify FILE   replay it and compare the state and image hashes [--game DIR] [--json]
+                          exit 0 = reproduced, 1 = different, 2 = not a replay file (a stable `code` says why)
   spark assets [path/to/game]             asset ids, SHA-256, who uses what, broken references [--update] [--check] [--json]
   spark import [path/to/game]             offline texture and glTF preparation [--bc3] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
@@ -171,6 +180,7 @@ fn main() {
         Some("logs") => std::process::exit(logs_cmd::run(rest)),
         Some("diff") => std::process::exit(visual::diff(rest)),
         Some("state-diff") => std::process::exit(state_diff::run(rest)),
+        Some("replay") => std::process::exit(replay::run(&rest)),
         Some("bench") => std::process::exit(visual::bench(rest)),
         Some("golden") => std::process::exit(visual::golden(rest)),
         Some("--version" | "-V") => {

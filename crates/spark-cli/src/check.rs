@@ -13,7 +13,8 @@ use engine::{Game, World, run_frame};
 
 use crate::manifest::Manifest;
 
-const USAGE: &str = "usage: spark check path/to/game [--frames N] [--seed N] [--json] [--types]   (--seed: math.random seed, default 0)";
+const USAGE: &str =
+    "usage: spark check path/to/game [--frames N] [--seed N] [--json] [--types] [--replay FILE]   (--seed: math.random seed, default 0)";
 /// Folders whose `.luau` files are not part of the game.
 const SKIP_DIRS: &[&str] = &["dist", "target", "node_modules", "screenshots"];
 
@@ -222,6 +223,7 @@ pub fn run(args: &[String]) -> i32 {
         crate::util::EXIT_USAGE
     };
     let mut types = false;
+    let mut replay_file: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -235,6 +237,10 @@ pub fn run(args: &[String]) -> i32 {
                 Some(n) => seed = n,
                 None => return usage("--seed needs a whole number, e.g. --seed 42".into()),
             },
+            "--replay" => match it.next() {
+                Some(p) => replay_file = Some(PathBuf::from(p)),
+                None => return usage("--replay needs a file, e.g. --replay replay.json".into()),
+            },
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return 0;
@@ -243,8 +249,30 @@ pub fn run(args: &[String]) -> i32 {
             _ => return usage(format!("unexpected argument '{a}'")),
         }
     }
+    if let Some(path) = &replay_file {
+        if let Some(flag) = ["--frames", "--seed"].into_iter().find(|f| args.iter().any(|a| a == f)) {
+            return usage(format!("--replay owns {flag}: the replay file records it"));
+        }
+        let replay = match crate::replay::read(path) {
+            Ok(r) => r,
+            Err(e) => return usage(format!("--replay {}: {} ({})", path.display(), e.message, e.code)),
+        };
+        match crate::replay::check_plan(&replay) {
+            Ok((recorded_frames, recorded_seed)) => {
+                frames = recorded_frames;
+                seed = recorded_seed;
+            }
+            Err(e) => return usage(e.message),
+        }
+    }
     let game = game.unwrap_or_else(|| PathBuf::from("."));
     let mut report = check_seeded(&game, frames, seed);
+    if replay_file.is_some() {
+        report.notes.push(
+            "replay: ran the frames and seed of the replay file; spark check runs the script in-process, so use spark replay verify for the byte-exact state and image comparison"
+                .into(),
+        );
+    }
     if types {
         check_types(&game, &mut report);
     }
