@@ -48,12 +48,10 @@ fn a_ragdolls_bones_fall_and_stay_joined() {
         }
     }
     let head = data.nodes.iter().position(|n| n.name == "head").unwrap();
-    let distance = |world: &World, (a, b): (usize, usize)| {
-        world.scene.world_position(bones[a]).distance(world.scene.world_position(bones[b]))
-    };
+    let distance =
+        |world: &World, (a, b): (usize, usize)| world.scene.world_position(bones[a]).distance(world.scene.world_position(bones[b]));
     let before: Vec<f32> = pairs.iter().map(|&pair| distance(&world, pair)).collect();
     let start_y = world.scene.world_position(bones[head]).y;
-    drop(data);
     let edits = world.assets.mesh_edits();
 
     for &body in &ragdoll.bodies {

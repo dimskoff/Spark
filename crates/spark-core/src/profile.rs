@@ -209,8 +209,8 @@ impl FrameProfile {
                 SystemTiming { name: phase.name(), calls: stat.calls, total: stat.total, mean, last: stat.last, share }
             })
             .collect();
-        // Stable: phases with the same mean stay in `Phase::ALL` order.
-        systems.sort_by(|a, b| b.mean.cmp(&a.mean));
+        // Stable: phases with the same mean stay in `Phase::ALL` order (Reverse keeps it descending).
+        systems.sort_by_key(|timing| std::cmp::Reverse(timing.mean));
         FrameReport { frames: self.frames, mean: frame_mean, systems, timer_overhead: self.timer_overhead }
     }
 }

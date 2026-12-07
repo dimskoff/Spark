@@ -61,7 +61,7 @@ pub(crate) struct Row {
 /// table order is deterministic.
 pub(crate) fn rows(report: &FrameReport) -> Vec<Row> {
     let mut systems: Vec<_> = report.systems.iter().collect();
-    systems.sort_by(|a, b| b.mean.cmp(&a.mean));
+    systems.sort_by_key(|s| std::cmp::Reverse(s.mean));
     systems
         .into_iter()
         .map(|s| Row {
@@ -146,8 +146,8 @@ impl ProfilerPanel {
         }
         let Some(profile) = profile else { return };
         let frames = profile.frames();
-        let due = self.report.is_none()
-            || (frames != self.frames && self.read_at.is_none_or(|t| now.saturating_duration_since(t) >= REFRESH));
+        let due =
+            self.report.is_none() || (frames != self.frames && self.read_at.is_none_or(|t| now.saturating_duration_since(t) >= REFRESH));
         if !due {
             return;
         }
@@ -179,10 +179,7 @@ impl ProfilerPanel {
             {
                 actions.push(Action::ResetProfile);
             }
-            if ui
-                .add_enabled(ready, egui::Button::new(t("profiler.copy_json")))
-                .on_hover_text(t("profiler.copy_hint"))
-                .clicked()
+            if ui.add_enabled(ready, egui::Button::new(t("profiler.copy_json"))).on_hover_text(t("profiler.copy_hint")).clicked()
                 && let Some(report) = self.report()
             {
                 // The same string `spark profile --json` prints: an agent or a bug report gets the identical shape.

@@ -5,7 +5,7 @@
 //! writers corrupt each other's output. Read-only tools never wait, and neither does a call on another game.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// Tools that only read the game folder. Everything else with a `path` argument takes that folder's lock.
@@ -15,16 +15,22 @@ struct Entry {
     busy: bool,
 }
 
+/// One lock slot: the busy flag and the condvar its waiters sleep on.
+type Slot = Arc<(Mutex<Entry>, Condvar)>;
+
+/// The per-folder lock table, one slot per game folder.
+type Table = Mutex<HashMap<PathBuf, Slot>>;
+
 /// The per-folder lock table. A slot is created on first use and reused after that.
 #[derive(Default)]
 pub struct KeyedLocks {
-    table: Mutex<HashMap<PathBuf, Arc<(Mutex<Entry>, Condvar)>>>,
+    table: Table,
 }
 
 impl KeyedLocks {
-    fn slot(&self, key: &PathBuf) -> Arc<(Mutex<Entry>, Condvar)> {
+    fn slot(&self, key: &Path) -> Slot {
         let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = table.entry(key.clone()).or_insert_with(|| Arc::new((Mutex::new(Entry { busy: false }), Condvar::new())));
+        let slot = table.entry(key.to_path_buf()).or_insert_with(|| Arc::new((Mutex::new(Entry { busy: false }), Condvar::new())));
         Arc::clone(slot)
     }
 

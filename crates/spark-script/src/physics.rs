@@ -463,8 +463,7 @@ pub(crate) fn motor(v: &Value, what: &str) -> LuaResult<JointMotor> {
 
 /// `physics.ragdoll(model, { layer, friction, bounciness, radius, collide })`.
 fn ragdoll(lua: &Lua, (model, opts): (Value, Option<Table>)) -> LuaResult<Table> {
-    let model = crate::types::to_parent(&model, "ragdoll: model")?
-        .ok_or_else(|| rt("ragdoll: expected a model spawned from a file"))?;
+    let model = crate::types::to_parent(&model, "ragdoll: model")?.ok_or_else(|| rt("ragdoll: expected a model spawned from a file"))?;
     let mut options = spark_core::physics::RagdollOptions::default();
     for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
         let (k, v) = pair?;
@@ -476,9 +475,7 @@ fn ragdoll(lua: &Lua, (model, opts): (Value, Option<Table>)) -> LuaResult<Table>
             "radius" => options.radius = positive(to_num(&v, &w)?, &w)?,
             "collide" => options.collide = to_bool(&v, &w)?,
             _ => {
-                return Err(rt(format!(
-                    "ragdoll: unknown option '{k}' (allowed: layer, friction, bounciness, radius, collide)"
-                )));
+                return Err(rt(format!("ragdoll: unknown option '{k}' (allowed: layer, friction, bounciness, radius, collide)")));
             }
         }
     }

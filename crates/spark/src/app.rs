@@ -903,7 +903,6 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         }
         // The splash comes first: scripted input belongs to the game, not to the splash (RT-02).
         if let Some(s) = &mut splash {
-            let real = last.elapsed().as_secs_f32();
             if splash_frame(&mut world, s, fixed_dt) {
                 last = Instant::now();
                 continue;
@@ -1385,15 +1384,8 @@ impl<G: Game> Runner<G> {
         if !self.shutdown.claim(reason.clone()) {
             return;
         }
-        let cleanup = shutdown(
-            self.game.take(),
-            &mut self.world,
-            &mut self.renderer,
-            &self.app.args,
-            self.devtools.as_mut(),
-            &reason,
-            false,
-        );
+        let cleanup =
+            shutdown(self.game.take(), &mut self.world, &mut self.renderer, &self.app.args, self.devtools.as_mut(), &reason, false);
         self.result = cleanup;
         if let Some(event_loop) = event_loop {
             event_loop.exit();

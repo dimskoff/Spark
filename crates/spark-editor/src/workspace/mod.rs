@@ -2768,7 +2768,7 @@ mod tests {
 
     #[test]
     fn viewport_play_saves_the_dirty_scene_before_building() {
-        let (root, mut ws, mut settings, mut toasts) = workspace("prepare-play");
+        let (root, mut ws, settings, mut toasts) = workspace("prepare-play");
         ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
         assert!(ws.scene.as_ref().unwrap().is_dirty());
         assert!(ws.prepare_play(&settings, &mut toasts));

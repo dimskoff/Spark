@@ -430,6 +430,7 @@ impl SceneDocument {
         self.revision
     }
 
+    #[allow(dead_code)] // document API (tests, upcoming panels)
     pub fn history(&self) -> &History {
         &self.history
     }

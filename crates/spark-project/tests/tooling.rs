@@ -25,7 +25,7 @@ fn referenced_paths(text: &str) -> Vec<String> {
             let at_word_boundary = !previous.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
             rest = &rest[index..];
             let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'))).unwrap_or(rest.len());
-            let target = rest[..end].trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':'));
+            let target = rest[..end].trim_end_matches(['.', ',', ';', ':']);
             if at_word_boundary && !target.is_empty() && !target.contains('*') {
                 out.push(target.to_string());
             }

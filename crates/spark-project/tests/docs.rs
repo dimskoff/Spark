@@ -247,13 +247,8 @@ fn the_2d_platformer_recipe_shows_the_whole_solver() {
     );
 
     let scenario = block_at(RECIPES, "-- tests/platformer2d.luau");
-    for part in [
-        "test.wait_until",
-        "test.tap(\"space\")",
-        "test.hold(\"d\"",
-        "test.expect(finished",
-        "test.wait_text(\"Level complete!\")",
-    ] {
+    for part in ["test.wait_until", "test.tap(\"space\")", "test.hold(\"d\"", "test.expect(finished", "test.wait_text(\"Level complete!\")"]
+    {
         assert!(scenario.contains(part), "the 2D platformer scenario is missing `{part}`:\n{scenario}");
     }
 }
