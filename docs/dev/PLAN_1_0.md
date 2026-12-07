@@ -68,9 +68,11 @@ Ordered by leverage. A worker takes the first item whose state is `ready`.
 
 | ID | Workstream | Task | State | Owner |
 |---|---|---|---|---|
+| Q0 | W1-DX | `spark build` validates the game before packaging (TOOL-04) | done | eng-ai-mcp |
+| Q0b | W1-DX | `spark check` reports why the run stopped (TOOL-06) | done | eng-ai-mcp |
 | Q1 | W1-REPO | Remove dead files, duplicated verify logic, branch-specific CI triggers | ready | eng-docs-clean |
 | Q2 | W2-CODES | Define `SPK-` error code registry and route public errors through it | ready | eng-ai-mcp |
-| Q3 | W2-DIAG | `spark diagnose` + MCP `spark_diagnose` | ready | eng-ai-mcp |
+| Q3 | W2-DIAG | `spark diagnose` + MCP `spark_diagnose` | done | eng-ai-mcp |
 | Q4 | W2-REPLAY | Replay file format and `--replay` on check/inspect/screenshot | ready | eng-ai-mcp |
 | Q5 | W2-DIFF | Structured run/scene diff | ready | eng-ai-mcp |
 | Q6 | W2-MAP | Semantic scene map JSON | ready | eng-ai-mcp |
@@ -80,6 +82,12 @@ Ordered by leverage. A worker takes the first item whose state is `ready`.
 | Q10 | W5-PHYS | Joints, ragdoll, character controller, CCD | ready | eng-systems |
 | Q11 | W6-PROFILER | Editor profile panel fed by the same frame report | ready | editor-lead |
 | Q12 | W7-BENCH | Record baseline frame/load/memory numbers | ready | qa-agent |
+| Q13 | W3-CLOCK | One clock: real / simulation / fixed time, honest frame accounting (RT-01, RT-02, RT-11, RT-18) | ready | eng-systems |
+| Q14 | W5-PHYS | World-space axes, 2D `on_collision`, named joint limits (SYS-01, SYS-02, SYS-03) | ready | eng-systems |
+| Q15 | W5-SCENE | Reject non-instance `[node.overrides]` instead of silently dropping them (SYS-05) | ready | eng-systems |
+| Q16 | W5-PHYS | Layer budget lives in core and rejects a 33rd name from every path (SYS-04, SYS-10) | ready | eng-systems |
+| Q17 | W3-EXIT | One shutdown path for window close, errors, headless runs (RT-09, RT-10, RT-20) | ready | eng-systems |
+| Q18 | W5-SCENE | Environment survives staging and additive loads; `on_destroy` errors surface (SYS-06, SYS-07) | ready | eng-systems |
 
 ## Build queue
 
