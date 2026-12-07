@@ -30,7 +30,11 @@ jobs:
           python-version: '3.12'
       - id: matrix
         shell: bash
-        run: echo "desktop=$(python tools/verify.py --matrix)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          matrix="$(python tools/verify.py --matrix)"
+          python -c 'import json,sys; m=json.loads(sys.argv[1]); assert m["include"], "the matrix is empty: nothing would be verified"; print("platforms: " + ", ".join(e["name"] for e in m["include"]))' "$matrix"
+          echo "desktop=$matrix" >> "$GITHUB_OUTPUT"
 
   desktop:
     name: Desktop gate (${{ matrix.name }})

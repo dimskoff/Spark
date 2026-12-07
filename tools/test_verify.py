@@ -3,6 +3,8 @@
 import contextlib
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +14,21 @@ import verify
 
 
 class VerifyTests(unittest.TestCase):
+    def test_matrix_is_one_line_json_that_actions_can_expand(self):
+        # ci.yml writes this into $GITHUB_OUTPUT and feeds it to fromJSON. A multi-line or empty answer fails the
+        # matrix job in seconds and skips the whole desktop gate, which is exactly how a red run looks like no run.
+        out = subprocess.run(
+            [sys.executable, "-B", str(verify.TOOLS / "verify.py"), "--matrix"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertEqual(out.count("\n"), 1, "the matrix must be a single line")
+        matrix = json.loads(out)
+        self.assertTrue(matrix["include"], "an empty matrix would skip the desktop gate")
+        for entry in matrix["include"]:
+            for key in ("name", "os", "arch", "runner", "archive"):
+                self.assertIn(key, entry)
+            self.assertTrue(entry["runner"], entry)
+
     def test_missing_playground_golden_is_manifest_drift(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)):
             examples = verify.ROOT / "examples"
