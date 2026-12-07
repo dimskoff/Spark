@@ -1,6 +1,6 @@
 # Spark Luau API reference
 
-Generated from `docs/spark.d.luau` for Spark 0.1.0. Do not edit by hand: edit the definition file and run
+Generated from `docs/spark.d.luau` for Spark 1.0.0. Do not edit by hand: edit the definition file and run
 `SPARK_BLESS=1 cargo test -p spark-api`. Narrative guides, units and conventions are in `SPARK_API.md`.
 
 ## Global functions

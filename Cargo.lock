@@ -1991,7 +1991,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "spark",
 ]
@@ -2377,7 +2377,7 @@ dependencies = [
 
 [[package]]
 name = "licenses"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
 ]
@@ -4240,7 +4240,7 @@ dependencies = [
 
 [[package]]
 name = "spark"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4261,7 +4261,7 @@ dependencies = [
 
 [[package]]
 name = "spark-api"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4271,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "spark-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "kira",
  "log",
@@ -4280,7 +4280,7 @@ dependencies = [
 
 [[package]]
 name = "spark-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "flate2",
@@ -4301,7 +4301,7 @@ dependencies = [
 
 [[package]]
 name = "spark-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bincode",
  "bytemuck",
@@ -4323,7 +4323,7 @@ dependencies = [
 
 [[package]]
 name = "spark-devtools"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "serde",
@@ -4334,7 +4334,7 @@ dependencies = [
 
 [[package]]
 name = "spark-discord"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "discord-rich-presence",
  "log",
@@ -4343,7 +4343,7 @@ dependencies = [
 
 [[package]]
 name = "spark-editor"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "dirs",
  "eframe",
@@ -4369,7 +4369,7 @@ dependencies = [
 
 [[package]]
 name = "spark-net"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "serde_json",
@@ -4377,7 +4377,7 @@ dependencies = [
 
 [[package]]
 name = "spark-physics"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "rapier2d",
@@ -4387,7 +4387,7 @@ dependencies = [
 
 [[package]]
 name = "spark-project"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "process_alive",
  "serde_json",
@@ -4399,7 +4399,7 @@ dependencies = [
 
 [[package]]
 name = "spark-reflect"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "glam 0.34.1",
  "spark-reflect-derive",
@@ -4407,7 +4407,7 @@ dependencies = [
 
 [[package]]
 name = "spark-reflect-derive"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4418,7 +4418,7 @@ dependencies = [
 
 [[package]]
 name = "spark-render"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "log",
@@ -4429,7 +4429,7 @@ dependencies = [
 
 [[package]]
 name = "spark-scene"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "spark-core",
  "spark-reflect",
@@ -4438,7 +4438,7 @@ dependencies = [
 
 [[package]]
 name = "spark-script"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "mlua",
@@ -4458,7 +4458,7 @@ dependencies = [
 
 [[package]]
 name = "spark-window"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gilrs",
  "log",

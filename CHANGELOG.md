@@ -1,10 +1,15 @@
 # Changelog
 
-Spark is in 0.x: every minor version may change the Luau API. After installing a new Spark version, run `spark docs .` in your game,
+Spark 1.0 is the first stable line: within 1.x the Luau API stays backward compatible, and a breaking change bumps the major version. After installing a new Spark version, run `spark docs .` in your game,
 read the entries below for your old version and the new one, fix the code, then raise `spark = "..."` in `game.toml`.
 `spark check` reports a version mismatch under `notes`.
 
-## Unreleased
+## 1.0.0 - 2026-12-07
+
+### Version
+
+- Spark reports 1.0.0 across the workspace, CLI, editor and generated templates. `spark new` writes `spark = "1.0"`;
+  the API reference, status and roadmap describe the 1.0 line.
 
 ### Release verification
 

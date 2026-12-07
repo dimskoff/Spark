@@ -15,7 +15,7 @@ agents and run on players' machines, so a package must not be able to do more th
 ```toml
 name = "ui-kit"          # lowercase letters, digits, '-'
 version = "1.2.0"
-spark = "0.1"            # engine version it is made for (same rule as game.toml)
+spark = "1.0"            # engine version it is made for (same rule as game.toml)
 description = "Buttons and panels"
 ```
 

@@ -214,8 +214,8 @@ spark update [VERSION]               отключено в предварите�
 spark --version
 ```
 
-`spark = "0.1"` в `game.toml` игры — версия движка, под которую она сделана; при другой минорной версии
-(до 1.0) движок предупредит и подскажет, что делать.
+`spark = "1.0"` в `game.toml` игры — версия движка, под которую она сделана; при другой мажорной версии
+или если движок старше, чем просит игра, движок предупредит и подскажет, что делать.
 
 Флаги любой игры: `--headless`, `--frames N`, `--screenshot PATH`, `--screenshot-every N`, `--dump-scene`,
 `--dump-scene-json PATH`, `--input FILE`, `--timeout S`, `--size WxH`, `--fixed-dt S`, `--max-fps N`, `--mute`, `--seed N`,

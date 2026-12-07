@@ -228,7 +228,7 @@ pub fn write_docs(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// "0.1" for engine 0.1.3: the API version a new game targets.
+/// "1.0" for engine 1.0.3: the API version a new game targets.
 pub fn engine_minor() -> String {
     spark_core::VERSION.split('.').take(2).collect::<Vec<_>>().join(".")
 }

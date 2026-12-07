@@ -213,8 +213,8 @@ spark update [VERSION]               disabled in the preview; install the releas
 spark --version
 ```
 
-`spark = "0.1"` in a game's `game.toml` records the engine version it was made for; a different minor version
-(before 1.0) prints a warning with what to do.
+`spark = "1.0"` in a game's `game.toml` records the engine version it was made for; a different major version,
+or an engine older than the game asks for, prints a warning with what to do.
 
 Flags for every game: `--headless`, `--frames N`, `--screenshot PATH`, `--screenshot-every N`, `--dump-scene`,
 `--dump-scene-json PATH`, `--input FILE`, `--timeout S`, `--size WxH`, `--fixed-dt S`, `--max-fps N`, `--mute`, `--seed N`,

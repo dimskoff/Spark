@@ -50,7 +50,7 @@ In a window F12 saves a screenshot to `screenshots/`, F11 or Alt+Enter toggles f
 
 ```toml
 title = "My Game"        # window title, save folder name, build name (default: folder name)
-spark = "0.1"            # engine version the game is made for (warns when run by an incompatible Spark)
+spark = "1.0"            # engine version the game is made for (warns when run by an incompatible Spark)
 width = 1280             # window size
 height = 720
 fullscreen = false       # start in borderless fullscreen
@@ -1603,9 +1603,10 @@ discord.set({ details = "Main menu", large_image = "logo", start = true })
   locked mode; `input.mouse_delta` works either way. Test it on the OS you ship to.
 - **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
   Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`.
-- **API versions.** `spark = "0.1"` in `game.toml` is the API this reference describes. Before 1.0 every minor version may
-  change the API: after installing a new Spark version, run `spark docs .`, read the changes, fix the code, then raise `spark`.
-  `spark check` reports a version mismatch (and a missing `spark` key) under `notes`, not only on stderr.
+- **API versions.** `spark = "1.0"` in `game.toml` is the API this reference describes. Within 1.x the Luau API stays
+  backward compatible; a breaking change bumps the major version. After installing a new Spark version, run `spark docs .`,
+  read the changes, fix the code, then raise `spark`. `spark check` reports a version mismatch (and a missing `spark` key)
+  under `notes`, not only on stderr.
 ## Window
 
 - `window.fullscreen` (read/write, borderless), `window.title` (read/write; nil = game title), `window.width`, `window.height` (pixels, read-only)

@@ -1119,7 +1119,7 @@ mod tests {
 
     fn package(dir: &Path, name: &str, version: &str, body: &str) {
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join(PACKAGE_FILE), format!("name = \"{name}\"\nversion = \"{version}\"\nspark = \"0.1\"\n")).unwrap();
+        std::fs::write(dir.join(PACKAGE_FILE), format!("name = \"{name}\"\nversion = \"{version}\"\nspark = \"1.0\"\n")).unwrap();
         std::fs::write(dir.join("init.luau"), body).unwrap();
         std::fs::write(dir.join("src/util.luau"), "return 1\n").unwrap();
     }

@@ -7,7 +7,7 @@
 //! fullscreen = false
 //! icon = "icon.png"
 //! splash = true        # "Powered by Spark" intro (off by default)
-//! spark = "0.1"        # engine version the game is made for (warning on a mismatch)
+//! spark = "1.0"        # engine version the game is made for (warning on a mismatch)
 //! ```
 
 use std::path::Path;
@@ -121,7 +121,7 @@ impl Manifest {
                 "spark" => {
                     let v = string(val)?;
                     if parse_version(&v).is_none() {
-                        return Err(format!("spark must be a version like \"0.1\" or \"0.1.2\", got \"{v}\""));
+                        return Err(format!("spark must be a version like \"1.0\" or \"1.0.2\", got \"{v}\""));
                     }
                     m.spark = Some(v);
                 }
@@ -174,7 +174,7 @@ impl Manifest {
         }
         Ok(m)
     }
-    /// A warning when the game was made for an incompatible engine version (`engine` = this engine, "0.1.0").
+    /// A warning when the game was made for an incompatible engine version (`engine` = this engine, "1.0.0").
     /// Compatible = same major version, or for 0.x the same minor version, and not older than the game wants.
     pub fn version_warning(&self, engine: &str) -> Option<String> {
         let want_s = self.spark.as_deref()?;

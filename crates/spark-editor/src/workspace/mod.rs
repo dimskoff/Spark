@@ -2090,7 +2090,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("spark-editor-ws-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("scenes")).unwrap();
-        std::fs::write(root.join("game.toml"), "title = \"T\"\nspark = \"0.1\"\n").unwrap();
+        std::fs::write(root.join("game.toml"), "title = \"T\"\nspark = \"1.0\"\n").unwrap();
         std::fs::write(root.join("main.luau"), "-- one\n").unwrap();
         std::fs::write(root.join("scenes/main.scene"), "[scene]\nformat_version = 2\n\n[[node]]\nid = \"a1\"\nname = \"A\"\n").unwrap();
         let project = spark_project::detect(&root).unwrap();

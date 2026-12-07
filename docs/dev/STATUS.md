@@ -1,6 +1,6 @@
 # Spark status
 
-Spark 0.1.0 is a prerelease engine. The first supported release target is Windows desktop.
+Spark 1.0.0 is the first stable, AI-first engine line. The first supported release target is Windows desktop.
 The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks known problems.
 
 ## Available today
