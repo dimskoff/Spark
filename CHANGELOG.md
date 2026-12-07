@@ -17,6 +17,14 @@ read the entries below for your old version and the new one, fix the code, then 
 ### Correctness
 - `spark check` and `spark inspect` report the validation profile and both requested and executed frames.
   `--frames 0` is a startup-only check and says so instead of looking like a completed run.
+- Inspection, screenshots and scenario runs share a reproducible run: `--seed` and `--input` are accepted by
+  `spark inspect` and `spark screenshot`, `spark inspect --screenshot FILE` saves the picture of the inspected frame,
+  and the reports carry `run` (`seed`, `frame`, `viewport`, `input`). `spark check --json` reports its `seed`.
+  MCP `spark_inspect` with `screenshot: true` returns both, and the server answers a long tool call while it runs
+  instead of holding back the next request.
+- The rules behind the first API areas (scenes, transforms, physics, input, UI) are in `docs/CONTRACTS.md` and run as
+  executable contracts in the gate. `docs/spark.d.luau` exports its type aliases, so a game can annotate `Key`,
+  `ParticleSpec` and the rest, and `spark check --types` catches a wrong value.
 - `spark check --types` reports the analyzer and version that ran, and the shipped `docs/spark.d.luau` now
   loads in luau-lsp (the reserved `local` key is quoted). The release gate downloads a pinned luau-lsp with
   a checked checksum, so type diagnostics are reproducible from a clean checkout.

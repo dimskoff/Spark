@@ -8,6 +8,9 @@
 //! see `mcp_scene.rs` and docs/dev/adr/0006-module-hot-reload-and-mcp-scene-tools.md.
 
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -46,8 +49,8 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_check",
-            "Compile every .luau file and run the game headless for N frames (0 = start() only). Returns {ok, profile, requested_frames, frames, types, errors:[{file,line,message}], notes}. Run after every edit.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0, "maximum": 3600 }, "types": { "type": "boolean", "description": "also type-check with luau-lsp (fails if the analyzer is missing)" } }),
+            "Compile every .luau file and run the game headless for N frames (0 = start() only). Returns {ok, profile, requested_frames, frames, seed, types, errors:[{file,line,message}], notes}. Run after every edit.",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0, "maximum": 3600 }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "types": { "type": "boolean", "description": "also type-check with luau-lsp (fails if the analyzer is missing)" } }),
             &["path"],
         ),
         tool(
@@ -59,13 +62,13 @@ fn base_tools() -> Vec<Value> {
         tool(
             "spark_screenshot",
             "Render the game headless and return the picture (PNG) plus its path. Look at it to judge visuals.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" } }),
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" } }),
             &["path"],
         ),
         tool(
             "spark_inspect",
-            "Read the game state after N frames without a window (0 = startup snapshot): every object (position, bounds, in_view, tags, script, body), time, the named UI widgets, physics (recent collisions) and resource counts.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0 } }),
+            "Read the game state after N frames without a window (0 = startup snapshot): every object (position, bounds, in_view, tags, script, body), time, seed and viewport, the named UI widgets, physics (recent collisions) and resource counts. screenshot=true captures the same frame and returns the PNG with the state.",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0 }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "screenshot": { "type": "boolean", "description": "also return the picture of the same run" } }),
             &["path"],
         ),
         tool(
@@ -183,6 +186,13 @@ const BUILD_LIMIT: Duration = Duration::from_secs(1800);
 /// Most frames `spark_check`, `spark_screenshot` and `spark_inspect` run.
 const MAX_FRAMES: u64 = 3600;
 
+/// A unique temporary PNG for one tool call. Calls run at the same time, so the process id alone is not enough.
+fn temp_shot(kind: &str) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("spark-mcp-{kind}-{}-{n}.png", std::process::id()))
+}
+
 fn from_child(command: &[String]) -> Out {
     from_child_within(command, TOOL_LIMIT)
 }
@@ -226,6 +236,9 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
             }
+            if let Some(n) = a.get("seed").and_then(Value::as_u64) {
+                args.extend([s("--seed"), n.to_string()]);
+            }
             if a.get("types").and_then(Value::as_bool) == Some(true) {
                 args.push(s("--types"));
             }
@@ -242,7 +255,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&args)
         }
         "spark_screenshot" => {
-            let out = std::env::temp_dir().join(format!("spark-mcp-shot-{}.png", std::process::id()));
+            let out = temp_shot("shot");
             let mut args = vec![s("screenshot"), path(true)?.unwrap_or_default(), s("--json"), s("--out"), out.display().to_string()];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
@@ -250,19 +263,52 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             if let Some(sz) = str_arg(a, "size").filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X')) {
                 args.extend([s("--size"), sz.to_string()]);
             }
+            if let Some(n) = a.get("seed").and_then(Value::as_u64) {
+                args.extend([s("--seed"), n.to_string()]);
+            }
+            if let Some(f) = str_arg(a, "input") {
+                if f.starts_with('-') {
+                    return Err("input must not start with '-'".into());
+                }
+                args.extend([s("--input"), f.to_string()]);
+            }
             let mut o = from_child(&args);
             if !o.error {
                 o.image = std::fs::read(&out).ok();
-                let _ = std::fs::remove_file(&out);
             }
+            let _ = std::fs::remove_file(&out);
             o
         }
         "spark_inspect" => {
+            // One headless run: the state and, if asked, the picture of the same frame.
+            let shot = (a.get("screenshot").and_then(Value::as_bool) == Some(true)).then(|| temp_shot("inspect"));
             let mut args = vec![s("inspect"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
             }
-            from_child(&args)
+            if let Some(n) = a.get("seed").and_then(Value::as_u64) {
+                args.extend([s("--seed"), n.to_string()]);
+            }
+            if let Some(f) = str_arg(a, "input") {
+                if f.starts_with('-') {
+                    return Err("input must not start with '-'".into());
+                }
+                args.extend([s("--input"), f.to_string()]);
+            }
+            if let Some(sz) = str_arg(a, "size").filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X')) {
+                args.extend([s("--size"), sz.to_string()]);
+            }
+            if let Some(path) = &shot {
+                args.extend([s("--screenshot"), path.display().to_string()]);
+            }
+            let mut o = from_child(&args);
+            if let Some(path) = &shot {
+                if !o.error {
+                    o.image = std::fs::read(path).ok();
+                }
+                let _ = std::fs::remove_file(path);
+            }
+            o
         }
         "spark_bench" => {
             let mut args = vec![s("bench"), path(true)?.unwrap_or_default(), s("--json")];
@@ -377,20 +423,46 @@ pub fn handle(req: &Value) -> Option<Value> {
         "tools/call" => {
             let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
             let args = req.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
-            match call(name, &args) {
-                Ok(o) => {
-                    let mut content = vec![json!({ "type": "text", "text": o.text })];
-                    if let Some(png) = o.image {
-                        content.push(json!({ "type": "image", "data": spark_devtools::base64_encode(&png), "mimeType": "image/png" }));
-                    }
-                    json!({ "jsonrpc": "2.0", "id": id, "result": { "content": content, "isError": o.error } })
-                }
-                // Bad arguments are reported to the model as a tool error, so it can correct itself.
-                Err(e) => json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": e }], "isError": true } }),
-            }
+            tool_response(&id, name, &args)
         }
         _ => rpc_error(id, -32601, &format!("method not found: {method}")),
     })
+}
+
+/// The `result` of one `tools/call`: text plus, if the tool made a picture, the PNG.
+fn tool_response(id: &Value, name: &str, args: &Value) -> Value {
+    match call(name, args) {
+        Ok(o) => {
+            let mut content = vec![json!({ "type": "text", "text": o.text })];
+            if let Some(png) = o.image {
+                content.push(json!({ "type": "image", "data": spark_devtools::base64_encode(&png), "mimeType": "image/png" }));
+            }
+            json!({ "jsonrpc": "2.0", "id": id, "result": { "content": content, "isError": o.error } })
+        }
+        // Bad arguments are reported to the model as a tool error, so it can correct itself.
+        Err(e) => json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": e }], "isError": true } }),
+    }
+}
+
+/// Whether a request can run on a worker thread: a tool call that spawns a child process. The scene and live-game
+/// tools keep the main thread, because they hold their session in thread-local state; everything else (check, test,
+/// screenshot, inspect, build) is independent, so a slow one does not hold back the answer to the next request.
+fn parallel_tool(req: &Value) -> Option<(&str, &Value, &Value)> {
+    if req.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    let id = req.get("id")?;
+    let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+    if crate::mcp_scene::owns(name) {
+        return None;
+    }
+    let args = req.pointer("/params/arguments")?;
+    Some((name, args, id))
+}
+
+fn write_response(out: &Mutex<std::io::Stdout>, response: &Value) -> bool {
+    let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+    writeln!(out, "{response}").and_then(|_| out.flush()).is_ok()
 }
 
 pub fn run(args: Vec<String>) -> i32 {
@@ -401,25 +473,64 @@ pub fn run(args: Vec<String>) -> i32 {
         return EXIT_OK;
     }
     let stdin = std::io::stdin();
-    let mut out = std::io::stdout().lock();
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    let closed = Arc::new(AtomicBool::new(false));
+    let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
     for line in stdin.lock().lines() {
+        // Collect answers that are ready; a long check never delays a short guide request.
+        let mut i = 0;
+        while i < workers.len() {
+            if workers[i].is_finished() {
+                let _ = workers.swap_remove(i).join();
+            } else {
+                i += 1;
+            }
+        }
+        if closed.load(Ordering::Relaxed) {
+            break;
+        }
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
-        let resp = match serde_json::from_str::<Value>(&line) {
-            Ok(Value::Array(batch)) => {
+        let req = match serde_json::from_str::<Value>(&line) {
+            Ok(req) => req,
+            Err(e) => {
+                let r = rpc_error(Value::Null, -32700, &format!("parse error: {e}"));
+                if !write_response(&out, &r) {
+                    break;
+                }
+                continue;
+            }
+        };
+        if let Some((name, a, id)) = parallel_tool(&req) {
+            let (name, a, id) = (name.to_string(), a.clone(), id.clone());
+            let out = Arc::clone(&out);
+            let closed = Arc::clone(&closed);
+            workers.push(std::thread::spawn(move || {
+                let response = tool_response(&id, &name, &a);
+                if !write_response(&out, &response) {
+                    closed.store(true, Ordering::Relaxed);
+                }
+            }));
+            continue;
+        }
+        let resp = match req {
+            Value::Array(batch) => {
                 let rs: Vec<Value> = batch.iter().filter_map(handle).collect();
                 (!rs.is_empty()).then_some(Value::Array(rs))
             }
-            Ok(req) => handle(&req),
-            Err(e) => Some(rpc_error(Value::Null, -32700, &format!("parse error: {e}"))),
+            req => handle(&req),
         };
         if let Some(r) = resp
-            && writeln!(out, "{r}").and_then(|_| out.flush()).is_err()
+            && !write_response(&out, &r)
         {
             break;
         }
+    }
+    // Answer what is still running before the process ends (a client that closed stdin still reads its last call).
+    for w in workers {
+        let _ = w.join();
     }
     crate::mcp_scene::end();
     EXIT_OK
@@ -467,8 +578,31 @@ mod tests {
         assert_eq!(frames_min("spark_check"), Some(0), "a startup-only check is a valid request");
         assert_eq!(frames_min("spark_inspect"), Some(0), "a startup snapshot is a valid request");
         assert_eq!(frames_min("spark_screenshot"), Some(1), "a screenshot needs a frame");
+        let has_property = |name: &str, property: &str| {
+            r["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .and_then(|t| t["inputSchema"]["properties"].get(property))
+                .is_some()
+        };
+        assert!(has_property("spark_inspect", "screenshot"), "inspect can return the picture of the same run");
+        assert!(has_property("spark_inspect", "seed"), "inspect reports a repeatable run");
+        assert!(has_property("spark_check", "seed"), "check reports its seed");
+        assert!(has_property("spark_screenshot", "input"), "a screenshot can be driven by input");
         let r = handle(&json!({"jsonrpc":"2.0","id":3,"method":"nope"})).unwrap();
         assert_eq!(r["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn scene_tools_keep_the_main_thread_and_child_tools_do_not() {
+        let request = |name: &str| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}});
+        assert!(parallel_tool(&request("spark_check")).is_some(), "a check spawns a child and may run on a worker");
+        assert!(parallel_tool(&request("spark_guide")).is_some(), "a guide answer may run on a worker");
+        assert!(parallel_tool(&request("scene_read")).is_none(), "scene tools use thread-local session state");
+        assert!(parallel_tool(&request("game_control")).is_none(), "live-game tools use thread-local session state");
+        assert!(parallel_tool(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).is_none(), "handshake stays inline");
     }
 
     #[test]

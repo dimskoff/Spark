@@ -69,6 +69,8 @@ pub struct Report {
     pub requested_frames: u32,
     /// Frames that ran.
     pub frames: u32,
+    /// `math.random` seed of the run (0 by default), so a report can be replayed.
+    pub seed: u64,
     pub objects: usize,
     /// `.luau` files compiled.
     pub files: usize,
@@ -121,7 +123,7 @@ impl Report {
             ),
         };
         format!(
-            "{{\"ok\":{},\"errors\":[{}],\"profile\":\"{}\",\"requested_frames\":{},\"frames\":{},\"objects\":{},\"files\":{},\"types\":{},\"notes\":[{}]}}",
+            "{{\"ok\":{},\"errors\":[{}],\"profile\":\"{}\",\"requested_frames\":{},\"frames\":{},\"objects\":{},\"files\":{},\"types\":{},\"notes\":[{}],\"seed\":{}}}",
             self.ok(),
             errors.join(","),
             self.phase.as_str(),
@@ -130,7 +132,8 @@ impl Report {
             self.objects,
             self.files,
             types,
-            notes.join(",")
+            notes.join(","),
+            self.seed
         )
     }
 }
@@ -260,7 +263,7 @@ pub fn check(path: &Path, frames: u32) -> Report {
 
 /// [`check`] with an explicit `math.random` seed.
 pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
-    let mut report = Report { requested_frames: frames, ..Report::default() };
+    let mut report = Report { requested_frames: frames, seed, ..Report::default() };
     let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
     let Some(dir) = main.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).and_then(|d| d.canonicalize().ok())
     else {
@@ -804,6 +807,11 @@ mod tests {
         assert!(r.notes.iter().any(|n| n.contains("0 frames")), "{:?}", r.notes);
         let json = r.to_json();
         assert!(json.contains("\"profile\":\"startup\",\"requested_frames\":0,\"frames\":0"), "{json}");
+        assert!(json.ends_with("\"seed\":0}"), "{json}");
+        // A seeded report can be replayed: the seed the run used is in the report, not left to the caller.
+        let seeded = check_seeded(&dir, 0, 42);
+        assert_eq!(seeded.seed, 42);
+        assert!(seeded.to_json().ends_with("\"seed\":42}"), "{}", seeded.to_json());
         let r = check(&dir, 1);
         assert!(!r.ok(), "one frame must reach the broken input");
         assert_eq!((r.phase, r.frames), (Phase::Frames, 1), "{:?}", r.errors);

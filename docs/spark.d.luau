@@ -10,7 +10,7 @@
 
 -- Keys accepted by input.down / pressed / released / repeated and sent by key_pressed / key_released
 -- (physical US-layout positions). Aliases: shift ctrl alt super esc return - = [ ] \ ; ' , . / ` del ins pgup pgdn ...
-type Key =
+export type Key =
     "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m"
     | "n" | "o" | "p" | "q" | "r" | "s" | "t" | "u" | "v" | "w" | "x" | "y" | "z"
     | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
@@ -27,31 +27,31 @@ type Key =
     | "numpad0" | "numpad1" | "numpad2" | "numpad3" | "numpad4" | "numpad5" | "numpad6" | "numpad7" | "numpad8" | "numpad9"
     | "numpad_add" | "numpad_subtract" | "numpad_multiply" | "numpad_divide" | "numpad_decimal"
 
-type MouseButton = "left" | "right" | "middle" | "back" | "forward"
+export type MouseButton = "left" | "right" | "middle" | "back" | "forward"
 
-type PadButton =
+export type PadButton =
     "a" | "b" | "x" | "y" | "lb" | "rb" | "lt" | "rt" | "back" | "start" | "lstick" | "rstick"
     | "up" | "down" | "left" | "right"
 
-type PadAxis = "left_x" | "left_y" | "right_x" | "right_y" | "lt" | "rt"
+export type PadAxis = "left_x" | "left_y" | "right_x" | "right_y" | "lt" | "rt"
 
 -- "red", "#ff8800", "#f80", "#rrggbbaa", 0xff8800, Color.rgb(...), vec3(r, g, b) or {r, g, b}
-type ColorLike = string | number | Color | vector | { number }
+export type ColorLike = string | number | Color | vector | { number }
 
-type Ease =
+export type Ease =
     "linear" | "in" | "out" | "in_out" | "smooth" | "in_quad" | "out_quad" | "in_out_quad"
     | "in_cubic" | "out_cubic" | "in_out_cubic" | "in_sine" | "out_sine" | "in_out_sine"
     | "in_expo" | "out_expo" | "in_back" | "out_back" | "out_elastic" | "in_bounce" | "out_bounce"
 
-type Align =
+export type Align =
     "top_left" | "top" | "top_right" | "left" | "center" | "right" | "bottom_left" | "bottom" | "bottom_right"
 
-type BodyType = "dynamic" | "static" | "kinematic"
+export type BodyType = "dynamic" | "static" | "kinematic"
 
-type BlendMode = "auto" | "opaque" | "alpha" | "additive"
+export type BlendMode = "auto" | "opaque" | "alpha" | "additive"
 
 -- @generated components begin
-type ColliderPart = {
+export type ColliderPart = {
     -- Primitive shape of this part. `auto` is a ball of radius 0.5, independent of the object's mesh.
     -- Default "box".
     shape: ("auto" | "box" | "sphere" | "capsule" | "cylinder")?,
@@ -74,7 +74,7 @@ type ColliderPart = {
     rotation: vector?,
 }
 
-type BodySpec = {
+export type BodySpec = {
     -- How the body moves.
     -- Default "dynamic".
     type: BodyType?,
@@ -133,7 +133,7 @@ type BodySpec = {
     angular_velocity: vector?,
 }
 
-type ColliderPart2d = {
+export type ColliderPart2d = {
     -- Default "box".
     shape: ("box" | "circle" | "capsule")?,
     -- Full width and height.
@@ -154,7 +154,7 @@ type ColliderPart2d = {
     rotation: number?,
 }
 
-type Body2dSpec = {
+export type Body2dSpec = {
     -- Static, kinematic or dynamic body.
     -- Default "dynamic".
     type: BodyType?,
@@ -211,7 +211,7 @@ type Body2dSpec = {
     angular_velocity: number?,
 }
 
-type LightSpec = {
+export type LightSpec = {
     -- Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
     -- Default "point".
     type: ("point" | "spot")?,
@@ -244,7 +244,7 @@ type LightSpec = {
     name: string?,
 }
 
-type SpawnProps = {
+export type SpawnProps = {
     -- Name shown in the hierarchy and used by `find(name)`.
     name: string?,
     -- Drawn (children inherit it being off).
@@ -315,18 +315,18 @@ type SpawnProps = {
 -- @generated components end
 
 -- `{distance, mesh}`: from `distance` meters away the object draws `mesh`.
-type LodLevel = { number | Mesh }
+export type LodLevel = { number | Mesh }
 
-type Hit = { object: Object, point: vector, normal: vector, distance: number }
-type CollisionInfo = { speed: number, sensor: boolean }
+export type Hit = { object: Object, point: vector, normal: vector, distance: number }
+export type CollisionInfo = { speed: number, sensor: boolean }
 -- What a physics query looks at: `layers` = only these, `sensors` = sensors too.
-type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean? }
-type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }
-type ShapeQueryOptions2d = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: number? }
-type QueryShape2d = number | vector | { shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number? }
+export type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean? }
+export type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: vector? }
+export type ShapeQueryOptions2d = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: number? }
+export type QueryShape2d = number | vector | { shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number? }
 -- A sphere radius, a box size or a shape with its keys.
-type QueryShape = number | vector | { shape: string, size: vector?, radius: number?, height: number? }
-type JointOptions = {
+export type QueryShape = number | vector | { shape: string, size: vector?, radius: number?, height: number? }
+export type JointOptions = {
     type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?,
     anchor: (vector | Object)?,
     axis: vector?,
@@ -337,7 +337,7 @@ type JointOptions = {
     damping: number?,
     collide: boolean?,
 }
-type JointOptions2d = {
+export type JointOptions2d = {
     type: ("fixed" | "hinge" | "slider" | "rope" | "spring")?,
     anchor: (vector | Object)?,
     axis: vector?,
@@ -348,8 +348,8 @@ type JointOptions2d = {
     damping: number?,
     collide: boolean?,
 }
-type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
-type TweenOptions = {
+export type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
+export type TweenOptions = {
     ease: Ease?,
     delay: number?,
     loop: boolean?,
@@ -358,7 +358,7 @@ type TweenOptions = {
     done: (() -> ())?,
     owner: Object?,
 }
-type TextOptions = {
+export type TextOptions = {
     size: number?,
     color: ColorLike?,
     align: Align?,
@@ -367,7 +367,7 @@ type TextOptions = {
     line_height: number?,
     shadow: (boolean | ColorLike)?,
 }
-type SoundOptions = {
+export type SoundOptions = {
     -- quieter behind walls (physics bodies); for sounds with `at`
     occlusion: boolean?,
     -- analytic binaural spatialization for headphone playback (requires `at`)
@@ -381,8 +381,8 @@ type SoundOptions = {
     at: (vector | Object)?,
     range: number?,
 }
-type MeshOptions = { tile: number?, cell: number? }
-type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
+export type MeshOptions = { tile: number?, cell: number? }
+export type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
 
 -- ===================================================================== classes
 
@@ -534,7 +534,7 @@ declare extern type Timeline with
     function cancel(self): boolean
 end
 
-type TimelineCue = { at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }
+export type TimelineCue = { at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }
 
 declare extern type Joint with
     alive: boolean
@@ -605,15 +605,15 @@ declare extern type LightRef with
     -- @generated components end
 end
 
-type AnimStates = { [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }
-type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }
-type AnimSpec = { initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }
-type IkSpec = {
+export type AnimStates = { [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }
+export type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }
+export type AnimSpec = { initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }
+export type IkSpec = {
     target: vector | Object, weight: number?,
     upper: string?, lower: string?, tip: string?, pole: (vector | Object)?,
     bone: string?, axis: vector?, limit: number?,
 }
-type ParticleSpec = {
+export type ParticleSpec = {
     rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?,
     shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?,
     spin: (number | { number })?, blend: ("alpha" | "additive")?, texture: (Texture | string)?, grid: { number }?,
@@ -909,7 +909,7 @@ declare function asset(id: string): string
 
 -- Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn("prefabs/door.prefab", props)` makes
 -- an instance of a prefab: the second argument is the props table.
-type SceneLoadOptions = { replace: boolean? }
+export type SceneLoadOptions = { replace: boolean? }
 declare scene: {
     -- Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first
     -- and applies the file's sun / ambient / background / fog / sky; the default adds to the scene.
@@ -931,20 +931,20 @@ declare function sun(direction: vector, color: ColorLike?, intensity: number?): 
 declare function ambient(color: ColorLike): ()
 declare function background(color: ColorLike): ()
 declare function fog(color: ColorLike?, near: number?, far: number?): ()
-type SkySpec = { top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number? }
+export type SkySpec = { top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number? }
 declare function sky(spec: (SkySpec | boolean)?): ()
 
-type BloomSettings = { threshold: number?, knee: number?, strength: number?, radius: number? } | boolean
-type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
-type MotionBlurSettings = { strength: number?, samples: number? } | boolean
-type DofSettings = { focus: number?, aperture: number?, focal_range: number?, samples: number? } | boolean
-type ColorGradingSettings = {
+export type BloomSettings = { threshold: number?, knee: number?, strength: number?, radius: number? } | boolean
+export type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
+export type MotionBlurSettings = { strength: number?, samples: number? } | boolean
+export type DofSettings = { focus: number?, aperture: number?, focal_range: number?, samples: number? } | boolean
+export type ColorGradingSettings = {
     exposure: number?, contrast: number?, saturation: number?, temperature: number?, tint: number?,
     lift: (vector | { number })?, gamma: (vector | { number })?, gain: (vector | { number })?,
 } | boolean
-type ChromaticAberrationSettings = { amount: number?, radial: boolean? } | boolean
-type FilmGrainSettings = { strength: number?, size: number? } | boolean
-type VignetteSettings = { strength: number?, inner: number?, outer: number?, color: ColorLike? } | boolean
+export type ChromaticAberrationSettings = { amount: number?, radial: boolean? } | boolean
+export type FilmGrainSettings = { strength: number?, size: number? } | boolean
+export type VignetteSettings = { strength: number?, inner: number?, outer: number?, color: ColorLike? } | boolean
 
 declare graphics: {
     height: number?,
@@ -1069,20 +1069,20 @@ declare draw: {
     spark_badge: (opts: { align: Align?, margin: number?, width: number?, alpha: number?, x: number?, y: number? }?) -> (boolean, boolean),
 }
 
-type WidgetId = string | number
-type UiRect = { x: number, y: number, w: number, h: number }
-type UiSpan = { text: string?, text_key: string?, color: ColorLike? }
-type UiAnchor = { x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }
-type UiViewStyle = { pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }
-type UiViewValue = string | number | boolean
-type UiViewNode = {
+export type WidgetId = string | number
+export type UiRect = { x: number, y: number, w: number, h: number }
+export type UiSpan = { text: string?, text_key: string?, color: ColorLike? }
+export type UiAnchor = { x0: number?, y0: number?, x1: number?, y1: number?, left: number?, top: number?, right: number?, bottom: number? }
+export type UiViewStyle = { pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number? }
+export type UiViewValue = string | number | boolean
+export type UiViewNode = {
     kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area",
     id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?,
     columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?,
     value: UiViewValue?, label: string?, min: number?, max: number?,
 }
-type UiViewEvent = { id: string, kind: "click" | "change" | "submit", value: UiViewValue }
-type UiTheme = {
+export type UiViewEvent = { id: string, kind: "click" | "change" | "submit", value: UiViewValue }
+export type UiTheme = {
     panel: ColorLike?, widget: ColorLike?, widget_hover: ColorLike?, widget_pressed: ColorLike?,
     border: ColorLike?, track: ColorLike?, fill: ColorLike?, fill_hover: ColorLike?,
     check: ColorLike?, text: ColorLike?, focus: ColorLike?, button_text_size: number?,
@@ -1212,7 +1212,7 @@ declare time: {
 
 -- ===================================================================== scenario tests (spark test only)
 
-type TestWidget = { id: string, kind: string, x: number, y: number, w: number, h: number, text: string }
+export type TestWidget = { id: string, kind: string, x: number, y: number, w: number, h: number, text: string }
 
 -- Exists only in files under tests/ run by `spark test`.
 declare test: {
@@ -1267,9 +1267,9 @@ declare save: {
     path: () -> string?,
 }
 
-type NavMode = "grid" | "mesh"
-type NavArea = { name: string, min: vector, max: vector, cost: number? }
-type NavLink = { from: vector, to: vector, bidirectional: boolean?, cost: number? }
+export type NavMode = "grid" | "mesh"
+export type NavArea = { name: string, min: vector, max: vector, cost: number? }
+export type NavLink = { from: vector, to: vector, bidirectional: boolean?, cost: number? }
 
 -- Walkable places of the level (made from its physics bodies), paths and walking objects.
 declare nav: {
