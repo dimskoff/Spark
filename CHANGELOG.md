@@ -49,6 +49,14 @@ read the entries below for your old version and the new one, fix the code, then 
 - `THIRD_PARTY_LICENSES.md` ships the Luau runtime license (it is linked into the binary through `luau0-src`) and no
   longer contains the unfilled `{yyyy}` appendix of the Apache text; `cargo test -p licenses` fails if it goes stale.
 
+### Rendering
+- A native desktop GPU is no longer opened with the WebGL2 limit baseline. The device is chosen from an explicit
+  profile: `desktop` (the WebGPU defaults raised to what the adapter reports, plus `TIMESTAMP_QUERY`,
+  `INDIRECT_FIRST_INSTANCE`, `MULTIVIEW` and `PIPELINE_CACHE` when the adapter offers them) or `webgl2` (the previous
+  conservative request, used for a GL/ANGLE adapter or one below that baseline). Each requested feature is
+  intersected with the adapter, so device creation cannot fail on a missing feature, and the chosen profile is
+  logged and readable as `Renderer::gpu_profile()` for `spark diagnose`.
+
 ### Documentation
 - `spark new` ships `docs/CONTRACTS.md`: one table of the units, axes and angles, and one of the `kind`/`type` field
   names that differ between files and Luau. A new test fails when a shipped page links to a page that is not shipped,

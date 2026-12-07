@@ -14,6 +14,7 @@ use crate::canvas::*;
 use crate::consts::*;
 use crate::gpu_util::*;
 use crate::lighting::*;
+use crate::limits::{self, AdapterCaps, GpuProfile};
 use crate::renderer::*;
 use crate::shaders::*;
 use crate::stats::*;
@@ -49,6 +50,11 @@ impl Renderer {
             device_type: format!("{:?}", ai.device_type),
             driver: format!("{} {}", ai.driver, ai.driver_info).trim().to_string(),
         };
+        // The profile a device runs with is what its granted limits say: a GL adapter or a downlevel adapter gets
+        // the WebGL2 baseline, every other adapter native (WebGPU default or raised) limits.
+        let granted_limits = device.limits();
+        let gpu_profile = GpuProfile::of(ai.backend, &granted_limits);
+        limits::log_limits(gpu_profile, &granted_limits);
         let device_lost = lost.unwrap_or_else(|| watch_device(&device));
 
         // HDR scene (values above 1 survive until tonemapping / bloom) where the GPU can render,
@@ -430,6 +436,7 @@ impl Renderer {
             device,
             queue,
             info,
+            gpu_profile,
             surface: None,
             surface_factory: None,
             width: width.max(1),
@@ -599,28 +606,16 @@ pub(crate) fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::
     ))
 }
 
+/// Opens a device with the profile its adapter calls for (see [`crate::limits::select`]): the full desktop profile on
+/// a native GPU, the WebGL2 baseline on a GL/downlevel adapter. Features are intersected with the adapter's and every
+/// limit is clamped to it, so the device is never asked for more than the adapter reports.
 pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
-    // Keep the WebGL2 fallback, and request compute/storage only when the adapter supports it.
-    let capabilities = adapter.limits();
-    let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(capabilities.clone());
-    if capabilities.max_storage_buffers_per_shader_stage >= 4
-        && capabilities.max_compute_invocations_per_workgroup >= 64
-        && capabilities.max_compute_workgroup_size_x >= 64
-    {
-        limits.max_storage_buffers_per_shader_stage = 4;
-        limits.max_storage_buffer_binding_size = capabilities.max_storage_buffer_binding_size.min(128 * 1024 * 1024);
-        limits.max_compute_workgroup_size_x = 64;
-        limits.max_compute_workgroup_size_y = 1;
-        limits.max_compute_workgroup_size_z = 1;
-        limits.max_compute_invocations_per_workgroup = 64;
-        limits.max_compute_workgroups_per_dimension = capabilities.max_compute_workgroups_per_dimension;
-    }
+    let request = limits::select(&AdapterCaps::of(adapter));
+    limits::log_request(&request);
     let desc = wgpu::DeviceDescriptor {
         label: Some("spark"),
-        // lets MSAA use every sample count the GPU has (2x / 8x), not only the spec's 4x
-        required_features: adapter.features()
-            & (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::TEXTURE_COMPRESSION_BC),
-        required_limits: limits,
+        required_features: request.features,
+        required_limits: request.limits,
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()
     };

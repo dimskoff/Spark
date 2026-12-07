@@ -8,6 +8,7 @@ use spark_core::{ImageData, Mat4, World};
 
 use crate::consts::*;
 use crate::init::*;
+use crate::limits::GpuProfile;
 use crate::resources::*;
 use crate::stats::*;
 use crate::uniforms::*;
@@ -20,6 +21,8 @@ pub struct Renderer {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     pub(crate) info: GpuInfo,
+    /// The device profile the renderer actually runs with (see [`crate::limits::GpuProfile`]).
+    pub(crate) gpu_profile: GpuProfile,
     pub(crate) surface: Option<SurfaceState>,
     pub(crate) surface_factory: Option<SurfaceFactory>,
     pub(crate) width: u32,
@@ -251,6 +254,14 @@ impl Renderer {
 
     pub fn info(&self) -> &GpuInfo {
         &self.info
+    }
+
+    /// The device profile this renderer runs with: [`GpuProfile::Desktop`] on a native adapter (WebGPU defaults,
+    /// raised to the adapter maxima where it can be), [`GpuProfile::Downlevel`] on a GL / WebGL2 adapter or on an
+    /// adapter that cannot even satisfy the WebGL2 baseline. Diagnostics print this; no draw decision reads it
+    /// directly.
+    pub fn gpu_profile(&self) -> GpuProfile {
+        self.gpu_profile
     }
 
     /// Output size in pixels.

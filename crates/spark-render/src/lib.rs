@@ -10,6 +10,7 @@
 //! Module map:
 //! - `renderer`     - the [`Renderer`] type, window surface, device recovery, frame entry points
 //! - `init`         - adapter / device selection, building the long-lived GPU resources
+//! - `limits`       - the GPU capability profile (desktop vs WebGL2 limits and features) chosen from the adapter
 //! - `assets`       - mesh / texture / cubemap upload
 //! - `scene`        - 3D pass: culling, batching, shadow passes, main color pass
 //! - `lighting`     - light collection, sun and point-light shadow maps
@@ -29,6 +30,7 @@ mod culling;
 mod gpu_util;
 mod init;
 mod lighting;
+mod limits;
 mod mips;
 mod post;
 mod renderer;
@@ -43,6 +45,7 @@ mod uniforms;
 #[cfg(test)]
 mod tests;
 
+pub use limits::GpuProfile;
 pub use renderer::Renderer;
 pub use stats::{FrameStats, GpuInfo};
 pub use wgpu;
