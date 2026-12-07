@@ -177,14 +177,7 @@ pub(crate) struct Batch3 {
 /// Adds one instance of `key` to `batches`, starting a new batch when the run breaks (`break_run`: a cascade or a
 /// light boundary), when the draw identity changes, or when the batch reached the instance limit of one draw.
 /// Returns `true` when a batch was started; the caller appends the record to the instance buffer itself.
-pub(crate) fn push_instance(
-    batches: &mut Vec<Batch3>,
-    key: BatchKey,
-    offset: u32,
-    first: u32,
-    capacity: u32,
-    break_run: bool,
-) -> bool {
+pub(crate) fn push_instance(batches: &mut Vec<Batch3>, key: BatchKey, offset: u32, first: u32, capacity: u32, break_run: bool) -> bool {
     if !break_run && batches.last().is_some_and(|b| b.can_extend(key, capacity)) {
         batches.last_mut().expect("batch").count += 1; // checked is_some() above
         return false;
@@ -324,16 +317,7 @@ mod tests {
 
     /// An opaque, untextured object of `mesh` whose base map is `texture`.
     fn key(mesh: usize, texture: Option<usize>) -> BatchKey {
-        BatchKey {
-            shader: ShaderRef::Default,
-            variant: 0,
-            mesh,
-            skin: None,
-            texture,
-            normal_map: None,
-            orm_map: None,
-            emissive_map: None,
-        }
+        BatchKey { shader: ShaderRef::Default, variant: 0, mesh, skin: None, texture, normal_map: None, orm_map: None, emissive_map: None }
     }
 
     /// Builds the instance plan of a frame the way the scene pass does: records in draw order, one batch at a time.

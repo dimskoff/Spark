@@ -799,8 +799,9 @@ mod tests {
         assert!(r.types.is_none(), "types are only reported when --types was asked for");
         assert!(r.to_json().contains("\"types\":null"), "{}", r.to_json());
         assert!(
-            r.to_json()
-                .starts_with("{\"ok\":true,\"errors\":[],\"profile\":\"frames\",\"ended\":\"limit\",\"requested_frames\":10,\"frames\":10,\"objects\":1"),
+            r.to_json().starts_with(
+                "{\"ok\":true,\"errors\":[],\"profile\":\"frames\",\"ended\":\"limit\",\"requested_frames\":10,\"frames\":10,\"objects\":1"
+            ),
             "{}",
             r.to_json()
         );

@@ -61,8 +61,7 @@ fn field(v: &Value) -> Value {
 }
 
 fn component(v: &Value) -> Value {
-    let mut fields: Vec<Value> =
-        v.get("fields").and_then(Value::as_array).map(|fs| fs.iter().map(field).collect()).unwrap_or_default();
+    let mut fields: Vec<Value> = v.get("fields").and_then(Value::as_array).map(|fs| fs.iter().map(field).collect()).unwrap_or_default();
     sort_by_name(&mut fields);
     json!({
         "name": get(v, "name"),
@@ -131,11 +130,8 @@ pub fn schema() -> Value {
     let mut specs: Vec<Value> = spark_api::spec_table_names()
         .into_iter()
         .map(|name| {
-            let mut fields: Vec<Value> = spark_api::spec_fields(name)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|f| json!({ "name": f.name, "type": f.ty }))
-                .collect();
+            let mut fields: Vec<Value> =
+                spark_api::spec_fields(name).unwrap_or_default().into_iter().map(|f| json!({ "name": f.name, "type": f.ty })).collect();
             sort_by_name(&mut fields);
             json!({ "name": name, "fields": fields })
         })
@@ -205,10 +201,7 @@ fn print_text(s: &Value) {
         }
     }
     println!("\nevents: {}", s["events"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
-    println!(
-        "callbacks: {}",
-        s["callbacks"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
-    );
+    println!("callbacks: {}", s["callbacks"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
     println!("\nglobals");
     for g in s["globals"].as_array().into_iter().flatten() {
         match g["kind"].as_str() {

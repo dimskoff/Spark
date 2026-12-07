@@ -24,9 +24,7 @@ pub struct KeyedLocks {
 impl KeyedLocks {
     fn slot(&self, key: &PathBuf) -> Arc<(Mutex<Entry>, Condvar)> {
         let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = table
-            .entry(key.clone())
-            .or_insert_with(|| Arc::new((Mutex::new(Entry { busy: false }), Condvar::new())));
+        let slot = table.entry(key.clone()).or_insert_with(|| Arc::new((Mutex::new(Entry { busy: false }), Condvar::new())));
         Arc::clone(slot)
     }
 
@@ -93,10 +91,7 @@ mod tests {
             let _held = other.hold(PathBuf::from("game"));
             tx.send(()).unwrap();
         });
-        assert!(
-            rx.recv_timeout(Duration::from_millis(120)).is_err(),
-            "a second writer must wait for the first one to finish"
-        );
+        assert!(rx.recv_timeout(Duration::from_millis(120)).is_err(), "a second writer must wait for the first one to finish");
         drop(first);
         rx.recv_timeout(Duration::from_secs(5)).expect("the released lock must wake the waiter");
         worker.join().unwrap();

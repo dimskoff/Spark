@@ -153,7 +153,6 @@ struct PrefabStep {
     instance: PrefabInstance,
 }
 
-
 /// An open `.scene` / `.prefab`.
 pub struct SceneDocument {
     path: PathBuf,
@@ -571,10 +570,7 @@ impl SceneDocument {
 
     /// Label of the step undo would revert (also for a file-owning prefab step, whose command has no useful label).
     pub fn undo_label(&self) -> Option<String> {
-        self.prefab_steps
-            .get(&self.history.state_id())
-            .map(|s| s.label.clone())
-            .or_else(|| self.history.undo_label().map(str::to_string))
+        self.prefab_steps.get(&self.history.state_id()).map(|s| s.label.clone()).or_else(|| self.history.undo_label().map(str::to_string))
     }
 
     /// Label of the step redo would re-apply.
@@ -603,8 +599,7 @@ impl SceneDocument {
 
     pub fn redo(&mut self) -> Result<Option<String>, String> {
         let Some(step) = self.history.redo_steps().last() else { return Ok(None) };
-        let prefab =
-            self.prefab_pre.get(&self.history.state_id()).and_then(|post| self.prefab_steps.get(post)).cloned();
+        let prefab = self.prefab_pre.get(&self.history.state_id()).and_then(|post| self.prefab_steps.get(post)).cloned();
         let label = prefab.as_ref().map_or_else(|| step.label.clone(), |s| s.label.clone());
         let forward = step.forward.clone();
         if let Some(step) = &prefab {
@@ -1185,8 +1180,7 @@ impl SceneDocument {
         if let Some(post) = self.prefab_pre.remove(&pre) {
             self.prefab_steps.remove(&post);
         }
-        let applied =
-            Applied { inverse: Command::Batch(Vec::new()), changed: Vec::new(), resolved: None };
+        let applied = Applied { inverse: Command::Batch(Vec::new()), changed: Vec::new(), resolved: None };
         self.history.seal();
         self.history.record(Command::Batch(Vec::new()), applied);
         self.history.seal();

@@ -189,14 +189,7 @@ impl Skinning {
             compilation_options: Default::default(),
             cache: None,
         });
-        Self {
-            pipeline,
-            meshes: HashMap::new(),
-            draws: HashMap::new(),
-            palette: None,
-            uploaded: 0,
-            generation: 0,
-        }
+        Self { pipeline, meshes: HashMap::new(), draws: HashMap::new(), palette: None, uploaded: 0, generation: 0 }
     }
 
     /// The deformed vertices of one drawn instance, when it is skinned this frame.
@@ -362,8 +355,7 @@ impl Renderer {
             }
         }
         if !jobs.is_empty() {
-            let mut pass =
-                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("skin models"), timestamp_writes: None });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("skin models"), timestamp_writes: None });
             pass.set_pipeline(&skinning.pipeline);
             for (group, groups) in &jobs {
                 pass.set_bind_group(0, group, &[]);

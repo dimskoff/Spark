@@ -20,12 +20,7 @@ pub(crate) struct SelectedLights {
 /// Lights that can touch the view (sphere vs frustum), closest first, packed for the shader.
 /// Always sorted, ties broken by object index, so the chosen set does not flicker between frames.
 /// Keeps at most [`MAX_LIGHTS`]; the rest are counted in [`SelectedLights::dropped`] and do not ask for shadow maps.
-pub(crate) fn collect_lights(
-    scene: &spark_core::Scene,
-    mats: &[Mat4],
-    vis: &[bool],
-    planes: &[Vec4; 6],
-) -> SelectedLights {
+pub(crate) fn collect_lights(scene: &spark_core::Scene, mats: &[Mat4], vis: &[bool], planes: &[Vec4; 6]) -> SelectedLights {
     let cam = scene.camera.position;
     let mut found: Vec<(f32, spark_core::ObjectId, LightUniform, bool)> = Vec::new();
     for (id, obj) in scene.iter() {

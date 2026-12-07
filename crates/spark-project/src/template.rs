@@ -466,7 +466,9 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
             ("src/hud.luau", HUD.into()),
             ("tests/template_smoke.luau", TEST_3D.into()),
         ],
-        Template::D2 => vec![("main.luau", MAIN_2D.replace("{TITLE}", &t)), ("game.toml", toml), ("tests/template_smoke.luau", TEST_2D.into())],
+        Template::D2 => {
+            vec![("main.luau", MAIN_2D.replace("{TITLE}", &t)), ("game.toml", toml), ("tests/template_smoke.luau", TEST_2D.into())]
+        }
         Template::Empty => vec![("main.luau", MAIN_EMPTY.replace("{TITLE}", &t)), ("game.toml", toml)],
         Template::Scene => vec![
             ("main.luau", MAIN_SCENE.replace("{TITLE}", &t)),

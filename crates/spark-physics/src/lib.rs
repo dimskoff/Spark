@@ -174,13 +174,7 @@ impl Default for RapierBackend {
 
 impl RapierBackend {
     pub fn new() -> Self {
-        Self {
-            world: PhysicsWorld::new(),
-            entries: BTreeMap::new(),
-            layers: vec!["default".into()],
-            joints: BTreeMap::new(),
-            error: None,
-        }
+        Self { world: PhysicsWorld::new(), entries: BTreeMap::new(), layers: vec!["default".into()], joints: BTreeMap::new(), error: None }
     }
 
     /// Number of simulated bodies.
