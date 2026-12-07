@@ -113,16 +113,18 @@ spark editor              # открыть Spark Editor
 
 `spark build` собирает исполняемый файл для той ОС, на которой запущен: `Name.exe` + `Name.zip` на Windows, `Name`
 (с флагом исполнения) + `Name.tar.gz` на Linux, `Name` + `Name.zip` (и по желанию `Name.app`) на macOS. Чтобы выпустить
-игру на все три системы, запусти `spark build` на каждой (или в CI). CI собирает и тестирует каждый коммит на всех трёх.
+игру на все три системы, запусти `spark build` на каждой (или в CI). CI гоняет desktop-гейт на каждый пуш, а релизный
+workflow публикует только прошедшие его артефакты; приёмка Linux и macOS отдельно отслеживается в
+[docs/dev/STATUS.md](docs/dev/STATUS.md).
 
 ### Сборка из исходников
 
 Для движка и команды `spark` нужен [Rust](https://rustup.rs) 1.89+ (для Spark Editor — 1.95+, см. ниже).
-На Linux ещё dev-пакеты для звука, геймпадов и клавиатуры:
+На Linux ещё dev-пакеты для звука, геймпадов и клавиатуры, плюс инструменты headless-проверки:
 
 ```sh
-sudo apt install libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config   # Debian / Ubuntu
-sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel             # Fedora
+sudo apt install libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config mesa-vulkan-drivers xvfb xauth   # Debian / Ubuntu
+sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel mesa-vulkan-drivers xorg-x11-server-Xvfb   # Fedora
 ```
 
 ```

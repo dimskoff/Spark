@@ -52,6 +52,7 @@ jobs:
       - name: Collect checksums
         run: |
           cd dl
+          sed -i 's/\r$//' ./*.sha256
           sha256sum -c -- *.sha256
           cat *.sha256 | sort -k2 > SHA256SUMS
           cat SHA256SUMS

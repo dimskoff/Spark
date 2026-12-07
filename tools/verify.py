@@ -172,7 +172,9 @@ def make_archive(path):
             for src in [*inputs, file(ROOT / "install.sh")]:
                 archive.add(src, arcname=src.name)
     digest = checksum(path)
-    path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", encoding="ascii")
+    # Always LF: the release workflow verifies these files with `sha256sum` on Linux, and a
+    # CRLF line makes the parsed filename carry a trailing '\r'.
+    path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", encoding="ascii", newline="\n")
     return digest
 
 

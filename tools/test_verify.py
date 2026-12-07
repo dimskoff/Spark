@@ -31,6 +31,25 @@ class VerifyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing.*playground"):
                 verify.check_catalog()
 
+    def test_checksums_end_with_lf_so_sha256sum_accepts_them(self):
+        """The publish job verifies these on Linux; a CRLF line leaves a trailing \\r in the name."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root, release = tmp / "root", tmp / "release"
+            root.mkdir()
+            release.mkdir()
+            for name in verify.FILES[2:]:
+                (root / name).write_bytes(b"x")
+            for name in verify.FILES[:2]:
+                (release / name).write_bytes(b"bin")
+            archive = tmp / "spark-test.zip"
+            with (patch.object(verify, "ROOT", root), patch.object(verify, "RELEASE", release),
+                  patch.object(verify, "WINDOWS", True)):
+                verify.make_archive(archive)
+            data = archive.with_name(archive.name + ".sha256").read_bytes()
+            self.assertNotIn(b"\r", data, "a CRLF checksum breaks sha256sum -c on the Linux publish job")
+            self.assertTrue(data.endswith(b"\n"))
+
     def test_unavailable_required_gpu_work_blocks_release(self):
         with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "DIST", Path(tmp)),
               contextlib.redirect_stdout(io.StringIO())):

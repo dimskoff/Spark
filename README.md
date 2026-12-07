@@ -111,16 +111,17 @@ See [Spark Editor](#spark-editor) for the editing workflow.
 
 `spark build` makes the executable for the OS it runs on: `Name.exe` + `Name.zip` on Windows, `Name` (executable bit set)
 + `Name.tar.gz` on Linux, `Name` + `Name.zip` (optionally `Name.app`) on macOS. To ship to all three, run it on each
-system (or in CI). CI builds and tests every commit on all three systems.
+system (or in CI). CI runs the desktop gate on every push, and the release workflow publishes only artifacts that
+passed it; Linux and macOS acceptance is tracked separately in [docs/dev/STATUS.md](docs/dev/STATUS.md).
 
 ### Build from source
 
 The engine and the `spark` command line need [Rust](https://rustup.rs) 1.89+ (Spark Editor needs 1.95+, see below).
-On Linux also the development packages for audio, gamepads and keyboard:
+On Linux also the development packages for audio, gamepads and keyboard, plus the headless verification tools:
 
 ```sh
-sudo apt install libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config   # Debian / Ubuntu
-sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel             # Fedora
+sudo apt install libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config mesa-vulkan-drivers xvfb xauth   # Debian / Ubuntu
+sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel mesa-vulkan-drivers xorg-x11-server-Xvfb   # Fedora
 ```
 
 ```

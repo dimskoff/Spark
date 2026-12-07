@@ -538,13 +538,8 @@ mod tests {
     fn third_party_licenses_are_current() {
         let root = repo_root();
         let mut warnings = Vec::new();
-        let expected = match generate(&root, &mut warnings) {
-            Ok(d) => d.replace("\r\n", "\n"),
-            Err(e) => {
-                eprintln!("skipping the THIRD_PARTY_LICENSES.md check: {e}");
-                return;
-            }
-        };
+        // A metadata failure must fail the gate: otherwise a registry or lock problem silently ships a stale notice.
+        let expected = generate(&root, &mut warnings).expect("cannot generate THIRD_PARTY_LICENSES.md").replace("\r\n", "\n");
         let path = root.join("THIRD_PARTY_LICENSES.md");
         let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
         if have == expected {
@@ -561,9 +556,8 @@ mod tests {
     #[test]
     fn every_component_has_a_license_with_text() {
         let mut warnings = Vec::new();
-        if generate(&repo_root(), &mut warnings).is_ok() {
-            assert!(warnings.is_empty(), "license problems: {warnings:?}");
-        }
+        generate(&repo_root(), &mut warnings).expect("cannot generate THIRD_PARTY_LICENSES.md");
+        assert!(warnings.is_empty(), "license problems: {warnings:?}");
     }
 
     #[test]

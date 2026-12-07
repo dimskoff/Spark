@@ -168,13 +168,19 @@ pub fn run(mut args: Vec<String>) -> i32 {
     };
     let stale = !report.changes.is_empty();
     if update && let Err(e) = report.registry.save(&dir) {
-        eprintln!("spark assets: {e}");
+        let msg = format!("cannot write {}: {e}", assets::REGISTRY_FILE);
+        if json {
+            print_json(&json!({
+                "command": "assets", "ok": false, "exit_code": EXIT_FAILED,
+                "error": { "code": "cannot_write", "message": msg }
+            }));
+        }
+        eprintln!("spark assets: {msg}");
         return EXIT_FAILED;
     }
+    let failed = report.broken().next().is_some() || (check && stale && !update);
     if json {
-        let mut v = report.to_json();
-        v["registry_written"] = json!(update);
-        print_json(&v);
+        print_json(&result_json(&report, update, stale, failed));
     } else {
         println!(
             "spark assets: {} assets, {} unused, {} broken reference(s)",
@@ -202,12 +208,40 @@ pub fn run(mut args: Vec<String>) -> i32 {
             println!("spark assets: {} differs from the files; run `spark assets --update`", assets::REGISTRY_FILE);
         }
     }
-    if report.broken().next().is_some() || (check && stale && !update) { EXIT_FAILED } else { EXIT_OK }
+    if failed { EXIT_FAILED } else { EXIT_OK }
+}
+
+/// One JSON object whose `ok` and `exit_code` always agree with the process result.
+fn result_json(report: &Report, update: bool, stale: bool, failed: bool) -> Value {
+    let mut v = report.to_json();
+    v["registry_written"] = json!(update);
+    v["ok"] = json!(!failed);
+    v["exit_code"] = json!(if failed { EXIT_FAILED } else { EXIT_OK });
+    v["stale"] = json!(stale);
+    v
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_ok_matches_the_exit_code_for_a_stale_registry() {
+        let dir = std::env::temp_dir().join(format!("spark-assets-json-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("assets/hero.png"), b"hero").unwrap();
+        std::fs::write(dir.join("main.luau"), "local a = 'assets/hero.png'\n").unwrap();
+        let r = analyze(&dir).unwrap();
+        let stale = !r.changes.is_empty();
+        // --check without --update: every reference resolves, but the registry is out of date.
+        let failed = r.broken().next().is_some() || stale;
+        let v = result_json(&r, false, stale, failed);
+        assert_eq!(v["ok"], false, "a stale registry is not a green result");
+        assert_eq!(v["exit_code"], EXIT_FAILED);
+        assert_eq!(v["stale"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn update_writes_the_registry_and_broken_references_fail() {

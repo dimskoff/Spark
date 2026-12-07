@@ -2,10 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
   workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -35,6 +39,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix.outputs.desktop) }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -65,10 +70,11 @@ jobs:
           name: verify-${{ matrix.name }}
           path: target/release-gate/report.json
       - name: Verified desktop archive
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.archive }}
           path: |
             target/release-gate/${{ matrix.archive }}
             target/release-gate/${{ matrix.archive }}.sha256
-          if-no-files-found: error
+          if-no-files-found: warn
