@@ -14,15 +14,20 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
 - **Game systems.** Rendering and shaders, glTF and FBX import, async asset loading and caches,
   navigation, animation, 2D drawing, Tiled maps, UI, audio, localization and persistent game data.
   Some systems are driven by Luau. Editor authoring and serialization vary by component.
-- **Agent workflow.** Templates ship version-matched docs. The CLI and MCP expose API lookup,
-  checks, scenarios, inspection, screenshots, diagnosis and game export. `spark diagnose` explains why an
-  object is invisible, still or detached with stable `SPK-` codes and a fix. Static typing requires luau-lsp
-  when requested, reports the analyzer that ran and ships pinned definitions. The first API areas
-  have written contracts that the gate executes. A check, an inspection and a screenshot can share
-  a seed, input, frame and viewport, and the MCP server answers other requests while a long tool runs.
-  The generated spawn, body, collider and light spec tables are checked against the script parsers, so every
-  documented key must reach a typed converter.
-  The independent [agent benchmark](AGENT_BENCHMARK.md) has yet to run.
+- **Rendering.** Instanced storage draws (5000 objects of one mesh = 1 draw call, measured p50 3.65 ms at
+  1080p), up to 256 point/spot lights in a storage buffer with an honest `lights_dropped` counter, GPU skinning
+  with one palette per drawn instance, and a GPU limit profile chosen from the adapter. PBR/IBL, the modern post
+  chain and occlusion culling are in progress.
+- **Agent workflow.** Templates ship version-matched docs, now split into 16 routed pages under `docs/api/`
+  with `llms.txt` pointing at the right one. The CLI and MCP expose API lookup, checks, scenarios, inspection,
+  screenshots, diagnosis, game export, and the newer `spark logs`, `spark schema` (the machine-readable component,
+  event and global contract), `spark state-diff` (what changed between two runs) and `spark profile` (per-system CPU
+  frame time). `spark check` says why a run stopped, and MCP serializes writers per game folder. `spark diagnose`
+  explains why an object is invisible, still or detached with stable `SPK-` codes and a fix. Static typing requires
+  luau-lsp when requested, reports the analyzer that ran and ships pinned definitions. The generated spawn, body,
+  collider and light spec tables are checked against the script parsers, so every documented key must reach a typed
+  converter. The [agent benchmark](AGENT_BENCHMARK.md) ran its first four tasks: 50% on the first attempt, 100% after
+  the agent's own fixes; every retry was a doc gap, now tracked in `audit/1.0/playtest.md`.
 - **Packages and multiplayer.** Checked-in `spark.lock` and `packages/` support offline run and
   build; a path dependency can drift and is refreshed deliberately. Package mutations use a lock and
   recovery journal, and `spark install --recover` finishes an interrupted operation without the
