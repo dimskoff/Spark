@@ -1,101 +1,180 @@
 # Spark roadmap
 
-Spark's first supported release target is Windows desktop. A developer and an agent should be able
-to create a small project, change it in code and the existing editor, verify the behavior and export
-a playable build. Small projects and scenarios provide acceptance evidence for the engine. The
-first game developed by the maintainer will provide feedback for the next milestone.
+Spark is an AI-first game engine. Its differentiator is not that it reproduces another engine's feature list,
+but that an AI agent can build, verify and ship a working game with fewer attempts, fewer tokens and fewer
+silent wrong turns. Feature parity with Unreal, Unity and Godot matters because agents need the systems those
+engines provide; it is not the finish line.
 
-| Order | Milestone | What proves it |
+This document owns priorities. [Status](STATUS.md) owns what works today, [Audit](AUDIT.md) owns open risks and
+the [1.0 board](PLAN_1_0.md) owns current task state. Results belong in commit messages, not here.
+
+## Product rules
+
+Every change is judged against these, in order:
+
+1. **Observable behavior.** A feature is done when a game author or an agent can use it and a test proves the
+   result. Internal elegance without a user-visible path is not progress.
+2. **Determinism.** The same seed, input, viewport and frame count must produce the same state and image.
+   Non-determinism is a defect, not a platform detail.
+3. **One obvious way.** One scripting language (Luau), one UI system, one input system, one scene format,
+   one frame loop. New abstractions need a measured reason and an ADR.
+4. **Feedback over documentation.** The engine should explain a mistake at the point of failure with a stable
+   code, `file:line`, the cause and the fix. Docs answer "what exists"; diagnostics answer "what is wrong".
+5. **Architecture ethics.** `spark-core` owns simulation and knows no GPU, window, sound device or Luau VM.
+   Backends implement interfaces; integrations adapt. No dependency cycles and no second copy of a subsystem.
+
+## Baseline at 1.0.0
+
+| Area | What exists | What keeps it from parity |
 |---|---|---|
-| 1 | Reproducible Windows verification | The full desktop gate builds and installs binaries from a clean commit. The installed editor opens a scene, the installed CLI exports a game, and the standalone build runs. |
-| 2 | Safe project changes and distribution | Two writers cannot silently overwrite one another. Interrupted installs recover. Preview self-update stays disabled until a trusted update path is accepted. |
-| 3 | Reliable agent workflow | An agent can look up an API, reproduce a problem, change a project and verify the resulting state and frame. |
-| 4 | Complete the engine's first desktop release scope | Small fixtures cover the supported systems through save, reload, runtime and export. A clean Windows machine passes the installation workflow. |
-| Later | Wider platform support, editor UX, larger worlds and ecosystem | Each extension has a tested user workflow and its own acceptance criteria. |
+| Core | `World`, reflective components, commands with exact inverses, stable node IDs, text scenes | `World` is a bag of public fields; several subsystems keep side tables keyed by transient `ObjectId` |
+| Frame loop | One `run_frame` for windowed, headless, editor, `check` and `test`; fixed steps and interpolation | No frame budget enforcement, no structured per-system timing, no frame capture/replay |
+| Render | `wgpu` PBR, shadows, post effects, 2D canvas, GPU skinning path, custom WGSL | 64 objects per uniform window, no clustered lighting, no pass graph, no LOD/GPU culling |
+| Physics | 2D and 3D Rapier, colliders, events, queries | Joints, ragdoll, character controller and CCD are missing or Luau-only |
+| Animation | State machine, blending, root motion, IK, CPU skinning | No authorable blend spaces or animation events in scenes; preview is minimal |
+| Audio | Kira backend, buses, spatialization | Mixer/effect authoring and device-loss behavior are not first-class |
+| Scripting | Sandboxed Luau, modules, object scripts, scenario tests, strict globals | API tables are plain tables; errors are strings with no stable codes; types are hand-written |
+| AI tooling | `spark check/test/inspect/screenshot/bench`, MCP, docs lookup, golden images | No one-command diagnosis, no structured state diff, no semantic scene map, no deterministic replay file |
+| Editor | Scene/code/project workspace, inspector, gizmos, undo/redo, recovery, live link | No reliable embedded profiler/console, limited prefab and asset workflows |
+| Platform | Windows desktop gate; Linux/macOS paths exist but are unverified | Cross-platform acceptance, fuzzing and power-loss durability are external blockers |
 
-[Status](STATUS.md) records what has passed. [Open issues](AUDIT.md) tracks known problems.
-[Release checklist](RELEASING.md) owns the build, platform and publishing procedure.
+## Workstreams
 
-## 1. Reproducible Windows verification
+Work IDs are stable. An ID moves to `done` only with its acceptance evidence committed.
 
-Use the shared desktop matrix locally and in CI. Verify dependencies, the minimum Rust versions,
-locked release binaries, installation, GPU rendering, templates and game exports. Keep the quick
-development check separate. Preserve the verification report and archive for each release candidate.
+### W1. Release truth and repository hygiene
 
-## 2. Safe project changes and distribution
+Make the repository look and behave like a product, not a prototype.
 
-- **Scene writes.** Share an expected-revision transaction between the editor and file-based MCP.
-  Lock the read, revision comparison and atomic write together. Report a structured conflict and keep
-  the losing edit recoverable. Exercise two writers with the same starting revision and verify the
-  surviving bytes, draft recovery, undo/redo, migration and nested prefabs.
-- **Updates.** The preview refuses self-update. Before re-enabling it, validate release versions and verify a
-  signature against a trusted key before running an installer or replacing files. Pass arguments directly.
-  Exercise refusal of tampered and unsigned artifacts, and confirm rollback after a failed replacement.
-- **Packages.** Verify checked-in lockfiles, changed local path packages, interruption and recovery
-  across process restarts. Explain what can change with a path dependency and how to get a reproducible build.
-- **Multiplayer.** Exercise local and LAN fixtures, including loss, reassignment, reconnect and bounded
-  load. Measure behavior on every claimed platform. Public internet support has a separate acceptance
-  gate for authentication, encryption, replay protection and abuse limits.
+| ID | Work | Acceptance |
+|---|---|---|
+| W1-REPO | Remove stale files, dead scripts, duplicated verification logic and branch-specific CI triggers | `git ls-files` has no orphan artifacts; CI triggers on every protected branch; one verification implementation with thin platform wrappers |
+| W1-CI | Make the desktop gate reproducible and cached on Windows, Linux and macOS | A clean checkout passes the same gate on all three runners; artifacts are uploaded on failure too |
+| W1-DOCS | One index for humans, one for agents, no duplicated prose | Every doc is reachable from `docs/README.md`; `llms.txt` and `AGENTS.md` agree; drift tests cover generated docs |
 
-## 3. Reliable agent workflow
+### W2. AI-native toolchain (the main differentiator)
 
-- **Diagnostics.** Give tool callers stable error codes, source ranges, phase and a fixable cause.
-  Distinguish static checks, startup checks and frames actually run. Test zero frames, unexecuted input
-  branches, object field typos, aliases and string-key access.
-- **API contracts.** Start with scenes, transforms, physics, input and UI. Describe units, coordinate
-  spaces, lifetime, defaults and error cases beside the API. Check signatures and option keys against
-  the running engine. Ship or pin a usable Luau analyzer and state the boundaries of static checking.
-- **Observe a run.** Bind scripted input, inspection and screenshots to the same run, seed, frame and
-  viewport. Check a visible result and a gameplay condition in the same small scenario. Expose scene
-  diffs, previews and revision conflicts through MCP. Add progress and cancellation where a measured
-  long operation blocks the workflow.
-- **Agent documentation.** Keep the game entry point short. Use search and topical sections for
-  detail. Verify templates install the matching docs, and execute the published examples.
-- **Evaluation.** Use small engine fixtures first. Before making a comparative claim about agent
-  performance, run the [independent agent benchmark](AGENT_BENCHMARK.md) and report first-attempt
-  success, final success and false passes.
+An agent should be able to ask the engine what is wrong and get a machine-actionable answer.
 
-## 4. First Windows desktop release
+| ID | Work | Acceptance |
+|---|---|---|
+| W2-DIAG | `spark diagnose` and MCP `spark_diagnose`: one call explains why an object is invisible, not moving, not colliding or not scripted | Returns stable codes, the failing system, `file:line`, a minimal fix and the next command to run |
+| W2-DIFF | Structured state diff between two runs or two scene revisions | JSON patch with paths, old/new values and a human summary; stable ordering |
+| W2-REPLAY | Deterministic replay file (`seed + input + viewport + frames + engine version`) usable by `check/inspect/screenshot` | Replaying a file reproduces state hash and screenshot hash |
+| W2-MAP | Semantic scene map: objects, components, visibility, camera relation and script wiring in one compact JSON | Bounded size, stable IDs, documented schema |
+| W2-CODES | Replace stringly engine errors with stable `SPK-` codes carried through CLI, MCP and the error screen | Every public error has a code, a cause and a fix; a test rejects uncoded new errors |
+| W2-TYPES | Generate `spark.d.luau` from the binding registry instead of hand-maintaining it | Regeneration is byte-stable; option keys and types are checked against parsers |
+| W2-ERRORS | Luau-callable `spark.diagnose(object)` and structured runtime error objects | A game can inspect why its own object is idle and print a fix |
 
-Use focused fixtures and extend existing examples where they cover the same behavior:
+### W3. Core architecture hardening
 
-| Area | Acceptance scenario |
+Pay down the structural debt that slows every feature.
+
+| ID | Work | Acceptance |
+|---|---|---|
+| W3-WORLD | Split `World` into owned subsystems with explicit update phases; no public field bag | Systems expose narrow APIs; a phase diagram and an ADR describe ownership; no behavior change in existing scenarios |
+| W3-LIFETIME | Prove handle lifetime rules for every subsystem that stores `ObjectId` | Reentrant callbacks, restart, prefab reload, scene replacement and network authority changes have tests |
+| W3-ASSETS | One asset identity model: stable GUID, import cache, unload and compressed target formats | Loading the same asset twice shares GPU memory; unloading is observable; scenes reference GUIDs |
+| W3-IMPORT | Move FBX/glTF import out of `spark-core` into an importer crate | Core has no importer dependencies; the importer has a standalone test corpus |
+| W3-PROFILE | Per-system CPU/GPU frame timing with JSON export | A frame report names every system, its time and its share; overhead is below the frame budget target |
+
+### W4. Renderer at parity
+
+| ID | Work | Acceptance |
+|---|---|---|
+| W4-PASS | Declarative render-pass graph with resource lifetimes | Adding a pass is data, not edits in three places; passes can be reordered and disabled |
+| W4-BATCH | Automatic instancing/batching with indirect draws; remove the 64-object uniform window | A scene with thousands of objects renders in bounded draw calls; measured frame time improves |
+| W4-LIGHT | Clustered/tiled lighting; raise the 64-light ceiling | Hundreds of lights render correctly; light debug heatmap exists |
+| W4-SHADOW | Cascaded shadow maps with stable fitting and filtering | Camera movement does not shimmer; cascade debug view exists |
+| W4-PBR | Complete PBR/IBL: environment maps, roughness/metalness, clearcoat where supported | A PBR gallery matches reference images within tolerance |
+| W4-POST | Post-processing stack: SSAO, bloom, tonemap, color grading, FXAA/TAA | Each effect has a golden image and can be toggled at runtime |
+| W4-CULL | Frustum, occlusion and LOD selection, GPU-driven | Culling statistics are exported; hidden objects cost no draw time |
+| W4-DEBUG | Wireframe, bounds, colliders, navmesh, light heatmap, overdraw views | Each debug view is toggleable from the editor and headless screenshot |
+
+### W5. Gameplay systems
+
+| ID | Work | Acceptance |
+|---|---|---|
+| W5-PHYS | Joints, ragdoll, character controller, CCD, shape casts | A ragdoll and a character controller scenario pass in 2D and 3D |
+| W5-ANIM | Authorable blend spaces, animation events, layered animation | A locomotion blend tree and an event-driven footstep run from a scene |
+| W5-AUDIO | Mixer graph, effects, device-loss recovery, occlusion | A real-device scenario survives device change and exposes a mixer dump |
+| W5-NAV | NavMesh authoring, dynamic obstacles, crowd agents | Agents avoid dynamic obstacles and re-plan without frame spikes |
+| W5-PARTICLES | Authorable particle systems with GPU simulation option | A particle system survives save/reopen and is reproducible under a seed |
+| W5-UI | Flex layout, styles, focus/navigation, gamepad UI input | A menu is usable with keyboard, mouse and gamepad; layout is deterministic |
+| W5-NET | Prediction, interpolation, rollback-ready input, authority model | Two clients reconcile under loss/reorder; late join and reconnect pass |
+| W5-SAVE | Versioned save migration and atomic writes | Old saves migrate; a power-loss simulation leaves a valid save |
+| W5-INPUT | Input actions, remapping, dead zones, multiple devices | One action map drives keyboard, mouse and gamepad without code changes |
+| W5-CAMERA | Follow, orbit, shake, transitions, collision | A camera rig is authorable and deterministic |
+
+### W6. Editor and pipeline
+
+| ID | Work | Acceptance |
+|---|---|---|
+| W6-PREFAB | Nested prefab editing with overrides and revert | Overrides survive save/reload; revert is exact |
+| W6-PREVIEW | Asset, material, animation and particle previews | Preview does not require running the game |
+| W6-PROFILER | Embedded CPU/GPU profiler and console | The editor shows the same frame report the CLI exports |
+| W6-ASSET | Asset browser, import settings, dependency view | Renaming/moving an asset rewrites references safely |
+| W6-CRASH | Crash recovery and diagnostics export | A forced crash reopens with a recoverable draft and a report bundle |
+
+### W7. Verification and release
+
+| ID | Work | Acceptance |
+|---|---|---|
+| W7-CROSS | Linux and macOS gate plus editor/audio/input smoke | Full `tools/verify.sh` passes on native hosts |
+| W7-FUZZ | Coverage-guided fuzzing on CI | Every target runs for an hour on a linking host without a crash |
+| W7-POWER | Power-loss durability matrix | After every cut point the old or new package/save set opens |
+| W7-BENCH | Engine benchmarks with budgets | Frame time, load time, memory and build time have recorded baselines and regression gates |
+| W7-AGENT | Independent 20-task agent benchmark | First-attempt success, final success and false-pass rate are recorded |
+
+## Metrics
+
+Numbers are budgets, not claims. A release candidate must publish measured values.
+
+| Metric | Target |
 |---|---|
-| Scenes and assets | Open an authored scene, import an asset, rename it, save, reopen and run it. References survive the edit and the export contains the assets it uses. |
-| Physics and navigation | A character moves and collides in 2D and 3D. A 3D agent takes a valid path around an obstacle. Check outcomes from runtime state. |
-| Animation and effects | An animated or timed action reaches the expected state. Its authorable settings survive save, reopen and undo/redo. |
-| UI and input | A scripted keyboard or gamepad action reaches the intended control and changes visible state. Check resize, focus and a rendered frame. Verify native input and dialogs on the target device where supported. |
-| Audio and persistence | A representative effect plays on a real device. Game state survives closing and reopening a fresh process. |
-| Export | Create a game with the installed CLI, open it in the installed editor, export it and launch the exported build outside the source folder. Repeat on a clean Windows machine without the Rust development toolchain. |
+| Frame time, 1080p reference scene | p50 under 8 ms, p99 under 16 ms on the reference GPU |
+| Draw calls, 5k static objects | Under 100 with automatic batching |
+| Visible lights | 256 clustered lights at 60 fps in the reference scene |
+| Headless check of a small game | Under 2 s from a warm build |
+| Edit-to-frame latency | Under 500 ms for a scene value change |
+| Agent first-attempt success | Above 70% on the 20-task benchmark |
+| Deterministic replay | Identical state and screenshot hashes across runs |
+| Error actionability | 100% of public errors have a code, cause and fix |
 
-For new authorable features, wire the current inspector, serialization, undo/redo and runtime together.
-The maintainer's editor redesign covers layout, interaction and visual polish as a separate project.
-The release scope uses focused engine fixtures, with a full game scheduled after the engine milestone.
+## Sequencing
 
-A first release is ready when the advertised Windows workflows pass on the candidate commit,
-the release checklist is satisfied, and the owner approves distribution. Compatibility and migration
-instructions cover the supported API and project formats. Draw larger scope from issues observed
-while building with the engine.
+1. **Truth first.** Finish W1 and the audit consolidation. No new subsystem starts on a broken gate.
+2. **Make agents effective.** W2 ships before broad feature work: better diagnosis compounds on every later
+   feature and every agent task.
+3. **Debt with leverage.** W3 items that block W4/W5 (asset identity, world ownership, profiling) go first.
+4. **Renderer and gameplay in parallel.** W4 and W5 are independent once W3-PROFILE lands.
+5. **Editor follows the systems it edits.** W6 tracks W4/W5, not the reverse.
+6. **Prove it in the open.** W7 runs continuously; cross-platform and fuzzing close only on real hosts.
 
-## After the first release
+## Release lines
 
-1. **Portability and toolchains.** Run the same desktop gate on Linux and macOS, then exercise the
-   platform-specific editor, input, audio, install and export workflows before claiming support.
-   Qualify web, Android and iOS independently with real devices or browsers and packaged examples.
-2. **Editor usability.** Use the maintainer's real project to design the next editor layout and
-   workflows. Prioritize project navigation, asset editing, animation, profiling and accessibility
-   according to the work done most often. Preserve the document and command contracts during the redesign.
-3. **Performance and large worlds.** Start with a repeatable stress world and measure frame-time
-   percentiles, loading, RAM/VRAM, pass costs, skinning, build times and edit-to-frame latency. Use
-   those results to set budgets and sequence zone streaming, visibility and level-of-detail work,
-   terrain, vegetation, shadows and lighting. Prove rendering changes with measured prototypes and
-   frame comparisons before committing to a broad rewrite.
-4. **Networking and ecosystem.** Qualify public transport and platform services on the platforms
-   they support. Expand package resolution or registry hosting when real projects need them. Keep
-   platform-specific integrations behind explicit interfaces.
-5. **Maintenance and compatibility.** Track fuzzing, crash recovery, power-loss durability,
-   resource lifetime and performance regressions in the audit. Review compatibility and document
-   supported platforms and workflows for every release.
+| Line | Theme | Exit criteria |
+|---|---|---|
+| **1.0.x** | Stable AI-first baseline | Version and docs consistent; gate green; blockers recorded; no regressions |
+| **1.1** | Agent feedback loop | W2 complete; every public error coded; replay and diagnose usable from CLI and MCP |
+| **1.2** | Architecture and renderer | W3-WORLD/ASSETS/PROFILE and W4-PASS/BATCH/LIGHT/SHADOW complete with measured gains |
+| **1.3** | Gameplay parity | W5 physics, animation, audio, nav, UI and input acceptance scenarios pass |
+| **1.4** | Editor and pipeline | W6 prefab, previews, profiler, asset browser and crash recovery pass |
+| **2.0** | Cross-platform, networked, benchmarked | W7-CROSS/FUZZ/POWER/BENCH/AGENT pass on supported platforms, with published evidence |
 
-Finishing these milestones completes their defined release scope. Future releases can add scope
-based on evidence from projects built with Spark.
+## Non-goals
+
+- A second scripting language, UI toolkit, renderer abstraction or input system.
+- A wholesale ECS rewrite without measured ownership requirements.
+- Public marketing comparisons without a reproducible benchmark.
+- Web or mobile exports before desktop parity is proven.
+
+## External blockers
+
+These cannot be closed on the current Windows workstation and are tracked in [AUDIT](AUDIT.md):
+
+- Native Linux and macOS hosts for W7-CROSS and W7-FUZZ.
+- Controllable power-loss hardware for W7-POWER.
+- A real audio device matrix for W5-AUDIO.
+- An independent participant for W7-AGENT.
+- Interactive desktop acceptance for W6.

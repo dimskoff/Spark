@@ -1,0 +1,115 @@
+# Spark 1.0 modernization board
+
+Live task state for the 1.0 line. [Roadmap](ROADMAP.md) owns priorities and acceptance criteria; this file
+owns who is doing what now. Update this board when a task changes state, not when a session ends.
+
+## Definition of done
+
+A task is `done` only when all four hold:
+
+1. The user-visible behavior exists (Luau API, CLI/MCP output, editor action or file format).
+2. A test proves it and fails without the change.
+3. The docs that describe it are updated in the same change (`SPARK_API.md`, `spark.d.luau`, `AI_GUIDE.md`
+   or the relevant dev doc).
+4. The relevant gate passed: `-Quick` while iterating, the full desktop gate at a release candidate.
+
+`blocked-external` means the remaining work needs hardware, a host or a person that this workstation does
+not have. Record the exact missing resource in [AUDIT](AUDIT.md), not here.
+
+## Agent hierarchy
+
+| Level | Agent | Owns | Output |
+|---|---|---|---|
+| L0 | Director | Branch, scope, release truth, merge decisions | Commits, this board |
+| L1 | `arch-lead` | Crate graph, core ownership, ADRs, roadmap | Architecture decisions, review |
+| L1 | `ai-dx-lead` | Luau API, CLI/MCP, agent docs, benchmark | Agent-facing contracts |
+| L2 | `render-lead` | Renderer, shaders, performance budgets | W4 results |
+| L2 | `systems-lead` | Physics, animation, audio, nav, UI, net | W5 results |
+| L2 | `editor-lead` | Editor, pipeline, importers | W6 results |
+| L3 | `eng-render` | Render and shader implementation | Code + tests |
+| L3 | `eng-systems` | Gameplay implementation and bindings | Code + tests |
+| L3 | `eng-ai-mcp` | Diagnosis, replay, diff, semantic map | Code + tests |
+| L3 | `eng-docs-clean` | Docs, templates, repo hygiene | Docs + cleanup |
+| L3 | `qa-agent` | Serial cargo builds, tests, CI, agent playtests | Evidence |
+
+Only `qa-agent` runs cargo. Everyone else reads, writes and reviews; builds are requested through the queue
+below and run serially with `CARGO_INCREMENTAL=0` and `-j 4`.
+
+## Current phase
+
+**Phase 0 — release truth.** Branch `dev-1`, tree equal to the old `dev` content plus the 1.0 bump.
+Goal: version, docs, audit and history are consistent before any feature work.
+
+| ID | Task | State | Evidence |
+|---|---|---|---|
+| P0-1 | Create `dev-1` and preserve `dev` at `22d3a12` | done | `git branch -a`; `git diff dev` only the 1.0 commits |
+| P0-2 | Squash 1–2 file commits from the last six hours | done | history rebuilt, `76a0394` tree matches `22d3a12` |
+| P0-3 | Move the workspace to 1.0.0 | done | `Cargo.toml`, templates, docs, `llms.txt` |
+| P0-4 | Record FUZZ-01 as an external blocker | done | `docs/dev/AUDIT.md` |
+| P0-5 | Full crate and repo audit | in progress | `docs/dev/audit/1.0/*.md` |
+| P0-6 | Rewrite roadmap and create this board | done | this file, `ROADMAP.md` |
+| P0-7 | Fix repository hygiene and CI findings | todo | audit `ci-repo.md` |
+| P0-8 | Quick gate on the consolidated audit commit | todo | `tools/verify.ps1 -Quick` |
+
+## Queue
+
+Ordered by leverage. A worker takes the first item whose state is `ready`.
+
+| ID | Workstream | Task | State | Owner |
+|---|---|---|---|---|
+| Q1 | W1-REPO | Remove dead files, duplicated verify logic, branch-specific CI triggers | ready | eng-docs-clean |
+| Q2 | W2-CODES | Define `SPK-` error code registry and route public errors through it | ready | eng-ai-mcp |
+| Q3 | W2-DIAG | `spark diagnose` + MCP `spark_diagnose` | ready | eng-ai-mcp |
+| Q4 | W2-REPLAY | Replay file format and `--replay` on check/inspect/screenshot | ready | eng-ai-mcp |
+| Q5 | W2-DIFF | Structured run/scene diff | ready | eng-ai-mcp |
+| Q6 | W2-MAP | Semantic scene map JSON | ready | eng-ai-mcp |
+| Q7 | W3-PROFILE | Per-system CPU frame report with JSON export | ready | eng-render |
+| Q8 | W4-PASS | Declarative pass graph | ready | eng-render |
+| Q9 | W4-BATCH | Instancing and batching past the 64-object window | ready | eng-render |
+| Q10 | W5-PHYS | Joints, ragdoll, character controller, CCD | ready | eng-systems |
+| Q11 | W6-PROFILER | Editor profile panel fed by the same frame report | ready | editor-lead |
+| Q12 | W7-BENCH | Record baseline frame/load/memory numbers | ready | qa-agent |
+
+## Build queue
+
+Cargo requests are serialized here. Only `qa-agent` executes them.
+
+| Request | Command | State | Result |
+|---|---|---|---|
+| B1 | `cargo check --workspace --all-targets -j 4` | done | clean at 1.0.0 |
+| B2 | `cargo test -p spark-project -p spark-devtools -p spark-api` | done | pass |
+| B3 | `tools/verify.ps1 -Quick -Jobs 4` | ready | — |
+
+## Audit reports
+
+| Report | Scope | State |
+|---|---|---|
+| `audit/1.0/core.md` | core, reflect | running |
+| `audit/1.0/runtime.md` | app, window, audio | running |
+| `audit/1.0/render.md` | renderer | running |
+| `audit/1.0/systems.md` | physics, scene, script | running |
+| `audit/1.0/tooling.md` | CLI, MCP, devtools | running |
+| `audit/1.0/editor.md` | editor | running |
+| `audit/1.0/platform.md` | project, api, net, deps | running |
+| `audit/1.0/docs.md` | AI and game docs | running |
+| `audit/1.0/ci-repo.md` | CI, tools, hygiene | running |
+| `audit/1.0/tests.md` | test coverage | running |
+
+## External blockers
+
+| ID | Needs | Impact |
+|---|---|---|
+| FUZZ-01 | A Linux/macOS/CI host where `cargo fuzz` links | Coverage-guided fuzz campaigns |
+| XPLAT-01 | Native Linux and macOS hosts | Cross-platform gate and editor smoke |
+| MSRV-01 | Toolchains on each accepted platform | Minimum Rust version claims |
+| PKG-01 | Controllable power-loss hardware | Durability guarantee |
+| AUDIO-01 | A real audio device matrix | Mixer and device-loss acceptance |
+| AGENT-01 | An independent benchmark participant | Agent performance claims |
+| EDITOR-01 | Interactive desktop sessions | Editor acceptance on each platform |
+
+## Rules
+
+- Never open two cargo builds. The 16 GiB machine fails with `os error 1455`.
+- Do not rewrite the public Luau API or `game.toml` without a changelog entry and a deprecation.
+- Do not add a test in place of a feature. A test that cannot fail proves nothing.
+- Keep `dev` untouched; all work lands on `dev-1`.
