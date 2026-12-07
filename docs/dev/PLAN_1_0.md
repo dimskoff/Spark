@@ -37,19 +37,22 @@ below and run serially with `CARGO_INCREMENTAL=0` and `-j 4`.
 
 ## Current phase
 
-**Phase 1 — Wave 1: critical foundation.** All ten audit reports are in `docs/dev/audit/1.0/`.
-The studio runs as parallel departments with disjoint file ownership. Only the build gatekeeper runs cargo.
+**Phase 2 — Wave 2: the technology jump.** Wave 1 (critical foundation) is landed; see the evidence column.
 
-| Department | Wave 1 IDs | Files owned | State |
+| Department | Wave 1 IDs | Evidence | State |
 |---|---|---|---|
-| Security & Infra | PLAT-01, PLAT-02, PLAT-03 | `spark-net`, CLI git paths, `THIRD_PARTY_LICENSES.md` | running |
-| AI-DX | DOC-01, DOC-02, DOC-03, DOC-04 | `spark-project/template.rs`, `spark-reflect`, `docs/*.md` | running |
-| Render | RD-02, RD-07 | render device limits, GPU skinning | running |
-| Editor | ED-01, ED-02, ED-03, ED-04 | `spark-editor` | running |
-| Architecture | `runtime.md`, `systems.md` | `docs/dev/audit/1.0/` | `runtime.md` done, `systems.md` running |
-| QA | build gate, diff review | — | queued |
+| Security & Infra | PLAT-01, PLAT-02, PLAT-03 | `25c4ec3` | done |
+| AI-DX | DOC-01..DOC-04 | `60ea5a8` | done |
+| Render | RD-02, RD-07 | `cc8d823`, `151d272` | done |
+| Editor | ED-01..ED-04 | `f457e7f` | done |
+| Systems | SYS-01, SYS-02, SYS-03, SYS-05 | `0d3399a`, `17cce6a`, `e5d7d0c`, `7b30b20` | done |
+| AI-DX tooling | TOOL-04, TOOL-06, TOOL-08 | `59e4b1f`, `842384d` | done |
+| Architecture | `runtime.md`, `systems.md` | `c3954f7` | done |
 
-Phase 0 evidence is kept below.
+Wave 2 runs in parallel on disjoint files: RD-01/RD-05 instancing, RD-03/RD-04 lighting storage buffer,
+DOC-09/10/13 page split, `spark state-diff`/`schema`/`logs`, W3-PROFILE, SYS-04/SYS-10 layer budget.
+
+Wave 1 evidence is kept below.
 
 | ID | Task | State | Evidence |
 |---|---|---|---|
