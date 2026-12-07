@@ -56,14 +56,17 @@ const USAGE: &str = "Usage:
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
   spark check path/to/game [--frames N]   find script errors without a window or GPU (default 60 frames)
-                           [--json]       machine-readable report: {ok, errors:[{file,line,message}], frames, objects, files, notes}
+                           [--seed N]     math.random seed of the run (default 0)
+                           [--json]       machine-readable report: {ok, errors:[{file,line,message}], frames, seed, objects, files, notes}
                            [--types]      also type-check with luau-lsp + docs/spark.d.luau (when luau-lsp is installed)
   spark test path/to/game [NAME...]       run scenario tests (tests/*.luau) headless; snapshots in tests/snapshots/
                           [--update]      accept changed snapshots   [--json]   [--max-time SECONDS]
   spark api search <words>|show <name>|list   look the Luau API up [--json]
   spark doctor [path/to/game]             check this machine (GPU, editor, luau-lsp) and the game's docs [--json]
-  spark screenshot path/to/game           render a PNG headless [--frames N] [--size WxH] [--out FILE] [--json]
-  spark inspect path/to/game              dump the scene (objects, positions, bounds) [--frames N] [--json]
+  spark screenshot path/to/game           render a PNG headless [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json]
+  spark inspect path/to/game              dump the scene (objects, positions, bounds, UI) after N frames
+                          [--frames N]   0 = startup snapshot  [--seed N] [--input FILE] [--size WxH]
+                          [--screenshot FILE]  also save the picture of the same frame  [--json]
   spark bench path/to/game                frame times over many frames, p50 / p95 / max [--frames N] [--size WxH] [--json]
   spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]

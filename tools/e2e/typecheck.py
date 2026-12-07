@@ -26,12 +26,15 @@ def check(spark, work, analyzer):
     game = work / "type game"
     run(spark, "new", game, "--template", "empty")
 
-    # Both lines are valid names and valid runtime code, so the static and startup checks pass. Only the
+    # Both files are valid names and valid runtime code, so the static and startup checks pass. Only the
     # type checker knows that `pressed` wants a Key, not any string, and that a Color is not a number.
+    # `Key` and `ParticleSpec` are exported aliases: a game can annotate them, and a wrong value is caught.
     broken = """--!strict
-local key: string = "space"
-if input.pressed(key) then end
+local key: Key = "nope"
+local spec: ParticleSpec = { rate = "fast" }
 local c: Color = 5
+local s = "space"
+if false and input.pressed(s) then end
 function update(dt) end
 """
     (game / "main.luau").write_text(broken, encoding="utf-8")
@@ -46,12 +49,17 @@ function update(dt) end
             f"the report does not say which analysis ran: {types}")
     require(types["version"], f"the analyzer version is missing: {types}")
     messages = " ".join(error["message"] for error in bad["errors"])
-    require("input.pressed" in messages or "Expected this to be" in messages, f"the string key was not reported: {messages}")
+    require("Expected this to be" in messages, f"the wrong key was not reported: {messages}")
     require("Color" in messages, f"the typed value was not reported: {messages}")
+    require("number" in messages, f"the wrong particle option was not reported: {messages}")
 
     clean = """--!strict
-if input.pressed("space") then end
+local key: Key = "space"
+if input.pressed(key) then end
+local spec: ParticleSpec = { rate = 1, ["local"] = true }
+local _ = spec
 local c: Color = Color.rgb(1, 0, 0)
+local _ = c
 function update(dt) end
 """
     (game / "main.luau").write_text(clean, encoding="utf-8")
@@ -59,7 +67,7 @@ function update(dt) end
     require(good["ok"] is True and good["types"]["ran"] is True, f"the clean game was not accepted: {good}")
 
     # A missing analyzer is an error, never a silent green check.
-    empty = work / "empty PATH"
+    empty = work / "no-analyzer"
     empty.mkdir(exist_ok=True)
     missing = json.loads(run(spark, "check", game, "--types", "--frames", "0", "--json", code=1,
                              env={**env, "PATH": str(empty)}).stdout)

@@ -221,7 +221,7 @@ def check_preview_update(spark, work, env, archive):
     corrupt.write_bytes(b"not a Spark archive\n")
     # Exercise the old local-archive inputs without putting a downloader or shell on PATH.
     empty_path = work / "empty PATH"
-    empty_path.mkdir()
+    empty_path.mkdir(exist_ok=True)
     override = "SPARK_ZIP" if WINDOWS else "SPARK_ARCHIVE"
     for label, candidate, args in (("unsigned", archive, []), ("corrupt", corrupt, ["v0.1.0", "--json"])):
         local = {**env, "PATH": str(empty_path), "SPARK_BIN": str(spark.parent), "SPARK_NO_PATH": "1", override: str(candidate)}
@@ -474,6 +474,10 @@ def verify(args):
         gate.check("export and run installed-CLI pack", lambda: pack_and_launch(spark, scene, work, isolated),
                    needs=installed and game_ready and gpu)
         gate.check("CLI and MCP end to end", lambda: run(find_shell(), (TOOLS / "e2e/e2e.sh").as_posix(), spark.as_posix(), timeout=300), needs=installed and gpu)
+        gate.check("MCP answers a long tool without blocking the next one",
+                   lambda: run(sys.executable, "-B", TOOLS / "e2e/mcp_parallel.py", spark.as_posix(),
+                               cwd=work, env=isolated, timeout=180, capture=True),
+                   needs=installed and gpu)
     gate.check("release workspace tests", lambda: run(*cargo, "test", "--locked", "--release", "--workspace", *jobs, env=env))
     development_checks(gate, cargo, jobs, env)
     gate.check("checkout unchanged", lambda: clean(sha))

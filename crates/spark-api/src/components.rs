@@ -154,9 +154,9 @@ fn enum_of(f: &FieldInfo) -> Option<&'static EnumInfo> {
     }
 }
 
-/// `type Name = { ... }`
+/// `export type Name = { ... }` (exported so a game can annotate the alias; luau-lsp hides plain ones outside the file).
 fn spec_type(name: &str, entries: &[Entry]) -> String {
-    let mut s = format!("type {name} = {{\n");
+    let mut s = format!("export type {name} = {{\n");
     for e in entries {
         s.push_str(&e.render("    ", ","));
     }

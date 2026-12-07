@@ -244,7 +244,8 @@ pub fn parse(src: &str) -> Result<Api, ParseError> {
             continue;
         }
         let take_doc = std::mem::take(&mut doc).join("\n");
-        if let Some(rest) = code.strip_prefix("type ") {
+        // `export type` is what luau-lsp needs to make an alias visible to the game, not just inside this file.
+        if let Some(rest) = code.strip_prefix("export ").unwrap_or(code).strip_prefix("type ") {
             let Some((name, def)) = rest.split_once('=') else { return err(n, "expected `type Name = ...`") };
             let mut def = def.trim().to_string();
             let mut depth = depth_change(&def);

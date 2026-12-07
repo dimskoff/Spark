@@ -16,7 +16,10 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   Some systems are driven by Luau. Editor authoring and serialization vary by component.
 - **Agent workflow.** Templates ship version-matched docs. The CLI and MCP expose API lookup,
   checks, scenarios, inspection, screenshots and game export. Static typing requires luau-lsp
-  when requested. The independent [agent benchmark](AGENT_BENCHMARK.md) has yet to run.
+  when requested, reports the analyzer that ran and ships pinned definitions. The first API areas
+  have written contracts that the gate executes. A check, an inspection and a screenshot can share
+  a seed, input, frame and viewport, and the MCP server answers other requests while a long tool runs.
+  The independent [agent benchmark](AGENT_BENCHMARK.md) has yet to run.
 - **Packages and multiplayer.** Checked-in `spark.lock` and `packages/` support offline run and
   build; a path dependency can drift and is refreshed deliberately. Package mutations use a lock and
   recovery journal, and `spark install --recover` finishes an interrupted operation without the

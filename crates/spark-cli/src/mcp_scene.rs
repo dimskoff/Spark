@@ -83,6 +83,12 @@ pub fn tools() -> Vec<Value> {
 /// Result of a tool: the JSON text and whether it is an error.
 pub type ToolOut = (String, bool);
 
+/// Whether this module answers `name`. These tools keep their session in thread-local state, so they must run on the
+/// MCP server's own thread; everything else may run on a worker.
+pub fn owns(name: &str) -> bool {
+    matches!(name, "scene_read" | "scene_apply" | "attach" | "game_control" | "game_screenshot" | "detach")
+}
+
 pub fn call(name: &str, a: &Value) -> Option<Result<ToolOut, String>> {
     let r = match name {
         "scene_read" => scene_read(a),

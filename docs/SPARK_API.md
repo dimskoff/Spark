@@ -148,6 +148,8 @@ shared by `main.luau`, required modules and tasks, but a global can shadow a bui
   `Color.rgb(1, 0.5, 0)`, `vec3(1, 0.5, 0)` or `{1, 0.5, 0}`. Names: white black gray grey red green blue yellow orange purple pink brown sky.
 - Vectors are native Luau vectors: `+ - * /` work (`v * 2`, `a + b`), components `v.x v.y v.z` are read-only
   (create a new one instead: `obj.position = vec3(obj.x, 5, obj.z)` or `obj.y = 5`).
+- The rules behind the first API areas (units, coordinate spaces, lifetime, defaults and errors) are in
+  [Contracts](CONTRACTS.md). A game may rely on them; the gate runs them in a real game.
 
 ## Script structure
 
@@ -1201,14 +1203,28 @@ object fields and key names, and underlines wrong names and arguments while you 
   requires relative to the file) and `.luaurc` (`nonstrict` mode, alias `@game` = the game folder).
   Other editors: pass the same definitions file to luau-lsp (`luau-lsp analyze --definitions=@spark=docs/spark.d.luau main.luau src/*.luau`).
 - Types: `Object`, `Color`, `Mesh`, `Texture`, `Material`, `Model`, `Shader`, `Font`, `Timer`, `Task`, `Listener`,
-  `Tween`, `Sound`, `Bus`, `Camera`, `Key`, `MouseButton`, `PadButton`, `ColorLike`, `SpawnProps`, `BodySpec`, ...
-  (`local enemies: { Object } = {}`). Key names are a literal type: for a key held in a `string` variable use `key :: Key`.
+  `Tween`, `Sound`, `Bus`, `Camera`, and the option aliases `Key`, `MouseButton`, `PadButton`, `ColorLike`,
+  `SpawnProps`, `BodySpec`, `ParticleSpec`, ... (`local enemies: { Object } = {}`, `local key: Key = "space"`).
+  Key names are a literal type: for a key held in a `string` variable use `key :: Key`.
 - Add `--!strict` at the top of a file for full type checking of that file.
+
+What static checking does **not** cover:
+
+- It runs only with `--types` (or the editor's luau-lsp); `spark check` alone compiles and runs the game but does not
+  type-check it.
+- Values computed at runtime (save data, a table read from a file, a config chosen by the player) are checked only at
+  the type of their container, not at the value they will hold. Validate them in code.
+- Dynamic access is invisible: `obj[name]`, `t[key]`, `loadstring` and a function called by a string name are not
+  resolved. Prefer a literal field or an explicit branch.
+- Event names and widget ids are strings. A misspelled `"colision"` or a changed `ui.button` id is found by running
+  the game (`spark check`, `spark test`), not by the analyzer.
+- The analyzer sees the API of this engine version, not the state of your scene: a script that is never required, a
+  branch no frame reaches, a missing asset and a wrong physics setup need a scenario that reaches them.
 
 `spark check` finds errors at runtime, without a window or GPU (CI, AI agents):
 
 ```
-spark check path/to/game [--frames N] [--json] [--types]
+spark check path/to/game [--frames N] [--seed N] [--json] [--types]
 ```
 
 1. compiles **every** `.luau` file of the game (syntax errors also in modules nothing requires yet) and checks every
@@ -1219,12 +1235,13 @@ spark check path/to/game [--frames N] [--json] [--types]
 Prints `file:line: message` per error and exits with code 1 (0 = ok). `--json` prints one line:
 
 ```json
-{"ok":false,"errors":[{"file":"src/player.luau","line":12,"message":"attempt to index nil with 'x'"}],"profile":"frames","requested_frames":60,"frames":4,"objects":17,"files":5,"types":null,"notes":[]}
+{"ok":false,"errors":[{"file":"src/player.luau","line":12,"message":"attempt to index nil with 'x'"}],"profile":"frames","requested_frames":60,"frames":4,"objects":17,"files":5,"types":null,"notes":[],"seed":0}
 ```
 
 `profile` says how far the check got: `static` (a static check failed, the game never started), `startup`
 (`start()` ran but no frame ran) or `frames` (at least one frame ran). `requested_frames` is the number asked
-for and `frames` the number that ran. A zero-frame check (`--frames 0`) proves startup only: `update`,
+for and `frames` the number that ran. `seed` is the `math.random` seed the run used (`--seed`, 0 by default), so a
+report can be replayed. A zero-frame check (`--frames 0`) proves startup only: `update`,
 `fixed_update`, `render`, timers and input-driven code are not exercised, and the report says
 `profile: "startup"` with a note.
 
@@ -1243,6 +1260,28 @@ clean game receive the same diagnostics. `spark doctor` reports the analyzer on 
 `line` is `null` when the error has no location (e.g. a `game.toml` mistake). Input is empty during the check:
 code behind `input.pressed(...)` only runs in a real session (`spark . --headless` with a script that drives it, or a window).
 For that use scenario tests:
+
+## Pictures and inspection
+
+```
+spark screenshot path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json]
+spark inspect path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--screenshot FILE] [--json]
+```
+
+Both run headless, with the same `--seed` and scripted `--input` file (one event per line, see `spark . --help`), so
+the same command gives the same frame. `spark screenshot` renders N frames and writes the last one; `spark inspect`
+dumps the scene after N frames and may save that same frame with `--screenshot`. In JSON both report the run they
+made:
+
+```json
+{"command":"inspect","ok":true,"requested_frames":5,"frames":5,"object_count":2,"run":{"seed":7,"frame":5,"viewport":[320,180],"input":null},"screenshot":{"path":".../shot.png","width":320,"height":180},"scene":{...}}
+```
+
+`run.frame` is the frame that was inspected, not the one requested (`--frames 0` is a startup snapshot); `screenshot`
+is absent unless asked for. `--frames 0 --screenshot` is a usage error: before a frame ran there is no picture.
+
+In the MCP server, `spark_inspect` with `screenshot: true` returns the scene and the PNG of one run, and a tool that
+runs a long headless job (check, screenshot, inspect) no longer delays the answers to other requests.
 
 ## Scenario tests (spark test)
 

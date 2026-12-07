@@ -24,6 +24,8 @@ spark screenshot . --frames 120 --out shot.png
   To run one scenario, append a name filter, as in `spark test . jump`.
 - Open the image after rendering. Use `spark inspect . --json` to investigate object positions and
   UI state. An object's `in_view` flag describes camera bounds. Check the image for occlusion.
+  To look at exactly the state that was inspected, add `--screenshot shot.png` to `inspect`; it saves the picture of
+  the same seed, input and frame. `--seed N` makes a run with randomness repeatable.
 - Use `spark .` to play in a window and `spark build .` to export the game.
 
 ## Look up the next thing you need
@@ -32,6 +34,7 @@ spark screenshot . --frames 120 --out shot.png
 |---|---|
 | Find an API name or its signature | `spark api search jump`, then `spark api show NAME` or the [signature reference](API_REFERENCE.md) |
 | Learn how physics, scenes, input or tests work | The relevant section of the [game API guide](SPARK_API.md) |
+| Rely on units, coordinate spaces, lifetime and errors | [Contracts](CONTRACTS.md) of scenes, transforms, physics, input and UI |
 | Copy a working pattern | [Recipes](GAME_RECIPES.md) for movement, navigation, menus, pickups and a test |
 | Add static type checking | [Type definitions](spark.d.luau) with luau-lsp installed, then `spark check . --types` |
 | Write a shader | The [shader guide](SPARK_SHADERS.md) |

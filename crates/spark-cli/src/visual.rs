@@ -25,11 +25,18 @@ fn help(args: &[String], usage: &str) -> Option<i32> {
     })
 }
 
-const SCREENSHOT_USAGE: &str = "usage: spark screenshot path/to/game [--frames N] [--size WxH] [--out FILE] [--json]";
-const INSPECT_USAGE: &str = "usage: spark inspect path/to/game [--frames N] [--json]";
+const SCREENSHOT_USAGE: &str =
+    "usage: spark screenshot path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json]";
+const INSPECT_USAGE: &str =
+    "usage: spark inspect path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--screenshot FILE] [--json]";
 const DIFF_USAGE: &str = "usage: spark diff a.png b.png [--tolerance 0.01] [--max-bad 0.02] [--out diff.png] [--json]";
 const GOLDEN_USAGE: &str =
     "usage: spark golden path/to/game [--golden FILE] [--update] [--frames N] [--size WxH] [--tolerance T] [--max-bad F] [--json]";
+
+/// `spark screenshot`: frames, size, output file, seed, scripted input.
+type ScreenshotOptions = (u32, String, Option<String>, Option<u64>, Option<String>);
+/// `spark inspect`: frames, size, seed, scripted input, screenshot file.
+type InspectOptions = (u32, String, Option<u64>, Option<String>, Option<String>);
 
 fn fail(command: &str, json: bool, code: i32, msg: &str) -> i32 {
     if json {
@@ -61,12 +68,45 @@ fn leftover(args: &[String], max: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// `--seed N` for a reproducible run: the same seed, input and frame give the same state and picture.
+fn seed_arg(args: &mut Vec<String>, name: &str) -> Result<Option<u64>, String> {
+    match take_value(args, name)? {
+        None => Ok(None),
+        Some(v) => v.parse::<u64>().map(Some).map_err(|_| format!("{name}: expected a whole number, got '{v}'")),
+    }
+}
+
+/// The scripted-input file of a headless run. A value that looks like a flag is a misspelled option, not a file.
+fn input_arg(value: Option<String>) -> Result<Option<String>, String> {
+    match value {
+        None => Ok(None),
+        Some(v) if v.starts_with('-') => Err(format!("--input: expected a file, got '{v}'")),
+        Some(v) => Ok(Some(v)),
+    }
+}
+
+/// `--size WxH`, both sides above 0. The child validates it too; this makes a bad value a usage error with the same
+/// message on every command.
+fn size_arg(args: &mut Vec<String>) -> Result<String, String> {
+    let size = take_value(args, "--size")?.unwrap_or_else(|| "1280x720".into());
+    let Some((w, h)) = size.split_once(['x', 'X']) else {
+        return Err(format!("--size: expected WIDTHxHEIGHT, e.g. 1280x720, got '{size}'"));
+    };
+    let ok = [w, h].iter().all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok_and(|n| n > 0));
+    if ok { Ok(size) } else { Err(format!("--size: expected WIDTHxHEIGHT above 0, e.g. 1280x720, got '{size}'")) }
+}
+
+/// Width and height of a [`size_arg`] value.
+fn viewport(size: &str) -> (u32, u32) {
+    size.split_once(['x', 'X']).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1280, 720))
+}
+
 /// Renders `frames` frames headless and saves the last one to `out`. Returns the child's stderr tail on failure.
-fn render(dir: &Path, frames: u32, size: &str, out: &Path) -> Result<(), String> {
+fn render(dir: &Path, frames: u32, size: &str, out: &Path, seed: Option<u64>, input: Option<&str>) -> Result<(), String> {
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
     }
-    let args: Vec<String> = [
+    let mut args: Vec<String> = [
         &dir.display().to_string(),
         "--headless",
         "--mute",
@@ -80,6 +120,12 @@ fn render(dir: &Path, frames: u32, size: &str, out: &Path) -> Result<(), String>
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if let Some(seed) = seed {
+        args.extend(["--seed".into(), seed.to_string()]);
+    }
+    if let Some(input) = input {
+        args.extend(["--input".into(), input.into()]);
+    }
     let c = run_self(&args, None)?;
     if c.code != 0 || !out.is_file() {
         return Err(tail(&c.stderr, 20));
@@ -92,30 +138,34 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
         return code;
     }
     let json = take_flag(&mut args, "--json");
-    let parse = |args: &mut Vec<String>| -> Result<(u32, String, Option<String>), String> {
+    let parse = |args: &mut Vec<String>| -> Result<ScreenshotOptions, String> {
         let frames = take_value(args, "--frames")?
             .map(|v| v.parse::<u32>().map_err(|_| "--frames: expected a whole number".to_string()))
             .transpose()?
             .unwrap_or(30);
         let size = take_value(args, "--size")?.unwrap_or_else(|| "1280x720".into());
+        let seed = seed_arg(args, "--seed")?;
+        let input = input_arg(take_value(args, "--input")?)?;
         let out = take_value(args, "--out")?;
         leftover(args, 1)?;
-        Ok((frames.max(1), size, out))
+        Ok((frames.max(1), size, out, seed, input))
     };
-    let (frames, size, out) = match parse(&mut args) {
+    let (frames, size, out, seed, input) = match parse(&mut args) {
         Ok(v) => v,
         Err(e) => return fail("screenshot", json, EXIT_USAGE, &e),
     };
     let dir = game_dir(args.first());
     let out = PathBuf::from(out.unwrap_or_else(|| "screenshots/shot.png".into()));
-    match render(&dir, frames, &size, &out) {
+    match render(&dir, frames, &size, &out, seed, input.as_deref()) {
         Ok(()) => {
             let (w, h) = image::image_dimensions(&out).unwrap_or((0, 0));
             let abs = out.canonicalize().unwrap_or(out.clone());
             if json {
-                print_json(
-                    &json!({ "command": "screenshot", "ok": true, "path": plain_path(&abs), "width": w, "height": h, "frames": frames }),
-                );
+                print_json(&json!({
+                    "command": "screenshot", "ok": true, "path": plain_path(&abs),
+                    "width": w, "height": h, "frames": frames,
+                    "run": { "seed": seed, "frame": frames, "viewport": [w, h], "input": input }
+                }));
             } else {
                 println!("spark screenshot: {} ({w}x{h}, frame {frames})", plain_path(&abs));
             }
@@ -130,41 +180,96 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
         return code;
     }
     let json = take_flag(&mut args, "--json");
-    let frames = (|| -> Result<u32, String> {
-        let f = match take_value(&mut args, "--frames")? {
+    let parse = |args: &mut Vec<String>| -> Result<InspectOptions, String> {
+        let frames = match take_value(args, "--frames")? {
             Some(v) => v.parse::<u32>().map_err(|_| format!("--frames: expected a whole number, got '{v}'"))?,
             None => 60,
         };
-        leftover(&args, 1)?;
-        Ok(f)
-    })();
-    let frames = match frames {
-        Ok(f) => f,
+        let size = size_arg(args)?;
+        let seed = seed_arg(args, "--seed")?;
+        let input = input_arg(take_value(args, "--input")?)?;
+        let screenshot = take_value(args, "--screenshot")?;
+        leftover(args, 1)?;
+        if let Some(path) = &screenshot {
+            if path.starts_with('-') {
+                return Err(format!("--screenshot: expected a file, got '{path}'"));
+            }
+            if frames == 0 {
+                return Err("--screenshot needs at least one frame: there is no picture before a frame ran".into());
+            }
+        }
+        Ok((frames, size, seed, input, screenshot))
+    };
+    let (frames, size, seed, input, screenshot) = match parse(&mut args) {
+        Ok(v) => v,
         Err(e) => return fail("inspect", json, EXIT_USAGE, &e),
     };
     let dir = game_dir(args.first());
-    let child_args: Vec<String> =
-        [&dir.display().to_string(), "--headless", "--mute", "--frames", &frames.to_string(), "--dump-scene-json", "-"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+    let shot = screenshot.as_ref().map(PathBuf::from);
+    if let Some(path) = &shot
+        && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return fail("inspect", json, EXIT_USAGE, &format!("cannot create '{}': {e}", parent.display()));
+    }
+    let mut child_args: Vec<String> = vec![
+        dir.display().to_string(),
+        "--headless".into(),
+        "--mute".into(),
+        "--frames".into(),
+        frames.to_string(),
+        "--size".into(),
+        size.clone(),
+        "--dump-scene-json".into(),
+        "-".into(),
+    ];
+    if let Some(seed) = seed {
+        child_args.extend(["--seed".into(), seed.to_string()]);
+    }
+    if let Some(input) = &input {
+        child_args.extend(["--input".into(), input.clone()]);
+    }
+    if let Some(path) = &shot {
+        child_args.extend(["--screenshot".into(), path.display().to_string()]);
+    }
     let c = match run_self(&child_args, None) {
         Ok(c) => c,
         Err(e) => return fail("inspect", json, EXIT_USAGE, &e),
     };
     let scene: Option<Value> = c.stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).and_then(|l| serde_json::from_str(l).ok());
+    if c.code == 0 && shot.as_ref().is_some_and(|p| !p.is_file()) {
+        return fail("inspect", json, EXIT_FAILED, &format!("the game did not save the screenshot:\n{}", tail(&c.stderr, 20)));
+    }
     match (c.code, scene) {
         (0, Some(scene)) => {
             let objects = scene.get("objects").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
             // What the game ran, not what was asked: `--frames 0` is a startup snapshot.
             let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
+            let (w, h) = match &shot {
+                Some(path) => image::image_dimensions(path).unwrap_or_else(|_| viewport(&size)),
+                None => viewport(&size),
+            };
+            let run = json!({ "seed": seed, "frame": ran, "viewport": [w, h], "input": input });
+            let picture = shot.as_ref().map(|path| {
+                let abs = path.canonicalize().unwrap_or_else(|_| path.clone());
+                json!({ "path": plain_path(&abs), "width": w, "height": h })
+            });
             if json {
-                print_json(
-                    &json!({ "command": "inspect", "ok": true, "requested_frames": frames, "frames": ran, "object_count": objects, "scene": scene }),
-                );
+                let mut report = json!({
+                    "command": "inspect", "ok": true, "requested_frames": frames, "frames": ran,
+                    "object_count": objects, "run": run, "scene": scene
+                });
+                if let Some(picture) = picture {
+                    report["screenshot"] = picture;
+                }
+                print_json(&report);
             } else {
-                println!("spark inspect: {objects} objects after {ran} of {frames} frames");
+                println!("spark inspect: {objects} objects after {ran} of {frames} frames ({w}x{h})");
                 println!("{}", serde_json::to_string_pretty(&scene).unwrap_or_default());
+                if let Some(path) = &shot {
+                    let abs = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    println!("spark inspect: screenshot {}", plain_path(&abs));
+                }
             }
             EXIT_OK
         }
@@ -352,7 +457,7 @@ pub fn golden(mut args: Vec<String>) -> i32 {
     let dir = game_dir(args.first());
     let golden = golden_file.map(PathBuf::from).unwrap_or_else(|| dir.join("tests/golden.png"));
     let current = dir.join("screenshots/golden-current.png");
-    if let Err(e) = render(&dir, frames, &size, &current) {
+    if let Err(e) = render(&dir, frames, &size, &current, None, None) {
         return fail("golden", json, EXIT_FAILED, &format!("the game did not render:\n{e}"));
     }
     if update || !golden.is_file() {

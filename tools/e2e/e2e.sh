@@ -47,7 +47,8 @@ grep -q '"profile":"startup","requested_frames":0,"frames":0' zero.json || { cat
 must_fail "$spark" check zero --frames 1
 grep -q nokey out.txt || die "one frame must reach the broken input"
 "$spark" inspect zero --frames 0 --json >inspect.json
-grep -q '"requested_frames":0,"frames":0' inspect.json || { cat inspect.json; die "zero-frame inspect must report no frames"; }
+grep -q '"requested_frames":0' inspect.json || { cat inspect.json; die "zero-frame inspect must report the request"; }
+grep -q '"frames":0' inspect.json || { cat inspect.json; die "zero-frame inspect must report no frames"; }
 
 step "build, and run the packed game from another folder"
 "$spark" build game-scene --out out --json >build.json
