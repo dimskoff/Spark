@@ -7,7 +7,6 @@ counts and command transcripts do not. Severity describes possible user impact, 
 
 | ID | Severity | Evidence | Risk | Closure criterion |
 |---|---|---|---|---|
-| REL-02 | High | The updater runs a downloaded installer before authenticating it against a trusted key | A substituted installer can run on a release user's machine | Preview disables updates until version validation, trusted signature verification and rollback have local acceptance tests |
 | AI-01 | High | The audit reproduced property typos, aliases and string-key access missed by static checking; optional type checking needs luau-lsp | An agent can receive a green check for a broken input path | A clean installation has reproducible type checking and reports which analysis ran; tests cover known static cases |
 | AI-02 | Medium | A zero-frame check can report success after startup; inspection clamps zero to one frame | Callers can mistake startup success for completed gameplay checks | Report the validation profile and requested and executed frames; cover zero-frame behavior through the CLI |
 | AI-03 | Medium | Names and signatures are searchable, while parts of the API lack units, ownership, phase and errors | Agents guess behavior across system boundaries | Check the contracts and executable examples for the first supported API areas |

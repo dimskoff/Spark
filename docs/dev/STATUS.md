@@ -24,8 +24,10 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
 
 The full [desktop gate](RELEASING.md) passed on Windows x64, including a locked release build,
 installed CLI and editor, a rendered game export, golden comparisons and the Windows MSRV checks.
-The installer smoke used an isolated PATH without Rust tools. A separate clean Windows machine,
-manual input and audio acceptance, and the Linux and macOS desktop runs remain open.
+The installer smoke used an isolated PATH without Rust tools. Preview builds refuse `spark update`
+without downloading or running an installer; install release archives manually and check the published
+SHA-256 (it proves integrity, not the publisher). A separate clean Windows machine, manual input and
+audio acceptance, and the Linux and macOS desktop runs remain open.
 
 GPU skinning and visibility checks exist. Large-world targets and budgets need measured
 acceptance. Web and mobile exports are later work.
