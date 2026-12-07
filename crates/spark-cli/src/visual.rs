@@ -136,7 +136,7 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
             None => 60,
         };
         leftover(&args, 1)?;
-        Ok(f.max(1))
+        Ok(f)
     })();
     let frames = match frames {
         Ok(f) => f,
@@ -156,10 +156,14 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
     match (c.code, scene) {
         (0, Some(scene)) => {
             let objects = scene.get("objects").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+            // What the game ran, not what was asked: `--frames 0` is a startup snapshot.
+            let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
             if json {
-                print_json(&json!({ "command": "inspect", "ok": true, "frames": frames, "object_count": objects, "scene": scene }));
+                print_json(
+                    &json!({ "command": "inspect", "ok": true, "requested_frames": frames, "frames": ran, "object_count": objects, "scene": scene }),
+                );
             } else {
-                println!("spark inspect: {objects} objects after {frames} frames");
+                println!("spark inspect: {objects} objects after {ran} of {frames} frames");
                 println!("{}", serde_json::to_string_pretty(&scene).unwrap_or_default());
             }
             EXIT_OK

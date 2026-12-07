@@ -16,6 +16,8 @@ spark screenshot . --frames 120 --out shot.png
 
 - `check` compiles scripts and runs the game headless for 60 frames by default. It runs without
   player input. Put collisions, controls and delayed outcomes in a scenario that reaches them.
+- `--frames 0` stops after `start()` and reports `profile: "startup"`, not a completed run. Use it to
+  separate startup errors from gameplay ones, then run enough frames for the mechanic.
 - Put one scenario per mechanic in `tests/*.luau`. Drive the input and assert the game outcome.
   To run one scenario, append a name filter, as in `spark test . jump`.
 - Open the image after rendering. Use `spark inspect . --json` to investigate object positions and

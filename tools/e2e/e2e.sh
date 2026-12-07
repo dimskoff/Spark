@@ -39,6 +39,16 @@ printf '[scene\nnonsense' >broken/levels/bad.scene
 must_fail "$spark" check broken
 grep -q levels/bad.scene out.txt || die "spark check does not name the scene"
 
+step "zero frames report startup, not gameplay"
+"$spark" new zero --template empty >/dev/null
+printf 'function update(dt) input.down("nokey") end\n' >zero/main.luau
+"$spark" check zero --frames 0 --json >zero.json
+grep -q '"profile":"startup","requested_frames":0,"frames":0' zero.json || { cat zero.json; die "zero-frame check must report startup"; }
+must_fail "$spark" check zero --frames 1
+grep -q nokey out.txt || die "one frame must reach the broken input"
+"$spark" inspect zero --frames 0 --json >inspect.json
+grep -q '"requested_frames":0,"frames":0' inspect.json || { cat inspect.json; die "zero-frame inspect must report no frames"; }
+
 step "build, and run the packed game from another folder"
 "$spark" build game-scene --out out --json >build.json
 grep -q '"ok":true' build.json || { cat build.json; die "build"; }

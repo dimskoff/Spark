@@ -46,8 +46,8 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_check",
-            "Compile every .luau file and run the game headless for N frames. Returns {ok, errors:[{file,line,message}], notes}. Run after every edit.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1, "maximum": 3600 }, "types": { "type": "boolean", "description": "also type-check with luau-lsp when installed" } }),
+            "Compile every .luau file and run the game headless for N frames (0 = start() only). Returns {ok, profile, requested_frames, frames, errors:[{file,line,message}], notes}. Run after every edit.",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0, "maximum": 3600 }, "types": { "type": "boolean", "description": "also type-check with luau-lsp when installed" } }),
             &["path"],
         ),
         tool(
@@ -64,8 +64,8 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_inspect",
-            "Read the game state after N frames without a window: every object (position, bounds, in_view, tags, script, body), time, the named UI widgets, physics (recent collisions) and resource counts.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 } }),
+            "Read the game state after N frames without a window (0 = startup snapshot): every object (position, bounds, in_view, tags, script, body), time, the named UI widgets, physics (recent collisions) and resource counts.",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0 } }),
             &["path"],
         ),
         tool(
@@ -224,7 +224,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         "spark_check" => {
             let mut args = vec![s("check"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
+                args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
             }
             if a.get("types").and_then(Value::as_bool) == Some(true) {
                 args.push(s("--types"));
@@ -260,7 +260,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         "spark_inspect" => {
             let mut args = vec![s("inspect"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
-                args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
+                args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
             }
             from_child(&args)
         }
@@ -456,6 +456,17 @@ mod tests {
                 && names.contains(&"spark_migrate")
                 && names.contains(&"attach")
         );
+        let frames_min = |name: &str| {
+            r["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .and_then(|t| t["inputSchema"]["properties"]["frames"]["minimum"].as_u64())
+        };
+        assert_eq!(frames_min("spark_check"), Some(0), "a startup-only check is a valid request");
+        assert_eq!(frames_min("spark_inspect"), Some(0), "a startup snapshot is a valid request");
+        assert_eq!(frames_min("spark_screenshot"), Some(1), "a screenshot needs a frame");
         let r = handle(&json!({"jsonrpc":"2.0","id":3,"method":"nope"})).unwrap();
         assert_eq!(r["error"]["code"], -32601);
     }

@@ -28,9 +28,36 @@ pub struct Problem {
     pub node: Option<String>,
 }
 
+/// How far `spark check` got. A static result did not start the game; a startup result ran no frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// Static checks failed; the game never started.
+    #[default]
+    Static,
+    /// `start()` ran, but no frame ran (0 requested, or startup failed).
+    Startup,
+    /// At least one frame ran (the last one may have failed).
+    Frames,
+}
+
+impl Phase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Phase::Static => "static",
+            Phase::Startup => "startup",
+            Phase::Frames => "frames",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub errors: Vec<Problem>,
+    /// How far validation got.
+    pub phase: Phase,
+    /// Frames the caller asked for.
+    pub requested_frames: u32,
+    /// Frames that ran.
     pub frames: u32,
     pub objects: usize,
     /// `.luau` files compiled.
@@ -72,9 +99,11 @@ impl Report {
             .collect();
         let notes: Vec<String> = self.notes.iter().map(|n| json_str(n)).collect();
         format!(
-            "{{\"ok\":{},\"errors\":[{}],\"frames\":{},\"objects\":{},\"files\":{},\"notes\":[{}]}}",
+            "{{\"ok\":{},\"errors\":[{}],\"profile\":\"{}\",\"requested_frames\":{},\"frames\":{},\"objects\":{},\"files\":{},\"notes\":[{}]}}",
             self.ok(),
             errors.join(","),
+            self.phase.as_str(),
+            self.requested_frames,
             self.frames,
             self.objects,
             self.files,
@@ -174,10 +203,19 @@ pub fn run(args: &[String]) -> i32 {
         for n in &report.notes {
             eprintln!("spark check: note: {n}");
         }
+        let profile = report.phase.as_str();
         if report.ok() {
-            println!("spark check: ok ({} files, {} frames, {} objects)", report.files, report.frames, report.objects);
+            println!(
+                "spark check: ok ({} files, {}/{} frames, {} objects, profile {profile})",
+                report.files, report.frames, report.requested_frames, report.objects
+            );
         } else {
-            eprintln!("spark check: {} error(s)", report.errors.len());
+            eprintln!(
+                "spark check: {} error(s) after {}/{} frames (profile {profile})",
+                report.errors.len(),
+                report.frames,
+                report.requested_frames
+            );
         }
     }
     if report.ok() { 0 } else { 1 }
@@ -191,7 +229,7 @@ pub fn check(path: &Path, frames: u32) -> Report {
 
 /// [`check`] with an explicit `math.random` seed.
 pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
-    let mut report = Report::default();
+    let mut report = Report { requested_frames: frames, ..Report::default() };
     let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
     let Some(dir) = main.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).and_then(|d| d.canonicalize().ok())
     else {
@@ -271,9 +309,14 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     let mut world = World::new();
     engine::physics::install(&mut world);
     game.start(&mut world);
+    report.phase = Phase::Startup;
+    if frames == 0 {
+        report.notes.push("requested 0 frames: only start() ran; update, fixed_update and render were not exercised".into());
+    }
     while report.frames < frames && game.error().is_none() && !world.quit_requested() {
         run_frame(&mut game, &mut world, 1.0 / 60.0);
         report.frames += 1;
+        report.phase = Phase::Frames;
     }
     report.objects = world.scene.len();
     for key in game.missing_translations() {
@@ -640,7 +683,12 @@ mod tests {
         let r = check(&dir, 10);
         assert!(r.ok(), "{:?}", r.errors);
         assert_eq!((r.frames, r.objects, r.files), (10, 1, 2));
-        assert!(r.to_json().starts_with("{\"ok\":true,\"errors\":[],\"frames\":10,\"objects\":1"), "{}", r.to_json());
+        assert!(
+            r.to_json()
+                .starts_with("{\"ok\":true,\"errors\":[],\"profile\":\"frames\",\"requested_frames\":10,\"frames\":10,\"objects\":1"),
+            "{}",
+            r.to_json()
+        );
         assert!(!dir.join("error.log").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -692,7 +740,23 @@ mod tests {
         let codes: Vec<(&str, Option<u32>)> = r.errors.iter().map(|e| (e.code, e.line)).collect();
         assert_eq!(codes, [("SPK-1102", Some(3)), ("SPK-1102", Some(4))], "{:?}", r.errors);
         assert!(r.errors[0].message.contains("rotate_y") && r.errors[1].message.contains("raycast_all"), "{:?}", r.errors);
-        assert_eq!(r.frames, 0, "static errors stop the run");
+        assert_eq!((r.phase, r.requested_frames, r.frames), (Phase::Static, 5, 0), "static errors stop the run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A zero-frame check proves startup, not gameplay: the profile says so and one frame reaches the failure.
+    #[test]
+    fn zero_frames_report_startup_instead_of_gameplay() {
+        let dir = game(&[("main.luau", "function update(dt) input.down(\"nokey\") end\n")]);
+        let r = check(&dir, 0);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert_eq!((r.phase, r.requested_frames, r.frames), (Phase::Startup, 0, 0));
+        assert!(r.notes.iter().any(|n| n.contains("0 frames")), "{:?}", r.notes);
+        let json = r.to_json();
+        assert!(json.contains("\"profile\":\"startup\",\"requested_frames\":0,\"frames\":0"), "{json}");
+        let r = check(&dir, 1);
+        assert!(!r.ok(), "one frame must reach the broken input");
+        assert_eq!((r.phase, r.frames), (Phase::Frames, 1), "{:?}", r.errors);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

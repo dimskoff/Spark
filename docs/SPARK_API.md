@@ -1219,11 +1219,18 @@ spark check path/to/game [--frames N] [--json] [--types]
 Prints `file:line: message` per error and exits with code 1 (0 = ok). `--json` prints one line:
 
 ```json
-{"ok":false,"errors":[{"file":"src/player.luau","line":12,"message":"attempt to index nil with 'x'"}],"frames":4,"objects":17,"files":5,"notes":[]}
+{"ok":false,"errors":[{"file":"src/player.luau","line":12,"message":"attempt to index nil with 'x'"}],"profile":"frames","requested_frames":60,"frames":4,"objects":17,"files":5,"notes":[]}
 ```
 
+`profile` says how far the check got: `static` (a static check failed, the game never started), `startup`
+(`start()` ran but no frame ran) or `frames` (at least one frame ran). `requested_frames` is the number asked
+for and `frames` the number that ran. A zero-frame check (`--frames 0`) proves startup only: `update`,
+`fixed_update`, `render`, timers and input-driven code are not exercised, and the report says
+`profile: "startup"` with a note.
+
 `--types` also runs luau-lsp (if it is on PATH) with `docs/spark.d.luau` and reports its type errors the same way:
-unknown globals, misspelled fields, wrong argument types. Without luau-lsp it only adds a note (`notes`) and changes nothing.
+unknown globals, misspelled fields, wrong argument types. Without luau-lsp it is an error: nothing was
+type-checked, so a green check never hides a missing analyzer.
 
 `line` is `null` when the error has no location (e.g. a `game.toml` mistake). Input is empty during the check:
 code behind `input.pressed(...)` only runs in a real session (`spark . --headless` with a script that drives it, or a window).

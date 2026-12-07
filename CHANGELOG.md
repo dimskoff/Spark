@@ -15,6 +15,8 @@ read the entries below for your old version and the new one, fix the code, then 
   manually after checking its checksum. The checksum does not authenticate the publisher.
 
 ### Correctness
+- `spark check` and `spark inspect` report the validation profile and both requested and executed frames.
+  `--frames 0` is a startup-only check and says so instead of looking like a completed run.
 - Package recovery can run on its own (`spark install --recover`), even when the source is offline. Builds refuse
   unfinished package transactions or declared packages that do not match `spark.lock`. New projects preserve exact
   package and lock bytes in Git checkouts.
