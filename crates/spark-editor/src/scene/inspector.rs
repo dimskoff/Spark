@@ -690,6 +690,11 @@ impl InspectorPanel {
 
     fn environment(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         ui.strong(t("inspector.environment"));
+        if !doc.edits_environment() {
+            // A prefab file has no `[environment]`: sun / ambient / fog edits would be shown and silently discarded.
+            ui.label(RichText::new(t("inspector.prefab_environment")).color(theme::TEXT_DIM).small());
+            return;
+        }
         ui.label(RichText::new(t("inspector.environment_hint")).color(theme::TEXT_DIM).small());
         ui.separator();
         let value = Environment::of(&doc.world.scene).to_value();

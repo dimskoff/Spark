@@ -76,6 +76,10 @@ pub enum Action {
     TogglePause,
     Step,
     Reload,
+    /// Play the scene in the in-editor Viewport (saves the dirty scene first).
+    TogglePlay,
+    /// Rebuild the in-editor Viewport from the files on disk after saving the dirty scene.
+    ReloadViewport,
     Check,
     Build,
     ShowTab(Tab),
@@ -91,6 +95,10 @@ pub enum Action {
     SceneCreate(NewNode),
     SceneDelete,
     SceneDuplicate,
+    /// Ask for the prefab path, then create it from this node.
+    MakePrefab(engine::NodeId),
+    /// Create the prefab file at this game path from the node (the path was chosen).
+    CreatePrefab(engine::NodeId, String),
     /// Close the scene document without asking (after the unsaved dialog).
     ForceOpenScene(PathBuf),
     /// Save the open scene, then open another one; a failed save keeps it.
@@ -165,6 +173,12 @@ enum Dialog {
     /// Opening another scene while the open one has unsaved changes.
     SwitchScene {
         path: PathBuf,
+    },
+    /// Choosing the file a node is saved as.
+    MakePrefab {
+        node: engine::NodeId,
+        path: String,
+        error: Option<String>,
     },
     /// The open scene changed on disk while it had unsaved edits.
     SceneConflict,
@@ -642,46 +656,33 @@ impl Workspace {
     }
 
     fn shortcuts(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let none = Modifiers::NONE;
         let ctrl = Modifiers::COMMAND;
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        let table = [
-            (KeyboardShortcut::new(ctrl_shift, Key::S), Action::SaveAll),
-            (KeyboardShortcut::new(ctrl, Key::S), Action::SaveActive),
-            (KeyboardShortcut::new(ctrl, Key::W), Action::CloseActive),
-            (KeyboardShortcut::new(Modifiers::SHIFT, Key::F5), Action::Stop),
-            (KeyboardShortcut::new(ctrl, Key::F5), Action::Restart),
-            (KeyboardShortcut::new(none, Key::F5), Action::Run),
-            (KeyboardShortcut::new(none, Key::F6), Action::TogglePause),
-            (KeyboardShortcut::new(none, Key::F7), Action::Step),
-            (KeyboardShortcut::new(ctrl, Key::R), Action::Reload),
-            (KeyboardShortcut::new(none, Key::F8), Action::Check),
-            (KeyboardShortcut::new(ctrl, Key::Comma), Action::Settings),
-        ];
-        // A dialog is open, or the game in the viewport has the keyboard (F5 is its key then).
-        if self.dialog.is_some() || self.viewport.wants_keyboard() {
-            return;
-        }
-        // While a scene panel has the focus, save / undo / redo belong to the scene document. A text field that is
-        // being edited (a name in the inspector) keeps its own undo.
+        // A dialog is open, or the game in the viewport has the keyboard (F5 is its key then). While a text field is
+        // being edited, editor-wide keys still work; only undoing the scene would steal the field's own undo.
+        let dialog = self.dialog.is_some();
+        let game = self.viewport.wants_keyboard();
         let typing = ui.ctx().egui_wants_keyboard_input();
         if self.scene.is_some() && !self.scene_view.wants_keyboard() {
             let scene_keys = [
-                (KeyboardShortcut::new(ctrl_shift, Key::Z), Action::SceneRedo, !typing),
-                (KeyboardShortcut::new(ctrl, Key::Z), Action::SceneUndo, !typing),
-                (KeyboardShortcut::new(ctrl, Key::Y), Action::SceneRedo, !typing),
+                (KeyboardShortcut::new(ctrl_shift, Key::Z), Action::SceneRedo),
+                (KeyboardShortcut::new(ctrl, Key::Z), Action::SceneUndo),
+                (KeyboardShortcut::new(ctrl, Key::Y), Action::SceneRedo),
             ];
+            let on = shortcut_fires(ShortcutScope::Scene, dialog, game, typing);
             ui.input_mut(|i| {
-                for (shortcut, action, on) in scene_keys {
+                for (shortcut, action) in scene_keys {
                     if on && i.consume_shortcut(&shortcut) {
                         actions.push(action);
                     }
                 }
             });
         }
+        let table = global_shortcuts();
+        let on = shortcut_fires(ShortcutScope::Global, dialog, game, typing);
         ui.input_mut(|i| {
             for (shortcut, action) in table {
-                if i.consume_shortcut(&shortcut) {
+                if on && i.consume_shortcut(&shortcut) {
                     actions.push(action);
                 }
             }
@@ -759,12 +760,12 @@ impl Workspace {
                 let undo = self
                     .scene
                     .as_ref()
-                    .and_then(|d| d.history().undo_label())
+                    .and_then(|d| d.undo_label())
                     .map_or(t("scene.undo").to_string(), |l| format!("{}: {l}", t("scene.undo")));
                 let redo = self
                     .scene
                     .as_ref()
-                    .and_then(|d| d.history().redo_label())
+                    .and_then(|d| d.redo_label())
                     .map_or(t("scene.redo").to_string(), |l| format!("{}: {l}", t("scene.redo")));
                 if item(ui, &undo, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)), can_undo) {
                     actions.push(Action::SceneUndo);
@@ -789,21 +790,26 @@ impl Workspace {
                 }
             });
             ui.menu_button(t("menu.game"), |ui| {
-                if item(ui, &format!("{} {}", icon::RUN, t("game.run")), "F5", !running) {
+                let viewport_idle = self.viewport.is_edit();
+                if item(ui, &format!("{} {}", icon::RUN, t("game.run")), "F5", viewport_idle) {
+                    actions.push(Action::TogglePlay);
+                }
+                if item(ui, &format!("{} {}", icon::RUN, t("game.run_devtools")), "", !running) {
                     actions.push(Action::Run);
                 }
-                if item(ui, &format!("{} {}", icon::STOP, t("game.stop")), "Shift+F5", running) {
+                if item(ui, &format!("{} {}", icon::STOP, t("game.stop")), "Shift+F5", running || !viewport_idle) {
                     actions.push(Action::Stop);
                 }
                 if item(ui, &format!("{} {}", icon::RELOAD, t("game.restart")), &sc_restart, running) {
                     actions.push(Action::Restart);
                 }
                 ui.separator();
-                let pause = if state == GameState::Paused { t("game.resume") } else { t("game.pause") };
-                if item(ui, pause, "F6", live) {
+                let paused = state == GameState::Paused || self.viewport.is_paused();
+                let pause = if paused { t("game.resume") } else { t("game.pause") };
+                if item(ui, pause, "F6", live || !viewport_idle) {
                     actions.push(Action::TogglePause);
                 }
-                if item(ui, t("game.step"), "F7", live) {
+                if item(ui, t("game.step"), "F7", live || !viewport_idle) {
                     actions.push(Action::Step);
                 }
                 if item(ui, t("game.reload"), &sc_reload, live) {
@@ -860,25 +866,32 @@ impl Workspace {
         let state = self.game.state();
         let running = state != GameState::Stopped;
         let live = self.game.is_connected();
+        let viewport_active = !self.viewport.is_edit();
+        let playing = running || viewport_active;
         ui.horizontal(|ui| {
             ui.label(RichText::new(&self.project.title).strong().color(egui::Color32::WHITE));
             ui.separator();
-            if running {
+            if playing {
                 if ui.button(format!("{} {}", icon::STOP, t("game.stop"))).on_hover_text("Shift+F5").clicked() {
                     actions.push(Action::Stop);
                 }
-                if ui.button(icon::RELOAD).on_hover_text(t("game.restart")).clicked() {
+                if running && ui.button(icon::RELOAD).on_hover_text(t("game.restart")).clicked() {
                     actions.push(Action::Restart);
                 }
             } else if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run")))).on_hover_text("F5").clicked() {
-                actions.push(Action::Run);
+                actions.push(Action::TogglePlay);
             }
-            let pause = if state == GameState::Paused { icon::RUN } else { icon::PAUSE };
-            let pause_hint = if state == GameState::Paused { t("game.resume") } else { t("game.pause") };
-            if ui.add_enabled(live, egui::Button::new(pause)).on_hover_text(format!("{pause_hint} (F6)")).clicked() {
+            let paused = state == GameState::Paused || self.viewport.is_paused();
+            let pause = if paused { icon::RUN } else { icon::PAUSE };
+            let pause_hint = if paused { t("game.resume") } else { t("game.pause") };
+            if ui.add_enabled(live || viewport_active, egui::Button::new(pause)).on_hover_text(format!("{pause_hint} (F6)")).clicked() {
                 actions.push(Action::TogglePause);
             }
-            if ui.add_enabled(live, egui::Button::new(icon::STEP)).on_hover_text(format!("{} (F7)", t("game.step"))).clicked() {
+            if ui
+                .add_enabled(live || viewport_active, egui::Button::new(icon::STEP))
+                .on_hover_text(format!("{} (F7)", t("game.step")))
+                .clicked()
+            {
                 actions.push(Action::Step);
             }
             ui.separator();
@@ -1037,6 +1050,7 @@ impl Workspace {
                     }
                 }
                 SceneEvent::OpenFile(path) => actions.push(Action::OpenFile(path)),
+                SceneEvent::MakePrefab(id) => actions.push(Action::MakePrefab(id)),
             }
         }
         // The active document was closed by its tab button.
@@ -1272,6 +1286,31 @@ impl Workspace {
                     }
                     close |= cancel;
                 }
+                Dialog::MakePrefab { node, path, error } => {
+                    ui.heading(t("dialog.make_prefab"));
+                    ui.label(RichText::new(t("dialog.make_prefab_body")).small().color(theme::TEXT_DIM));
+                    ui.add_space(6.0);
+                    let r = ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY));
+                    if focus {
+                        r.request_focus();
+                    }
+                    if let Some(e) = error {
+                        ui.colored_label(theme::ERROR, e.as_str());
+                    }
+                    ui.add_space(8.0);
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let (ok, cancel) = buttons(ui, t("dialog.create"));
+                    if ok || enter {
+                        match prefab_game_path(&self.project.root, path) {
+                            Ok(game_path) => {
+                                actions.push(Action::CreatePrefab(node.clone(), game_path));
+                                close = true;
+                            }
+                            Err(e) => *error = Some(e),
+                        }
+                    }
+                    close |= cancel;
+                }
                 Dialog::SwitchScene { path } => {
                     ui.heading(t("dialog.unsaved_title"));
                     ui.label(tf("dialog.unsaved_body", &[("name", &scene_name)]));
@@ -1430,9 +1469,50 @@ impl Workspace {
             Action::Reveal(path) => crate::os::reveal(&path),
             Action::OpenExternal(path) => crate::os::open_path(&path),
             Action::Run | Action::Restart => self.run_game(settings, toasts),
-            Action::Stop => self.game.stop(),
-            Action::TogglePause => self.game.toggle_pause(),
-            Action::Step => self.game.step(),
+            Action::TogglePlay => {
+                if self.viewport.is_edit() {
+                    if !self.prepare_play(settings, toasts) {
+                        return None;
+                    }
+                    // One Play at a time: the in-editor game replaces a devtools run.
+                    if self.game.is_running() {
+                        self.game.stop();
+                    }
+                    self.viewport.play();
+                    self.show_tab(Tab::Viewport);
+                } else {
+                    self.viewport.stop();
+                }
+            }
+            Action::ReloadViewport => {
+                if !self.prepare_play(settings, toasts) {
+                    return None;
+                }
+                self.viewport.reload();
+                self.show_tab(Tab::Viewport);
+            }
+            // Play, pause and step follow the game the user is watching: the panel while it plays, the process otherwise.
+            Action::Stop => {
+                if self.viewport.is_edit() {
+                    self.game.stop();
+                } else {
+                    self.viewport.stop();
+                }
+            }
+            Action::TogglePause => {
+                if self.viewport.is_edit() {
+                    self.game.toggle_pause();
+                } else {
+                    self.viewport.toggle_pause();
+                }
+            }
+            Action::Step => {
+                if self.viewport.is_edit() {
+                    self.game.step();
+                } else {
+                    self.viewport.step();
+                }
+            }
             Action::Reload => {
                 if settings.save_before_run && !self.save_all(toasts) {
                     return None;
@@ -1487,6 +1567,24 @@ impl Workspace {
             Action::SceneDuplicate => {
                 if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::duplicate_selected) {
                     toasts.error(e);
+                }
+            }
+            Action::MakePrefab(id) => {
+                let Some(doc) = &self.scene else {
+                    toasts.info(t("scene.none_open"));
+                    return None;
+                };
+                let path = doc.suggest_prefab_path(&id);
+                self.open_dialog(Dialog::MakePrefab { node: id, path, error: None });
+            }
+            Action::CreatePrefab(id, path) => {
+                let Some(doc) = &mut self.scene else {
+                    toasts.info(t("scene.none_open"));
+                    return None;
+                };
+                match doc.make_prefab(&id, &path) {
+                    Ok(()) => toasts.success(tf("hierarchy.prefab_made", &[("path", &path)])),
+                    Err(e) => toasts.error(e),
                 }
             }
             Action::ForceOpenScene(path) => match SceneDocument::open(&self.project.root, &path) {
@@ -1703,6 +1801,15 @@ impl Workspace {
         found
     }
 
+    /// Saves what the in-editor Play builds from disk: the scene always (its edits would otherwise be missing), the
+    /// code files too when "save before run" is on. `false` keeps the game from starting.
+    fn prepare_play(&mut self, settings: &Settings, toasts: &mut Toasts) -> bool {
+        if self.scene.as_ref().is_some_and(SceneDocument::is_dirty) && !self.save_scene(toasts) {
+            return false;
+        }
+        !settings.save_before_run || self.save_all(toasts)
+    }
+
     fn run_game(&mut self, settings: &Settings, toasts: &mut Toasts) {
         let Some(spark) = self.spark(settings, toasts) else { return };
         if settings.save_before_run && !self.save_all(toasts) {
@@ -1771,6 +1878,43 @@ struct Viewer<'a> {
 enum ActionKind {
     Undo,
     Other,
+}
+
+/// Who may take a shortcut key this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortcutScope {
+    /// Works from any panel, also while a text field is edited (save, play, stop).
+    Global,
+    /// Belongs to the scene document and leaves the key to a text field that has focus (its undo).
+    Scene,
+}
+
+/// Whether a shortcut may take its key. A dialog or the playing game owns the keyboard; only scene keys give way to a
+/// text field being edited.
+fn shortcut_fires(scope: ShortcutScope, dialog_open: bool, game_has_keyboard: bool, typing: bool) -> bool {
+    !dialog_open && !game_has_keyboard && (scope == ShortcutScope::Global || !typing)
+}
+
+/// The editor-wide keys, drawn from the central table so closing or docking a panel cannot disable them.
+fn global_shortcuts() -> Vec<(KeyboardShortcut, Action)> {
+    let none = Modifiers::NONE;
+    let ctrl = Modifiers::COMMAND;
+    let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    vec![
+        (KeyboardShortcut::new(ctrl_shift, Key::S), Action::SaveAll),
+        (KeyboardShortcut::new(ctrl, Key::S), Action::SaveActive),
+        (KeyboardShortcut::new(ctrl, Key::W), Action::CloseActive),
+        (KeyboardShortcut::new(Modifiers::SHIFT, Key::F5), Action::Stop),
+        (KeyboardShortcut::new(ctrl, Key::F5), Action::Restart),
+        (KeyboardShortcut::new(none, Key::F5), Action::TogglePlay),
+        (KeyboardShortcut::new(ctrl, Key::P), Action::TogglePlay),
+        (KeyboardShortcut::new(none, Key::F6), Action::TogglePause),
+        (KeyboardShortcut::new(ctrl_shift, Key::P), Action::TogglePause),
+        (KeyboardShortcut::new(none, Key::F7), Action::Step),
+        (KeyboardShortcut::new(ctrl, Key::R), Action::Reload),
+        (KeyboardShortcut::new(none, Key::F8), Action::Check),
+        (KeyboardShortcut::new(ctrl, Key::Comma), Action::Settings),
+    ]
 }
 
 /// The entries of the "Create" menus: locale key and what it makes.
@@ -1874,7 +2018,7 @@ impl TabViewer for Viewer<'_> {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.game.debug_ui(ui, self.actions));
             }
             Tab::Scene => self.game.scene_ui(ui),
-            Tab::Viewport => self.viewport.ui(ui),
+            Tab::Viewport => self.viewport.ui(ui, &mut *self.actions),
             Tab::Hierarchy => match self.scene.as_mut() {
                 Some(doc) => self.hierarchy.ui(ui, doc, self.failed_nodes, &mut self.scene_events),
                 None => no_scene(ui, self.root, self.actions),
@@ -1949,7 +2093,7 @@ fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.label(RichText::new(t("start.body")).color(theme::TEXT_DIM));
         ui.add_space(16.0);
         if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run")))).clicked() {
-            actions.push(Action::Run);
+            actions.push(Action::TogglePlay);
         }
         ui.add_space(20.0);
         egui::Grid::new("start-shortcuts").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
@@ -1989,6 +2133,35 @@ fn valid_file_name(name: &str) -> bool {
         && !(cfg!(windows) && name.ends_with(['.', ' ']))
         && !engine::file_tx::is_guard_name(name)
         && !name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
+}
+
+/// A typed prefab path -> the game path written into the scene. Only a relative `.prefab` path inside the project is
+/// accepted; the file must not exist yet.
+fn prefab_game_path(root: &Path, typed: &str) -> Result<String, String> {
+    let path = typed.trim().replace('\\', "/");
+    let mut parts = path.split('/');
+    let file = parts.next_back().unwrap_or_default();
+    let ok_folder = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && !engine::file_tx::is_guard_name(part)
+            && !part.chars().any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
+    };
+    if !path.ends_with(".prefab")
+        || file == ".prefab"
+        || file.ends_with(['.', ' '])
+        || !file.chars().all(|c| !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control())
+    {
+        return Err(t("dialog.prefab_name").into());
+    }
+    if !parts.all(ok_folder) || engine::file_tx::is_guard_name(file) {
+        return Err(t("dialog.bad_name").into());
+    }
+    if root.join(&path).exists() {
+        return Err(tf("dialog.exists", &[("name", &path)]));
+    }
+    Ok(path)
 }
 
 fn create_entry(target: &Path, name: &str, file: bool) -> Result<(), String> {
@@ -2504,5 +2677,74 @@ mod tests {
         ] {
             assert!(dock.find_tab(&tab).is_some(), "{tab:?}");
         }
+    }
+
+    #[test]
+    fn the_play_keys_are_editor_wide_and_scene_undo_yields_to_text() {
+        let keys = global_shortcuts();
+        let action_for = |modifiers, key| keys.iter().find(|(s, _)| s.modifiers == modifiers && s.logical_key == key).map(|(_, a)| a);
+        assert!(matches!(action_for(Modifiers::NONE, Key::F5), Some(a) if matches!(a, Action::TogglePlay)));
+        assert!(matches!(action_for(Modifiers::COMMAND, Key::P), Some(a) if matches!(a, Action::TogglePlay)));
+        assert!(matches!(action_for(Modifiers::COMMAND | Modifiers::SHIFT, Key::P), Some(a) if matches!(a, Action::TogglePause)));
+        assert!(matches!(action_for(Modifiers::NONE, Key::F7), Some(a) if matches!(a, Action::Step)));
+        // A text field keeps its own undo, but editor-wide keys still work.
+        assert!(!shortcut_fires(ShortcutScope::Scene, false, false, true));
+        assert!(shortcut_fires(ShortcutScope::Global, false, false, true));
+        assert!(!shortcut_fires(ShortcutScope::Global, true, false, false), "a dialog owns the keyboard");
+        assert!(!shortcut_fires(ShortcutScope::Global, false, true, false), "the running game owns the keyboard");
+    }
+
+    #[test]
+    fn viewport_play_saves_the_dirty_scene_before_building() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("prepare-play");
+        ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
+        assert!(ws.scene.as_ref().unwrap().is_dirty());
+        assert!(ws.prepare_play(&settings, &mut toasts));
+        assert!(!ws.scene.as_ref().unwrap().is_dirty());
+        assert!(std::fs::read_to_string(root.join("scenes/main.scene")).unwrap().contains("Cube"));
+
+        // A scene that cannot be written stops the play instead of building the old file.
+        ws.scene.as_mut().unwrap().create(&NewNode::sphere(), None, engine::Vec3::ZERO).unwrap();
+        block(&root.join("scenes/main.scene"));
+        assert!(!ws.prepare_play(&settings, &mut toasts));
+        assert!(ws.scene.as_ref().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prefab_paths_must_stay_inside_the_project() {
+        let root = std::env::temp_dir().join(format!("spark-prefab-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(prefab_game_path(&root, "prefabs/door.prefab").unwrap(), "prefabs/door.prefab");
+        assert_eq!(prefab_game_path(&root, "prefabs\\door.prefab").unwrap(), "prefabs/door.prefab");
+        for bad in ["", "door.scene", "/door.prefab", "../door.prefab", "prefabs/../door.prefab", "prefabs/", ".prefab", "a//b.prefab"] {
+            assert!(prefab_game_path(&root, bad).is_err(), "{bad}");
+        }
+        let exists = root.join("prefabs/door.prefab");
+        std::fs::create_dir_all(exists.parent().unwrap()).unwrap();
+        std::fs::write(&exists, "").unwrap();
+        assert!(prefab_game_path(&root, "prefabs/door.prefab").is_err(), "an existing file is never replaced");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn make_prefab_asks_for_a_path_and_creates_an_undoable_file() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("make-prefab-flow");
+        let cube = ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
+        ws.handle(Action::MakePrefab(cube.clone()), &mut settings, &mut toasts);
+        let Some(Dialog::MakePrefab { node, path, .. }) = &ws.dialog else { panic!("the path is asked for") };
+        assert_eq!(node, &cube);
+        let path = path.clone();
+        assert!(path.ends_with(".prefab") && !root.join(&path).exists(), "{path}");
+        ws.handle(Action::CreatePrefab(cube.clone(), path.clone()), &mut settings, &mut toasts);
+        assert!(root.join(&path).is_file());
+        assert!(ws.scene.as_ref().unwrap().is_dirty());
+        // The step owns the file: undo deletes it, redo writes it back.
+        ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
+        assert!(!root.join(&path).exists());
+        ws.handle(Action::SceneRedo, &mut settings, &mut toasts);
+        assert!(root.join(&path).is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

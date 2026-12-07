@@ -21,6 +21,8 @@ use crate::i18n::{t, tf};
 use crate::process::{JobKind, Level, LogLine, editor_line};
 use crate::theme::{self, icon};
 
+use super::Action;
+
 /// The view the engine draws into (same as a window surface: sRGB).
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const EDIT_DT: f32 = 1.0 / 60.0;
@@ -210,6 +212,16 @@ impl Viewport {
         self.mode == Mode::Play && self.focused
     }
 
+    /// The frozen preview: nothing is running in the panel.
+    pub fn is_edit(&self) -> bool {
+        self.mode == Mode::Edit
+    }
+
+    /// Playing, held on the current frame.
+    pub fn is_paused(&self) -> bool {
+        self.mode == Mode::Pause
+    }
+
     pub fn take_events(&mut self) -> Vec<ViewportEvent> {
         std::mem::take(&mut self.events)
     }
@@ -251,8 +263,9 @@ impl Viewport {
         self.mode = Mode::Edit;
     }
 
-    pub fn toggle_play(&mut self) {
-        if self.mode == Mode::Edit { self.play() } else { self.stop() }
+    /// Rebuilds from the files on disk: the frozen preview in Edit mode, a fresh Play otherwise.
+    pub fn reload(&mut self) {
+        if self.mode == Mode::Edit { self.build(false) } else { self.play() }
     }
 
     pub fn toggle_pause(&mut self) {
@@ -445,9 +458,9 @@ impl Viewport {
 
     // ------------------------------------------------------------------ ui
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
-        self.toolbar(ui);
+        self.toolbar(ui, actions);
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         if self.gpu.is_none() {
@@ -550,7 +563,7 @@ impl Viewport {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
+    fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             if self.mode == Mode::Edit {
                 if ui
@@ -558,21 +571,21 @@ impl Viewport {
                     .on_hover_text(format!("{} (Ctrl+P)", t("viewport.play_hint")))
                     .clicked()
                 {
-                    self.play();
+                    actions.push(Action::TogglePlay);
                 }
-            } else if ui.button(format!("{} {}", icon::STOP, t("viewport.stop"))).on_hover_text("Ctrl+P").clicked() {
-                self.stop();
+            } else if ui.button(format!("{} {}", icon::STOP, t("viewport.stop"))).on_hover_text("Shift+F5").clicked() {
+                actions.push(Action::Stop);
             }
             let playing = self.mode != Mode::Edit;
             let (pause, hint) = if self.mode == Mode::Pause { (icon::RUN, t("game.resume")) } else { (icon::PAUSE, t("game.pause")) };
             if ui.add_enabled(playing, egui::Button::new(pause)).on_hover_text(format!("{hint} (Ctrl+Shift+P)")).clicked() {
-                self.toggle_pause();
+                actions.push(Action::TogglePause);
             }
             if ui.add_enabled(playing, egui::Button::new(icon::STEP)).on_hover_text(t("game.step_hint")).clicked() {
-                self.step();
+                actions.push(Action::Step);
             }
             if ui.button(icon::RELOAD).on_hover_text(t("viewport.reload_hint")).clicked() {
-                if self.mode == Mode::Edit { self.build(false) } else { self.play() }
+                actions.push(Action::ReloadViewport);
             }
             ui.separator();
             if ui.button("🎥").on_hover_text(t("viewport.camera_reset")).clicked()
@@ -600,17 +613,6 @@ impl Viewport {
                 ui.add(egui::Label::new(RichText::new(format!("{} {label}", icon::DOT)).color(color)).truncate());
             });
         });
-        // Play / pause from anywhere in the editor (Unity keys).
-        let (play, pause) = ui.input_mut(|i| {
-            let pause = i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::P));
-            (i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::P)), pause)
-        });
-        if play {
-            self.toggle_play();
-        }
-        if pause {
-            self.toggle_pause();
-        }
     }
 
     fn overlay(&self, ui: &mut egui::Ui, rect: Rect, focused: bool) {

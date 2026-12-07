@@ -49,6 +49,17 @@ read the entries below for your old version and the new one, fix the code, then 
 - `THIRD_PARTY_LICENSES.md` ships the Luau runtime license (it is linked into the binary through `luau0-src`) and no
   longer contains the unfilled `{yyyy}` appendix of the Apache text; `cargo test -p licenses` fails if it goes stale.
 
+### Editor
+- **One Play path.** The menu, the toolbar and `F5`/`Ctrl+P` all go through the same entry point, which saves (or
+  explicitly snapshots) the open scene before the game starts. The viewport path no longer runs a stale scene.
+- **Editor-wide shortcuts.** `Ctrl+P` (pause), `Ctrl+Shift+P` (step), `F5`/`F6`/`F7` and the save keys are handled
+  once at the top level, so they work whatever has focus; a scene undo (`Ctrl+Z`) still yields to a text field, and a
+  modal dialog or the running game still owns the keyboard.
+- **A prefab keeps its environment.** Making a prefab no longer resets an `Environment` component to the defaults;
+  only a scene may edit the environment. A round-trip test (scene -> prefab -> instance) compares it exactly.
+- **`make_prefab` is one undoable step** that owns the file it writes; undo restores the scene exactly and removes the
+  file it created, and the prefab path must stay inside the project folder.
+
 ### Rendering
 - GPU skinning keeps one palette per **drawn instance**, not one per mesh: two animated instances of the same mesh no
   longer overwrite each other's pose. The renderer packs every pose of a frame into one palette buffer, uploads it

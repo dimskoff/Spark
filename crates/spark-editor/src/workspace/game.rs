@@ -434,7 +434,7 @@ impl GameSession {
                 if ui.button(format!("{} {}", icon::STOP, t("game.stop"))).clicked() {
                     actions.push(Action::Stop);
                 }
-            } else if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run")))).clicked() {
+            } else if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run_devtools")))).clicked() {
                 actions.push(Action::Run);
             }
             let live = self.link.is_some();

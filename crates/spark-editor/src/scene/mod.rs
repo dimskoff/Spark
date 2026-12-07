@@ -31,6 +31,8 @@ pub enum SceneEvent {
     Focus(NodeId),
     /// Open a project file in the editor (a script of a node, a prefab).
     OpenFile(PathBuf),
+    /// Ask the workspace for a path, then save this node as a prefab.
+    MakePrefab(NodeId),
 }
 
 /// Drag-and-drop payload: a project file dragged from the explorer (absolute path). Panels accept it with

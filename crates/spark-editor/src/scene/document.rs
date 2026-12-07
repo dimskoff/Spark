@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use engine::doc::{Environment, FileKind, FileNode, PrefabInstance, SceneFile, capture, instantiate};
 use engine::file_tx::{self, Revision};
 use engine::{
-    CameraNode, Color, Command, History, Light, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, ObjectId, Quat, SceneDoc, Vec3, World,
+    Applied, CameraNode, Color, Command, History, Light, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, ObjectId, Quat, SceneDoc, Vec3,
+    World,
 };
 use spark_reflect::Value;
 use spark_scene::{FsLoader, PrefabSource, ReloadReport, collapse, expand_named, load_scene, reload_prefabs_with, to_string};
@@ -133,6 +134,26 @@ pub enum DiskChange {
     Conflict,
 }
 
+/// The history step of a prefab made from a node: it owns the prefab file as well as the world state.
+///
+/// Nothing in [`Command`] can describe "a file was written and the world now treats this node as an instance", so the
+/// step records a no-op command and keeps the two worlds around it. Undo deletes the file and rebuilds the state
+/// before the instance existed; redo writes the same bytes and rebuilds the state after it. Node ids survive the
+/// rebuild, which is what history entries address.
+#[derive(Clone, Debug)]
+struct PrefabStep {
+    label: String,
+    /// Absolute path of the prefab file.
+    path: PathBuf,
+    /// The bytes written by "make prefab" (redo writes exactly these again).
+    text: String,
+    before: SceneFile,
+    after: SceneFile,
+    root: NodeId,
+    instance: PrefabInstance,
+}
+
+
 /// An open `.scene` / `.prefab`.
 pub struct SceneDocument {
     path: PathBuf,
@@ -159,6 +180,10 @@ pub struct SceneDocument {
     instances: HashMap<NodeId, PrefabInstance>,
     /// Prefab versions used to build the current world, retained until reload.
     prefab_loader: FsLoader,
+    /// File-owning "make prefab" steps by the [`History::state_id`] after the step.
+    prefab_steps: HashMap<u64, PrefabStep>,
+    /// The state a file-owning step starts from -> the state it produces, so redo can find it before the history moves.
+    prefab_pre: HashMap<u64, u64>,
     revision: u64,
     /// What the last load or save reported (prefab changes a file cannot hold, renamed ids).
     pub warnings: Vec<String>,
@@ -192,6 +217,8 @@ impl SceneDocument {
             selection: Vec::new(),
             instances: HashMap::new(),
             prefab_loader: FsLoader::new(root, true),
+            prefab_steps: HashMap::new(),
+            prefab_pre: HashMap::new(),
             revision: 0,
             warnings: Vec::new(),
             applied: Vec::new(),
@@ -311,6 +338,12 @@ impl SceneDocument {
     #[allow(dead_code)] // document API (tests, upcoming panels)
     pub fn kind(&self) -> FileKind {
         self.kind
+    }
+
+    /// Whether this document owns the scene environment (`[environment]`). A prefab has none: the environment belongs
+    /// to the scene that places it, so sun / ambient / fog edits on a prefab cannot be represented in its file.
+    pub fn edits_environment(&self) -> bool {
+        self.kind == FileKind::Scene
     }
 
     /// The file's path inside the game folder, with forward slashes (`levels/arena.scene`).
@@ -497,7 +530,13 @@ impl SceneDocument {
     }
 
     fn run(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
+        let state = self.history.state_id();
         let applied = self.history.apply(&mut self.world, cmd.clone()).map_err(|e| e.to_string())?;
+        // Recording a command clears the redo stack: a prefab step that was undone and is now unreachable forgets its
+        // file state too (its file was already deleted by the undo).
+        if let Some(post) = self.prefab_pre.remove(&state) {
+            self.prefab_steps.remove(&post);
+        }
         self.applied.push(applied.resolved.clone().unwrap_or(cmd));
         self.after_change();
         Ok(applied.changed)
@@ -530,10 +569,32 @@ impl SceneDocument {
         self.history.can_redo()
     }
 
+    /// Label of the step undo would revert (also for a file-owning prefab step, whose command has no useful label).
+    pub fn undo_label(&self) -> Option<String> {
+        self.prefab_steps
+            .get(&self.history.state_id())
+            .map(|s| s.label.clone())
+            .or_else(|| self.history.undo_label().map(str::to_string))
+    }
+
+    /// Label of the step redo would re-apply.
+    pub fn redo_label(&self) -> Option<String> {
+        self.prefab_pre
+            .get(&self.history.state_id())
+            .and_then(|post| self.prefab_steps.get(post))
+            .map(|s| s.label.clone())
+            .or_else(|| self.history.redo_label().map(str::to_string))
+    }
+
     /// Reverts the last step. `Ok(Some(label))` names what was undone; `Ok(None)` = nothing to undo.
     pub fn undo(&mut self) -> Result<Option<String>, String> {
         let Some(step) = self.history.undo_steps().last() else { return Ok(None) };
-        let (label, inverse) = (step.label.clone(), step.inverse.clone());
+        let prefab = self.prefab_steps.get(&self.history.state_id()).cloned();
+        let label = prefab.as_ref().map_or_else(|| step.label.clone(), |s| s.label.clone());
+        let inverse = step.inverse.clone();
+        if let Some(step) = &prefab {
+            self.undo_prefab(step)?;
+        }
         self.history.undo(&mut self.world).map_err(|e| e.to_string())?;
         self.applied.push(inverse);
         self.after_change();
@@ -542,7 +603,13 @@ impl SceneDocument {
 
     pub fn redo(&mut self) -> Result<Option<String>, String> {
         let Some(step) = self.history.redo_steps().last() else { return Ok(None) };
-        let (label, forward) = (step.label.clone(), step.forward.clone());
+        let prefab =
+            self.prefab_pre.get(&self.history.state_id()).and_then(|post| self.prefab_steps.get(post)).cloned();
+        let label = prefab.as_ref().map_or_else(|| step.label.clone(), |s| s.label.clone());
+        let forward = step.forward.clone();
+        if let Some(step) = &prefab {
+            self.redo_prefab(step)?;
+        }
         self.history.redo(&mut self.world).map_err(|e| e.to_string())?;
         self.applied.push(forward);
         self.after_change();
@@ -750,6 +817,17 @@ impl SceneDocument {
     }
 
     /// The name for messages: the node's name, or its id when it has none.
+    /// A free game path for a prefab made from `id`: `prefabs/<name>.prefab`, numbered when that exists.
+    pub fn suggest_prefab_path(&self, id: &NodeId) -> String {
+        let name = self.display_name(id);
+        let stem: String =
+            name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c.to_ascii_lowercase() } else { '_' }).collect();
+        (1..)
+            .map(|n| if n == 1 { format!("prefabs/{stem}.prefab") } else { format!("prefabs/{stem}_{n}.prefab") })
+            .find(|p| !self.root.join(p).exists())
+            .unwrap_or_default()
+    }
+
     pub fn display_name(&self, id: &NodeId) -> String {
         let name = self.name(id);
         if name.is_empty() { id.to_string() } else { name }
@@ -953,6 +1031,9 @@ impl SceneDocument {
 
     /// Sets a property of the scene environment (`sun.intensity`, `ambient`, `fog`, ...).
     pub fn set_environment(&mut self, path: &str, value: Value, continuous: bool) -> Result<(), String> {
+        if !self.edits_environment() {
+            return Err("a prefab has no [environment]: sun, ambient, fog and sky belong to a scene".into());
+        }
         let cmd = Command::SetProperty { node: NodeId::environment(), path: path.to_string(), value };
         if continuous { self.apply_continuous(cmd) } else { self.apply(cmd) }.map(|_| ())
     }
@@ -1000,8 +1081,65 @@ impl SceneDocument {
         })
     }
 
+    /// A world rebuilt from a snapshot of this document (see [`capture`]). Node ids are kept; object handles change.
+    fn world_from(&self, snapshot: &SceneFile) -> Result<World, String> {
+        let mut world = World::new();
+        world.assets.root = self.root.clone();
+        world.assets.confine = true;
+        world.randomize_node_ids();
+        instantiate(snapshot, &mut world).map_err(|e| e.to_string())?;
+        Ok(world)
+    }
+
+    /// Undo half of a file-owning prefab step: delete the file, then put the world back before the instance existed.
+    /// The file is put back if the rebuild fails, so a failed undo changes nothing.
+    fn undo_prefab(&mut self, step: &PrefabStep) -> Result<(), String> {
+        match std::fs::remove_file(&step.path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot delete '{}': {e}", step.path.display())),
+        }
+        let world = match self.world_from(&step.before) {
+            Ok(world) => world,
+            Err(e) => {
+                let _ = engine::file_tx::save(&step.path, None, step.text.as_bytes());
+                return Err(format!("cannot undo the prefab: {e}"));
+            }
+        };
+        self.world = world;
+        self.instances.remove(&step.root);
+        if let Ok(rel) = step.path.strip_prefix(&self.root) {
+            self.prefab_loader.invalidate(&rel.to_string_lossy());
+        }
+        Ok(())
+    }
+
+    /// Redo half of a file-owning prefab step: write the same bytes again, then rebuild the world with the instance.
+    /// The file is removed again if the rebuild fails.
+    fn redo_prefab(&mut self, step: &PrefabStep) -> Result<(), String> {
+        if step.path.exists() {
+            return Err(format!("'{}' exists again; delete or rename it before redoing", step.path.display()));
+        }
+        engine::file_tx::save(&step.path, None, step.text.as_bytes())
+            .map_err(|e| format!("cannot recreate '{}': {e}", step.path.display()))?;
+        let world = match self.world_from(&step.after) {
+            Ok(world) => world,
+            Err(e) => {
+                let _ = std::fs::remove_file(&step.path);
+                return Err(format!("cannot redo the prefab: {e}"));
+            }
+        };
+        self.world = world;
+        self.instances.insert(step.root.clone(), step.instance.clone());
+        if let Ok(rel) = step.path.strip_prefix(&self.root) {
+            self.prefab_loader.invalidate(&rel.to_string_lossy());
+            let _ = self.prefab_loader.prefab(&rel.to_string_lossy());
+        }
+        Ok(())
+    }
+
     /// Writes the node and its children as the prefab file `prefab` (game path, `prefabs/door.prefab`; it must not exist)
-    /// and makes the node an instance of it. The scene itself is saved as usual.
+    /// and makes the node an instance of it, as one undo step that owns the file. The scene itself is saved as usual.
     pub fn make_prefab(&mut self, id: &NodeId, prefab: &str) -> Result<(), String> {
         if self.kind == FileKind::Prefab {
             return Err("a prefab cannot contain other prefabs yet (prefab format v1)".into());
@@ -1028,15 +1166,34 @@ impl SceneDocument {
         file.kind = FileKind::Prefab;
         file.environment = Environment::default();
         let text = to_string(&file).map_err(|e| e.to_string())?;
+        // What undo returns to: the scene before the node became an instance (and before its file existed).
+        let before = capture(&mut self.world);
         file_tx::save(&path, None, text.as_bytes()).map_err(|e| e.to_string())?;
-        self.prefab_loader.prefab(prefab)?;
+        if let Err(e) = self.prefab_loader.prefab(prefab) {
+            // The step was not recorded: the file it just made must not stay behind.
+            let _ = std::fs::remove_file(&path);
+            return Err(e.to_string());
+        }
         let members = ids.iter().map(|i| (i.clone(), i.clone())).collect();
         let inst = PrefabInstance { path: prefab.to_string(), members, replaced_components: HashMap::new() };
         self.world.register_prefab_instance(id.clone(), inst.clone());
-        self.instances.insert(id.clone(), inst);
-        // No command describes it (the world did not change, the file does): the scene counts as unsaved.
-        self.saved_state = u64::MAX;
-        self.revision += 1;
+        self.instances.insert(id.clone(), inst.clone());
+        let after = capture(&mut self.world);
+        let label = format!("Make prefab '{prefab}'");
+        let pre = self.history.state_id();
+        // Recording clears the redo stack: a prefab step made from this state earlier could never be redone again.
+        if let Some(post) = self.prefab_pre.remove(&pre) {
+            self.prefab_steps.remove(&post);
+        }
+        let applied =
+            Applied { inverse: Command::Batch(Vec::new()), changed: Vec::new(), resolved: None };
+        self.history.seal();
+        self.history.record(Command::Batch(Vec::new()), applied);
+        self.history.seal();
+        let post = self.history.state_id();
+        self.prefab_pre.insert(pre, post);
+        self.prefab_steps.insert(post, PrefabStep { label, path, text, before, after, root: id.clone(), instance: inst });
+        self.after_change();
         Ok(())
     }
 
@@ -1904,6 +2061,62 @@ mod tests {
         doc.save().unwrap();
         let again = SceneDocument::open(&root, &path).unwrap();
         assert_eq!((again.node_count(), again.name(&again.roots()[0])), (1, "door".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_a_scene_edits_the_environment() {
+        let root = temp("prefab-environment");
+        let mut prefab = SceneDocument::new_scene(&root, &root.join("door.prefab"));
+        let before = prefab.world.scene.sun.intensity;
+        assert!(!prefab.edits_environment(), "a prefab file has no [environment]");
+        assert!(prefab.set_environment("sun.intensity", Value::Float(f64::from(before) + 1.0), false).is_err());
+        assert_eq!(prefab.world.scene.sun.intensity, before, "the rejected edit changed nothing");
+
+        let path = root.join("a.scene");
+        let mut scene = SceneDocument::new_scene(&root, &path);
+        assert!(scene.edits_environment());
+        scene.set_environment("sun.intensity", Value::Float(2.0), false).unwrap();
+        assert_eq!(scene.world.scene.sun.intensity, 2.0);
+        scene.save().unwrap();
+        assert_eq!(SceneDocument::open(&root, &path).unwrap().world.scene.sun.intensity, 2.0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn making_a_prefab_is_one_undoable_step_that_owns_its_file() {
+        let root = temp("prefab-step");
+        let path = root.join("a.scene");
+        let mut doc = SceneDocument::new_scene(&root, &path);
+        let cube = doc.create(&NewNode::cube(), None, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        doc.create(&NewNode::PointLight, Some(&cube), Vec3::Y).unwrap();
+        doc.save().unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let steps = doc.history().undo_steps().len();
+
+        doc.make_prefab(&cube, "prefabs/lamp.prefab").unwrap();
+        let prefab = root.join("prefabs/lamp.prefab");
+        let prefab_text = std::fs::read_to_string(&prefab).unwrap();
+        let placed = doc.file_text().unwrap().0;
+        assert_eq!(doc.history().undo_steps().len(), steps + 1, "make prefab is a history step");
+        assert_eq!(doc.undo_label().as_deref(), Some("Make prefab 'prefabs/lamp.prefab'"));
+        assert!(doc.is_dirty(), "the scene now places the prefab and must be saved");
+        assert_eq!(doc.prefab_role(&cube), Some(PrefabRole::Root("prefabs/lamp.prefab".into())));
+
+        // Undo removes the file and rebuilds the scene exactly as it was before the instance existed.
+        assert_eq!(doc.undo().unwrap().as_deref(), Some("Make prefab 'prefabs/lamp.prefab'"));
+        assert!(!prefab.exists(), "the step owns the file: undo deletes it");
+        assert_eq!(doc.prefab_role(&cube), None);
+        assert_eq!(doc.file_text().unwrap().0, saved, "the world is back to the saved scene");
+        assert!(!doc.is_dirty(), "back at the scene that is on disk, without the file it added");
+        assert_eq!(doc.redo_label().as_deref(), Some("Make prefab 'prefabs/lamp.prefab'"));
+
+        // Redo writes the same bytes and rebuilds the state after the instance.
+        doc.redo().unwrap();
+        assert_eq!(std::fs::read_to_string(&prefab).unwrap(), prefab_text, "redo writes exactly what was written");
+        assert_eq!(doc.prefab_role(&cube), Some(PrefabRole::Root("prefabs/lamp.prefab".into())));
+        assert_eq!(doc.file_text().unwrap().0, placed, "the world after redo is the state the step recorded");
+        assert!(doc.is_dirty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
