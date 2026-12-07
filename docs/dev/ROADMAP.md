@@ -158,16 +158,16 @@ These start only when the workstream they build on is complete, and each one mus
 
 Numbers are budgets, not claims. A release candidate must publish measured values.
 
-| Metric | Target |
-|---|---|
-| Frame time, 1080p reference scene | p50 under 8 ms, p99 under 16 ms on the reference GPU |
-| Draw calls, 5k static objects | Under 100 with automatic batching |
-| Visible lights | 256 clustered lights at 60 fps in the reference scene |
-| Headless check of a small game | Under 2 s from a warm build |
-| Edit-to-frame latency | Under 500 ms for a scene value change |
-| Agent first-attempt success | Above 70% on the 20-task benchmark |
-| Deterministic replay | Identical state and screenshot hashes across runs |
-| Error actionability | 100% of public errors have a code, cause and fix |
+| Metric | Target | Measured at 1.0.0 |
+|---|---|---|
+| Frame time, 1080p reference scene | p50 under 8 ms, p99 under 16 ms on the reference GPU | 3.65 ms p50 / 4.62 ms p95, 5000 cubes at 1920x1080 (GTX 1660 SUPER, Vulkan) |
+| Draw calls, 5k static objects | Under 100 with automatic batching | **1** (instanced storage buffer; audit baseline 79) |
+| Visible lights | 256 clustered lights at 60 fps in the reference scene | 300 lights in, 256 kept: p50 2.59 ms, GPU p50 2.26 ms, 0/108 frames over 60 Hz |
+| Headless check of a small game | Under 2 s from a warm build | not yet measured separately (checks in the gate run in seconds) |
+| Edit-to-frame latency | Under 500 ms for a scene value change | not yet measured (needs the editor on a live host) |
+| Agent first-attempt success | Above 70% on the 20-task benchmark | 50% on the first 4-task playtest, 100% final; doc fixes in flight (`audit/1.0/playtest.md`) |
+| Deterministic replay | Identical state and screenshot hashes across runs | not yet measured (replay format is W2-REPLAY/Q4) |
+| Error actionability | 100% of public errors have a code, cause and fix | partial: `spark diagnose` errors carry `SPK-` codes; the registry (Q2) is open |
 
 ## Sequencing
 
