@@ -55,6 +55,11 @@ impl Renderer {
         let granted_limits = device.limits();
         let gpu_profile = GpuProfile::of(ai.backend, &granted_limits);
         limits::log_limits(gpu_profile, &granted_limits);
+        // The scene pass binds two storage buffers (instance records at group 1, lights at group 0 binding 6).
+        // A device that grants fewer would fail pipeline validation on the first frame; refuse it here, loudly.
+        if let Err(e) = check_storage(&granted_limits) {
+            panic!("{e}");
+        }
         let device_lost = lost.unwrap_or_else(|| watch_device(&device));
 
         // HDR scene (values above 1 survive until tonemapping / bloom) where the GPU can render,
@@ -137,8 +142,10 @@ impl Renderer {
                     },
                     count: None,
                 },
+                light_entry(vf),
             ],
         );
+        // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`.
         let object_layout = bind_group_layout(
             &device,
             "spark objects",
@@ -146,9 +153,9 @@ impl Renderer {
                 binding: 0,
                 visibility: vf,
                 ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: NonZeroU64::new(object_size * MAX_INSTANCES as u64),
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
                 count: None,
             }],
@@ -186,6 +193,7 @@ impl Renderer {
         );
 
         let frame_buffer = uniform_buffer(&device, "spark frame", frame_size);
+        let lights_buffer = light_buffer(&device);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("spark shadow sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -208,6 +216,7 @@ impl Renderer {
             &device,
             &frame_layout,
             &frame_buffer,
+            &lights_buffer,
             &shadow_dummy.view,
             &shadow_sampler,
             &sky_dummy.view,
@@ -224,8 +233,8 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(spark_core::shader::skybox_source().into()),
         });
 
-        // Per-object uniforms, read in 64-object windows (dynamic offsets) by instanced draws.
-        let object_align = device.limits().min_uniform_buffer_offset_alignment as u64;
+        // Per-object instance records, indexed by `first_instance` in a storage buffer (packed at their own size).
+        let object_align = object_size;
         let object_capacity = 64 * 1024;
         let (object_buffer, object_bind_group) = object_buffer(&device, &object_layout, object_capacity);
 
@@ -263,9 +272,11 @@ impl Renderer {
             })
         };
         // Light cubes: every face's view-projection lives in one buffer, picked with a dynamic offset.
+        // Dynamic-offset alignment of the uniform view buffers, independent of the instance record size.
+        let view_align = device.limits().min_uniform_buffer_offset_alignment as u64;
         let light_shadow_layout =
             bind_group_layout(&device, "spark light shadow", &[uniform_entry(0, true, 64, wgpu::ShaderStages::VERTEX)]);
-        let light_shadow_stride = object_align.max(64);
+        let light_shadow_stride = view_align.max(64);
         let light_shadow_buffer = uniform_buffer(&device, "spark light shadow views", light_shadow_stride * SHADOW_FACES as u64);
         let light_shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("spark light shadow"),
@@ -442,10 +453,12 @@ impl Renderer {
             width: width.max(1),
             height: height.max(1),
             frame_buffer,
+            lights_buffer,
             frame_bind_group,
             object_layout,
             object_buffer,
             object_bind_group,
+            object_storage: granted_limits.max_storage_buffers_per_shader_stage >= 2,
             object_capacity,
             object_align,
             frame_layout,
@@ -619,7 +632,26 @@ pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, w
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()
     };
-    pollster::block_on(adapter.request_device(&desc)).map_err(|e| format!("cannot open GPU device: {e}"))
+    let (device, queue) = pollster::block_on(adapter.request_device(&desc)).map_err(|e| format!("cannot open GPU device: {e}"))?;
+    // Check the limits the device actually granted, not the ones that were requested.
+    check_storage(&device.limits())?;
+    Ok((device, queue))
+}
+
+/// Spark's scene pass binds two storage buffers per shader stage: the instance records of every drawn object
+/// (group 1) and this frame's lights (group 0, binding 6). A device that cannot grant both would fail pipeline
+/// validation on the first frame, so the device is refused with the numbers instead of drawing nothing.
+pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
+    let buffers = limits.max_storage_buffers_per_shader_stage;
+    let binding = limits.max_storage_buffer_binding_size;
+    if buffers >= 2 && binding >= LIGHTS_BUFFER_SIZE.max(size_of::<ObjectUniform>() as u64) {
+        return Ok(());
+    }
+    Err(format!(
+        "this GPU cannot run Spark: it grants {buffers} storage buffer(s) per shader stage and a {binding}-byte \
+         storage binding; Spark needs 2 and at least {} bytes (scene instance records and the light list)",
+        LIGHTS_BUFFER_SIZE.max(size_of::<ObjectUniform>() as u64),
+    ))
 }
 
 /// Backends chosen by a `WGPU_BACKEND` value: `None` (unset or blank) means "all backends";
@@ -641,6 +673,7 @@ pub(crate) fn with_backend_env(mut desc: wgpu::InstanceDescriptor) -> wgpu::Inst
 #[cfg(test)]
 mod backend_tests {
     use super::*;
+    use crate::uniforms::LIGHTS_BUFFER_SIZE;
     use std::ffi::OsStr;
 
     #[test]
@@ -661,5 +694,22 @@ mod backend_tests {
     fn unknown_names_select_nothing() {
         // same as wgpu's own behavior: the error then surfaces as "no compatible GPU"
         assert!(backends_from_value(Some(OsStr::new("bogus"))).is_empty());
+    }
+
+    /// Group 1 (instances) and binding 6 (lights) are both storage buffers: a device that cannot grant that fails
+    /// here with a message instead of failing pipeline validation on its first frame.
+    #[test]
+    fn storage_requirement_needs_two_buffers_and_the_light_list() {
+        let mut limits = wgpu::Limits::downlevel_webgl2_defaults();
+        limits.max_storage_buffers_per_shader_stage = 1;
+        limits.max_storage_buffer_binding_size = LIGHTS_BUFFER_SIZE;
+        assert!(check_storage(&limits).is_err(), "one storage buffer is not enough");
+
+        limits.max_storage_buffers_per_shader_stage = 2;
+        limits.max_storage_buffer_binding_size = 64;
+        assert!(check_storage(&limits).is_err(), "the light list needs more than one element");
+
+        limits.max_storage_buffer_binding_size = LIGHTS_BUFFER_SIZE;
+        assert!(check_storage(&limits).is_ok());
     }
 }

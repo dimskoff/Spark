@@ -9,14 +9,18 @@ struct Object {
     emissive: vec4<f32>, // rgb, linear; a = alpha below which pixels are cut out
 };
 
-// Per-object data of every drawn object (instanced draws). `object` = the one being drawn.
-@group(1) @binding(0) var<uniform> spark_objects: array<Object, 64>;
+// Per-object instance data of every drawn object (instanced draws). `object` = the one being drawn.
+// A storage array indexed by `instance_index` (the record index of the draw's first instance plus i).
+@group(1) @binding(0) var<storage, read> spark_objects: array<Object>;
 var<private> object: Object;
 // Sun shadow map (see `sun_shadow`).
 @group(0) @binding(1) var spark_shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var spark_shadow_sampler: sampler_comparison;
 // Shadow cubes of point / spot lights with `shadows = true`, six layers per light (see `light_shadow`).
 @group(0) @binding(5) var spark_light_shadow_map: texture_depth_2d_array;
+// Visible point / spot lights of this frame (a storage buffer): the first `frame.light_count.x` entries are valid,
+// closest first. Kept out of the frame uniform so moving one light does not re-upload the whole block.
+@group(0) @binding(6) var<storage, read> lights: array<Light>;
 @group(2) @binding(0) var base_texture: texture_2d<f32>;
 @group(2) @binding(1) var base_sampler: sampler;
 // Material normal map (a flat 1x1 map when the material has none). See `surface_normal`.
@@ -102,11 +106,11 @@ fn sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     return mix(sum / 9.0, 1.0, fade);
 }
 
-// How much of light `i` (an index into frame.lights) reaches a point: 1 = lit, 0 = in shadow.
+// How much of light `i` (an index into `lights`) reaches a point: 1 = lit, 0 = in shadow.
 // Lights without a shadow map (light.shadows = false, or beyond graphics.light_shadows) always return 1.
 // Safe in non-uniform control flow (inside the light loop).
 fn light_shadow(i: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
-    let li = frame.lights[i];
+    let li = lights[i];
     if (frame.light_shadow.x < 0.5 || li.params.y < 0.5) {
         return 1.0;
     }
@@ -155,7 +159,7 @@ fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
         light = light + frame.sun_color.rgb * sun * sun_shadow(world_pos, n);
     }
     for (var i = 0u; i < frame.light_count.x; i = i + 1u) {
-        let li = frame.lights[i];
+        let li = lights[i];
         let to_light = li.position.xyz - world_pos;
         let dist = length(to_light);
         let range = li.position.w;
@@ -263,7 +267,7 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         rgb = rgb + pbr_direct(n, v, sun_l, frame.sun_color.rgb * sun_shadow(world_pos, n), base, m, r);
     }
     for (var i = 0u; i < frame.light_count.x; i = i + 1u) {
-        let li = frame.lights[i];
+        let li = lights[i];
         let to_light = li.position.xyz - world_pos;
         let dist = length(to_light);
         let range = li.position.w;

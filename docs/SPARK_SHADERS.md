@@ -1,6 +1,6 @@
 # Spark Engine - shaders
 
-Out of the box you get one plain lit shader (sun + ambient + up to 64 point / spot lights (8 of them can cast shadows) + fog) and a set of built-in
+Out of the box you get one plain lit shader (sun + ambient + up to 256 point / spot lights (8 of them can cast shadows) + fog) and a set of built-in
 post effects that are off by default (`graphics.bloom`, `graphics.tonemap`, ... - see SPARK_API.md). Everything else -
 toon, PS1, pixel art, VHS, outlines, CRT - is a small WGSL file in your game.
 
@@ -53,7 +53,7 @@ frame.screen        // scene width, scene height, output width, output height (p
 frame.time          // seconds, dt, real seconds (ignores time.scale), frame number
 frame.sun_dir.xyz, frame.sun_color.rgb, frame.ambient.rgb   // linear
 frame.fog_color.rgb, frame.fog                              // fog: near, far, enabled
-frame.light_count.x, frame.lights[i]                        // x = used entries (the array has 64); Light { position(xyz, w=range), color(rgb, w=1 spot), direction(xyz, w=cos outer), params(x=cos inner, y=shadow cube + 1, 0 = none) }
+lights[i], frame.light_count.x                             // x = used entries (the storage buffer holds 256); Light { position(xyz, w=range), color(rgb, w=1 spot), direction(xyz, w=cos outer), params(x=cos inner, y=shadow cube + 1, 0 = none) }
 frame.shadow_view_proj, frame.shadow                        // sun shadow map: world -> shadow clip; enabled, 1/size, normal offset, distance
 frame.shadow_cascades[i], frame.shadow_splits, frame.shadow_offsets, frame.shadow_count.x   // cascades of it (use sun_shadow())
 frame.light_shadow_view_proj[cube * 6 + face], frame.light_shadow  // light shadow cubes (faces +X -X +Y -Y +Z -Z); enabled, 1/size
@@ -102,7 +102,7 @@ lighting(world_pos, normal) -> vec3<f32>   // ambient + sun (with shadows) + lig
 surface_normal(world_pos, normal, uv) -> vec3<f32>  // normal with the material normal map applied (normalized)
 pbr_lighting(world_pos, normal, base_rgb, metallic, roughness) -> vec3<f32>  // PBR version of base * lighting()
 sun_shadow(world_pos, normal) -> f32       // 1 = lit, 0 = in the sun's shadow (PCF); 1 when shadows are off
-light_shadow(i, world_pos, normal) -> f32  // the same for frame.lights[i]; 1 when that light has no shadow cube
+light_shadow(i, world_pos, normal) -> f32  // the same for lights[i]; 1 when that light has no shadow cube
 apply_fog(rgb, world_pos) -> vec3<f32>
 sky_color(dir, blur) -> vec3<f32>          // sky in a world direction (blur 0 = sharp .. 1 = blurriest mip); black without a sky
 ambient_light(normal) -> vec3<f32>         // indirect light: the sky with sky lighting on, else frame.ambient

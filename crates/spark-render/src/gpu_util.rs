@@ -4,7 +4,6 @@ use std::num::NonZeroU64;
 
 use spark_core::Mat4;
 
-use crate::consts::*;
 use crate::uniforms::*;
 pub(crate) fn bind_group_layout(device: &wgpu::Device, label: &str, entries: &[wgpu::BindGroupLayoutEntry]) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
@@ -50,18 +49,17 @@ pub(crate) fn uniform_buffer(device: &wgpu::Device, label: &str, size: u64) -> w
 }
 
 pub(crate) fn object_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, capacity: usize) -> (wgpu::Buffer, wgpu::BindGroup) {
-    let buffer = uniform_buffer(device, "spark objects", capacity as u64);
+    // Storage records picked by `first_instance`; the whole buffer is one binding (no dynamic uniform window).
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spark objects"),
+        size: capacity as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spark objects"),
         layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: &buffer,
-                offset: 0,
-                size: NonZeroU64::new((MAX_INSTANCES * size_of::<ObjectUniform>()) as u64),
-            }),
-        }],
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
     });
     (buffer, bind_group)
 }
@@ -71,6 +69,7 @@ pub(crate) fn frame_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     buffer: &wgpu::Buffer,
+    lights: &wgpu::Buffer,
     shadow: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
     sky: &wgpu::TextureView,
@@ -87,6 +86,7 @@ pub(crate) fn frame_bind_group(
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(sky) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(sky_sampler) },
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(light_shadow) },
+            wgpu::BindGroupEntry { binding: LIGHT_BINDING, resource: lights.as_entire_binding() },
         ],
     })
 }

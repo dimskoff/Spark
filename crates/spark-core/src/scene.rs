@@ -427,7 +427,10 @@ impl Default for Light {
 }
 
 impl Light {
-    pub const MAX_VISIBLE: usize = 64;
+    /// Upper limit of point / spot lights one frame sends to the shader. This is the size of the per-frame light
+    /// storage buffer (16 KiB at 64 bytes per light); a frame with more visible lights keeps the closest and
+    /// reports the rest as dropped (see `FrameStats::lights_dropped`).
+    pub const MAX_VISIBLE: usize = 256;
     /// Upper limit of `RenderSettings::light_shadows`.
     pub const MAX_SHADOWED: usize = 8;
 

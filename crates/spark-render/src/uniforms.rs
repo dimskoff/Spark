@@ -1,4 +1,7 @@
-//! CPU mirrors of the uniform blocks declared in the WGSL shaders (layout must match).
+//! CPU mirrors of the blocks declared in the WGSL shaders (layout must match).
+//!
+//! The frame block is a uniform buffer; the per-light array is a storage buffer (group 0, binding 6), so a frame
+//! with 256 lights no longer needs 16 KiB of uniform space or a full uniform re-upload when one light moves.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -19,8 +22,8 @@ pub(crate) struct FrameUniform {
     pub(crate) ambient: [f32; 4],
     pub(crate) fog_color: [f32; 4],
     pub(crate) fog: [f32; 4],
+    /// x = number of entries in the `lights` storage buffer (group 0, binding 6).
     pub(crate) light_count: [u32; 4],
-    pub(crate) lights: [LightUniform; MAX_LIGHTS],
     pub(crate) shadow_view_proj: [[f32; 4]; 4],
     /// enabled, 1 / map size, normal offset, shadow distance
     pub(crate) shadow: [f32; 4],
@@ -43,6 +46,10 @@ pub(crate) struct FrameUniform {
 pub(crate) const MAX_CASCADES: usize = 4;
 
 pub(crate) const MAX_LIGHTS: usize = spark_core::Light::MAX_VISIBLE;
+/// Group-0 binding of the per-frame light storage buffer (`array<Light>` in `common.wgsl`).
+pub(crate) const LIGHT_BINDING: u32 = 6;
+/// Byte size of the light storage buffer: one 64-byte `Light` per visible slot.
+pub(crate) const LIGHTS_BUFFER_SIZE: u64 = (MAX_LIGHTS * std::mem::size_of::<LightUniform>()) as u64;
 /// Point / spot lights with a shadow cube: six faces each, layers of one depth texture array.
 pub(crate) const MAX_SHADOWED: usize = spark_core::Light::MAX_SHADOWED;
 /// Must match the array length of `light_shadow_view_proj` in `common.wgsl`.
@@ -61,6 +68,32 @@ pub(crate) struct LightUniform {
     pub(crate) direction: [f32; 4],
     /// x = cos(inner half angle), y = shadow slot + 1 (0 = none).
     pub(crate) params: [f32; 4],
+}
+
+/// Layout entry of the light storage buffer (group 0, binding [`LIGHT_BINDING`]).
+///
+/// The shader declares `array<Light>` with no length, so the buffer only has to hold one element.
+pub(crate) fn light_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: LIGHT_BINDING,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<LightUniform>() as u64),
+        },
+        count: None,
+    }
+}
+
+/// The light storage buffer, [`LIGHTS_BUFFER_SIZE`] bytes. Upload the kept lights once per frame.
+pub(crate) fn light_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spark lights"),
+        size: LIGHTS_BUFFER_SIZE,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// Matches `struct Object` in spark-core/src/shaders/surface.wgsl.
@@ -85,4 +118,21 @@ pub(crate) struct ObjectUniform {
 pub(crate) struct PassUniform {
     pub(crate) input_size: [f32; 4],
     pub(crate) output_size: [f32; 4],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_block_and_lights_fit_their_bindings() {
+        // RD-04: the frame block must stay small enough to leave room in the 16 KiB uniform binding (clusters,
+        // decals, a second object page). Moving the light array out took it from 8,096 to 4,000 bytes.
+        assert!(std::mem::size_of::<FrameUniform>() <= 4096);
+        // The lights are a storage buffer with a runtime-sized array: one 64-byte element, no padding.
+        assert_eq!(std::mem::size_of::<LightUniform>(), 64);
+        assert_eq!(MAX_LIGHTS, 256);
+        assert_eq!(LIGHTS_BUFFER_SIZE, 16 * 1024);
+        assert_eq!(LIGHT_BINDING, 6);
+    }
 }

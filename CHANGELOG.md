@@ -74,6 +74,16 @@ read the entries below for your old version and the new one, fix the code, then 
   file it created, and the prefab path must stay inside the project folder.
 
 ### Rendering
+- Objects draw from a per-frame **instance storage buffer**: one indexed draw per `(mesh, material, skin)` batch
+  instead of one per 64-object uniform window. 5,000 identical objects are 1 draw call and 1.04 MB of records
+  (previously 79 draws). The buffer grows geometrically, and a batch split at the binding limit never drops an
+  object. A GPU that cannot grant two storage buffers is refused at device creation with a message that names the
+  requirement, instead of shipping pipelines that fail validation.
+- Point / spot lights moved out of the frame uniform into a read-only storage buffer (`@group(0) @binding(6)`,
+  `array<Light>`). Read `lights[i]` instead of `frame.lights[i]` in a custom surface shader; `frame.light_count.x`
+  is unchanged. **Breaking for a hand-written surface shader that used the old name.** The visible-light budget rises
+  from 64 to 256 (`Light::MAX_VISIBLE`; 8 may still cast shadows), and `FrameStats::lights_dropped` reports the
+  visible lights the budget left out (culled lights are not counted).
 - GPU skinning keeps one palette per **drawn instance**, not one per mesh: two animated instances of the same mesh no
   longer overwrite each other's pose. The renderer packs every pose of a frame into one palette buffer, uploads it
   once when anything moved, dispatches one compute pass for the frame, and shadow passes read the same deformed

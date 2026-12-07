@@ -76,8 +76,8 @@ impl Renderer {
         let mut mats = std::mem::take(&mut self.world_matrices);
         let mut vis = std::mem::take(&mut self.world_visible);
         scene.compute_world_transforms(world.time.alpha(), &mut mats, &mut vis);
-        let (mut lights, light_count, shadow_requests) = collect_lights(scene, &mats, &vis, &planes);
-
+        let SelectedLights { mut lights, dropped: lights_dropped, shadows: shadow_requests } = collect_lights(scene, &mats, &vis, &planes);
+        let light_count = lights.len();
         // Shadow cubes of point / spot lights (light.shadows = true), the closest `light_shadows` of them.
         let light_max = (rs.light_shadows as usize).min(MAX_SHADOWED);
         let light_size = rs.light_shadow_size.clamp(64, self.device.limits().max_texture_dimension_2d.min(2048));
@@ -139,6 +139,7 @@ impl Renderer {
                 &self.device,
                 &self.frame_layout,
                 &self.frame_buffer,
+                &self.lights_buffer,
                 shadow_view,
                 &self.shadow_sampler,
                 sky_view,
@@ -178,7 +179,6 @@ impl Renderer {
             fog_color,
             fog,
             light_count: [light_count as u32, 0, 0, 0],
-            lights,
             shadow_view_proj: cascades[0].0.to_cols_array_2d(),
             shadow: [flag(shadows), 1.0 / shadow_size as f32, texel_world * 1.5, rs.shadow_distance],
             // With the shift of this frame: the difference to `view_proj` is the motion alone.
@@ -202,6 +202,11 @@ impl Renderer {
             shadow_count: [cascades.len() as u32, 0, 0, 0],
         };
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        // The light list is its own storage buffer (group 0, binding 6): upload it once, after the shadow slots
+        // were written into `params.y`.
+        if !lights.is_empty() {
+            self.queue.write_buffer(&self.lights_buffer, 0, bytemuck::cast_slice(&lights));
+        }
         if !light_render.is_empty() {
             let stride = self.light_shadow_stride as usize;
             let mut views = vec![0u8; stride * SHADOW_FACES];
@@ -222,7 +227,7 @@ impl Renderer {
         // Candidates: everything visible in the camera or casting into the shadow map.
         let mut cands = std::mem::take(&mut self.candidates);
         cands.clear();
-        let mut stats = FrameStats { internal_size: internal, ..Default::default() };
+        let mut stats = FrameStats { internal_size: internal, lights_dropped: lights_dropped as u32, ..Default::default() };
         let fallback = self.asset_shader(rs.shader, ShaderKind::Surface).unwrap_or(ShaderRef::Default);
         for (id, obj) in scene.iter() {
             if obj.mesh.is_none() {
@@ -279,6 +284,7 @@ impl Renderer {
             .then_some(id);
             cands.push(Candidate {
                 id,
+                batch: 0,
                 uniform: ObjectUniform {
                     model: model.to_cols_array_2d(),
                     normal_matrix: normal_matrix(&model).to_cols_array_2d(),
@@ -331,23 +337,21 @@ impl Renderer {
             }
         }
 
-        // Order: opaque grouped by state (instanced), then transparent back to front.
+        // Order: opaque grouped by batch (instanced), then transparent back to front.
         let mut order = std::mem::take(&mut self.order);
         order.clear();
+        // One id per distinct draw identity: the opaque order sorts on it instead of on every material binding.
+        let mut ids: HashMap<BatchKey, u32> = HashMap::new();
+        for c in cands.iter_mut() {
+            let next = ids.len() as u32;
+            c.batch = *ids.entry(c.key()).or_insert(next);
+        }
         order.extend((0..cands.len() as u32).filter(|&i| cands[i as usize].in_view));
         let transparent = |c: &Candidate| c.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0;
         order.sort_by(|&a, &b| {
             let (a, b) = (&cands[a as usize], &cands[b as usize]);
             match (transparent(a), transparent(b)) {
-                (false, false) => (a.variant, a.shader, a.texture, a.normal_map, a.orm_map, a.emissive_map, a.mesh).cmp(&(
-                    b.variant,
-                    b.shader,
-                    b.texture,
-                    b.normal_map,
-                    b.orm_map,
-                    b.emissive_map,
-                    b.mesh,
-                )),
+                (false, false) => a.batch.cmp(&b.batch),
                 (true, true) => b.depth.total_cmp(&a.depth),
                 (ta, tb) => ta.cmp(&tb),
             }
@@ -389,11 +393,14 @@ impl Renderer {
         light_owner.clear();
         light_faces.clear();
         let align = self.object_align as usize;
+        let capacity = self.draw_capacity();
         let mut owner = 0;
         let mut cascade_batches = std::mem::take(&mut self.cascade_batches);
         cascade_batches.clear();
         cascade_batches.resize(cascades.len(), (0, 0));
         let mut sun_owner = 0;
+        // Instance records written so far: the record index (`first_instance`) of the next batch.
+        let mut records = 0u32;
         for (slot, &ci) in order.iter().enumerate() {
             let c = &cands[ci as usize];
             let shadow_part = slot >= scene_count;
@@ -415,62 +422,36 @@ impl Renderer {
             } else {
                 &mut batches
             };
-            let same = list.last().is_some_and(|b: &Batch3| {
-                // The first caster of a cascade starts a batch of its own.
-                !(sun_part && cascade_batches[sun_owner].1 == 0)
-                    && (b.count as usize) < MAX_INSTANCES
-                    && b.mesh == c.mesh
-                    // Each skinned instance draws its own deformed vertices, so it is never instanced.
-                    && b.skin == c.skin
-                    && (!light_part || light_owner.last() == Some(&owner))
-                    && (shadow_part
-                        || (b.shader == c.shader
-                            && b.variant == c.variant
-                            && b.texture == c.texture
-                            && b.normal_map == c.normal_map
-                            && b.orm_map == c.orm_map
-                            && b.emissive_map == c.emissive_map))
-            });
+            // The first caster of a cascade or of a light starts a batch of its own; the depth pass needs no material.
+            let break_run = (sun_part && cascade_batches[sun_owner].1 == 0) || (light_part && light_owner.last() != Some(&owner));
+            let key = if shadow_part { BatchKey::shadow(c.mesh, c.skin) } else { c.key() };
+            let offset = scratch.len().div_ceil(align) * align;
             let faces = if light_part { cube_face_mask(c.center - light_render[owner].1, c.radius) } else { 0 };
-            if same {
-                list.last_mut().expect("batch").count += 1; // checked is_some() above
-                if light_part {
-                    *light_faces.last_mut().expect("light batch") |= faces;
-                }
-            } else {
+            if push_instance(list, key, offset as u32, records, capacity, break_run) {
+                scratch.resize(offset, 0);
                 if light_part {
                     light_owner.push(owner);
                     light_faces.push(faces);
                 }
-                scratch.resize(scratch.len().div_ceil(align) * align, 0);
-                list.push(Batch3 {
-                    shader: c.shader,
-                    variant: c.variant,
-                    mesh: c.mesh,
-                    skin: c.skin,
-                    texture: c.texture,
-                    normal_map: c.normal_map,
-                    orm_map: c.orm_map,
-                    emissive_map: c.emissive_map,
-                    offset: scratch.len() as u32,
-                    count: 1,
-                });
                 if sun_part {
                     let n = list.len();
                     let r = &mut cascade_batches[sun_owner];
                     *r = if r.0 == r.1 { (n - 1, n) } else { (r.0, n) };
                 }
+            } else if light_part {
+                *light_faces.last_mut().expect("light batch") |= faces;
             }
+            records += 1;
             scratch.extend_from_slice(bytemuck::bytes_of(&c.uniform));
         }
         stats.draw_calls = batches.len() as u32;
         self.candidates = cands;
         self.order = order;
 
-        // The last batch binds a full 64-object window: keep that much room after it.
-        let needed = scratch.len() + MAX_INSTANCES * size_of::<ObjectUniform>();
-        if needed > self.object_capacity {
-            self.object_capacity = needed.next_power_of_two();
+        // The instance buffer holds exactly this frame's records: the whole buffer is bound, no window behind it.
+        let needed = scratch.len();
+        if let Some(bytes) = grown_capacity(self.object_capacity, needed) {
+            self.object_capacity = bytes;
             let (buffer, bind_group) = object_buffer(&self.device, &self.object_layout, self.object_capacity);
             self.object_buffer = buffer;
             self.object_bind_group = bind_group;
@@ -573,7 +554,7 @@ impl Renderer {
                     pass.set_bind_group(3, &self.shader(b.shader).resources, &[]);
                     last_shader = Some(b.shader);
                 }
-                pass.set_bind_group(1, &self.object_bind_group, &[b.offset]);
+                pass.set_bind_group(1, &self.object_bind_group, self.object_offsets(b));
                 let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
                 let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, nearest);
                 if last_texture != Some(textures) {
@@ -593,7 +574,7 @@ impl Renderer {
                     last_mesh = b.mesh;
                     last_skin = b.skin;
                 }
-                pass.draw_indexed(0..mesh.index_count, 0, 0..b.count);
+                pass.draw_indexed(0..mesh.index_count, 0, self.instance_range(b));
             }
         }
         self.batches = batches;

@@ -21,6 +21,8 @@ pub struct FrameStats {
     pub draw_calls: u32,
     /// Objects skipped because they were outside the camera view.
     pub culled: u32,
+    /// Visible lights left out of the frame's light budget (`Light::MAX_VISIBLE`): 0 = all were sent.
+    pub lights_dropped: u32,
     pub triangles: u64,
     pub internal_size: (u32, u32),
     /// Post passes run (0 = plain upscale).

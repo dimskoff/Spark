@@ -110,6 +110,8 @@ pub(crate) struct ShadowRequest {
 pub(crate) struct Candidate {
     pub(crate) id: spark_core::ObjectId,
     pub(crate) uniform: ObjectUniform,
+    /// The batch ([`BatchKey`]) this object belongs to, assigned once per frame: the opaque order sorts on it.
+    pub(crate) batch: u32,
     pub(crate) shader: ShaderRef,
     pub(crate) variant: u8,
     pub(crate) mesh: usize,
@@ -132,6 +134,28 @@ pub(crate) struct Candidate {
     pub(crate) triangles: u64,
 }
 
+/// Identity of one instanced draw: everything that must match for two objects to share a draw call. The opaque
+/// order sorts on the id assigned to a key, so the comparator does not carry every material binding.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct BatchKey {
+    pub(crate) shader: ShaderRef,
+    pub(crate) variant: u8,
+    pub(crate) mesh: usize,
+    /// The skinned instance whose own deformed vertices the batch draws (each skinned draw is its own batch).
+    pub(crate) skin: Option<spark_core::ObjectId>,
+    pub(crate) texture: Option<usize>,
+    pub(crate) normal_map: Option<usize>,
+    pub(crate) orm_map: Option<usize>,
+    pub(crate) emissive_map: Option<usize>,
+}
+
+impl BatchKey {
+    /// A shadow caster: the depth pass reads no material, so casters of one mesh and skin share a batch.
+    pub(crate) fn shadow(mesh: usize, skin: Option<spark_core::ObjectId>) -> Self {
+        Self { shader: ShaderRef::Default, variant: 0, mesh, skin, texture: None, normal_map: None, orm_map: None, emissive_map: None }
+    }
+}
+
 /// Consecutive objects drawn with one instanced draw call.
 pub(crate) struct Batch3 {
     pub(crate) shader: ShaderRef,
@@ -143,9 +167,102 @@ pub(crate) struct Batch3 {
     pub(crate) normal_map: Option<usize>,
     pub(crate) orm_map: Option<usize>,
     pub(crate) emissive_map: Option<usize>,
-    /// Byte offset of the batch's first object (dynamic uniform offset).
+    /// Byte offset of the batch's first object (dynamic uniform offset; unused with a storage instance buffer).
     pub(crate) offset: u32,
+    /// Instance record index of the batch's first object (`first_instance` with a storage instance buffer).
+    pub(crate) first: u32,
     pub(crate) count: u32,
+}
+
+/// Adds one instance of `key` to `batches`, starting a new batch when the run breaks (`break_run`: a cascade or a
+/// light boundary), when the draw identity changes, or when the batch reached the instance limit of one draw.
+/// Returns `true` when a batch was started; the caller appends the record to the instance buffer itself.
+pub(crate) fn push_instance(
+    batches: &mut Vec<Batch3>,
+    key: BatchKey,
+    offset: u32,
+    first: u32,
+    capacity: u32,
+    break_run: bool,
+) -> bool {
+    if !break_run && batches.last().is_some_and(|b| b.can_extend(key, capacity)) {
+        batches.last_mut().expect("batch").count += 1; // checked is_some() above
+        return false;
+    }
+    batches.push(Batch3::start(key, offset, first));
+    true
+}
+
+/// Instances one storage draw may cover: the binding limit divided by the record size. Never 0, so a pathological
+/// limit still draws one instance at a time instead of stalling.
+pub(crate) fn instance_capacity(max_binding_bytes: u64) -> u32 {
+    (max_binding_bytes / size_of::<ObjectUniform>() as u64).clamp(1, u32::MAX as u64) as u32
+}
+
+/// Capacity (bytes) for an instance buffer that must hold `needed` bytes: the next power of two, so a growing frame
+/// doubles the buffer instead of reallocating it every frame. `None` when the current one is big enough.
+pub(crate) fn grown_capacity(current: usize, needed: usize) -> Option<usize> {
+    if needed > current { Some(needed.next_power_of_two()) } else { None }
+}
+
+impl Candidate {
+    /// The draw this object belongs to (after a shader the GPU rejected has fallen back to the default one).
+    pub(crate) fn key(&self) -> BatchKey {
+        BatchKey {
+            shader: self.shader,
+            variant: self.variant,
+            mesh: self.mesh,
+            skin: self.skin,
+            texture: self.texture,
+            normal_map: self.normal_map,
+            orm_map: self.orm_map,
+            emissive_map: self.emissive_map,
+        }
+    }
+}
+
+impl Batch3 {
+    /// A batch of one object that starts at instance `first`, recording a byte `offset` in the instance buffer.
+    pub(crate) fn start(key: BatchKey, offset: u32, first: u32) -> Self {
+        Self {
+            shader: key.shader,
+            variant: key.variant,
+            mesh: key.mesh,
+            skin: key.skin,
+            texture: key.texture,
+            normal_map: key.normal_map,
+            orm_map: key.orm_map,
+            emissive_map: key.emissive_map,
+            offset,
+            first,
+            count: 1,
+        }
+    }
+
+    /// The identity of this batch's draw.
+    pub(crate) fn key(&self) -> BatchKey {
+        BatchKey {
+            shader: self.shader,
+            variant: self.variant,
+            mesh: self.mesh,
+            skin: self.skin,
+            texture: self.texture,
+            normal_map: self.normal_map,
+            orm_map: self.orm_map,
+            emissive_map: self.emissive_map,
+        }
+    }
+
+    /// Whether one more instance of `key` fits this batch: same draw identity, below one draw's instance limit.
+    pub(crate) fn can_extend(&self, key: BatchKey, capacity: u32) -> bool {
+        self.count < capacity && self.key() == key
+    }
+
+    /// Key of the bind group for this batch's maps; `None` = the plain texture group is enough.
+    pub(crate) fn maps(&self, nearest: bool) -> Option<crate::renderer::MaterialMapsKey> {
+        let any = self.normal_map.is_some() || self.orm_map.is_some() || self.emissive_map.is_some();
+        any.then_some((self.texture, self.normal_map, self.orm_map, self.emissive_map, nearest))
+    }
 }
 
 /// Intermediate image of the post chain.
@@ -198,10 +315,81 @@ pub(crate) enum MapRole {
     Data,
 }
 
-impl Batch3 {
-    /// Key of the bind group for this batch's maps; `None` = the plain texture group is enough.
-    pub(crate) fn maps(&self, nearest: bool) -> Option<crate::renderer::MaterialMapsKey> {
-        let any = self.normal_map.is_some() || self.orm_map.is_some() || self.emissive_map.is_some();
-        any.then_some((self.texture, self.normal_map, self.orm_map, self.emissive_map, nearest))
+#[cfg(test)]
+mod tests {
+    use std::mem::size_of;
+
+    use super::*;
+    use crate::uniforms::ObjectUniform;
+
+    /// An opaque, untextured object of `mesh` whose base map is `texture`.
+    fn key(mesh: usize, texture: Option<usize>) -> BatchKey {
+        BatchKey {
+            shader: ShaderRef::Default,
+            variant: 0,
+            mesh,
+            skin: None,
+            texture,
+            normal_map: None,
+            orm_map: None,
+            emissive_map: None,
+        }
+    }
+
+    /// Builds the instance plan of a frame the way the scene pass does: records in draw order, one batch at a time.
+    fn plan(keys: &[BatchKey], capacity: u32) -> Vec<Batch3> {
+        let mut batches = Vec::new();
+        for (first, &key) in keys.iter().enumerate() {
+            let first = first as u32;
+            push_instance(&mut batches, key, first * size_of::<ObjectUniform>() as u32, first, capacity, false);
+        }
+        batches
+    }
+
+    /// 5000 copies of one mesh are one draw with 5000 instances, not 79 windows of 64.
+    #[test]
+    fn one_mesh_many_objects_batches_once() {
+        let keys = vec![key(3, None); 5000];
+        let batches = plan(&keys, instance_capacity(2 << 30));
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].count, 5000);
+        assert_eq!(batches[0].first, 0);
+        assert_eq!(batches[0].mesh, 3);
+    }
+
+    /// Two materials of the same mesh are two draws, each with its own instance range.
+    #[test]
+    fn different_materials_split_batches() {
+        let (a, b) = (key(3, Some(0)), key(3, Some(1)));
+        let batches = plan(&[a, a, b, b], 1024);
+        assert_eq!(batches.len(), 2);
+        assert_eq!((batches[0].count, batches[1].count), (2, 2));
+        assert_eq!((batches[0].first, batches[1].first), (0, 2));
+    }
+
+    /// A frame that outgrows the instance buffer doubles it (a power of two), it does not reallocate every frame.
+    #[test]
+    fn instance_buffer_grows_geometrically() {
+        assert_eq!(grown_capacity(64 * 1024, 64 * 1024), None);
+        assert_eq!(grown_capacity(64 * 1024, 64 * 1024 + 1), Some(128 * 1024));
+        assert_eq!(grown_capacity(64 * 1024, 200 * 1024), Some(256 * 1024));
+    }
+
+    /// A run longer than one draw can cover is split at the limit: every object is drawn exactly once, back to back.
+    #[test]
+    fn batch_splits_at_binding_limit_without_dropping_objects() {
+        // The storage binding limit turns into a record count, and never into a zero-capacity draw.
+        assert_eq!(instance_capacity(0), 1);
+        assert_eq!(instance_capacity(128 << 20), 645_277);
+        let keys = vec![key(7, None); 1000];
+        let batches = plan(&keys, 7);
+        assert_eq!(batches.len(), 1000usize.div_ceil(7));
+        let mut next = 0;
+        for b in &batches {
+            assert!((1..=7).contains(&b.count), "{} instances in one draw", b.count);
+            assert_eq!(b.first, next, "the batches must cover the records without a gap");
+            next += b.count;
+        }
+        assert_eq!(next, 1000);
     }
 }

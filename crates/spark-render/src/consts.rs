@@ -14,8 +14,10 @@ pub(crate) const CANVAS_ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_at
 pub(crate) const GLYPH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Objects per instanced draw: `array<Object, 64>` uniform window (fits every GPU incl. GL).
-/// Must match the array length in `surface.wgsl` and `shadow.wgsl`.
+/// Records in the uniform group-1 window of the old (pre-storage) instance path: `array<Object, 64>`.
+/// The renderer now requires a storage instance buffer (`init::check_storage`), so this is only the fallback
+/// capacity of `Renderer::draw_capacity` and the size the layout test still pins. It must stay a multiple that
+/// fits the 16 KiB uniform binding: 64 * 208 = 13,312 bytes.
 pub(crate) const MAX_INSTANCES: usize = 64;
 /// Pipeline variant bits: blend mode (0 opaque, 1 alpha, 2 additive) | double-sided.
 pub(crate) const VARIANT_ALPHA: u8 = 1;

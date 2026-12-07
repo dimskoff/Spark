@@ -29,13 +29,18 @@ pub struct Renderer {
     pub(crate) height: u32,
 
     pub(crate) frame_buffer: wgpu::Buffer,
+    /// Per-frame light list for shaders (group 0, binding 6), 64 B per entry.
+    pub(crate) lights_buffer: wgpu::Buffer,
     pub(crate) frame_bind_group: wgpu::BindGroup,
     pub(crate) object_layout: wgpu::BindGroupLayout,
     pub(crate) object_buffer: wgpu::Buffer,
     pub(crate) object_bind_group: wgpu::BindGroup,
+    /// Group 1 is the storage instance buffer (always true today; kept as a field so the draw path never has to
+    /// guess the layout from the record stride).
+    pub(crate) object_storage: bool,
     /// Object buffer size in bytes.
     pub(crate) object_capacity: usize,
-    /// Dynamic offset alignment of the object buffer.
+    /// Byte distance between two instance records: their own size in the storage buffer.
     pub(crate) object_align: u64,
     pub(crate) frame_layout: wgpu::BindGroupLayout,
     pub(crate) adapter_formats: HashMap<wgpu::TextureFormat, wgpu::TextureFormatFeatureFlags>,
@@ -156,6 +161,34 @@ pub struct Renderer {
     pub(crate) last_stats: FrameStats,
     /// The last `render*` call presented a frame (see [`Renderer::presented`]).
     pub(crate) presented: bool,
+}
+
+impl Renderer {
+    /// Group 1 is the storage instance buffer (see [`Renderer::object_storage`]): records are packed at their own
+    /// size and picked with `first_instance`, not with a dynamic uniform offset.
+    pub(crate) fn instances_are_storage(&self) -> bool {
+        self.object_storage
+    }
+
+    /// Instances one draw may cover: the storage binding limit, or the retired uniform window size (a device
+    /// without storage buffers is refused at init by `check_storage`).
+    pub(crate) fn draw_capacity(&self) -> u32 {
+        if self.instances_are_storage() {
+            instance_capacity(self.device.limits().max_storage_buffer_binding_size)
+        } else {
+            MAX_INSTANCES as u32
+        }
+    }
+
+    /// Dynamic uniform offsets of a batch: none when group 1 is the storage instance buffer.
+    pub(crate) fn object_offsets<'a>(&self, b: &'a Batch3) -> &'a [u32] {
+        if self.instances_are_storage() { &[] } else { std::slice::from_ref(&b.offset) }
+    }
+
+    /// The instance range a batch draws: absolute records with the storage buffer, window-relative with uniforms.
+    pub(crate) fn instance_range(&self, b: &Batch3) -> std::ops::Range<u32> {
+        if self.instances_are_storage() { b.first..b.first + b.count } else { 0..b.count }
+    }
 }
 
 /// The device-lost flag of a device that is shared with someone else: made, and the callbacks installed, once per
