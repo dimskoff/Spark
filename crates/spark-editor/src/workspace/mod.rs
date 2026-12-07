@@ -2397,6 +2397,97 @@ mod tests {
     }
 
     #[test]
+    fn file_commands_open_save_close_and_ask_before_losing_edits() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("file-family");
+        let code = root.join("main.luau");
+        ws.handle(Action::OpenFile(code.clone()), &mut settings, &mut toasts);
+        assert_eq!(ws.active_doc.as_deref(), Some(code.as_path()));
+
+        ws.docs.get_mut(&code).unwrap().text = "-- edited\n".into();
+        ws.handle(Action::Save(code.clone()), &mut settings, &mut toasts);
+        assert_eq!(std::fs::read_to_string(&code).unwrap(), "-- edited\n");
+        assert!(!ws.docs.get(&code).unwrap().is_dirty());
+
+        // A clean tab closes immediately; a dirty one asks, and "close without saving" leaves no draft.
+        ws.handle(Action::CloseActive, &mut settings, &mut toasts);
+        assert!(ws.docs.get(&code).is_none());
+        ws.handle(Action::OpenFile(code.clone()), &mut settings, &mut toasts);
+        ws.docs.get_mut(&code).unwrap().text = "-- unsaved\n".into();
+        ws.handle(Action::CloseActive, &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::CloseUnsaved { .. })), "a dirty tab asks first");
+        ws.handle(Action::ForceClose(code.clone()), &mut settings, &mut toasts);
+        assert!(ws.docs.get(&code).is_none());
+        assert!(ws.drafts.read(&code).is_none());
+
+        // The dialogs behind the menu entries; the workspace owns the work, not the widgets.
+        ws.handle(Action::NewFile(root.clone()), &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::NewFile { .. })));
+        ws.dialog = None;
+        ws.handle(Action::NewFolder(root.clone()), &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::NewFolder { .. })));
+        ws.dialog = None;
+        ws.handle(Action::Rename(code.clone()), &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::Rename { .. })));
+        ws.dialog = None;
+        let other = root.join("other.luau");
+        std::fs::write(&other, "-- x\n").unwrap();
+        ws.handle(Action::Delete(other), &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::Delete { .. })));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scene_commands_create_duplicate_delete_and_undo_through_actions() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("scene-family");
+        assert!(ws.scene.is_some(), "the default scene is open");
+        ws.handle(Action::SceneCreate(NewNode::cube()), &mut settings, &mut toasts);
+        let cube = ws.scene.as_ref().unwrap().selection()[0].clone();
+        assert_eq!(ws.scene.as_ref().unwrap().name(&cube), "Cube");
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 2);
+        assert!(ws.scene.as_ref().unwrap().is_dirty());
+
+        // Undo and redo go through the same command path the menu uses.
+        ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 1);
+        ws.handle(Action::SceneRedo, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 2);
+        ws.scene.as_mut().unwrap().select(cube.clone());
+
+        ws.handle(Action::SceneDuplicate, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 3);
+        ws.handle(Action::SceneDelete, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 2);
+
+        ws.handle(Action::SaveScene, &mut settings, &mut toasts);
+        assert!(!ws.scene.as_ref().unwrap().is_dirty());
+        assert!(std::fs::read_to_string(root.join("scenes/main.scene")).unwrap().contains("Cube"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn view_and_project_commands_show_tabs_reset_layout_and_leave() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("view-family");
+        let code = root.join("main.luau");
+        ws.handle(Action::OpenFile(code.clone()), &mut settings, &mut toasts);
+        for tab in [Tab::Console, Tab::Problems, Tab::Debug, Tab::Scene, Tab::Hierarchy, Tab::Inspector] {
+            ws.handle(Action::ShowTab(tab.clone()), &mut settings, &mut toasts);
+            assert!(ws.dock.find_tab(&tab).is_some(), "{tab:?}");
+        }
+
+        // A reset keeps the documents that are open.
+        ws.handle(Action::ResetLayout, &mut settings, &mut toasts);
+        assert!(ws.dock.iter_all_tabs().any(|(_, t)| matches!(t, Tab::Doc(p) if p == &code)));
+
+        // Leaving with unsaved work asks first; discarding is an explicit answer.
+        edit_both(&mut ws, &root);
+        assert!(ws.handle(Action::CloseProject, &mut settings, &mut toasts).is_none());
+        assert!(matches!(ws.dialog, Some(Dialog::CloseProject)));
+        assert!(matches!(ws.handle(Action::DiscardAndCloseProject, &mut settings, &mut toasts), Some(AppAction::CloseProject)));
+        assert!(matches!(ws.handle(Action::Quit, &mut settings, &mut toasts), Some(AppAction::Quit)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn default_layout_has_every_panel() {
         let dock = default_layout();
         for tab in [

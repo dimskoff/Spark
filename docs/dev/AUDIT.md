@@ -18,7 +18,7 @@ counts and command transcripts do not. Severity describes possible user impact, 
 | ID | Severity | Gap | Closure criterion |
 |---|---|---|---|
 | AGENT-01 | High | The 20-task agent benchmark has never been run | Run the [independent protocol](AGENT_BENCHMARK.md), report the agreed metrics and support claims with recorded results |
-| EDITOR-01 | Medium | Interactive panels, gizmos, native dialogs and crash recovery are lightly automated | Complete the editor acceptance scenario on every desktop platform and add one integration test per public command family, not per widget action |
+| EDITOR-01 | Medium | The workspace command layer has integration tests for the file, scene and view/project families; interactive panels, gizmos, native dialogs and crash recovery remain lightly automated | Complete the editor acceptance scenario on every desktop platform and keep one integration test per public command family, not per widget action |
 | AUDIO-01 | Medium | Tests validate routing and streaming logic but do not hear a device | Run a device loopback/manual acceptance matrix for output, spatialisation, device loss and restart on every desktop platform |
 
 ## Known hard limits
