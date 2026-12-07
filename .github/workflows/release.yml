@@ -1,5 +1,6 @@
 # The shared desktop gate builds, installs and tests the exact archives attached below.
-# Workflow dispatch runs verification and uploads workflow artifacts for inspection.
+# Workflow dispatch runs verification and uploads workflow artifacts for inspection. Publish adds
+# release assembly and signing on top of that verdict; it never re-implements a gate step.
 name: Release
 
 on:

@@ -1,5 +1,7 @@
 name: CI
 
+# Every branch gets the same verdict. The push trigger matches every branch: a release branch and
+# an ordinary feature branch are verified identically, and tags belong to release.yml.
 on:
   push:
     branches: ["**"]
@@ -30,12 +32,16 @@ jobs:
           python-version: '3.12'
       - id: matrix
         shell: bash
+        # Fail before three runners are allocated if the matrix is malformed or empty. This is a
+        # provisioning guard, not a second verdict; tools/test_verify.py owns the matrix contract.
         run: |
           set -euo pipefail
           matrix="$(python tools/verify.py --matrix)"
           python -c 'import json,sys; m=json.loads(sys.argv[1]); assert m["include"], "the matrix is empty: nothing would be verified"; print("platforms: " + ", ".join(e["name"] for e in m["include"]))' "$matrix"
           echo "desktop=$matrix" >> "$GITHUB_OUTPUT"
 
+  # The hosted job adds only runner provisioning and artifact upload around the local gate. Every
+  # step that decides pass or fail is tools/verify.ps1 on Windows and tools/verify.sh elsewhere.
   desktop:
     name: Desktop gate (${{ matrix.name }})
     needs: matrix
