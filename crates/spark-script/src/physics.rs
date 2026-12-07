@@ -4,6 +4,7 @@ use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Va
 use spark_core::{Body, BodyKind, ColliderPart, Joint, JointKind, JointMotor, ObjectId, Quat, QueryOptions, RayHit, Shape, Vec3};
 
 use crate::convert::*;
+use crate::names;
 use crate::runtime::{self, object_event};
 use crate::types::Obj;
 
@@ -30,6 +31,8 @@ pub(crate) const BODY_KEYS: &[&str] = &[
 ];
 /// Keys of one entry in `colliders`; the same list `ColliderPart` declares.
 pub(crate) const PART_KEYS: &[&str] = &["shape", "size", "radius", "height", "position", "rotation"];
+/// Keys of a shape table (`{ shape = "capsule", radius = ... }`), inside a part or a query.
+pub(crate) const SHAPE_KEYS: &[&str] = &["shape", "size", "radius", "height"];
 
 #[derive(Default)]
 struct ShapeSpec {
@@ -61,7 +64,12 @@ impl ShapeSpec {
             "sphere" | "ball" => Shape::Sphere { radius: r },
             "capsule" => Shape::Capsule { radius: r, height: self.height.unwrap_or(2.0) },
             "cylinder" => Shape::Cylinder { radius: r, height: self.height.unwrap_or(1.0) },
-            other => return Err(rt(format!("{what}.shape: unknown shape '{other}' (use auto, box, sphere, capsule, cylinder)"))),
+            other => {
+                return Err(rt(format!(
+                    "{what}.shape: unknown shape '{other}'{} (use auto, box, sphere, capsule, cylinder)",
+                    names::suggestion(other, ["auto", "box", "sphere", "capsule", "cylinder"])
+                )));
+            }
         };
         if part {
             for (key, unused) in [
@@ -107,7 +115,13 @@ fn collider_part(t: &Table, what: &str) -> LuaResult<ColliderPart> {
             "position" => part.position = to_vec3(&v, &w)?,
             "rotation" => part.rotation = from_euler(to_vec3(&v, &w)?),
             _ if shape.read(&k, &v, &w)? => {}
-            _ => return Err(rt(format!("{what}: unknown key '{k}' (allowed: {})", PART_KEYS.join(", ")))),
+            _ => {
+                return Err(rt(format!(
+                    "{what}: unknown key '{k}'{} (allowed: {})",
+                    names::suggestion(&k, PART_KEYS.iter().copied()),
+                    PART_KEYS.join(", ")
+                )));
+            }
         }
     }
     part.shape = shape.resolve(what, true)?;
@@ -116,7 +130,12 @@ fn collider_part(t: &Table, what: &str) -> LuaResult<ColliderPart> {
 
 pub(crate) fn kind_of(v: &Value, what: &str) -> LuaResult<BodyKind> {
     let s = to_str(v, what)?;
-    BodyKind::parse(&s).ok_or_else(|| rt(format!("{what}: unknown body type '{s}' (use \"dynamic\", \"static\" or \"kinematic\")")))
+    BodyKind::parse(&s).ok_or_else(|| {
+        rt(format!(
+            "{what}: unknown body type '{s}'{} (use \"dynamic\", \"static\" or \"kinematic\")",
+            names::suggestion(&s, ["dynamic", "static", "kinematic"])
+        ))
+    })
 }
 
 /// `"dynamic"` / `"static"` / `"kinematic"` / `true` (dynamic) / `{ type = ..., mass = ..., ... }`.
@@ -159,7 +178,13 @@ fn body_from_table(t: &Table, what: &str) -> LuaResult<Body> {
                 body.angular_velocity = to_vec3(&v, &w)?;
             }
             _ if shape.read(&k, &v, &w)? => {}
-            _ => return Err(rt(format!("{what}: unknown key '{k}' (allowed: {})", BODY_KEYS.join(", ")))),
+            _ => {
+                return Err(rt(format!(
+                    "{what}: unknown key '{k}'{} (allowed: {})",
+                    names::suggestion(&k, BODY_KEYS.iter().copied()),
+                    BODY_KEYS.join(", ")
+                )));
+            }
         }
     }
     if body.kind == BodyKind::Kinematic && (velocity_set || angular_velocity_set) {
@@ -318,6 +343,7 @@ impl UserData for PhysicsRef {
             hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))
         });
         m.add_function("joint", joint);
+        m.add_function("ragdoll", ragdoll);
     }
 }
 
@@ -370,8 +396,12 @@ fn query_shape(v: &Value, what: &str) -> LuaResult<Shape> {
         Value::Table(t) => {
             for pair in t.pairs::<String, Value>() {
                 let (k, _) = pair?;
-                if !matches!(k.as_str(), "shape" | "size" | "radius" | "height") {
-                    return Err(rt(format!("{what}: unknown key '{k}' in the shape (allowed: shape, size, radius, height)")));
+                if !SHAPE_KEYS.contains(&k.as_str()) {
+                    return Err(rt(format!(
+                        "{what}: unknown key '{k}' in the shape{} (allowed: {})",
+                        names::suggestion(&k, SHAPE_KEYS.iter().copied()),
+                        SHAPE_KEYS.join(", ")
+                    )));
                 }
             }
             let body = body_from_table(t, what)?;
@@ -429,6 +459,43 @@ pub(crate) fn motor(v: &Value, what: &str) -> LuaResult<JointMotor> {
     let force: Value = t.get("force")?;
     let force = if force.is_nil() { 100.0 } else { non_negative(to_num(&force, what)?, what)? };
     Ok(JointMotor { speed: to_num(&t.get::<Value>("speed")?, what)?, force })
+}
+
+/// `physics.ragdoll(model, { layer, friction, bounciness, radius, collide })`.
+fn ragdoll(lua: &Lua, (model, opts): (Value, Option<Table>)) -> LuaResult<Table> {
+    let model = crate::types::to_parent(&model, "ragdoll: model")?
+        .ok_or_else(|| rt("ragdoll: expected a model spawned from a file"))?;
+    let mut options = spark_core::physics::RagdollOptions::default();
+    for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
+        let (k, v) = pair?;
+        let w = format!("ragdoll: {k}");
+        match k.as_str() {
+            "layer" => options.layer = to_str(&v, &w)?,
+            "friction" => options.friction = non_negative(to_num(&v, &w)?, &w)?,
+            "bounciness" => options.bounciness = non_negative(to_num(&v, &w)?, &w)?,
+            "radius" => options.radius = positive(to_num(&v, &w)?, &w)?,
+            "collide" => options.collide = to_bool(&v, &w)?,
+            _ => {
+                return Err(rt(format!(
+                    "ragdoll: unknown option '{k}' (allowed: layer, friction, bounciness, radius, collide)"
+                )));
+            }
+        }
+    }
+    let made = with(lua, |w| spark_core::physics::spawn_ragdoll(w, model, &options).map_err(rt))?;
+    let out = lua.create_table()?;
+    out.set("root", Obj(made.root))?;
+    let bodies = lua.create_table()?;
+    for (i, body) in made.bodies.into_iter().enumerate() {
+        bodies.set(i + 1, Obj(body))?;
+    }
+    out.set("bodies", bodies)?;
+    let joints = lua.create_table()?;
+    for (i, joint) in made.joints.into_iter().enumerate() {
+        joints.set(i + 1, lua.create_userdata(LuaJoint(joint))?)?;
+    }
+    out.set("joints", joints)?;
+    Ok(out)
 }
 
 /// `physics.joint(a, b, { type = "hinge", ... })`.

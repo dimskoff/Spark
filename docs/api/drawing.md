@@ -47,7 +47,7 @@ function render()
 end
 ```
 
-Full 2D example: `examples/04-draw-2d/main.luau`.
+A complete 2D game with drawing, input and `physics2d` is [the 2D platformer recipe](../GAME_RECIPES.md#a-2d-platformer-physics2d).
 
 ### Tile maps
 

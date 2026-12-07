@@ -128,6 +128,86 @@ function render()
 end
 ```
 
+### A 2D platformer (physics2d)
+
+2D games use their own solver and draw everything themselves: `body2d` sits on invisible `group`s, movement runs in
+`fixed_update`, and `render` draws with `draw.*` in virtual pixels (Y points **down**). The player is a **kinematic**
+body because `move2d` needs one - a body the solver should throw around (a crate, a falling ball) is `dynamic` and is
+moved with `velocity2d` or an impulse. The floor and the goal are static; a static `sensor` never pushes, it only
+reports `collision2d`, which is how the level ends.
+
+```lua
+-- recipe: platformer2d
+local SPEED, JUMP, GRAVITY = 300, 700, 1800
+local player, goal, ledge
+local vy = 0
+grounded, finished = false, false      -- global: the scenario test reads them
+
+function start()
+    input.bind({ left = { "a", "left" }, right = { "d", "right" }, jump = { "space", "w", "up" } })
+    physics2d.gravity = vec3(0, GRAVITY, 0)             -- Y down: positive falls
+    vy, grounded, finished = 0, false, false
+    group({ name = "Floor", position = vec3(640, 650, 0), body2d = {
+        type = "static", size = vec3(1280, 40, 0), layer = "level",
+    } })
+    ledge = group({ name = "Ledge", position = vec3(700, 530, 0), body2d = {
+        type = "static", size = vec3(220, 20, 0), layer = "level",
+    } })
+    player = group({ name = "Player", position = vec3(120, 600, 0), body2d = {
+        type = "kinematic", size = vec3(36, 36, 0), layer = "player",
+    } })
+    goal = group({ name = "Goal", position = vec3(1120, 610, 0), body2d = {
+        type = "static", size = vec3(40, 80, 0), layer = "level", sensor = true,
+    } })
+    goal:on("collision2d", function(other, info)
+        if other == player and info.sensor then finished = true end
+    end)
+end
+
+function fixed_update(dt)
+    if finished then return end
+    if grounded and input.action_pressed("jump") then vy = -JUMP end
+    vy = math.min(vy + GRAVITY * dt, 2200)
+    local _, landed = player:move2d(vec3(input.axis("left", "right") * SPEED * dt, vy * dt, 0), { snap = 4 })
+    grounded = landed
+    if landed then vy = 0 end
+    if player.y > 900 then player.position, vy = vec3(120, 600, 0), 0 end
+end
+
+function render()
+    draw.rect(0, 0, screen.width, screen.height, "#101d37")
+    draw.rect(0, 630, screen.width, 40, "#5a8f4e")                       -- the floor's top edge
+    draw.rect(ledge.x - 110, ledge.y - 10, 220, 20, "#c8873a")
+    draw.rect(player.x - 18, player.y - 18, 36, 36, "#e04848")
+    local goal_color = if finished then "#57d68a" else "#ffd34d"
+    draw.rect(goal.x - 20, goal.y - 40, 40, 80, goal_color)
+    local title = if finished then "Level complete!" else "Run right into the goal"
+    draw.text(title, 24, 24, { size = 32, shadow = true })
+end
+```
+
+`tests/platformer2d.luau` plays it end to end:
+
+```lua
+-- tests/platformer2d.luau
+local player = test.find("Player")
+test.step("the player falls onto the floor")
+test.wait_until(function() return grounded end, 2, "land on the floor")
+local floor_y = player.y
+
+test.step("space jumps and gravity brings the player back")
+test.tap("space")
+test.wait(0.25)
+test.expect(player.y < floor_y - 80, "the player jumps up, y = " .. player.y)
+test.wait(1)
+test.expect(math.abs(player.y - floor_y) < 10, "the player lands again, y = " .. player.y)
+
+test.step("running right reaches the goal sensor")
+test.hold("d", 4)
+test.expect(finished, "the goal sensor ends the level")
+test.wait_text("Level complete!")
+```
+
 ### A scenario test
 
 `tests/jump.luau` for the first recipe:

@@ -31,8 +31,9 @@ end
   including both caps). A nonempty `colliders` list replaces `shape`. Each part accepts the shape keys plus XY
   `position` and Z `rotation` in radians; mass, material and collision settings apply to the entire body.
 - Dynamic bodies accept `velocity2d` and `angular_velocity2d` writes, `impulse2d(vec)`, `force2d(vec)` (one fixed
-  step), and `torque2d(number)` (angular impulse). Kinematic bodies use position/rotation or `move2d`. The latter
-  requires a solid body, tests the body's real collider and layer, and returns corrected world delta and grounded.
+  step), and `torque2d(number)` (angular impulse). Kinematic bodies use position/rotation or `move2d`. The latter needs
+  a solid kinematic body (not dynamic, not a sensor): it tests the body's real collider and layer and returns the
+  corrected world delta and grounded.
   It defaults to `up = vec3(0, -1, 0)`, sliding on, no step/snap; `step_height`, `step_width`, `snap`, `max_slope`,
   `slide_slope`, `include_dynamic` (for steps), and `slide` work like their 3D counterparts.
 - `obj:on("collision2d", function(other, info) ... end)` and `collision2d_end`; global listeners receive `(a, b, info)`.

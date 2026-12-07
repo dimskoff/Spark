@@ -312,3 +312,33 @@ const SNAPSHOT: &[(&str, &str)] = &[
         "unknown property 'colour' (did you mean 'color'?) (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, body2d, light)",
     ),
 ];
+
+/// A typo in a physics table names the key the author meant. These are not in `SNAPSHOT` because that list is the
+/// frozen text of the hand-written closures; the hints were added later, on the table paths only.
+#[test]
+fn spec_key_typos_suggest_the_right_key() {
+    for (stmt, expected) in [
+        (
+            "spawn(Mesh.cube(), \"red\", { body = { siz = 1 } })",
+            "property 'body': unknown key 'siz' (did you mean 'size'?) (allowed: type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity)",
+        ),
+        (
+            "spawn(Mesh.cube(), \"red\", { body = { colliders = { { siz = 1 } } } })",
+            "property 'body'.colliders[1]: unknown key 'siz' (did you mean 'size'?) (allowed: shape, size, radius, height, position, rotation)",
+        ),
+        (
+            "spawn(Mesh.cube(), \"red\", { body = { shape = \"spehere\" } })",
+            "property 'body'.shape: unknown shape 'spehere' (did you mean 'sphere'?) (use auto, box, sphere, capsule, cylinder)",
+        ),
+        (
+            "spawn(Mesh.cube(), \"red\", { body = { type = \"dynmic\" } })",
+            "property 'body'.type: unknown body type 'dynmic' (did you mean 'dynamic'?) (use \"dynamic\", \"static\" or \"kinematic\")",
+        ),
+        (
+            "physics.overlap({ siz = 1 }, vec3(0, 0, 0))",
+            "overlap: unknown key 'siz' in the shape (did you mean 'size'?) (allowed: shape, size, radius, height)",
+        ),
+    ] {
+        assert_eq!(failing(stmt), expected, "{stmt}");
+    }
+}

@@ -39,6 +39,15 @@ pub fn suggest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) ->
     spark_core::names::closest(name, candidates)
 }
 
+/// ` (did you mean 'size'?)` when `name` is a near miss of a candidate, otherwise nothing. For errors that already
+/// list the valid names: `unknown key 'siz' (did you mean 'size'?) (allowed: ...)`.
+pub fn suggestion<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> String {
+    match suggest(name, candidates) {
+        Some(right) => format!(" (did you mean '{right}'?)"),
+        None => String::new(),
+    }
+}
+
 /// The callback `name` was probably meant to be, if it is a function that looks like a misspelled callback
 /// (`Update`, `fixedUpdate`, `draw2d`, `updaet`). Helpers like `updateScore` are not near enough.
 pub fn misspelled_callback(name: &str) -> Option<&'static str> {
@@ -234,6 +243,13 @@ pub fn hint(message: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestion_tails() {
+        assert_eq!(suggestion("siz", ["shape", "size"]), " (did you mean 'size'?)");
+        assert_eq!(suggestion("spehere", ["auto", "box", "sphere", "capsule", "cylinder"]), " (did you mean 'sphere'?)");
+        assert_eq!(suggestion("bogus", ["size", "mass"]), "");
+    }
 
     #[test]
     fn callback_names() {

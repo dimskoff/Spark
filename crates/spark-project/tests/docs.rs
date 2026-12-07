@@ -1,11 +1,12 @@
 //! The engine documentation a game gets from `spark new` / `spark docs`.
 //!
-//! Four things must hold for a game author (or an AI agent) reading the generated folder:
+//! Five things must hold for a game author (or an AI agent) reading the generated folder:
 //!
 //! - every `DOCS` entry exists in this repository,
 //! - every relative link in a shipped file points at another shipped file, never at a repo-only page,
 //! - the numbers in prose match the engine (`Light::MAX_VISIBLE`, `Light::MAX_SHADOWED`),
-//! - a vector constructor named in a declaration is one the declared globals provide.
+//! - a vector constructor named in a declaration is one the declared globals provide,
+//! - `docs/GAME_RECIPES.md` shows a complete 2D game and names only paths a game has.
 //!
 //! A violation is a dead end in every generated game, so it fails here instead.
 
@@ -192,4 +193,86 @@ fn llms_txt_routes_to_every_shipped_doc() {
         }
         assert!(llms.contains(path), "llms.txt does not route to `{path}`");
     }
+}
+
+/// PLT-01/02/03: the answers the AI playtest needed stay in the shipped pages an author actually reads. A UI click is
+/// reported after the test task resumes, default bodies weigh 1 kg per m³, and `move2d` rejects a dynamic or sensor
+/// body. Each line replaces an answer the pages gave wrongly or not at all.
+#[test]
+fn playtest_answers_stay_in_the_shipped_pages() {
+    let tooling = include_str!("../../../docs/api/tooling.md");
+    assert!(tooling.contains("`test.frames(2)`"), "docs/api/tooling.md no longer says a UI click needs two frames");
+    assert!(tooling.contains("`test.wait_text"), "docs/api/tooling.md no longer offers `test.wait_text` for a click");
+
+    let physics = include_str!("../../../docs/api/physics-3d.md");
+    assert!(physics.contains("a 1 m cube is 1 kg"), "docs/api/physics-3d.md no longer states the default body mass");
+
+    let planar = include_str!("../../../docs/api/physics-2d.md");
+    assert!(planar.contains("solid kinematic body"), "docs/api/physics-2d.md no longer says what `move2d` needs");
+}
+
+const RECIPES: &str = include_str!("../../../docs/GAME_RECIPES.md");
+
+/// The code of the block that starts at `marker`: from the marker to the closing fence.
+fn block_at<'a>(text: &'a str, marker: &str) -> &'a str {
+    let start = text.find(marker).unwrap_or_else(|| panic!("`{marker}` is missing"));
+    let rest = &text[start..];
+    let end = rest.find("```").unwrap_or_else(|| panic!("the code block at `{marker}` is not closed"));
+    &rest[..end]
+}
+
+/// The 2D page a game author needs: one complete `physics2d` game and the scenario that plays it. A recipe that moves
+/// with `velocity2d` instead of `move2d`, or forgets the sensor goal, sends the author down a path the engine rejects.
+#[test]
+fn the_2d_platformer_recipe_shows_the_whole_solver() {
+    let game = block_at(RECIPES, "-- recipe: platformer2d");
+    for part in [
+        "body2d",
+        "type = \"kinematic\"",
+        "type = \"static\"",
+        "move2d",
+        "physics2d.gravity",
+        "sensor = true",
+        "function fixed_update",
+        "function render",
+        "input.axis",
+        "input.action_pressed",
+        "draw.rect",
+    ] {
+        assert!(game.contains(part), "the 2D platformer recipe is missing `{part}`:\n{game}");
+    }
+    assert!(
+        RECIPES.contains("`move2d` needs one") || RECIPES.contains("move2d` needs one"),
+        "the 2D recipe must say why the player is kinematic"
+    );
+
+    let scenario = block_at(RECIPES, "-- tests/platformer2d.luau");
+    for part in [
+        "test.wait_until",
+        "test.tap(\"space\")",
+        "test.hold(\"d\"",
+        "test.expect(finished",
+        "test.wait_text(\"Level complete!\")",
+    ] {
+        assert!(scenario.contains(part), "the 2D platformer scenario is missing `{part}`:\n{scenario}");
+    }
+}
+
+/// A generated game has `tests/` and `assets/`, not this repository's `examples/`, `crates/`, `tools/` or `docs/dev/`.
+/// A recipe that names one gives the author a path that does not exist in their project.
+#[test]
+fn recipes_do_not_send_a_game_to_repo_only_paths() {
+    let repo_only = ["examples/", "crates/", "tools/", "docs/dev/"];
+    let mut broken = Vec::new();
+    let mut rest = RECIPES;
+    while let Some(open) = rest.find('`') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('`') else { break };
+        let span = &after[..close];
+        rest = &after[close + 1..];
+        if let Some(prefix) = repo_only.iter().find(|prefix| span.starts_with(*prefix)) {
+            broken.push(format!("GAME_RECIPES.md names `{span}`, which starts with repo-only `{prefix}`"));
+        }
+    }
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
 }

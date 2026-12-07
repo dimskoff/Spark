@@ -16,6 +16,12 @@ local box = spawn(Mesh.cube(), "orange", { position = vec3(0, 4, 0), body = "dyn
 box:on("collision", function(other, info) if info.speed > 3 then sound.play("sounds/thud.wav") end end)
 ```
 
+**Mass.** Without `mass`, a body weighs its collider volume × density 1 (1 kg/m³): a 1 m cube is 1 kg, a sphere of
+radius 0.5 m is about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is therefore light: a small fast body mostly
+bounces off a bigger one. A ball needs several times the mass of what it should move - `mass = 8` on a 0.5 m-radius
+ball shoves a 1 m box (1 kg) convincingly, while the default 0.5 kg barely moves it. Set `mass` explicitly whenever a
+collision has to transfer momentum.
+
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
   `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
 - `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
@@ -119,7 +125,7 @@ surface traversal. Re-bake if the static level changes. The previous mesh remain
   Mesh agents use an empty/visual object or a kinematic body, not a dynamic or 2D body. Local avoidance works for
   both surface types. Give groups separate goals instead of ordering them all to stand at one point.
 - `nav.polygons(first?, count?)` gives polygon vertices and area labels for debug overlays; `nav.route(obj)`
-  gives the corners still ahead. See `examples/strategy-navmesh` for a group moving around a wall.
+  gives the corners still ahead. See the enemies recipe for agents that follow a moving target.
 
 ## API reference
 

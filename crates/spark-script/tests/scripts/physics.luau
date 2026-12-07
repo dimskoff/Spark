@@ -222,6 +222,34 @@ local function check_layers_queries_and_joints()
     hinge:set_motor(nil)
     expect(hinge:remove(), "remove")
 
+    -- Slider: the motor drives only its own axis.
+    local rail = spawn(Mesh.box(0.2, 0.2, 3), "gray", { position = vec3(-4, 20, 28), body = "static" })
+    local cart = spawn(Mesh.cube(0.3), "blue", { position = vec3(-4, 20, 28), body = { type = "dynamic", gravity_scale = 0 } })
+    local slider = physics.joint(rail, cart, {
+        type = "slider", anchor = cart, axis = vec3(0, 0, 1), limits = { min = -2, max = 2 }, motor = { speed = 1, force = 100 },
+    })
+    wait(1)
+    expect(cart.z - rail.z > 0.4 and near(cart.x, rail.x) and near(cart.y, rail.y), "slider axis: " .. tostring(cart.position))
+    slider:remove()
+
+    -- Ball: it turns but cannot translate.
+    local post = spawn(Mesh.sphere(0.2), "gray", { position = vec3(0, 20, 32), body = "static" })
+    local orb = spawn(Mesh.sphere(0.2), "white", { position = vec3(0, 20, 32), body = { type = "dynamic", gravity_scale = 0 } })
+    local ball = physics.joint(post, orb, { type = "ball", anchor = post })
+    orb:impulse(vec3(1, 0, 0))
+    wait(0.5)
+    expect(vector.magnitude(orb.position - post.position) < 0.1, "ball does not translate")
+    ball:remove()
+
+    -- Spring: the anchors meet at the rest length.
+    local top = spawn(Mesh.sphere(0.2), "gray", { position = vec3(4, 20, 32), body = "static" })
+    local weight = spawn(Mesh.sphere(0.2), "red", { position = vec3(4, 17, 32), body = { type = "dynamic", gravity_scale = 0 } })
+    local spring = physics.joint(top, weight, { type = "spring", length = 1, stiffness = 300, damping = 20 })
+    wait(2)
+    local reach = vector.magnitude(weight.position - top.position)
+    expect(math.abs(reach - 1) < 0.3, "spring pulls to its length: " .. reach)
+    spring:remove()
+
     for _, bad in {
         { type = "glue" }, { wings = 1 }, { type = "ball", motor = { speed = 1 } }, { type = "hinge", limits = { min = 2, max = 1 } },
         -- `limits` takes `min`/`max`; the old positional pair still parses, any other key is a mistake

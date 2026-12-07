@@ -76,7 +76,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.texts()` / `test.sees(s)` | strings the game drew last frame (`draw.text`, `ui.label`, ...) / whether one contains `s` |
 | `test.expect_script_error(text)` | a script on an object is meant to fail with this text; any other failure of an object script fails the test |
 | `test.expect_text(s, msg?)` / `test.wait_text(s, timeout?)` | check the screen shows `s` now / wait up to `timeout` s (default 5) for it |
-| `test.widgets()` / `test.widget(id)` / `test.click_widget(id)` | the buttons, sliders, checkboxes, text fields and scroll areas drawn last frame, by the id the game gave them (`{id, kind, x, y, w, h, text}`); a wrong id lists the ones on screen. A UI reaction shows one frame after the click: `test.frames(1)` first |
+| `test.widgets()` / `test.widget(id)` / `test.click_widget(id)` | the buttons, sliders, checkboxes, text fields and scroll areas drawn last frame, by the id the game gave them (`{id, kind, x, y, w, h, text}`); a wrong id lists the ones on screen. A UI click is a press and a release in different frames, and the release is reported while `render()` runs; the test task resumes before that render, so the reaction is drawn after it. Use `test.wait_text("Playing")`, or `test.frames(2)` to read the frame the click changed |
 | `test.step(name)` | name of the current step, printed on failure |
 | `test.snapshot(name, state?)` | compare the world (+ `state` table) with `tests/snapshots/<test>.<name>.snap` |
 | `test.player` / `test.players` | this instance's number and how many run the test (1 and 1 unless `-- players: N`) |
@@ -84,6 +84,13 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 
 Scenario waits, timeouts, key holds and `spark test --max-time` use unscaled simulation seconds.
 They keep advancing at `time.scale = 0`. Game timers such as `wait()` and `after()` follow `time.scale`.
+
+**UI tests and frames.** The test task wakes at the start of a frame, before that frame's `render()`. A button reports
+its click during the `render()` of the frame after the release (a click is a press and a release in two frames), so a
+reaction that switches a branch at the top of `render()` is drawn one frame later than the task resumed.
+`test.wait_text("Playing")` waits for it and is the shortest reliable check; `test.frames(2)` is the exact wait when
+the frame matters (asserting `test.texts()` or a snapshot of what is on screen). `test.frames(1)` still reads the frame
+before the click.
 
 **Multiplayer tests.** `-- players: N` (1 to 16) among the comment lines at the top of a test runs it on N instances of
 the game at once, stepped frame by frame together on one in-process network: `net.host` and `net.join` work by port as over

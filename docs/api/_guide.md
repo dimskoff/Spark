@@ -836,6 +836,12 @@ local box = spawn(Mesh.cube(), "orange", { position = vec3(0, 4, 0), body = "dyn
 box:on("collision", function(other, info) if info.speed > 3 then sound.play("sounds/thud.wav") end end)
 ```
 
+**Mass.** Without `mass`, a body weighs its collider volume × density 1 (1 kg/m³): a 1 m cube is 1 kg, a sphere of
+radius 0.5 m is about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is therefore light: a small fast body mostly
+bounces off a bigger one. A ball needs several times the mass of what it should move - `mass = 8` on a 0.5 m-radius
+ball shoves a 1 m box (1 kg) convincingly, while the default 0.5 kg barely moves it. Set `mass` explicitly whenever a
+collision has to transfer momentum.
+
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
   `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
 - `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
@@ -932,8 +938,9 @@ end
   including both caps). A nonempty `colliders` list replaces `shape`. Each part accepts the shape keys plus XY
   `position` and Z `rotation` in radians; mass, material and collision settings apply to the entire body.
 - Dynamic bodies accept `velocity2d` and `angular_velocity2d` writes, `impulse2d(vec)`, `force2d(vec)` (one fixed
-  step), and `torque2d(number)` (angular impulse). Kinematic bodies use position/rotation or `move2d`. The latter
-  requires a solid body, tests the body's real collider and layer, and returns corrected world delta and grounded.
+  step), and `torque2d(number)` (angular impulse). Kinematic bodies use position/rotation or `move2d`. The latter needs
+  a solid kinematic body (not dynamic, not a sensor): it tests the body's real collider and layer and returns the
+  corrected world delta and grounded.
   It defaults to `up = vec3(0, -1, 0)`, sliding on, no step/snap; `step_height`, `step_width`, `snap`, `max_slope`,
   `slide_slope`, `include_dynamic` (for steps), and `slide` work like their 3D counterparts.
 - `obj:on("collision2d", function(other, info) ... end)` and `collision2d_end`; global listeners receive `(a, b, info)`.
@@ -981,7 +988,7 @@ surface traversal. Re-bake if the static level changes. The previous mesh remain
   Mesh agents use an empty/visual object or a kinematic body, not a dynamic or 2D body. Local avoidance works for
   both surface types. Give groups separate goals instead of ordering them all to stand at one point.
 - `nav.polygons(first?, count?)` gives polygon vertices and area labels for debug overlays; `nav.route(obj)`
-  gives the corners still ahead. See `examples/strategy-navmesh` for a group moving around a wall.
+  gives the corners still ahead. See the enemies recipe for agents that follow a moving target.
 
 ## Sound
 
@@ -1059,7 +1066,7 @@ function render()
 end
 ```
 
-Full 2D example: `examples/04-draw-2d/main.luau`.
+A complete 2D game with drawing, input and `physics2d` is [the 2D platformer recipe](GAME_RECIPES.md#a-2d-platformer-physics2d).
 
 ### Tile maps
 
@@ -1348,7 +1355,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.texts()` / `test.sees(s)` | strings the game drew last frame (`draw.text`, `ui.label`, ...) / whether one contains `s` |
 | `test.expect_script_error(text)` | a script on an object is meant to fail with this text; any other failure of an object script fails the test |
 | `test.expect_text(s, msg?)` / `test.wait_text(s, timeout?)` | check the screen shows `s` now / wait up to `timeout` s (default 5) for it |
-| `test.widgets()` / `test.widget(id)` / `test.click_widget(id)` | the buttons, sliders, checkboxes, text fields and scroll areas drawn last frame, by the id the game gave them (`{id, kind, x, y, w, h, text}`); a wrong id lists the ones on screen. A UI reaction shows one frame after the click: `test.frames(1)` first |
+| `test.widgets()` / `test.widget(id)` / `test.click_widget(id)` | the buttons, sliders, checkboxes, text fields and scroll areas drawn last frame, by the id the game gave them (`{id, kind, x, y, w, h, text}`); a wrong id lists the ones on screen. A UI click is a press and a release in different frames, and the release is reported while `render()` runs; the test task resumes before that render, so the reaction is drawn after it. Use `test.wait_text("Playing")`, or `test.frames(2)` to read the frame the click changed |
 | `test.step(name)` | name of the current step, printed on failure |
 | `test.snapshot(name, state?)` | compare the world (+ `state` table) with `tests/snapshots/<test>.<name>.snap` |
 | `test.player` / `test.players` | this instance's number and how many run the test (1 and 1 unless `-- players: N`) |
@@ -1356,6 +1363,13 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 
 Scenario waits, timeouts, key holds and `spark test --max-time` use unscaled simulation seconds.
 They keep advancing at `time.scale = 0`. Game timers such as `wait()` and `after()` follow `time.scale`.
+
+**UI tests and frames.** The test task wakes at the start of a frame, before that frame's `render()`. A button reports
+its click during the `render()` of the frame after the release (a click is a press and a release in two frames), so a
+reaction that switches a branch at the top of `render()` is drawn one frame later than the task resumed.
+`test.wait_text("Playing")` waits for it and is the shortest reliable check; `test.frames(2)` is the exact wait when
+the frame matters (asserting `test.texts()` or a snapshot of what is on screen). `test.frames(1)` still reads the frame
+before the click.
 
 **Multiplayer tests.** `-- players: N` (1 to 16) among the comment lines at the top of a test runs it on N instances of
 the game at once, stepped frame by frame together on one in-process network: `net.host` and `net.join` work by port as over
