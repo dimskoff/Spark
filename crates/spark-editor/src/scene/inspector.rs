@@ -1057,6 +1057,7 @@ mod tests {
     use std::path::PathBuf;
 
     use eframe::egui;
+    use engine::anim_graph::{AnimMachine, AnimMarker, BlendSample, BlendSpace, EventArg, MachineState, MachineTransition};
     use engine::{Fog, Shape, Vec3};
 
     use super::super::document::NewNode;
@@ -1319,6 +1320,14 @@ mod tests {
                 (FieldType::Enum(info), Value::Enum { variant, .. }) => {
                     check_fields(info().variant(variant).unwrap_or_else(|| panic!("{path}: variant {variant}")).fields, v, path)
                 }
+                // A list is shown by its items: a state, a blend-space sample and a marker payload are values of
+                // their own, so the panel must have an editor for every field of them too.
+                (FieldType::List(inner), Value::List(items)) => {
+                    for (i, item) in items.iter().enumerate() {
+                        check(inner, item, &format!("{path}[{i}]"));
+                    }
+                }
+                (FieldType::List(_) | FieldType::NodeRef | FieldType::Asset(_), _) => {}
                 (FieldType::Bool, Value::Bool(_))
                 | (FieldType::Int, Value::Int(_))
                 | (FieldType::Float, Value::Float(_))
@@ -1326,8 +1335,7 @@ mod tests {
                 | (FieldType::Vec2, Value::Vec2(_))
                 | (FieldType::Vec3, Value::Vec3(_))
                 | (FieldType::Vec4, Value::Vec4(_))
-                | (FieldType::Color, Value::Color(_))
-                | (FieldType::List(_) | FieldType::NodeRef | FieldType::Asset(_), _) => {}
+                | (FieldType::Color, Value::Color(_)) => {}
                 (ty, v) => panic!("{path}: no editor for {ty:?} holding {v:?}"),
             }
         }
@@ -1340,7 +1348,7 @@ mod tests {
 
         let mut doc = document();
         let id = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
-        for name in ["body", "light", "camera", "particles"] {
+        for name in ["body", "light", "camera", "particles", "animator"] {
             doc.add_component(std::slice::from_ref(&id), name, None).unwrap();
         }
         let planar = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
@@ -1351,6 +1359,44 @@ mod tests {
             let value = (c.get)(o).unwrap_or_else(|| panic!("{} is present", c.name));
             check_fields(c.info().fields, &value, c.name);
         }
+        // The animator is a component like particles: the panel reads a state, its blend space and a marker payload.
+        let animated = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
+        let machine = AnimMachine {
+            initial: "idle".into(),
+            states: vec![MachineState {
+                name: "idle".into(),
+                blend_space: Some(BlendSpace {
+                    x: "speed".into(),
+                    y: Some("strafe".into()),
+                    samples: vec![BlendSample { x: 0.0, y: 1.0, clip: "walk".into() }],
+                }),
+                ..MachineState::default()
+            }],
+            transitions: vec![MachineTransition { to: "idle".into(), when: vec!["speed > 0.1".into()], ..MachineTransition::default() }],
+            triggers: vec!["jump".into()],
+            events: vec![AnimMarker {
+                clip: "walk".into(),
+                time: 0.5,
+                name: "footstep".into(),
+                payload: vec![EventArg { name: "damage".into(), number: Some(10.0), ..EventArg::default() }],
+            }],
+        };
+        let animator = registry().component("animator").expect("the animator component is in the registry");
+        doc.add_component(std::slice::from_ref(&animated), "animator", Some(machine.to_value())).unwrap();
+        let object = doc.object(&animated).unwrap();
+        let value = (animator.get)(&doc.world.scene[object]).expect("the object carries the animator");
+        check_fields(animator.info().fields, &value, "animator");
+        // A state and its blend space are values of their own, not text: every field of them has a widget.
+        let FieldType::List(states) = &animator.info().field("states").expect("the animator has states").ty else {
+            panic!("animator.states is a list of states")
+        };
+        assert!(matches!(value.field("states"), Some(Value::List(items)) if !items.is_empty()), "the machine has a state to show");
+        let FieldType::Struct(state) = &**states else { panic!("a state is a struct") };
+        assert!(state().field("clip").is_some() && state().field("blend_space").is_some(), "a state shows its clip or blend space");
+        check_fields(MachineState::type_info().fields, &machine.states[0].to_value(), "animator.states[0]");
+        let blend = machine.states[0].blend_space.clone().unwrap();
+        check_fields(BlendSpace::type_info().fields, &blend.to_value(), "animator.states[0].blend_space");
+        assert!(animator.info().field("events").is_some(), "and the marker payloads are fields of the component");
         check_fields(Environment::type_info().fields, &Environment::of(&doc.world.scene).to_value(), "");
     }
 
@@ -1370,7 +1416,7 @@ mod tests {
 
         let id = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
         let sel = [id.clone()];
-        for name in ["body", "light", "camera", "particles"] {
+        for name in ["body", "light", "camera", "particles", "animator"] {
             doc.add_component(&sel, name, None).unwrap();
         }
         let script = Value::Map(vec![

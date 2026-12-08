@@ -1,8 +1,8 @@
 //! The component registry over [`Object`] (ADR 0004, ADR 0005).
 //!
 //! An object is a node (name, visibility, hierarchy) plus a closed set of components: `transform`, `mesh`,
-//! `material`, `body`, `body2d`, `light`, `camera`, `particles` and `script` (`script.props` is a free-form map; `tags` is
-//! a plain list: see [`FieldDecision::Free`]).
+//! `material`, `body`, `body2d`, `light`, `camera`, `particles`, `animator` and `script` (`script.props` is a free-form
+//! map; `tags` is a plain list: see [`FieldDecision::Free`]).
 //! [`registry()`] lists them with their field
 //! metadata ([`TypeInfo`]) and four accessors each, so that scripts, the inspector, scene files and commands all read
 //! and write an object the same way, with the same validation:
@@ -28,6 +28,7 @@
 
 use spark_reflect::{FieldFlags, FieldInfo, FieldType, Reflect, ReflectError, TypeInfo, Value, did_you_mean, split_path};
 
+use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
 use crate::camera::CameraNode;
 use crate::material::Material;
@@ -101,6 +102,7 @@ pub fn registry() -> &'static Registry {
             component::<Light>(),
             component::<CameraNode>(),
             component::<ParticleSpec>(),
+            component::<AnimMachine>(),
             component::<ScriptComponent>(),
         ],
     };
@@ -267,6 +269,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("script", FieldDecision::Component("script")),
     ("camera", FieldDecision::Component("camera")),
     ("emitter", FieldDecision::Component("particles")),
+    ("animator", FieldDecision::Component("animator")),
     ("tags", FieldDecision::Free("tags")),
     ("parent", FieldDecision::Hierarchy),
     ("children", FieldDecision::Hierarchy),
@@ -565,6 +568,35 @@ impl Component for ParticleSpec {
     }
 }
 
+impl Component for AnimMachine {
+    const NAME: &'static str = "animator";
+    const REQUIRED: bool = false;
+    // Scripts start one with obj:animate({ ... }) (and read it with obj:animation_state()); the machine itself is
+    // authoring data, edited by the inspector, a scene file or a command.
+    const LUA: LuaScope = LuaScope::None;
+    fn load(o: &Object) -> Option<Self> {
+        o.animator.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.animator = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.animator.take().is_some()
+    }
+    fn validate(&self, _: &Object) -> Result<(), ReflectError> {
+        // The rules of a machine (names, references between states, condition syntax) are not a value range: the error
+        // carries the field that is wrong and a reader of the file, the inspector or a command reports the sentence
+        // (§AnimMachine::check§). This keeps a bad machine out of the object when it comes in through the registry.
+        self.check().map_err(|message| {
+            let path = message.split_once(": ").map_or(message.clone(), |(field, _)| field.to_string());
+            ReflectError::WrongType { path, expected: "a machine its own rules accept", got: "a machine they reject" }
+        })
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // The `script` component: `path` plus free-form `props`
 
@@ -773,6 +805,7 @@ mod tests {
             body2d,
             light,
             emitter,
+            animator,
             script,
             camera,
             tags,

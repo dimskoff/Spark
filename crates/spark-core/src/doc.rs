@@ -908,6 +908,11 @@ fn instantiate_with_placement(
         }
         Ok(_) => {}
     }
+    // A level that carries `animator` components starts their machines now: a script's update runs before the
+    // animation step, so its first frame must already see the machine ([`crate::animation::sync`]).
+    if done.is_ok() {
+        crate::animation::sync(world);
+    }
     done
 }
 
@@ -1202,6 +1207,9 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.light = o.light;
     d.camera = o.camera;
     d.emitter = o.emitter;
+    // The animator is plain data of the object (no handles), so a level with one keeps it on the way in; capture reads it
+    // back through the registry like every other component, which is what makes a save after a load write it again.
+    d.animator = o.animator;
     if let Some(s) = &d.script
         && s.path.trim().is_empty()
     {

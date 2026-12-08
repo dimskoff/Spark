@@ -26,16 +26,28 @@ local function check_state_machine_ik_and_root_motion()
 
     -- A masked additive layer plays over the state machine and restores the arm when removed.
     local marker_count = 0
-    m:animation_events("reach", { { time = 0.5, name = "grab" } })
-    local marker_listener = m:on("animation_event", function(name)
-        if name == "grab" then marker_count += 1 end
+    local grabbed = nil
+    m:animation_events("reach", { { time = 0.5, name = "grab",
+        payload = { damage = 10, surface = "gravel", loud = true, at = vec3(1, 2, 3) } } })
+    local marker_listener = m:on("animation_event", function(name, clip, time, payload)
+        if name == "grab" then
+            marker_count += 1
+            grabbed = payload
+        end
     end)
     m:play_layer("arm", "reach", { loop = false, weight = 0.5, additive = true, mask = { "hand.R" } })
     wait(1.1)
     assert(math.abs(m:find("hand.R").z + 0.5) < 0.05, "masked additive arm")
     assert(m:animation_state() == "move", "base state machine keeps running")
     assert(marker_count == 1, "layer marker fires once")
+    assert(grabbed ~= nil, "the marker carries its payload")
+    assert(grabbed.damage == 10 and grabbed.surface == "gravel" and grabbed.loud == true, "payload values")
+    assert(grabbed.at.x == 1 and grabbed.at.y == 2 and grabbed.at.z == 3, "a vector payload")
     marker_listener:off()
+    local ok, err = pcall(function()
+        m:animation_events("reach", { { time = 0.5, name = "grab", payload = { bad = {} } } })
+    end)
+    assert(not ok and string.find(tostring(err), "grab", 1, true), "the error names the marker: " .. tostring(err))
     assert(not pcall(function() m:play_layer("bad", "reach", { mask = { "unknown" } }) end))
     assert(m:stop_layer("arm") and not m:stop_layer("arm"))
     wait_frames(2)

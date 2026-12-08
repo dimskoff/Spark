@@ -5,6 +5,9 @@ use std::fmt::Write as _;
 use spark_core::{
     Body, Command, CommandError, ComponentState, History, Light, MeshData, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, ObjectId,
     SceneDoc, ScriptComponent, Transform, Vec3, World,
+    anim_graph::{AnimMachine, AnimMarker, BlendSample, BlendSpace, EventArg, MachineState, MachineTransition},
+    animation,
+    doc::{FileKind, FileNode, SceneFile, capture, instantiate},
     particles::{EmitShape, ParticleSpec},
 };
 use spark_reflect::{Reflect, ReflectEnum, Value};
@@ -20,7 +23,7 @@ fn dump(w: &World) -> String {
         let o = &w.scene[oid];
         let _ = writeln!(
             out,
-            "{}{} {:?} vis={} {:?} {:?} body={:?} body2d={:?} light={:?} emitter={:?} script={:?} mesh={:?}/{:?} lod={:?} bounds={:?}",
+            "{}{} {:?} vis={} {:?} {:?} body={:?} body2d={:?} light={:?} emitter={:?} animator={:?} script={:?} mesh={:?}/{:?} lod={:?} bounds={:?}",
             "  ".repeat(depth),
             o.node_id().map_or("-".to_string(), |n| n.to_string()),
             o.name,
@@ -31,6 +34,7 @@ fn dump(w: &World) -> String {
             o.body2d,
             o.light,
             o.emitter,
+            o.animator,
             o.script(),
             o.mesh,
             o.mesh.map(|m| w.assets.mesh_source(m).clone()),
@@ -754,4 +758,286 @@ fn random_sequence_undoes_and_redoes_exactly() {
         h.undo(&mut w).unwrap();
     }
     assert_eq!(initial, dump(&w));
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The `animator` component: the same edit path as body, light and particles
+
+/// A machine with two states, a 2D blend space and one marker: the shape a level saves.
+fn walker() -> AnimMachine {
+    AnimMachine {
+        initial: "idle".into(),
+        states: vec![
+            MachineState { name: "idle".into(), clip: Some("idle".into()), ..MachineState::default() },
+            MachineState {
+                name: "move".into(),
+                clip: None,
+                blend_space: Some(BlendSpace {
+                    x: "speed".into(),
+                    y: Some("lean".into()),
+                    samples: vec![BlendSample { x: 0.0, y: 0.0, clip: "idle".into() }, BlendSample { x: 1.0, y: 0.0, clip: "run".into() }],
+                }),
+                speed: 1.5,
+                looping: true,
+            },
+        ],
+        transitions: vec![
+            MachineTransition {
+                from: Some("idle".into()),
+                to: "move".into(),
+                when: vec!["speed > 0.1".into()],
+                after: Some(0.25),
+                fade: 0.2,
+            },
+            MachineTransition { from: Some("move".into()), to: "idle".into(), when: vec!["!moving".into()], after: None, fade: 0.3 },
+        ],
+        triggers: vec!["jump".into()],
+        events: vec![AnimMarker {
+            clip: "idle".into(),
+            time: 0.5,
+            name: "footstep".into(),
+            payload: vec![EventArg { name: "loudness".into(), number: Some(0.8), ..EventArg::default() }],
+        }],
+    }
+}
+
+/// One field of a machine as the registry carries it (animator.transitions, ...).
+fn machine_value(m: &AnimMachine, field: &str) -> Value {
+    let Value::Map(pairs) = m.to_value() else { panic!("a machine is a map") };
+    pairs.into_iter().find(|(k, _)| k == field).expect("the field exists").1
+}
+
+/// The animator is a component like a body or a light: added, edited field by field, replaced whole, removed and
+/// restored, with an inverse that puts back exactly what was there.
+#[test]
+fn animator_commands_roundtrip() {
+    let mut w = fixture();
+    let (_, a, _, c) = ids(&w);
+    let add = |n: &NodeId, v: Option<Value>| Command::AddComponent { node: n.clone(), component: "animator".into(), value: v };
+    let rm = |n: &NodeId| Command::RemoveComponent { node: n.clone(), component: "animator".into() };
+    let oid = w.find_node(&c).unwrap();
+    // An object starts without one, and a path into the absent component is an error like every other component's.
+    assert_eq!(w.scene[oid].animator, None);
+    assert!(w.apply(&set_n(&c, "animator.initial", Value::Str("idle".into()))).is_err());
+    // Adding it: the inverse takes it away again.
+    roundtrip(&mut w, &add(&c, Some(walker().to_value())));
+    w.apply(&add(&c, Some(walker().to_value()))).unwrap();
+    assert_eq!(w.scene[oid].animator, Some(walker()));
+    // The registry reads it like any other component: the whole machine, or one field.
+    assert_eq!(w.scene[oid].get_prop("animator.initial"), Ok(Value::Str("idle".into())));
+    assert_eq!(w.scene[oid].get_prop("animator.states"), Ok(machine_value(&walker(), "states")));
+    assert_eq!(w.scene[oid].get_prop("animator.transitions"), Ok(machine_value(&walker(), "transitions")));
+    // Every field write is undone by the value it had (an exact inverse, not the default).
+    roundtrip(&mut w, &set_n(&c, "animator.initial", Value::Str("move".into())));
+    roundtrip(&mut w, &set_n(&c, "animator.triggers", Value::List(vec![Value::Str("jump".into()), Value::Str("land".into())])));
+    let markers = Value::List(vec![
+        AnimMarker {
+            clip: "run".into(),
+            time: 0.25,
+            name: "blink".into(),
+            payload: vec![EventArg { name: "on".into(), flag: Some(true), ..EventArg::default() }],
+        }
+        .to_value(),
+    ]);
+    roundtrip(&mut w, &set_n(&c, "animator.events", markers));
+    // Replacing the whole component is undone by the exact machine that was there.
+    w.apply(&add(&a, Some(walker().to_value()))).unwrap();
+    let ao = w.find_node(&a).unwrap();
+    let applied = w.apply(&add(&a, Some(AnimMachine::default().to_value()))).unwrap();
+    assert_eq!(applied.inverse, Command::Restore { node: a.clone(), state: ComponentState::Animator(Some(walker())) });
+    w.apply(&applied.inverse).unwrap();
+    assert_eq!(w.scene[ao].animator, Some(walker()));
+    // Removing it: the inverse carries the exact machine.
+    let applied = w.apply(&rm(&a)).unwrap();
+    assert_eq!(w.scene[ao].animator, None);
+    assert_eq!(applied.inverse, Command::Restore { node: a.clone(), state: ComponentState::Animator(Some(walker())) });
+    w.apply(&applied.inverse).unwrap();
+    assert_eq!(w.scene[ao].animator, Some(walker()));
+    // A Restore sent by hand is undone the same way.
+
+    roundtrip(&mut w, &Command::Restore { node: c.clone(), state: ComponentState::Animator(Some(AnimMachine::default())) });
+}
+
+/// Acceptance: an edit of a transition and of a blend sample has an exact inverse (the previous list), so an undo
+/// puts the machine back field by field rather than resetting it.
+#[test]
+fn animator_transition_and_blend_writes_have_exact_inverses() {
+    let mut w = fixture();
+    let (_, _, _, c) = ids(&w);
+    let oid = w.find_node(&c).unwrap();
+    w.apply(&Command::AddComponent { node: c.clone(), component: "animator".into(), value: Some(walker().to_value()) }).unwrap();
+    let before = w.scene[oid].animator.clone().unwrap();
+    // A transition that now differs in every way a game changes it: fade, after and when.
+    let mut faster = before.transitions.clone();
+    faster[0].fade = 0.05;
+    faster[0].after = None;
+    faster[0].when = vec!["speed > 0.8".into(), "!blocked".into()];
+    let applied = w.apply(&set_n(&c, "animator.transitions", Value::List(faster.iter().map(|t| t.to_value()).collect()))).unwrap();
+    let Command::SetProperty { path, value, .. } = &applied.inverse else {
+        panic!("a field edit is undone by the value it had, not by a whole-component restore: {:?}", applied.inverse)
+    };
+    assert_eq!(path, "animator.transitions");
+    assert_eq!(value, &machine_value(&before, "transitions"), "the inverse is the previous list, not the default");
+    assert_eq!(w.scene[oid].animator.as_ref().unwrap().transitions, faster);
+    w.apply(&applied.inverse).unwrap();
+    assert_eq!(w.scene[oid].animator, Some(before.clone()), "the previous list comes back exactly");
+    // The same for the states: a sample moved to another place, playing another clip.
+    let mut moved = before.states.clone();
+    let blend = moved[1].blend_space.as_mut().expect("the second state blends");
+    blend.samples[1].x = 2.0;
+    blend.samples[1].clip = "sprint".into();
+    let applied = w.apply(&set_n(&c, "animator.states", Value::List(moved.iter().map(|s| s.to_value()).collect()))).unwrap();
+    let Command::SetProperty { path, value, .. } = &applied.inverse else { panic!("{:?}", applied.inverse) };
+    assert_eq!(path, "animator.states");
+    assert_eq!(value, &machine_value(&before, "states"));
+    assert_eq!(w.scene[oid].animator.as_ref().unwrap().states, moved);
+    w.apply(&applied.inverse).unwrap();
+    assert_eq!(w.scene[oid].animator, Some(before));
+}
+
+/// A machine its own rules reject is refused, names the field, and changes nothing.
+#[test]
+fn a_bad_animator_is_refused_and_changes_nothing() {
+    let mut w = fixture();
+    let (_, a, _, c) = ids(&w);
+    let oid = w.find_node(&c).unwrap();
+    w.apply(&Command::AddComponent { node: c.clone(), component: "animator".into(), value: Some(walker().to_value()) }).unwrap();
+    let before = dump(&w);
+    // A transition into a state the machine does not have.
+    let mut missing = walker();
+    missing.transitions[0].to = "fly".into();
+    let e =
+        w.apply(&set_n(&c, "animator.transitions", Value::List(missing.transitions.iter().map(|t| t.to_value()).collect()))).unwrap_err();
+    assert!(e.to_string().contains("transitions[0].to"), "the message names the field: {e}");
+    assert_eq!(before, dump(&w));
+    // Two samples at the same place of the blend space.
+    let mut twice = walker();
+    twice.states[1].blend_space.as_mut().unwrap().samples[1].x = 0.0;
+    let e = w.apply(&set_n(&c, "animator.states", Value::List(twice.states.iter().map(|s| s.to_value()).collect()))).unwrap_err();
+    assert!(e.to_string().contains("states[1].blend_space.samples[1]"), "{e}");
+    assert_eq!(before, dump(&w));
+    // A marker value that carries two values.
+    let mut two_values = walker();
+    two_values.events[0].payload[0].text = Some("loud".into());
+    let e = w.apply(&set_n(&c, "animator.events", Value::List(two_values.events.iter().map(|m| m.to_value()).collect()))).unwrap_err();
+    assert!(e.to_string().contains("events[0].payload[0]"), "{e}");
+    assert_eq!(before, dump(&w));
+    // A whole component that does not check is refused where it comes in, and the object keeps the one it had.
+    assert!(w.apply(&Command::AddComponent { node: a.clone(), component: "animator".into(), value: Some(missing.to_value()) }).is_err());
+    let e = w.apply(&set_n(&c, "animator", missing.to_value())).unwrap_err();
+    assert!(e.to_string().contains("transitions[0].to"), "a whole machine is checked too: {e}");
+    assert_eq!(before, dump(&w));
+    assert_eq!(w.scene[oid].animator, Some(walker()));
+}
+
+#[test]
+fn a_level_with_an_animator_is_captured_again_as_it_was_saved() {
+    let mut node = FileNode::new(nid("walker"));
+    node.name = "Walker".into();
+    node.set_component("animator", walker().to_value());
+    let mut file = SceneFile::new(FileKind::Scene);
+    file.nodes.push(node);
+    let mut w = World::new();
+    instantiate(&file, &mut w).unwrap();
+    let root = w.find_node(&nid("walker")).unwrap();
+    assert_eq!(w.scene[root].animator, Some(walker()), "the machine of the file reaches the object");
+    assert_eq!(capture(&mut w), file, "capture(instantiate(file)) == file");
+}
+
+/// One skinned, animated triangle (the layout of tests/fbx_robustness.rs), with the two clips a walker needs.
+fn rig_glb() -> Vec<u8> {
+    let mut bin = Vec::new();
+    for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for c in p {
+            bin.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    bin.extend_from_slice(&[0; 12]); // joints (u8 x4), all joint 0
+    for _ in 0..3 {
+        for w in [1.0f32, 0.0, 0.0, 0.0] {
+            bin.extend_from_slice(&w.to_le_bytes());
+        }
+    }
+    for i in [0u16, 1, 2] {
+        bin.extend_from_slice(&i.to_le_bytes());
+    }
+    bin.extend_from_slice(&[0, 0]); // pad to 4 bytes: the times start at 104
+    for t in [0.0f32, 1.0] {
+        bin.extend_from_slice(&t.to_le_bytes());
+    }
+    for v in [0.0f32, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    assert_eq!(bin.len(), 136);
+    let json = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+"nodes":[{"mesh":0,"skin":0},{"name":"joint"}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2},"indices":3}]}],
+"skins":[{"joints":[1]}],
+"animations":[{"name":"idle","samplers":[{"input":4,"output":5}],"channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]},
+{"name":"run","samplers":[{"input":4,"output":5}],"channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]}],
+"buffers":[{"byteLength":136}],
+"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":12},{"buffer":0,"byteOffset":48,"byteLength":48},{"buffer":0,"byteOffset":96,"byteLength":6},{"buffer":0,"byteOffset":104,"byteLength":8},{"buffer":0,"byteOffset":112,"byteLength":24}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+{"bufferView":1,"componentType":5121,"count":3,"type":"VEC4"},
+{"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"},
+{"bufferView":3,"componentType":5123,"count":3,"type":"SCALAR"},
+{"bufferView":4,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+{"bufferView":5,"componentType":5126,"count":2,"type":"VEC3"}]}"#;
+    let mut j = json.as_bytes().to_vec();
+    while !j.len().is_multiple_of(4) {
+        j.push(b' ');
+    }
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let total = 12 + 8 + j.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(j.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&j);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"BIN\0");
+    out.extend_from_slice(&bin);
+    out
+}
+
+/// The other half of acceptance (a): a level whose animator has a machine plays it when the level loads. A script's
+/// first frame finds a parameter to set and the marker fires - the machine is applied, not just stored.
+#[test]
+fn an_animator_from_a_file_plays_when_the_level_loads() {
+    let dir = std::env::temp_dir().join(format!("spark-anim-commands-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("rig.glb"), rig_glb()).unwrap();
+    let mut w = World::new();
+    w.assets.root = dir.clone();
+    let model = w.assets.load_model("rig.glb").expect("the rig loads");
+    let root = animation::spawn_model(&mut w, model, None).expect("the rig spawns");
+    w.scene[root].animator = Some(walker());
+    let file = capture(&mut w);
+    assert!(file.nodes[0].component("animator").is_some(), "the saved level carries the machine");
+    let mut back = World::new();
+    back.assets.root = dir.clone();
+    instantiate(&file, &mut back).unwrap();
+    let copy = back.find_node(&file.nodes[0].id).unwrap();
+    // Loaded, not just stored: the machine is built and started, so the first script frame finds it.
+    let states = back.animator.instance(copy).and_then(|i| i.machine()).map(|m| m.states.len());
+    assert_eq!(states, Some(2), "the machine of the level is running");
+    // A parameter of the machine, not "speed": setting that would take the transition out of the idle state before
+    // its marker time, and this test is about a loaded machine being reachable, not about a transition.
+    animation::set_param(&mut back, copy, "lean", 0.5).expect("a script reaches the machine of a loaded level");
+    let mut fired = Vec::new();
+    for _ in 0..90 {
+        animation::update(&mut back, 1.0 / 60.0);
+        fired.extend(back.animator.take_events());
+    }
+    assert!(
+        fired.iter().any(|e| e.name == "footstep"),
+        "the marker of the machine fired: {:?}",
+        fired.iter().map(|e| e.name.clone()).collect::<Vec<_>>()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

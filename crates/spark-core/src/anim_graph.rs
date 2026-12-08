@@ -193,6 +193,382 @@ impl Machine {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// The authored form: a state machine, blend spaces and event markers as data of an object
+
+use spark_reflect::Reflect;
+
+/// Most states of one machine.
+pub const MAX_STATES: usize = 256;
+/// Most transitions of one machine.
+pub const MAX_TRANSITIONS: usize = 1024;
+/// Most samples of one blend space.
+pub const MAX_SAMPLES: usize = 256;
+/// Most event markers of one machine.
+pub const MAX_MARKERS: usize = 4096;
+/// Most values one marker carries.
+pub const MAX_PAYLOAD: usize = 32;
+
+/// One sample of a blend space: a place on the axes and the clip played there.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct BlendSample {
+    /// Value of the first axis.
+    pub x: f32,
+    /// Value of the second axis (ignored by a one-dimensional space).
+    pub y: f32,
+    /// Clip played here, by the animation's name.
+    pub clip: String,
+}
+
+impl Default for BlendSample {
+    fn default() -> Self {
+        Self { x: 0.0, y: 0.0, clip: String::new() }
+    }
+}
+
+/// Where a state's clips blend: across one parameter (`x`) or two (`x` and `y`). Clips closer to the current parameter
+/// values play louder; the weights sum to one.
+#[derive(Clone, Debug, PartialEq, Reflect, Default)]
+pub struct BlendSpace {
+    /// Parameter of the first axis.
+    pub x: String,
+    /// Parameter of the second axis; absent = a one-dimensional blend (obj:animate's `blend`).
+    pub y: Option<String>,
+    /// The clips and where they play.
+    pub samples: Vec<BlendSample>,
+}
+
+/// One state of the machine: a clip, or a blend space.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct MachineState {
+    /// Name the transitions and `initial` use.
+    pub name: String,
+    /// Clip the state plays, by the animation's name (absent = it plays `blend_space`).
+    pub clip: Option<String>,
+    /// Blend space the state plays instead of a single clip.
+    pub blend_space: Option<BlendSpace>,
+    /// Playback speed multiplier (negative plays backwards).
+    #[reflect(range = -100.0..=100.0, clamp, step = 0.05)]
+    pub speed: f32,
+    /// Repeats; a one-shot state ends and holds its last frame.
+    pub looping: bool,
+}
+
+impl Default for MachineState {
+    fn default() -> Self {
+        Self { name: String::new(), clip: None, blend_space: None, speed: 1.0, looping: true }
+    }
+}
+
+/// One transition of the machine: an edge taken when its conditions hold.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct MachineTransition {
+    /// State it leaves; absent = from any state.
+    pub from: Option<String>,
+    /// State it enters.
+    pub to: String,
+    /// Conditions, in the obj:animate syntax: "speed > 0.1", "grounded", "!grounded".
+    pub when: Vec<String>,
+    /// Waits until this share of the current state has played (1 = its end).
+    pub after: Option<f32>,
+    /// Cross-fade, in seconds.
+    #[reflect(range = 0.0..=100.0, clamp, unit = "s", step = 0.05)]
+    pub fade: f32,
+}
+
+impl Default for MachineTransition {
+    fn default() -> Self {
+        Self { from: None, to: String::new(), when: Vec::new(), after: None, fade: 0.2 }
+    }
+}
+
+/// One value an event marker carries: exactly one of `number`, `text`, `flag` or `vector` is set.
+#[derive(Clone, Debug, PartialEq, Reflect, Default)]
+pub struct EventArg {
+    /// Name the script reads the value by.
+    pub name: String,
+    /// A number.
+    pub number: Option<f32>,
+    /// A string.
+    pub text: Option<String>,
+    /// true or false.
+    pub flag: Option<bool>,
+    /// A place or a direction.
+    pub vector: Option<Vec3>,
+}
+
+/// A named event at a time in a clip (seconds from its start), with the values it carries to scripts.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct AnimMarker {
+    /// Clip it belongs to, by the animation's name.
+    pub clip: String,
+    /// When in the clip, in seconds from its start.
+    #[reflect(range = 0.0..=f64::MAX, step = 0.05, unit = "s")]
+    pub time: f32,
+    /// Name scripts receive the event under.
+    pub name: String,
+    /// The values it carries.
+    pub payload: Vec<EventArg>,
+}
+
+impl Default for AnimMarker {
+    fn default() -> Self {
+        Self { clip: String::new(), time: 0.0, name: String::new(), payload: Vec::new() }
+    }
+}
+
+/// The animation of one object (the `animator` component): its state machine, its blend spaces and its event markers.
+/// [`crate::animation`] plays it; a scene file (or the inspector, or a command) can change every part of it.
+#[derive(Clone, Debug, PartialEq, Default, Reflect)]
+pub struct AnimMachine {
+    /// State it starts in (empty = no state yet, so nothing plays).
+    pub initial: String,
+    /// The states, in the order the editor and the file keep them.
+    pub states: Vec<MachineState>,
+    /// The transitions between them.
+    pub transitions: Vec<MachineTransition>,
+    /// Parameters that fall back to 0 when a transition fires (a trigger of the machine).
+    pub triggers: Vec<String>,
+    /// Event markers, per clip.
+    pub events: Vec<AnimMarker>,
+}
+
+/// A machine with its clips resolved to the indices of the model that plays it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BuiltMachine {
+    pub states: Vec<State>,
+    pub transitions: Vec<Transition>,
+    pub triggers: Vec<String>,
+    pub initial: usize,
+    /// Markers by clip index, sorted by time.
+    pub markers: Vec<(usize, AnimMarker)>,
+}
+
+/// A problem with an authored machine: the field that is wrong and why.
+fn bad(field: &str, why: String) -> String {
+    format!("{field}: {why}")
+}
+
+impl AnimMachine {
+    /// Checks what can be checked without a model: names, references between states, condition syntax and the limits.
+    /// Whether a clip exists is checked when the machine is played ([`AnimMachine::build`]).
+    pub fn check(&self) -> Result<(), String> {
+        for (what, count, max) in [
+            ("states", self.states.len(), MAX_STATES),
+            ("transitions", self.transitions.len(), MAX_TRANSITIONS),
+            ("events", self.events.len(), MAX_MARKERS),
+            ("triggers", self.triggers.len(), MAX_STATES),
+        ] {
+            if count > max {
+                return Err(bad(what, format!("{count} is more than the {max} a machine can have")));
+            }
+        }
+        for (i, s) in self.states.iter().enumerate() {
+            if s.name.is_empty() {
+                return Err(bad(&format!("states[{i}].name"), "a state needs a name".into()));
+            }
+            if self.states.iter().take(i).any(|o| o.name == s.name) {
+                return Err(bad(&format!("states[{i}].name"), format!("'{}' is used by another state", s.name)));
+            }
+            if !s.speed.is_finite() {
+                return Err(bad(&format!("states[{i}].speed"), "must be a finite number".into()));
+            }
+            if let Some(b) = &s.blend_space {
+                b.check(i)?;
+            }
+        }
+        if !self.initial.is_empty() && !self.states.iter().any(|s| s.name == self.initial) {
+            return Err(bad("initial", format!("'{}' is not a state (states: {})", self.initial, self.state_names())));
+        }
+        for (i, t) in self.transitions.iter().enumerate() {
+            let known = |name: &str| self.states.iter().any(|s| s.name == name);
+            if let Some(from) = &t.from
+                && !known(from)
+            {
+                return Err(bad(&format!("transitions[{i}].from"), format!("'{}' is not a state (states: {})", from, self.state_names())));
+            }
+            if !known(&t.to) {
+                return Err(bad(&format!("transitions[{i}].to"), format!("'{}' is not a state (states: {})", t.to, self.state_names())));
+            }
+            for (j, c) in t.when.iter().enumerate() {
+                Condition::parse(c).map_err(|e| bad(&format!("transitions[{i}].when[{j}]"), e))?;
+            }
+            for (what, v) in [("after", t.after), ("fade", Some(t.fade))] {
+                if let Some(v) = v
+                    && !v.is_finite()
+                {
+                    return Err(bad(&format!("transitions[{i}].{what}"), "must be a finite number".into()));
+                }
+            }
+            if t.when.is_empty() && t.after.is_none() {
+                return Err(bad(
+                    &format!("transitions[{i}]"),
+                    "needs a condition (`when`) or a share of the state (`after`, 1 = its end)".into(),
+                ));
+            }
+        }
+        for (i, m) in self.events.iter().enumerate() {
+            if m.clip.is_empty() {
+                return Err(bad(&format!("events[{i}].clip"), "a marker needs the clip it is in".into()));
+            }
+            if m.name.is_empty() {
+                return Err(bad(&format!("events[{i}].name"), "a marker needs a name".into()));
+            }
+            if !m.time.is_finite() || m.time < 0.0 {
+                return Err(bad(&format!("events[{i}].time"), "must be a finite time at or after the start".into()));
+            }
+            if m.payload.len() > MAX_PAYLOAD {
+                return Err(bad(
+                    &format!("events[{i}].payload"),
+                    format!("{} values is more than the {MAX_PAYLOAD} a marker can carry", m.payload.len()),
+                ));
+            }
+            for (j, a) in m.payload.iter().enumerate() {
+                let at = format!("events[{i}].payload[{j}]");
+                let set = [a.number.is_some(), a.text.is_some(), a.flag.is_some(), a.vector.is_some()];
+                if a.name.is_empty() {
+                    return Err(bad(&at, "a value needs a name".into()));
+                }
+                if set.iter().filter(|s| **s).count() != 1 {
+                    return Err(bad(&at, "set exactly one of `number`, `text`, `flag` or `vector`".into()));
+                }
+                if let Some(x) = a.number
+                    && !x.is_finite()
+                {
+                    return Err(bad(&format!("{at}.number"), "must be a finite number".into()));
+                }
+                if let Some(v) = a.vector
+                    && !v.is_finite()
+                {
+                    return Err(bad(&format!("{at}.vector"), "must be a finite vector".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn state_names(&self) -> String {
+        if self.states.is_empty() {
+            return "none".into();
+        }
+        self.states.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The clips the machine needs, in the order it names them.
+    pub fn clip_names(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for s in &self.states {
+            for clip in s.clip.iter().chain(s.blend_space.iter().flat_map(|b| b.samples.iter().map(|x| &x.clip))) {
+                if !clip.is_empty() && !out.contains(&clip.as_str()) {
+                    out.push(clip);
+                }
+            }
+        }
+        for m in &self.events {
+            if !m.clip.is_empty() && !out.contains(&m.clip.as_str()) {
+                out.push(&m.clip);
+            }
+        }
+        out
+    }
+
+    /// The runtime machine, with every clip resolved by `clip` (a clip name to the model's index). Fails on a clip the
+    /// model does not have, so a saved machine that names an animation the model lost says which.
+    pub fn build(&self, clip: &dyn Fn(&str) -> Option<usize>) -> Result<BuiltMachine, String> {
+        self.check()?;
+        let resolve = |name: &str, field: &str| {
+            if name.is_empty() {
+                return Err(bad(field, "names no clip".into()));
+            }
+            clip(name).ok_or_else(|| bad(field, format!("the model has no animation '{name}'")))
+        };
+        let mut states = Vec::with_capacity(self.states.len());
+        for (i, s) in self.states.iter().enumerate() {
+            let at = format!("states[{i}]");
+            let motion = match (&s.clip, &s.blend_space) {
+                (Some(name), None) => Motion::Clip(resolve(name, &format!("{at}.clip"))?),
+                (None, Some(b)) => {
+                    if let Some(y) = &b.y {
+                        let mut points = Vec::with_capacity(b.samples.len());
+                        for sample in &b.samples {
+                            points.push((sample.x, sample.y, resolve(&sample.clip, &format!("{at}.blend_space.samples"))?));
+                        }
+                        Motion::Blend2D { x: b.x.clone(), y: y.clone(), points }
+                    } else {
+                        let mut points = Vec::with_capacity(b.samples.len());
+                        for sample in &b.samples {
+                            points.push((sample.x, resolve(&sample.clip, &format!("{at}.blend_space.samples"))?));
+                        }
+                        Motion::Blend { param: b.x.clone(), points }
+                    }
+                }
+                (Some(_), Some(_)) => return Err(bad(&at, "plays a clip and a blend space; set one of them".into())),
+                (None, None) => return Err(bad(&at, "plays nothing: set `clip` or `blend_space`".into())),
+            };
+            states.push(State { name: s.name.clone(), motion, speed: s.speed, looping: s.looping });
+        }
+        if states.is_empty() {
+            return Err("the animator has no states".into());
+        }
+        let index_of = |name: &str| states.iter().position(|s| s.name == name).expect("a state the machine checked");
+        let mut transitions = Vec::with_capacity(self.transitions.len());
+        for (i, t) in self.transitions.iter().enumerate() {
+            let when = t
+                .when
+                .iter()
+                .enumerate()
+                .map(|(j, c)| Condition::parse(c).map_err(|e| bad(&format!("transitions[{i}].when[{j}]"), e)))
+                .collect::<Result<Vec<_>, _>>()?;
+            transitions.push(Transition { from: t.from.as_deref().map(index_of), to: index_of(&t.to), when, after: t.after, fade: t.fade });
+        }
+        if self.initial.is_empty() {
+            return Err("the animator needs `initial`: the state it starts in".into());
+        }
+        let initial = states.iter().position(|s| s.name == self.initial).expect("a state the machine checked");
+        let mut markers: Vec<(usize, AnimMarker)> = Vec::with_capacity(self.events.len());
+        for m in &self.events {
+            markers.push((resolve(&m.clip, "events.clip")?, m.clone()));
+        }
+        markers.sort_by(|a, b| a.1.time.total_cmp(&b.1.time));
+        Ok(BuiltMachine { states, transitions, triggers: self.triggers.clone(), initial, markers })
+    }
+}
+
+impl BlendSpace {
+    fn check(&self, state: usize) -> Result<(), String> {
+        if self.x.is_empty() {
+            return Err(bad(&format!("states[{state}].blend_space.x"), "a blend space needs the parameter of its axis".into()));
+        }
+        if let Some(y) = &self.y
+            && *y == self.x
+        {
+            return Err(bad(&format!("states[{state}].blend_space.y"), "the two axes must name different parameters".into()));
+        }
+        if self.samples.is_empty() {
+            return Err(bad(&format!("states[{state}].blend_space.samples"), "a blend space needs at least one sample".into()));
+        }
+        if self.samples.len() > MAX_SAMPLES {
+            return Err(bad(
+                &format!("states[{state}].blend_space.samples"),
+                format!("{} is more than the {MAX_SAMPLES} a blend space can have", self.samples.len()),
+            ));
+        }
+        for (i, s) in self.samples.iter().enumerate() {
+            let at = format!("states[{state}].blend_space.samples[{i}]");
+            if !s.x.is_finite() || !s.y.is_finite() {
+                return Err(bad(&at, "the coordinates must be finite numbers".into()));
+            }
+            if s.clip.is_empty() {
+                return Err(bad(&format!("{at}.clip"), "a sample names the clip it plays".into()));
+            }
+            if self.samples.iter().take(i).any(|o| o.x == s.x && o.y == s.y) {
+                return Err(bad(&at, "another sample is at the same place".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Inverse kinematics of one bone chain, applied after the clips.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ik {
@@ -330,5 +706,77 @@ mod tests {
         let q = solve_look_at(Vec3::ZERO, Vec3::NEG_Z, Vec3::X * 3.0, 0.5, 1.0);
         assert!(((q * Vec3::NEG_Z).angle_between(Vec3::NEG_Z) - 0.5).abs() < 1e-4);
         assert_eq!(solve_look_at(Vec3::ONE, Vec3::ZERO, Vec3::X, 1.0, 1.0), Quat::IDENTITY);
+    }
+
+    #[test]
+    fn an_authored_machine_builds_and_refuses_what_it_cannot_play() {
+        let clip = |name: &str| ["Idle", "Walk", "Run", "Hit"].iter().position(|c| *c == name);
+        let space = BlendSpace {
+            x: "speed".into(),
+            y: Some("strafe".into()),
+            samples: vec![BlendSample { x: 0.0, y: 0.0, clip: "Idle".into() }, BlendSample { x: 2.0, y: 0.0, clip: "Run".into() }],
+        };
+        let mut m = AnimMachine {
+            initial: "move".into(),
+            states: vec![
+                MachineState { name: "move".into(), blend_space: Some(space), ..MachineState::default() },
+                MachineState { name: "hit".into(), clip: Some("Hit".into()), looping: false, ..MachineState::default() },
+            ],
+            transitions: vec![MachineTransition { to: "hit".into(), when: vec!["damage > 0".into()], ..MachineTransition::default() }],
+            triggers: vec!["damage".into()],
+            events: vec![AnimMarker {
+                clip: "Hit".into(),
+                time: 0.25,
+                name: "impact".into(),
+                payload: vec![
+                    EventArg { name: "damage".into(), number: Some(10.0), ..EventArg::default() },
+                    EventArg { name: "surface".into(), text: Some("metal".into()), ..EventArg::default() },
+                ],
+            }],
+        };
+        assert_eq!(m.check(), Ok(()));
+        assert_eq!(m.clip_names(), ["Idle", "Run", "Hit"], "the clips the machine needs, each once");
+        let built = m.build(&clip).unwrap();
+        assert_eq!((built.initial, built.states.len(), built.transitions.len()), (0, 2, 1));
+        assert!(matches!(built.states[0].motion, Motion::Blend2D { .. }), "the two axes become a 2D blend");
+        // The payload travels with the marker, and the axes are parameters a condition may use and a script may set.
+        assert_eq!(built.markers.len(), 1);
+        assert_eq!(built.markers[0].1.name, "impact");
+        assert_eq!(built.markers[0].1.payload[0].name, "damage");
+        let machine = Machine::new(built.states, built.transitions, built.triggers, built.initial);
+        assert!(machine.params.contains_key("strafe") && machine.params.contains_key("damage"));
+
+        // Refused: a clip the model does not have, a state that plays nothing, an unknown target state, a marker
+        // outside its clip, a payload value with two kinds, a blend sample on two clips at one place.
+        let mut bad = m.clone();
+        bad.states[1].clip = Some("Dance".into());
+        assert!(bad.build(&clip).unwrap_err().contains("Dance"), "the error names the missing clip");
+        bad = m.clone();
+        bad.states[1].clip = None;
+        assert!(bad.build(&clip).unwrap_err().contains("plays nothing"));
+        bad = m.clone();
+        bad.transitions[0].to = "dance".into();
+        assert!(bad.check().unwrap_err().contains("'dance' is not a state"));
+        bad = m.clone();
+        bad.events[0].clip = "Dance".into();
+        assert!(bad.build(&clip).unwrap_err().contains("Dance"));
+        bad = m.clone();
+        bad.events[0].payload[0].text = Some("two kinds".into());
+        assert!(bad.check().unwrap_err().contains("exactly one"));
+        bad = m.clone();
+        if let Some(space) = bad.states[0].blend_space.as_mut() {
+            space.samples[1].x = 0.0;
+        }
+        assert!(bad.check().unwrap_err().contains("another sample"));
+        bad = m.clone();
+        bad.initial = "gone".into();
+        assert!(bad.check().unwrap_err().contains("'gone' is not a state"));
+
+        // The defaults are a machine that can be filled in: empty, and nothing to play yet.
+        let empty = AnimMachine::default();
+        assert_eq!(empty.check(), Ok(()));
+        assert!(empty.build(&clip).is_err(), "an empty machine says so when it is played");
+        m.initial = String::new();
+        assert!(m.check().is_ok(), "a machine without an initial state is still saved while it is authored");
     }
 }

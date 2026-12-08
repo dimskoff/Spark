@@ -32,6 +32,7 @@ use std::fmt;
 
 use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value, did_you_mean, split_path};
 
+use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
 use crate::camera::CameraNode;
 use crate::doc::{Environment, MAX_DEPTH, asset_path};
@@ -212,6 +213,8 @@ pub struct NodeDoc {
     pub light: Option<Light>,
     /// The particle emitter of the object.
     pub emitter: Option<crate::particles::ParticleSpec>,
+    /// The animation state machine of the object (the `animator` component).
+    pub animator: Option<AnimMachine>,
     pub mesh: Option<MeshState>,
     /// The attached script and its props.
     pub script: Option<ScriptComponent>,
@@ -233,6 +236,7 @@ impl Default for NodeDoc {
             body2d: None,
             light: None,
             emitter: None,
+            animator: None,
             mesh: None,
             script: None,
             camera: None,
@@ -289,6 +293,7 @@ pub enum ComponentState {
     Body2d(Option<Body2d>),
     Light(Option<Light>),
     Particles(Option<crate::particles::ParticleSpec>),
+    Animator(Option<AnimMachine>),
     Camera(Option<CameraNode>),
     Script(Option<ScriptComponent>),
     Mesh(Option<MeshState>),
@@ -306,6 +311,7 @@ impl ComponentState {
             ComponentState::Body2d(_) => "body2d",
             ComponentState::Light(_) => "light",
             ComponentState::Particles(_) => "particles",
+            ComponentState::Animator(_) => "animator",
             ComponentState::Camera(_) => "camera",
             ComponentState::Script(_) => "script",
             ComponentState::Mesh(_) => "mesh",
@@ -321,6 +327,7 @@ impl ComponentState {
                 | ComponentState::Body2d(None)
                 | ComponentState::Light(None)
                 | ComponentState::Particles(None)
+                | ComponentState::Animator(None)
                 | ComponentState::Camera(None)
                 | ComponentState::Script(None)
                 | ComponentState::Mesh(None)
@@ -341,6 +348,10 @@ impl World {
             // A spawned or edited `particles` component starts (or reaches) its emitter now, so scripts that run
             // before the next frame already find it (`obj:particles():burst(10)`).
             crate::particles::sync(self);
+            // A spawned or edited `animator` component plays now, before the next frame: a script's update runs before
+            // the animation step, so the machine of a level it just loaded (or of an object it just spawned) is there
+            // when the first frame sets its parameters.
+            crate::animation::sync(self);
         }
         applied
     }
@@ -513,6 +524,7 @@ impl World {
         }
         o.light = n.light;
         o.emitter = n.emitter;
+        o.animator = n.animator.clone();
         o.script = n.script.clone();
         o.camera = n.camera;
         o.tags = n.tags.clone();
@@ -574,6 +586,7 @@ impl World {
                 body2d: ob.body2d.clone(),
                 light: ob.light,
                 emitter: ob.emitter,
+                animator: ob.animator.clone(),
                 mesh: self.mesh_state(ob),
                 script: ob.script.clone(),
                 camera: ob.camera,
@@ -774,6 +787,7 @@ impl World {
             "body2d" => ComponentState::Body2d(o.body2d.clone()),
             "light" => ComponentState::Light(o.light),
             "particles" => ComponentState::Particles(o.emitter),
+            "animator" => ComponentState::Animator(o.animator.clone()),
             "camera" => ComponentState::Camera(o.camera),
             "script" => ComponentState::Script(o.script.clone()),
             "mesh" => ComponentState::Mesh(self.mesh_state(o)),
@@ -799,6 +813,7 @@ impl World {
             }
             ComponentState::Light(l) => self.scene[oid].light = l,
             ComponentState::Particles(p) => self.scene[oid].emitter = p,
+            ComponentState::Animator(a) => self.scene[oid].animator = a,
             ComponentState::Camera(c) => {
                 self.scene.set_camera_node(oid, c);
             }

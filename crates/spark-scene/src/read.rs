@@ -4,6 +4,7 @@
 //! (`FieldType`, units, defaults): the same tables that drive scripts and the inspector. Every error carries the line
 //! of the offending key or value.
 
+use spark_core::anim_graph::AnimMachine;
 use spark_core::doc::{
     ComponentError, Environment, FileKind, FileNode, RESERVED_COMPONENTS, SceneFile, StructureError, component_names, normalize_component,
 };
@@ -513,11 +514,28 @@ impl Reader {
             let t = info.info();
             Value::Map(self.fields(t.name, t.fields, entries, &[])?)
         };
+        if name == "animator" {
+            self.machine(&partial, n)?;
+        }
         normalize_component(name, &partial).map_err(|e| {
             let ComponentError::Invalid(re) = e else { return self.err(&n.span, ErrorKind::Invalid, e.to_string()) };
             let kind = if matches!(re, ReflectError::UnknownField { .. }) { ErrorKind::UnknownName } else { ErrorKind::Invalid };
             self.err(&locate(n, re.path()), kind, re.to_string())
         })
+    }
+
+    /// The rules of an authored machine (`AnimMachine::check`): names, references between states, condition syntax and
+    /// the limits. They are not a value range, so the registry's `validate` can only carry a generic `ReflectError`;
+    /// the reader calls the check itself and reports the sentence it gives, which names the field that is wrong
+    /// (`transitions[0].to: 'sprint' is not a state (states: attack, move)`), at that field.
+    fn machine(&self, partial: &Value, n: &N) -> R<()> {
+        let machine = AnimMachine::from_value(partial).map_err(|re| {
+            let kind = if matches!(re, ReflectError::UnknownField { .. }) { ErrorKind::UnknownName } else { ErrorKind::Invalid };
+            self.err(&locate(n, re.path()), kind, re.to_string())
+        })?;
+        let Err(sentence) = machine.check() else { return Ok(()) };
+        let field = sentence.split_once(": ").map_or("", |(field, _)| field);
+        Err(self.err(&locate(n, field), ErrorKind::Invalid, sentence))
     }
 
     /// `[node.overrides]`: keys `"<node in the prefab>/<component>.<field>"` (or `"<node>/<component>"` for a whole

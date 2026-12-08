@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
-use crate::anim_graph::{Ik, Machine, Motion, State, Transition, solve_look_at, solve_two_bone};
+use crate::anim_graph::{AnimMachine, EventArg, Ik, Machine, Motion, State, Transition, solve_look_at, solve_two_bone};
 use crate::assets::MeshId;
 use crate::material::Material;
 use crate::mesh::MeshData;
@@ -109,13 +109,17 @@ pub struct Instance {
     /// What the root motion moved in the last update (world space).
     motion: Vec3,
     markers: BTreeMap<usize, Vec<ClipMarker>>,
+    /// The `animator` component the machine was built from: a changed component restarts the machine.
+    authored: Option<AnimMachine>,
 }
 
-/// A named event at a time in a clip (seconds from its start).
+/// A named event at a time in a clip (seconds from its start), with the values it carries.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipMarker {
     pub time: f32,
     pub name: String,
+    /// What the event carries to scripts (a name per value: { damage = 10, sound = "step" }); empty = nothing.
+    pub payload: Vec<EventArg>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +128,8 @@ pub struct AnimationEvent {
     pub clip: String,
     pub name: String,
     pub time: f32,
+    /// The values of the marker that fired (see [`ClipMarker::payload`]).
+    pub payload: Vec<EventArg>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -581,6 +587,8 @@ pub(crate) fn skin(world: &mut World, root: ObjectId) {
 
 /// Advances all instances, poses their node objects and deforms skinned meshes.
 pub fn update(world: &mut World, dt: f32) {
+    // A scene file or a command may have given an object its machine: attach and play it before the step.
+    sync(world);
     if world.animator.instances.is_empty() {
         return;
     }
@@ -732,7 +740,13 @@ fn collect_markers(
     }
     crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (_, marker) in crossings.into_iter().take((LIMIT + 1).saturating_sub(out.len())) {
-        out.push(AnimationEvent { object, clip: clip.name.clone(), name: marker.name.clone(), time: marker.time });
+        out.push(AnimationEvent {
+            object,
+            clip: clip.name.clone(),
+            name: marker.name.clone(),
+            time: marker.time,
+            payload: marker.payload.clone(),
+        });
     }
 }
 
@@ -1005,6 +1019,7 @@ impl Instance {
             root_motion: None,
             motion: Vec3::ZERO,
             markers: BTreeMap::new(),
+            authored: None,
         }
     }
 
@@ -1252,6 +1267,65 @@ pub fn set_machine(
     Ok(())
 }
 
+/// Plays the `animator` component of `root`: builds its machine (states, blend spaces, transitions) and its event
+/// markers with the clips of the object's model, and starts it in the authored initial state. Called for an object that
+/// carries the component and again whenever the component changes (a command, the inspector, a prefab override).
+pub fn apply_animator(world: &mut World, root: ObjectId) -> Result<(), String> {
+    let Some(authored) = world.scene.get(root).and_then(|o| o.animator.clone()) else { return Ok(()) };
+    attach(world, root);
+    let inst = world.animator.instances.get(&root).ok_or(NOT_A_MODEL)?;
+    let model = world.assets.model(inst.model).ok_or("the model was unloaded")?;
+    let built = authored.build(&|name| model.clip(name)).map_err(|e| {
+        let names = model.clip_names();
+        if names.is_empty() {
+            format!("animator: {e} (this model has no animations)")
+        } else {
+            format!("animator: {e} (animations: {})", names.join(", "))
+        }
+    })?;
+    let mut markers: BTreeMap<usize, Vec<ClipMarker>> = BTreeMap::new();
+    for (clip, m) in &built.markers {
+        let duration = model.clips[*clip].duration;
+        if !duration.is_finite() || duration <= 0.0 || m.time > duration {
+            return Err(format!(
+                "animator: the marker '{}' at {} s is not inside '{}' ({} s long)",
+                m.name, m.time, model.clips[*clip].name, duration
+            ));
+        }
+        markers.entry(*clip).or_default().push(ClipMarker { time: m.time, name: m.name.clone(), payload: m.payload.clone() });
+    }
+    let inst = world.animator.instances.get_mut(&root).expect("attached above");
+    inst.machine = Some(Machine::new(built.states, built.transitions, built.triggers, built.initial));
+    inst.markers = markers;
+    inst.tracks.clear();
+    Ok(())
+}
+
+/// Attaches and plays the `animator` component of every object that has one, and plays it again after an edit (a scene
+/// file, a prefab override, an undo, the inspector, a command). A machine a script started with `obj:animate` is not
+/// touched: only a component that differs from the one the machine was built from restarts it. Called by
+/// [`update`] every frame, and by the document and command paths (`doc::instantiate`, `World::apply`) so that a script
+/// finds the machine of a level it just loaded.
+pub fn sync(world: &mut World) {
+    let roots: Vec<ObjectId> = world.scene.iter().filter(|(_, o)| o.animator.is_some()).map(|(id, _)| id).collect();
+    for root in roots {
+        let Some(authored) = world.scene.get(root).and_then(|o| o.animator.clone()) else { continue };
+        let stale = world.animator.instances.get(&root).is_none_or(|i| i.authored.as_ref() != Some(&authored));
+        if !stale {
+            continue;
+        }
+        let result = apply_animator(world, root);
+        // Remember the component that was tried: a machine that does not play (a clip the model lost) warns once, and a
+        // tree that is not a model at all stays quiet until it becomes one.
+        if let Some(inst) = world.animator.instances.get_mut(&root) {
+            inst.authored = Some(authored);
+        }
+        if let Err(e) = result {
+            log::warn!("{e}");
+        }
+    }
+}
+
 /// Index of a clip of the model of an instance.
 pub fn clip_index(world: &mut World, root: ObjectId, clip: &str) -> Result<usize, String> {
     attach(world, root);
@@ -1340,7 +1414,10 @@ mod tests {
     #[test]
     fn clip_markers_follow_loops_and_reverse_time() {
         let clip = Clip { name: "walk".into(), duration: 1.0, channels: Vec::new(), morph_channels: Vec::new() };
-        let markers = vec![ClipMarker { time: 0.25, name: "a".into() }, ClipMarker { time: 0.75, name: "b".into() }];
+        let markers = vec![
+            ClipMarker { time: 0.25, name: "a".into(), payload: Vec::new() },
+            ClipMarker { time: 0.75, name: "b".into(), payload: Vec::new() },
+        ];
         let object = ObjectId::from_bits(1);
         let mut events = Vec::new();
         collect_markers(&mut events, object, &clip, &markers, (0.5, 1.5), true, false);

@@ -2,7 +2,7 @@
 //! and the character controller (`obj:move`).
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::anim_graph::{Condition, Ik, Motion, State, Transition};
+use spark_core::anim_graph::{Condition, EventArg, Ik, Motion, State, Transition};
 use spark_core::animation::{self, AnimParams};
 use spark_core::{Material, ModelId, ObjectId, Vec3, World};
 
@@ -348,6 +348,43 @@ fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
     }
 }
 
+/// The values one event marker carries: a table of name -> number, string, true/false or vector, as scripts write
+/// `{ damage = 10, surface = "gravel", loud = true, at = Vector3.new(1, 0, 2) }`. Every other kind of value is an error
+/// that names the marker and the value: a payload is read back by the script on the other side.
+fn event_payload(values: &Table, marker: &str) -> LuaResult<Vec<EventArg>> {
+    let mut out = Vec::new();
+    for entry in values.pairs::<String, Value>() {
+        let (name, value) = entry?;
+        let what = format!("animation_events: marker '{marker}' payload '{name}'");
+        if name.is_empty() {
+            return Err(rt(format!("animation_events: marker '{marker}' has a payload value with no name")));
+        }
+        let arg = match &value {
+            Value::Number(_) | Value::Integer(_) => EventArg { name, number: Some(to_num(&value, &what)?), ..EventArg::default() },
+            Value::String(_) => EventArg { name, text: Some(to_str(&value, &what)?), ..EventArg::default() },
+            Value::Boolean(b) => EventArg { name, flag: Some(*b), ..EventArg::default() },
+            Value::Vector(v) => EventArg { name, vector: Some(finite_vec(Vec3::new(v.x(), v.y(), v.z()), &what)?), ..EventArg::default() },
+            other => {
+                return Err(rt(format!(
+                    "{what}: expected a number, a string, true/false or a vector like Vector3.new(1, 0, 2), got {}",
+                    other.type_name()
+                )));
+            }
+        };
+        out.push(arg);
+    }
+    if out.len() > spark_core::anim_graph::MAX_PAYLOAD {
+        return Err(rt(format!(
+            "animation_events: marker '{marker}' carries {} values, more than the {} a marker can carry",
+            out.len(),
+            spark_core::anim_graph::MAX_PAYLOAD
+        )));
+    }
+    // A Luau table has no order; the values are kept by name so the same marker is the same payload every time.
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
 pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
     m.add_method("morph_weights", |lua, this, (node, values): (String, Option<Table>)| {
         must_exist(lua, this.0)?;
@@ -375,18 +412,26 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             let marker = marker?;
             let mut time = None;
             let mut name = None;
+            let mut payload = None;
             for entry in marker.pairs::<String, Value>() {
                 let (key, value) = entry?;
                 match key.as_str() {
                     "time" => time = Some(non_negative(to_num(&value, "animation event time")?, "animation event time")?),
                     "name" => name = Some(to_str(&value, "animation event name")?),
-                    _ => return Err(rt(format!("animation_events: unknown marker field '{key}' (allowed: time, name)"))),
+                    // A table of name -> number / string / true-false / vector: what the marker carries to scripts.
+                    "payload" => match value {
+                        Value::Table(values) => payload = Some(values),
+                        other => return Err(rt(format!("animation event payload: expected a table, got {}", other.type_name()))),
+                    },
+                    _ => return Err(rt(format!("animation_events: unknown marker field '{key}' (allowed: time, name, payload)"))),
                 }
             }
-            result.push(animation::ClipMarker {
-                time: time.ok_or_else(|| rt("animation_events: marker needs time"))?,
-                name: name.ok_or_else(|| rt("animation_events: marker needs name"))?,
-            });
+            let name = name.ok_or_else(|| rt("animation_events: marker needs name"))?;
+            let payload = match payload {
+                Some(values) => event_payload(&values, &name)?,
+                None => Vec::new(),
+            };
+            result.push(animation::ClipMarker { time: time.ok_or_else(|| rt("animation_events: marker needs time"))?, name, payload });
         }
         with(lua, |w| animation::set_clip_markers(w, this.0, &clip, result).map_err(rt))
     });

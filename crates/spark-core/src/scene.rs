@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value};
 
+use crate::anim_graph::AnimMachine;
 use crate::assets::{CubemapId, MeshId};
 use crate::camera::{Camera, CameraNode};
 use crate::color::Color;
@@ -173,6 +174,9 @@ pub struct Object {
     pub light: Option<Light>,
     /// Particle emitter (`None` = none): the `particles` component, simulated by [`crate::particles`].
     pub emitter: Option<ParticleSpec>,
+    /// Animation state machine with its blend spaces and event markers (`None` = none): the `animator` component,
+    /// played by [`crate::animation`].
+    pub animator: Option<AnimMachine>,
     /// Script attached to the object (`None` = none). Changed through [`Scene::set_script`] (or set before
     /// [`Scene::add`]) so that the scene can list the scripted objects in spawn order.
     pub(crate) script: Option<ScriptComponent>,
@@ -222,6 +226,7 @@ impl Object {
             body2d: None,
             light: None,
             emitter: None,
+            animator: None,
             script: None,
             camera: None,
             tags: Vec::new(),

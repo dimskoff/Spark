@@ -180,6 +180,8 @@ fn node_to_json(n: &NodeDoc) -> Json {
     // The emitter is a node component like the others: without it here a spawned emitter (or a captured subtree,
     // which the inverse of a delete carries) would lose its particles on the way through JSON.
     o.emitter = n.emitter;
+    // Same for the animator: it is plain data (no handles), so the registry writes it out whole.
+    o.animator = n.animator.clone();
     let mut comps = Map::new();
     if let Some(c) = &n.camera {
         comps.insert("camera".into(), value_to_json(&spark_reflect::Reflect::to_value(c)));
@@ -286,6 +288,7 @@ fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
     n.camera = o.camera().copied();
     n.script = o.script().cloned();
     n.tags = o.tags().to_vec();
+    n.animator = o.animator;
     n.transform = o.transform;
     n.material = o.material;
     n.body = o.body;
@@ -784,6 +787,86 @@ mod tests {
         let token: Json = json(r#"{"op":"restore","token":3}"#);
         assert_eq!(command_from_json(&token, &|t| (t == 3).then(|| stored.clone())).unwrap(), stored);
     }
+
+    #[test]
+    fn an_animator_component_round_trips_between_the_editor_and_the_game() {
+        use spark_core::anim_graph::{AnimMachine, MachineState, MachineTransition};
+        let json = |s: &str| serde_json::from_str(s).unwrap();
+        let cmd = |s: &str| command_from_json(&json(s), &none).unwrap();
+        let machine = AnimMachine {
+            initial: "idle".into(),
+            states: vec![
+                MachineState { name: "idle".into(), clip: Some("idle".into()), ..MachineState::default() },
+                MachineState { name: "run".into(), clip: Some("run".into()), speed: 1.5, ..MachineState::default() },
+            ],
+            transitions: vec![MachineTransition {
+                from: Some("idle".into()),
+                to: "run".into(),
+                when: vec!["speed > 0.1".into()],
+                after: Some(0.2),
+                fade: 0.15,
+            }],
+            triggers: vec!["jump".into()],
+            events: Vec::new(),
+        };
+        // A spawn from the editor carries the machine in its components map, and it reaches the object.
+        let mut node = NodeDoc::named("Walker");
+        node.id = Some(nid("walker1"));
+        node.animator = Some(machine.clone());
+        let spawn = Command::Spawn { subtree: SceneDoc::new(node), parent: None, index: None };
+        assert_eq!(round_trip(&spawn), spawn);
+        let j = command_to_json(&spawn).unwrap();
+        assert_eq!(j.pointer("/node/components/animator/initial"), Some(&serde_json::json!("idle")), "{j}");
+        assert_eq!(j.pointer("/node/components/animator/states/1/speed"), Some(&serde_json::json!(1.5)), "{j}");
+        let mut w = spark_core::World::new();
+        w.apply(&spawn).unwrap();
+        let id = w.scene.find("Walker").unwrap();
+        assert_eq!(w.scene[id].animator, Some(machine));
+
+        // The field writes of the editor: a string, and a list of transitions as JSON objects.
+        let set = cmd(r#"{"op":"set","node":"walker1","path":"animator.initial","value":"run"}"#);
+        assert_eq!(round_trip(&set), set);
+        w.apply(&set).unwrap();
+        assert_eq!(w.scene[id].animator.as_ref().map(|m| m.initial.as_str()), Some("run"));
+        let transitions = cmd(
+            r#"{"op":"set","node":"walker1","path":"animator.transitions","value":[{"from":"run","to":"idle","when":["!moving"],"after":0.5,"fade":0.3}]}"#,
+        );
+        assert_eq!(round_trip(&transitions), transitions);
+        let applied = w.apply(&transitions).unwrap();
+        assert_eq!(w.scene[id].animator.as_ref().map(|m| m.transitions[0].fade), Some(0.3));
+        // The undo of a transition edit is the previous list, exactly (the value it had).
+        let Command::SetProperty { path, .. } = &applied.inverse else { panic!("{:?}", applied.inverse) };
+        assert_eq!(path, "animator.transitions");
+        w.apply(&applied.inverse).unwrap();
+        assert_eq!(w.scene[id].animator.as_ref().map(|m| m.transitions[0].fade), Some(0.15));
+
+        // add / remove: the inverse of a remove carries the exact machine, which the game keeps and hands out as a
+        // token (an exact Restore has no JSON form).
+        w.apply(&cmd(r#"{"op":"spawn","node":{"id":"box2","name":"Box2"}}"#)).unwrap();
+        let add = cmd(
+            r#"{"op":"add_component","node":"box2","component":"animator","value":{"initial":"idle","states":[{"name":"idle","clip":"idle"}]}}"#,
+        );
+        assert_eq!(round_trip(&add), add);
+        w.apply(&add).unwrap();
+        let box_id = w.scene.find("Box2").unwrap();
+        assert_eq!(w.scene[box_id].animator.as_ref().map(|m| m.states.len()), Some(1));
+        let applied = w.apply(&cmd(r#"{"op":"remove_component","node":"box2","component":"animator"}"#)).unwrap();
+        assert_eq!(w.scene[box_id].animator, None);
+        assert!(needs_token(&applied.inverse), "a removed machine comes back whole");
+        let Command::Restore { state, .. } = &applied.inverse else { panic!("the inverse of a remove is a restore") };
+        assert!(matches!(state, ComponentState::Animator(Some(m)) if m.initial == "idle" && m.states.len() == 1));
+        assert_eq!(command_to_json(&applied.inverse).unwrap_err().code, "not_representable");
+        // A machine its rules reject is refused where it comes in, like a bad body: the command reads, the world
+        // refuses it and nothing changes.
+        let bad = command_from_json(
+            &json(r#"{"op":"add_component","node":"box2","component":"animator","value":{"initial":"idle","states":[],"transitions":[{"from":null,"to":"idle","when":["on"]}]}}"#),
+            &none,
+        )
+        .expect("the command reads; the rules of the machine are checked when it is applied");
+        assert!(w.apply(&bad).is_err(), "a transition into a state the machine does not have is refused");
+        assert_eq!(w.scene[box_id].animator, None);
+    }
+
     #[test]
     fn environment_address_round_trips_and_is_not_a_spawn_id() {
         let set = Command::SetProperty { node: NodeId::environment(), path: "sun.intensity".into(), value: Value::Float(2.0) };

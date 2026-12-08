@@ -24,7 +24,7 @@ fn full_object() -> Object {
     let mut o = Object::empty();
     o.mesh = Some(MeshId(7));
     o.lod = vec![(20.0, MeshId(8))];
-    for name in ["body", "light", "camera", "particles"] {
+    for name in ["body", "light", "camera", "particles", "animator"] {
         (registry().component(name).unwrap().add)(&mut o, None).unwrap();
     }
     let script = ScriptComponent { path: "src/s.luau".into(), props: vec![("speed".into(), Value::Int(2))] }.to_value();
@@ -58,16 +58,21 @@ fn sample(info: &FieldInfo, ty: &FieldType) -> Option<Value> {
 #[test]
 fn the_registry_lists_the_components() {
     let names: Vec<&str> = registry().components.iter().map(|c| c.name).collect();
-    assert_eq!(names, ["transform", "mesh", "material", "body", "body2d", "light", "camera", "particles", "script"]);
+    assert_eq!(names, ["transform", "mesh", "material", "body", "body2d", "light", "camera", "particles", "animator", "script"]);
     let required: Vec<&str> = registry().components.iter().filter(|c| c.required).map(|c| c.name).collect();
     assert_eq!(required, ["transform", "material"]);
     let types: Vec<&str> = registry().components.iter().map(|c| c.info().name).collect();
-    assert_eq!(types, ["Transform", "MeshRef", "Material", "Body", "Body2d", "Light", "CameraNode", "ParticleSpec", "ScriptComponent"]);
+    assert_eq!(
+        types,
+        ["Transform", "MeshRef", "Material", "Body", "Body2d", "Light", "CameraNode", "ParticleSpec", "AnimMachine", "ScriptComponent"]
+    );
     assert_eq!(registry().node_info().name, "NodeProps");
     assert_eq!(registry().component("light").unwrap().lua, LuaScope::Handle("light"));
     assert_eq!(registry().component("body").unwrap().lua, LuaScope::Object);
     assert_eq!(registry().component("camera").unwrap().lua, LuaScope::None);
     assert_eq!(registry().component("particles").unwrap().lua, LuaScope::Handle("particles"));
+    // A machine is authoring data: scripts start one with obj:animate, they have no obj.animator handle.
+    assert_eq!(registry().component("animator").unwrap().lua, LuaScope::None);
 }
 
 #[test]
@@ -88,6 +93,11 @@ fn every_field_sets_then_gets_back() {
                 assert!(matches!(err, ReflectError::ReadOnly { .. }), "{path}: {err:?}");
                 assert_eq!(err.path(), path);
                 assert_eq!(o.get_prop(&path), Ok(before), "{path}: a refused write changes nothing");
+                continue;
+            }
+            // `animator.initial` names one of the machine's own states, so it is not a free string (the machine test below
+            // covers it); every other settable field of the component is exercised like any other.
+            if path == "animator.initial" {
                 continue;
             }
             let Some(v) = sample(fi, &fi.ty) else { continue };
@@ -238,6 +248,64 @@ fn add_and_remove_body_and_light() {
     assert_eq!(o.body, Some(Body::default()));
 }
 
+/// The animation machine is a component like the others, with the one rule a value range cannot state: a transition and
+/// \`initial\` name the machine's own states.
+#[test]
+fn the_animator_component_checks_its_own_names() {
+    use spark_core::anim_graph::{AnimMachine, BlendSample, BlendSpace, MachineState, MachineTransition};
+    use spark_reflect::Reflect;
+
+    let mut o = Object::empty();
+    let animator = registry().component("animator").unwrap();
+    assert_eq!((animator.get)(&o), None);
+    (animator.add)(&mut o, None).unwrap();
+    assert_eq!(o.animator, Some(AnimMachine::default()), "an empty machine can be added and filled in");
+    let machine = AnimMachine {
+        initial: "move".into(),
+        states: vec![
+            MachineState {
+                name: "move".into(),
+                blend_space: Some(BlendSpace {
+                    x: "speed".into(),
+                    y: None,
+                    samples: vec![BlendSample { clip: "Idle".into(), ..BlendSample::default() }],
+                }),
+                ..MachineState::default()
+            },
+            MachineState { name: "hit".into(), clip: Some("Hit".into()), looping: false, ..MachineState::default() },
+        ],
+        transitions: vec![MachineTransition { to: "hit".into(), when: vec!["damage > 0".into()], ..MachineTransition::default() }],
+        triggers: vec!["damage".into()],
+        events: Vec::new(),
+    };
+    (animator.set)(&mut o, "", machine.to_value()).unwrap();
+    assert_eq!(o.animator.as_ref(), Some(&machine));
+
+    // A transition to a state that does not exist is refused and changes nothing; the table of the machine keeps the
+    // exact machine that was there.
+    let mut bad = machine.clone();
+    bad.transitions[0].to = "gone".into();
+    let err = (animator.set)(&mut o, "", bad.to_value()).unwrap_err();
+    assert!(matches!(err, ReflectError::WrongType { .. }), "{err:?}");
+    assert_eq!(o.animator.as_ref(), Some(&machine));
+    o.set_prop("animator.initial", Value::Str("gone".into())).unwrap_err();
+    assert_eq!(o.animator.as_ref(), Some(&machine));
+
+    // A list is replaced whole (like \`tags\`), which is how the inspector and an undo write one.
+    let Value::List(states) = o.get_prop("animator.states").unwrap() else { panic!("states are a list") };
+    assert_eq!(states.len(), 2);
+    let mut moved = machine.clone();
+    moved.states[0].blend_space.as_mut().unwrap().samples[0].clip = "Walk".into();
+    let list = Value::List(moved.states.iter().map(|s| s.to_value()).collect());
+    o.set_prop("animator.states", list).unwrap();
+    assert_eq!(o.animator.as_ref(), Some(&moved));
+
+    // Remove: true once, then false.
+    assert!((animator.remove)(&mut o));
+    assert_eq!(o.animator, None);
+    assert!(!(animator.remove)(&mut o));
+}
+
 #[test]
 fn required_components_cannot_be_removed_and_the_mesh_is_read_only() {
     let mut o = full_object();
@@ -276,7 +344,7 @@ fn the_whole_object_is_a_map_of_the_present_parts() {
     let o = full_object();
     let Ok(Value::Map(pairs)) = o.get_prop("") else { panic!() };
     let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(keys, ["name", "visible", "transform", "mesh", "material", "body", "light", "camera", "particles", "script"]);
+    assert_eq!(keys, ["name", "visible", "transform", "mesh", "material", "body", "light", "camera", "particles", "animator", "script"]);
     let bare = Object::empty();
     let Ok(Value::Map(pairs)) = bare.get_prop("") else { panic!() };
     let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();

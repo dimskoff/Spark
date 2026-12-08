@@ -850,10 +850,28 @@ impl Game for ScriptGame {
                 if !convert::with(lua, |w| Ok(w.scene.contains(event.object)))? {
                     continue;
                 }
+                // A marker may carry values (the `payload` of obj:animation_events, or of the animator component);
+                // a marker with none still passes an empty table, so a listener always gets four arguments.
+                let payload = lua.create_table_with_capacity(0, event.payload.len())?;
+                for arg in &event.payload {
+                    let value = if let Some(x) = arg.number {
+                        Value::Number(f64::from(x))
+                    } else if let Some(text) = &arg.text {
+                        Value::String(lua.create_string(text)?)
+                    } else if let Some(flag) = arg.flag {
+                        Value::Boolean(flag)
+                    } else if let Some(v) = arg.vector {
+                        Value::Vector(mlua::Vector::new(v.x, v.y, v.z))
+                    } else {
+                        continue;
+                    };
+                    payload.raw_set(arg.name.as_str(), value)?;
+                }
                 let args = MultiValue::from_vec(vec![
                     Value::String(lua.create_string(&event.name)?),
                     Value::String(lua.create_string(&event.clip)?),
                     Value::Number(f64::from(event.time)),
+                    Value::Table(payload),
                 ]);
                 runtime::emit(lua, &runtime::object_event("animation_event", event.object), args)?;
             }
