@@ -3,7 +3,7 @@
   "title": "Best five runs kept in save.get('best')",
   "template": "2d",
   "prepared": false,
-  "prompt": "Save/load: a score table of the best 5 runs. Contract: the table is save.get('best') and holds at most 5 entries, highest score first, after more than 5 runs.",
+  "prompt": "Save/load: a score table of the best 5 runs. Contract: the table is save.get('best') and holds at most 5 entries, highest score first, after more than 5 runs. A run ends when the player presses space, E or Enter; ending a run adds its score to the table, and save.get('best') is nil or empty before the first run ends.",
   "time_limit_s": 1800,
   "tool_call_limit": 40,
   "accept": {
