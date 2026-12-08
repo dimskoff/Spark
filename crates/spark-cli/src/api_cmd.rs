@@ -43,7 +43,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
             if hits.is_empty() {
                 if json {
                     print_json(
-                        &json!({ "command": "api show", "ok": false, "exit_code": EXIT_FAILED, "error": format!("'{name}' is not in the API"), "suggestions": spark_api::search(&api, name, 5) }),
+                        &json!({ "command": "api show", "ok": false, "exit_code": EXIT_FAILED, "code": crate::util::CLI_USAGE_CODE, "error": format!("'{name}' is not in the API"), "suggestions": spark_api::search(&api, name, 5) }),
                     );
                 } else {
                     eprintln!(

@@ -42,7 +42,7 @@ type InspectOptions = (u32, String, Option<u64>, Option<String>, Option<String>)
 
 fn fail(command: &str, json: bool, code: i32, msg: &str) -> i32 {
     if json {
-        print_json(&json!({ "command": command, "ok": false, "exit_code": code, "error": msg }));
+        print_json(&json!({ "command": command, "ok": false, "exit_code": code, "code": crate::util::error_code(&msg), "error": msg }));
     } else {
         eprintln!("spark {command}: {msg}");
     }

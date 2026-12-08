@@ -16,7 +16,7 @@
 //! | `SPK-11xx` | static analysis | `spark check` (syntax, `--types`, asset references and unknown API names) |
 //! | `SPK-12xx` | scene load | `spark check` while loading every `.scene` / `.prefab` |
 //! | `SPK-13xx` | packages | `spark check` and `spark test` (package health and `spark.lock`) |
-//! | `SPK-14xx` | CLI tools | `spark logs` (`1401`), `spark state-diff` (`1402`) and `spark map` (`1403`) |
+//! | `SPK-14xx` | CLI tools | any command that cannot run (`1400`), `spark logs` (`1401`), `spark state-diff` (`1402`) and `spark map` (`1403`) |
 //! | `SPK-15xx` | render device | `spark_render::init` (the GPU is refused at startup) and `spark_render::resources` (a frame over the instance binding) |
 //! | `SPK-1404`/`1405` | snapshot | `spark state-diff --restore` (a snapshot from another build, an unreadable file) |
 //! | `SPK-16xx` | assets | `spark assets --validate` and the `spark build` refusal (cache and guid health, registry kind) |
@@ -45,6 +45,8 @@ pub enum Surface {
     Packages,
     /// A finding of `spark diagnose` (`SPK-<AREA>-<NAME>`).
     Diagnose,
+    /// A CLI command that could not run at all (`SPK-1400`).
+    Cli,
     /// `spark logs` (`SPK-14xx`).
     Logs,
     /// `spark state-diff` (`SPK-14xx`).
@@ -68,6 +70,7 @@ impl Surface {
             Surface::SceneLoad => "scene-load",
             Surface::Packages => "packages",
             Surface::Diagnose => "diagnose",
+            Surface::Cli => "cli",
             Surface::Logs => "logs",
             Surface::StateDiff => "state-diff",
             Surface::Map => "map",
@@ -202,6 +205,11 @@ define_codes! {
         "Package out of sync",
         "A declared package is missing or differs from `spark.lock`, or an earlier install was interrupted.",
         "Run `spark install` to restore the locked packages, or `spark install --recover` after an interrupted operation; `spark packages` shows their health.";
+
+    CliUsage => "SPK-1400", Cli,
+        "Command could not run",
+        "A `spark` command got arguments it cannot use, or its environment is missing something (a file, a folder, a GPU, a tool). The `error` text names what.",
+        "Read the `error` field, fix the argument or the environment it names, and run the command again; `spark <command> --help` lists the arguments.";
 
     LogsNotGame => "SPK-1401", Logs,
         "Not a game folder (logs)",

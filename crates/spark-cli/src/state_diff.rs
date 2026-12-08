@@ -207,7 +207,9 @@ fn load(path: &str) -> Result<Value, String> {
 
 fn fail(json: bool, code: i32, msg: &str) -> i32 {
     if json {
-        print_json(&json!({ "added": [], "removed": [], "changed": [], "exit_code": code, "error": msg }));
+        print_json(
+            &json!({ "added": [], "removed": [], "changed": [], "exit_code": code, "code": crate::util::error_code(&msg), "error": msg }),
+        );
     } else {
         eprintln!("spark state-diff: {msg}");
     }
@@ -216,7 +218,9 @@ fn fail(json: bool, code: i32, msg: &str) -> i32 {
 
 fn usage(json: bool, msg: &str) -> i32 {
     if json {
-        print_json(&json!({ "added": [], "removed": [], "changed": [], "exit_code": EXIT_USAGE, "error": msg }));
+        print_json(
+            &json!({ "added": [], "removed": [], "changed": [], "exit_code": EXIT_USAGE, "code": crate::util::error_code(&msg), "error": msg }),
+        );
     } else {
         eprintln!("spark state-diff: {msg}\n{USAGE}");
     }
@@ -231,7 +235,9 @@ fn usage(json: bool, msg: &str) -> i32 {
 /// the other commands use.
 fn restore_fail(json: bool, code: i32, msg: &str) -> i32 {
     if json {
-        print_json(&json!({ "command": "state-diff", "ok": false, "error": msg, "exit_code": code }));
+        print_json(
+            &json!({ "command": "state-diff", "ok": false, "code": crate::util::error_code(&msg), "error": msg, "exit_code": code }),
+        );
     } else {
         eprintln!("spark state-diff: {msg}");
     }

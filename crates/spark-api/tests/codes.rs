@@ -197,6 +197,7 @@ const EXPECTED: &[&str] = &[
     "SPK-1103",
     "SPK-1200",
     "SPK-1300",
+    "SPK-1400",
     "SPK-1401",
     "SPK-1402",
     "SPK-1403",
@@ -245,6 +246,7 @@ fn range_surface(code: &str) -> Surface {
         Some(1100..=1199) => Surface::Check,
         Some(1200..=1299) => Surface::SceneLoad,
         Some(1300..=1399) => Surface::Packages,
+        Some(1400) => Surface::Cli,
         Some(1401) => Surface::Logs,
         Some(1402) => Surface::StateDiff,
         Some(1403) => Surface::Map,
@@ -331,7 +333,7 @@ fn a_cited_code_outside_crates_is_registered() {
 
 #[test]
 fn unknown_lookup_returns_none() {
-    for unknown in ["", "SPK-", "SPK-100", "SPK-9999", "SPK-1400", "SPK-CAM", "spk-1000", "SPK-1000 "] {
+    for unknown in ["", "SPK-", "SPK-100", "SPK-9999", "SPK-1499", "SPK-CAM", "spk-1000", "SPK-1000 "] {
         assert_eq!(lookup(unknown), None, "{unknown:?} must not resolve to a code");
     }
 }

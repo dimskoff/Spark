@@ -36,9 +36,34 @@ pub fn print_json(v: &Value) {
     println!("{}", serde_json::to_string(v).unwrap_or_else(|_| "{}".into()));
 }
 
-/// `{"ok":false,"error":..}` for usage / environment errors in `--json` mode.
+/// The generic code of a command that could not run (bad arguments or environment).
+pub const CLI_USAGE_CODE: &str = "SPK-1400";
+
+/// `{"ok":false,"code":..,"error":..}` for usage / environment errors in `--json` mode. The code is the `SPK-` code the
+/// message starts with (`SPK-1403: ...`), or [`CLI_USAGE_CODE`] when it has none, so an agent can always branch on it.
 pub fn json_error(command: &str, message: &str) -> Value {
-    json!({ "command": command, "ok": false, "exit_code": EXIT_USAGE, "error": message })
+    json!({ "command": command, "ok": false, "exit_code": EXIT_USAGE, "code": error_code(message), "error": message })
+}
+
+/// The leading `SPK-NNNN` of a message, or [`CLI_USAGE_CODE`].
+pub fn error_code(message: &str) -> &str {
+    let head = message.trim_start();
+    let end = head.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(head.len());
+    let token = &head[..end];
+    let numbered = token.strip_prefix("SPK-").is_some_and(|n| n.len() == 4 && n.bytes().all(|b| b.is_ascii_digit()));
+    if numbered { token } else { CLI_USAGE_CODE }
+}
+
+#[cfg(test)]
+mod code_tests {
+    #[test]
+    fn every_json_error_has_a_code() {
+        let coded = super::json_error("map", "SPK-1403: not a game folder");
+        assert_eq!(coded["code"], "SPK-1403");
+        let plain = super::json_error("check", "--frames needs a value");
+        assert_eq!(plain["code"], super::CLI_USAGE_CODE);
+        assert_eq!(super::error_code("SPK-12: short"), super::CLI_USAGE_CODE);
+    }
 }
 
 /// Result of running this executable again with other arguments.
