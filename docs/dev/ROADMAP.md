@@ -29,14 +29,14 @@ Every change is judged against these, in order:
 |---|---|---|
 | Core | `World`, reflective components, commands with exact inverses, stable node IDs, text scenes | `World` is a bag of public fields; several subsystems keep side tables keyed by transient `ObjectId` |
 | Frame loop | One `run_frame` for windowed, headless, editor, `check` and `test`; fixed steps and interpolation | No frame budget enforcement, no structured per-system timing, no frame capture/replay |
-| Render | `wgpu` PBR with image-based lighting and cascaded sun shadows, an 11-effect post chain with a plan and quality profile, storage instancing (one draw per mesh, pipeline and texture set), 2D canvas, GPU skinning, LOD selection and custom WGSL | No pass graph, no clustered lighting, no occlusion or GPU-driven culling |
-| Physics | 2D and 3D Rapier, colliders, events, queries | Joints, ragdoll, character controller and CCD are missing or Luau-only |
+| Render | `wgpu` PBR with image-based lighting and cascaded sun shadows, an 11-effect post chain with a plan and quality profile, storage instancing (one draw per mesh, pipeline and texture set), 2D canvas, GPU skinning, LOD selection, Hi-Z occlusion culling (`crates/spark-render/src/occlusion.rs` in this wave) and custom WGSL | No pass graph, no clustered lighting, no GPU-driven indirect culling (W4-PASS, W4-LIGHT, W4-BATCH) |
+| Physics | 2D and 3D Rapier, colliders, events, queries, fixed/ball/hinge/slider/rope/spring joints (`crates/spark-physics/src/lib.rs`), ragdoll from a skinned model's bones (`crates/spark-core/src/physics.rs`), a kinematic character controller, shape casts and CCD | Joints are single-body impulse joints (`insert_impulse_joint`), so a multi-body chain has no solver; the ragdoll and character-controller acceptance scenarios are still open (W5-PHYS) |
 | Animation | State machine, blending, root motion, IK, CPU skinning | No authorable blend spaces or animation events in scenes; preview is minimal |
 | Audio | Kira backend, buses, spatialization | Mixer/effect authoring and device-loss behavior are not first-class |
 | Scripting | Sandboxed Luau, modules, object scripts, scenario tests, strict globals | API tables are plain tables; errors are strings with no stable codes; types are hand-written |
-| AI tooling | `spark check/test/inspect/screenshot/bench`, MCP, docs lookup, golden images | No one-command diagnosis, no structured state diff, no semantic scene map, no deterministic replay file |
+| AI tooling | `spark check/test/inspect/screenshot/bench`, `logs`, `schema`, `profile`, `diagnose`, `state-diff`, `map` and `replay record|verify`, MCP, docs lookup, golden images | Errors still reach a caller with their code inside the message text (`crates/spark-cli/src/util.rs`), so "every public error has a code" (W2-CODES, Q2) is unmet |
 | Editor | Scene/code/project workspace, inspector, gizmos, undo/redo, recovery, live link | No reliable embedded profiler/console, limited prefab and asset workflows |
-| Platform | Windows desktop gate; Linux/macOS paths exist but are unverified | Cross-platform acceptance, fuzzing and power-loss durability are external blockers |
+| Platform | Windows desktop build and gate scripts; Linux/macOS paths exist but are unverified | The desktop gate has no committed receipt at HEAD ([status](STATUS.md#verification)); cross-platform acceptance, fuzzing and power-loss durability are external blockers |
 
 ## Workstreams
 
@@ -74,9 +74,13 @@ Pay down the structural debt that slows every feature.
 |---|---|---|
 | W3-WORLD | Split `World` into owned subsystems with explicit update phases; no public field bag | Systems expose narrow APIs; a phase diagram and an ADR describe ownership; no behavior change in existing scenarios |
 | W3-LIFETIME | Prove handle lifetime rules for every subsystem that stores `ObjectId` | Reentrant callbacks, restart, prefab reload, scene replacement and network authority changes have tests |
-| W3-ASSETS | One asset identity model: stable GUID, import cache, unload and compressed target formats | Loading the same asset twice shares GPU memory; unloading is observable; scenes reference GUIDs |
+| W3-ASSETS (done) | One asset identity model: a stable GUID per asset, the import cache, and unloading | A GUID (`guid:<32 hex>`) names the asset and a path is its alias, so renaming or moving the file cannot break a scene; two references share one handle; unloading is observable. Committed evidence: `AssetGuid` + `GuidStore` + the `spark.import_cache` sidecar in `crates/spark-core/src/assets/guid.rs`, `Assets::load_texture_ref`/`import_stats`/`unload_reference` in `crates/spark-core/src/assets.rs:1291`, the reference wiring in `crates/spark-core/src/doc.rs:453`, the reader checks in `crates/spark-scene/src/read.rs:178`, the scenarios in `crates/spark-scene/tests/guid_refs.rs` and `crates/spark-core/tests/asset_identity.rs`, and the `spark assets` surface in `crates/spark-cli/src/assets_cmd.rs` |
+| W3-ASSETS-BC | Compressed and transcoded target formats behind the import cache (the other half of W3-ASSETS) | A target format is written once per asset, keyed by the GUID and the source hash; a packed build loads it without falling back to the source, and `spark import --check` proves it |
 | W3-IMPORT | Move FBX/glTF import out of `spark-core` into an importer crate | Core has no importer dependencies; the importer has a standalone test corpus |
 | W3-PROFILE | Per-system CPU/GPU frame timing with JSON export | A frame report names every system, its time and its share; overhead is below the frame budget target |
+
+W3-ASSETS moved to done with committed code and tests named in its row; the compressed target formats it also covered are
+W3-ASSETS-BC, which is still open.
 
 ### W4. Renderer at parity
 
@@ -84,11 +88,11 @@ Pay down the structural debt that slows every feature.
 |---|---|---|
 | W4-PASS | Declarative render-pass graph with resource lifetimes | Adding a pass is data, not edits in three places; passes can be reordered and disabled |
 | W4-BATCH | Indirect draws and a GPU-built draw list; storage instancing already draws one call per mesh, pipeline and texture set | A scene with thousands of objects renders in bounded indirect draws with no per-object CPU submission; measured frame time improves |
-| W4-LIGHT | Clustered/tiled lighting over the shipped 256-light storage list | Hundreds of lights render correctly; light debug heatmap exists |
+| W4-LIGHT | Clustered/tiled lighting over the shipped 256-light storage list | Hundreds of lights render correctly; light debug heatmap exists. The cluster grid and its per-cluster light list need a third fragment storage buffer: the surface shader binds exactly two today, the instance array and the lights array (`crates/spark-core/src/shaders/surface.wgsl`), so the device gate rises first (ADR `adr/0012-clustered-lighting.md`) |
 | W4-SHADOW (done) | Cascaded shadow maps with stable fitting and filtering | Committed evidence: `sun_cascades` and `shadow_cascades` in `lighting.rs`/`uniforms.rs`, sphere-fitted and texel-snapped cascades in `cascade_view_proj`, and the cascade tests in `tests.rs` |
 | W4-PBR (done) | PBR/IBL: prefiltered environment maps, roughness/metalness | Committed evidence: the CPU irradiance cube, GGX-prefiltered specular cube and split-sum BRDF LUT in `ibl.rs`, consumed by `sky.wgsl` and `surface.wgsl`, with the IBL tests in `ibl.rs` and the render tests |
 | W4-POST (done) | Post-processing stack: SSAO, bloom, tonemap, color grading, FXAA/TAA | Committed evidence: the 11 built-ins in `PostFxKind` (`spark-core/src/shader.rs`), the stage plan and quality profile in `post.rs`, and the golden and pipeline tests |
-| W4-CULL | Occlusion and GPU-driven culling; frustum culling and LOD selection already ship | Culling statistics are exported; hidden objects cost no draw time |
+| W4-CULL (occlusion shipped) | Occlusion culling from the previous frame's depth: a tile pyramid of eye distances rejects an opaque object whose every covered tile is behind a nearer surface; frustum culling and LOD selection already ship, GPU-driven indirect draws stay under W4-BATCH | Hidden objects cost no draw time: a covered object leaves the color pass, and `spark inspect --json` / `spark bench --json` export `instances` (records the color pass drew) and `occluded` (objects occlusion rejected, never counted in `culled`) |
 | W4-DEBUG | Wireframe, bounds, colliders, navmesh, light heatmap, overdraw views | Each debug view is toggleable from the editor and headless screenshot |
 
 W4-SHADOW, W4-PBR and W4-POST moved to done with committed code and tests, named in each row, as the section rule requires.
@@ -97,13 +101,14 @@ W4-SHADOW, W4-PBR and W4-POST moved to done with committed code and tests, named
 
 | ID | Work | Acceptance |
 |---|---|---|
-| W5-PHYS | Joints, ragdoll, character controller, CCD, shape casts | A ragdoll and a character controller scenario pass in 2D and 3D |
+| W5-PHYS | Joints, ragdoll, character controller, CCD, shape casts | A ragdoll and a character controller scenario pass in 2D and 3D. Ragdolls hang on single-body impulse joints today; a solver for multi-body joint chains is the remaining work (no `multibody` in the tree) |
 | W5-ANIM | Authorable blend spaces, animation events, layered animation | A locomotion blend tree and an event-driven footstep run from a scene |
 | W5-AUDIO | Mixer graph, effects, device-loss recovery, occlusion | A real-device scenario survives device change and exposes a mixer dump |
 | W5-NAV | NavMesh authoring, dynamic obstacles, crowd agents | Agents avoid dynamic obstacles and re-plan without frame spikes |
-| W5-PARTICLES | Authorable particle systems with GPU simulation option | A particle system survives save/reopen and is reproducible under a seed |
+| W5-PARTICLES (authoring shipped; GPU simulation open) | Authorable particle systems: the emitter is the `particles` component (`spark_core::particles::ParticleSpec`), written as a `[node.particles]` table, saved and reopened with the scene, edited by `obj:particles()`, the inspector, the `particles.*` command paths and `scene_apply`, and undoable like any other command | A particle system survives save/reopen and is reproducible under a seed: the component round-trips through the registry-driven scene read/write and the capture/instantiate in `doc.rs`, `particles::sync` starts a saved emitter before any script runs, and the RNG starts from `seed` (splitmix64). GPU simulation is not part of this change: particles are simulated on the CPU today |
 | W5-UI | Flex layout, styles, focus/navigation, gamepad UI input | A menu is usable with keyboard, mouse and gamepad; layout is deterministic |
 | W5-NET | Prediction, interpolation, rollback-ready input, authority model | Two clients reconcile under loss/reorder; late join and reconnect pass |
+| W5-NET-PREDICT (done) | Client-side prediction and host reconciliation for a player's own body: the owner moves on the frame of its input, the host acknowledges the newest move it applied, a small disagreement is removed at `net.correction_speed` (no snap) and a refused move snaps back | Committed evidence: `crates/spark-script/tests/prediction.rs` asserts the owner and the host copy in one run over a 100 ms link with 5 % loss and a paused clock, and `crates/spark-cli/src/test.rs` runs the same scenario under `spark test -- players: 2` |
 | W5-SAVE | Versioned save migration and atomic writes | Old saves migrate; a power-loss simulation leaves a valid save |
 | W5-INPUT | Input actions, remapping, dead zones, multiple devices | One action map drives keyboard, mouse and gamepad without code changes |
 | W5-CAMERA | Follow, orbit, shake, transitions, collision | A camera rig is authorable and deterministic |
@@ -142,19 +147,34 @@ Next by leverage: RT-01/RT-02/RT-11/RT-18 (one clock and honest frame accounting
 path), SYS-01/SYS-02/SYS-03 (world-space axes, the missing 2D collision callback, named joint limits), SYS-04/SYS-10
 (one authoritative layer table). SYS-05 is done: an override on a node that is not a prefab instance is a load error.
 
-## R&D intake (Wave 4+, after W2–W6 parity)
+## Wave 4+ R&D plan
 
-These start only when the workstream they build on is complete, and each one must name the metric it moves.
+A row starts only when the workstream it builds on is committed, and it names the test that proves it and the number
+it moves. State lives on the [1.0 board](PLAN_1_0.md); the smallest slice that proves each item, and how to read its
+number, are in [RND](RND.md). Two decisions gate the wave: [ADR 0012](adr/0012-clustered-lighting.md) raises the
+device gate to three storage buffers for clustered lighting, and [ADR 0013](adr/0013-asset-identity.md) makes the
+GUID the asset identity with the path as its alias.
 
-| ID | Work | First deliverable | Metric |
-|---|---|---|---|
-| RND-GPU | GPU-driven rendering: meshlet/cluster culling and indirect draws, no per-object CPU submission | Cluster builder + GPU cull pass for the reference scene | 5k objects under 25 draw calls; CPU submit under 1 ms |
-| RND-STREAM | Streaming worlds: cell-based scene streaming with budgets and background loading | A 4 km² world that streams in 32 m cells without a hitch over 16 ms | Load latency and frame-time spike budget |
-| RND-GEN | Procedural level generation from a seed, with a validator that plays the result | Seeded generator + solver that proves a level is completable | Generated levels pass the validator 100% of runs |
-| RND-SEMANTIC | Semantic gameplay debugger: explain why an object did not move, was invisible, or an event did not fire, in one call | `spark diagnose --why` covering physics, animation, render and script state | Agent answers without reading source |
-| RND-TIMETRAVEL | Instant diff and rollback: snapshot any frame, diff two states, restore one | Ring of frame snapshots + `spark state-diff --restore` | Restore under 16 ms for the reference scene |
-| RND-AUTOFIX | Self-verifying assets and scenes: a generated asset is checked against its contract and repaired or rejected | Import validation with a machine-readable report | Zero invalid assets reach the packer |
-| RND-TELEMETRY | Runtime telemetry an agent can read: frame report, counters, dropped work, all in one JSON | Unified `spark report` over profile, render stats and physics | One call replaces manual instrumentation |
+| ID | Work | First deliverable | Acceptance test (fails before the change) | Metric | Depends on | Owner |
+|---|---|---|---|---|---|---|
+| RND-TELEMETRY | One `spark report --json` and MCP `spark_report` over the per-system frame report, the render stats and the physics counters, which are three unrelated outputs today (`FrameReport::to_json` in `spark-core/src/profile.rs`, `FrameStats` in `spark-render/src/stats.rs`, `World::inspect_json` in `spark-core/src/world.rs`) | The merged document and the tool | `crates/spark-cli/src/report.rs::one_report_is_a_superset_of_profile_bench_and_inspect` compares every field of the three sources against the report, so a dropped or renamed field fails | One call replaces manual instrumentation: report under 4 KiB, and each row below reads its number from it | W3-PROFILE, W4-BATCH (both done) | ai-dx-lead / eng-ai-mcp |
+| RND-SEMANTIC | `spark diagnose --why <object>`: physics, animation, render and script verdicts in one JSON, each with a stable code, the state field it read and the next command | The four-system analysis behind the shipped camera and visibility diagnosis (`diagnose` in `crates/spark-cli/src/visual.rs`, which reads one `inspect` dump) | `crates/spark-cli/src/visual.rs::diagnose_why_names_the_system_that_stopped_the_object`, over a fixture game with one planted failure per system (no impulse, a paused animation, a culled mesh, a failed callback) | 8 of 10 "why" tasks answerable without reading source ([benchmark](AGENT_BENCHMARK.md)); every verdict coded | W2-DIAG (done), RND-TELEMETRY, W3-CLOCK | ai-dx-lead / eng-ai-mcp |
+| RND-AUTOFIX | `spark assets --validate --json` plus a packer that refuses an invalid asset with a code, a cause and a repair or a rejection | Validation over the registry rows, the import cache and the references in scenes and prefabs | `crates/spark-project/src/assets.rs::an_invalid_asset_never_reaches_the_packer` on a planted corpus (stale cache, missing file, unknown guid, wrong kind), plus the first direct tests of `texture_import` and `model_import`, which have none today | Zero invalid assets in a built pack; every defect machine-readable | W3-ASSETS, ADR 0013 | editor-lead with eng-ai-mcp |
+| RND-TIMETRAVEL | Snapshot any frame, diff two states, restore one: a snapshot ring in core and `spark state-diff --restore <snapshot>` | `World::snapshot` / `World::restore` over the simulation state (`World` is `Debug + Default` only today) behind the CLI flag (`spark state-diff` compares two saved reports today) | `crates/spark-core/src/snapshot.rs::a_restored_world_has_the_captured_state_hash` reuses the replay `state_hash`, and `crates/spark-core/src/snapshot.rs::restore_fits_the_frame_budget` pins the time | Restore p50 under 16 ms and one snapshot under 4 MiB for the 5000-instance reference scene | W3-WORLD, W2-REPLAY, W2-DIFF (done) | ai-dx-lead / eng-ai-mcp with eng-systems |
+| RND-STREAM | Cell-based scene streaming with a per-frame budget: a 32 m grid over a 4 km² world and a background loader | The cell table and one load in flight while frames keep running, over the level handover that ships today (`take_level_assets` and `keep_for_level` in `spark-core/src/assets.rs`) | `crates/spark-scene/tests/streaming.rs::crossing_a_cell_boundary_costs_no_frame_over_the_budget`: 240 frames walking a diagonal across four cells, no frame over 16.7 ms, loaded set matches the view | Max frame from `spark report`, and per-cell load time off the frame thread | W3-WORLD, W3-ASSETS, RND-TELEMETRY | systems-lead / eng-systems |
+| RND-GEN | Seeded procedural levels plus a validator that plays the result and proves it is completable | A generator that writes a `.scene` from a seed and a validator that walks it on the nav grid, in `spark-core` or a new `spark-gen` crate | `crates/spark-gen/tests/generate.rs::every_seed_in_a_thousand_is_completable` and `crates/spark-gen/tests/generate.rs::same_seed_writes_the_same_file` | 1000 of 1000 seeds complete; the same seed gives a byte-identical file; a 64x64 level generates under 200 ms | W2-REPLAY, W5-NAV, RND-AUTOFIX | systems-lead with qa-agent |
+| RND-GPU | GPU-driven rendering: meshlet/cluster culling and indirect draws, no per-object CPU submission | Cluster builder and a GPU cull pass for the reference scene | `crates/spark-render/src/tests.rs::clusters_draw_the_reference_scene_in_one_indirect_call` | 5k objects under 25 draw calls (`draw_calls` in `spark bench --json`); CPU submit under 1 ms | W4-CULL, ADR 0012 | render-lead / eng-render |
+
+Order between the rows is dependency, not preference:
+
+1. **W4-PASS** first, because every later render row is data on the pass graph.
+2. **W4-LIGHT clusters** after the ADR 0012 gate change, not before it.
+3. **RND-TELEMETRY** next, because every row below states its metric through it.
+4. **RND-SEMANTIC** on the shipped diagnosis, once the report carries render and physics counters.
+5. **RND-AUTOFIX** when W3-ASSETS lands the GUID; the reference corpus is the registry it writes.
+6. **RND-TIMETRAVEL** when W3-WORLD owns the simulation state; the state hash is already canonical.
+7. **RND-STREAM** with the cell handover and the report in place.
+8. **RND-GEN** last: its validator needs nav, deterministic replay and the AUTOFIX contract.
 
 ## Metrics
 
@@ -180,6 +200,8 @@ Numbers are budgets, not claims. A release candidate must publish measured value
 4. **Renderer and gameplay in parallel.** W4 and W5 are independent once W3-PROFILE lands.
 5. **Editor follows the systems it edits.** W6 tracks W4/W5, not the reverse.
 6. **Prove it in the open.** W7 runs continuously; cross-platform and fuzzing close only on real hosts.
+7. **R&D follows the parity it sits on.** Wave 4+ rows run in the order above, and each starts only when its
+   dependency is committed and its number is measurable.
 
 ## Release lines
 

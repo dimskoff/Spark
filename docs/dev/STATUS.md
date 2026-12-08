@@ -13,12 +13,22 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   recovered without overwriting the newer file.
 - **Game systems.** Rendering and shaders, glTF and FBX import, async asset loading and caches,
   navigation, animation, 2D drawing, Tiled maps, UI, audio, localization and persistent game data.
-  Some systems are driven by Luau. Editor authoring and serialization vary by component.
+  An asset has one identity: a GUID the engine keeps in `spark.import_cache`, so renaming or moving the
+  file keeps a scene loading (a path stays the alias), two references to one asset share one copy, and
+  unloading is observable. Some systems are driven by Luau. Editor authoring and serialization vary by component.
+- **Particles.** An emitter is the object's `particles` component: authored in a scene file as `[node.particles]`,
+  saved and reloaded with the scene, undoable through the command layer, and seeded, so the same document makes the
+  same particles in every run. `obj:particles()` returns the emitter the object already has, the editor inspector and
+  MCP `scene_apply` edit its `particles.*` paths, and the runtime starts a saved emitter before any script runs.
+  Simulated on the CPU; a GPU simulation is not implemented.
 - **Rendering.** Instanced storage draws (5000 objects of one mesh = 1 draw call, measured p50 3.65 ms at
   1080p), up to 256 point/spot lights in a storage buffer with an honest `lights_dropped` counter, GPU skinning
   with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Cascaded sun shadows,
-  PBR/IBL and the full 11-effect post chain ship; frustum culling and LOD selection ship; occlusion culling is absent.
-- **Agent workflow.** Templates ship version-matched docs, now split into 16 routed pages under `docs/api/`
+  PBR/IBL and the full 11-effect post chain ship. Frustum culling, LOD selection and Hi-Z occlusion culling ship: the
+  previous frame's depth, reduced to a tile pyramid, hides an opaque object whose every covered tile is behind a nearer
+  surface. `spark inspect --json` and `spark bench --json` report what the color pass drew (`instances`) and what
+  occlusion removed (`occluded`).
+- **Agent workflow.** Templates ship version-matched docs, now split into 17 routed pages under `docs/api/`
   with `llms.txt` pointing at the right one. The CLI and MCP expose API lookup, checks, scenarios, inspection,
   screenshots, diagnosis, game export, and the newer `spark logs`, `spark schema` (the machine-readable component,
   event and global contract), `spark state-diff` (what changed between two runs), `spark map` (the scene grouped by
@@ -32,16 +42,29 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
 - **Packages and multiplayer.** Checked-in `spark.lock` and `packages/` support offline run and
   build; a path dependency can drift and is refreshed deliberately. Package mutations use a lock and
   recovery journal, and `spark install --recover` finishes an interrupted operation without the
-  source. UDP and loopback support replication and reconnect. Public multiplayer acceptance remains open.
+  source. UDP and loopback support replication and reconnect; a player's own object is predicted on
+  its client (it moves on the frame of the input), acknowledged by the host and corrected without a
+  snap (`net.correction_speed`, `net.snap_distance`, `net.prediction`), which a two-player
+  `spark test` scenario proves over a 100 ms link with 5 % loss. Public multiplayer acceptance
+  remains open.
 
 ## Verification
 
-The full [desktop gate](RELEASING.md) passed on Windows x64, including a locked release build,
-installed CLI and editor, a rendered game export, golden comparisons and the Windows MSRV checks.
-The installer smoke used an isolated PATH without Rust tools. Preview builds refuse `spark update`
-without downloading or running an installer; install release archives manually and check the published
-SHA-256 (it proves integrity, not the publisher). A separate clean Windows machine, manual input and
-audio acceptance, and the Linux and macOS desktop runs remain open.
+No [desktop gate](RELEASING.md) receipt is committed. The gate writes its only receipt to
+`target/release-gate/report.json` inside the build tree and `target/` is not tracked, so the repository
+holds no gate evidence at any commit. The report in this checkout names `22d3a12`, the preserved `dev`
+tip from before the 1.0 line and not this branch: it records a completed pass with the locked release CLI
+and editor, the artifact environment without Rust on PATH, the installed editor, the exported and run
+packed game, the golden comparisons and the MSRV checks. The only quick receipt tied to the 1.0 line
+(`target/release-gate/verify-quick.json`, a working-tree run at `1ada2cd`, from before the format and
+Clippy fixes) records a failure in format, Clippy and the debug workspace tests. The board's B3 row for
+the 1.0 quick gate is still `ready` ([board](PLAN_1_0.md)) and hosted CI cannot start a runner because
+the account is billing-locked (`CI-BILLING` there). The desktop gate is unproven at HEAD.
+
+Preview builds refuse `spark update` without downloading or running an installer; install release archives
+manually and check the published SHA-256 (it proves integrity, not the publisher). The automated desktop
+gate, a separate clean Windows machine, manual input and audio acceptance, and the Linux and macOS desktop
+runs all remain open.
 
 GPU skinning and visibility checks exist. Large-world targets and budgets need measured
 acceptance. Web and mobile exports are later work.

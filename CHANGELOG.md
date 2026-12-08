@@ -20,6 +20,20 @@ read the entries below for your old version and the new one, fix the code, then 
   reproduced, 1 different, 2 not a replay file (a stable error code says why). `--replay FILE` on `inspect`,
   `screenshot` and `check` runs the recorded run instead of the flags.
 
+### Networking
+
+- A player's own object is now predicted on that player's client and reconciled by the host. The owner moves it on the
+  frame of its input and sends the move with a move number; the host (authoritative, after `validate`) acknowledges the
+  newest move it applied together with the pose it has there, and the client drops the moves the host confirmed. A
+  disagreement under `net.snap_distance` (4 m) is removed over the next frames at `net.correction_speed` metres per
+  second (20 by default, 0 = at once), position only, so a lagging or lossy link makes the body drift instead of
+  snap; a move `validate` refuses, a bigger disagreement or `net.correct(obj)` puts the body at the host's pose at once
+  and forgets the moves the host never applied. `net.prediction(obj)` reports the last acknowledged move, the
+  unconfirmed moves, the measured disagreement and the host's pose, so a game can show lag compensation.
+- `spark test` multiplayer scenarios set their link in the test file header: `-- latency: 100` (one-way delay in
+  milliseconds) and `-- loss: 0.05` (share of unreliable packets lost). The in-process network runs on a virtual clock
+  stepped once per frame, so 100 ms is exactly 6 frames at 60 Hz and the same run delivers on the same frame every
+  time instead of depending on wall-clock time.
 ## 1.0.0 - 2026-12-07
 
 ### Version
