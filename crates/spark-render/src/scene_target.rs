@@ -49,6 +49,9 @@ impl Renderer {
         if self.scene_target.as_ref().is_some_and(|t| t.size == size && t.samples == samples) {
             return;
         }
+        // A new target: the depth the occlusion pyramid was built from belongs to another image (a resize or an
+        // MSAA change). Drop it, so nothing is culled until a frame is recorded into this one.
+        self.forget_occlusion();
         let make = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, sample_count: u32| {
             self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -101,9 +104,11 @@ impl Renderer {
     }
 
     /// Post shaders and depth-based built-in effects (SSAO, depth of field, motion blur) read the single-sample
-    /// depth: with MSAA it is resolved here, and only when one of them will run.
+    /// depth: with MSAA it is resolved here, and only when one of them will run. Culling phase 2 (`occlusion.rs`)
+    /// reduces that same single-sample depth, so it is resolved whenever occlusion culling is on as well.
     pub(crate) fn resolve_depth(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World, samples: u32) {
-        if samples > 1 && (!world.render.post.is_empty() || world.render.postfx.is_active()) {
+        let wanted = !world.render.post.is_empty() || world.render.postfx.is_active() || self.occlusion_enabled();
+        if samples > 1 && wanted {
             if !self.depth_resolve_pipelines.contains_key(&samples) {
                 let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("spark depth resolve"),

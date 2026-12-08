@@ -45,6 +45,11 @@ impl Renderer {
         let samples = self.supported_samples(rs.msaa.max(1));
         self.ensure_scene_target(rs.internal_size(self.width, self.height), samples);
         let internal = self.scene_target.as_ref().expect("scene target").size; // ensure_scene_target() was called
+        // Culling phase 2: the previous frame's depth, reduced and read back, becomes the pyramid `occluded` tests
+        // against below. A failed readback only costs this frame's occlusion, never the frame.
+        if let Err(err) = self.occlusion_begin() {
+            log::warn!("occlusion readback failed, drawing without phase 2 this frame: {err}");
+        }
 
         let scene = &world.scene;
         let cam = &scene.camera;
@@ -58,8 +63,11 @@ impl Renderer {
             self.seen_level = level;
             self.light_slots = [None; MAX_SHADOWED];
             self.forget_history();
+            // The depth in hand was rendered for another level's camera: nothing is culled until one is recorded.
+            self.forget_occlusion();
         } else if cut {
             self.forget_history();
+            self.forget_occlusion();
         }
         self.last_camera = Some((cam.position, forward));
         // Temporal antialiasing: a sub-pixel shift that changes every frame (Halton points).
@@ -272,12 +280,20 @@ impl Renderer {
             let light_caster = m.cast_shadow
                 && !transparent
                 && light_render.iter().any(|&(_, p, r)| center.distance_squared(p) < (r + radius) * (r + radius));
+            // Culling phase 2: the previous frame's depth can prove an in-view opaque object fully hidden. It leaves
+            // the color pass exactly like a frustum-culled object would, so it still casts into the sun cascades and
+            // the light cubes; only a drawable one is dropped here.
+            let hidden = in_view && !transparent && self.occluded(&bounds, &model, center, radius);
             if !in_view {
                 stats.culled += 1;
-                if caster == 0 && !light_caster {
-                    continue;
-                }
             }
+            if hidden {
+                stats.occluded += 1;
+            }
+            if (!in_view || hidden) && caster == 0 && !light_caster {
+                continue;
+            }
+            let in_view = in_view && !hidden;
             let variant = match m.effective_blend() {
                 BlendMode::Alpha => VARIANT_ALPHA,
                 BlendMode::Additive => VARIANT_ADDITIVE,
@@ -369,6 +385,8 @@ impl Renderer {
             }
         });
         let scene_count = order.len();
+        // What the color pass drew: visible objects minus the ones phase 2 proved hidden.
+        stats.instances = scene_count as u32;
         // One run of casters per cascade.
         let mut cascade_ends = Vec::with_capacity(cascades.len());
         for i in 0..cascades.len() {
@@ -606,6 +624,11 @@ impl Renderer {
         self.light_batch_faces = light_faces;
 
         self.resolve_depth(encoder, world, samples);
+        // Record this frame's depth for the next frame's phase 2. It goes after the resolve: with MSAA the single
+        // sample depth is what the pyramid is built from.
+        if let Err(err) = self.occlusion_record(encoder, internal, samples, view_proj, cam.position, cam.near, cam.far) {
+            log::warn!("occlusion record failed, next frame draws without phase 2: {err}");
+        }
 
         // 2D "scene" layer: drawn into the 3D image, so it goes through the post passes.
         self.draw_scene_canvas(encoder, world);

@@ -19,8 +19,16 @@ impl std::fmt::Display for GpuInfo {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
     pub draw_calls: u32,
-    /// Objects skipped because they were outside the camera view.
+    /// Objects skipped because they were outside the camera view (culling phase 1). Objects the previous frame's
+    /// depth proved hidden are counted in `occluded` instead, never here.
     pub culled: u32,
+    /// Objects rejected by culling phase 2: the previous frame's depth shows every tile they cover is nearer than
+    /// them, so they were not drawn in the color pass. They keep casting into the sun cascades and the light cubes
+    /// exactly as a frustum-culled caster does. 0 on the first frame, after a camera cut and when occlusion is off.
+    pub occluded: u32,
+    /// Instance records the color pass drew this frame (visible, not occluded, opaque or blended objects). Lower than
+    /// the same scene with occlusion culling off is what phase 2 bought; the shadow passes are not counted here.
+    pub instances: u32,
     /// Visible lights left out of the frame's light budget (`Light::MAX_VISIBLE`): 0 = all were sent.
     pub lights_dropped: u32,
     pub triangles: u64,

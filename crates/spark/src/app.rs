@@ -576,7 +576,7 @@ fn finish(world: &World, renderer: &mut Renderer, args: &RunArgs, always_render:
         println!("{}", world.scene.dump());
     }
     if let Some(path) = &args.dump_scene_json {
-        let json = world.inspect_json();
+        let json = with_render_stats(world.inspect_json(), renderer.last_stats());
         if path.as_os_str() == "-" {
             println!("{json}");
         } else if let Err(e) = std::fs::write(path, json) {
@@ -584,6 +584,19 @@ fn finish(world: &World, renderer: &mut Renderer, args: &RunArgs, always_render:
         }
     }
     if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+}
+
+/// The scene dump plus the last frame's render numbers: an agent reading `spark inspect --json` sees how many
+/// instance records the frame drew (`instances`) and how many objects occlusion culling removed (`occluded`).
+fn with_render_stats(scene: String, stats: spark_render::FrameStats) -> String {
+    let mut json = scene.trim_end().to_string();
+    if !json.ends_with('}') {
+        return json;
+    }
+    json.pop(); // the closing brace: the render member follows
+    json.push_str(&format!(",\"render\":{{\"instances\":{},\"occluded\":{}}}", stats.instances, stats.occluded));
+    json.push('}');
+    json
 }
 
 /// The one shutdown path every runner uses: stops audio, writes the requested outputs, says bye to the editor,
@@ -766,11 +779,13 @@ impl Bench {
         let total: Vec<f64> = (0..self.update.len()).map(|i| self.update[i] + self.record[i] + self.gpu[i]).collect();
         let name: String = gpu.to_string().chars().filter(|c| !matches!(c, '"' | '\\') && !c.is_control()).collect();
         format!(
-            r#"{{"frames":{},"width":{},"height":{},"objects":{objects},"draw_calls":{},"triangles":{},"update_ms":{},"record_ms":{},"gpu_ms":{},"frame_ms":{},"all_frame_ms":{},"all_update_ms":{},"total_frames":{},"frames_over_60hz_budget":{},"gpu":"{name}"}}"#,
+            r#"{{"frames":{},"width":{},"height":{},"objects":{objects},"draw_calls":{},"instances":{},"occluded":{},"triangles":{},"update_ms":{},"record_ms":{},"gpu_ms":{},"frame_ms":{},"all_frame_ms":{},"all_update_ms":{},"total_frames":{},"frames_over_60hz_budget":{},"gpu":"{name}"}}"#,
             self.update.len() - skip,
             size.0,
             size.1,
             stats.draw_calls,
+            stats.instances,
+            stats.occluded,
             stats.triangles,
             part(&self.update[skip..]),
             part(&self.record[skip..]),
@@ -1710,8 +1725,22 @@ mod input_script_tests {
             b.add(ms, ms, ms);
         }
         let info = spark_render::GpuInfo { name: "a\"b".into(), backend: "x".into(), device_type: "y".into(), driver: "z".into() };
-        let json: serde_json::Value = serde_json::from_str(&b.json(&info, Default::default(), (640, 360), 7)).unwrap();
+        let stats = spark_render::FrameStats { draw_calls: 3, instances: 41, occluded: 7, ..Default::default() };
+        let json: serde_json::Value = serde_json::from_str(&b.json(&info, stats, (640, 360), 7)).unwrap();
         assert_eq!((json["frames"].as_u64(), json["objects"].as_u64()), (Some(15), Some(7)));
         assert_eq!((json["update_ms"]["max"].as_f64(), json["frame_ms"]["p50"].as_f64()), (Some(2.0), Some(6.0)));
+        // An agent reading the report sees what the frame drew and what occlusion culling removed from it.
+        assert_eq!((json["instances"].as_u64(), json["occluded"].as_u64()), (Some(41), Some(7)), "{json}");
+    }
+
+    #[test]
+    fn the_scene_dump_appends_the_render_numbers() {
+        let dump = with_render_stats(
+            r#"{"objects":[],"time":{"frame":3}}"#.to_string(),
+            spark_render::FrameStats { instances: 12, occluded: 3, ..Default::default() },
+        );
+        let json: serde_json::Value = serde_json::from_str(&dump).unwrap();
+        assert_eq!((json["render"]["instances"].as_u64(), json["render"]["occluded"].as_u64()), (Some(12), Some(3)), "{dump}");
+        assert_eq!(json["time"]["frame"].as_u64(), Some(3), "the rest of the dump is untouched: {dump}");
     }
 }

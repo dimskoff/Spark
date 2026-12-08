@@ -752,3 +752,111 @@ fn taa_leaves_the_2d_scene_layer_sharp() {
         assert!(image.pixel(47, y)[0] < 10 && image.pixel(49, y)[0] < 10, "thin line smeared");
     }
 }
+
+/// Mean absolute difference over the RGB channels of two pictures of the same size, 0..255 per channel.
+fn mean_channel_error(a: &spark_core::ImageData, b: &spark_core::ImageData) -> f64 {
+    assert_eq!((a.width, a.height), (b.width, b.height), "pictures of different sizes");
+    let (mut sum, mut channels) = (0.0f64, 0u64);
+    for (pa, pb) in a.pixels.as_chunks::<4>().0.iter().zip(b.pixels.as_chunks::<4>().0.iter()) {
+        for c in 0..3 {
+            sum += (f64::from(pa[c]) - f64::from(pb[c])).abs();
+            channels += 1;
+        }
+    }
+    if channels == 0 { 0.0 } else { sum / channels as f64 }
+}
+
+/// Culling phase 2: a big opaque wall in front of eight cubes takes them out of the color pass and leaves the picture
+/// alone. Enabling occlusion only records the first frame's depth; the frame after it is the one that can reject.
+#[test]
+fn occlusion_culling_drops_objects_a_wall_fully_hides() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.scene.ambient = Color::BLACK;
+    world.scene.sun.intensity = 0.0;
+    world.render.shadows = false;
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    // A 60 x 60 m wall at the origin covers the whole view from 10 m away; eight cubes sit 6 m behind it, each well
+    // inside its silhouette.
+    let wall = world.spawn(cube, Material::unlit(Color::WHITE));
+    world.scene[wall].transform.scale = Vec3::new(60.0, 60.0, 0.2);
+    const CUBES: u32 = 8;
+    for i in 0..CUBES {
+        let id = world.spawn(cube, Material::unlit(Color::rgb(1.0, 0.5, 0.0)));
+        let o = &mut world.scene[id];
+        o.transform.position = Vec3::new(-2.1 + 1.4 * (i % 4) as f32, if i < 4 { 0.7 } else { -0.7 }, -6.0);
+        o.transform.scale = Vec3::splat(0.6);
+    }
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 10.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+
+    r.set_occlusion(false);
+    assert!(!r.occlusion_enabled(), "the control render runs with occlusion off");
+    r.screenshot(&world).expect("screenshot");
+    let plain = r.screenshot(&world).expect("screenshot");
+    let off = r.last_stats();
+    assert_eq!(off.occluded, 0, "occlusion off must reject nothing: {off:?}");
+
+    r.set_occlusion(true);
+    assert!(r.occlusion_enabled());
+    r.screenshot(&world).expect("screenshot"); // records this frame's depth, rejects nothing yet
+    let hidden = r.screenshot(&world).expect("screenshot"); // tests against the pyramid built from that depth
+    let on = r.last_stats();
+    assert!(
+        on.occluded > 0,
+        "the wall hides nothing: occluded {}, instances {} ({} without occlusion)",
+        on.occluded,
+        on.instances,
+        off.instances
+    );
+    assert_eq!(on.occluded, CUBES, "the wall covers every cube: {on:?} vs {off:?}");
+    assert!(
+        on.instances < off.instances,
+        "fewer instance records must reach the color pass: {} with occlusion, {} without",
+        on.instances,
+        off.instances
+    );
+    assert_eq!(on.instances + on.occluded, off.instances, "every rejected object left the color pass: {on:?} vs {off:?}");
+
+    // The hidden cubes were behind the wall: the same picture, to the last channel.
+    let error = mean_channel_error(&plain, &hidden);
+    assert!(error <= 1.0 / 255.0, "occlusion changed the picture: mean absolute channel error {error:.6} (allowed {:.6})", 1.0 / 255.0);
+}
+
+/// The query is conservative: a cube seen through the gap between two occluders is never rejected and is still drawn
+/// on the frame after the depth was recorded.
+#[test]
+fn occlusion_culling_keeps_what_shows_through_a_gap() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(128, 128) else { return };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.scene.ambient = Color::BLACK;
+    world.scene.sun.intensity = 0.0;
+    world.render.shadows = false;
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    // Two 40 x 60 m walls at the origin leave a 4 m gap: 44 px wide on this camera, wider than one 16 px tile, so the
+    // tiles around the centre see the background as well as the cube.
+    for side in [-1.0f32, 1.0] {
+        let id = world.spawn(cube, Material::unlit(Color::WHITE));
+        let o = &mut world.scene[id];
+        o.transform.position = Vec3::new(side * 22.0, 0.0, 0.0);
+        o.transform.scale = Vec3::new(40.0, 60.0, 0.2);
+    }
+    let seen = world.spawn(cube, Material::unlit(Color::rgb(1.0, 0.0, 0.0)));
+    world.scene[seen].transform.position = Vec3::new(0.0, 0.0, -5.0);
+    world.scene[seen].transform.scale = Vec3::splat(0.6);
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 10.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+
+    r.set_occlusion(true);
+    r.screenshot(&world).expect("screenshot"); // records the depth
+    let image = r.screenshot(&world).expect("screenshot"); // the frame that could reject
+    let stats = r.last_stats();
+    assert_eq!(stats.occluded, 0, "the gap shows the background, so nothing may be rejected: {stats:?}");
+    assert_eq!(stats.instances, 3, "both walls and the cube through the gap are drawn: {stats:?}");
+    let center = image.pixel(64, 64);
+    assert!(center[0] > 200 && center[1] < 60 && center[2] < 60, "the cube through the gap is gone: {center:?}");
+}

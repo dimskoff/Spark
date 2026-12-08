@@ -649,8 +649,8 @@ pub fn bench(mut args: Vec<String>) -> i32 {
         print_json(&json!({ "command": "bench", "ok": true, "bench": r }));
     } else {
         println!(
-            "spark bench: {} frames at {size}, {} objects, {} draw calls, {} triangles",
-            r["frames"], r["objects"], r["draw_calls"], r["triangles"]
+            "spark bench: {} frames at {size}, {} objects, {} instances drawn ({} occluded), {} draw calls, {} triangles",
+            r["frames"], r["objects"], r["instances"], r["occluded"], r["draw_calls"], r["triangles"]
         );
         println!("{}", r["gpu"].as_str().unwrap_or_default());
         for (label, key) in [("update", "update_ms"), ("record", "record_ms"), ("gpu", "gpu_ms"), ("frame", "frame_ms")] {

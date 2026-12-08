@@ -13,6 +13,7 @@
 //! - `limits`       - the GPU capability profile (desktop vs limited limits and features) chosen from the adapter
 //! - `assets`       - mesh / texture / cubemap upload
 //! - `scene`        - 3D pass: culling, batching, shadow passes, main color pass
+//! - `occlusion`    - culling phase 2: the previous frame's depth as a Hi-Z pyramid, reduced on the GPU and read back
 //! - `lighting`     - light collection, sun and point-light shadow maps
 //! - `scene_target` - scene color / depth targets, MSAA, sky pipeline
 //! - `ibl`          - the scene sky prefiltered into irradiance / specular cubes and the BRDF LUT
@@ -34,6 +35,7 @@ mod init;
 mod lighting;
 mod limits;
 mod mips;
+mod occlusion;
 mod post;
 mod renderer;
 mod resources;

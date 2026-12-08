@@ -26,11 +26,27 @@ impl Renderer {
         }
     }
 
+    /// Draws one throwaway frame and waits for it when culling phase 2 has no depth yet. Phase 2 tests a frame against
+    /// the depth of the frame before it, and a screenshot is often the only frame a headless run ever draws: without
+    /// this, the numbers an agent reads from `spark inspect --json` could never show a rejected object. The picture does
+    /// not change - the captured frame is drawn again from the same world state, with the same jitter and history.
+    fn warm_occlusion(&mut self, world: &World) -> Result<(), String> {
+        if !self.occlusion_enabled() || self.occlusion.has_pyramid() {
+            return Ok(());
+        }
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark occlusion warm") });
+        self.draw_scene(&mut encoder, world)?;
+        self.queue.submit([encoder.finish()]);
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU wait failed: {e}"))?;
+        Ok(())
+    }
+
     /// Draws the world and returns the final image (same as what the window shows).
     pub fn screenshot(&mut self, world: &World) -> Result<ImageData, String> {
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
+        self.warm_occlusion(world)?;
         self.ensure_capture();
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark screenshot") });

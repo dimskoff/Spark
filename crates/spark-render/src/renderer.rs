@@ -115,6 +115,9 @@ pub struct Renderer {
 
     pub(crate) scene_target: Option<SceneTarget>,
     pub(crate) capture: Option<Capture>,
+    /// The previous frame's depth as a Hi-Z grid, with the GPU reduce and the readback that keep it current
+    /// (see `occlusion.rs`, culling phase 2).
+    pub(crate) occlusion: crate::occlusion::Occlusion,
     pub(crate) meshes: Vec<Option<GpuMesh>>,
     pub(crate) textures: Vec<GpuTexture>,
     /// `Assets::*_uid` of the entries above and of `cubemaps` (what a reload keeps).
@@ -287,6 +290,17 @@ impl Renderer {
             s.config.height = height;
             s.surface.configure(&self.device, &s.config);
         }
+    }
+
+    /// Turns Hi-Z occlusion culling on or off (on by default: a game never has to ask for it). With it off nothing is
+    /// encoded, nothing is read back and no box is rejected, so a frame costs exactly what it did before phase 2.
+    pub fn set_occlusion(&mut self, on: bool) {
+        self.occlusion.set_enabled(on);
+    }
+
+    /// Whether the previous frame's depth may reject boxes (culling phase 2, see `occlusion.rs`).
+    pub fn occlusion_enabled(&self) -> bool {
+        self.occlusion.is_enabled()
     }
 
     /// Numbers about the last rendered frame.

@@ -1,4 +1,8 @@
-//! View frustum culling.
+//! View frustum culling: the first of the two culling phases.
+//!
+//! Phase 1 (this file) rejects a box that is completely outside one clip plane, from the box alone. Phase 2
+//! (`occlusion.rs`) then tests the boxes that survive against the depth the previous frame rendered: it needs a GPU
+//! reduce and a readback, so it only runs on what phase 1 could not reject.
 
 use spark_core::{Aabb, Mat4, Vec3, Vec4};
 
