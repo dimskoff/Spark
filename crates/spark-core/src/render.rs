@@ -80,7 +80,7 @@ pub struct RenderSettings {
     /// How many shadowed lights re-render their maps per frame (round robin), 0 = all of them every frame.
     /// A light that is new to the set, moved or changed range is always re-rendered at once.
     pub light_shadow_updates: u32,
-    /// Light shadow edges: 9 filtered taps (soft) or 4 (cheaper, a little harder edge).
+    /// Light shadow edges: 12 filtered taps on a rotated disk (soft) or 4 (cheaper, a little harder edge).
     pub light_shadow_soft: bool,
     /// Strength of sun light scattered by the fog, with shafts where the sun is shadowed (0 = off). Needs `fog` and
     /// sun shadows; 0.3 is a light haze, 1 strong god rays.

@@ -880,7 +880,7 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   `graphics.light_shadow_size` (pixels per cube face, 64..2048, default 512), `graphics.light_shadow_updates` (how many cubes of
   lights that did not move are re-drawn per frame, round robin; 0 = all, default). A new or moved light is always re-drawn
   at once; with a small number, objects moving through a still light's shadow lag by a few frames.
-  `graphics.light_shadow_soft` (default true): 9 filtered taps per shadowed light; false = 4 (cheaper, slightly harder edges)
+  `graphics.light_shadow_soft` (default true): 12 filtered taps on a rotated disk per shadowed light; false = 4 (cheaper, slightly harder edges)
 - `graphics.volumetric_light` (0..16, default 0 = off): sun light the fog scatters towards the camera, dark inside the
   sun's shadows, so light shafts appear between trees and through windows. Needs `fog(...)` and sun shadows; 0.3 is a light
   haze, 1 strong god rays. Turn on `graphics.taa` to smooth the march.

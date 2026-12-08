@@ -197,13 +197,13 @@ fn light_shadow(i: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
         }
         return sum / 4.0;
     }
-    for (var y = -1; y <= 1; y = y + 1) {
-        for (var x = -1; x <= 1; x = x + 1) {
-            let o = clamp(uv + vec2<f32>(f32(x), f32(y)) * texel, vec2<f32>(texel * 0.5), vec2<f32>(1.0 - texel * 0.5));
-            sum = sum + textureSampleCompareLevel(spark_light_shadow_map, spark_shadow_sampler, o, layer, c.z - 0.00015);
-        }
+    // Soft: 12 taps of the rotated Poisson disk, 2 texels across: round, noise-free under TAA, no 3x3 grid steps.
+    let rot = spark_disk_rotation(world_pos);
+    for (var k = 0u; k < 12u; k = k + 1u) {
+        let o = clamp(uv + rot * SPARK_POISSON[k] * (2.0 * texel), vec2<f32>(texel * 0.5), vec2<f32>(1.0 - texel * 0.5));
+        sum = sum + textureSampleCompareLevel(spark_light_shadow_map, spark_shadow_sampler, o, layer, c.z - 0.00015);
     }
-    return sum / 9.0;
+    return sum / 12.0;
 }
 
 // ─── Clusters (layout at binding 10, builder in crates/spark-render/src/clusters.rs) ───

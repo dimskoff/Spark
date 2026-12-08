@@ -31,7 +31,7 @@ struct Frame {
     sky_bottom: vec4<f32>,  // rgb, linear
     sky: vec4<f32>,         // enabled (0 / 1), cubemap blend (0 = no cubemap), lighting strength, cubemap mip count
     light_shadow_view_proj: array<mat4x4<f32>, 48>, // world -> clip of each light's shadow cube face (slot * 6 + face)
-    light_shadow: vec4<f32>, // enabled (0 / 1), 1 / face size (pixels), soft (9 taps) / 4 taps
+    light_shadow: vec4<f32>, // enabled (0 / 1), 1 / face size (pixels), soft (12 taps) / 4 taps
     shadow_cascades: array<mat4x4<f32>, 4>, // world -> clip of each cascade of the sun shadow map (the first = shadow_view_proj)
     shadow_splits: vec4<f32>, // view depth where each cascade ends
     shadow_offsets: vec4<f32>, // normal offset of each cascade (m)
