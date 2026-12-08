@@ -42,12 +42,22 @@ read the entries below for your old version and the new one, fix the code, then 
   and colour as BC3, or BC7 with `--bc7`. `--no-bc5` leaves normal maps uncompressed and `--bc5` compresses them on
   their own. The cache records its codec (`spark import` prints `imported (bc5)`), a second run reports `current`, and a
   device without BC texture support, or an image whose size is not a multiple of 4, loads the uncompressed chain.
+  The BC7 encoder is a from-scratch mode-6 encoder in `crates/spark-core/src/bc7.rs`; the bound it documents (mean at
+  most 2.0, worst at most 16 per channel) is enforced on its CPU decoder, a GPU test decodes the same blocks with the
+  driver and asserts worst at most 8 on a clean ramp, and the CLI fixture uses its own tuned bounds — three different
+  numbers for three different fixtures, not one claim about all three.
+- Hi-Z occlusion culling ships with the honest numbers: on the shipped fixture (one wall and eight cubes behind it)
+  instances go from 9 to 1 with 8 reported as occluded and the picture unchanged (mean channel error 0.0). The readback
+  never waits for the GPU, and the per-object query is skipped with a provably necessary condition, which measured
+  0.25-0.36 ms of the frame. The 2.86 ms p50 recorded in the board is a measurement on the reference GPU (GTX 1660
+  SUPER, Vulkan), not a budget; the roadmap budget is p50 under 8 ms, and the A/B run here shows only a relative
+  improvement (3.135 to 3.090 ms median p50 in the same window).
 - The frame's passes are data: `crates/spark-render/src/pass_graph.rs` declares the sun shadow, light shadow, scene
   color, depth resolve, occlusion record, 2D scene layer and every post stage in the order they run, with the images
-  each reads and writes and their live ranges, so a pass is added, reordered or disabled without editing the scene,
-  lighting and post files. The renderer executes that declaration (a debug build checks the executed order against
-  it), and `SPARK_PASS_TIMINGS=1` adds the order and GPU time of every pass to `FrameStats` and to
-  `spark inspect --json`.
+  each reads and writes and their live ranges, so a post pass is added, reordered or disabled without editing the
+  scene, lighting and post files (a new 3D pass still needs a `PassKind` variant and an executor arm in `scene.rs`).
+  The renderer executes that declaration; with `SPARK_PASS_TIMINGS=1` a debug build asserts the executed order
+  against it and adds the order and GPU time of every executed pass to `FrameStats` and to `spark inspect --json`.
 
 ## 1.0.0 - 2026-12-07
 

@@ -33,7 +33,7 @@ then a row that needs two sources says which two. Rules that do not bend:
 render stats (`draw_calls`, `culled`, `lights_dropped`, `triangles`), physics counters, and the dropped-work counters.
 The MCP tool returns the same bytes as the CLI.
 
-**Metric that moves.** Three commands become one, and the report stays under 4 KiB. The proof is a drift test that
+**Metric that moves.** Three commands become one, and the document carries the scene, so it grows with the level: 3.0 KB for `examples/01-hello`, 5.1 KB for `examples/03-physics` and 9.6 KB for `examples/showcase/playground` (measured 2026-12-08 on Windows). The proof is a drift test that
 fails when a field the three sources print is missing or renamed, not a schema nobody compares.
 
 **Slice fails if.** It needs a second run to fill a field, or it reports a number it does not compute (a copied

@@ -288,7 +288,7 @@ impl FrameGraph {
     }
 
     /// The live range of every image the frame touches: where it is first written and where it is read last.
-    /// A debug build re-checks it against the executed frame (see Renderer::finish_pass_stats).
+    /// With SPARK_PASS_TIMINGS=1 a debug build re-checks it against the executed frame (see Renderer::finish_pass_stats).
     pub(crate) fn lifetimes(&self) -> Vec<LiveRange> {
         let mut first: HashMap<Resource, usize> = HashMap::new();
         let mut last: HashMap<Resource, usize> = HashMap::new();
@@ -400,13 +400,19 @@ impl PassClock {
     }
 
     pub(crate) fn begin(&self, encoder: &mut wgpu::CommandEncoder, pass: usize) {
-        if let Some(query) = &self.query {
+        // A frame with more passes than the query set holds keeps the first MAX_PASS_TIMINGS times instead of
+        // writing out of range; 'resolve' clamps to the same bound.
+        if let Some(query) = &self.query
+            && pass < MAX_PASS_TIMINGS
+        {
             encoder.write_timestamp(query, (pass * 2) as u32);
         }
     }
 
     pub(crate) fn end(&self, encoder: &mut wgpu::CommandEncoder, pass: usize) {
-        if let Some(query) = &self.query {
+        if let Some(query) = &self.query
+            && pass < MAX_PASS_TIMINGS
+        {
             encoder.write_timestamp(query, (pass * 2 + 1) as u32);
         }
     }
@@ -511,10 +517,23 @@ impl Renderer {
         self.executed.clear();
     }
 
-    pub(crate) fn graph_pass_begin(&mut self, encoder: &mut wgpu::CommandEncoder, index: usize) {
+    /// Opens a pass's timestamp slot. `&self`: a pass body holds shared borrows of the renderer while it encodes.
+    pub(crate) fn graph_pass_begin(&self, encoder: &mut wgpu::CommandEncoder, index: usize) {
         if self.pass_timing {
             self.pass_clock.begin(encoder, index);
         }
+    }
+
+    /// Closes a pass's timestamp slot (same shared borrow rule as `graph_pass_begin`).
+    pub(crate) fn graph_pass_stamp_end(&self, encoder: &mut wgpu::CommandEncoder, index: usize) {
+        if self.pass_timing {
+            self.pass_clock.end(encoder, index);
+        }
+    }
+
+    /// Records that a pass ran, in execution order, once its body has released the renderer.
+    pub(crate) fn push_executed(&mut self, name: &'static str) {
+        self.executed.push(name);
     }
 
     pub(crate) fn graph_pass_end(&mut self, encoder: &mut wgpu::CommandEncoder, index: usize, name: &'static str) {

@@ -559,7 +559,13 @@ impl Renderer {
     /// MSAA target). It reads what it needs from `self` / `world`, so the pass executor above can run it without
     /// threading the frame's locals through.
     fn encode_scene_color(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) {
-        let samples = self.scene_target.as_ref().expect("scene target").samples; // ensure_scene_target() was called
+        // ensure_scene_target() runs at the start of every frame; if it ever did not, skip the pass with a log
+        // instead of taking a running game down over an internal invariant.
+        let Some(target) = self.scene_target.as_ref() else {
+            log::error!("scene color: the frame has no scene target; skipping the 3D pass");
+            return;
+        };
+        let samples = target.samples;
         let sky = world.scene.sky;
         let nearest = world.render.filter == TextureFilter::Nearest;
         let bg = world.scene.background.to_linear();

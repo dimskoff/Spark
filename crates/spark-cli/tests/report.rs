@@ -27,7 +27,18 @@ fn temp_dir() -> PathBuf {
 }
 
 fn spark(dir: &Path, args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(SPARK).args(args).current_dir(dir).output().expect("run spark");
+    spark_with(dir, args, &[])
+}
+
+/// The same, with environment overrides for the child: the drift test runs the sources both with and without the
+/// opt-in per-pass timings, because the render member grows a passes array only in the second configuration.
+fn spark_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
+    let mut command = Command::new(SPARK);
+    command.args(args).current_dir(dir);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let out = command.output().expect("run spark");
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
@@ -134,30 +145,34 @@ fn one_report_is_a_superset_of_profile_bench_and_inspect() {
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
-    let (code, stdout, stderr) = spark(&dir, &["profile", ".", "--frames", "12", "--json"]);
-    assert_eq!(code, 0, "profile failed:\n{stdout}\n{stderr}");
-    let profile = document(&stdout, "spark profile --json");
-    let (code, stdout, stderr) = spark(&dir, &["bench", ".", "--frames", "12", "--size", "160x120", "--json"]);
-    assert_eq!(code, 0, "bench failed:\n{stdout}\n{stderr}");
-    let bench = document(&stdout, "spark bench --json");
-    let (code, stdout, stderr) = spark(&dir, &["inspect", ".", "--frames", "12", "--size", "160x120", "--json"]);
-    assert_eq!(code, 0, "inspect failed:\n{stdout}\n{stderr}");
-    let inspect = document(&stdout, "spark inspect --json");
-    let (code, stdout, stderr) = spark(&dir, &["report", ".", "--frames", "12", "--size", "160x120", "--json"]);
-    assert_eq!(code, 0, "report failed:\n{stdout}\n{stderr}");
-    let report = document(&stdout, "spark report --json");
+    // Both configurations: with per-pass timings off the render member has no passes array, with them on it does,
+    // and the report must mirror the sources in each (this is the configuration where a mirror gap would show).
+    for (label, env) in [("timings off", &[][..]), ("timings on", &[("SPARK_PASS_TIMINGS", "1")][..])] {
+        let (code, stdout, stderr) = spark_with(&dir, &["profile", ".", "--frames", "12", "--json"], env);
+        assert_eq!(code, 0, "profile failed ({label}):\n{stdout}\n{stderr}");
+        let profile = document(&stdout, "spark profile --json");
+        let (code, stdout, stderr) = spark_with(&dir, &["bench", ".", "--frames", "12", "--size", "160x120", "--json"], env);
+        assert_eq!(code, 0, "bench failed ({label}):\n{stdout}\n{stderr}");
+        let bench = document(&stdout, "spark bench --json");
+        let (code, stdout, stderr) = spark_with(&dir, &["inspect", ".", "--frames", "12", "--size", "160x120", "--json"], env);
+        assert_eq!(code, 0, "inspect failed ({label}):\n{stdout}\n{stderr}");
+        let inspect = document(&stdout, "spark inspect --json");
+        let (code, stdout, stderr) = spark_with(&dir, &["report", ".", "--frames", "12", "--size", "160x120", "--json"], env);
+        assert_eq!(code, 0, "report failed ({label}):\n{stdout}\n{stderr}");
+        let report = document(&stdout, "spark report --json");
 
-    // The three sources and where each must appear: the whole profile object, bench's own object, inspect's scene.
-    let mut problems = Vec::new();
-    compare(&profile, &report["profile"], "profile", &mut problems);
-    compare(&bench["bench"], &report["bench"], "bench", &mut problems);
-    compare(&inspect["scene"], &report["scene"], "scene", &mut problems);
-    assert!(
-        problems.is_empty(),
-        "spark report is missing {} key path(s) that profile + bench + inspect print:\n{}",
-        problems.len(),
-        problems.join("\n")
-    );
+        // The three sources and where each must appear: the whole profile object, bench's own object, inspect's scene.
+        let mut problems = Vec::new();
+        compare(&profile, &report["profile"], "profile", &mut problems);
+        compare(&bench["bench"], &report["bench"], "bench", &mut problems);
+        compare(&inspect["scene"], &report["scene"], "scene", &mut problems);
+        assert!(
+            problems.is_empty(),
+            "spark report ({label}) is missing {} key path(s) that profile + bench + inspect print:\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

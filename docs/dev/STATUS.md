@@ -32,8 +32,9 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Cascaded sun shadows,
   PBR/IBL and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
   (`crates/spark-render/src/pass_graph.rs`) declares each pass and the images it reads and writes, so adding,
-  reordering or disabling one is a data change, and the executed order is checked against the declaration. Per-pass
-  GPU timings are opt-in (`SPARK_PASS_TIMINGS=1`) and then listed as `passes` with the render numbers. Frustum
+  reordering or disabling a **post** pass is a data change (`Renderer::set_pass_enabled` reaches post effects; a new 3D
+  pass still needs a `PassKind` variant and an executor arm in `scene.rs`). With `SPARK_PASS_TIMINGS=1` a debug build
+  asserts the executed order against the declaration and lists the per-pass GPU time as `passes` with the render numbers. Frustum
   culling, LOD selection and Hi-Z occlusion culling ship: the previous frame's depth, reduced to a tile pyramid, hides
   an opaque object whose every covered tile is behind a nearer surface. The readback never waits for the GPU: a frame
   whose depth map has not landed yet culls nothing, exactly like the first frame, instead of paying for the GPU's latency.

@@ -454,6 +454,9 @@ impl Renderer {
             let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
             (target.color_view.clone(), target.depth_view.clone())
         };
+        // Timestamps are indexed by EXECUTED pass, not by declared index: a stage the frame skips leaves no query
+        // pair, so the resolved times would otherwise be paired with the next pass's name.
+        let mut slot = first;
         for index in first..self.graph.len() {
             // One pass of the frame's graph, in the declared order. A pass the graph cannot run is skipped with its
             // log: a running game never goes down over one stage.
@@ -468,7 +471,6 @@ impl Renderer {
             let name = declared.name;
             // One pass buffer per plan stage, in plan order: the post stages are the graph's tail.
             let i = index - first;
-            self.graph_pass_begin(encoder, index);
             let ran = 'stage: {
                 let in_size = match st.input {
                     TexRef::Scene | TexRef::Output => scene_size,
@@ -543,6 +545,7 @@ impl Renderer {
                     TexRef::Scene => &scene_view,
                     TexRef::Chain(s) | TexRef::Pool(s) => &self.post_targets[s].view,
                 };
+                self.graph_pass_begin(encoder, slot);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("spark post"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -567,6 +570,7 @@ impl Renderer {
                     self.draw_canvas_batches(&mut pass, format, &world.canvas.layer_data(Layer::Ui).batches, self.canvas_ui_base);
                 }
                 drop(pass);
+                self.graph_pass_stamp_end(encoder, slot);
                 if st.link_end
                     && st.shader == taa
                     && st.output != TexRef::Output
@@ -584,9 +588,15 @@ impl Renderer {
                 true
             };
             if ran {
-                self.graph_pass_end(encoder, index, name);
+                self.push_executed(name);
+                slot += 1;
+            } else {
+                // The stage was skipped before it opened a timing slot: nothing to close, and its name stays out of
+                // the executed list so names and times cannot drift apart.
+                log::debug!("post: pass {name} did not run this frame");
             }
         }
+        debug_assert_eq!(slot - first, self.executed.len().saturating_sub(first), "one timing slot per executed post pass");
         game_passes
     }
 
