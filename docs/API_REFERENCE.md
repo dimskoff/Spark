@@ -91,7 +91,7 @@ spark-api`. `spark api show <name>` prints one item.
 
 [Render settings, post effects and shaders](api/render-settings.md) - Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
 
-- `SkySpec` (type)
+- `SkySpec` (type) - atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
 - `BloomSettings` (type)
 - `SsaoSettings` (type)
 - `MotionBlurSettings` (type)

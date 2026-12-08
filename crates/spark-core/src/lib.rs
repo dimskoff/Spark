@@ -11,6 +11,7 @@ pub mod actions;
 pub mod anim_graph;
 pub mod animation;
 pub mod assets;
+pub mod atmosphere;
 pub mod audio;
 pub mod bc7;
 pub mod branding;

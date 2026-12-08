@@ -884,7 +884,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
 
 /// `sky(nil | false | true | { top, bottom, cubemap, blend, lighting })`.
 fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
-    const KEYS: &str = "top, bottom, cubemap, blend, lighting";
+    const KEYS: &str = "top, bottom, cubemap, blend, lighting, atmosphere, turbidity, exposure, sun_disk";
     let t = match v {
         Value::Nil | Value::Boolean(false) => return Ok(None),
         Value::Boolean(true) => return Ok(Some(spark_core::Sky::default())),
@@ -892,6 +892,7 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
         _ => return Err(rt(format!("sky: expected a table {{ {KEYS} }}, true or nil, got {}", v.type_name()))),
     };
     let mut sky = spark_core::Sky::default();
+    let mut atmosphere: Option<spark_core::atmosphere::Atmosphere> = None;
     for pair in t.pairs::<String, Value>() {
         let (k, x) = pair?;
         let what = format!("sky.{k}");
@@ -915,8 +916,27 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
                 sky.blend = if b.is_nan() { 1.0 } else { b.clamp(0.0, 1.0) };
             }
             "lighting" => sky.lighting = to_num(&x, &what)?.max(0.0),
+            "atmosphere" => {
+                if to_bool(&x, &what)? {
+                    atmosphere.get_or_insert_with(Default::default);
+                }
+            }
+            "turbidity" => atmosphere.get_or_insert_with(Default::default).turbidity = to_num(&x, &what)?.clamp(0.1, 50.0),
+            "exposure" => atmosphere.get_or_insert_with(Default::default).exposure = to_num(&x, &what)?.max(0.0),
+            "sun_disk" => atmosphere.get_or_insert_with(Default::default).sun_disk = to_bool(&x, &what)?,
             _ => return Err(rt(format!("sky: unknown option '{k}' (allowed: {KEYS})"))),
         }
+    }
+    if let Some(air) = atmosphere {
+        if sky.cubemap.is_some() {
+            return Err(rt("sky: `atmosphere` makes its own cube from the sun; drop `cubemap`".to_string()));
+        }
+        // Baked from the sun as it is now: a game that moves the sun calls `sky { atmosphere = true }` again.
+        let faces = spark_core::atmosphere::sky_faces(w.scene.sun.direction, &air, spark_core::atmosphere::DEFAULT_FACE_SIZE);
+        let cube = w.assets.add_cubemap(faces).map_err(|e| rt(format!("sky.atmosphere: {e}")))?;
+        w.assets.pin_cubemap(cube);
+        sky.cubemap = Some(cube);
+        sky.blend = 1.0;
     }
     Ok(Some(sky))
 }

@@ -1273,8 +1273,8 @@
     },
     {
       "name": "SkySpec",
-      "def": "{ top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number? }",
-      "doc": "",
+      "def": "{ top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?, atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, }",
+      "doc": "atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze\n(1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. Call sky() again after moving the sun.",
       "fields": [
         {
           "name": "top",
@@ -1299,6 +1299,26 @@
         {
           "name": "lighting",
           "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "atmosphere",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "turbidity",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "exposure",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "sun_disk",
+          "ty": "boolean?",
           "doc": ""
         }
       ]

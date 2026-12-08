@@ -95,14 +95,21 @@ Signatures, field names, defaults and units for the items on this page. The full
 ### `SkySpec` (type)
 
 ```luau
-type SkySpec = { top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number? }
+type SkySpec = { top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?, atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, }
 ```
+
+atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
+(1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. Call sky() again after moving the sun.
 
 - `top`: `ColorLike?`
 - `bottom`: `ColorLike?`
 - `cubemap`: `(string | false)?`
 - `blend`: `number?`
 - `lighting`: `number?`
+- `atmosphere`: `boolean?`
+- `turbidity`: `number?`
+- `exposure`: `number?`
+- `sun_disk`: `boolean?`
 
 ### `BloomSettings` (type)
 
