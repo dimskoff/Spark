@@ -125,8 +125,8 @@ is billing-blocked: the GitHub account behind the repository is locked, so Actio
 jobs never report. There is no automatic cross-platform guarantee on push. A gate report stays in `target/` and is not
 part of the repository, so no platform carries a recorded pass for this commit: Windows stays the supported target, and
 Linux and macOS stay "not verified" until their own gate runs there. The open platform item is
-XPLAT-01 in [docs/dev/AUDIT.md](docs/dev/AUDIT.md); the external blocker is in
-[docs/dev/PLAN_1_0.md](docs/dev/PLAN_1_0.md), and what the gate proved is in
+XPLAT-01 in [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); the external blocker is in
+[docs/dev/ROADMAP.md](docs/dev/ROADMAP.md#external-blockers), and what the gate proved is in
 [docs/dev/STATUS.md](docs/dev/STATUS.md).
 
 ### Build from source
@@ -322,7 +322,7 @@ Maturity: a desktop preview on Windows 10/11 x64, the only supported release tar
 one archive per platform, but its report stays in `target/`, so no release carries a gate pass recorded for the commit it
 names. Linux (X11 / Wayland) and macOS are not verified and have no shipped archive - see [Platforms](#platforms) and
 [docs/dev/STATUS.md](docs/dev/STATUS.md). Open risks, including the platform item XPLAT-01, are tracked in
-[docs/dev/AUDIT.md](docs/dev/AUDIT.md).
+[docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks).
 
 ## License
 

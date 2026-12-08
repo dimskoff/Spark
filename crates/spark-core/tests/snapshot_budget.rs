@@ -1,6 +1,6 @@
 //! The measured budget of one snapshot and one restore on a generated 5000-instance scene (RND-TIMETRAVEL).
 //!
-//! The RND acceptance (docs/dev/RND.md, section "RND-TIMETRAVEL: snapshot, diff, restore") is: capturing the state
+//! The acceptance is: capturing the state
 //! of a 5000-instance scene costs under 4 MiB, restoring it costs under 16 ms (one 60 Hz frame), and the restored
 //! world hashes back to the state that was captured. This test generates that scene with the public `World` API,
 //! prints the numbers and asserts them; it is the measurement the docs quote, not a unit test of the ring.
@@ -199,7 +199,7 @@ fn percentile(sorted: &[Duration], p: usize) -> Duration {
 /// The release runs on this box ranged p50 4.65-8.41 ms and p95 5.31-12.22 ms, both inside the 16 ms frame
 /// budget even at their slowest; the byte count was identical in every run because the payload is deterministic.
 ///
-/// The budgets are the RND acceptance (docs/dev/RND.md, RND-TIMETRAVEL): one restore under 16 ms (one 60 Hz
+/// The budgets are the acceptance: one restore under 16 ms (one 60 Hz
 /// frame) and one snapshot under 4 MiB on a 5000-instance scene, plus the restored state hashing back to the
 /// captured one. Both are asserted. p95 is printed as evidence only: the acceptance is p50, and a tail percentile
 /// on a box that also runs the gate is a coin flip, not a measurement.

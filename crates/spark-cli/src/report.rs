@@ -1,7 +1,7 @@
 //! `spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--audio] [--json]`: ONE
 //! headless run of the game, and ONE JSON document with everything an agent needs from that run. It is the superset of
-//! `spark profile --json`, `spark bench --json` and `spark inspect --json` (ROADMAP R1, docs/dev/RND.md
-//! "RND-TELEMETRY"): three commands become one, and no field may disappear. The drift test in
+//! `spark profile --json`, `spark bench --json` and `spark inspect --json` (the telemetry
+//! item): three commands become one, and no field may disappear. The drift test in
 //! `crates/spark-cli/tests/report.rs` compares every key path of the three sources against this document, so a dropped
 //! or renamed field fails the build.
 //!

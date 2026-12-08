@@ -5,7 +5,7 @@ prerequisite and is not the source of truth.
 
 ## 1. Prepare
 
-1. Close every release-blocking item in `AUDIT.md` or state the platform the release does not support.
+1. Close every release-blocking risk in `STATUS.md` or state the platform the release does not support.
 2. Update `[workspace.package].version` in `Cargo.toml` and the matching `CHANGELOG.md` section.
 3. Prepare the exact candidate commit in a clean checkout on each platform being accepted. Install Python 3.11+ and Rustup. On
    Windows, install Git for Windows. On Linux, install the ALSA, udev, xkbcommon and D-Bus development libraries and
@@ -82,4 +82,4 @@ On one clean machine per supported platform:
 2. Create one 2D, one 3D and one app template.
 3. Run `spark check`, `spark test`, one golden comparison and a packaged executable.
 4. Open and save a scene in `spark-editor`.
-5. Record only pass/fail and platform in `STATUS.md`; file defects in `AUDIT.md`.
+5. Record only pass/fail and platform in `STATUS.md`; add open risks to its table.

@@ -1,10 +1,31 @@
-# Spark — правила для Claude
+# Spark — с чего начать
+
+Spark — игровой движок на Rust (wgpu) со скриптами на Luau. Игра — это папка с `main.luau`, сценами `.scene` и
+`assets/`; движок — это этот репозиторий.
+
+**Тебя попросили сделать игру?** Читай только `docs/AI_GUIDE.md` (5 минут) и работай циклом:
+
+```sh
+spark new mygame --template 3d     # или 2d, platformer, fps ... (spark --help)
+spark check mygame --json          # компиляция + 60 кадров headless
+spark test mygame --json           # сценарии из tests/*.luau
+spark screenshot mygame --out shot.png   # посмотри картинку
+spark diagnose mygame --why --object Hero --json   # почему объект не виден / не двигается
+```
+
+Нет команды `spark`? Собери её из репозитория: `cargo install --path crates/spark-cli --locked`.
+
+API ищи командой `spark api search <слово>` / `spark api show <имя>`, а не по памяти. Остальные файлы в `docs/`
+открывай, только когда AI_GUIDE на них сошлётся. `docs/dev/` — про разработку движка, для игры не нужен.
+
+**Тебя попросили менять сам движок?** Правила ниже.
+
+# Spark — правила для разработки движка
 
 - Язык: Rust + wgpu + Luau (рабочая ветка `dev-2`). Общайся кратко и по делу.
 - Работай напрямую, без армии субагентов (субагент — максимум 1 и только если реально нужен поиск по большой базе).
-- Игнорируй старую бюрократию про «студию / отделы / директоров смены» в `docs/dev/*`. Ориентируйся на реальный код и `docs/dev/ROADMAP.md`.
+- Ориентируйся на реальный код, `docs/dev/STATUS.md` и `docs/dev/ROADMAP.md`.
 - Не плоди `.md`-дневники и статусы: правь документацию только если изменился публичный API, CLI/MCP или архитектура.
-- Делаешь игру на Spark, а не движок — читай `docs/AI_GUIDE.md`.
 
 ## Инварианты перед коммитом
 1. `cargo fmt --all -- --check` и `cargo clippy --workspace --all-targets -- -D warnings` — 0 ошибок.
@@ -25,7 +46,6 @@
 | Нужно | Файл |
 |---|---|
 | Как устроен движок | `docs/dev/ARCHITECTURE.md`, `docs/dev/adr/` |
-| Что работает сейчас | `docs/dev/STATUS.md` |
-| Что делать дальше | `docs/dev/ROADMAP.md`, короткая доска — `docs/dev/PLAN_1_0.md` |
-| Известные дефекты | `docs/dev/AUDIT.md` |
+| Что работает, риски, лимиты | `docs/dev/STATUS.md` |
+| Что делать дальше | `docs/dev/ROADMAP.md` |
 | Полный релизный гейт | `python tools/verify.py --snapshot`, `docs/dev/RELEASING.md` |

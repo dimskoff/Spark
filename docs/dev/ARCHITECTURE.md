@@ -130,4 +130,4 @@ needs: the registry attribute, an accessor, the hand-written lists, two snapshot
 8. **Errors inside the engine are strings**; codes (`SPK-`) are found by matching the text.
 9. **Several editor and core modules own too many responsibilities.** Split them only along measured ownership seams; do not perform a wholesale rewrite.
 
-Open, evidenced risks are in [AUDIT.md](AUDIT.md). Planned structural work is in [ROADMAP.md](ROADMAP.md).
+Open, evidenced risks are in [STATUS.md](STATUS.md#open-risks). Planned structural work is in [ROADMAP.md](ROADMAP.md).

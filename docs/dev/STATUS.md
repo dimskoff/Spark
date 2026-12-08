@@ -1,7 +1,7 @@
 # Spark status
 
 Spark 1.0.0 is the first stable, AI-first engine line. The first supported release target is Windows desktop.
-The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks known problems.
+What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are at the end of this page.
 
 ## Available today
 
@@ -98,27 +98,36 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
 
 ## Verification
 
-The full [desktop gate](RELEASING.md) passed on Windows 11 x64 at commit `dbee85f` (2026-12-08): 95 checks,
-94 passed and one documented skip (this host cannot create symlinks, so the distribution exclusions were
-asserted on a link-free tree and the limit is recorded in [AUDIT](AUDIT.md)). The run covered the locked
-release CLI and editor builds, the installer (fresh install, reinstall and refusal of a broken archive), the
-artifact environment without Rust on PATH, the pinned `luau-lsp` and `spark check --types`, both MSRV
-toolchains, the package checkout and recovery, the template catalog and every template scenario, the examples,
-all 11 golden images at the 0.001/0.001 tolerance, the required GPU renderer tests (32 reached an adapter
-against a baseline of 24), the recorded measurement budgets, the packed game compared against its golden
-exactly, the CLI and MCP end-to-end scripts, the release and debug workspace suites, format and Clippy.
+The full [desktop gate](RELEASING.md) last passed on Windows 11 x64 at `dbee85f` (2026-12-08): 94 of 95 checks and
+one documented skip (this host cannot create symlinks). Hosted CI cannot start runners (billing lock), so Linux and
+macOS have no recorded run. Run `python tools/verify.py --quick` while iterating and `--snapshot` for release evidence.
 
-The receipt itself is not committed: the gate writes `target/…/report.json` and `target/` is not tracked, so
-the result is recorded here and in the commit message. Hosted CI still cannot start a runner (the account is
-billing-locked), and the Linux and macOS desktop runs, a separate clean Windows machine, manual input and audio
-acceptance remain open.
+## Open risks
 
-Preview builds refuse `spark update` without downloading or running an installer; install release archives
-manually and check the published SHA-256 (it proves integrity, not the publisher). The automated desktop
-gate, a separate clean Windows machine, manual input and audio acceptance, and the Linux and macOS desktop
-runs all remain open.
+| ID | Risk | Closes when |
+|---|---|---|
+| XPLAT-01 | Linux and macOS are unverified (filesystem case, backends, audio, input) | `tools/verify.sh` passes on both |
+| NET-03 | Replication ordering and reconnect are only tested on Windows sockets | ADR 0010 matrix passes on Linux and macOS |
+| PKG-01 | Package installs are untested against power loss | Fault-injection plan passes on each OS |
+| FUZZ-01 | Coverage-guided fuzzing cannot link on Windows | Every target runs 1 h on a Linux/macOS host |
+| AUDIO-01 | Device loss is simulated, never heard on real hardware | Manual device matrix on each OS |
+| SYMLINK-01 | On an unprivileged Windows host the packer's symlink test asserts a link-free tree | Gate run with `SPARK_REQUIRE_SYMLINKS=1` on a privileged host |
+| GOLD-01 | `physics-rigs`, `cutscene`, `desktop-task-board`, `strategy-navmesh` have no golden image | Goldens committed and in `tools/release-matrix.toml` |
+| AGENT-01 | Agent benchmark: 14/20 first attempt at `292a154`, one model on one machine | Re-run at every release, see [AGENT_BENCHMARK](AGENT_BENCHMARK.md) |
 
-GPU skinning and visibility checks exist. Large-world targets and budgets need measured
-acceptance. Web and mobile exports are later work.
+## Hard limits
+
+Each fails explicitly or is counted, never silently.
+
+| Limit | Value |
+|---|---:|
+| Lights per frame | 256 (8 shadow casters); extra lights counted in `lights_dropped` |
+| Collision layers | 32 |
+| Particles per emitter | 20,000 |
+| Navigation cells | 1,000,000 |
+| Image side | 16,384 px |
+| Luau VM memory / callback time | 1 GiB / 5 s |
+| Hierarchy depth | 256 |
+| Snapshot size | 8 MiB |
 
 For implementation details, use the [architecture](ARCHITECTURE.md) and [design decisions](adr/).

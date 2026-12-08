@@ -127,8 +127,8 @@ Desktop-гейт собирает и проверяет по одному арх
 runner и эти задания ничего не сообщают. Автоматической гарантии для других платформ при пуше нет. Отчёт гейта лежит в
 `target/` и не входит в репозиторий, поэтому ни одна платформа не имеет записанного прохождения для этого коммита:
 Windows остаётся поддерживаемой целью, а Linux и macOS — «не проверенными», пока их гейт не пройдёт там.
-Открытый пункт по платформам — XPLAT-01 в [docs/dev/AUDIT.md](docs/dev/AUDIT.md); внешний блокер — в
-[docs/dev/PLAN_1_0.md](docs/dev/PLAN_1_0.md), а что именно доказал гейт — в
+Открытый пункт по платформам — XPLAT-01 в [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); внешний блокер — в
+[docs/dev/ROADMAP.md](docs/dev/ROADMAP.md#external-blockers), а что именно доказал гейт — в
 [docs/dev/STATUS.md](docs/dev/STATUS.md).
 
 ### Сборка из исходников
@@ -325,7 +325,7 @@ Desktop-гейт собирает и проверяет по одному арх
 релиз не несёт записанного прохождения гейта для коммита, который называет. Linux (X11 / Wayland) и macOS не
 проверены, готовых архивов для них нет — см. [Платформы](#платформы) и
 [docs/dev/STATUS.md](docs/dev/STATUS.md). Открытые риски, включая пункт XPLAT-01, — в
-[docs/dev/AUDIT.md](docs/dev/AUDIT.md).
+[docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks).
 
 ## Лицензия
 
