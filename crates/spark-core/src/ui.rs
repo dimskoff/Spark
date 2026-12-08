@@ -1144,7 +1144,7 @@ pub enum FlexJustify {
 pub struct Flex {
     /// Lay items out top to bottom instead of left to right.
     pub column: bool,
-    /// Space between items on the main axis.
+    /// Space between items: on the main axis, and between wrapped lines on the cross axis.
     pub gap: f32,
     /// Inset of the content box: left, top, right, bottom.
     pub padding: [f32; 4],
@@ -1194,11 +1194,14 @@ pub fn flex(rect: Rect, layout: &Flex, items: &[FlexItem]) -> Vec<Rect> {
         let mut line: Vec<usize> = Vec::new();
         let mut used = 0.0;
         for (index, item) in items.iter().enumerate() {
+            // Break on the size the item will not shrink below, so a minimum size cannot push a line past the
+            // container when the items on it are otherwise small.
+            let extent = item.basis.max(item.min);
             if line.is_empty() {
                 line.push(index);
-                used = item.basis;
-            } else if used + gap + item.basis <= main {
-                used += gap + item.basis;
+                used = extent;
+            } else if used + gap + extent <= main {
+                used += gap + extent;
                 line.push(index);
             } else {
                 lines.push(std::mem::take(&mut line));
@@ -1215,7 +1218,12 @@ pub fn flex(rect: Rect, layout: &Flex, items: &[FlexItem]) -> Vec<Rect> {
     let mut cross_at = if layout.column { inner.x } else { inner.y };
     for line in &lines {
         let line_cross = if layout.wrap {
-            line.iter().filter_map(|&index| items[index].cross).reduce(f32::max).unwrap_or(cross / lines.len() as f32)
+            // A line with no explicit cross size shares the cross axis, gaps included, so wrapped lines stay
+            // inside the container instead of running past its bottom edge.
+            line.iter()
+                .filter_map(|&index| items[index].cross)
+                .reduce(f32::max)
+                .unwrap_or(((cross - gap * (lines.len() - 1) as f32) / lines.len() as f32).max(0.0))
         } else {
             cross
         };
@@ -1253,7 +1261,9 @@ pub fn flex(rect: Rect, layout: &Flex, items: &[FlexItem]) -> Vec<Rect> {
                 at += gap;
             }
         }
-        cross_at += line_cross;
+        // The gap separates wrapped lines on the cross axis too, as the public docs promise; after the last
+        // line it costs nothing because no rect is placed there.
+        cross_at += line_cross + gap;
     }
     rects
 }
@@ -1635,8 +1645,10 @@ mod tests {
         let items = [FlexItem { basis: 140.0, ..FlexItem::default() }; 3];
         let layout = Flex { gap: 10.0, wrap: true, ..Flex::default() };
         let rects = flex(Rect::new(0.0, 0.0, 300.0, 120.0), &layout, &items);
-        assert_eq!(rects, [Rect::new(0.0, 0.0, 140.0, 60.0), Rect::new(150.0, 0.0, 140.0, 60.0), Rect::new(0.0, 60.0, 140.0, 60.0)]);
+        // Two lines share 120 px minus the 10 px line gap: 55 each, so the second line starts at 65.
+        assert_eq!(rects, [Rect::new(0.0, 0.0, 140.0, 55.0), Rect::new(150.0, 0.0, 140.0, 55.0), Rect::new(0.0, 65.0, 140.0, 55.0)]);
         assert_no_overlap(&rects);
+        assert!(rects.iter().all(|r| r.y + r.h <= 120.0), "wrapped lines stay inside the container: {rects:?}");
     }
 
     #[test]

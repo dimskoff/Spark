@@ -16,8 +16,10 @@ const FRAMES: usize = 40;
 const RUNS: usize = 5;
 
 /// Every budget is this many times the value measured on the gate machine, so noise (a scheduler hiccup, a
-/// thermal step, another job on the same box) cannot fail a case that is still within 2x of its baseline.
-const HEADROOM: f64 = 2.0;
+/// thermal step, another job on the same box) cannot fail a case that is still near its baseline. 2.5x:
+/// the worst observed spread on this machine was 1.8x (the blend case while two cargo jobs shared the box),
+/// so 2.5 leaves room for noise and still catches a real regression.
+const HEADROOM: f64 = 2.5;
 
 /// Best (lowest) time per frame of one case over [`RUNS`] back-to-back runs, with extra spawn properties (`", body = \"static\""`) for objects that need a component.
 fn bench_with(props: &str, body: &str) -> Duration {

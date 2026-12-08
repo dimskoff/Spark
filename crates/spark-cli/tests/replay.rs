@@ -134,6 +134,19 @@ fn a_malformed_or_old_replay_file_is_a_clean_coded_error() {
     assert_eq!(report["code"], "unsupported_version", "{stdout}");
     assert_eq!(report["ok"], false);
 
+    // A replay recorded by another engine build says so instead of reporting a mysterious state difference.
+    let other = serde_json::json!({
+        "schema": "spark.replay", "version": 1,
+        "engine": { "version": "0.9.0", "commit": null },
+        "run": { "game": { "path": ".", "absolute": null }, "seed": 0, "frames": 1,
+                 "viewport": [160, 120], "fixed_dt": 0.016666668, "input": [] },
+        "expect": { "frames": 1, "state_hash": "sha256:00", "screenshot": null },
+    });
+    std::fs::write(dir.join("other-build.json"), serde_json::to_string(&other).unwrap()).unwrap();
+    let (code, stdout, _) = spark(&dir, &["replay", "verify", "other-build.json", "--json"]);
+    assert_eq!(code, 1, "a replay from another build fails instead of guessing:\n{stdout}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(stdout.trim()).unwrap()["code"], "engine_version_mismatch", "{stdout}");
+
     std::fs::write(dir.join("wrong.json"), "not a replay").expect("write");
     let (code, stdout, _) = spark(&dir, &["replay", "verify", "wrong.json", "--json"]);
     assert_eq!(code, 2, "{stdout}");

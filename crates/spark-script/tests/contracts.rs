@@ -468,3 +468,30 @@ end
     assert_eq!(widget_rect(&h, ":a"), (8.0, 8.0, 584.0, 89.0), "the same column at 600x200");
     assert_eq!(widget_rect(&h, ":b"), (8.0, 103.0, 584.0, 89.0), "still 6 px apart");
 }
+
+#[test]
+fn ui_view_flex_keeps_children_that_never_named_a_size() {
+    let mut h = Harness::new(
+        "view-flex-unsized",
+        &[],
+        r#"
+-- A style key alone puts an existing row in flex mode; its buttons never named a size, and they must still
+-- share the line instead of collapsing to zero (a zero rect is dropped by the renderer).
+function start()
+    ui.mount("bar", { kind = "row", style = { gap = 8, align = "center" }, children = {
+        { kind = "button", id = "a", text = "A" },
+        { kind = "button", id = "b", text = "B" },
+        { kind = "button", id = "c", text = "C" },
+    } })
+end
+function render() ui.view("bar", 0, 0, 400, 40) end
+"#,
+    );
+    h.frame();
+    h.frame();
+    assert_eq!(h.error(), None);
+    // (400 - two 8 px gaps) / 3 = 128, and the cross axis is the whole 40 px bar.
+    assert_eq!(widget_rect(&h, ":a"), (0.0, 0.0, 128.0, 40.0), "an unsized child takes one share");
+    assert_eq!(widget_rect(&h, ":b"), (136.0, 0.0, 128.0, 40.0), "the second follows the gap");
+    assert_eq!(widget_rect(&h, ":c"), (272.0, 0.0, 128.0, 40.0), "the third lands on the right edge");
+}

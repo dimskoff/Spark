@@ -55,6 +55,10 @@ fallback.
 
 ## Consequences
 
+The storage-buffer count in this decision (two per fragment stage) is raised to three by
+[ADR 0012](0012-clustered-lighting.md) when clustered lighting lands; the desktop-only rule and the coded
+refusal stay.
+
 - **Promise withdrawn:** a device without two storage buffers is not supported, and there is no lower-quality
   instance path. Spark fails early, in `Renderer::new*` / `from_device`, with the numbers and a fix hint, instead of
   panicking in a constructor or silently drawing with uniforms.

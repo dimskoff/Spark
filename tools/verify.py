@@ -329,7 +329,9 @@ def probe_gpu(spark, work, env, gate):
     gpu = next((item for item in report["checks"] if item["name"] == "gpu"), {})
     detail = gpu.get("detail", "doctor did not report an adapter")
     gate.report["gpu"] = detail
-    if gpu.get("status") not in {"ok", "warn"}:
+    # A software rasteriser (status "warn") is not release evidence: its goldens differ from a real GPU
+    # and the frame budgets do not describe it. Only an adapter that reports "ok" may pass the gate.
+    if gpu.get("status") != "ok":
         raise ValueError(detail)
     if proc.returncode:
         raise ValueError(f"doctor failed: {report['checks']}")
@@ -561,6 +563,33 @@ def bless_pack_golden():
     return 0
 
 
+def can_create_symlinks():
+    """True when this host grants symlink creation, so the dist exclusion assertions can run for real.
+
+    The check creates one probe link under the target directory and removes it again; a host without
+    SeCreateSymbolicLinkPrivilege (or Developer Mode) answers False and the gate records that limit
+    instead of letting a test print "skipped" and pass.
+    """
+    probe = TARGET / "symlink-probe"
+    target = TARGET / "symlink-target.txt"
+    try:
+        TARGET.mkdir(parents=True, exist_ok=True)
+        target.write_text("probe", encoding="utf-8")
+        if probe.is_symlink() or probe.exists():
+            probe.unlink()
+        os.symlink(target, probe)
+        return True
+    except (OSError, NotImplementedError):
+        return False
+    finally:
+        for path in (probe, target):
+            try:
+                if path.is_symlink() or path.exists():
+                    path.unlink()
+            except OSError:
+                pass
+
+
 def development_checks(gate, cargo, jobs, env):
     gate.check("format", lambda: run(*cargo, "fmt", "--all", "--check", env=env, timeout=LINT_TIMEOUT))
     gate.check("Clippy", lambda: run(*cargo, "clippy", "--locked", "--workspace", "--all-targets", *jobs,
@@ -590,6 +619,10 @@ def verify(args):
     jobs = ("-j", str(args.jobs))
     sha = gate.report["sha"]
     ready = True
+    # The dist safety test can only prove the symlink exclusions where the host allows creating links.
+    symlinks = can_create_symlinks()
+    if symlinks:
+        env["SPARK_REQUIRE_SYMLINKS"] = "1"
     if not args.quick:
         ready = gate.check("clean checkout", lambda: clean(sha))
         if not ready:
@@ -597,6 +630,10 @@ def verify(args):
         if not gate.check("native platform", lambda: local_platform()[0]):
             return gate.finish()
         gate.check("example and golden catalog", check_catalog)
+        if not symlinks:
+            gate.check("symlink privilege", lambda: "this host cannot create symlinks: the dist exclusions "
+                                                    "ran on a link-free tree (AUDIT SYMLINK-01)",
+                       needs="desktop host", required=False)
     gate.check("release verifier regressions", lambda: run(sys.executable, "-B", TOOLS / "test_verify.py",
                                                           timeout=300))
     if args.quick:

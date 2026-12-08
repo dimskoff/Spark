@@ -37,7 +37,7 @@ below and run serially with `CARGO_INCREMENTAL=0` and `-j 4`.
 
 ## Current phase
 
-**Phase 2 — Wave 2: the technology jump.** Wave 1 (critical foundation) is landed; see the evidence column.
+**Phase 2 — Wave 2: the AI-native toolchain.** The Wave 1 foundation is committed; see the evidence column.
 
 | Department | Wave 1 IDs | Evidence | State |
 |---|---|---|---|
@@ -49,10 +49,11 @@ below and run serially with `CARGO_INCREMENTAL=0` and `-j 4`.
 | AI-DX tooling | TOOL-04, TOOL-06, TOOL-08 | `59e4b1f`, `842384d` | done |
 | Architecture | `runtime.md`, `systems.md` | `c3954f7` | done |
 
-Wave 2 is landed. Evidence: RD-01/03/04/05 `206cf4e` (5000 identical objects = 1 draw call, 256 lights in a
+The Wave 2 toolchain ships. Evidence: RD-01/03/04/05 `206cf4e` (5000 identical objects = 1 draw call, 256 lights in a
 storage buffer with `lights_dropped`); SYS-04/10 `ff609d7`; `spark logs`/`schema`/`state-diff`/`profile` and
 per-system frame timing `6b5824c`; `spark map` and MCP `spark_map` `eb2ffd8`; API page split `4bbfeb8`; starter test
-rename `01660b3`.
+rename `01660b3`. That evidence does not close the board below: the `ready` and `running` rows are the remaining W2,
+W3, W4, W5 and W6 work, and each one moves only against the definition of done above.
 
 **Phase 3 — Wave 3: the technology jump.** Six departments run in parallel on disjoint files: one clock and one
 shutdown path (RT-01/02/11/18, RT-09/10/20), PBR + IBL (RD-10), the post chain GTAO/Bloom/Velocity-TAA/ACES
@@ -91,7 +92,7 @@ Wave 1 evidence is kept below.
 | P0-5 | Full crate and repo audit | done | `docs/dev/audit/1.0/*.md` |
 | P0-6 | Rewrite roadmap and create this board | done | this file, `ROADMAP.md` |
 | P0-7 | Fix repository hygiene and CI findings | done | `16d0f79` |
-| P0-8 | Quick gate on the consolidated audit commit | in progress | `tools/verify.ps1 -Quick` |
+| P0-8 | Quick gate on the consolidated audit commit | not run | no artifact; the only quick receipt on the line is `target/release-gate/verify-quick.json`, a failed working-tree run at `1ada2cd` from before the format and Clippy fixes |
 
 ## Queue
 
@@ -104,9 +105,9 @@ Ordered by leverage. A worker takes the first item whose state is `ready`.
 | Q1 | W1-REPO | Remove dead files, duplicated verify logic, branch-specific CI triggers | ready | eng-docs-clean |
 | Q2 | W2-CODES | Define `SPK-` error code registry and route public errors through it | ready | eng-ai-mcp |
 | Q3 | W2-DIAG | `spark diagnose` + MCP `spark_diagnose` | done | eng-ai-mcp |
-| Q4 | W2-REPLAY | Replay file format and `--replay` on check/inspect/screenshot | ready | eng-ai-mcp |
-| Q5 | W2-DIFF | Structured run/scene diff | ready | eng-ai-mcp |
-| Q6 | W2-MAP | Semantic scene map JSON | ready | eng-ai-mcp |
+| Q4 | W2-REPLAY | Replay file format and `--replay` on check/inspect/screenshot | done (`crates/spark-cli/src/replay.rs`, `635d0d0`) | eng-ai-mcp |
+| Q5 | W2-DIFF | Structured run/scene diff | done (`crates/spark-cli/src/state_diff.rs`) | eng-ai-mcp |
+| Q6 | W2-MAP | Semantic scene map JSON | done (superseded by Q27) | eng-ai-mcp |
 | Q7 | W3-PROFILE | Per-system CPU frame report with JSON export | done | eng-render |
 | Q8 | W4-PASS | Declarative pass graph | ready | eng-render |
 | Q9 | W4-BATCH | Instancing and batching past the 64-object window | done | eng-render |
@@ -121,7 +122,7 @@ Ordered by leverage. A worker takes the first item whose state is `ready`.
 | Q18 | W5-SCENE | Environment survives staging and additive loads; `on_destroy` errors surface (SYS-06, SYS-07) | ready | eng-systems |
 | Q19 | W4-BATCH | Instance buffer: one draw per batch, 5000 objects under 100 calls (RD-01, RD-05) | done | eng-render |
 | Q20 | W4-LIGHT | Lights in a storage buffer with an honest `lights_dropped` (RD-03, RD-04) | done | eng-render |
-| Q21 | W2-DOCS | Split the API reference into routed pages (DOC-09, DOC-10, DOC-13, DOC-20) | done | eng-ai-mcp |
+| Q21 | W2-DOCS | Split the API reference into routed pages (DOC-09, DOC-10, DOC-13, DOC-20) | done (DOC-09, DOC-10) | eng-ai-mcp |
 | Q22 | W2-TOOLS | `spark logs`, `spark schema`, `spark state-diff` + MCP (W2) | done | eng-ai-mcp |
 | Q23 | W3-PROFILE | Per-system CPU frame report with JSON export | done | eng-render |
 | Q24 | W7-AGENT | AI playtest of the 20-task benchmark on the current binary | running | qa-agent |
@@ -134,10 +135,44 @@ Ordered by leverage. A worker takes the first item whose state is `ready`.
 | Q31 | W4-TEX | BC5/BC7 compressed textures through the importer (RD-29) | ready | eng-render |
 | Q32 | W4-PASS | Declarative pass graph that orders everything above (Q8) | ready | eng-render |
 | Q33 | W5-SCENE | `SYS-06` additive load skips the ignored environment; `on_destroy` failures surface (Q18) | ready | eng-systems |
+| Q34 | W3-ASSETS | GUID asset identity (ADR 0013) so a rename cannot break a scene | running | eng-systems |
+| Q35 | W3-WORLD | World ownership: subsystems with explicit update phases instead of one public-field bag | ready | arch-lead |
+| Q36 | W2-DOCS | Commit `docs/MCP.md` (DOC-13) and `docs/PITFALLS.md` (DOC-20) so Q21 can close | ready | eng-docs-clean |
 
 Q2 (W2-CODES) stays `ready`: `SPK-1403` closes the `spark map` gap and the drift test covers `map_cmd.rs` now, but a
-generic CLI failure still carries its code only inside the message text (`crates/spark-cli/src/util.rs:40-42` builds
+generic CLI failure still carries its code only inside the message text (`crates/spark-cli/src/util.rs` builds
 `{"error": "<string>"}` with no structured `code` field), so "every public error has a code" is not true yet.
+
+Q21 ships DOC-09 and DOC-10. Its DOC-13 (`docs/MCP.md`) and DOC-20 (`docs/PITFALLS.md`) pages are delivered in the
+working tree and are not committed, so the row does not close them yet.
+
+### Wave 4 queue
+
+Rows are in dependency order: a row starts only when every row it depends on is `done`. Its first deliverable and
+its acceptance test are in the [roadmap](ROADMAP.md#wave-4-rd-plan) and its slice is in [RND](RND.md). Two ADRs are
+the decisions these rows build on: [0012](adr/0012-clustered-lighting.md) raises the device gate to three storage
+buffers for clustered lighting, [0013](adr/0013-asset-identity.md) makes the GUID the asset identity with the path as
+its alias.
+
+| ID | Workstream | Task | State | Depends on | Owner |
+|---|---|---|---|---|---|
+| R1 | RND-TELEMETRY | `spark report --json` and MCP `spark_report` over profile, render stats and physics | ready | W3-PROFILE (Q23 done), W4-BATCH (Q19 done) | eng-ai-mcp |
+| R2 | RND-SEMANTIC | `spark diagnose --why` over physics, animation, render and script state | blocked | R1, W2-DIAG (Q3 done), W3-CLOCK (Q13) | eng-ai-mcp |
+| R3 | W4-LIGHT | Clustered lighting: the gate rises to three storage buffers, the cluster block goes to group 0 binding 10 | blocked | W4-PASS (Q32), ADR 0012 accepted | eng-render |
+| R4 | RND-AUTOFIX | `spark assets --validate --json`; the packer refuses an invalid asset with a code and a repair | blocked | W3-ASSETS, ADR 0013 | editor-lead |
+| R5 | RND-TIMETRAVEL | Frame snapshot ring and `spark state-diff --restore` | blocked | W3-WORLD, W2-REPLAY (Q4) | eng-ai-mcp |
+| R6 | RND-STREAM | 32 m cells with a background loader and a frame budget | blocked | W3-WORLD, W3-ASSETS, R1 | eng-systems |
+| R7 | RND-GEN | Seeded generator plus a validator that proves a level is completable | blocked | W5-NAV, W2-REPLAY (Q4), R4 | eng-systems |
+| R8 | RND-GPU | Cluster builder and a GPU cull pass after R3 | blocked | W4-CULL (Q29), R3 | eng-render |
+
+Order between them: R1 before R2, R4 and R6, which read their number from the report; R3 before R8; R4 before R7,
+because the generator validator is the same asset and scene contract. W3-WORLD must be `done` before R5 and R6, and
+W2-REPLAY (Q4) before R5 and R7.
+
+W3-WORLD and W3-ASSETS have no row on this board yet. W3-ASSETS is the wave task in flight that lands ADR 0013;
+W3-WORLD is a roadmap row without a board entry. R4, R5 and R6 stay `blocked` until a director adds those rows and
+they reach `done` — not when the code merely looks close. Q2, Q13, Q17 and the other `running` rows keep their
+current state; this table is the queue behind them.
 
 ## Build queue
 
@@ -145,8 +180,8 @@ Cargo requests are serialized here. Only `qa-agent` executes them.
 
 | Request | Command | State | Result |
 |---|---|---|---|
-| B1 | `cargo check --workspace --all-targets -j 4` | done | clean at 1.0.0 |
-| B2 | `cargo test -p spark-project -p spark-devtools -p spark-api` | done | pass |
+| B1 | `cargo check --workspace --all-targets -j 4` | not run | no artifact for this tree; `f74f5ed` is the last workspace-wide clean build ("make the workspace clean under cargo fmt and clippy -D warnings") |
+| B2 | `cargo test --locked --workspace -j 4 -- --show-output` (the gate's debug workspace step) | not run | the earlier `-p spark-project -p spark-devtools -p spark-api` run is no evidence here: it never covered `spark-cli`, `spark-render`, `spark-editor` or `spark-core`, the crates this wave changed |
 | B3 | `tools/verify.ps1 -Quick -Jobs 4` | ready | — |
 
 ## Audit reports

@@ -98,8 +98,12 @@ end
 
 -- The flex item of a child; a child with no basis keeps its `size` (a number is pixels, a star is a share).
 local function item(child)
-    local basis, weight = share(if child.basis ~= nil then child.basis else child.size)
-    local spec = { basis = basis, grow = child.grow or weight, shrink = child.shrink or 1, min_size = child.min_size or 0 }
+    local size = if child.basis ~= nil then child.basis else child.size
+    local basis, weight = share(size)
+    -- An unsized child keeps the old "*" default as one grow share: a style key alone puts an existing row in
+    -- flex mode, and a zero-size child would be dropped by the renderer instead of sharing the line.
+    local grow = child.grow or (if size == nil then 1 else weight)
+    local spec = { basis = basis, grow = grow, shrink = child.shrink or 1, min_size = child.min_size or 0 }
     if child.max_size ~= nil then spec.max_size = child.max_size end
     if child.cross ~= nil then spec.cross = child.cross end
     return spec

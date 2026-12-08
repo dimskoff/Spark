@@ -558,6 +558,7 @@ impl Renderer {
             glyph_version: 0,
             scene_target: None,
             capture: None,
+            occlusion: crate::occlusion::Occlusion::default(),
             meshes: Vec::new(),
             mesh_uids: Vec::new(),
             texture_uids: Vec::new(),
@@ -682,7 +683,8 @@ pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, w
 }
 
 /// Proposed stable code for a device Spark refuses: it cannot grant the storage buffers the 3D pass needs.
-/// Registration in `spark-api/src/codes.rs` is still a request to the CEO (the renderer must not edit that file).
+/// Registered as `SPK-1501` in `spark-api/src/codes.rs`; `crates/spark-api/tests/codes.rs` walks this file and
+/// fails if the literal and the registry ever disagree.
 pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 
 /// The storage-buffer requirement of the 3D pass, exactly: two storage buffers per shader stage (the instance

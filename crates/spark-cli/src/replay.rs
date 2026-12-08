@@ -929,6 +929,19 @@ fn verify(args: &mut Vec<String>, json: bool) -> i32 {
         Ok(v) => v,
         Err(e) => return fail(EXIT_USAGE, &e),
     };
+    // The file names the engine version that made it. A different build may still reproduce, but the caller has
+    // to know that the comparison is not the one the artifact promises, so this fails instead of guessing.
+    let build = engine::VERSION.to_string();
+    if replay.engine_version != build {
+        let error = ReplayError::new(
+            "engine_version_mismatch",
+            format!(
+                "this replay was recorded by Spark {} and this build is {build}: re-record it with this build, or verify it with the build that wrote it",
+                replay.engine_version
+            ),
+        );
+        return fail(EXIT_FAILED, &error);
+    }
     let folder = match resolve_game(&replay.run, game_override.as_deref()) {
         Ok(v) => v,
         Err(e) => return fail(EXIT_USAGE, &e),
