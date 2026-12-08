@@ -3924,7 +3924,7 @@
             },
             {
               "name": "opts",
-              "ty": "{ speed: number?, loop: boolean?, weight: number?, additive: boolean?, mask: { string }? }?",
+              "ty": "{ speed: number?, loop: boolean?, weight: number?, additive: boolean?, mask: { string }?, fade: number?, order: number? }?",
               "optional": true
             }
           ],
@@ -3939,10 +3939,38 @@
               "name": "name",
               "ty": "string",
               "optional": false
+            },
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
             }
           ],
           "ret": "boolean",
-          "doc": ""
+          "doc": "fade = seconds to fade out before the layer is removed (default 0, at once)"
+        },
+        {
+          "name": "set_layer_weight",
+          "generics": "",
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "weight",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "fade",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "boolean",
+          "doc": "moves a playing layer's weight (0..1) over `fade` seconds; false when the object has no such layer"
         },
         {
           "name": "morph_weights",

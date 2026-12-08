@@ -52,10 +52,22 @@ struct Layer {
     time: f32,
     speed: f32,
     looping: bool,
+    /// The weight this frame blends with; it moves towards `target` at `rate` per second.
     weight: f32,
+    target: f32,
+    rate: f32,
+    /// Fading out to be removed (`stop_layer` with a fade): gone when the weight reaches 0.
+    removing: bool,
+    /// Blend order: lower first, then by name. A later layer blends over an earlier one.
+    order: i32,
     additive: bool,
     nodes: Option<BTreeSet<usize>>,
     played: f32,
+}
+
+/// Weight change per second for a fade from `from` to `to` over `fade` seconds (0 = at once).
+fn fade_rate(from: f32, to: f32, fade: f32) -> f32 {
+    if fade > 0.0 && fade.is_finite() { (to - from).abs() / fade } else { f32::INFINITY }
 }
 
 /// Settings for an independently playing animation layer.
@@ -67,11 +79,15 @@ pub struct LayerParams {
     pub additive: bool,
     /// Named model nodes and all their descendants. None applies to the whole model.
     pub mask: Option<Vec<String>>,
+    /// Seconds to fade the layer in from its current weight (0 for a new layer); 0 = at once.
+    pub fade: f32,
+    /// Blend order: layers blend from the lowest order up (ties by name), so a higher one wins where they overlap.
+    pub order: i32,
 }
 
 impl Default for LayerParams {
     fn default() -> Self {
-        Self { speed: 1.0, looping: true, weight: 1.0, additive: false, mask: None }
+        Self { speed: 1.0, looping: true, weight: 1.0, additive: false, mask: None, fade: 0.0, order: 0 }
     }
 }
 
@@ -467,6 +483,9 @@ pub fn play_layer(world: &mut World, root: ObjectId, name: &str, clip: &str, p: 
     if name.is_empty() || !p.speed.is_finite() || !p.weight.is_finite() || !(0.0..=1.0).contains(&p.weight) {
         return Err("animation layer needs a name, finite speed and weight in 0..1".into());
     }
+    if !p.fade.is_finite() || p.fade < 0.0 {
+        return Err("animation layer fade must be a finite number of seconds, 0 or more".into());
+    }
     attach(world, root);
     let inst = world.animator.instances.get(&root).ok_or(NOT_A_MODEL)?;
     let model = world.assets.model(inst.model).ok_or("model was unloaded")?;
@@ -492,20 +511,56 @@ pub fn play_layer(world: &mut World, root: ObjectId, name: &str, clip: &str, p: 
     };
     let start = if p.speed < 0.0 { model.clips[index].duration } else { 0.0 };
     let inst = world.animator.instances.get_mut(&root).expect("instance exists");
+    // A replaced layer hands its current weight on, so replacing with a fade does not pop.
+    let mut from = 0.0;
     if let Some(old) = inst.layers.remove(name) {
+        from = old.weight;
         inst.restore_nodes.extend(model.clips[old.clip].channels.iter().map(|channel| channel.node));
     }
+    let weight = if p.fade > 0.0 { from } else { p.weight };
     inst.layers.insert(
         name.into(),
-        Layer { clip: index, time: start, speed: p.speed, looping: p.looping, weight: p.weight, additive: p.additive, nodes, played: 0.0 },
+        Layer {
+            clip: index,
+            time: start,
+            speed: p.speed,
+            looping: p.looping,
+            weight,
+            target: p.weight,
+            rate: fade_rate(weight, p.weight, p.fade),
+            removing: false,
+            order: p.order,
+            additive: p.additive,
+            nodes,
+            played: 0.0,
+        },
     );
     inst.skinned_once = false;
     Ok(())
 }
 
-/// Removes a named layer and restores the affected nodes on the next animation update.
-pub fn stop_layer(world: &mut World, root: ObjectId, name: &str) -> bool {
+/// Moves a layer's weight to `weight` (0..1) over `fade` seconds. False when the object has no such layer.
+pub fn set_layer_weight(world: &mut World, root: ObjectId, name: &str, weight: f32, fade: f32) -> Result<bool, String> {
+    if !weight.is_finite() || !(0.0..=1.0).contains(&weight) || !fade.is_finite() || fade < 0.0 {
+        return Err("layer weight must be in 0..1 and fade a finite number of seconds, 0 or more".into());
+    }
+    let Some(layer) = world.animator.instances.get_mut(&root).and_then(|inst| inst.layers.get_mut(name)) else { return Ok(false) };
+    layer.target = weight;
+    layer.rate = fade_rate(layer.weight, weight, fade);
+    layer.removing = false;
+    Ok(true)
+}
+
+/// Removes a named layer, fading it out over `fade` seconds first (0 = at once), and restores the affected nodes.
+pub fn stop_layer(world: &mut World, root: ObjectId, name: &str, fade: f32) -> bool {
     let Some(inst) = world.animator.instances.get_mut(&root) else { return false };
+    if fade > 0.0 && fade.is_finite() {
+        let Some(layer) = inst.layers.get_mut(name) else { return false };
+        layer.target = 0.0;
+        layer.rate = fade_rate(layer.weight, 0.0, fade);
+        layer.removing = true;
+        return true;
+    }
     let Some(layer) = inst.layers.remove(name) else { return false };
     if let Some(model) = world.assets.model(inst.model) {
         inst.restore_nodes.extend(model.clips[layer.clip].channels.iter().map(|channel| channel.node));
@@ -618,6 +673,10 @@ pub fn update(world: &mut World, dt: f32) {
                 t.weight != t.target || (t.speed != 0.0 && (t.looping || !ended))
             });
         for layer in inst.layers.values_mut() {
+            // The weight fade runs on game time like the clip itself.
+            let step = layer.rate * dt * speed.abs();
+            layer.weight =
+                if layer.weight < layer.target { (layer.weight + step).min(layer.target) } else { (layer.weight - step).max(layer.target) };
             let duration = model.clips[layer.clip].duration;
             let before = layer.time;
             layer.time += dt * layer.speed * speed;
@@ -641,6 +700,13 @@ pub fn update(world: &mut World, dt: f32) {
                 layer.time = layer.time.rem_euclid(duration);
             } else {
                 layer.time = layer.time.clamp(0.0, duration.max(0.0));
+            }
+        }
+        // A layer that faded out to be stopped goes now, and the nodes it moved go back to the base pose.
+        let gone: Vec<String> = inst.layers.iter().filter(|(_, l)| l.removing && l.weight <= 0.0).map(|(n, _)| n.clone()).collect();
+        for name in gone {
+            if let Some(layer) = inst.layers.remove(&name) {
+                inst.restore_nodes.extend(model.clips[layer.clip].channels.iter().map(|channel| channel.node));
             }
         }
         let mut motion = Vec3::ZERO;
@@ -812,7 +878,9 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
             pose.entry(node).or_insert((n.translation, n.rotation, n.scale));
         }
     }
-    for layer in inst.layers.values() {
+    let mut ordered: Vec<(&String, &Layer)> = inst.layers.iter().collect();
+    ordered.sort_by_key(|(name, layer)| (layer.order, (*name).clone()));
+    for (_, layer) in ordered {
         for channel in &model.clips[layer.clip].channels {
             if layer.nodes.as_ref().is_some_and(|nodes| !nodes.contains(&channel.node)) {
                 continue;

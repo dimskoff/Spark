@@ -52,6 +52,17 @@ local function check_state_machine_ik_and_root_motion()
     assert(m:stop_layer("arm") and not m:stop_layer("arm"))
     wait_frames(2)
     assert(math.abs(m:find("hand.R").z) < 0.05, "layer removal restores the arm")
+    -- A layer fades in, its weight can be moved, and a fading stop removes it once the weight reaches 0.
+    m:play_layer("arm", "reach", { loop = false, additive = true, mask = { "hand.R" }, fade = 1 })
+    wait(0.5)
+    local half = m:find("hand.R").z
+    assert(half < -0.1 and half > -0.45, "a layer fading in is partly applied, z = " .. half)
+    assert(m:set_layer_weight("arm", 0, 0), "the playing layer takes a new weight")
+    wait_frames(2)
+    assert(math.abs(m:find("hand.R").z) < 0.05, "weight 0 removes its effect")
+    assert(m:stop_layer("arm", 0.2), "a fading stop starts")
+    wait(0.4)
+    assert(not m:stop_layer("arm"), "the faded-out layer is gone")
 
     m:animate({ initial = "move", states = { move = { blend2d = {
         x = "side", y = "forward", { 0, 0, "idle" }, { 1, 0, "walk" }, { 0, 1, "reach" },

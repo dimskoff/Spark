@@ -200,8 +200,9 @@ object:emit_later(name: string, ...: any)
 object:after(seconds: number, fn: () -> ()) -> Timer
 object:every(seconds: number, fn: (n: number) -> (), times: number?) -> Timer
 object:play(clip: string, opts: PlayOptions?)
-object:play_layer(name: string, clip: string, opts: { speed: number?, loop: boolean?, weight: number?, additive: boolean?, mask: { string }? }?)
-object:stop_layer(name: string) -> boolean
+object:play_layer(name: string, clip: string, opts: { speed: number?, loop: boolean?, weight: number?, additive: boolean?, mask: { string }?, fade: number?, order: number? }?)
+object:stop_layer(name: string, fade: number?) -> boolean
+object:set_layer_weight(name: string, weight: number, fade: number?) -> boolean
 object:morph_weights(node: string, weights: { number }?) -> { number }
 object:stop(fade: number?)
 object:is_playing(clip: string?) -> boolean
@@ -270,6 +271,8 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `attach_script`: object scripts (see "Object scripts"): `props` override the defaults the script declares
 - `on`: events and timers owned by the object
 - `play`: animation (glTF models)
+- `stop_layer`: fade = seconds to fade out before the layer is removed (default 0, at once)
+- `set_layer_weight`: moves a playing layer's weight (0..1) over `fade` seconds; false when the object has no such layer
 - `particles`: With a spec: gives the object an emitter, or replaces the one it has; the emitter is a component, so it is saved with the scene and `particles.rate` and the other paths edit it. Without a spec: the emitter the object already has, including a saved one (an error when it has none).
 - `animation_events`: Events are delivered to obj:on("animation_event", fn) after animation advances, as fn(name: string, clip: string, time: number, payload: { [string]: number | string | boolean | vector }). A marker may carry values in its payload: the listener gets them by name, and an empty table when the marker carries none.
 - `add_body`: physics

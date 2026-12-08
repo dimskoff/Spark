@@ -630,9 +630,12 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
   Playing the clip that is already playing only changes its options (use `restart = true` to start over).
   A finished one-shot clip (`loop = false`) holds its last frame.
 - `obj:play_layer(name, clip, opts?)` plays a separate layer over the base animation or state machine. Options are
-  `weight` (0..1), `speed`, `loop`, `additive` and `mask` (model node names, including their descendants). Additive
-  layers use the model's bind pose as their reference. Layers are applied in name order and trigger clip markers.
-  `obj:stop_layer(name)` removes one and restores the affected pose on the next animation update. `obj:stop()` affects
+  `weight` (0..1), `speed`, `loop`, `additive`, `mask` (model node names, including their descendants), `fade` (seconds
+  to fade in; a replaced layer fades from its current weight, so swapping a clip does not pop) and `order` (layers
+  blend from the lowest order up, ties by name, so a higher order wins where masks overlap). Additive layers use the
+  model's bind pose as their reference. Layers trigger clip markers.
+  `obj:set_layer_weight(name, weight, fade?)` moves a layer's weight smoothly (aim, upper-body reload, breathing).
+  `obj:stop_layer(name, fade?)` fades a layer out and removes it, restoring the affected pose. `obj:stop()` affects
   the base animation, and each layer can be stopped separately.
 - `target_model:retarget(source_model, clip, new_name, { map = { ["source bone"] = "target bone" }, scale = 1 })`
   copies an animation to a loaded model. Unmapped node names must match, and each animated node needs a unique match.

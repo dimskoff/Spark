@@ -451,19 +451,27 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
                     "loop" => params.looping = to_bool(&value, &what)?,
                     "weight" => params.weight = to_num(&value, &what)?,
                     "additive" => params.additive = to_bool(&value, &what)?,
+                    "fade" => params.fade = to_num(&value, &what)?,
+                    "order" => params.order = to_num(&value, &what)?.clamp(i32::MIN as f32, i32::MAX as f32) as i32,
                     "mask" => {
                         let Value::Table(mask) = value else { return Err(rt("play_layer: mask must be a list of node names")) };
                         params.mask = Some(mask.sequence_values::<String>().collect::<LuaResult<_>>()?);
                     }
-                    _ => return Err(rt(format!("{what}: unknown option (allowed: speed, loop, weight, additive, mask)"))),
+                    _ => return Err(rt(format!("{what}: unknown option (allowed: speed, loop, weight, additive, mask, fade, order)"))),
                 }
             }
         }
         with(lua, |w| animation::play_layer(w, this.0, &name, &clip, params).map_err(|e| rt(format!("play_layer: {e}"))))
     });
-    m.add_method("stop_layer", |lua, this, name: String| {
+    m.add_method("stop_layer", |lua, this, (name, ONum(fade)): (String, ONum)| {
         must_exist(lua, this.0)?;
-        with(lua, |w| Ok(animation::stop_layer(w, this.0, &name)))
+        with(lua, |w| Ok(animation::stop_layer(w, this.0, &name, fade.unwrap_or(0.0))))
+    });
+    m.add_method("set_layer_weight", |lua, this, (name, Num(weight), ONum(fade)): (String, Num, ONum)| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| {
+            animation::set_layer_weight(w, this.0, &name, weight, fade.unwrap_or(0.0)).map_err(|e| rt(format!("set_layer_weight: {e}")))
+        })
     });
     m.add_method("stop", |lua, this, ONum(fade): ONum| {
         must_exist(lua, this.0)?;

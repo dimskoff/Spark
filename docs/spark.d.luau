@@ -834,8 +834,11 @@ declare extern type Object with
 
     -- animation (glTF models)
     function play(self, clip: string, opts: PlayOptions?): ()
-    function play_layer(self, name: string, clip: string, opts: { speed: number?, loop: boolean?, weight: number?, additive: boolean?, mask: { string }? }?): ()
-    function stop_layer(self, name: string): boolean
+    function play_layer(self, name: string, clip: string, opts: { speed: number?, loop: boolean?, weight: number?, additive: boolean?, mask: { string }?, fade: number?, order: number? }?): ()
+    -- fade = seconds to fade out before the layer is removed (default 0, at once)
+    function stop_layer(self, name: string, fade: number?): boolean
+    -- moves a playing layer's weight (0..1) over `fade` seconds; false when the object has no such layer
+    function set_layer_weight(self, name: string, weight: number, fade: number?): boolean
     function morph_weights(self, node: string, weights: { number }?): { number }
     function stop(self, fade: number?): ()
     function is_playing(self, clip: string?): boolean
