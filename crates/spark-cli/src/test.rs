@@ -8,9 +8,14 @@
 //! snapshot differs from `tests/snapshots/<test>.<name>.snap` (shown as a diff). New snapshots are
 //! written on the first run; `--update` rewrites changed ones (after an intended change). Under CI (`--ci`, or the `CI`
 //! variable that CI services set) a missing snapshot fails instead: one that was forgotten or renamed must not pass.
+//!
+//! A multiplayer test (`-- players: N` at the top of the test file) also sets the link of its in-process
+//! network there: `-- latency: 100` (one-way delay in milliseconds, 0..=5000) and `-- loss: 0.05` (share of
+//! unreliable packets lost, 0..=1). That network runs on a virtual clock stepped once per frame, so the delay is
+//! whole frames (100 ms = 6 frames at 60 Hz) and the same test run delivers on the same frame every time.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use engine::script::testing::{self, FAIL_PREFIX};
 use engine::script::{ScriptGame, TaskStatus};
@@ -153,6 +158,10 @@ A test is a .luau file in tests/. It runs next to the game like a player would:
 Multiplayer: `-- players: 3` at the top runs the test on 3 instances of the game on one in-process network
   (net.host / net.join by port, no sockets). test.player is 1..3, test.players is 3,
   test.sync(\"joined\") waits until every player got there; snapshots are per player (p2.name).
+  The link of that network is set in the same header: `-- latency: 100` (one-way delay in
+  milliseconds, 0 to 5000) and `-- loss: 0.05` (share of unreliable packets lost, 0 to 1;
+  none by default). Its clock is virtual and steps one frame at a time, so 100 ms of lag is
+  exactly 6 frames at 60 Hz: the same run delivers on the same frame.
   Any script error of the game, or of a script on an object, fails the test.";
 
 fn rel(dir: &Path, f: &Path) -> String {
@@ -229,6 +238,49 @@ fn players(file: &Path) -> Result<u32, String> {
 
 const MAX_TEST_PLAYERS: u32 = 16;
 
+/// Longest one-way lag a test header may ask for.
+const MAX_TEST_LATENCY_MS: u64 = 5000;
+
+/// `-- latency: MS` and `-- loss: 0..1` among the comment lines at the top of a test (with `-- players: N`): the link
+/// of the in-process network a multiplayer test runs on. Both are optional (no lag, no loss); other header comment
+/// lines are ignored as before.
+fn network_options(file: &Path) -> Result<(u64, f64), String> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let (mut latency_ms, mut loss) = (0u64, 0.0f64);
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() {
+            continue;
+        }
+        let Some(c) = line.strip_prefix("--") else { break };
+        if let Some(v) = c.trim().strip_prefix("latency:") {
+            latency_ms = match v.trim().parse::<u64>() {
+                Ok(ms) if ms <= MAX_TEST_LATENCY_MS => ms,
+                _ => return Err(format!("'-- latency: {}': milliseconds from 0 to {MAX_TEST_LATENCY_MS}", v.trim())),
+            };
+        } else if let Some(v) = c.trim().strip_prefix("loss:") {
+            loss = match v.trim().parse::<f64>() {
+                Ok(share) if (0.0..=1.0).contains(&share) => share,
+                _ => return Err(format!("'-- loss: {}': a share of lost packets from 0 to 1", v.trim())),
+            };
+        }
+    }
+    Ok((latency_ms, loss))
+}
+
+/// The link of the in-process network from `-- latency` / `-- loss`. The seed is fixed (1) so the same packets are lost
+/// run after run; jitter comes with loss, so a lossy link also delays `unreliable` packets by up to a quarter of the
+/// latency (the reliable channel never jitters, as on a real one).
+fn network_conditioner(latency_ms: u64, loss: f64) -> engine::script::LinkConditioner {
+    let latency = Duration::from_millis(latency_ms);
+    engine::script::LinkConditioner {
+        latency,
+        jitter: if loss > 0.0 { Duration::from_millis(latency_ms / 4) } else { Duration::ZERO },
+        loss: loss as f32,
+        duplicate: 0.0,
+        seed: 1,
+    }
+}
+
 pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
     let name = rel(dir, file);
     let started = Instant::now();
@@ -253,8 +305,15 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
         Ok(n) => n,
         Err(e) => return fail("SPK-1000", e),
     };
-    // Several players: one game per player, all on one in-process network, stepped together frame by frame.
-    let lab = engine::script::NetLab::new(engine::script::LinkConditioner::default());
+    let (latency_ms, loss) = match network_options(file) {
+        Ok(options) => options,
+        Err(e) => return fail("SPK-1000", format!("'{name}': {e}")),
+    };
+    // Several players: one game per player, all on one in-process network, stepped together frame by frame. The link
+    // comes from the header (`-- latency`, `-- loss`), and its clock is virtual: paused here, before any game starts, so
+    // no packet is ever due against wall-clock time. `-- latency: 100` is then exactly 6 frames at 60 Hz.
+    let lab = engine::script::NetLab::new(network_conditioner(latency_ms, loss));
+    lab.pause_clock();
     let sync = testing::SyncPoints::default();
     let mut runs: Vec<(ScriptGame, World)> = (1..=count)
         .map(|player| {
@@ -293,6 +352,9 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
             }
             run_frame(game, world, DT);
         }
+        // One virtual step per frame, after every player stepped: this is what makes the frame counts of a laggy
+        // handshake (or any latency) reproducible, run after run.
+        lab.advance(Duration::from_secs_f64(f64::from(DT)));
     }
     if !had_error_log {
         let _ = std::fs::remove_file(&error_log);
@@ -808,6 +870,208 @@ test.snapshot("end", { score = score, id = net.id })
         std::fs::write(dir.join("tests/duel.luau"), "-- players: 0\n").unwrap();
         let r = run_test(&dir, &dir.join("tests/duel.luau"), &opts());
         assert!(r.error.unwrap().message.contains("from 1 to 16"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const LAG_GAME: &str = r#"
+joined = 0
+net.on("join", function(peer) joined += 1 end)
+"#;
+
+    const LAG_TEST: &str = r#"-- The client joins over a 100 ms link: the handshake costs whole frames.
+-- players: 2
+-- latency: 100
+if test.player == 1 then net.host({ port = 7777 }) end
+test.sync("hosting")
+if test.player == 2 then net.join("127.0.0.1:7777") end
+local frames = 0
+test.wait_until(function() frames += 1 return net.connected end, 5, "connected")
+test.wait_until(function() return joined == 1 end, 5, "the host to see the join")
+test.sync("connected")
+test.eq(test.players, 2)
+test.snapshot("lag", { connected_after = frames, joined = joined })
+"#;
+
+    /// `-- latency: 100`: the client's join is seen by the host whole frames later, never on the frame it was asked for,
+    /// and the same run always delivers on the same frame (the network's clock steps once per frame, not with wall time).
+    #[test]
+    fn a_laggy_join_costs_whole_frames() {
+        // One full run of the test file: (frames the client needed to see net.connected, joined events the host saw).
+        let run = || {
+            let dir = game(&[("main.luau", LAG_GAME), ("tests/lag.luau", LAG_TEST)]);
+            let r = run_test(&dir, &dir.join("tests/lag.luau"), &opts());
+            assert!(r.ok, "{r:?}");
+            assert_eq!(r.written, vec!["p1.lag".to_string(), "p2.lag".to_string()], "{r:?}");
+            let snapshot = |player: &str| std::fs::read_to_string(dir.join(format!("tests/snapshots/lag.{player}.lag.snap"))).unwrap();
+            let (host, client) = (snapshot("p1"), snapshot("p2"));
+            let state = |text: &str, field: &str| -> String {
+                let key = format!("state.{field} = ");
+                text.lines()
+                    .find_map(|l| l.trim().strip_prefix(key.as_str()))
+                    .unwrap_or_else(|| panic!("no {field} in:\n{text}"))
+                    .trim()
+                    .to_string()
+            };
+            let seen = (state(&client, "connected_after").parse::<u32>().unwrap(), state(&host, "joined"));
+            let _ = std::fs::remove_dir_all(&dir);
+            seen
+        };
+        let (client_frames, host_joined) = run();
+        assert_eq!(host_joined, "1", "the host saw the client join");
+        // 100 ms of one-way lag is 6 frames at 60 Hz: the hello and the welcome alone cannot be read on the frame they
+        // were sent, so net.connected is true a few frames after net.join, never on the next one.
+        assert!(client_frames >= 3, "connected after {client_frames} frames, so the lag was not applied");
+        // ... and it is frames, not wall-clock time: a real-time clock would need thousands of frames here.
+        assert!(client_frames <= 24, "connected after {client_frames} frames: the clock is not virtual");
+        let (again, _) = run();
+        assert_eq!(client_frames, again, "the same run must deliver on the same frame");
+    }
+
+    /// `-- latency:` / `-- loss:` in the header are checked (the option, its range) and built into the link of the
+    /// in-process network; a bad one fails the run with the file's name.
+    #[test]
+    fn network_header_options_are_parsed_and_built_into_the_lab() {
+        let dir = game(&[("main.luau", ""), ("tests/net.luau", "")]);
+        let file = dir.join("tests/net.luau");
+        let write = |text: &str| std::fs::write(&file, text).unwrap();
+        write("test.wait(0.1)\n");
+        assert_eq!(network_options(&file).unwrap(), (0, 0.0), "no header: no lag, no loss");
+        assert_eq!(network_conditioner(0, 0.0), engine::script::LinkConditioner::default(), "today's link");
+        // Values on their own header lines, unknown comments ignored.
+        write("-- players: 2\n-- latency: 100\n-- something else: 3\n-- loss: 0.05\ntest.wait(0.1)\n");
+        assert_eq!(network_options(&file).unwrap(), (100, 0.05));
+        let cond = network_conditioner(100, 0.05);
+        assert_eq!(cond.latency, Duration::from_millis(100));
+        assert_eq!(cond.jitter, Duration::from_millis(25), "a lossy link jitters by a quarter of the latency");
+        assert_eq!((cond.loss, cond.duplicate, cond.seed), (0.05, 0.0, 1), "a fixed seed: the same packets are lost");
+        for (text, want) in [
+            ("-- latency: abc\n", "'-- latency: abc': milliseconds from 0 to 5000"),
+            ("-- latency: 5001\n", "milliseconds from 0 to 5000"),
+            ("-- loss: 2\n", "'-- loss: 2': a share of lost packets from 0 to 1"),
+            ("-- loss: -0.1\n", "a share of lost packets from 0 to 1"),
+        ] {
+            write(text);
+            let err = network_options(&file).expect_err("out of range");
+            assert!(err.contains(want), "{err} should say {want}");
+        }
+        // The run reports the file first, then the option.
+        write("-- latency: abc\ntest.wait(0.1)\n");
+        let message = run_test(&dir, &file, &opts()).error.expect("a bad header fails the test").message;
+        assert!(message.contains("'tests/net.luau': '-- latency: abc'"), "{message}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const PREDICT_GAME: &str = r#"
+local me = nil
+local bot = nil
+local t = 0
+
+net.on("join", function(peer)
+    if not net.is_host then return end
+    local body = spawn(Mesh.cube(), "red", { name = "me" })
+    net.replicate(body, { owner = peer, validate = function(who, position, rotation) return math.abs(position.x) <= 5 end })
+    -- An object the joining client does not own: it must keep interpolating there, as before.
+    if not bot then
+        bot = spawn(Mesh.cube(), "blue", { name = "bot", position = vec3(0, 0, 6) })
+        net.replicate(bot)
+    end
+end)
+
+function fixed_update(dt)
+    if net.is_host then
+        t += dt
+        local bot = find("bot")
+        if bot then bot.position = vec3(0, 0, 6 + t) end
+        return
+    end
+    me = me or find("me")
+    if not me then return end
+    if input.down("d") then me.position = me.position + vec3(3 * dt, 0, 0) end
+    if input.pressed("f") then me.position = me.position + vec3(17, 0, 0) end
+end
+"#;
+
+    /// W5-NET, end to end under `spark test`: two players over a 100 ms link that loses 5 % of the unreliable packets.
+    /// (a) the client's own body moves on the frame of the key press while the host copy is still behind it (the ack says
+    /// where the host has it) and the host catches up a whole link later; (b) a move the host's `validate` refuses is put
+    /// back within a bounded number of frames and is never replayed; (c) an object the client does not own still
+    /// interpolates, one small step per frame and never backwards.
+    const PREDICT_TEST: &str = r#"-- The player's own body: predicted on the client, acknowledged and corrected by the host.
+-- players: 2
+-- latency: 100
+-- loss: 0.05
+if test.player == 1 then net.host({ port = 7777 }) else net.join("127.0.0.1:7777") end
+test.wait_until(function() return net.connected end, 10, "connected")
+test.sync("connected")
+
+if test.player == 2 then
+    local me = test.find("me", 10)
+    test.wait_until(function() return net.prediction(me) ~= nil end, 10, "the host to acknowledge")
+    local idle = net.prediction(me)
+
+    test.step("the own body moves on the same frame as the input")
+    local before = me.position.x
+    test.press("d")
+    test.frames(1)
+    test.expect(me.position.x > before, "the own body did not move on the frame of the key press")
+    local ack = net.prediction(me)
+    test.expect(ack.position.x < me.position.x, "the host copy is not behind (" .. tostring(ack.position.x) .. " vs " .. tostring(me.position.x) .. ")")
+    test.expect(ack.pending > 0, "the move was not kept as unconfirmed")
+    local moved_to = me.position.x
+    test.release("d")
+    test.sync("moved")
+    local frames = 0
+    test.wait_until(function() frames += 1 return net.prediction(me).position.x >= moved_to end, 30, "the host to catch up")
+    test.expect(frames >= 3, "the host copy did not lag: it caught up in " .. frames .. " frames")
+    test.expect(math.abs(net.prediction(me).position.x - moved_to) <= 0.01, "the host copy did not converge on the move")
+    test.sync("converged")
+
+    test.step("a refused move is corrected within a bounded number of frames")
+    local start = time.frame
+    test.press("f")
+    test.frames(1)
+    test.expect(me.position.x > 10, "the illegal move was not predicted on the frame of the key press")
+    test.release("f")
+    test.wait_until(function() return me.position.x <= 5 end, 40, "the host to put the body back")
+    local took = time.frame - start
+    test.expect(took >= 3, "the correction came in " .. took .. " frames: the link is not lagging")
+    test.expect(took <= 30, "the correction took " .. took .. " frames")
+    test.sync("corrected")
+
+    test.step("an object this client does not own still interpolates")
+    local bot = test.find("bot", 10)
+    test.frames(10)
+    local z = bot.position.z
+    local moved = 0
+    for _ = 1, 30 do
+        test.frames(1)
+        local now = bot.position.z
+        test.expect(now >= z - 0.001, "the interpolated copy went backwards")
+        test.expect(now - z < 0.4, "the interpolated copy jumped " .. tostring(now - z) .. " m in one frame")
+        if now > z then moved += 1 end
+        z = now
+    end
+    test.expect(moved >= 4, "the remote object moved on only " .. moved .. " of 30 frames")
+    test.expect(z > 6.1, "the remote object did not follow the host: z = " .. tostring(z))
+    test.snapshot("owner", { sequence = idle.sequence })
+else
+    test.sync("connected")
+    local me = test.find("me", 10)
+    test.sync("moved")
+    test.expect(math.abs(me.position.x) < 0.01, "the host moved its copy before the client's move arrived")
+    test.wait_until(function() return me.position.x > 0.01 end, 40, "the host to apply the client's move")
+    test.sync("converged")
+    test.sync("corrected")
+    test.expect(math.abs(me.position.x) <= 5.01, "the host accepted a move validate refuses: " .. tostring(me.position.x))
+    test.snapshot("host", { x = me.position.x })
+end
+"#;
+
+    #[test]
+    fn the_own_body_is_predicted_and_corrected_over_a_laggy_lossy_link() {
+        let dir = game(&[("main.luau", PREDICT_GAME), ("tests/predict.luau", PREDICT_TEST)]);
+        let r = run_test(&dir, &dir.join("tests/predict.luau"), &opts());
+        assert!(r.ok, "{r:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

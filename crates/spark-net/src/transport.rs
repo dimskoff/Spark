@@ -125,6 +125,12 @@ struct Rng(u64);
 
 impl Rng {
     fn next(&mut self) -> f32 {
+        // A zero state stays zero in xorshift, which would make every roll 0.0: an endpoint would then lose (or
+        // duplicate) every unreliable packet forever. The state is reachable: `endpoint` seeds it with `seed ^ id`, so
+        // a lab with `seed: 1` has exactly that in its first endpoint (the host), and `seed: 2` in the second.
+        if self.0 == 0 {
+            self.0 = 0x9E37_79B9_7F4A_7C15;
+        }
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -133,14 +139,14 @@ impl Rng {
 }
 
 struct InFlight {
-    due: Instant,
+    /// When the packet may be read, measured from the start of the network (see [`Hub::now`]).
+    due: Duration,
     order: u64,
     from: PeerId,
     channel: Channel,
     bytes: Vec<u8>,
 }
 
-#[derive(Default)]
 struct Hub {
     /// Mailbox of every endpoint.
     boxes: BTreeMap<PeerId, Vec<InFlight>>,
@@ -150,11 +156,41 @@ struct Hub {
     links: BTreeMap<PeerId, Vec<PeerId>>,
     next: PeerId,
     order: u64,
+    /// When the network was made: the origin of every time in it.
+    started: Instant,
+    /// The virtual clock: `Some` once it is driven by hand (`pause_clock`), `None` for real time. It starts at the
+    /// real time elapsed when it was paused.
+    clock: Option<Duration>,
+}
+
+impl Default for Hub {
+    fn default() -> Self {
+        Self {
+            boxes: BTreeMap::new(),
+            events: BTreeMap::new(),
+            links: BTreeMap::new(),
+            next: 0,
+            order: 0,
+            started: Instant::now(),
+            clock: None,
+        }
+    }
+}
+
+impl Hub {
+    /// Time since the network started: real time, or how far the virtual clock was moved when it is paused.
+    fn now(&self) -> Duration {
+        self.clock.unwrap_or_else(|| self.started.elapsed())
+    }
 }
 
 /// In-process transport: endpoints made by one [`LoopbackNet`] talk to each other with the [`LinkConditioner`]. Reliable
 /// packets are never lost and keep their order (as the real reliable channel guarantees); the others are lost,
 /// delayed, duplicated and reordered as configured.
+///
+/// Time is real by default. [`LoopbackNet::pause_clock`] makes it virtual instead: from then on nothing is delivered
+/// until [`LoopbackNet::advance`] moves the clock, so latency counts in frames rather than in wall-clock time and the
+/// same run delivers on the same frame (a 100 ms link is 6 frames at 60 Hz) in `cargo test` and in `spark test`.
 #[derive(Clone)]
 pub struct LoopbackNet {
     hub: Arc<Mutex<Hub>>,
@@ -179,6 +215,27 @@ impl LoopbackNet {
             rng: Rng(self.conditioner.seed.max(1) ^ u64::from(id)),
             last_seq: BTreeMap::new(),
             stats: BTreeMap::new(),
+        }
+    }
+
+    /// Makes time virtual: from now on the network moves only when [`LoopbackNet::advance`] is called, and packets
+    /// are due at that virtual time instead of in wall-clock time. The virtual time continues where real time was, so
+    /// calling this late never strands packets that are already in flight.
+    ///
+    /// This is what makes lag reproducible in a test that steps frames faster than real time: at 60 Hz a 100 ms link
+    /// delivers exactly 6 frames later, run after run.
+    pub fn pause_clock(&self) {
+        let mut h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+        let elapsed = h.started.elapsed();
+        h.clock = Some(elapsed);
+    }
+
+    /// Moves the paused clock forward by `d`; packets whose due time has passed arrive on the next [`Transport::poll`].
+    /// While the clock is real time (no [`LoopbackNet::pause_clock`]) this does nothing.
+    pub fn advance(&self, d: Duration) {
+        let mut h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(clock) = h.clock.as_mut() {
+            *clock += d;
         }
     }
 
@@ -239,8 +296,8 @@ impl Transport for Loopback {
         if bytes.len() > MAX_PAYLOAD {
             return Err(NetError::TooBig { bytes: bytes.len(), max: MAX_PAYLOAD });
         }
-        let now = Instant::now();
         let mut h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+        let now = h.now();
         if !h.links.get(&self.id).is_some_and(|l| l.contains(&peer)) {
             return Err(NetError::UnknownPeer(peer));
         }
@@ -267,8 +324,8 @@ impl Transport for Loopback {
     }
 
     fn poll(&mut self, out: &mut Vec<TransportEvent>) {
-        let now = Instant::now();
         let mut h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+        let now = h.now();
         if let Some(events) = h.events.get_mut(&self.id) {
             out.extend(events.drain(..));
         }

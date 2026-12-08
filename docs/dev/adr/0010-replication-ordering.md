@@ -5,6 +5,19 @@ Status: implementation in progress, acceptance tests pending. Builds on ADR 0009
 Protocol 5 reports ownership changes reliably and resets replication state when a session is explicitly replaced.
 Changes are queued for all peers before sends and serialization is completed before advancing the host cache.
 
+## Owner acknowledgements (W5-NET), no version bump
+
+The owner stream gained one additive message: the host's acknowledgement of an owner's moves (tag `'A'` in the
+replication raw stream: number, incarnation, the host's position and rotation, and the newest move number it applied;
+unreliable, 31 bytes per owned object per send, not charged to the client's byte budget). Owner move numbers now start
+at 1, so 0 means "no move applied yet".
+
+It is additive, so `spark_net::PROTOCOL` stays 5 and both directions stay compatible: a newer client talking to an
+older host gets no acknowledgements (it reports nothing through `net.prediction` and snaps on corrections as before),
+and an older client drops the unknown tag in `read_state` before any replica changes, exactly as it drops an unknown
+chunk. No field of an existing tag changed width, order or meaning; interpolation, key frames and the correction
+semantics are untouched.
+
 ## Problem
 
 The previous host state stream sent independent chunks through one sequenced channel. A later chunk

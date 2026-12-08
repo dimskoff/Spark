@@ -17,9 +17,21 @@
 //!   wrong for long.
 //! - **Interpolation:** a client shows each object `net.interpolation` seconds (0.1 by default) in the past, between the
 //!   two states around that time; past the newest state it goes on for one interval, then holds.
+//! - **Prediction (the player's own body):** the owner moves its object on the same frame as the input, without waiting
+//!   for the host, and sends the move (20 a second) together with its sequence and the pose it predicted. The host
+//!   applies a move after the game's `validate(peer, position, rotation)` and tells the owner, once per send, the pose
+//!   it has and the newest move it applied ('A', unreliable, one entry per object that client owns). A disagreement
+//!   smaller than `net.snap_distance` is not a jump: the client removes it over the next frames at
+//!   `net.correction_speed` metres per second (position only; small errors leave the rotation alone). A refused move
+//!   (a 'C' correction) or a disagreement bigger than `net.snap_distance` puts the body at the host's pose at once and
+//!   clears the unconfirmed moves, so a move the host never accepted is not replayed. `net.prediction(obj)` reports the
+//!   newest acknowledged move, how many are unconfirmed and how far the last one disagreed. Cost: an acknowledgement is
+//!   31 bytes per owned object, `net.send_rate` times a second (620 B/s per owned object at 20 Hz), outside
+//!   `net.bandwidth`.
 //! - **Authority:** the host. On clients replicated bodies are kinematic (the host simulates), and what a client
-//!   writes to a replicated object's transform is overwritten by the next state. Scripts attached to replicated objects
-//!   run on every side: check `net.is_host` where only the host may decide.
+//!   writes to a replicated object's transform is overwritten by the next state - except the object it owns, which it
+//!   moves itself. Scripts attached to replicated objects run on every side: check `net.is_host` where only the host
+//!   may decide.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Duration;
@@ -46,6 +58,12 @@ const STATE_HEADER_BYTES: usize = 15;
 const MAX_FIELD_BYTES: usize = STATE_BYTES - STATE_HEADER_BYTES - 41;
 /// Most objects replicated at once (their numbers are 16 bits).
 pub(crate) const MAX_REPLICATED: usize = 65_535;
+/// Moves the owner keeps to compare against the host (its unconfirmed window).
+const WINDOW: usize = 64;
+/// Longest frame a correction is smoothed over, seconds (a hitch does not remove a shift in one jump).
+const MAX_FRAME_DT: f32 = 0.25;
+/// Index/incarnation/mask (7), position (12), rotation (8), the newest applied move (4).
+const ACK_ENTRY_BYTES: usize = 31;
 
 const POS: u8 = 1;
 const ROT: u8 = 2;
@@ -58,6 +76,8 @@ const STATE_TAG: u8 = b'S';
 const CORRECTION_TAG: u8 = b'C';
 /// Tag of an owner's moves (client to host).
 const OWNED_TAG: u8 = b'O';
+/// Tag of the host's acknowledgement of an owner's moves (host to the owner only).
+const ACK_TAG: u8 = b'A';
 
 /// Transform of an object as it travels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,6 +139,36 @@ struct Received {
     owner: u32,
     /// This client owns it: it moves it and sends the moves to the host; the host's states do not move it here.
     owned: bool,
+    /// Owned: the moves sent and not confirmed by the host yet, `(sequence, the pose predicted when it was sent)`,
+    /// oldest first, at most [`WINDOW`] of them.
+    pending: VecDeque<(u32, Pose)>,
+    /// Owned: the newest move sequence sent (0: none yet).
+    sent: u32,
+    /// Owned: the last acknowledgement, `(the move it confirmed, the host's pose for it)`.
+    last_ack: Option<(u32, Pose)>,
+    /// Owned: how far the last acknowledgement disagreed, in metres (for `net.prediction`).
+    error: f32,
+    /// Owned: the position error still to be removed, a little each frame (`net.correction_speed`).
+    shift: Vec3,
+}
+
+impl Received {
+    fn new(oid: ObjectId, incarnation: u32, last: Pose, owner: u32, owned: bool) -> Self {
+        Self {
+            oid,
+            incarnation,
+            history: VecDeque::new(),
+            last,
+            freshness: Freshness::default(),
+            owner,
+            owned,
+            pending: VecDeque::new(),
+            sent: 0,
+            last_ack: None,
+            error: 0.0,
+            shift: Vec3::ZERO,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -179,6 +229,10 @@ pub(crate) struct Replication {
     pub bandwidth: f64,
     /// Objects farther than this from a client's first owned object get no states (`None`: all of them do).
     pub relevance: Option<f64>,
+    /// Client: metres per second a disagreement with the host is removed (0: all at once).
+    pub correction_speed: f64,
+    /// Client: a disagreement bigger than this (metres) is a snap, never smoothed.
+    pub snap_distance: f64,
     /// Client: when its owned objects were last sent.
     last_own_send: Option<f64>,
 }
@@ -217,6 +271,8 @@ impl Replication {
             interpolation: self.interpolation,
             bandwidth: self.bandwidth,
             relevance: self.relevance,
+            correction_speed: self.correction_speed,
+            snap_distance: self.snap_distance,
             ..Self::new()
         }
     }
@@ -227,6 +283,8 @@ impl Replication {
         self.interpolation = other.interpolation;
         self.bandwidth = other.bandwidth;
         self.relevance = other.relevance;
+        self.correction_speed = other.correction_speed;
+        self.snap_distance = other.snap_distance;
     }
 
     pub(crate) fn new() -> Self {
@@ -243,6 +301,8 @@ impl Replication {
             interpolation: 0.1,
             bandwidth: 64.0 * 1024.0,
             relevance: None,
+            correction_speed: 20.0,
+            snap_distance: 4.0,
             last_own_send: None,
         }
     }
@@ -557,6 +617,9 @@ pub(crate) fn host_frame(lua: &Lua, rep: &mut Replication, net: &mut spark_net::
             net.send_raw(peer, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))?;
             rep.next_sequence = rep.next_sequence.wrapping_add(1);
         }
+        // What the host applied of this client's moves, for the objects it owns: the client measures its prediction
+        // against it. Not charged to the client's credit: it is bookkeeping about moves the client already sent.
+        acknowledge_owned(net, &rep.sent, peer, tick, rep.next_sequence)?;
         c.cursor = cursor;
         c.credit -= spent as f64;
         for i in done {
@@ -617,6 +680,37 @@ fn encode_transform(e: &mut Vec<u8>, mask: u8, pos: [i32; 3], rot: [i16; 4], sca
     }
 }
 
+/// An acknowledgement entry: number, incarnation, parts (always POS | ROT), the host's pose of the object and the
+/// newest move of its owner the host applied (0: none yet).
+fn encode_ack(e: &mut Vec<u8>, s: &Sent) {
+    encode_entry_header(e, s.index, s.incarnation, POS | ROT);
+    encode_transform(e, POS | ROT, s.pos, s.rot, Vec3::ONE);
+    e.extend_from_slice(&s.last_owned_sequence.unwrap_or(0).to_le_bytes());
+}
+
+/// Host: tells `peer` what it applied of that client's moves, for every object the client owns. Unreliable and
+/// outside the byte budget: [`ACK_ENTRY_BYTES`] per owned object per send. The chunk's sequence is not used by the
+/// client (each entry names its own move).
+fn acknowledge_owned(net: &mut spark_net::Net, sent: &[Sent], peer: u32, tick: f64, sequence: u32) -> LuaResult<()> {
+    if !sent.iter().any(|s| s.owner == peer) {
+        return Ok(());
+    }
+    let mut message = state_header(ACK_TAG, tick, sequence);
+    let mut count = 0u16;
+    for s in sent.iter().filter(|s| s.owner == peer) {
+        if count > 0 && message.len() + ACK_ENTRY_BYTES > STATE_BYTES {
+            finish_state(&mut message, count);
+            net.send_raw(peer, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))?;
+            message = state_header(ACK_TAG, tick, sequence);
+            count = 0;
+        }
+        encode_ack(&mut message, s);
+        count += 1;
+    }
+    finish_state(&mut message, count);
+    net.send_raw(peer, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))
+}
+
 /// Client: an engine message from the host (spawn, despawn).
 pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data: &Json, my_id: u32) -> LuaResult<()> {
     match name {
@@ -666,10 +760,7 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
             rep.numbers.insert(node, index);
             let owner = data.get("owner").and_then(Json::as_u64).and_then(|o| u32::try_from(o).ok()).unwrap_or(spark_net::HOST);
             let owned = owner == my_id;
-            rep.received.insert(
-                index,
-                Received { oid, incarnation, history: VecDeque::new(), last: pose, freshness: Freshness::default(), owner, owned },
-            );
+            rep.received.insert(index, Received::new(oid, incarnation, pose, owner, owned));
         }
         OWNER => {
             let index = data.get("index").and_then(Json::as_u64).and_then(|v| u16::try_from(v).ok());
@@ -725,6 +816,8 @@ struct StateEntry {
     rot: Option<Quat>,
     scale: Option<Vec3>,
     fields: Option<serde_json::Map<String, Json>>,
+    /// Acknowledgements only: the newest move of the owner the host applied (0: none yet).
+    ack: Option<u32>,
 }
 
 struct StateChunk {
@@ -741,6 +834,7 @@ fn read_state(bytes: &[u8]) -> Option<StateChunk> {
         STATE_TAG => (STATE_BYTES, None),
         CORRECTION_TAG => (STATE_BYTES, Some(POS | ROT | SCALE)),
         OWNED_TAG => (spark_net::MAX_MESSAGE, Some(POS | ROT)),
+        ACK_TAG => (STATE_BYTES, Some(POS | ROT)),
         _ => return None,
     };
     if bytes.len() > limit {
@@ -793,7 +887,8 @@ fn read_state(bytes: &[u8]) -> Option<StateChunk> {
             }
             fields = Some(if len == 0 { serde_json::Map::new() } else { serde_json::from_slice(r.bytes(len)?).ok()? });
         }
-        entries.push(StateEntry { index, incarnation, pos, rot, scale, fields });
+        let ack = if tag == ACK_TAG { Some(u32::from_le_bytes(r.take()?)) } else { None };
+        entries.push(StateEntry { index, incarnation, pos, rot, scale, fields, ack });
     }
     r.0.is_empty().then_some(StateChunk { tag, tick, sequence, entries })
 }
@@ -805,13 +900,68 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
         return Ok(());
     }
     let correction = tag == CORRECTION_TAG;
-    for StateEntry { index, incarnation, pos, rot, scale, fields } in entries {
+    let acknowledgement = tag == ACK_TAG;
+    let snap = rep.snap_distance as f32;
+    for StateEntry { index, incarnation, pos, rot, scale, fields, ack } in entries {
         let Some(obj) = rep.received.get_mut(&index) else { continue };
-        if obj.incarnation != incarnation || obj.owned != correction {
+        if obj.incarnation != incarnation {
+            continue;
+        }
+        if acknowledgement {
+            // Only the body this client owns; an acknowledgement of anything else is not ours.
+            if !obj.owned {
+                continue;
+            }
+            let (Some(pos), Some(rot), Some(acked)) = (pos, rot, ack) else { continue };
+            // An acknowledgement names a move this client sent; anything newer is not ours (a garbled chunk, or one
+            // from a session that ended).
+            if obj.sent.wrapping_sub(acked) >= 1 << 31 {
+                continue;
+            }
+            // An unreliable acknowledgement may arrive out of order: never go back to an older one (that would
+            // move `net.prediction(obj).sequence` backwards and re-apply a correction already under way).
+            if obj.last_ack.is_some_and(|(previous, _)| acked.wrapping_sub(previous) >= 1 << 31) {
+                continue;
+            }
+            // The host's pose now, measured against what this client predicted for the newest move it applied.
+            let host = Pose { pos, rot, scale: obj.last.scale };
+            let oid = obj.oid;
+            let current = with(lua, |w| {
+                Ok(w.scene.get(oid).map(|o| Pose { pos: o.transform.position, rot: o.transform.rotation, scale: o.transform.scale }))
+            })?;
+            let measured = acknowledge(&mut obj.pending, acked, host, current, snap);
+            obj.last_ack = Some((acked, host));
+            if let Some(error) = measured.error {
+                obj.error = error;
+            }
+            if measured.snapped {
+                // A disagreement this big is a teleport: the body goes there now (smoothing it would fly through
+                // walls), and the moves still unconfirmed are dropped by `acknowledge`.
+                obj.shift = Vec3::ZERO;
+                with(lua, |w| {
+                    if let Some(o) = w.scene.get_mut(oid) {
+                        o.transform.position = host.pos;
+                        o.transform.rotation = host.rot;
+                    }
+                    Ok(())
+                })?;
+            } else {
+                // Smaller: position only, removed a little each frame (`net.correction_speed`). A small error does
+                // not turn the body: the rotation of a moved object belongs to the game. The measurement is taken
+                // against the confirmed move, so it is the whole error outstanding at that point: it replaces the
+                // remainder instead of adding to it (adding would count the part already removed again).
+                obj.shift = measured.shift;
+            }
+            continue;
+        }
+        if obj.owned != correction {
             continue;
         }
         if correction {
-            // The host overrides the owner: it jumps there.
+            // The host overrides the owner: it jumps there, and the moves it did not apply are forgotten (a refused
+            // move must never be replayed).
+            obj.pending.clear();
+            obj.shift = Vec3::ZERO;
             let oid = obj.oid;
             with(lua, |w| {
                 if let Some(o) = w.scene.get_mut(oid) {
@@ -860,6 +1010,93 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
     Ok(())
 }
 
+/// What an acknowledgement says about the client's prediction.
+struct Correction {
+    /// Metres of disagreement (the host's pose against the predicted one); `None` when the confirmed move is no
+    /// longer in the window, so there is nothing to compare against.
+    error: Option<f32>,
+    /// The disagreement is too big to smooth: the body goes to the host's pose at once.
+    snapped: bool,
+    /// The position error this acknowledgement adds, to remove over the next frames (zero when it snapped).
+    shift: Vec3,
+}
+
+/// Measures an acknowledgement against the prediction and drops every move the host has applied (the confirmed one
+/// and the older ones), so none of them is replayed. `current` is where the body is now, used as the prediction when the
+/// client has no unconfirmed move at all (then it must be where the host has it). `snap` is `net.snap_distance` in metres.
+fn acknowledge(pending: &mut VecDeque<(u32, Pose)>, acked: u32, host: Pose, current: Option<Pose>, snap: f32) -> Correction {
+    let predicted = pending.iter().find(|entry| entry.0 == acked).map(|(_, pose)| *pose);
+    // A sequence that came before `acked` (in the wrapping order) is confirmed too.
+    pending.retain(|(sequence, _)| acked.wrapping_sub(*sequence) >= 1 << 31);
+    // Nothing unconfirmed: the body is not waiting for the host to catch up with anything, so its own pose is the
+    // prediction that the host's pose has to match (the host moved it, or the client has not sent a move yet).
+    let predicted = if let Some(predicted) = predicted {
+        Some(predicted)
+    } else if pending.is_empty() {
+        current
+    } else {
+        None
+    };
+    let Some(predicted) = predicted else {
+        return Correction { error: None, snapped: false, shift: Vec3::ZERO };
+    };
+    let delta = host.pos - predicted.pos;
+    let error = delta.length();
+    if !error.is_finite() {
+        // Nothing measurable to smooth: put the body where the host has it rather than spread a NaN through it.
+        pending.clear();
+        return Correction { error: None, snapped: true, shift: Vec3::ZERO };
+    }
+    if error > snap.max(0.0) {
+        pending.clear();
+        return Correction { error: Some(error), snapped: true, shift: Vec3::ZERO };
+    }
+    Correction { error: Some(error), snapped: false, shift: delta }
+}
+
+/// Records a move the client sent: its sequence and the pose the client predicted for it, at most [`WINDOW`] moves.
+fn predict(pending: &mut VecDeque<(u32, Pose)>, sequence: u32, pose: Pose) {
+    pending.push_back((sequence, pose));
+    while pending.len() > WINDOW {
+        pending.pop_front();
+    }
+}
+
+/// How much of `shift` to remove this frame and what is left: at most `speed` metres per second, all of it at once
+/// when the speed is 0.
+fn smooth(shift: Vec3, speed: f32, dt: f32) -> (Vec3, Vec3) {
+    let length = shift.length();
+    if !length.is_finite() || length <= 0.0 {
+        return (Vec3::ZERO, Vec3::ZERO);
+    }
+    if speed <= 0.0 {
+        return (shift, Vec3::ZERO);
+    }
+    let dt = if dt.is_finite() { dt.clamp(0.0, MAX_FRAME_DT) } else { 0.0 };
+    let step = (speed * dt).min(length);
+    let step = shift / length * step;
+    (step, shift - step)
+}
+
+/// What `net.prediction(obj)` reports.
+pub(crate) struct Prediction {
+    /// The last move the host applied.
+    pub sequence: u32,
+    /// Moves sent and not confirmed yet.
+    pub pending: usize,
+    /// Metres of the last measured disagreement.
+    pub error: f32,
+    /// The host's position at that acknowledgement.
+    pub position: Vec3,
+}
+
+/// The prediction state of an object this client owns (`None`: not replicated here, not ours, or no ack yet).
+pub(crate) fn prediction(rep: &Replication, oid: ObjectId) -> Option<Prediction> {
+    let replica = rep.received.values().find(|r| r.oid == oid && r.owned)?;
+    let (sequence, host) = replica.last_ack?;
+    Some(Prediction { sequence, pending: replica.pending.len(), error: replica.error, position: host.pos })
+}
+
 /// The clock replication paces itself by: game time that does not depend on how fast frames run (a scenario test steps frames faster than real time).
 fn clock(lua: &Lua) -> LuaResult<f64> {
     with(lua, |w| Ok(w.time.unscaled_elapsed))
@@ -871,31 +1108,42 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
     if rep.last_own_send.is_some_and(|t| now - t < 1.0 / rep.send_rate.max(0.5)) {
         return Ok(());
     }
-    let owned: Vec<_> = rep.received.iter().filter(|(_, r)| r.owned).collect();
+    let owned: Vec<(u16, ObjectId, u32)> =
+        rep.received.iter().filter(|(_, r)| r.owned).map(|(&index, r)| (index, r.oid, r.incarnation)).collect();
     if owned.is_empty() {
         return Ok(());
     }
     rep.last_own_send = Some(now);
     let tick = net.tick();
-    let sequence = rep.next_sequence;
+    // Move numbers start at 1: the host's acknowledgement uses 0 for "no move applied yet".
     rep.next_sequence = rep.next_sequence.wrapping_add(1);
+    let sequence = rep.next_sequence;
     let mut m = state_header(OWNED_TAG, tick, sequence);
     let mut messages = Vec::new();
     let mut count = 0u16;
+    let mut predicted: Vec<(u16, Pose)> = Vec::new();
     with(lua, |w| {
-        for (&index, replica) in owned {
-            let Some(o) = w.scene.get(replica.oid) else { continue };
+        for &(index, oid, incarnation) in &owned {
+            let Some(o) = w.scene.get(oid) else { continue };
             if m.len() + 27 > STATE_BYTES {
                 finish_state(&mut m, count);
                 messages.push(std::mem::replace(&mut m, state_header(OWNED_TAG, tick, sequence)));
                 count = 0;
             }
-            encode_entry_header(&mut m, index, replica.incarnation, POS | ROT);
+            encode_entry_header(&mut m, index, incarnation, POS | ROT);
             encode_transform(&mut m, POS | ROT, mm(o.transform.position), quat16(o.transform.rotation), Vec3::ONE);
+            predicted.push((index, Pose { pos: o.transform.position, rot: o.transform.rotation, scale: o.transform.scale }));
             count += 1;
         }
         Ok(())
     })?;
+    // Remember what this move predicted, for the host's acknowledgement to be measured against.
+    for (index, pose) in predicted {
+        if let Some(replica) = rep.received.get_mut(&index) {
+            predict(&mut replica.pending, sequence, pose);
+            replica.sent = sequence;
+        }
+    }
     if count > 0 {
         finish_state(&mut m, count);
         messages.push(m);
@@ -1020,11 +1268,29 @@ pub(crate) fn run_rpc(lua: &Lua, rep: &Replication, from: u32, data: &Json) -> L
 pub(crate) fn rpc_args(args: &[Value]) -> LuaResult<Json> {
     Ok(Json::Array(args.iter().map(|a| encode_field(a, "rpc argument")).collect::<LuaResult<Vec<_>>>()?))
 }
-/// Client, every frame: each replicated object is put where the host had it `interpolation` seconds ago.
+/// Client, every frame: each replicated object is put where the host had it `interpolation` seconds ago; the body this
+/// client owns has the disagreement of its last acknowledgement removed a little each frame.
 pub(crate) fn client_frame(lua: &Lua, rep: &mut Replication, host_tick: f64, rate: f64) -> LuaResult<()> {
     let at = host_tick - rep.interpolation * rate;
+    let speed = rep.correction_speed as f32;
     with(lua, |w| {
         rep.received.retain(|_, r| w.scene.contains(r.oid));
+        // The real frame delta, not the fixed step and not the simulation delta: removing the disagreement is
+        // presentation (the body is drawn moving), so it keeps going at the same speed while the game is paused
+        // (`time.scale = 0` freezes `time.dt`) and is clamped to a sane range against a hitch.
+        let dt = if w.time.unscaled_dt.is_finite() { w.time.unscaled_dt.clamp(0.0, MAX_FRAME_DT) } else { 0.0 };
+        for r in rep.received.values_mut().filter(|r| r.owned) {
+            if r.shift == Vec3::ZERO {
+                continue;
+            }
+            let (step, left) = smooth(r.shift, speed, dt);
+            r.shift = left;
+            if step != Vec3::ZERO
+                && let Some(o) = w.scene.get_mut(r.oid)
+            {
+                o.transform.position += step;
+            }
+        }
         for r in rep.received.values().filter(|r| !r.owned) {
             let Some(pose) = sample(&r.history, at) else { continue };
             if let Some(o) = w.scene.get_mut(r.oid) {
@@ -1198,18 +1464,7 @@ mod tests {
         m.extend(encode_entry(&s, ALL));
         finish_state(&mut m, 1);
         let mut rep = Replication::new();
-        rep.received.insert(
-            7,
-            Received {
-                oid: ObjectId::from_bits(0),
-                incarnation: 2,
-                history: VecDeque::new(),
-                last: pose(0.0),
-                freshness: Freshness::default(),
-                owner: spark_net::HOST,
-                owned: false,
-            },
-        );
+        rep.received.insert(7, Received::new(ObjectId::from_bits(0), 2, pose(0.0), spark_net::HOST, false));
         let lua = Lua::new();
         // Fields need a world; check the transform part only.
         let mut no_fields = state_header(STATE_TAG, 42.0, 0);
@@ -1255,6 +1510,299 @@ mod tests {
         let mut bad_tick = chunk(POS, &[0; 12]);
         bad_tick[1..9].copy_from_slice(&f64::NAN.to_le_bytes());
         assert!(read_state(&bad_tick).is_none());
+
+        // An acknowledgement carries both parts and the newest applied move, exactly and nothing else.
+        let ack = |mask: u8, data: &[u8]| {
+            let mut chunk = state_header(ACK_TAG, 42.0, 0);
+            chunk.extend([7, 0, 2, 0, 0, 0, mask]);
+            chunk.extend(data);
+            finish_state(&mut chunk, 1);
+            chunk
+        };
+        // A valid one: position, rotation and the move number (an all-zero rotation is not one, hence the bytes).
+        let mut good = [0u8; 24];
+        good[12..20].copy_from_slice(&quat16(Quat::IDENTITY).map(i16::to_le_bytes).concat());
+        assert!(read_state(&ack(POS | ROT, &good[..20])).is_none(), "the move number is missing");
+        assert!(read_state(&ack(POS | ROT, &good[..23])).is_none(), "half a move number");
+        assert!(read_state(&ack(POS | ROT, &[good.as_slice(), &[0; 4]].concat())).is_none(), "trailing bytes");
+        assert!(read_state(&ack(POS | ROT, &good)).is_some());
+        assert!(read_state(&ack(POS, &good[..16])).is_none(), "an acknowledgement has position and rotation");
+        assert!(read_state(&ack(POS | ROT | SCALE, &good)).is_none(), "and nothing else");
+        let mut no_entries = ack(POS | ROT, &good);
+        no_entries[13..15].copy_from_slice(&0u16.to_le_bytes());
+        assert!(read_state(&no_entries).is_none(), "no entries");
+        let mut bad_ack_tick = ack(POS | ROT, &good);
+        bad_ack_tick[1..9].copy_from_slice(&f64::INFINITY.to_le_bytes());
+        assert!(read_state(&bad_ack_tick).is_none());
+
+        // A correction is exactly one entry (an acknowledgement, unlike it, covers every owned object).
+        let mut two = state_header(CORRECTION_TAG, 42.0, 0);
+        for _ in 0..2 {
+            encode_entry_header(&mut two, 7, 2, POS | ROT | SCALE);
+            encode_transform(&mut two, POS | ROT | SCALE, [0; 3], quat16(Quat::IDENTITY), Vec3::ONE);
+        }
+        finish_state(&mut two, 2);
+        assert!(read_state(&two).is_none());
+    }
+
+    /// An acknowledgement chunk as the host builds it: the pose it has and the newest move it applied.
+    fn ack_chunk(tick: f64, entries: &[(u16, u32, [i32; 3], Quat, u32)]) -> Vec<u8> {
+        let mut m = state_header(ACK_TAG, tick, 0);
+        for &(index, incarnation, pos, rot, sequence) in entries {
+            encode_entry_header(&mut m, index, incarnation, POS | ROT);
+            encode_transform(&mut m, POS | ROT, pos, quat16(rot), Vec3::ONE);
+            m.extend_from_slice(&sequence.to_le_bytes());
+        }
+        finish_state(&mut m, entries.len() as u16);
+        m
+    }
+
+    /// The new tag on the wire, and the old ones unchanged around it.
+    #[test]
+    fn acknowledgements_round_trip_and_leave_the_old_tags_alone() {
+        let rot = Quat::from_rotation_y(0.5);
+        let chunk = ack_chunk(42.0, &[(7, 2, [1234, -2000, 0], rot, 19), (9, 3, mm(Vec3::new(1.0, 2.0, 3.0)), Quat::IDENTITY, 0)]);
+        let parsed = read_state(&chunk).unwrap();
+        assert_eq!((parsed.tag, parsed.entries.len()), (ACK_TAG, 2));
+        let first = &parsed.entries[0];
+        assert_eq!((first.index, first.incarnation, first.ack), (7, 2, Some(19)));
+        assert!(first.pos.unwrap().distance(Vec3::new(1.234, -2.0, 0.0)) < 1e-4);
+        assert!(first.rot.unwrap().dot(rot).abs() > 0.99999);
+        assert!(first.scale.is_none() && first.fields.is_none());
+        assert_eq!(parsed.entries[1].ack, Some(0), "0: no move applied yet");
+
+        let s = Sent {
+            node: NodeId::new("a").unwrap(),
+            oid: ObjectId::from_bits(0),
+            index: 7,
+            incarnation: 2,
+            last_owned_sequence: None,
+            sync: Vec::new(),
+            owner: 2,
+            validate: None,
+            always: false,
+            pos: mm(Vec3::new(1.0, 2.0, 3.0)),
+            rot: quat16(rot),
+            scale: Vec3::ONE,
+            fields: Vec::new(),
+        };
+        // 7 header, 12 position, 8 rotation, 4 sequence: what the doc says it costs.
+        let mut entry = Vec::new();
+        encode_ack(&mut entry, &s);
+        assert_eq!(entry.len(), ACK_ENTRY_BYTES);
+        assert_eq!(ACK_ENTRY_BYTES, 31);
+
+        // The older tags parse exactly as before, with no acknowledgement in their entries.
+        let mut states = state_header(STATE_TAG, 42.0, 0);
+        states.extend(encode_entry(&s, POS));
+        finish_state(&mut states, 1);
+        let states = read_state(&states).unwrap();
+        assert_eq!((states.tag, states.entries[0].ack), (STATE_TAG, None));
+        assert_eq!(states.entries[0].pos, Some(Vec3::new(1.0, 2.0, 3.0)));
+        let mut moves = state_header(OWNED_TAG, 42.0, 0);
+        encode_entry_header(&mut moves, 7, 2, POS | ROT);
+        encode_transform(&mut moves, POS | ROT, [0; 3], quat16(Quat::IDENTITY), Vec3::ONE);
+        finish_state(&mut moves, 1);
+        let moves = read_state(&moves).unwrap();
+        assert_eq!((moves.tag, moves.entries[0].ack), (OWNED_TAG, None));
+        let mut correction = state_header(CORRECTION_TAG, 42.0, 0);
+        encode_entry_header(&mut correction, 7, 2, POS | ROT | SCALE);
+        encode_transform(&mut correction, POS | ROT | SCALE, [0; 3], quat16(Quat::IDENTITY), Vec3::ONE);
+        finish_state(&mut correction, 1);
+        assert_eq!(read_state(&correction).unwrap().tag, CORRECTION_TAG);
+    }
+
+    /// A disagreement under the snap distance is removed at `net.correction_speed`, and no frame removes more than
+    /// speed * dt: 0.6 m at 20 m/s and 1/60 s is gone in at most three frames (the acceptance bound).
+    #[test]
+    fn a_small_disagreement_is_removed_at_the_correction_speed() {
+        let mut pending = VecDeque::new();
+        for sequence in 1..=5 {
+            predict(&mut pending, sequence, pose(0.0));
+        }
+        let measured = acknowledge(&mut pending, 2, Pose { pos: Vec3::new(0.6, 0.0, 0.0), ..pose(0.0) }, None, 4.0);
+        assert!(!measured.snapped);
+        assert!((measured.error.unwrap() - 0.6).abs() < 1e-5);
+        assert_eq!(
+            pending.iter().map(|(sequence, _)| *sequence).collect::<Vec<_>>(),
+            [3, 4, 5],
+            "the confirmed move and the older ones are gone"
+        );
+        assert!((measured.shift - Vec3::new(0.6, 0.0, 0.0)).length() < 1e-5);
+
+        let mut shift = measured.shift;
+        let mut frames = 0;
+        while shift.length() > 1e-6 {
+            frames += 1;
+            assert!(frames <= 10, "the disagreement never went away");
+            let (step, left) = smooth(shift, 20.0, 1.0 / 60.0);
+            assert!(step.length() <= 20.0 / 60.0 + 1e-6, "a frame removed {} m", step.length());
+            shift = left;
+        }
+        assert!(frames <= 3, "took {frames} frames");
+
+        // 0 m/s removes all of it at once; a frame of no length removes nothing.
+        let (step, left) = smooth(Vec3::new(0.6, 0.0, 0.0), 0.0, 1.0 / 60.0);
+        assert_eq!(left, Vec3::ZERO);
+        assert!((step.length() - 0.6).abs() < 1e-6);
+        let (step, left) = smooth(Vec3::new(0.6, 0.0, 0.0), 20.0, 0.0);
+        assert_eq!((step, left), (Vec3::ZERO, Vec3::new(0.6, 0.0, 0.0)));
+    }
+
+    /// The host moved a body it granted to a client that has nothing unconfirmed: its own pose is the prediction, so the
+    /// gap is measured against it. And an acknowledgement measured against the confirmed move replaces the outstanding
+    /// shift instead of adding to it, so a correction converges exactly once and never overshoots.
+    #[test]
+    fn an_acknowledgement_measures_against_the_confirmed_move_or_the_own_pose() {
+        // Nothing unconfirmed (the move numbers of a client that just joined are still 0): the own pose is the reference.
+        let mut pending = VecDeque::new();
+        let mut current = pose(0.0);
+        let host = Pose { pos: Vec3::new(0.6, 0.0, 0.0), ..pose(0.0) };
+        let measured = acknowledge(&mut pending, 0, host, Some(current), 4.0);
+        assert!(!measured.snapped);
+        assert!((measured.error.unwrap() - 0.6).abs() < 1e-5);
+        assert!((measured.shift - Vec3::new(0.6, 0.0, 0.0)).length() < 1e-5);
+        // Unconfirmed moves of the same client: the reference is the move the host confirmed, never the own pose.
+        let mut pending = VecDeque::new();
+        predict(&mut pending, 1, pose(0.0));
+        predict(&mut pending, 2, pose(0.0));
+        let measured = acknowledge(&mut pending, 1, host, Some(pose(0.0)), 4.0);
+        assert!((measured.shift - Vec3::new(0.6, 0.0, 0.0)).length() < 1e-5);
+        assert_eq!(pending.iter().map(|(sequence, _)| *sequence).collect::<Vec<_>>(), [2]);
+
+        // Two acknowledgements, three frames apart, at 20 m/s and 1/60 s: the second one names the remaining error
+        // (the client sent its new pose), so the shifts add up to exactly the 0.6 m and the body never passes it.
+        let (speed, dt) = (20.0f32, 1.0 / 60.0);
+        let mut shift = Vec3::ZERO;
+        let mut applied = 0.0f32;
+        for _ in 0..2 {
+            for _ in 0..3 {
+                let (step, left) = smooth(shift, speed, dt);
+                applied += step.x;
+                shift = left;
+            }
+            current = Pose { pos: Vec3::new(applied, 0.0, 0.0), ..pose(0.0) };
+            let mut pending = VecDeque::new();
+            predict(&mut pending, 7, current);
+            let measured = acknowledge(&mut pending, 7, host, Some(current), 4.0);
+            assert!(!measured.snapped, "0.6 m is under the snap distance");
+            assert!((measured.shift.x - (0.6 - applied)).abs() < 1e-4, "the remaining error, not the whole one again");
+            shift = measured.shift;
+        }
+        assert!(applied <= 0.6 + 1e-4, "the correction overshot: {applied} m");
+        // Two acknowledgements later the body is at the host's pose and nothing is left over: no accumulation, no overshoot.
+        for _ in 0..10 {
+            let (step, left) = smooth(shift, speed, dt);
+            applied += step.x;
+            shift = left;
+        }
+        assert!(shift.length() < 1e-4, "the correction never finished: {} m left", shift.length());
+        assert!((applied - 0.6).abs() < 1e-3, "the correction applied {applied} m for a 0.6 m gap");
+        // With nothing unconfirmed and no current pose given, nothing can be measured: the ack is ignored.
+        let mut pending = VecDeque::new();
+        assert!(acknowledge(&mut pending, 0, host, None, 4.0).error.is_none());
+    }
+
+    /// A disagreement over the snap distance is never smoothed; the window keeps the newest 64 moves.
+    #[test]
+    fn a_big_disagreement_snaps_and_the_window_keeps_64_moves() {
+        let mut pending = VecDeque::new();
+        for sequence in 1..=6 {
+            predict(&mut pending, sequence, pose(0.0));
+        }
+        let measured = acknowledge(&mut pending, 3, Pose { pos: Vec3::new(5.0, 0.0, 0.0), ..pose(0.0) }, None, 4.0);
+        assert!(measured.snapped);
+        assert_eq!(measured.shift, Vec3::ZERO, "a teleport is not smoothed");
+        assert!((measured.error.unwrap() - 5.0).abs() < 1e-5);
+        assert!(pending.is_empty(), "a teleport replays nothing");
+
+        let mut window = VecDeque::new();
+        for sequence in 1..=WINDOW as u32 + 10 {
+            predict(&mut window, sequence, pose(sequence as f32));
+        }
+        assert_eq!(window.len(), WINDOW);
+        assert_eq!(window.front().map(|(sequence, _)| *sequence), Some(11));
+        assert_eq!(window.back().map(|(sequence, _)| *sequence), Some(WINDOW as u32 + 10));
+    }
+
+    /// The client side of the acknowledgement: the disagreement is measured against the prediction, an older one that
+    /// arrives late changes nothing, another object's is not ours, and a big one snaps at once.
+    #[test]
+    fn acknowledgements_measure_and_move_the_owned_body() {
+        let lua = Lua::new();
+        lua.set_app_data(Shared(Default::default()));
+        let oid = with(&lua, |w| Ok(w.spawn_empty())).unwrap();
+        let mut rep = Replication::new();
+        let mut body = Received::new(oid, 2, pose(0.0), 1, true);
+        predict(&mut body.pending, 5, pose(0.0));
+        body.sent = 5;
+        rep.received.insert(7, body);
+        let other = with(&lua, |w| Ok(w.spawn_empty())).unwrap();
+        rep.received.insert(8, Received::new(other, 2, pose(0.0), spark_net::HOST, false));
+        assert!(prediction(&rep, oid).is_none(), "no acknowledgement yet");
+
+        // The host applied move 5 and has the body 1 m further: a metre to remove, not a snap.
+        client_states(&lua, &mut rep, &ack_chunk(42.0, &[(7, 2, mm(Vec3::new(1.0, 0.0, 0.0)), Quat::IDENTITY, 5)])).unwrap();
+        let info = prediction(&rep, oid).unwrap();
+        assert_eq!((info.sequence, info.pending), (5, 0));
+        assert!((info.error - 1.0).abs() < 1e-5);
+        assert_eq!(info.position, Vec3::new(1.0, 0.0, 0.0));
+        let body = &rep.received[&7];
+        assert!((body.shift - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-5);
+
+        // A late acknowledgement of an older move is ignored: the report never goes backwards.
+        client_states(&lua, &mut rep, &ack_chunk(41.0, &[(7, 2, mm(Vec3::new(0.5, 0.0, 0.0)), Quat::IDENTITY, 4)])).unwrap();
+        let late = prediction(&rep, oid).unwrap();
+        assert_eq!(late.sequence, 5, "the older move is not reported");
+        assert!((late.error - 1.0).abs() < 1e-5, "and measures nothing again");
+        assert!((rep.received[&7].shift - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-5, "and adds no second correction");
+
+        // An acknowledgement of an object this client does not own is not ours, and neither is one of a move it never
+        // sent (a garbled chunk, or one from a session that ended).
+        client_states(&lua, &mut rep, &ack_chunk(42.0, &[(8, 2, mm(Vec3::new(9.0, 0.0, 0.0)), Quat::IDENTITY, 5)])).unwrap();
+        assert!(rep.received[&8].last_ack.is_none());
+        client_states(&lua, &mut rep, &ack_chunk(44.0, &[(7, 2, mm(Vec3::new(2.0, 0.0, 0.0)), Quat::IDENTITY, 99)])).unwrap();
+        assert_eq!(prediction(&rep, oid).unwrap().sequence, 5, "a move that was never sent is not acknowledged");
+
+        // Ten metres are a teleport: the body goes there now and the window is emptied.
+        let mut far = VecDeque::new();
+        predict(&mut far, 7, pose(1.0));
+        rep.received.get_mut(&7).unwrap().pending = far;
+        rep.received.get_mut(&7).unwrap().sent = 7;
+        client_states(&lua, &mut rep, &ack_chunk(43.0, &[(7, 2, mm(Vec3::new(11.0, 0.0, 0.0)), Quat::IDENTITY, 7)])).unwrap();
+        let body = &rep.received[&7];
+        assert_eq!(body.shift, Vec3::ZERO, "a teleport is not smoothed");
+        assert!(body.pending.is_empty());
+        let position = with(&lua, |w| Ok(w.scene[oid].transform.position)).unwrap();
+        assert_eq!(position, Vec3::new(11.0, 0.0, 0.0));
+    }
+
+    /// A refused move (a correction from the host) snaps the owner there at once and forgets the moves the host did not
+    /// apply, so a refused move is never replayed.
+    #[test]
+    fn a_refused_move_snaps_and_forgets_the_moves_the_host_did_not_apply() {
+        let lua = Lua::new();
+        lua.set_app_data(Shared(Default::default()));
+        let oid = with(&lua, |w| Ok(w.spawn_empty())).unwrap();
+        let mut rep = Replication::new();
+        let mut body = Received::new(oid, 2, pose(0.0), 1, true);
+        for sequence in 1..=4 {
+            predict(&mut body.pending, sequence, pose(0.0));
+        }
+        body.shift = Vec3::new(0.2, 0.0, 0.0);
+        rep.received.insert(7, body);
+
+        let mut chunk = state_header(CORRECTION_TAG, 42.0, 0);
+        encode_entry_header(&mut chunk, 7, 2, POS | ROT | SCALE);
+        encode_transform(&mut chunk, POS | ROT | SCALE, mm(Vec3::new(1.0, 2.0, 3.0)), quat16(Quat::IDENTITY), Vec3::ONE);
+        finish_state(&mut chunk, 1);
+        client_states(&lua, &mut rep, &chunk).unwrap();
+
+        let body = &rep.received[&7];
+        assert!(body.pending.is_empty(), "a refused move is not replayed");
+        assert_eq!(body.shift, Vec3::ZERO);
+        let position = with(&lua, |w| Ok(w.scene[oid].transform.position)).unwrap();
+        assert_eq!(position, Vec3::new(1.0, 2.0, 3.0));
     }
 
     #[test]
@@ -1271,15 +1819,7 @@ mod tests {
             client_states(&lua, rep, &chunk).unwrap();
         };
         let position = |x: i32| [x, 0, 0].into_iter().flat_map(i32::to_le_bytes).collect::<Vec<_>>();
-        let replica = |incarnation| Received {
-            oid: ObjectId::from_bits(0),
-            incarnation,
-            history: VecDeque::new(),
-            last: pose(0.0),
-            freshness: Freshness::default(),
-            owner: spark_net::HOST,
-            owned: false,
-        };
+        let replica = |incarnation| Received::new(ObjectId::from_bits(0), incarnation, pose(0.0), spark_net::HOST, false);
         deliver(&mut rep, 7, 2, 0, 42.0, POS, &position(1000));
         rep.received.insert(7, replica(2));
         rep.received.insert(8, replica(3));
@@ -1316,18 +1856,7 @@ mod tests {
     fn a_lost_position_packet_converges_on_the_next_full_refresh() {
         let lua = Lua::new();
         let mut rep = Replication::new();
-        rep.received.insert(
-            7,
-            Received {
-                oid: ObjectId::from_bits(0),
-                incarnation: 2,
-                history: VecDeque::new(),
-                last: pose(0.0),
-                freshness: Freshness::default(),
-                owner: spark_net::HOST,
-                owned: false,
-            },
-        );
+        rep.received.insert(7, Received::new(ObjectId::from_bits(0), 2, pose(0.0), spark_net::HOST, false));
         let deliver = |rep: &mut Replication, sequence, tick, mask, data: &[u8]| {
             let mut chunk = state_header(STATE_TAG, tick, sequence);
             chunk.extend(7u16.to_le_bytes());

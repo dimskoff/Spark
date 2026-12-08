@@ -98,6 +98,26 @@ impl UserData for NetRef {
             state(lua)?.borrow_mut().rep.interpolation = v;
             Ok(())
         });
+        f.add_field_method_get("correction_speed", |lua, _| Ok(state(lua)?.borrow().rep.correction_speed));
+        f.add_field_method_set("correction_speed", |lua, _, v: f64| {
+            if !(0.0..=1000.0).contains(&v) {
+                return Err(rt(format!(
+                    "net.correction_speed: metres per second the owner removes a disagreement with the host, 0 (all at once) to 1000, got {v}"
+                )));
+            }
+            state(lua)?.borrow_mut().rep.correction_speed = v;
+            Ok(())
+        });
+        f.add_field_method_get("snap_distance", |lua, _| Ok(state(lua)?.borrow().rep.snap_distance));
+        f.add_field_method_set("snap_distance", |lua, _, v: f64| {
+            if !(0.001..=1000.0).contains(&v) {
+                return Err(rt(format!(
+                    "net.snap_distance: metres a disagreement is smoothed up to (a bigger one snaps to the host's pose), 0.001 to 1000, got {v}"
+                )));
+            }
+            state(lua)?.borrow_mut().rep.snap_distance = v;
+            Ok(())
+        });
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -233,6 +253,20 @@ impl UserData for NetRef {
             let st = s.borrow();
             Ok(crate::replicate::owner(&st.rep, obj.0))
         });
+        m.add_function("prediction", |lua, obj: mlua::UserDataRef<crate::types::Obj>| {
+            let info = {
+                let st = state(lua)?;
+                let st = st.borrow();
+                crate::replicate::prediction(&st.rep, obj.0)
+            };
+            let Some(info) = info else { return Ok(Value::Nil) };
+            let t = lua.create_table()?;
+            t.set("sequence", f64::from(info.sequence))?;
+            t.set("pending", info.pending as i64)?;
+            t.set("error", f64::from(info.error))?;
+            t.set("position", vv(info.position))?;
+            Ok(Value::Table(t))
+        });
         m.add_function("correct", |lua, obj: mlua::UserDataRef<crate::types::Obj>| {
             let s = state(lua)?;
             let mut st = s.borrow_mut();
@@ -314,6 +348,9 @@ impl UserData for NetRef {
                 "kick",
                 "close",
                 "stats",
+                "correction_speed",
+                "snap_distance",
+                "prediction",
             ];
             Err(rt(format!("net has no member '{k}'{}", hint(&k, &known))))
         });

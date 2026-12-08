@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::transport::{LinkConditioner, LoopbackNet, PeerId, Transport};
 use crate::{Dial, HostConfig, Net};
@@ -23,6 +24,19 @@ impl NetLab {
     /// The loopback network under the lab (to cut links in a test).
     pub fn loopback(&self) -> &LoopbackNet {
         &self.net
+    }
+
+    /// The lab's network runs on virtual time from now ([`LoopbackNet::pause_clock`]): packets arrive when
+    /// [`NetLab::advance`] passes their due time. `spark test` calls it so `-- latency: 100` is a whole number of
+    /// frames (6 at 60 Hz) instead of wall-clock time, and the same run gives the same frame.
+    pub fn pause_clock(&self) {
+        self.net.pause_clock();
+    }
+
+    /// Moves the virtual clock of the lab forward by `d`, one frame's worth at a time in `spark test`
+    /// ([`LoopbackNet::advance`]). Nothing happens while the clock is real time.
+    pub fn advance(&self, d: Duration) {
+        self.net.advance(d);
     }
 
     /// Hosting on `cfg.port` of the lab. Port 0 takes the first free port from 7777.

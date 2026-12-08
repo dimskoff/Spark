@@ -219,6 +219,77 @@ fn a_lossy_loopback_link_keeps_the_reliable_channel_whole() {
     assert!(s.windows(2).all(|w| w[0] < w[1]) && s.len() < 300, "{} sequenced", s.len());
 }
 
+/// Everything the endpoint has for the game right now.
+fn drain(t: &mut crate::transport::Loopback) -> Vec<TransportEvent> {
+    let mut out = Vec::new();
+    t.poll(&mut out);
+    out
+}
+
+/// The virtual clock: with `pause_clock` a packet is due exactly when the latency of the link has passed, on every
+/// channel alike, however little real time the test takes. This is what lets a prediction scenario count frames
+/// (100 ms = 6 frames at 60 Hz) instead of hoping that the test is slow enough.
+#[test]
+fn the_paused_clock_delivers_a_packet_when_its_latency_passed() {
+    let link = LoopbackNet::new(LinkConditioner { latency: Duration::from_millis(100), ..Default::default() });
+    let (mut a, mut b) = (link.endpoint(), link.endpoint());
+    link.connect(&a, &b);
+    link.pause_clock();
+    let bid = b.id();
+    drain(&mut b); // the Connected event of the connect
+    for c in Channel::ALL {
+        a.send(bid, c, c.name().as_bytes()).unwrap();
+    }
+    link.advance(Duration::from_millis(99));
+    assert_eq!(drain(&mut b), vec![], "nothing arrives before the 100 ms of the link are up");
+    link.advance(Duration::from_millis(2));
+    let arrived: Vec<(Channel, Vec<u8>)> = drain(&mut b)
+        .into_iter()
+        .map(|e| match e {
+            TransportEvent::Packet(_, channel, bytes) => (channel, bytes),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let want: Vec<(Channel, Vec<u8>)> = Channel::ALL.iter().map(|c| (*c, c.name().as_bytes().to_vec())).collect();
+    assert_eq!(arrived, want, "reliable and unreliable wait for the same clock");
+}
+
+/// Without `pause_clock` the link keeps real time: no virtual step, the packet arrives once the 5 ms really passed.
+#[test]
+fn without_a_paused_clock_the_link_runs_on_real_time() {
+    let link = LoopbackNet::new(LinkConditioner { latency: Duration::from_millis(5), ..Default::default() });
+    let (mut a, mut b) = (link.endpoint(), link.endpoint());
+    link.connect(&a, &b);
+    let (aid, bid) = (a.id(), b.id());
+    drain(&mut b);
+    a.send(bid, Channel::Reliable, b"late").unwrap();
+    assert_eq!(drain(&mut b), vec![], "not before the 5 ms passed");
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(drain(&mut b), vec![TransportEvent::Packet(aid, Channel::Reliable, b"late".to_vec())]);
+}
+
+/// A seed that matches an endpoint's id used to leave that endpoint's generator at the zero state, where every roll is
+/// 0.0: it lost every unreliable packet (`0.0 < loss`), while reliable traffic kept working. Both sides of the
+/// collision: `seed: 1` is the first endpoint, `seed: 2` the second.
+#[test]
+fn a_seed_matching_an_endpoint_still_loses_only_some_packets() {
+    for (seed, from_second) in [(1u64, false), (2u64, true)] {
+        let link = LoopbackNet::new(LinkConditioner { loss: 0.05, seed, ..Default::default() });
+        let (mut a, mut b) = (link.endpoint(), link.endpoint());
+        link.connect(&a, &b);
+        let (aid, bid) = (a.id(), b.id());
+        let (sender, receiver, to) = if from_second { (&mut b, &mut a, aid) } else { (&mut a, &mut b, bid) };
+        assert_eq!(u64::from(sender.id()), seed, "the endpoint whose id equals the seed");
+        drain(receiver);
+        for i in 0..200u8 {
+            sender.send(to, Channel::Unreliable, &[i]).unwrap();
+        }
+        let got = drain(receiver).into_iter().filter(|e| matches!(e, TransportEvent::Packet(..))).count();
+        assert!(got >= 150, "{got} of 200 unreliable packets arrived with seed {seed}: the generator is stuck at zero");
+        assert!(got < 200, "{got} of 200 arrived with 5 % loss and seed {seed}: some must be lost");
+    }
+}
+
 /// A client whose link dies comes back with the same number; reliable messages sent meanwhile (both ways) arrive, and
 /// the host reports neither a leave nor a new join.
 #[test]

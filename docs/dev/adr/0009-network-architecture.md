@@ -90,12 +90,18 @@ door:rpc("open")                                    -- runs on the host (authori
   each second repairs whatever a lost state left wrong (instead of acknowledgements per snapshot: simpler, and a client is
   never wrong for longer than a second). Spawns and destroys go on the reliable channel.
 - **Interpolation** on clients: 100 ms behind the newest snapshot (`net.interpolation`), extrapolation for one missed tick.
-- **Prediction (as built):** the owner of an object (its player) moves it at once and sends the moves; the host applies
-  them, runs the game's `validate(peer, position, rotation)` on each, and answers a refused move with a correction the
-  owner jumps to (also `net.correct(obj)`). This is owner authority with host validation (as in many shipped games and
-  Godot's authority model), not input replay: the host does not re-simulate the owner's inputs. Input replay with
-  rewind (Unreal's character movement) needs a deterministic step of the game's own movement code and is a later step
-  with its own ADR; the API (`owner`, `validate`) stays.
+- **Prediction (as built):** the owner of an object (its player) moves it on the same frame as the input, without
+  waiting for the host, and sends the move (20 times a second) with its sequence and the pose it predicted. The host
+  applies a move after the game's `validate(peer, position, rotation)` and, once per send and for every object that
+  client owns, acknowledges the newest move it applied together with the pose it has ('A', unreliable); the client
+  compares that against the prediction it kept for that move and drops every move the host has applied. A disagreement
+  under `net.snap_distance` is removed over the next frames at `net.correction_speed` metres per second (position
+  only); a bigger one, a refused move and `net.correct(obj)` put the body at the host's pose at once and clear the
+  unconfirmed moves. This is owner authority with host validation and acknowledgement of the moves that were applied
+  (as in many shipped games and Godot's authority model), not simulation replay: the host does not re-run the game's
+  movement code, so it cannot evaluate a client's input before that input reaches it. Input replay with rewind
+  (Unreal's character movement) needs a deterministic step of the game's own movement code and is a later step with
+  its own ADR; the API (`owner`, `validate`, `prediction`) stays.
 - **RPCs (as built):** `net.rpc(obj, "rpc_name", ...)` calls `rpc_name(self, peer, ...)` of the object's script on the
   other side; only `rpc_` methods can be called, and a call to anything else is refused by both sides.
 - **Relevance:** objects farther than `net.relevance` from a client's camera or player are not sent (interest management),
