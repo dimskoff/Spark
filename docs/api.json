@@ -5281,6 +5281,13 @@
         },
         {
           "Field": {
+            "name": "volumetric_light",
+            "ty": "number",
+            "doc": "sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)"
+          }
+        },
+        {
+          "Field": {
             "name": "scene_width",
             "ty": "number",
             "doc": ""

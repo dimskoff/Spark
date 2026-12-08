@@ -299,6 +299,13 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("volumetric_light", |lua, _| with(lua, |w| Ok(w.render.volumetric_light)));
+        f.add_field_method_set("volumetric_light", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.volumetric_light = v.clamp(0.0, 16.0);
+                Ok(())
+            })
+        });
         f.add_field_method_get("light_shadow_soft", |lua, _| with(lua, |w| Ok(w.render.light_shadow_soft)));
         f.add_field_method_set("light_shadow_soft", |lua, _, v: bool| {
             with(lua, |w| {

@@ -878,6 +878,9 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   lights that did not move are re-drawn per frame, round robin; 0 = all, default). A new or moved light is always re-drawn
   at once; with a small number, objects moving through a still light's shadow lag by a few frames.
   `graphics.light_shadow_soft` (default true): 9 filtered taps per shadowed light; false = 4 (cheaper, slightly harder edges)
+- `graphics.volumetric_light` (0..16, default 0 = off): sun light the fog scatters towards the camera, dark inside the
+  sun's shadows, so light shafts appear between trees and through windows. Needs `fog(...)` and sun shadows; 0.3 is a light
+  haze, 1 strong god rays. Turn on `graphics.taa` to smooth the march.
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at

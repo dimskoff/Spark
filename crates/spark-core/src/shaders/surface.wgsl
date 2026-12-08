@@ -422,7 +422,65 @@ fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
         return rgb;
     }
     let d = distance(world_pos, frame.camera_pos.xyz);
-    return mix(rgb, frame.fog_color.rgb, clamp((d - frame.fog.x) / max(frame.fog.y - frame.fog.x, 0.001), 0.0, 1.0));
+    let amount = clamp((d - frame.fog.x) / max(frame.fog.y - frame.fog.x, 0.001), 0.0, 1.0);
+    var fogged = mix(rgb, frame.fog_color.rgb, amount);
+    if (frame.fog.w > 0.0 && frame.shadow.x > 0.5) {
+        fogged = fogged + volumetric_sun(world_pos) * frame.fog.w;
+    }
+    return fogged;
+}
+
+// One shadow-map tap of the sun at a point in the air (no normal, no filter): the cheap test the volumetric march
+// repeats along a view ray.
+fn sun_visible_at(p: vec3<f32>) -> f32 {
+    var layer = 0u;
+    if (frame.shadow_count.x > 1u) {
+        let depth = -(frame.view * vec4<f32>(p, 1.0)).z;
+        for (var i = 0u; i + 1u < frame.shadow_count.x; i = i + 1u) {
+            if (depth > frame.shadow_splits[i]) {
+                layer = i + 1u;
+            }
+        }
+    }
+    let c4 = frame.shadow_cascades[layer] * vec4<f32>(p, 1.0);
+    let c = c4.xyz / c4.w;
+    let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+    if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0 || c.z >= 1.0) {
+        return 1.0;
+    }
+    return textureSampleCompareLevel(spark_shadow_map, spark_shadow_sampler, uv, layer, c.z - 0.0003);
+}
+
+// Steps of the volumetric march: with the per-pixel jitter TAA turns them into smooth shafts.
+const SPARK_VOLUME_STEPS: u32 = 16u;
+// Forward scattering of the haze (Henyey-Greenstein g): shafts glow when looking towards the sun.
+const SPARK_VOLUME_G: f32 = 0.55;
+
+// Sun light the fog scatters towards the camera between the eye and `world_pos`: a march through the sun shadow map,
+// so the air in a shadow stays dark and the lit air between shadows forms shafts. Grows with the fog density
+// (the same near / far ramp as the fog) and with the haze phase towards the sun.
+fn volumetric_sun(world_pos: vec3<f32>) -> vec3<f32> {
+    let to_point = world_pos - frame.camera_pos.xyz;
+    let full = length(to_point);
+    if (full < 1e-3) {
+        return vec3<f32>(0.0);
+    }
+    let dir = to_point / full;
+    let len = min(full, frame.shadow.w);
+    let jitter = fract(sin(dot(world_pos.xz + world_pos.yy, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+    var lit = 0.0;
+    for (var i = 0u; i < SPARK_VOLUME_STEPS; i = i + 1u) {
+        let t = (f32(i) + jitter) / f32(SPARK_VOLUME_STEPS);
+        lit = lit + sun_visible_at(frame.camera_pos.xyz + dir * (len * t));
+    }
+    lit = lit / f32(SPARK_VOLUME_STEPS);
+    let cos_theta = dot(dir, normalize(-frame.sun_dir.xyz));
+    let g2 = SPARK_VOLUME_G * SPARK_VOLUME_G;
+    // Henyey-Greenstein, scaled so isotropic scattering is 1: `volumetric_light` then reads as a plain strength.
+    let phase = (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * SPARK_VOLUME_G * cos_theta, 1e-4), 1.5);
+    // The share of the ray that is inside the fog: the same near / far ramp the fog colour uses.
+    let density = clamp((len - frame.fog.x) / max(frame.fog.y - frame.fog.x, 0.001), 0.0, 1.0);
+    return frame.sun_color.rgb * lit * phase * density;
 }
 
 fn default_fragment(f: Fragment) -> vec4<f32> {

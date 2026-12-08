@@ -80,7 +80,7 @@ impl Renderer {
         let sun = scene.sun.color.to_linear();
         let si = scene.sun.intensity;
         let (fog_color, fog) = match scene.fog {
-            Some(f) => (f.color.to_linear(), [f.near, f.far, 1.0, 0.0]),
+            Some(f) => (f.color.to_linear(), [f.near, f.far, 1.0, world.render.volumetric_light.max(0.0)]),
             None => ([0.0; 4], [0.0; 4]),
         };
 

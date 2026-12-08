@@ -1040,6 +1040,8 @@ declare graphics: {
     light_shadow_size: number,
     light_shadow_updates: number,
     light_shadow_soft: boolean,
+    -- sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)
+    volumetric_light: number,
     scene_width: number,
     scene_height: number,
     shader: Shader?,

@@ -82,6 +82,9 @@ pub struct RenderSettings {
     pub light_shadow_updates: u32,
     /// Light shadow edges: 9 filtered taps (soft) or 4 (cheaper, a little harder edge).
     pub light_shadow_soft: bool,
+    /// Strength of sun light scattered by the fog, with shafts where the sun is shadowed (0 = off). Needs `fog` and
+    /// sun shadows; 0.3 is a light haze, 1 strong god rays.
+    pub volumetric_light: f32,
 }
 
 impl Default for RenderSettings {
@@ -103,6 +106,7 @@ impl Default for RenderSettings {
             light_shadow_size: 512,
             light_shadow_updates: 0,
             light_shadow_soft: true,
+            volumetric_light: 0.0,
         }
     }
 }

@@ -169,6 +169,7 @@ graphics.light_shadows: number
 graphics.light_shadow_size: number
 graphics.light_shadow_updates: number
 graphics.light_shadow_soft: boolean
+graphics.volumetric_light: number
 graphics.scene_width: number
 graphics.scene_height: number
 graphics.shader: Shader?
@@ -187,6 +188,7 @@ graphics.film_grain: FilmGrainSettings?
 graphics.vignette: VignetteSettings?
 ```
 
+- `volumetric_light`: sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)
 - `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
 - `dither`: dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)
