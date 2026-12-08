@@ -51,6 +51,14 @@ scene.save("levels/arena.scene")                                     -- ...is sa
 
 `Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
 
+**Asset identity.** The engine keeps one 16-byte id (a GUID) per asset file in `spark.import_cache`, beside the registry;
+`spark assets --update` writes it with each asset's path and SHA-256. A `.scene` or `.prefab` may name an asset by its id —
+`guid:<32 hex>` — anywhere it may name a path, and a path is the alias that keeps working forever. Renaming or moving the
+file keeps the id: the engine finds the file again by its content hash, so a scene written against the old path or the id
+still loads. A path-based file migrates on load rather than being rewritten in a hurry: the id is recorded, and a re-save
+writes `guid:` where the cache knows the asset. Two references to one asset share one copy, and unloading an asset drops it
+(a later reference loads it again).
+
 **Loading in the background.** `Texture.load_async(path)` and `Model.load_async(path)` return a `Loading` handle with
 `ready`, `progress` (0..1), `failed`, `error`, `:cancel()` and `:get()`. The engine reads and decodes on up to four workers.
 It publishes at most one prepared model per frame. GPU uploads can still add time to that frame. The queue holds up to

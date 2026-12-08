@@ -1,0 +1,20 @@
+{
+  "id": 2,
+  "title": "Coin collector with a score on screen and 10 coins",
+  "template": "2d",
+  "prepared": false,
+  "prompt": "Coin collector with a score on screen and 10 coins. Contract: coins are objects named 'coin', the player is 'player', the HUD is drawn text starting with 'Score: 0', and collecting all 10 puts 'Score: 10' on screen.",
+  "time_limit_s": 1800,
+  "tool_call_limit": 40,
+  "accept": {
+    "commands": [
+      "{bin} test {game} bench_accept --max-time 600 --json"
+    ],
+    "why": "The evaluator moves the player onto nine of the ten 'coin' objects and reads the drawn HUD: 'Score: 9' and not 'Score: 10' after nine, 'Score: 10' after the tenth."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": true,
+    "reference": "reference/"
+  }
+}

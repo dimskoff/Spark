@@ -115,8 +115,17 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_build",
-            "Build a player executable (dist/<Name>) with everything packed inside. Validates the game with `spark check` first, so a syntax error or a missing asset fails the build instead of shipping; pass skip_check to package without validating or allow_broken to package despite errors (reported in validation).",
-            json!({ "path": path_prop() }),
+            "Build a player executable (dist/<Name>) with everything packed inside. Validates the game with `spark check` first, so a syntax error or a missing asset fails the build instead of shipping. path is the game folder; out writes the artifacts to that folder instead of dist/; loose keeps the exe and the game files in a folder instead of one packed exe; no_zip skips the .zip / .tar.gz; app also builds a macOS <Name>.app bundle; skip_check packages without validating; allow_broken packages even when validation fails (reported as a warning); check_frames runs that many frames to validate (0 = start only).",
+            json!({
+                "path": path_prop(),
+                "out": { "type": "string", "description": "output folder (default dist/)" },
+                "loose": { "type": "boolean", "description": "exe + game files in a folder instead of one packed exe" },
+                "no_zip": { "type": "boolean", "description": "skip the .zip / .tar.gz archive" },
+                "app": { "type": "boolean", "description": "macOS: also wrap the build in a <Name>.app bundle" },
+                "skip_check": { "type": "boolean", "description": "package without validating" },
+                "allow_broken": { "type": "boolean", "description": "package even if validation fails (reported as a warning)" },
+                "check_frames": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "validate by running N frames (default 0: start only)" },
+            }),
             &["path"],
         ),
         tool(
@@ -172,8 +181,12 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_guide",
-            "Read Spark documentation. Use contents to list guide sections, then guide with a section title to read one.",
-            json!({ "topic": { "type": "string", "enum": ["agents", "guide", "contents", "reference", "shaders", "recipes"] }, "section": { "type": "string" } }),
+            "Read Spark documentation. Use pages to list the API pages, then page with a page id to read one; use contents to list the guide sections, then guide with a section title to read one. agents is the short AI guide, recipes complete working examples, reference the index of every name and shaders custom WGSL.",
+            json!({
+                "topic": { "type": "string", "enum": ["agents", "guide", "contents", "pages", "page", "reference", "shaders", "recipes"] },
+                "section": { "type": "string", "description": "guide section title (topic guide only)" },
+                "page": { "type": "string", "description": "page id from topic pages (topic page only, case-insensitive)" },
+            }),
             &["topic"],
         ),
     ]
@@ -208,6 +221,45 @@ fn safe_path(a: &Value, required: bool) -> Result<Option<String>, String> {
     }
 }
 
+/// The child argv for `spark build`: every key the tool's schema advertises becomes the matching CLI flag, so a key
+/// the tool accepts can never be one it silently drops. `path` is required and `--json` is always on.
+fn build_args(a: &Value) -> Result<Vec<String>, String> {
+    let mut args = vec!["build".to_string(), safe_path(a, true)?.unwrap_or_default(), "--json".to_string()];
+    if let Some(out) = str_arg(a, "out") {
+        if out.is_empty() || out.starts_with('-') {
+            return Err("out must be a nonempty folder path without a leading '-'".into());
+        }
+        args.extend(["--out".to_string(), out.to_string()]);
+    }
+    for (key, flag) in
+        [("loose", "--loose"), ("no_zip", "--no-zip"), ("app", "--app"), ("skip_check", "--skip-check"), ("allow_broken", "--allow-broken")]
+    {
+        if a.get(key).and_then(Value::as_bool) == Some(true) {
+            args.push(flag.to_string());
+        }
+    }
+    if let Some(n) = a.get("check_frames").and_then(Value::as_u64) {
+        args.extend(["--check-frames".to_string(), n.min(MAX_FRAMES).to_string()]);
+    }
+    Ok(args)
+}
+
+/// One generated `docs/api/<id>.md` page, by id: the bytes `spark docs` writes, so `spark_guide` and the shipped
+/// pages cannot say different things. An id that is not a page is an error, never a silent fallback.
+fn page_markdown(id: &str) -> Result<String, String> {
+    let wanted = id.trim();
+    let page = spark_api::pages()
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(wanted))
+        .ok_or_else(|| format!("unknown page '{wanted}'; call spark_guide with topic 'pages' for the ids"))?;
+    let file = format!("docs/api/{}.md", page.id);
+    spark_api::generated_pages(&spark_api::api(), engine::VERSION)
+        .into_iter()
+        .find(|(path, _)| *path == file)
+        .map(|(_, markdown)| markdown)
+        .ok_or_else(|| format!("page '{}' has no generated file", page.id))
+}
+
 /// Result of one tool call: text, plus optional PNG bytes.
 struct Out {
     text: String,
@@ -222,7 +274,7 @@ fn text(s: String) -> Out {
 /// Longest a tool may run before its child is killed (the server answers one request at a time). A build gets longer.
 const TOOL_LIMIT: Duration = Duration::from_secs(300);
 const BUILD_LIMIT: Duration = Duration::from_secs(1800);
-/// Most frames `spark_check`, `spark_map`, `spark_screenshot` and `spark_inspect` run.
+/// Most frames `spark_check`, `spark_map`, `spark_screenshot`, `spark_inspect` and a build's `--check-frames` run.
 const MAX_FRAMES: u64 = 3600;
 
 /// A unique temporary PNG for one tool call. Calls run at the same time, so the process id alone is not enough.
@@ -439,7 +491,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             args.extend(path(false)?);
             from_child(&args)
         }
-        "spark_build" => from_child_within(&[s("build"), path(true)?.unwrap_or_default(), s("--json")], BUILD_LIMIT),
+        "spark_build" => from_child_within(&build_args(a)?, BUILD_LIMIT),
         "spark_docs_refresh" => from_child(&[s("docs"), path(true)?.unwrap_or_default(), s("--json")]),
         "spark_api_search" => {
             let q = str_arg(a, "query").ok_or("missing argument: query")?;
@@ -496,10 +548,23 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
                 }
             },
             Some("contents") => text(guide_sections().map(|(heading, _)| heading).collect::<Vec<_>>().join("\n")),
+            Some("pages") => text(
+                spark_api::pages()
+                    .iter()
+                    .map(|page| format!("{} - {} - {}", page.id, page.title, page.summary))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            Some("page") => {
+                let id = str_arg(a, "page").ok_or("missing argument: page (topic 'pages' lists the ids)")?;
+                text(page_markdown(id)?)
+            }
             Some("recipes") => text(RECIPES.to_string()),
             Some("reference") => text(REFERENCE.to_string()),
             Some("shaders") => text(SHADERS.to_string()),
-            _ => return Err("topic must be agents, guide, contents, reference, shaders or recipes".into()),
+            _ => {
+                return Err("topic must be agents, guide, contents, pages, page, reference, shaders or recipes".into());
+            }
         },
         other => return Err(format!("unknown tool '{other}'")),
     })
@@ -798,5 +863,198 @@ mod tests {
         )
         .unwrap();
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("Spark Luau API reference"));
+    }
+
+    #[test]
+    fn spark_build_advertises_only_keys_it_accepts() {
+        let all = tools();
+        let build = all.iter().find(|t| t["name"] == "spark_build").expect("spark_build is a tool");
+        let description = build["description"].as_str().expect("a description");
+        let props = build["inputSchema"]["properties"].as_object().expect("an inputSchema");
+        assert_eq!(build["inputSchema"]["required"], json!(["path"]), "path is the only required argument");
+        let plain = build_args(&json!({ "path": "." })).expect("the argv of a plain build");
+        assert_eq!(plain, ["build", ".", "--json"]);
+        // Every advertised key must reach the child argv, or the tool promises an option it drops.
+        for (name, prop) in props {
+            let mut a = json!({ "path": "." });
+            a[name.clone()] = if name == "path" {
+                json!("some-game")
+            } else if prop["type"] == "boolean" {
+                json!(true)
+            } else if prop["type"] == "integer" {
+                json!(2)
+            } else {
+                json!("build-out")
+            };
+            let argv = build_args(&a).unwrap_or_else(|e| panic!("spark_build advertises `{name}` and rejects it: {e}"));
+            assert_ne!(argv, plain, "spark_build advertises `{name}` but never forwards it to the child argv");
+            assert!(description.contains(name.as_str()), "the spark_build description must name `{name}`");
+        }
+        // The flags the CLI parses (crates/spark-cli/src/main.rs USAGE, "spark build") are exactly these keys.
+        let advertised: Vec<&str> = props.keys().map(String::as_str).collect();
+        for key in ["path", "out", "loose", "no_zip", "app", "skip_check", "allow_broken", "check_frames"] {
+            assert!(advertised.contains(&key), "the CLI takes --{key} but spark_build does not advertise `{key}`");
+        }
+        assert_eq!(advertised.len(), 8, "the schema advertises exactly the keys of the build arguments: {advertised:?}");
+        let argv = build_args(&json!({ "path": ".", "skip_check": true, "allow_broken": true })).expect("the argv");
+        assert!(argv.iter().any(|a| a == "--skip-check"), "{argv:?}");
+        assert!(argv.iter().any(|a| a == "--allow-broken"), "{argv:?}");
+        // `out` is a folder path, not a flag: guard it the way path is guarded.
+        assert!(build_args(&json!({ "path": ".", "out": "--evil" })).is_err(), "out must not start with '-'");
+        assert!(build_args(&json!({ "path": ".", "out": "" })).is_err(), "out must not be empty");
+        // The wiring, not just the helper: a call through handle() must reject the same value, so this is red if
+        // call() stops forwarding build_args. No child is spawned for a rejected argument.
+        let call = |arguments: Value| {
+            handle(&json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"spark_build","arguments":arguments}}))
+                .unwrap()["result"]
+                .clone()
+        };
+        let bad_out = call(json!({ "path": ".", "out": "--evil" }));
+        assert_eq!(bad_out["isError"], true, "a leading '-' in out must be a tool error through handle()");
+        assert!(
+            bad_out["content"][0]["text"].as_str().unwrap().contains("out must be a nonempty folder path"),
+            "the error must be the one build_args returns, so the dispatch really uses it"
+        );
+        assert_eq!(call(json!({ "path": ".", "out": "" }))["isError"], true, "an empty out must be a tool error through handle()");
+        assert_eq!(call(json!({ "path": "" }))["isError"], true, "an empty path stays a tool error through handle()");
+    }
+
+    #[test]
+    fn every_routed_page_is_reachable_through_spark_guide() {
+        let request = |arguments: Value| {
+            handle(&json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"spark_guide","arguments":arguments}}))
+                .unwrap()["result"]
+                .clone()
+        };
+        let listed = request(json!({"topic":"pages"}));
+        assert_eq!(listed["isError"], false, "topic pages must answer");
+        let list = listed["content"][0]["text"].as_str().expect("the page list is text").to_string();
+        for page in spark_api::pages() {
+            let row = format!("{} - {} - {}", page.id, page.title, page.summary);
+            assert!(list.lines().any(|line| line == row), "topic pages must list '{}' as '<id> - <title> - <summary>'", page.id);
+            let got = request(json!({"topic":"page","page": page.id}));
+            assert_eq!(got["isError"], false, "page '{}' must be readable", page.id);
+            let body = got["content"][0]["text"].as_str().expect("a page is text");
+            let first = body.lines().next().unwrap_or_default();
+            assert!(first.starts_with("# "), "page '{}' must start with its title heading", page.id);
+            assert!(first.contains(page.title), "page '{}' must name its title on the first line", page.id);
+        }
+        // The id is trimmed and case-insensitive, like a guide section title.
+        assert_eq!(request(json!({"topic":"page","page":" Physics-3D "}))["isError"], false);
+        let unknown = request(json!({"topic":"page","page":"nope"}));
+        assert_eq!(unknown["isError"], true, "an unknown page id is an error, not a silent fallback");
+        let error = unknown["content"][0]["text"].as_str().unwrap();
+        assert!(error.contains("nope"), "the error must name the id the caller passed");
+        assert!(error.contains("pages"), "the error must point at topic pages");
+        // Every advertised topic is reachable, and the unknown-topic error lists the same set.
+        let enum_values = all_topics();
+        let topics: Vec<&str> = enum_values.as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+        assert_eq!(topics, ["agents", "guide", "contents", "pages", "page", "reference", "shaders", "recipes"]);
+        let bad = request(json!({"topic":"nope"}));
+        assert_eq!(bad["isError"], true);
+        let message = bad["content"][0]["text"].as_str().unwrap();
+        for topic in topics {
+            assert!(message.contains(topic), "the unknown-topic error must list '{topic}': {message}");
+        }
+    }
+
+    /// The `## name` sections of a markdown document: heading text and body, in file order.
+    fn doc_sections(doc: &str) -> Vec<(String, String)> {
+        let mut done: Vec<(String, String)> = Vec::new();
+        let mut current: Option<(String, String)> = None;
+        for line in doc.lines() {
+            match line.strip_prefix("## ") {
+                Some(heading) => {
+                    done.extend(current.take());
+                    current = Some((heading.trim().to_string(), String::new()));
+                }
+                None => {
+                    if let Some((_, body)) = current.as_mut() {
+                        body.push_str(line);
+                        body.push('\n');
+                    }
+                }
+            }
+        }
+        done.extend(current);
+        done
+    }
+
+    #[test]
+    fn the_mcp_catalogue_documents_every_advertised_tool() {
+        // Read, not include_str!: the catalogue is written by another desk and must not break the build.
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/MCP.md");
+        let doc = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("cannot read the MCP catalogue at {file}: {e}"));
+        let sections = doc_sections(&doc);
+        let mut gaps: Vec<String> = Vec::new();
+        for t in tools() {
+            let name = t["name"].as_str().unwrap_or_default();
+            let Some((_, body)) = sections.iter().find(|(heading, _)| heading == name) else {
+                gaps.push(format!("{name}: no '## {name}' heading in docs/MCP.md"));
+                continue;
+            };
+            let props: Vec<&str> = match t["inputSchema"]["properties"].as_object() {
+                Some(p) => p.keys().map(String::as_str).collect(),
+                None => Vec::new(),
+            };
+            let required: Vec<&str> =
+                t["inputSchema"]["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            let mut missing: Vec<String> = Vec::new();
+            for prop in &props {
+                if !body.contains(*prop) {
+                    missing.push(format!("property `{prop}` is not mentioned"));
+                }
+            }
+            for prop in &required {
+                if !body.lines().any(|line| line.contains(&format!("| `{prop}` |"))) {
+                    missing.push(format!("no table row '| `{prop}` |' for the required property"));
+                }
+            }
+            let lines: Vec<&str> = body.lines().collect();
+            match lines.iter().position(|line| line.trim() == "Example call:") {
+                None => missing.push("no 'Example call:' line".into()),
+                Some(at) => {
+                    let fenced: Vec<&str> = lines[at + 1..]
+                        .iter()
+                        .skip_while(|line| !line.trim_start().starts_with("```"))
+                        .skip(1)
+                        .take_while(|line| !line.trim_start().starts_with("```"))
+                        .copied()
+                        .collect();
+                    match serde_json::from_str::<Value>(&fenced.join("\n")) {
+                        Err(e) => missing.push(format!("the fenced block after 'Example call:' is not JSON: {e}")),
+                        Ok(example) => {
+                            if example["name"].as_str() != Some(name) {
+                                missing.push(format!("the example call names {:?}, not '{}'", example["name"], name));
+                            }
+                            let arguments = example["arguments"].as_object().cloned().unwrap_or_default();
+                            for key in arguments.keys() {
+                                if !props.contains(&key.as_str()) {
+                                    missing.push(format!("the example call passes `{key}`, which the schema does not advertise"));
+                                }
+                            }
+                            for prop in &required {
+                                if !arguments.contains_key(*prop) {
+                                    missing.push(format!("the example call omits the required property `{prop}`"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                gaps.push(format!("{name}: {}", missing.join("; ")));
+            }
+        }
+        assert!(gaps.is_empty(), "docs/MCP.md does not document the MCP catalogue ({} gaps):\n{}", gaps.len(), gaps.join("\n"));
+    }
+
+    /// The `topic` enum of `spark_guide`, as the tool advertises it.
+    fn all_topics() -> Value {
+        tools()
+            .iter()
+            .find(|t| t["name"] == "spark_guide")
+            .map(|t| t["inputSchema"]["properties"]["topic"]["enum"].clone())
+            .expect("spark_guide advertises its topics")
     }
 }

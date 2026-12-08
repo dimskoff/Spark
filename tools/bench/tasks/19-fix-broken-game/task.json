@@ -1,0 +1,21 @@
+{
+  "id": 19,
+  "title": "Fix a game with three seeded bugs",
+  "template": null,
+  "prepared": true,
+  "prompt": "Fix a broken game: this folder has three seeded bugs (a typo in a branch, a wrong radians conversion, a stale handle). spark check must be clean and the game must behave again.",
+  "time_limit_s": 1800,
+  "tool_call_limit": 40,
+  "accept": {
+    "commands": [
+      "{bin} check {game} --json",
+      "{bin} test {game} bench_accept --max-time 300 --json"
+    ],
+    "why": "spark check --json must be clean (the typo in the branch kills the script half a second in, so the baseline fails here), then an evaluator scenario plays the game: walk into the coin (the stale handle), the flash fades and the game keeps running, and E turns the gate by 90 degrees within 0.15 radians (the radians conversion)."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": true,
+    "reference": "reference/"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "id": 20,
+  "title": "Build and ship an executable whose scene has the shipped object",
+  "template": "empty",
+  "prepared": false,
+  "prompt": "Build and ship: the game creates an object named 'shipper' (a cube of about 1 unit at the origin) and 'spark build' must produce an executable that runs 60 headless frames, exits 0, and whose scene still contains the object named 'shipper'.",
+  "time_limit_s": 1800,
+  "tool_call_limit": 40,
+  "accept": {
+    "commands": [
+      "script:accept/check.py"
+    ],
+    "why": "spark build <game> --out <scratch> --no-zip --json must exit 0 with ok and validated and produce an executable over 1 MB; that executable must run 60 headless frames, exit 0, and its --dump-scene-json scene must contain the object named 'shipper', about 1 unit big at the origin. The untouched template has no 'shipper', so the baseline fails."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": true,
+    "reference": "reference/"
+  }
+}

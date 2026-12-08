@@ -51,8 +51,10 @@ or `cross`. `pad` and `gap` keep their meaning, in virtual pixels. On a child, `
 weights, `basis` is a number of virtual pixels or `"*"` / `"2*"` shares, `min_size` / `max_size` are main-axis
 limits in virtual pixels, and `cross` is the cross-axis size in virtual pixels (omitted: fill the line). A child
 with no `basis` inherits its `size`: a number becomes the basis in pixels, `"*"` / `"2*"` becomes basis 0 with
-grow 1 / 2. A row or column with none of those keys keeps the old `ui.split` behavior exactly. `min` and `max` on
-a `slider` node still mean its value range; that is why the flex limits are called `min_size` / `max_size`.
+grow 1 / 2, and a child with neither a `size` nor a `grow` takes one share, the same as `"*"` under `ui.split` —
+so adding an `align` key to an existing row never collapses its unsized buttons. A row or column with none of those
+keys keeps the old `ui.split` behavior exactly. `min` and `max` on a `slider` node still mean its value range;
+that is why the flex limits are called `min_size` / `max_size`.
 
 ```lua
 ui.mount("menu", {

@@ -32,6 +32,11 @@
 - [Saving, window and platform](docs/api/save-misc.md): Saving, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](docs/api/tooling.md): Diagnosis codes, the scene map and headless scenario tests.
 
+## For AI agents
+
+- [MCP server](docs/MCP.md) lists every `spark mcp` tool, its arguments and the build, check and diagnose loop.
+- [Pitfalls](docs/PITFALLS.md) names the mistakes agents make most in this engine and the fix for each.
+
 ## For tools
 
 - [Luau definitions](docs/spark.d.luau) for luau-lsp and `spark check --types`.

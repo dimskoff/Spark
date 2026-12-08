@@ -639,10 +639,10 @@ export type ParticleSpec = {
     -- Object space.
     -- Default vec3(0, 1, 0).
     direction: vector?,
-    -- Half angle of the cone around `direction`, radians (pi = everywhere).
+    -- Half angle of the cone around `direction` (pi = everywhere): degrees in a scene file, radians here.
     -- Default 0.4.
     spread: number?,
-    -- Emit shape: a radius (sphere) or a box size.
+    -- Emit shape: a radius (sphere) or a box size, as a vector.
     -- Default a point.
     shape: (number | vector)?,
     -- Added to the velocity every second (m/s2).
@@ -654,7 +654,8 @@ export type ParticleSpec = {
     -- Size at birth and at death (m): one number or `{ min, max }`.
     -- Default 0.2.
     size: (number | { number })?,
-    -- Color at birth and at death.
+    -- Color at birth and at death, `{ from, to }`: exactly two colors (a scene file writes `{ start = ..., end = ... }`); one
+    -- color fades to transparent.
     -- Default white, fading to transparent.
     color: any?,
     -- Turns per second at random in this range (radians).
@@ -663,27 +664,35 @@ export type ParticleSpec = {
     -- Blending with the background.
     -- Default "alpha".
     blend: ("alpha" | "additive")?,
-    -- Texture or image path.
+    -- Texture or image path; a scene file saves the project path.
     -- Default none.
     texture: (Texture | string)?,
-    -- Columns and rows of the texture: the cells play over the life of a particle.
+    -- Columns and rows of the texture, `{ columns, rows }` (1 to 64; a scene file writes `{ columns = ..., rows = ... }`):
+    -- the cells play over the life of a particle.
     -- Default { 1, 1 }.
     grid: { number }?,
     -- Particles move with the object.
     -- Default false.
     ["local"]: boolean?,
-    -- Most particles alive.
+    -- Most particles alive (clamped at 20000).
     -- Default 1000.
     max: number?,
     -- Seconds the emitter works; absent = until stopped.
     -- Default until stopped.
     duration: number?,
+    -- Seed of the random numbers: the same seed makes the same particles every run.
+    -- Default 0.
+    seed: number?,
 }
 declare extern type Particles with
+    -- Paused or running; the saved emitter starts running.
     emitting: boolean
+    -- Writes the `particles.rate` field of the component, so the scene keeps the new rate.
     rate: number
+    -- Particles alive right now.
     count: number
     function burst(self, count: number): ()
+    -- Removes the component (and its particles); false when the object has none.
     function remove(self): boolean
 end
 
@@ -833,7 +842,10 @@ declare extern type Object with
     function animation(self): string?
     function animation_time(self): number
     function set_animation_speed(self, speed: number): ()
-    function particles(self, spec: ParticleSpec): Particles
+    -- With a spec: gives the object an emitter, or replaces the one it has; the emitter is a component, so it is
+    -- saved with the scene and `particles.rate` and the other paths edit it. Without a spec: the emitter the object
+    -- already has, including a saved one (an error when it has none).
+    function particles(self, spec: ParticleSpec?): Particles
     function animate(self, spec: AnimSpec): ()
     function set_param(self, name: string, value: number | boolean): ()
     function trigger(self, name: string): ()
@@ -1464,12 +1476,19 @@ declare net: {
     interpolation: number,
     -- Replication: clients get no states of objects farther than this (metres) from their first owned object; nil = no limit
     relevance: number?,
+    -- Replication: metres per second an owner removes its disagreement with the host (0 = all at once, default 20)
+    correction_speed: number,
+    -- Replication: a disagreement bigger than this (metres) snaps to the host's pose instead of being smoothed (default 4)
+    snap_distance: number,
     -- Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step.
     -- owner: the player who moves it (default 1, the host); validate(peer, position, rotation) may refuse its moves;
     -- always: sent whatever the distance (net.relevance)
     replicate: (obj: Object, options: { sync: { string }?, owner: number?, validate: ((peer: number, position: vector, rotation: vector) -> boolean)?, always: boolean? }?) -> (),
     -- The player who moves a replicated object (1 = the host); nil when not replicated
     owner: (obj: Object) -> number?,
+    -- The player's own body: the last move the host acknowledged, how many moves are unconfirmed and how far the last one
+    -- disagreed (metres); nil when this client does not own the object or nothing was acknowledged yet
+    prediction: (obj: Object) -> { sequence: number, pending: number, error: number, position: vector }?,
     -- Host: the owner jumps to where the host has the object
     correct: (obj: Object) -> (),
     -- Calls rpc_<name>(self, peer, ...) of the object's script on the other side (client -> host, host -> every client)

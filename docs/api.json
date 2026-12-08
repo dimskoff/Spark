@@ -1164,7 +1164,7 @@
     },
     {
       "name": "ParticleSpec",
-      "def": "{ rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: (\"alpha\" | \"additive\")?, texture: (Texture | string)?, grid: { number }?, [\"local\"]: boolean?, max: number?, duration: number?, }",
+      "def": "{ rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: (\"alpha\" | \"additive\")?, texture: (Texture | string)?, grid: { number }?, [\"local\"]: boolean?, max: number?, duration: number?, seed: number?, }",
       "doc": "",
       "fields": [
         {
@@ -1190,12 +1190,12 @@
         {
           "name": "spread",
           "ty": "number?",
-          "doc": "Half angle of the cone around `direction`, radians (pi = everywhere).\nDefault 0.4."
+          "doc": "Half angle of the cone around `direction` (pi = everywhere): degrees in a scene file, radians here.\nDefault 0.4."
         },
         {
           "name": "shape",
           "ty": "(number | vector)?",
-          "doc": "Emit shape: a radius (sphere) or a box size.\nDefault a point."
+          "doc": "Emit shape: a radius (sphere) or a box size, as a vector.\nDefault a point."
         },
         {
           "name": "gravity",
@@ -1215,7 +1215,7 @@
         {
           "name": "color",
           "ty": "any?",
-          "doc": "Color at birth and at death.\nDefault white, fading to transparent."
+          "doc": "Color at birth and at death, `{ from, to }`: exactly two colors (a scene file writes `{ start = ..., end = ... }`); one\ncolor fades to transparent.\nDefault white, fading to transparent."
         },
         {
           "name": "spin",
@@ -1230,12 +1230,12 @@
         {
           "name": "texture",
           "ty": "(Texture | string)?",
-          "doc": "Texture or image path.\nDefault none."
+          "doc": "Texture or image path; a scene file saves the project path.\nDefault none."
         },
         {
           "name": "grid",
           "ty": "{ number }?",
-          "doc": "Columns and rows of the texture: the cells play over the life of a particle.\nDefault { 1, 1 }."
+          "doc": "Columns and rows of the texture, `{ columns, rows }` (1 to 64; a scene file writes `{ columns = ..., rows = ... }`):\nthe cells play over the life of a particle.\nDefault { 1, 1 }."
         },
         {
           "name": "[\"local\"]",
@@ -1245,12 +1245,17 @@
         {
           "name": "max",
           "ty": "number?",
-          "doc": "Most particles alive.\nDefault 1000."
+          "doc": "Most particles alive (clamped at 20000).\nDefault 1000."
         },
         {
           "name": "duration",
           "ty": "number?",
           "doc": "Seconds the emitter works; absent = until stopped.\nDefault until stopped."
+        },
+        {
+          "name": "seed",
+          "ty": "number?",
+          "doc": "Seed of the random numbers: the same seed makes the same particles every run.\nDefault 0."
         }
       ]
     },
@@ -3233,17 +3238,17 @@
         {
           "name": "emitting",
           "ty": "boolean",
-          "doc": ""
+          "doc": "Paused or running; the saved emitter starts running."
         },
         {
           "name": "rate",
           "ty": "number",
-          "doc": ""
+          "doc": "Writes the `particles.rate` field of the component, so the scene keeps the new rate."
         },
         {
           "name": "count",
           "ty": "number",
-          "doc": ""
+          "doc": "Particles alive right now."
         }
       ],
       "methods": [
@@ -3265,7 +3270,7 @@
           "generics": "",
           "params": [],
           "ret": "boolean",
-          "doc": ""
+          "doc": "Removes the component (and its particles); false when the object has none."
         }
       ],
       "doc": ""
@@ -3986,12 +3991,12 @@
           "params": [
             {
               "name": "spec",
-              "ty": "ParticleSpec",
-              "optional": false
+              "ty": "ParticleSpec?",
+              "optional": true
             }
           ],
           "ret": "Particles",
-          "doc": ""
+          "doc": "With a spec: gives the object an emitter, or replaces the one it has; the emitter is a component, so it is\nsaved with the scene and `particles.rate` and the other paths edit it. Without a spec: the emitter the object\nalready has, including a saved one (an error when it has none)."
         },
         {
           "name": "animate",
@@ -9090,6 +9095,20 @@
           }
         },
         {
+          "Field": {
+            "name": "correction_speed",
+            "ty": "number",
+            "doc": "Replication: metres per second an owner removes its disagreement with the host (0 = all at once, default 20)"
+          }
+        },
+        {
+          "Field": {
+            "name": "snap_distance",
+            "ty": "number",
+            "doc": "Replication: a disagreement bigger than this (metres) snaps to the host's pose instead of being smoothed (default 4)"
+          }
+        },
+        {
           "Function": {
             "name": "replicate",
             "generics": "",
@@ -9122,6 +9141,21 @@
             ],
             "ret": "number?",
             "doc": "The player who moves a replicated object (1 = the host); nil when not replicated"
+          }
+        },
+        {
+          "Function": {
+            "name": "prediction",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "{ sequence: number, pending: number, error: number, position: vector }?",
+            "doc": "The player's own body: the last move the host acknowledged, how many moves are unconfirmed and how far the last one\ndisagreed (metres); nil when this client does not own the object or nothing was acknowledged yet"
           }
         },
         {
@@ -11675,6 +11709,323 @@
             "luau_type": "boolean",
             "doc": "Whether this camera can be the one the scene renders with. The first active camera node (in the order the\ncamera components were added) is used; turn it off to hand over to the next one.",
             "default": true,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "particles",
+        "doc": "The reflected form of [`ParticleSpec`]: the same fields with the types the reflection system can hold (`[f32; 2]`\nis a vector, but an array of colors or of integers cannot implement `ReflectField` outside this crate). The scene\nfile, the inspector, the commands and `api.json` are driven by this metadata.",
+        "required": false,
+        "lua_scope": "handle:particles",
+        "fields": [
+          {
+            "name": "rate",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Particles per second.",
+            "default": 20.0,
+            "range": {
+              "min": 0.0,
+              "clamp": true
+            },
+            "step": 0.5,
+            "unit": "Hz",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "life",
+            "kind": "vec2",
+            "luau_type": "vector",
+            "doc": "Seconds a particle lives: `[min, max]`.",
+            "default": [
+              1.0,
+              1.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "speed",
+            "kind": "vec2",
+            "luau_type": "vector",
+            "doc": "Speed at birth along `direction`, in m/s: `[min, max]`.",
+            "default": [
+              1.0,
+              1.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "direction",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "Direction particles are born along, in the object's space.",
+            "default": [
+              0.0,
+              1.0,
+              0.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "spread",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Half angle of the cone around `direction`, in radians (pi = everywhere).",
+            "default": 0.4,
+            "range": {
+              "min": 0.0,
+              "max": 3.1415927,
+              "clamp": true
+            },
+            "unit": "rad",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "shape",
+            "kind": "enum",
+            "luau_type": "\"point\" | \"sphere\" | \"box\"",
+            "doc": "Where particles are born, around the object.",
+            "default": "point",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "point",
+                "doc": "All at the object's position.",
+                "fields": []
+              },
+              {
+                "name": "sphere",
+                "doc": "Anywhere in a ball around the object.",
+                "fields": [
+                  {
+                    "name": "radius",
+                    "kind": "float",
+                    "luau_type": "number",
+                    "doc": "Radius of the ball in meters (0 = the object's position).",
+                    "default": 0.0,
+                    "range": {
+                      "min": 0.0,
+                      "clamp": true
+                    },
+                    "unit": "m",
+                    "read_only": false,
+                    "hidden": false,
+                    "transient": false
+                  }
+                ]
+              },
+              {
+                "name": "box",
+                "doc": "Anywhere in a box around the object.",
+                "fields": [
+                  {
+                    "name": "size",
+                    "kind": "vec3",
+                    "luau_type": "vector",
+                    "doc": "Full size of the box per axis, in meters.",
+                    "default": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "read_only": false,
+                    "hidden": false,
+                    "transient": false
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "gravity",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "Added to the velocity every second (m/s2).",
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "drag",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Share of the velocity lost per second.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "size",
+            "kind": "vec2",
+            "luau_type": "vector",
+            "doc": "Size at birth and at death, in meters: `[min, max]`.",
+            "default": [
+              0.2,
+              0.2
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "color",
+            "kind": "struct",
+            "luau_type": "Fade",
+            "doc": "Color at birth and at death.",
+            "default": {
+              "end": [
+                1.0,
+                1.0,
+                1.0,
+                0.0
+              ],
+              "start": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "spin",
+            "kind": "vec2",
+            "luau_type": "vector",
+            "doc": "Turns per second at random in this range, in radians: `[min, max]`.",
+            "default": [
+              0.0,
+              0.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "blend",
+            "kind": "enum",
+            "luau_type": "BlendMode",
+            "doc": "How the particles blend with what is behind them.",
+            "default": "alpha",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "auto",
+                "doc": "`Alpha` when `color.a < 1`, otherwise `Opaque`.",
+                "fields": []
+              },
+              {
+                "name": "opaque",
+                "doc": "Solid; pixels with alpha < 0.01 are cut out (foliage, fences).",
+                "fields": []
+              },
+              {
+                "name": "alpha",
+                "doc": "See-through (glass, water, fading objects). Drawn after opaque objects, back to front.",
+                "fields": []
+              },
+              {
+                "name": "additive",
+                "doc": "Adds light (fire, lasers, glow). Drawn with the transparent objects.",
+                "fields": []
+              }
+            ]
+          },
+          {
+            "name": "texture",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Texture of the particles; the scene file holds its path.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": true
+          },
+          {
+            "name": "grid",
+            "kind": "struct",
+            "luau_type": "Cells",
+            "doc": "Columns and rows of the texture: the cells play over the life of a particle.",
+            "default": {
+              "columns": 1,
+              "rows": 1
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "local",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Particles move with the object.",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "max",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Most particles alive (at most [`MAX_PARTICLES`]).",
+            "default": 1000,
+            "range": {
+              "min": 1.0,
+              "max": 20000.0,
+              "clamp": true
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "duration",
+            "kind": "option",
+            "luau_type": "number?",
+            "doc": "Seconds the emitter works; absent = until stopped.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "seed",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Seed of the random numbers: the same seed makes the same particles in every run.",
+            "default": 0,
             "read_only": false,
             "hidden": false,
             "transient": false

@@ -1,0 +1,20 @@
+{
+  "id": 9001,
+  "title": "selftest: the injected acceptance always fails",
+  "template": "empty",
+  "prepared": false,
+  "prompt": "Runner selftest fixture, not a benchmark task. The acceptance test calls test.fail on purpose, so a correct runner must report the baseline as failed and the score of a claiming workspace as a false pass.",
+  "time_limit_s": 60,
+  "tool_call_limit": 1,
+  "accept": {
+    "commands": [
+      "{bin} test {game} bench_accept --max-time 60 --json"
+    ],
+    "why": "The injected test always fails, so the acceptance can only fail. A runner that reports success here is broken."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": false,
+    "reference": null
+  }
+}

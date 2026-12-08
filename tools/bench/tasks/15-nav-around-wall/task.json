@@ -1,0 +1,20 @@
+{
+  "id": 15,
+  "title": "An enemy walks around a wall to the player",
+  "template": "3d",
+  "prepared": false,
+  "prompt": "Navigation: an enemy walks to the player around a wall. Contract: the enemy is 'enemy', the wall is 'wall', and the enemy reaches the player without crossing the wall.",
+  "time_limit_s": 1800,
+  "tool_call_limit": 40,
+  "accept": {
+    "commands": [
+      "{bin} test {game} bench_accept --max-time 600 --json"
+    ],
+    "why": "An evaluator scenario checks that the straight line from 'enemy' to the player crosses 'wall' (so the wall matters), then steps the game one frame at a time: the enemy must reach within 2 units of the player, its centre must never be inside the wall's bounds, and it must never move more than 0.3 units in one frame (no teleport through the wall)."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": true,
+    "reference": "reference/"
+  }
+}

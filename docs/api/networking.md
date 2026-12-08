@@ -68,8 +68,9 @@ crate:destroy()                                 -- gone on every client too
   scripts, tags). Meshes and textures made by code cannot be sent: `net.replicate` says so.
 - The transform (position to 1 mm, rotation, scale) always follows; `sync` lists other fields (`color`, script props
   ...). A field that does not exist is an error at `net.replicate`. Sync fields together must fit in 16,328 JSON bytes; send larger payloads separately.
-- `net.send_rate` (20 per second), `net.bandwidth` (64 KiB per second per client; what does not fit waits) and
-  `net.interpolation` (0.1 s: clients show objects that much in the past, smoothly, also when states are lost).
+- `net.send_rate` (20 per second), `net.bandwidth` (64 KiB per second per client; what does not fit waits),
+  `net.interpolation` (0.1 s: clients show objects that much in the past, smoothly, also when states are lost) and
+  `net.correction_speed` / `net.snap_distance` (how an owner's own body closes a gap with the host, below).
   The state budget carries over between sends (bounded burst); the dirty queue rotates between objects.
   Earlier baseline: 100 objects moving every frame took about 38 KiB/s per client; remeasure after scheduling changes.
 - The host decides: on clients replicated bodies are kinematic and what a client writes to a replicated transform is
@@ -78,10 +79,24 @@ crate:destroy()                                 -- gone on every client too
 - Closing or losing a client session destroys its replicated copies. A subsequent session recreates its own copies.
 - Message names that start with `spark:` belong to the engine.
 
-**Objects a player moves** (its character): `net.replicate(obj, { owner = peer })`. That client moves the object itself,
-without waiting for the host (no lag), and sends the moves; the host applies them and passes them to the others.
-`validate = function(peer, position, rotation) return ok end` lets the host refuse a move (too fast, through a wall):
-the owner then jumps back to where the host has it. `net.correct(obj)` sends that jump at any time (a teleport, a respawn).
+**Objects a player moves** (its character): `net.replicate(obj, { owner = peer })`. That client moves the object itself on
+the same frame as the key press, without waiting for the host (no lag), and sends the move 20 times a second together with
+a move number; the host applies it and passes it to the others. `validate = function(peer, position, rotation) return ok end`
+lets the host refuse a move (too fast, through a wall).
+
+The host stays authoritative and the owner is corrected without a visible snap:
+
+- Once per send the host acknowledges the newest move it applied, with the pose it has there, so the owner can measure how
+  far its own prediction was off.
+- A gap under `net.snap_distance` (4 m) is not a jump: the owner removes it over the next frames at `net.correction_speed`
+  metres per second (20 by default; 0 = at once), position only. A lagging or lossy link therefore makes the body drift
+  back, not jitter.
+- A refused move, or a gap bigger than `net.snap_distance`, puts the body at the host's pose at once and forgets the moves
+  the host never applied, so a refused move is never replayed. `net.correct(obj)` on the host does exactly that (a
+  teleport, a respawn).
+- `net.prediction(obj)` reports `sequence` (the last acknowledged move number), `pending` (moves not confirmed yet),
+  `error` (metres of the last measured disagreement) and `position` (the host's pose at that acknowledgement); nil for an
+  object this client does not own.
 `net.owner(obj)` is the owner (1 = the host). When the owner leaves, the host owns its objects.
 
 **RPCs:** `net.rpc(obj, "rpc_open", args...)` calls `rpc_open(self, peer, args...)` of the object's script on the other
@@ -156,8 +171,11 @@ net.send_rate: number
 net.bandwidth: number
 net.interpolation: number
 net.relevance: number?
+net.correction_speed: number
+net.snap_distance: number
 net.replicate(obj: Object, options: { sync: { string }?, owner: number?, validate: ((peer: number, position: vector, rotation: vector) -> boolean)?, always: boolean? }?)
 net.owner(obj: Object) -> number?
+net.prediction(obj: Object) -> { sequence: number, pending: number, error: number, position: vector }?
 net.correct(obj: Object)
 net.rpc(obj: Object, method: string, ...any)
 net.replicated(obj: Object) -> boolean
@@ -177,8 +195,11 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 - `bandwidth`: Replication: bytes per second per client (default 65536)
 - `interpolation`: Replication: seconds clients show objects in the past (0..1, default 0.1)
 - `relevance`: Replication: clients get no states of objects farther than this (metres) from their first owned object; nil = no limit
+- `correction_speed`: Replication: metres per second an owner removes its disagreement with the host (0 = all at once, default 20)
+- `snap_distance`: Replication: a disagreement bigger than this (metres) snaps to the host's pose instead of being smoothed (default 4)
 - `replicate`: Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step. owner: the player who moves it (default 1, the host); validate(peer, position, rotation) may refuse its moves; always: sent whatever the distance (net.relevance)
 - `owner`: The player who moves a replicated object (1 = the host); nil when not replicated
+- `prediction`: The player's own body: the last move the host acknowledged, how many moves are unconfirmed and how far the last one disagreed (metres); nil when this client does not own the object or nothing was acknowledged yet
 - `correct`: Host: the owner jumps to where the host has the object
 - `rpc`: Calls rpc_<name>(self, peer, ...) of the object's script on the other side (client -> host, host -> every client)
 - `replicated`: Whether the object is replicated (host: sent; client: received)

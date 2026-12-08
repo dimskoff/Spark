@@ -609,6 +609,9 @@ pub fn llms_txt(version: &str) -> String {
     for page in PAGES {
         let _ = writeln!(o, "- [{}](docs/api/{}.md): {}", page.title, page.id, page.summary);
     }
+    o.push_str("\n## For AI agents\n\n");
+    o.push_str("- [MCP server](docs/MCP.md) lists every `spark mcp` tool, its arguments and the build, check and diagnose loop.\n");
+    o.push_str("- [Pitfalls](docs/PITFALLS.md) names the mistakes agents make most in this engine and the fix for each.\n");
     o.push_str("\n## For tools\n\n");
     o.push_str("- [Luau definitions](docs/spark.d.luau) for luau-lsp and `spark check --types`.\n");
     o.push_str("- [API registry](docs/api.json) for programs that consume the API.\n");

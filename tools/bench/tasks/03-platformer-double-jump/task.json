@@ -1,0 +1,20 @@
+{
+  "id": 3,
+  "title": "Platformer: add a double jump",
+  "template": "platformer",
+  "prepared": false,
+  "prompt": "Platformer: add a double jump. Contract: the player may jump a second time in the air, and the second jump reaches clearly above the peak of a single jump.",
+  "time_limit_s": 1800,
+  "tool_call_limit": 40,
+  "accept": {
+    "commands": [
+      "{bin} test {game} bench_accept --max-time 600 --json"
+    ],
+    "why": "The evaluator measures the single-jump peak and the peak of a jump with a second jump in the same run and requires the second peak to be at least 40 px higher."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": true,
+    "reference": "reference/"
+  }
+}

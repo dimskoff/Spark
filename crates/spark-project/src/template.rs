@@ -174,6 +174,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("docs/SPARK_SHADERS.md", include_str!("../../../docs/SPARK_SHADERS.md")),
     ("docs/spark.d.luau", include_str!("../../../docs/spark.d.luau")),
     ("docs/API_REFERENCE.md", include_str!("../../../docs/API_REFERENCE.md")),
+    ("docs/MCP.md", include_str!("../../../docs/MCP.md")),
+    ("docs/PITFALLS.md", include_str!("../../../docs/PITFALLS.md")),
     ("docs/api/getting-started.md", include_str!("../../../docs/api/getting-started.md")),
     ("docs/api/game-structure.md", include_str!("../../../docs/api/game-structure.md")),
     ("docs/api/objects.md", include_str!("../../../docs/api/objects.md")),

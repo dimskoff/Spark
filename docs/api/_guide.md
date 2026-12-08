@@ -687,6 +687,9 @@ next to `Oak_bark_Basecolor.png` the loader uses `_Normal`, `_AO`, `_Roughness`,
 
 ## Particles
 
+An emitter is the object's `particles` component: it can be authored in a scene file, it is saved and reloaded with the
+scene, and a script reaches the saved one with `obj:particles()`.
+
 ```lua
 local smoke = fire:particles({ rate = 30, life = { 1, 2 }, speed = { 0.5, 1 }, size = { 0.2, 1 },
     color = { "#ffaa33ff", "#33333300" }, gravity = vec3(0, 1, 0), texture = "assets/puff.png" })
@@ -694,14 +697,48 @@ smoke.emitting = false
 spark:particles({ rate = 0, life = 0.4, speed = { 2, 6 }, spread = math.pi, blend = "additive", size = { 0.08, 0 } }):burst(40)
 ```
 
+```toml
+[[node]]
+id = "fire"
+name = "Campfire"
+
+[node.transform]
+position = [0, 0.2, 0]
+
+[node.particles]
+rate = 30.0
+life = [1.0, 2.0]
+speed = [0.5, 1.0]
+spread = 25.0                                    # degrees in the file, like a spot light angle
+color = { start = "#ffaa33", end = "#33333300" } # birth, death
+shape = { type = "sphere", radius = 0.2 }        # "point", or { type = "box", size = [1, 1, 1] }
+texture = "assets/puff.png"                      # a project path
+grid = { columns = 2, rows = 2 }                 # the cells play over the life
+seed = 7                                         # the same document makes the same particles
+```
+
 - `obj:particles(spec)` gives the object an emitter (one per object; the old one is replaced). Ranges are `{ a, b }` (exactly two) or
   one number: `life` (s), `speed` (m/s), `spin` (rad/s) are picked per particle; `size` and `color` go from birth to death.
-  `color = { 1, 0.5, 0 }` is one color; a fade is two colors, `{ "red", "#ff000000" }`.
-- `direction` (object space, up) and `spread` (half angle, radians), `shape` (a radius or a box size), `gravity`, `drag`,
-  `texture` + `grid = { columns, rows }` (cells play over the life), `blend` = `alpha` / `additive`, `["local"] = true` (move with the
-  object), `max` 1000 (20000 at most), `duration` (s)
-- `p.emitting`, `p.rate`, `p.count`, `p:burst(n)`, `p:remove()`. When the object is destroyed its particles finish.
-- Simulated on the CPU, the same in every run; not part of saved scenes (set them up in an object script).
+  `color = { 1, 0.5, 0 }` is one color; a fade is two colors, `{ "red", "#ff000000" }`. With no spec, `obj:particles()` returns
+  the emitter the object already has, including one that came from the scene file; an object without one is an error.
+- Fields and their defaults: `rate` 20 (particles per second), `life` 1 s, `speed` 1 m/s, `direction` vec3(0, 1, 0) in object
+  space, `spread` 0.4 (half angle; radians in Luau, degrees in a file, pi = everywhere), `shape` a radius (sphere) or a vector
+  (box size), `gravity` vec3(0, 0, 0) m/s2, `drag` 0 (share of the velocity lost per second), `size` 0.2 m, `color` white
+  fading to transparent, `spin` 0 (turns per second, random in the range), `blend` `alpha` / `additive`, `texture` (a path,
+  saved as a project path) with `grid` 1x1 (columns and rows, 1 to 64: the cells play over the life),
+  `["local"] = true` moves the particles with the object, `max` 1000 (clamped at 20000), `duration` (s; absent = until
+  stopped), `seed` 0. Defaults are left out of the file.
+- `color` and `grid` are two values either way: Luau takes `color = { from, to }` and `grid = { columns, rows }`, a scene file
+  takes the named fields `color = { start = ..., end = ... }` and `grid = { columns = ..., rows = ... }`.
+- The emitter is a component, so the scene keeps it: a saved `[node.particles]` starts its particles when the scene loads,
+  before any script runs. Its paths (`particles`, `particles.rate`, `particles.color`, `particles.texture`, `particles.seed`, ...)
+  are the fields above, so the editor inspector edits them, `spark schema` lists them, and an agent edits them with MCP
+  `scene_apply`: `{"op":"set","node":"fire","path":"particles.rate","value":60}`, or `add_component` / `remove_component` with
+  `"particles"`. Each edit is undoable, like any other command.
+- `seed` seeds the random numbers of that emitter: the same document makes the same particles in every run.
+- `p.emitting`, `p.rate` (writes the component field, so the scene keeps the rate), `p.count`, `p:burst(n)`, `p:remove()` (removes
+  the component). When the object is destroyed its particles finish.
+- Simulated on the CPU, the same in every run. A GPU simulation is not implemented.
 
 `draw.sprites(entries)` draws sprites in ascending `depth`, keeping input order for equal depths. Each entry supplies
 `texture`, `x`, `y`, optional `depth` (default zero) and optional `opts` accepted by `draw.sprite`. This can be used to
@@ -1204,8 +1241,10 @@ or `cross`. `pad` and `gap` keep their meaning, in virtual pixels. On a child, `
 weights, `basis` is a number of virtual pixels or `"*"` / `"2*"` shares, `min_size` / `max_size` are main-axis
 limits in virtual pixels, and `cross` is the cross-axis size in virtual pixels (omitted: fill the line). A child
 with no `basis` inherits its `size`: a number becomes the basis in pixels, `"*"` / `"2*"` becomes basis 0 with
-grow 1 / 2. A row or column with none of those keys keeps the old `ui.split` behavior exactly. `min` and `max` on
-a `slider` node still mean its value range; that is why the flex limits are called `min_size` / `max_size`.
+grow 1 / 2, and a child with neither a `size` nor a `grow` takes one share, the same as `"*"` under `ui.split` —
+so adding an `align` key to an existing row never collapses its unsized buttons. A row or column with none of those
+keys keeps the old `ui.split` behavior exactly. `min` and `max` on a `slider` node still mean its value range;
+that is why the flex limits are called `min_size` / `max_size`.
 
 ```lua
 ui.mount("menu", {
@@ -1573,6 +1612,14 @@ end
 
 `Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
 
+**Asset identity.** The engine keeps one 16-byte id (a GUID) per asset file in `spark.import_cache`, beside the registry;
+`spark assets --update` writes it with each asset's path and SHA-256. A `.scene` or `.prefab` may name an asset by its id —
+`guid:<32 hex>` — anywhere it may name a path, and a path is the alias that keeps working forever. Renaming or moving the
+file keeps the id: the engine finds the file again by its content hash, so a scene written against the old path or the id
+still loads. A path-based file migrates on load rather than being rewritten in a hurry: the id is recorded, and a re-save
+writes `guid:` where the cache knows the asset. Two references to one asset share one copy, and unloading an asset drops it
+(a later reference loads it again).
+
 **Loading in the background.** `Texture.load_async(path)` and `Model.load_async(path)` return a `Loading` handle with
 `ready`, `progress` (0..1), `failed`, `error`, `:cancel()` and `:get()`. The engine reads and decodes on up to four workers.
 It publishes at most one prepared model per frame. GPU uploads can still add time to that frame. The queue holds up to
@@ -1690,8 +1737,9 @@ crate:destroy()                                 -- gone on every client too
   scripts, tags). Meshes and textures made by code cannot be sent: `net.replicate` says so.
 - The transform (position to 1 mm, rotation, scale) always follows; `sync` lists other fields (`color`, script props
   ...). A field that does not exist is an error at `net.replicate`. Sync fields together must fit in 16,328 JSON bytes; send larger payloads separately.
-- `net.send_rate` (20 per second), `net.bandwidth` (64 KiB per second per client; what does not fit waits) and
-  `net.interpolation` (0.1 s: clients show objects that much in the past, smoothly, also when states are lost).
+- `net.send_rate` (20 per second), `net.bandwidth` (64 KiB per second per client; what does not fit waits),
+  `net.interpolation` (0.1 s: clients show objects that much in the past, smoothly, also when states are lost) and
+  `net.correction_speed` / `net.snap_distance` (how an owner's own body closes a gap with the host, below).
   The state budget carries over between sends (bounded burst); the dirty queue rotates between objects.
   Earlier baseline: 100 objects moving every frame took about 38 KiB/s per client; remeasure after scheduling changes.
 - The host decides: on clients replicated bodies are kinematic and what a client writes to a replicated transform is
@@ -1700,10 +1748,24 @@ crate:destroy()                                 -- gone on every client too
 - Closing or losing a client session destroys its replicated copies. A subsequent session recreates its own copies.
 - Message names that start with `spark:` belong to the engine.
 
-**Objects a player moves** (its character): `net.replicate(obj, { owner = peer })`. That client moves the object itself,
-without waiting for the host (no lag), and sends the moves; the host applies them and passes them to the others.
-`validate = function(peer, position, rotation) return ok end` lets the host refuse a move (too fast, through a wall):
-the owner then jumps back to where the host has it. `net.correct(obj)` sends that jump at any time (a teleport, a respawn).
+**Objects a player moves** (its character): `net.replicate(obj, { owner = peer })`. That client moves the object itself on
+the same frame as the key press, without waiting for the host (no lag), and sends the move 20 times a second together with
+a move number; the host applies it and passes it to the others. `validate = function(peer, position, rotation) return ok end`
+lets the host refuse a move (too fast, through a wall).
+
+The host stays authoritative and the owner is corrected without a visible snap:
+
+- Once per send the host acknowledges the newest move it applied, with the pose it has there, so the owner can measure how
+  far its own prediction was off.
+- A gap under `net.snap_distance` (4 m) is not a jump: the owner removes it over the next frames at `net.correction_speed`
+  metres per second (20 by default; 0 = at once), position only. A lagging or lossy link therefore makes the body drift
+  back, not jitter.
+- A refused move, or a gap bigger than `net.snap_distance`, puts the body at the host's pose at once and forgets the moves
+  the host never applied, so a refused move is never replayed. `net.correct(obj)` on the host does exactly that (a
+  teleport, a respawn).
+- `net.prediction(obj)` reports `sequence` (the last acknowledged move number), `pending` (moves not confirmed yet),
+  `error` (metres of the last measured disagreement) and `position` (the host's pose at that acknowledgement); nil for an
+  object this client does not own.
 `net.owner(obj)` is the owner (1 = the host). When the owner leaves, the host owns its objects.
 
 **RPCs:** `net.rpc(obj, "rpc_open", args...)` calls `rpc_open(self, peer, args...)` of the object's script on the other

@@ -208,7 +208,7 @@ object:is_playing(clip: string?) -> boolean
 object:animation() -> string?
 object:animation_time() -> number
 object:set_animation_speed(speed: number)
-object:particles(spec: ParticleSpec) -> Particles
+object:particles(spec: ParticleSpec?) -> Particles
 object:animate(spec: AnimSpec)
 object:set_param(name: string, value: number | boolean)
 object:trigger(name: string)
@@ -270,6 +270,7 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `attach_script`: object scripts (see "Object scripts"): `props` override the defaults the script declares
 - `on`: events and timers owned by the object
 - `play`: animation (glTF models)
+- `particles`: With a spec: gives the object an emitter, or replaces the one it has; the emitter is a component, so it is saved with the scene and `particles.rate` and the other paths edit it. Without a spec: the emitter the object already has, including a saved one (an error when it has none).
 - `animation_events`: Events are delivered to obj:on("animation_event", fn) after animation advances.
 - `add_body`: physics
 - `move`: Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior.

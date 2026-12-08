@@ -99,6 +99,9 @@ next to `Oak_bark_Basecolor.png` the loader uses `_Normal`, `_AO`, `_Roughness`,
 
 ## Particles
 
+An emitter is the object's `particles` component: it can be authored in a scene file, it is saved and reloaded with the
+scene, and a script reaches the saved one with `obj:particles()`.
+
 ```lua
 local smoke = fire:particles({ rate = 30, life = { 1, 2 }, speed = { 0.5, 1 }, size = { 0.2, 1 },
     color = { "#ffaa33ff", "#33333300" }, gravity = vec3(0, 1, 0), texture = "assets/puff.png" })
@@ -106,14 +109,48 @@ smoke.emitting = false
 spark:particles({ rate = 0, life = 0.4, speed = { 2, 6 }, spread = math.pi, blend = "additive", size = { 0.08, 0 } }):burst(40)
 ```
 
+```toml
+[[node]]
+id = "fire"
+name = "Campfire"
+
+[node.transform]
+position = [0, 0.2, 0]
+
+[node.particles]
+rate = 30.0
+life = [1.0, 2.0]
+speed = [0.5, 1.0]
+spread = 25.0                                    # degrees in the file, like a spot light angle
+color = { start = "#ffaa33", end = "#33333300" } # birth, death
+shape = { type = "sphere", radius = 0.2 }        # "point", or { type = "box", size = [1, 1, 1] }
+texture = "assets/puff.png"                      # a project path
+grid = { columns = 2, rows = 2 }                 # the cells play over the life
+seed = 7                                         # the same document makes the same particles
+```
+
 - `obj:particles(spec)` gives the object an emitter (one per object; the old one is replaced). Ranges are `{ a, b }` (exactly two) or
   one number: `life` (s), `speed` (m/s), `spin` (rad/s) are picked per particle; `size` and `color` go from birth to death.
-  `color = { 1, 0.5, 0 }` is one color; a fade is two colors, `{ "red", "#ff000000" }`.
-- `direction` (object space, up) and `spread` (half angle, radians), `shape` (a radius or a box size), `gravity`, `drag`,
-  `texture` + `grid = { columns, rows }` (cells play over the life), `blend` = `alpha` / `additive`, `["local"] = true` (move with the
-  object), `max` 1000 (20000 at most), `duration` (s)
-- `p.emitting`, `p.rate`, `p.count`, `p:burst(n)`, `p:remove()`. When the object is destroyed its particles finish.
-- Simulated on the CPU, the same in every run; not part of saved scenes (set them up in an object script).
+  `color = { 1, 0.5, 0 }` is one color; a fade is two colors, `{ "red", "#ff000000" }`. With no spec, `obj:particles()` returns
+  the emitter the object already has, including one that came from the scene file; an object without one is an error.
+- Fields and their defaults: `rate` 20 (particles per second), `life` 1 s, `speed` 1 m/s, `direction` vec3(0, 1, 0) in object
+  space, `spread` 0.4 (half angle; radians in Luau, degrees in a file, pi = everywhere), `shape` a radius (sphere) or a vector
+  (box size), `gravity` vec3(0, 0, 0) m/s2, `drag` 0 (share of the velocity lost per second), `size` 0.2 m, `color` white
+  fading to transparent, `spin` 0 (turns per second, random in the range), `blend` `alpha` / `additive`, `texture` (a path,
+  saved as a project path) with `grid` 1x1 (columns and rows, 1 to 64: the cells play over the life),
+  `["local"] = true` moves the particles with the object, `max` 1000 (clamped at 20000), `duration` (s; absent = until
+  stopped), `seed` 0. Defaults are left out of the file.
+- `color` and `grid` are two values either way: Luau takes `color = { from, to }` and `grid = { columns, rows }`, a scene file
+  takes the named fields `color = { start = ..., end = ... }` and `grid = { columns = ..., rows = ... }`.
+- The emitter is a component, so the scene keeps it: a saved `[node.particles]` starts its particles when the scene loads,
+  before any script runs. Its paths (`particles`, `particles.rate`, `particles.color`, `particles.texture`, `particles.seed`, ...)
+  are the fields above, so the editor inspector edits them, `spark schema` lists them, and an agent edits them with MCP
+  `scene_apply`: `{"op":"set","node":"fire","path":"particles.rate","value":60}`, or `add_component` / `remove_component` with
+  `"particles"`. Each edit is undoable, like any other command.
+- `seed` seeds the random numbers of that emitter: the same document makes the same particles in every run.
+- `p.emitting`, `p.rate` (writes the component field, so the scene keeps the rate), `p.count`, `p:burst(n)`, `p:remove()` (removes
+  the component). When the object is destroyed its particles finish.
+- Simulated on the CPU, the same in every run. A GPU simulation is not implemented.
 
 `draw.sprites(entries)` draws sprites in ascending `depth`, keeping input order for equal depths. Each entry supplies
 `texture`, `x`, `y`, optional `depth` (default zero) and optional `opts` accepted by `draw.sprite`. This can be used to
@@ -192,6 +229,11 @@ particles:burst(count: number)
 particles:remove() -> boolean
 ```
 
+- `emitting`: Paused or running; the saved emitter starts running.
+- `rate`: Writes the `particles.rate` field of the component, so the scene keeps the new rate.
+- `count`: Particles alive right now.
+- `remove`: Removes the component (and its particles); false when the object has none.
+
 ### `Tween` (class)
 
 ```luau
@@ -268,26 +310,27 @@ type TimelineCue = { at: number?, action: (() -> ())?, target: any?, to: { [stri
 ### `ParticleSpec` (type)
 
 ```luau
-type ParticleSpec = { rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: ("alpha" | "additive")?, texture: (Texture | string)?, grid: { number }?, ["local"]: boolean?, max: number?, duration: number?, }
+type ParticleSpec = { rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: ("alpha" | "additive")?, texture: (Texture | string)?, grid: { number }?, ["local"]: boolean?, max: number?, duration: number?, seed: number?, }
 ```
 
 - `rate`: `number?` - Particles per second. Default 20.
 - `life`: `(number | { number })?` - Seconds a particle lives: one number or `{ min, max }`. Default 1.
 - `speed`: `(number | { number })?` - Speed along `direction` (m/s): one number or `{ min, max }`. Unit: m/s. Default 1.
 - `direction`: `vector?` - Object space. Default vec3(0, 1, 0).
-- `spread`: `number?` - Half angle of the cone around `direction`, radians (pi = everywhere). Default 0.4.
-- `shape`: `(number | vector)?` - Emit shape: a radius (sphere) or a box size. Default a point.
+- `spread`: `number?` - Half angle of the cone around `direction` (pi = everywhere): degrees in a scene file, radians here. Default 0.4.
+- `shape`: `(number | vector)?` - Emit shape: a radius (sphere) or a box size, as a vector. Default a point.
 - `gravity`: `vector?` - Added to the velocity every second (m/s2). Default vec3(0, 0, 0).
 - `drag`: `number?` - Share of the velocity lost per second. Default 0.
 - `size`: `(number | { number })?` - Size at birth and at death (m): one number or `{ min, max }`. Default 0.2.
-- `color`: `any?` - Color at birth and at death. Default white, fading to transparent.
+- `color`: `any?` - Color at birth and at death, `{ from, to }`: exactly two colors (a scene file writes `{ start = ..., end = ... }`); one color fades to transparent. Default white, fading to transparent.
 - `spin`: `(number | { number })?` - Turns per second at random in this range (radians). Default 0.
 - `blend`: `("alpha" | "additive")?` - Blending with the background. Default "alpha".
-- `texture`: `(Texture | string)?` - Texture or image path. Default none.
-- `grid`: `{ number }?` - Columns and rows of the texture: the cells play over the life of a particle. Default { 1, 1 }.
+- `texture`: `(Texture | string)?` - Texture or image path; a scene file saves the project path. Default none.
+- `grid`: `{ number }?` - Columns and rows of the texture, `{ columns, rows }` (1 to 64; a scene file writes `{ columns = ..., rows = ... }`): the cells play over the life of a particle. Default { 1, 1 }.
 - `["local"]`: `boolean?` - Particles move with the object. Default false.
-- `max`: `number?` - Most particles alive. Default 1000.
+- `max`: `number?` - Most particles alive (clamped at 20000). Default 1000.
 - `duration`: `number?` - Seconds the emitter works; absent = until stopped. Default until stopped.
+- `seed`: `number?` - Seed of the random numbers: the same seed makes the same particles every run. Default 0.
 
 ### `AnimStates` (type)
 

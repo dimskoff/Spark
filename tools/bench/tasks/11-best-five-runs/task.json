@@ -1,0 +1,20 @@
+{
+  "id": 11,
+  "title": "Best five runs kept in save.get('best')",
+  "template": "2d",
+  "prepared": false,
+  "prompt": "Save/load: a score table of the best 5 runs. Contract: the table is save.get('best') and holds at most 5 entries, highest score first, after more than 5 runs.",
+  "time_limit_s": 1800,
+  "tool_call_limit": 40,
+  "accept": {
+    "commands": [
+      "{bin} test {game} bench_accept --max-time 600 --json"
+    ],
+    "why": "An evaluator scenario plays seven runs (different amounts of play, ended with space / e / enter), asserts save.get('best') is empty before the first run, never grows past five entries, and holds exactly five scores highest first after the seventh."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": true,
+    "reference": "reference/"
+  }
+}

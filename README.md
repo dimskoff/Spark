@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AcelateOrg/Spark/actions/workflows/ci.yml"><img src="https://github.com/AcelateOrg/Spark/actions/workflows/ci.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/AcelateOrg/Spark/actions/workflows/ci.yml"><img src="https://github.com/AcelateOrg/Spark/actions/workflows/ci.yml/badge.svg" alt="Hosted CI (billing-blocked)"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-blue" alt="License: MPL-2.0"></a>
 </p>
 
@@ -20,7 +20,8 @@
 </p>
 
 ---
-> Warning: SPARK is in active development. There are a lot of bugs that can break your game! We provide the engine "as-is".
+> Spark 1.0.0 is a desktop preview: Windows 10/11 x64 is the supported target and the engine ships "as-is". Linux and
+> macOS have no verified build yet - see [Platforms](#platforms) and [Status](#status).
 
 ## Why
 
@@ -66,25 +67,29 @@ Spark does not try to compete with Unity, Unreal or Godot. It has a different jo
 | **Events** | events with priorities, one-shot listeners, per-object events, deferred events, collision events |
 | **Physics** | rapier3d: dynamic / kinematic / static bodies, collision layers, joints, character controller, raycasts, overlap and sweep queries, collision events, picking against rendered meshes, navigation (walkable grid, paths, agents) |
 | **Ship** | `spark build` packs the game into **one executable** (+ zip). Save files, fullscreen, window icon, splash |
-| **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --template 3d\|2d\|empty\|scene\|platformer\|topdown\|puzzle\|fps\|multiplayer\|app`, `spark screenshot / inspect / golden / bench / assets`, `spark mcp` (tools for AI agents), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
+| **Tools** | `spark check` (headless error report, `--json`), `spark test` (scenario tests with snapshots), `spark new --template 3d\|2d\|empty\|scene\|platformer\|topdown\|puzzle\|fps\|multiplayer\|app`, `spark screenshot / inspect / diagnose / map / logs / profile / bench / golden / diff / state-diff / replay / assets / import / schema`, `spark mcp` (tools for AI agents), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
 
 ## Install
 
-Download the archive for your system and its matching `.sha256` file from the same
-[GitHub release](https://github.com/AcelateOrg/Spark/releases). On Windows, check the ZIP with:
+Spark 1.0.0 has no published archive yet. The desktop gate builds one archive per platform and writes it, with its
+`.sha256`, into `target/release-gate/` ([docs/dev/RELEASING.md](docs/dev/RELEASING.md)); hosted CI is billing-blocked, so
+the release workflow cannot run and nothing is uploaded. The newest GitHub release still carries the 0.1.0 Windows
+archive and has no checksum. Use one of these instead: build from source ([Build from source](#build-from-source)), or
+take `spark-windows-x64.zip` from a desktop-gate run on your own machine and check it with:
 
 ```powershell
 Get-FileHash .\spark-windows-x64.zip -Algorithm SHA256
 ```
 
 Compare the result with the first field in `spark-windows-x64.zip.sha256`. If the checksum is missing or does not
-match, do not install the archive. On Linux use `sha256sum <archive>`; on macOS use `shasum -a 256 <archive>`.
+match, do not install the archive. The same check is `sha256sum <archive>` on Linux and `shasum -a 256 <archive>` on
+macOS. Linux and macOS have no verified archive yet; build from source for them ([Platforms](#platforms)).
 
-Extract the archive into a folder such as `%LOCALAPPDATA%\Spark\bin` on Windows or `~/.local/bin` on Linux and
-macOS. Keep `spark` and `spark-editor` (both `.exe` on Windows) together, and add the folder to your user `PATH`.
+Extract the archive into a folder such as `%LOCALAPPDATA%\Spark\bin` (on Windows) or `~/.local/bin` once you have
+built it on Linux or macOS, and add it to your user `PATH`. Keep `spark` and `spark-editor` (both `.exe` on Windows) together in that folder.
 
 `spark update` is disabled in the preview. To update, verify and unpack the new archive into a separate folder
-before switching your `PATH`, so the previous version stays available. The published checksum detects corruption,
+before switching your `PATH`, so the previous version stays available. The archive's `.sha256` detects corruption,
 not a compromised release. The binaries are not code-signed, and your OS may warn about an unknown publisher.
 
 Open a new terminal, then:
@@ -92,27 +97,37 @@ Open a new terminal, then:
 ```
 spark new mygame          # a working game in the recommended layout (--template 3d|2d|empty)
 spark mygame              # run it; edit any file and it reloads
-spark check mygame        # find script errors without a window (CI / AI agents; --json)
+spark check mygame        # find script errors without a window (scripts / AI agents; --json)
 spark test mygame         # scenario tests in tests/*.luau, headless
 spark build mygame        # dist/mygame(.exe) - one file with everything inside
 spark editor              # open Spark Editor
 ```
 
-See [Spark Editor](#spark-editor) for the editing workflow.
+`spark --version` prints the exact engine version (`spark 1.0.0` for this preview). See
+[Spark Editor](#spark-editor) for the editing workflow.
 
 ### Platforms
 
-| OS | Prebuilt release | Graphics | Notes |
+| OS | Status | Graphics | Notes |
 |---|---|---|---|
-| Windows 10/11 x64 | `spark-windows-x64.zip` | DirectX 12 / Vulkan | player builds hide the console window |
-| Linux x64 (X11 and Wayland) | `spark-linux-x64.tar.gz` | Vulkan (OpenGL fallback) | needs ALSA and libudev at runtime (present on desktop distros) |
-| macOS 11+ Apple Silicon | `spark-macos-arm64.tar.gz` | Metal | `spark build --app` also makes a `.app` bundle |
-| others (Linux arm64, Intel Mac, ...) | - | | build from source |
+| Windows 10/11 x64 | supported desktop target; no desktop-gate run for this commit is recorded in the repository (see [Status](#status)) | DirectX 12 / Vulkan | player builds hide the console window |
+| Linux x64 (X11 and Wayland) | not verified, not shipped | Vulkan (OpenGL fallback) | build from source; needs ALSA and libudev at runtime (present on desktop distros) |
+| macOS 11+ Apple Silicon | not verified, not shipped | Metal | build from source; `spark build --app` also makes a `.app` bundle |
+| others (Linux arm64, Intel Mac, ...) | not shipped | | build from source |
 
 `spark build` makes the executable for the OS it runs on: `Name.exe` + `Name.zip` on Windows, `Name` (executable bit set)
 + `Name.tar.gz` on Linux, `Name` + `Name.zip` (optionally `Name.app`) on macOS. To ship to all three, run it on each
-system (or in CI). CI runs the desktop gate on every push, and the release workflow publishes only artifacts that
-passed it; Linux and macOS acceptance is tracked separately in [docs/dev/STATUS.md](docs/dev/STATUS.md).
+system.
+
+The desktop gate builds and verifies one archive per platform ([tools/release-matrix.toml](tools/release-matrix.toml)),
+and [the CI workflow](.github/workflows/ci.yml) is set up to run it on Windows, Linux and macOS on every push. Hosted CI
+is billing-blocked: the GitHub account behind the repository is locked, so Actions refuses to start a runner and those
+jobs never report. There is no automatic cross-platform guarantee on push. A gate report stays in `target/` and is not
+part of the repository, so no platform carries a recorded pass for this commit: Windows stays the supported target, and
+Linux and macOS stay "not verified" until their own gate runs there. The open platform item is
+XPLAT-01 in [docs/dev/AUDIT.md](docs/dev/AUDIT.md); the external blocker is in
+[docs/dev/PLAN_1_0.md](docs/dev/PLAN_1_0.md), and what the gate proved is in
+[docs/dev/STATUS.md](docs/dev/STATUS.md).
 
 ### Build from source
 
@@ -183,7 +198,9 @@ cargo run -p hello                        # the same idea in pure Rust
 
 1. `spark new mygame` and open the folder in your agent.
 2. Describe the game. The agent starts with `AGENTS.md` and the short guide in the game folder, then looks up the API it needs.
-   See the [documentation index](docs/README.md). Tools over MCP: `spark mcp`.
+   See the [documentation index](docs/README.md). Over MCP, `spark mcp` serves every tool the loop needs: [docs/MCP.md](docs/MCP.md)
+   catalogues all of them with their arguments and a working call. The mistakes that cost an agent the most time, each with
+   the command that reveals it, are in [docs/PITFALLS.md](docs/PITFALLS.md).
 3. It checks itself with `spark check . --json` (errors as `file:line`),
    `spark test .` (scenario tests: reproduce a bug first, then fix it) and
    `spark . --headless --frames 120 --screenshot shot.png` (looks at the picture).
@@ -195,34 +212,80 @@ After updating the engine, `spark docs mygame` refreshes the API reference insid
 
 ## Command line
 
+`spark --help` prints this overview with every flag. Run, author, ship:
+
 ```
-spark path/to/game [flags]           run a game (folder with main.luau)
-spark editor [path/to/game]          open Spark Editor (a separate program, see above)
-spark new path/to/game [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   new game: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
-spark docs path/to/game              refresh docs/ (API reference, spark.d.luau) and AGENTS.md
-spark check path/to/game [--frames N] [--json] [--types]   headless error check, no GPU; exit code 1 on errors
-spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   scenario tests (tests/*.luau)
-spark api search <word> | show <name> | list      look the API up
-spark screenshot | inspect | golden | bench path/to/game   a picture, the scene, a comparison, frame times (all headless)
-spark diagnose path/to/game           why objects are invisible, still or broken (SPK- codes, exit 1 on errors)
-spark diff a.png b.png               compare two images
-spark migrate <path>...              bring .scene / .prefab files to the current format
-spark doctor [path/to/game]          check this machine and the game's docs
-spark mcp                            Model Context Protocol server on stdio
-spark licenses                       third-party notices
-spark build path/to/game [--out DIR] [--loose] [--no-zip] [--app]
-spark update [VERSION]               disabled in the preview; install the release manually
+spark path/to/game [flags]              run a game (folder with main.luau, or the .luau file)
+spark editor [path/to/game]             open Spark Editor (the game, or the welcome screen)
+spark new path/to/game                  new game with the recommended layout: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
+      [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   template (default 3d)
+spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
+spark serve path/to/game [--port N] [--public]   run the game as a dedicated server (no window or GPU)
+spark build path/to/game [--out DIR] [--loose] [--no-zip] [--json]   one executable with everything inside (+ .zip / .tar.gz)
+      [--app] [--skip-check] [--allow-broken] [--check-frames N]     macOS .app; package unvalidated; package with errors; validate N frames
+```
+
+Check and measure:
+
+```
+spark check path/to/game [--frames N] [--seed N] [--json] [--replay FILE] [--types]   script errors, no window or GPU
+spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   scenario tests (tests/*.luau), snapshots in tests/snapshots/
+spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]   why objects are invisible, still or broken (SPK- codes)
+spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
+spark bench path/to/game [--frames N] [--size WxH] [--json]   frame times over many frames, p50 / p95 / max
+spark golden path/to/game [--update] [--tolerance T] [--json]   compare a render with tests/golden.png
+spark diff a.png b.png [--tolerance T] [--out diff.png] [--json]   compare two images
+```
+
+Look at a run:
+
+```
+spark screenshot path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json] [--replay FILE]   render a PNG headless
+spark inspect path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--screenshot FILE] [--json] [--replay FILE]   dump the scene after N frames
+spark map path/to/game [--frames N] [--json]   the scene for an agent: objects grouped by role, scripts, prefabs
+spark logs path/to/game [--tail N] [--json]   what the last run wrote: error.log and other *.log files, newest first
+spark state-diff a.json b.json [--json]   what changed between two "spark inspect --json" reports (exit 1 when they differ)
+spark replay record path/to/game --out FILE [--frames N] [--seed N] [--size WxH] [--input FILE] [--screenshot FILE] [--fixed-dt S] [--json]
+spark replay verify FILE [--game DIR] [--json]   replay it and compare the state and image hashes (exit 0 reproduced, 1 different, 2 not a replay file)
+```
+
+Look things up, keep files current:
+
+```
+spark api search <words> | show <name> | list [--json]   look the Luau API up
+spark schema [--json]                   the machine-readable contract: components (type, unit, default), events, globals
+spark doctor [path/to/game] [--json]    check this machine (GPU, editor, luau-lsp) and the game's docs
+spark migrate <path>... [--check] [--json]   bring .scene / .prefab files (or a folder of them) to the current format
+spark assets [path/to/game] [--update] [--check] [--json]   asset ids, SHA-256, who uses what, broken references
+spark import [path/to/game] [--bc3] [--lod] [--force | --check] [--json]   offline texture and glTF preparation
+```
+
+Packages, agents, licenses:
+
+```
+spark add <name> --path DIR | --git URL   add a package (shared Luau code) to packages/; require("@pkg/<name>")
+spark remove <name>                       remove a package
+spark install [--locked | --recover]      vendor the packages of game.toml, or recover without refreshing any source
+spark packages [--json]                   list the packages and whether they match spark.lock
+spark mcp                                 Model Context Protocol server on stdio (for AI agents)
+spark licenses                            print the third-party license notices
+spark update [version]                    self-update is disabled in this preview; install releases manually
 spark --version
 ```
 
+`spark <command> --help` prints one command's usage (`new`, `docs`, `api`, `migrate`, `update`).
+
 `spark = "1.0"` in a game's `game.toml` records the engine version it was made for; a different major version,
-or an engine older than the game asks for, prints a warning with what to do.
+or an engine older than the game asks for, prints a warning with what to do (`spark check` lists it under `notes`,
+and `spark doctor` reports it too).
 
 Flags for every game: `--headless`, `--frames N`, `--screenshot PATH`, `--screenshot-every N`, `--dump-scene`,
-`--dump-scene-json PATH`, `--input FILE`, `--timeout S`, `--size WxH`, `--fixed-dt S`, `--max-fps N`, `--mute`, `--seed N`,
-`--no-vsync`, `--splash` / `--no-splash`, `--fullscreen`, `--windowed`, `--devtools ADDR` (set by Spark Editor),
-`--help`.
-In a window: F1 = debug overlay, F12 = screenshot, F11 / Alt+Enter = fullscreen. Environment: `RUST_LOG=debug`, `WGPU_BACKEND=dx12|vulkan|metal|gl`.
+`--dump-scene-json PATH`, `--input FILE`, `--bench` (frame times as JSON at exit), `--timeout S`, `--size WxH`,
+`--fixed-dt S`, `--max-fps N`, `--mute`, `--seed N`, `--no-vsync`, `--splash` / `--no-splash`, `--fullscreen`,
+`--windowed`, `--serve` (dedicated server: no window, GPU or sound; with `--port N`, `--public`),
+`--devtools ADDR` (set by Spark Editor), `--licenses`, `--help`.
+In a window: F1 = debug overlay, F12 = screenshot, F11 / Alt+Enter = fullscreen. Environment: `RUST_LOG=debug`, `WGPU_BACKEND=dx12|vulkan|gl`.
+Exit codes: 0 = clean end (quit, window close, `--frames`), 1 = error or `--timeout`, 2 = bad flags, 124 = a stuck frame killed by the watchdog.
 
 ## Architecture
 
@@ -250,8 +313,16 @@ Conventions: Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, radian
 
 ## Status
 
-Early version (0.1). Windows 10/11 x64 is the desktop preview target. Linux (X11 / Wayland) and macOS are
-verification targets awaiting desktop acceptance (see [docs/dev/STATUS.md](docs/dev/STATUS.md)). The API can still change between versions - `spark docs` keeps a game's docs in sync, [CHANGELOG.md](CHANGELOG.md) lists what changed and `spark check` warns about a version mismatch.
+The engine reports **1.0.0** (`spark --version`). 1.0 is the first stable line: within 1.x the Luau API stays
+backward compatible and a breaking change bumps the major version ([CHANGELOG.md](CHANGELOG.md)). `spark docs` keeps a
+game's API reference and `AGENTS.md` in sync with the engine, and `spark check` reports a `game.toml` version mismatch
+under `notes` (`spark doctor` reports it too).
+
+Maturity: a desktop preview on Windows 10/11 x64, the only supported release target. The desktop gate builds and checks
+one archive per platform, but its report stays in `target/`, so no release carries a gate pass recorded for the commit it
+names. Linux (X11 / Wayland) and macOS are not verified and have no shipped archive - see [Platforms](#platforms) and
+[docs/dev/STATUS.md](docs/dev/STATUS.md). Open risks, including the platform item XPLAT-01, are tracked in
+[docs/dev/AUDIT.md](docs/dev/AUDIT.md).
 
 ## License
 
