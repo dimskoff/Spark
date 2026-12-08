@@ -4110,12 +4110,12 @@
             },
             {
               "name": "markers",
-              "ty": "{ { time: number, name: string } }",
+              "ty": "{ { time: number, name: string, payload: ({ [string]: number | string | boolean | vector })? } }",
               "optional": false
             }
           ],
           "ret": "()",
-          "doc": "Events are delivered to obj:on(\"animation_event\", fn) after animation advances."
+          "doc": "Events are delivered to obj:on(\"animation_event\", fn) after animation advances, as\nfn(name: string, clip: string, time: number, payload: { [string]: number | string | boolean | vector }).\nA marker may carry values in its payload: the listener gets them by name, and an empty table when the\nmarker carries none."
         },
         {
           "name": "add_body",
@@ -12026,6 +12026,64 @@
             "luau_type": "number",
             "doc": "Seed of the random numbers: the same seed makes the same particles in every run.",
             "default": 0,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "animator",
+        "doc": "The animation of one object (the `animator` component): its state machine, its blend spaces and its event markers.\n[`crate::animation`] plays it; a scene file (or the inspector, or a command) can change every part of it.",
+        "required": false,
+        "lua_scope": "none",
+        "fields": [
+          {
+            "name": "initial",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "State it starts in (empty = no state yet, so nothing plays).",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "states",
+            "kind": "list",
+            "luau_type": "{ MachineState }",
+            "doc": "The states, in the order the editor and the file keep them.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "transitions",
+            "kind": "list",
+            "luau_type": "{ MachineTransition }",
+            "doc": "The transitions between them.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "triggers",
+            "kind": "list",
+            "luau_type": "{ string }",
+            "doc": "Parameters that fall back to 0 when a transition fires (a trigger of the machine).",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "events",
+            "kind": "list",
+            "luau_type": "{ AnimMarker }",
+            "doc": "Event markers, per clip.",
+            "default": [],
             "read_only": false,
             "hidden": false,
             "transient": false

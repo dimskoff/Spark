@@ -34,6 +34,21 @@ read the entries below for your old version and the new one, fix the code, then 
   milliseconds) and `-- loss: 0.05` (share of unreliable packets lost). The in-process network runs on a virtual clock
   stepped once per frame, so 100 ms is exactly 6 frames at 60 Hz and the same run delivers on the same frame every
   time instead of depending on wall-clock time.
+
+### Rendering
+
+- `spark import` bakes block-compressed texture caches by role: a normal map (a file name ending in one of the words
+  `normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`) imports as BC5, which keeps only x and y and lets the surface shader rebuild z,
+  and colour as BC3, or BC7 with `--bc7`. `--no-bc5` leaves normal maps uncompressed and `--bc5` compresses them on
+  their own. The cache records its codec (`spark import` prints `imported (bc5)`), a second run reports `current`, and a
+  device without BC texture support, or an image whose size is not a multiple of 4, loads the uncompressed chain.
+- The frame's passes are data: `crates/spark-render/src/pass_graph.rs` declares the sun shadow, light shadow, scene
+  color, depth resolve, occlusion record, 2D scene layer and every post stage in the order they run, with the images
+  each reads and writes and their live ranges, so a pass is added, reordered or disabled without editing the scene,
+  lighting and post files. The renderer executes that declaration (a debug build checks the executed order against
+  it), and `SPARK_PASS_TIMINGS=1` adds the order and GPU time of every pass to `FrameStats` and to
+  `spark inspect --json`.
+
 ## 1.0.0 - 2026-12-07
 
 ### Version

@@ -206,6 +206,26 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "fbx",
+        title: "FBX models",
+        summary: "Loading Autodesk FBX 7.x: nodes, meshes, skins, animation stacks and PBR sets found by name.",
+        sections: &[section(
+            "FBX models",
+            "FBX 7.x binary and ASCII: hierarchy, meshes, skins, animation stacks, PBR sets discovered by file name, and what is ignored.",
+        )],
+        items: &[],
+    },
+    Page {
+        id: "animation-machine",
+        title: "Animation machines in a scene",
+        summary: "A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.",
+        sections: &[section(
+            "Animation machines in a scene (animator)",
+            "A node's `animator` component: states, transitions, blend spaces, events with payloads, and the error a bad machine reports.",
+        )],
+        items: &[],
+    },
+    Page {
         id: "physics-3d",
         title: "3D physics and navigation",
         summary: "Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.",

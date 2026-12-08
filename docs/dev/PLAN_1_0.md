@@ -156,7 +156,7 @@ its alias.
 
 | ID | Workstream | Task | State | Depends on | Owner |
 |---|---|---|---|---|---|
-| R1 | RND-TELEMETRY | `spark report --json` and MCP `spark_report` over profile, render stats and physics | ready | W3-PROFILE (Q23 done), W4-BATCH (Q19 done) | eng-ai-mcp |
+| R1 | RND-TELEMETRY | `spark report --json` and MCP `spark_report` over profile, render stats and physics | done | W3-PROFILE (Q23 done), W4-BATCH (Q19 done) | eng-ai-mcp |
 | R2 | RND-SEMANTIC | `spark diagnose --why` over physics, animation, render and script state | blocked | R1, W2-DIAG (Q3 done), W3-CLOCK (Q13) | eng-ai-mcp |
 | R3 | W4-LIGHT | Clustered lighting: the gate rises to three storage buffers, the cluster block goes to group 0 binding 10 | blocked | W4-PASS (Q32), ADR 0012 accepted | eng-render |
 | R4 | RND-AUTOFIX | `spark assets --validate --json`; the packer refuses an invalid asset with a code and a repair | blocked | W3-ASSETS, ADR 0013 | editor-lead |

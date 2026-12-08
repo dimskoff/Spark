@@ -21,19 +21,34 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   same particles in every run. `obj:particles()` returns the emitter the object already has, the editor inspector and
   MCP `scene_apply` edit its `particles.*` paths, and the runtime starts a saved emitter before any script runs.
   Simulated on the CPU; a GPU simulation is not implemented.
+- **Animation machines.** A state machine is the object's `animator` component: authored in a scene file as
+  `[node.animator]` with `initial`, `states` (a clip, or a `blend_space` with one or two axes and its samples),
+  `transitions` (`when` conditions, `after`, `fade`), `triggers` and `events` (markers with a payload), saved and
+  reloaded with the scene, edited by the inspector and the `animator.*` command paths, and undone exactly. A saved
+  machine starts before any script runs, `obj:animate()` still starts one from Luau, and a marker reaches the
+  `animation_event` callback with its payload. Layered animation is code-only; the editor has no machine preview yet.
 - **Rendering.** Instanced storage draws (5000 objects of one mesh = 1 draw call, measured p50 3.65 ms at
   1080p), up to 256 point/spot lights in a storage buffer with an honest `lights_dropped` counter, GPU skinning
   with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Cascaded sun shadows,
-  PBR/IBL and the full 11-effect post chain ship. Frustum culling, LOD selection and Hi-Z occlusion culling ship: the
-  previous frame's depth, reduced to a tile pyramid, hides an opaque object whose every covered tile is behind a nearer
-  surface. `spark inspect --json` and `spark bench --json` report what the color pass drew (`instances`) and what
-  occlusion removed (`occluded`).
+  PBR/IBL and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
+  (`crates/spark-render/src/pass_graph.rs`) declares each pass and the images it reads and writes, so adding,
+  reordering or disabling one is a data change, and the executed order is checked against the declaration. Per-pass
+  GPU timings are opt-in (`SPARK_PASS_TIMINGS=1`) and then listed as `passes` with the render numbers. Frustum
+  culling, LOD selection and Hi-Z occlusion culling ship: the previous frame's depth, reduced to a tile pyramid, hides
+  an opaque object whose every covered tile is behind a nearer surface. The readback never waits for the GPU: a frame
+  whose depth map has not landed yet culls nothing, exactly like the first frame, instead of paying for the GPU's latency.
+  `spark inspect --json` and `spark bench --json`
+  report what the color pass drew (`instances`) and what occlusion removed (`occluded`). `spark import` bakes block-compressed
+  mip chains: BC5 for normal maps (two channels, z rebuilt in the shader, half the bytes of a four-channel codec) and BC3 or,
+  with `--bc7`, BC7 for colour; the cache records the codec and a device without BC support loads the uncompressed chain.
 - **Agent workflow.** Templates ship version-matched docs, now split into 17 routed pages under `docs/api/`
   with `llms.txt` pointing at the right one. The CLI and MCP expose API lookup, checks, scenarios, inspection,
   screenshots, diagnosis, game export, and the newer `spark logs`, `spark schema` (the machine-readable component,
   event and global contract), `spark state-diff` (what changed between two runs), `spark map` (the scene grouped by
-  role, one bounded JSON an agent plans against) and `spark profile` (per-system CPU frame time). `spark check`
-  says why a run stopped, and MCP serializes writers per game folder. `spark diagnose` explains why an object is
+  role, one bounded JSON an agent plans against), `spark profile` (per-system CPU frame time) and `spark report` (one
+  headless run as one JSON: the CPU phases, the frame times, the render and physics counters, the resources, the scene
+  and the run identity, so one invocation answers what used to take profile, bench and inspect). `spark check` says why a
+  run stopped, and MCP serializes writers per game folder. `spark diagnose` explains why an object is
   invisible, still or detached with stable `SPK-` codes and a fix. Static typing requires
   luau-lsp when requested, reports the analyzer that ran and ships pinned definitions. The generated spawn, body,
   collider and light spec tables are checked against the script parsers, so every documented key must reach a typed

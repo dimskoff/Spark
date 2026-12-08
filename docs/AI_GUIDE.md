@@ -28,6 +28,9 @@ spark screenshot . --frames 120 --out shot.png
   UI state. An object's `in_view` flag describes camera bounds. Check the image for occlusion.
   To look at exactly the state that was inspected, add `--screenshot shot.png` to `inspect`; it saves the picture of
   the same seed, input and frame. `--seed N` makes a run with randomness repeatable.
+- When the frame times, the render counters and the scene have to describe the same run, ask for one:
+  `spark report . --json` returns the per-system CPU profile, the bench numbers and the inspected scene of those
+  frames together (MCP: `spark_report`), instead of three commands that each run the game again.
 - To reproduce one run exactly, record it: `spark replay record . --out replay.json --frames 40 --seed 7 --input
   inputs/jump.txt` writes the seed, viewport, frame count, fixed step, game path and every input event in frame order,
   plus the state and image hash the run produced. `spark replay verify replay.json` replays it and compares both hashes
@@ -72,5 +75,5 @@ is reserved for bad arguments, a broken environment or a timeout, where the call
 With `spark_guide`, request `{"topic":"pages"}` to list every topic page under `docs/api/`, then
 `{"topic":"page","page":"physics-3d"}` to read one. `{"topic":"contents"}` plus `{"topic":"guide","section":"Physics"}`
 reads a section of the guide router, and `{"topic":"recipes"}` gives runnable examples. `docs/MCP.md` catalogues all
-28 tools with their arguments.
+29 tools with their arguments.
 Use scenario tests to drive input and reach the state you want to test.

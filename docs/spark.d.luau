@@ -854,8 +854,11 @@ declare extern type Object with
     function root_motion_delta(self): vector
     function ik(self, name: string, spec: IkSpec?): ()
     function animations(self): { string }
-    -- Events are delivered to obj:on("animation_event", fn) after animation advances.
-    function animation_events(self, clip: string, markers: { { time: number, name: string } }): ()
+    -- Events are delivered to obj:on("animation_event", fn) after animation advances, as
+    -- fn(name: string, clip: string, time: number, payload: { [string]: number | string | boolean | vector }).
+    -- A marker may carry values in its payload: the listener gets them by name, and an empty table when the
+    -- marker carries none.
+    function animation_events(self, clip: string, markers: { { time: number, name: string, payload: ({ [string]: number | string | boolean | vector })? } }): ()
 
     -- physics
     function add_body(self, spec: (BodyType | boolean | BodySpec)?): ()

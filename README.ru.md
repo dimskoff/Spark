@@ -258,7 +258,7 @@ spark schema [--json]                   машиночитаемый контр�
 spark doctor [path/to/game] [--json]    проверить машину (GPU, редактор, luau-lsp) и документацию игры
 spark migrate <путь>... [--check] [--json]   привести файлы .scene / .prefab (или папку с ними) к текущему формату
 spark assets [path/to/game] [--update] [--check] [--json]   id ассетов, SHA-256, кто что использует, битые ссылки
-spark import [path/to/game] [--bc3] [--lod] [--force | --check] [--json]   офлайн-подготовка текстур и glTF
+spark import [path/to/game] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]   офлайн-подготовка текстур и glTF
 ```
 
 Пакеты, агенты, лицензии:

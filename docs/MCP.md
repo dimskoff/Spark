@@ -36,7 +36,7 @@ carries the short form of it as `instructions`.
 
 ### Tools at a glance
 
-28 tools: 22 in `base_tools()` of `crates/spark-cli/src/mcp.rs` and 6 scene and live-game tools from `tools()` of
+29 tools: 23 in `base_tools()` of `crates/spark-cli/src/mcp.rs` and 6 scene and live-game tools from `tools()` of
 `crates/spark-cli/src/mcp_scene.rs`.
 
 **Create and run**
@@ -56,6 +56,7 @@ carries the short form of it as `instructions`.
 - [spark_map](#spark_map) - the whole scene grouped by role.
 - [spark_profile](#spark_profile) - per-system CPU time.
 - [spark_bench](#spark_bench) - frame times.
+- [spark_report](#spark_report) - frame times, CPU profile and the scene of one run.
 - [spark_golden](#spark_golden) - compare a render with `tests/golden.png`.
 - [spark_diff](#spark_diff) - compare two screenshots.
 - [spark_state_diff](#spark_state_diff) - compare two `spark_inspect` reports.
@@ -259,6 +260,29 @@ Example call:
 
 ```json
 {"name":"spark_bench","arguments":{"path":"mygame","frames":300,"size":"1280x720"}}
+```
+
+## spark_report
+
+One headless run answered with one document instead of three: the per-system CPU profile, the frame times, the render
+and physics counters, the resource counts and the inspected scene, all describing the same frames. Prefer it over
+`spark_profile` + `spark_bench` + `spark_inspect` when the numbers have to come from one run. Returns
+`{command, ok, exit_code, engine:{name, version, profile}, run:{seed, frames, requested_frames, viewport, input, runs},
+profile:{frames, mean_ms, systems}, bench:{...}, scene:{...}, render:{...}, error}`; a game that fails answers
+`ok:false` with a coded `error` (an `SPK-` code), which is a normal result.
+
+| Argument | Type | Required | What it means |
+|---|---|---|---|
+| `path` | string | yes | Game folder (the one with `main.luau`). |
+| `frames` | integer | no | Frames to run, minimum 0, maximum 3600, default 60; 0 is the state after `start()`. |
+| `size` | string | no | `WIDTHxHEIGHT`, default `1280x720`. |
+| `seed` | integer | no | `math.random` seed, minimum 0, default 0. |
+| `input` | string | no | Scripted input file, one event per line; rejected when it starts with `-`. |
+
+Example call:
+
+```json
+{"name":"spark_report","arguments":{"path":"mygame","frames":120,"size":"1280x720"}}
 ```
 
 ## spark_golden

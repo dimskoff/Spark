@@ -122,6 +122,14 @@ spark-api`. `spark api show <name>` prints one item.
 - `AnimSpec` (type)
 - `IkSpec` (type)
 
+## FBX models
+
+[FBX models](api/fbx.md) - Loading Autodesk FBX 7.x: nodes, meshes, skins, animation stacks and PBR sets found by name.
+
+## Animation machines in a scene
+
+[Animation machines in a scene](api/animation-machine.md) - A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
+
 ## 3D physics and navigation
 
 [3D physics and navigation](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.

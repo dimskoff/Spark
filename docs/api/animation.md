@@ -52,7 +52,10 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
 - `obj:paint(material_or_color)` - sets the material of the object and all its descendants that have a mesh
 - Without playing anything a model shows the first frame of its first clip.
 - `obj:animation_events("walk", { { time = 0.3, name = "footstep" } })` replaces the markers for that clip on the object.
-  Listen with `obj:on("animation_event", function(name, clip, time) ... end)`. Markers fire after animation advances and before
+  A marker carries values in `payload`: `{ time = 0.5, name = "grab", payload = { damage = 10, surface = "gravel",
+  loud = true, at = vec3(1, 0, 2) } }` - a number, a string, true/false or a vector, and any other kind of value is an
+  error that names the marker. Listen with `obj:on("animation_event", function(name, clip, time, payload) ... end)`:
+  `payload` is the marker's table of values, empty when it carries none. Markers fire after animation advances and before
   `late_update`, including across loops and reverse playback; a marker at time zero fires at playback start and on loop wraps.
 - A model that came from a `.scene` animates too: `find("Hero"):play("walk")` works as long as its nodes kept their names.
 
@@ -85,17 +88,6 @@ if input.action_pressed("jump") then hero:trigger("jump") end
 - `hero:ik("foot", { upper = "thigh.L", lower = "shin.L", tip = "foot.L", target = point, pole = point?, weight = 1 })` bends a limb to a
   target; `hero:ik("head", { bone = "head", target = enemy, axis = vec3(0, 0, -1), limit = 1.2 })` turns a bone to it. Set again to move the
   target; `hero:ik("foot", nil)` removes it.
-
-### FBX
-
-`Model.load("x.fbx")` / `spawn("x.fbx")` read Autodesk FBX 7.x (binary and ASCII; FBX 6.x ASCII is not supported): node
-hierarchy, polygon meshes (split per material), normals / UV0, unit scale and up axis (converted to meters, Y up), skins
-(4 influences per vertex) and animation stacks (translation / rotation / scale curves, one clip per stack, named like the stack).
-Pivots, blend shapes, cameras and lights are ignored. Textures are found next to the file (any folder written in the FBX is
-ignored; case, spaces vs underscores and the image extension do not matter) and PBR sets are discovered by name:
-next to `Oak_bark_Basecolor.png` the loader uses `_Normal`, `_AO`, `_Roughness`, `_Metallic`, `_Opacity` / `_alfa` when they exist
-(opacity is merged into the color alpha, AO / roughness / metallic into one ORM map). FBX materials are PBR (`mat.pbr`) by default.
-`SPARK_FBX_DEBUG=1` logs axes, skin bind-pose deviation and every mesh / material found.
 
 ## Particles
 

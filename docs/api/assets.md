@@ -71,7 +71,14 @@ the initial frames included, counts frames over the 60 Hz budget and reports GPU
 Set `asset_memory_limit_kib` in `game.toml` to enforce a per-asset decoded CPU budget for textures, cubemaps and models.
 
 Run `spark import . --bc3 --lod` to bake PNG/JPEG mip chains and glTF/GLB geometry, tangent frames and animation data into
-`spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs. `--lod` simplifies eligible static meshes.
+`spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs; normal maps (a file whose name ends in one of the words
+`normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`, like `rock_normal.png` or `rock.normal.png`) are stored as BC5 then, which keeps only x and y and lets the shader rebuild z,
+so they cost half the bytes of a four-channel codec. `--bc7` stores color as BC7 instead of BC3 (slower to bake, far closer
+to the source). `--no-bc5` leaves normal maps uncompressed, `--bc5` compresses them on their own. The cache records the
+codec it holds: `spark import` prints the choice per file (`imported (bc5)`), a second run reports `current`, and a re-run
+with other flags rebuilds the entry. A GPU without BC texture support, and an image whose size is not a multiple of 4,
+load the uncompressed chain (the second one is printed as `(none: size not a multiple of 4)`). `--lod` simplifies eligible
+static meshes.
 `--check` checks the same options and source/dependency hashes without writing. `--force` rebuilds the artifacts.
 The loader uses matching artifacts in both directory projects and packed builds. It falls back to original sources when a
 cache entry is missing or stale. `spark build` emits stable archive order, timestamps and permissions.

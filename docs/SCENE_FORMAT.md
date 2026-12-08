@@ -68,7 +68,7 @@ does not break anything that points at it.
 ## Components
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
-`[node.light]`, `[node.camera]`, `[node.particles]` and `[node.script]`. A missing
+`[node.light]`, `[node.camera]`, `[node.particles]`, `[node.animator]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
 
@@ -137,6 +137,43 @@ or a mesh of a loaded model: `asset = "assets/door.glb"`, `node = "Frame"` and, 
 `part = 1` (the primitive index, default 0). A mesh recipe always lists its parameters. A mesh made by `Mesh.custom`
 has no recipe and cannot be saved (see "Saving").
 
+### Animation machines
+
+`[node.animator]` is the animation state machine of a model node: the states it plays, the transitions between them and
+the event markers of their clips. A script starts the same machine with `obj:animate`; the file keeps the authored one.
+
+- `initial`: the state it starts in.
+- `states`: one entry per state, `{ name = "idle", clip = "Idle" }` or `{ name = "move", blend_space = { ... } }`, plus
+  `speed` and `looping` when they are not `1.0` and `true`. A blend space is
+  `{ x = "speed", y = "turn", samples = [{ x = 1.0, y = 1.0, clip = "Run" }, ...] }`: each sample is a place on the axes
+  and the clip played there, and a space without `y` blends along `x` alone.
+- `transitions`: `{ from = "idle", to = "move", when = ["speed > 0.1"], after = 1.0, fade = 0.2 }`. `from` absent
+  means from any state; `when` holds conditions such as `"speed > 0.1"`, `"grounded"` and `"!grounded"`; `after`
+  is the share of the state that must have played (1 = its end); `fade` is the cross-fade in seconds.
+- `triggers`: parameters that go back to 0 when a transition uses them (`["jump"]`).
+- `events`: markers `{ clip = "Attack", time = 0.42, name = "hit", payload = [...] }`, `time` in seconds from
+  the start of the clip. Each payload value is `{ name = "damage", number = 0.8 }`, with exactly one of `number`,
+  `text`, `flag` or `vector` set.
+
+As everywhere else in the format, a field equal to its default is left out, and each list is written on one line (a list
+of inline tables). This is the canonical text of a two-state machine, as the writer prints it:
+
+```toml
+[node.animator]
+initial = "attack"
+states = [{ name = "attack", clip = "Attack", looping = false }, { name = "move", blend_space = { x = "speed", y = "turn", samples = [{ clip = "Idle" }, { x = 1.0, y = 1.0, clip = "Run" }, { x = 2.0, y = -1.0, clip = "Strafe" }] }, speed = 1.5 }]
+transitions = [{ from = "attack", to = "move", when = ["grounded"], after = 1.0 }, { from = "move", to = "attack", when = ["jump"], fade = 0.1 }, { to = "attack", after = 1.0 }]
+triggers = ["jump"]
+events = [{ clip = "Attack", time = 0.42, name = "hit", payload = [{ name = "damage", number = 0.8 }, { name = "hand", text = "left" }, { name = "heavy", flag = false }, { name = "at", vector = [0, 0.5, 0] }] }]
+```
+
+A machine is checked when the file is read: a `to` that names no state, two samples at the same place or a payload
+value with two kinds set is an error at that field, not a machine that plays only partly:
+
+```
+line 10, column 35: transitions[0].to: 'sprint' is not a state (states: attack) (node 'hero', [node.animator])
+```
+
 ## Prefabs
 
 A `.prefab` has a `[prefab]` header and one root node (the first `[[node]]`, without `parent`); the other nodes name their
@@ -200,7 +237,8 @@ name = "Knob"
 
 - One blank line before every table, one final newline, TOML 1.0 constructs only.
 - Node keys in the order `id`, `parent`, `name`, `visible` (only when `false`), `prefab`, `tags`; then the component
-  tables in the order `transform`, `mesh`, `material`, `body`, `light`, `camera`, `particles`, `script`, `overrides`.
+  tables in the order `transform`, `mesh`, `material`, `body`, `light`, `camera`, `particles`, `animator`, `script`,
+  `overrides`.
 - Fields in the order the API documents them; fields equal to their default are left out; a present optional component with
   only defaults is written as an empty table (`[node.body]`); runtime-only fields (velocity) are never written.
 - Numbers use the shortest text that reads back as the same value. A float scalar always has a decimal point (`12.0`),

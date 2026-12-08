@@ -17,6 +17,7 @@ spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no win
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
+spark report path/to/game     # one headless run as one JSON: CPU profile, frame times and scene (--frames N, --size WxH, --seed N, --input FILE, --json)
 spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
 spark update [0.2.0]          # disabled in the preview; install the release manually
 spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)

@@ -14,6 +14,8 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Meshes, materials, camera and lights](api/rendering.md) - Meshes, textures, materials, colors, the camera, lights and graphics settings.
 - [Render settings, post effects and shaders](api/render-settings.md) - Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
 - [Models, animation, particles and tweens](api/animation.md) - glTF models and clips, particles, cut-scene timelines and tweens.
+- [FBX models](api/fbx.md) - Loading Autodesk FBX 7.x: nodes, meshes, skins, animation stacks and PBR sets found by name.
+- [Animation machines in a scene](api/animation-machine.md) - A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
 - [3D physics and navigation](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
 - [2D drawing and pictures](api/drawing.md) - 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
@@ -108,6 +110,18 @@ One module per object with props and callbacks; every instance gets its own stat
 Loading glTF models, clips, cross-fades, bones, IK and animation state.
 
 [Read Models, animation, particles and tweens](api/animation.md#3d-models-and-animation-gltf).
+
+## FBX models
+
+FBX 7.x binary and ASCII: hierarchy, meshes, skins, animation stacks, PBR sets discovered by file name, and what is ignored.
+
+[Read FBX models](api/fbx.md#fbx-models).
+
+## Animation machines in a scene (animator)
+
+A node's `animator` component: states, transitions, blend spaces, events with payloads, and the error a bad machine reports.
+
+[Read Animation machines in a scene](api/animation-machine.md#animation-machines-in-a-scene-animator).
 
 ## Particles
 

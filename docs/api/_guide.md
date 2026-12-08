@@ -15,6 +15,7 @@ spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no win
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
+spark report path/to/game     # one headless run as one JSON: CPU profile, frame times and scene (--frames N, --size WxH, --seed N, --input FILE, --json)
 spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
 spark update [0.2.0]          # disabled in the preview; install the release manually
 spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
@@ -640,7 +641,10 @@ spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sw
 - `obj:paint(material_or_color)` - sets the material of the object and all its descendants that have a mesh
 - Without playing anything a model shows the first frame of its first clip.
 - `obj:animation_events("walk", { { time = 0.3, name = "footstep" } })` replaces the markers for that clip on the object.
-  Listen with `obj:on("animation_event", function(name, clip, time) ... end)`. Markers fire after animation advances and before
+  A marker carries values in `payload`: `{ time = 0.5, name = "grab", payload = { damage = 10, surface = "gravel",
+  loud = true, at = vec3(1, 0, 2) } }` - a number, a string, true/false or a vector, and any other kind of value is an
+  error that names the marker. Listen with `obj:on("animation_event", function(name, clip, time, payload) ... end)`:
+  `payload` is the marker's table of values, empty when it carries none. Markers fire after animation advances and before
   `late_update`, including across loops and reverse playback; a marker at time zero fires at playback start and on loop wraps.
 - A model that came from a `.scene` animates too: `find("Hero"):play("walk")` works as long as its nodes kept their names.
 
@@ -674,7 +678,7 @@ if input.action_pressed("jump") then hero:trigger("jump") end
   target; `hero:ik("head", { bone = "head", target = enemy, axis = vec3(0, 0, -1), limit = 1.2 })` turns a bone to it. Set again to move the
   target; `hero:ik("foot", nil)` removes it.
 
-### FBX
+## FBX models
 
 `Model.load("x.fbx")` / `spawn("x.fbx")` read Autodesk FBX 7.x (binary and ASCII; FBX 6.x ASCII is not supported): node
 hierarchy, polygon meshes (split per material), normals / UV0, unit scale and up axis (converted to meters, Y up), skins
@@ -684,6 +688,34 @@ ignored; case, spaces vs underscores and the image extension do not matter) and 
 next to `Oak_bark_Basecolor.png` the loader uses `_Normal`, `_AO`, `_Roughness`, `_Metallic`, `_Opacity` / `_alfa` when they exist
 (opacity is merged into the color alpha, AO / roughness / metallic into one ORM map). FBX materials are PBR (`mat.pbr`) by default.
 `SPARK_FBX_DEBUG=1` logs axes, skin bind-pose deviation and every mesh / material found.
+
+## Animation machines in a scene (animator)
+
+The machine can also be part of the level: a node carries the `animator` component, so it plays from the moment the scene
+loads, the inspector edits it and the file saves it, and a script still drives it with `set_param` / `trigger`. A state
+plays a `clip` or a `blend_space`, and `events` are the markers of a clip, with the values they carry:
+
+```toml
+[node.animator]
+initial = "idle"
+states = [
+    { name = "idle", clip = "idle" },
+    { name = "walk", clip = "walk" },
+]
+transitions = [{ to = "walk", when = ["speed > 0.1"] }]   # no "from": starts anywhere
+events = [
+    { clip = "walk", time = 0.5, name = "footstep",
+      payload = [{ name = "damage", number = 10 }, { name = "surface", text = "gravel" }] },
+]
+```
+
+- `blend_space = { x = "speed", samples = [{ x = 0, clip = "idle" }, { x = 2, clip = "walk" }] }` mixes the clips of one
+  state by a parameter; `y = "strafe"` with a `y` in every sample gives it two axes, the same points `blend2d` takes.
+  A `clip` and a `blend_space` in one state is an error; the machine is checked when the level loads, and an unknown
+  clip or state names what the model has.
+- The markers of the component fire exactly like the ones of `obj:animation_events`, so one
+  `on("animation_event", function(name, clip, time, payload) ... end)` listener sees both, payload included;
+  `obj:animation_state()` reports the state the authored machine runs. `obj:animate` replaces it for that object.
 
 ## Particles
 
@@ -1632,7 +1664,14 @@ the initial frames included, counts frames over the 60 Hz budget and reports GPU
 Set `asset_memory_limit_kib` in `game.toml` to enforce a per-asset decoded CPU budget for textures, cubemaps and models.
 
 Run `spark import . --bc3 --lod` to bake PNG/JPEG mip chains and glTF/GLB geometry, tangent frames and animation data into
-`spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs. `--lod` simplifies eligible static meshes.
+`spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs; normal maps (a file whose name ends in one of the words
+`normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`, like `rock_normal.png` or `rock.normal.png`) are stored as BC5 then, which keeps only x and y and lets the shader rebuild z,
+so they cost half the bytes of a four-channel codec. `--bc7` stores color as BC7 instead of BC3 (slower to bake, far closer
+to the source). `--no-bc5` leaves normal maps uncompressed, `--bc5` compresses them on their own. The cache records the
+codec it holds: `spark import` prints the choice per file (`imported (bc5)`), a second run reports `current`, and a re-run
+with other flags rebuilds the entry. A GPU without BC texture support, and an image whose size is not a multiple of 4,
+load the uncompressed chain (the second one is printed as `(none: size not a multiple of 4)`). `--lod` simplifies eligible
+static meshes.
 `--check` checks the same options and source/dependency hashes without writing. `--force` rebuilds the artifacts.
 The loader uses matching artifacts in both directory projects and packed builds. It falls back to original sources when a
 cache entry is missing or stale. `spark build` emits stable archive order, timestamps and permissions.
