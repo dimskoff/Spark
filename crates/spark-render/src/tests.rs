@@ -860,3 +860,232 @@ fn occlusion_culling_keeps_what_shows_through_a_gap() {
     let center = image.pixel(64, 64);
     assert!(center[0] > 200 && center[1] < 60 && center[2] < 60, "the cube through the gap is gone: {center:?}");
 }
+
+/// A frame whose depth map has not landed yet draws every instance: the readback never waits for the GPU, so the
+/// frame after a slow one culls nothing instead of paying for it. The map cannot land here because the frame that
+/// recorded the depth also queued far more copying than the CPU needs to prepare the next frame, which is exactly
+/// the case a waiting readback turns into a stall every frame.
+#[test]
+fn a_frame_without_a_ready_depth_map_draws_every_instance() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.scene.ambient = Color::BLACK;
+    world.scene.sun.intensity = 0.0;
+    world.render.shadows = false;
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    let wall = world.spawn(cube, Material::unlit(Color::WHITE));
+    world.scene[wall].transform.scale = Vec3::new(60.0, 60.0, 0.2);
+    for i in 0..8 {
+        let id = world.spawn(cube, Material::unlit(Color::rgb(1.0, 0.5, 0.0)));
+        let o = &mut world.scene[id];
+        o.transform.position = Vec3::new(-2.1 + 1.4 * (i % 4) as f32, if i < 4 { 0.7 } else { -0.7 }, -6.0);
+        o.transform.scale = Vec3::splat(0.6);
+    }
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 10.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+
+    // What a frame draws with occlusion off, so "every instance" has a number.
+    r.set_occlusion(false);
+    let plain = {
+        let mut encoder = r.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark occlusion test") });
+        r.draw_scene(&mut encoder, &world).expect("draw_scene")
+    };
+    // A copy costing far more than a frame: it keeps the GPU busy past the end of this frame's preparation.
+    const SLOW: u64 = 64 << 20;
+    let slow = |label: &str| {
+        r.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: SLOW,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let (source, dest) = (slow("spark occlusion test source"), slow("spark occlusion test dest"));
+
+    r.set_occlusion(true);
+    let mut encoder = r.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark occlusion test") });
+    let first = r.draw_scene(&mut encoder, &world).expect("draw_scene");
+    for _ in 0..8 {
+        encoder.copy_buffer_to_buffer(&source, 0, &dest, 0, SLOW);
+    }
+    r.queue.submit([encoder.finish()]);
+    assert_eq!(first.occluded, 0, "the first frame of a scene has no depth to cull with: {first:?}");
+
+    // The frame after it: the grid is still being copied on the GPU.
+    let mut encoder = r.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark occlusion test") });
+    let second = r.draw_scene(&mut encoder, &world).expect("draw_scene");
+    r.queue.submit([encoder.finish()]);
+    assert!(!r.occlusion.has_pyramid(), "the depth map must not have landed yet for this test to mean anything");
+    assert_eq!(second.occluded, 0, "a frame without a ready depth map rejects nothing: {second:?}");
+    assert_eq!(second.instances, plain.instances, "every instance is drawn: {second:?} vs {plain:?}");
+    // Let the queued copies finish before the device goes away.
+    let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+}
+
+/// One renderer draws frames two ways: the capture path (`screenshot`, which waits for the GPU) and the frame path
+/// (`draw_scene` + submit, which does not). Both read back into the same staging buffer, so interleaving them is the
+/// shape a leaked map, a second view or a lost readback would break: after the captures the pyramid must still be
+/// there, and nothing may panic.
+#[test]
+fn occlusion_readback_survives_a_capture_interleaved_with_frames() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.scene.ambient = Color::BLACK;
+    world.scene.sun.intensity = 0.0;
+    world.render.shadows = false;
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    let wall = world.spawn(cube, Material::unlit(Color::WHITE));
+    world.scene[wall].transform.scale = Vec3::new(60.0, 60.0, 0.2);
+    for i in 0..8 {
+        let id = world.spawn(cube, Material::unlit(Color::rgb(1.0, 0.5, 0.0)));
+        let o = &mut world.scene[id];
+        o.transform.position = Vec3::new(-2.1 + 1.4 * (i % 4) as f32, if i < 4 { 0.7 } else { -0.7 }, -6.0);
+        o.transform.scale = Vec3::splat(0.6);
+    }
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 10.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+
+    let frame = |r: &mut Renderer, world: &World| {
+        let mut encoder = r.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark occlusion test") });
+        let stats = r.draw_scene(&mut encoder, world).expect("draw_scene");
+        r.queue.submit([encoder.finish()]);
+        stats
+    };
+
+    r.set_occlusion(true);
+    // Two frames in flight, then a capture over them, then a frame, then a second capture, all without a wait
+    // between them: the staging buffer is mapped, unmapped, mapped and unmapped again while the GPU is behind.
+    // A leaked map, a second view or an unread grid would panic here instead of returning.
+    frame(&mut r, &world);
+    frame(&mut r, &world);
+    r.screenshot(&world).expect("screenshot after frames");
+    frame(&mut r, &world);
+    r.screenshot(&world).expect("screenshot over a frame in flight");
+    // The readback must still deliver after that: the map was dropped, not leaked, and the grid is re-recorded.
+    // Waiting here is what the capture path does anyway, so the frame after it is the deterministic one to check.
+    let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+    let stats = frame(&mut r, &world);
+    assert!(r.occlusion.has_pyramid(), "the readback must hand over a pyramid again after the interleaving");
+    assert_eq!(stats.occluded, 8, "the wall covers every cube after the interleaving: {stats:?}");
+    assert_eq!(stats.instances, 1, "only the wall is drawn: {stats:?}");
+}
+
+// ── W4-PASS: the frame's passes are declared in the pass graph, and execution follows that declaration ──────────────
+
+/// Every built-in effect on, for the order tests: the longest post chain the engine can build.
+fn all_postfx() -> spark_core::render::PostProcessing {
+    use spark_core::render::*;
+    PostProcessing {
+        tonemap: Tonemap::Aces,
+        bloom: Some(Bloom::default()),
+        ssao: Some(Ssao::default()),
+        motion_blur: Some(MotionBlur::default()),
+        dof: Some(DepthOfField::default()),
+        color_grading: Some(ColorGrading::default()),
+        fxaa: true,
+        taa: true,
+        chromatic_aberration: Some(ChromaticAberration::default()),
+        film_grain: Some(FilmGrain::default()),
+        vignette: Some(Vignette::default()),
+    }
+}
+
+/// The graph declares every pass that runs today - the 3D passes and all 11 built-in post effects - and the order the
+/// frame executed is exactly the declared order, including the per-pass GPU timings the debug flag asks for.
+#[test]
+fn executed_pass_order_matches_the_declared_graph() {
+    use spark_core::shader::PostFxKind;
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(96, 64) else { return };
+    r.set_pass_timings(true);
+    assert!(r.pass_timings());
+    let mut world = test_world();
+    world.render.postfx = all_postfx();
+    let mut last = None;
+    for frame in 1..=3 {
+        world.time.frame = frame;
+        last = Some(r.screenshot(&world).expect("screenshot"));
+    }
+    let image = last.expect("three frames were rendered");
+    assert!(image.width == 96 && image.height == 64);
+    let stats = r.last_stats();
+    let declared = r.graph.names();
+    let count = stats.pass_count as usize;
+    let executed: Vec<&str> = stats.passes[..count].iter().map(|pass| pass.name).collect();
+    assert_eq!(executed, declared, "the frame executed the graph's declared order");
+    // The 3D passes are the frame's first passes, in the documented order (TAA moves the 2D layer into post).
+    assert_eq!(&declared[..4], ["sun_shadow", "scene", "depth_resolve", "occlusion"], "declared: {declared:?}");
+    // Every built-in effect the settings turn on is declared, and the final upscale to the output is last.
+    for kind in PostFxKind::ALL {
+        let prefix = crate::pass_graph::fx_prefix(kind);
+        assert!(declared.iter().any(|name| name.starts_with(prefix)), "{prefix} is missing from {declared:?}");
+    }
+    let last = r.graph.pass(declared.len() - 1).expect("the graph's last pass");
+    assert_eq!(last.outputs, [crate::pass_graph::Resource::Output], "the chain ends at the output: {declared:?}");
+    if r.pass_timings_supported() {
+        let total: f32 = stats.passes[..count].iter().map(|pass| pass.gpu_ms).sum();
+        assert!(total > 0.0, "the adapter records timestamps, so the passes report time: {stats:?}");
+    }
+}
+
+/// Disabling one post pass takes it out of the executed order and off the picture: the same frame with the vignette
+/// effect turned off has bright corners instead of dark ones.
+#[test]
+fn disabling_a_post_pass_removes_it_and_its_effect() {
+    use spark_core::render::Vignette;
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    r.set_pass_timings(true);
+    let mut world = World::default();
+    world.scene.background = Color::WHITE;
+    world.render.postfx.vignette = Some(Vignette { strength: 1.0, inner: 0.0, outer: 1.0, color: Color::BLACK });
+    let before = r.screenshot(&world).expect("screenshot");
+    let stats = r.last_stats();
+    assert!(
+        stats.passes[..stats.pass_count as usize].iter().any(|pass| pass.name == "fx:vignette"),
+        "the vignette pass runs: {:?}",
+        &stats.passes[..stats.pass_count as usize]
+    );
+    let dark_corner = before.pixel(0, 0)[0];
+    assert!(dark_corner < 60, "the vignette darkens the corner: {dark_corner}");
+
+    r.set_pass_enabled("fx:vignette", false);
+    let after = r.screenshot(&world).expect("screenshot");
+    let stats = r.last_stats();
+    assert!(!stats.passes[..stats.pass_count as usize].iter().any(|pass| pass.name == "fx:vignette"), "the disabled pass is not executed");
+    assert!(!r.graph.names().contains(&"fx:vignette"), "and it left the declaration");
+    let bright_corner = after.pixel(0, 0)[0];
+    assert!(bright_corner > 200, "the effect is gone from the image: corner {dark_corner} -> {bright_corner}");
+}
+
+/// Inserting a trivial copy pass after a declared pass changes the executed order at that position and leaves the
+/// picture alone: the graph is data, so no render source file changes to add it.
+#[test]
+fn inserting_a_copy_pass_changes_the_executed_order() {
+    use spark_core::render::Tonemap;
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    r.set_pass_timings(true);
+    let mut world = test_world();
+    world.render.postfx.tonemap = Tonemap::Aces;
+    let plain = r.screenshot(&world).expect("screenshot");
+    let declared_before = r.graph.names();
+
+    r.insert_copy_after("fx:tonemap");
+    let copied = r.screenshot(&world).expect("screenshot");
+    let declared_after = r.graph.names();
+    assert_eq!(declared_after.len(), declared_before.len() + 1, "{declared_before:?} -> {declared_after:?}");
+    let at = declared_after.iter().position(|name| *name == "fx:tonemap").expect("the tonemap pass is declared");
+    assert_eq!(declared_after[at + 1], "post:copy", "the copy runs at the declared position: {declared_after:?}");
+    let stats = r.last_stats();
+    let executed: Vec<&str> = stats.passes[..stats.pass_count as usize].iter().map(|pass| pass.name).collect();
+    assert_eq!(executed, declared_after);
+    assert_eq!(executed[at + 1], "post:copy");
+    // A copy pass copies: the frame is the same picture, to the last channel.
+    let error = mean_channel_error(&plain, &copied);
+    assert!(error <= 1.0 / 255.0, "the inserted copy changed the picture: mean absolute channel error {error:.6}");
+}

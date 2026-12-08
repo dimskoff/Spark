@@ -274,18 +274,13 @@ pub(crate) fn sun_view_proj(cam: &spark_core::Camera, sun_dir: Vec3, distance: f
 }
 
 impl Renderer {
-    /// Depth-only passes: the sun shadow map, then six faces per point / spot light cube (each draws that light's casters).
-    #[allow(clippy::too_many_arguments)] // too many arguments mirror the GPU API: each is a distinct wgpu resource; bundling them into a one-use struct would only move the list
-    pub(crate) fn draw_shadow_passes(
+    /// The sun shadow map: one depth-only pass per cascade.
+    pub(crate) fn draw_sun_shadows(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         shadows: bool,
         shadow_batches: &[Batch3],
         cascade_batches: &[(usize, usize)],
-        light_render: &[(usize, Vec3, f32)],
-        light_batches: &[Batch3],
-        light_owner: &[usize],
-        light_faces: &[u8],
     ) {
         // Sun shadow passes, one per cascade.
         for (cascade, &(start, end)) in cascade_batches.iter().enumerate() {
@@ -312,8 +307,17 @@ impl Renderer {
                 pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
             }
         }
+    }
 
-        // Light shadow cubes: six depth passes per light, each drawing that light's casters.
+    /// The point / spot light shadow cubes: six depth passes per light, each drawing that light's casters.
+    pub(crate) fn draw_light_shadows(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        light_render: &[(usize, Vec3, f32)],
+        light_batches: &[Batch3],
+        light_owner: &[usize],
+        light_faces: &[u8],
+    ) {
         if let Some(map) = self.light_shadow.as_ref() {
             for (k, &(slot, _, _)) in light_render.iter().enumerate() {
                 for face in 0..6 {

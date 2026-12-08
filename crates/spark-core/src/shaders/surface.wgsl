@@ -5,7 +5,7 @@ struct Object {
     color: vec4<f32>,  // material color, linear
     data: vec4<f32>,   // material.data: free for your shader
     info: vec4<f32>,   // tiling x, tiling y, unlit (0 / 1), pbr (0 / 1)
-    pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), maps: 1 = orm, 2 = emissive, 3 = both
+    pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), maps: bits 1 = orm, 2 = emissive, 4 = two-channel (BC5) normal map
     emissive: vec4<f32>, // rgb, linear; a = alpha below which pixels are cut out
 };
 
@@ -185,13 +185,26 @@ fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
 
 // ─── Normal maps ───────────────────────────────────────────────
 
+// Tangent-space normal of the material's normal map, in -1..1. A two-channel map (BC5, bit 4 of
+// object.pbr.w) holds only x and y: z is rebuilt from them, because such a texture has no blue channel
+// to read (it samples as 0, which would bend every normal towards -Z).
+fn sample_normal_map(uv: vec2<f32>) -> vec3<f32> {
+    let encoded = textureSample(normal_texture, base_sampler, uv).rgb * 2.0 - 1.0;
+    if ((u32(object.pbr.w + 0.5) & 4u) == 0u) {
+        return encoded;
+    }
+    let xy = encoded.xy;
+    let rebuilt = vec3<f32>(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+    return rebuilt * inverseSqrt(max(dot(rebuilt, rebuilt), 1e-30));
+}
+
 // Shading normal: the geometric normal tilted by the material's tangent-space normal map
 // (OpenGL convention, green = +V). Tangents come from screen-space derivatives (no tangent
 // attribute needed); materials without a normal map sample a flat 1x1 map, so the result is the
 // geometric normal. Call it in uniform control flow (it uses derivatives).
 fn surface_normal(world_pos: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let n = normalize(normal);
-    let tn = textureSample(normal_texture, base_sampler, uv).rgb * 2.0 - 1.0;
+    let tn = sample_normal_map(uv);
     let dp1 = dpdx(world_pos);
     let dp2 = dpdy(world_pos);
     let duv1 = dpdx(uv);
@@ -318,7 +331,7 @@ fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
 fn default_fragment(f: Fragment) -> vec4<f32> {
     let base = surface_color(f.uv);
     var n = surface_normal(f.world_pos, f.normal, f.uv);
-    let map = textureSample(normal_texture, base_sampler, f.uv).rgb * 2.0 - 1.0;
+    let map = sample_normal_map(f.uv);
     let geometric = normalize(f.normal);
     let axis = f.tangent.xyz - geometric * dot(f.tangent.xyz, geometric);
     if object.pbr.z >= 0.5 && abs(f.tangent.w) > 0.5 && dot(axis, axis) > 1e-20 {

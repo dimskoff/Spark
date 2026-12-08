@@ -21,6 +21,7 @@ use spark_core::{Layer, PassSize, ShaderKind, TextureFilter, World};
 use crate::consts::*;
 use crate::gpu_util::*;
 use crate::limits::GpuProfile;
+use crate::pass_graph::{PassKind, fx_prefix};
 use crate::renderer::*;
 use crate::resources::*;
 use crate::uniforms::*;
@@ -367,10 +368,23 @@ impl Renderer {
         let scene_size = self.scene_target.as_ref().expect("scene target").size; // ensure_scene_target() was called
         let mut chain: Vec<(ShaderRef, (u32, u32))> = Vec::new();
 
-        // Built-in post effects (run before user passes, at scene resolution).
+        // Built-in post effects (run before user passes, at scene resolution). The list comes from the settings, so
+        // an effect a debug toggle names (`set_pass_enabled`, keyed by its `fx:` prefix) leaves the chain here and
+        // never reaches the pass graph.
         let mut passes = world.render.postfx.passes();
         let taa = ShaderRef::Fx(PostFxKind::Taa);
-        chain.extend(passes.iter().map(|(kind, _)| (ShaderRef::Fx(*kind), scene_size)));
+        for (kind, _) in passes.iter() {
+            let prefix = fx_prefix(*kind);
+            if !self.pass_enabled(prefix) {
+                continue;
+            }
+            chain.push((ShaderRef::Fx(*kind), scene_size));
+            // The copy a debug toggle inserts after the effect (see `Renderer::insert_copy_after`) is one more link
+            // at this position: it copies the image the effect just wrote, so the picture does not change.
+            if self.copy_after(prefix) {
+                chain.push((ShaderRef::Copy, scene_size));
+            }
+        }
 
         // User-defined post passes.
         for p in &world.render.post {
@@ -415,6 +429,13 @@ impl Renderer {
         while self.pass_buffers.len() < plan.stages.len() {
             self.pass_buffers.push(uniform_buffer(&self.device, "spark pass info", size_of::<PassUniform>() as u64));
         }
+        // The frame's passes are data: append one pass per post stage to the graph the frame declared, prove the
+        // list can run, then execute that list. A graph that does not validate is logged; the frame still draws.
+        let first = self.graph.len();
+        self.graph.extend_post(&plan.stages);
+        if let Err(e) = self.graph.validate() {
+            log::error!("pass graph: {e}");
+        }
 
         // With TAA the 2D "scene" layer goes after the temporal pass; if that pass did not make it into the chain (its
         // pipeline failed), it goes into the scene image as without TAA.
@@ -433,117 +454,137 @@ impl Renderer {
             let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
             (target.color_view.clone(), target.depth_view.clone())
         };
-        for (i, st) in plan.stages.iter().enumerate() {
-            let in_size = match st.input {
-                TexRef::Scene | TexRef::Output => scene_size,
-                TexRef::Chain(s) | TexRef::Pool(s) => self.post_targets[s].size,
+        for index in first..self.graph.len() {
+            // One pass of the frame's graph, in the declared order. A pass the graph cannot run is skipped with its
+            // log: a running game never goes down over one stage.
+            let Some(declared) = self.graph.pass(index).cloned() else {
+                log::error!("post: the pass graph has no pass at index {index}; skipping it");
+                continue;
             };
-            let info = PassUniform {
-                input_size: [in_size.0 as f32, in_size.1 as f32, st.aux[0], st.aux[1]],
-                output_size: [st.size.0 as f32, st.size.1 as f32, st.aux[2], st.aux[3]],
+            let PassKind::Post(st) = declared.kind else {
+                log::error!("post: pass {} at index {index} is not a post stage; skipping it", declared.name);
+                continue;
             };
-            self.queue.write_buffer(&self.pass_buffers[i], 0, bytemuck::bytes_of(&info));
-            let input = self.post_image(st.input, &scene_view);
-            let stage_sampler = if st.entry == StageEntry::Spark { &sampler } else { &self.texture_samplers[3] };
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("spark post"),
-                layout: &self.post_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.frame_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(input) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(stage_sampler) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth_view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: self.pass_buffers[i].as_entire_binding() },
-                ],
-            });
-            // A composite stage reads the effect's own image from its input (group 0) and the image
-            // so far from `texture1` (group 1); every other stage uses the effect's own resources.
-            let composite = match (st.aux_view, st.shader) {
-                (Some(aux), ShaderRef::Fx(kind)) => {
-                    let aux = self.post_image(aux, &scene_view);
-                    Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("spark post composite"),
-                        layout: &self.shader_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: self.built_in_post[kind as usize].params.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(aux) },
-                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.white.view) },
-                            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[3]) },
-                            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[2]) },
-                        ],
-                    }))
+            let name = declared.name;
+            // One pass buffer per plan stage, in plan order: the post stages are the graph's tail.
+            let i = index - first;
+            self.graph_pass_begin(encoder, index);
+            let ran = 'stage: {
+                let in_size = match st.input {
+                    TexRef::Scene | TexRef::Output => scene_size,
+                    TexRef::Chain(s) | TexRef::Pool(s) => self.post_targets[s].size,
+                };
+                let info = PassUniform {
+                    input_size: [in_size.0 as f32, in_size.1 as f32, st.aux[0], st.aux[1]],
+                    output_size: [st.size.0 as f32, st.size.1 as f32, st.aux[2], st.aux[3]],
+                };
+                self.queue.write_buffer(&self.pass_buffers[i], 0, bytemuck::bytes_of(&info));
+                let input = self.post_image(st.input, &scene_view);
+                let stage_sampler = if st.entry == StageEntry::Spark { &sampler } else { &self.texture_samplers[3] };
+                let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("spark post"),
+                    layout: &self.post_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: self.frame_buffer.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(input) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(stage_sampler) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth_view) },
+                        wgpu::BindGroupEntry { binding: 4, resource: self.pass_buffers[i].as_entire_binding() },
+                    ],
+                });
+                // A composite stage reads the effect's own image from its input (group 0) and the image
+                // so far from `texture1` (group 1); every other stage uses the effect's own resources.
+                let composite = match (st.aux_view, st.shader) {
+                    (Some(aux), ShaderRef::Fx(kind)) => {
+                        let aux = self.post_image(aux, &scene_view);
+                        Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("spark post composite"),
+                            layout: &self.shader_layout,
+                            entries: &[
+                                wgpu::BindGroupEntry { binding: 0, resource: self.built_in_post[kind as usize].params.as_entire_binding() },
+                                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(aux) },
+                                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.white.view) },
+                                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[3]) },
+                                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[2]) },
+                            ],
+                        }))
+                    }
+                    _ => None,
+                };
+                let resources = match (&composite, st.shader) {
+                    (Some(g), _) => g,
+                    (None, ShaderRef::Fx(PostFxKind::Taa)) if st.entry == StageEntry::Spark => {
+                        // The plan only schedules this stage when the history exists; if it vanished, skip the stage
+                        // (logged) instead of taking the frame down.
+                        let Some(taa) = &self.taa else {
+                            log::error!("post: the TAA stage has no history; skipping it");
+                            break 'stage false;
+                        };
+                        &taa.resources
+                    }
+                    (None, ShaderRef::Fx(kind)) => &self.built_in_post[kind as usize].resources,
+                    (None, r) => &self.shader(r).resources,
+                };
+                let key = (if st.output == TexRef::Output { format } else { self.scene_format }, st.entry.variant(), 1);
+                let pipeline = match st.shader {
+                    ShaderRef::Fx(kind) if st.entry != StageEntry::Spark => {
+                        // effect_ready() preflighted every named pipeline; a missing one skips the stage instead of
+                        // panicking a running game.
+                        let Some(pipeline) = self.built_in_post[kind as usize].pipelines.get(&key).and_then(|p| p.as_ref()) else {
+                            log::error!("post: {} has no pipeline for this target; skipping the stage", kind.name());
+                            break 'stage false;
+                        };
+                        pipeline
+                    }
+                    r => self.pipeline(r, key),
+                };
+                let out = match st.output {
+                    TexRef::Output => view,
+                    TexRef::Scene => &scene_view,
+                    TexRef::Chain(s) | TexRef::Pool(s) => &self.post_targets[s].view,
+                };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("spark post"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: out,
+                        depth_slice: None,
+                        resolve_target: None,
+                        // The fullscreen triangle overwrites every pixel; the clear is only the guaranteed initial
+                        // state (wgpu exposes LoadOp::DontCare behind an unsafe token, which is not worth it here).
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.set_bind_group(1, resources, &[]);
+                pass.draw(0..3, 0..1);
+                if st.output == TexRef::Output {
+                    // 2D "ui" layer: crisp, at full output resolution.
+                    self.draw_canvas_batches(&mut pass, format, &world.canvas.layer_data(Layer::Ui).batches, self.canvas_ui_base);
                 }
-                _ => None,
-            };
-            let resources = match (&composite, st.shader) {
-                (Some(g), _) => g,
-                (None, ShaderRef::Fx(PostFxKind::Taa)) if st.entry == StageEntry::Spark => {
-                    // The plan only schedules this stage when the history exists; if it vanished, skip the stage
-                    // (logged) instead of taking the frame down.
-                    let Some(taa) = &self.taa else {
-                        log::error!("post: the TAA stage has no history; skipping it");
-                        continue;
-                    };
-                    &taa.resources
+                drop(pass);
+                if st.link_end
+                    && st.shader == taa
+                    && st.output != TexRef::Output
+                    && let Some(slot) = st.output.slot()
+                {
+                    let taa_target = self.post_targets[slot]._texture.clone();
+                    let history = self.taa.as_ref().map(|h| h.texture.clone());
+                    if let (Some(history), Some(h)) = (history, self.taa.as_mut()) {
+                        encoder.copy_texture_to_texture(taa_target.as_image_copy(), history.as_image_copy(), extent(h.size));
+                        h.frame = Some(world.time.frame);
+                    }
+                    // The history holds the 3D image only; the 2D layer is drawn over it for the passes that follow.
+                    self.draw_scene_layer_into(encoder, world, &self.post_targets[slot].view);
                 }
-                (None, ShaderRef::Fx(kind)) => &self.built_in_post[kind as usize].resources,
-                (None, r) => &self.shader(r).resources,
+                true
             };
-            let key = (if st.output == TexRef::Output { format } else { self.scene_format }, st.entry.variant(), 1);
-            let pipeline = match st.shader {
-                ShaderRef::Fx(kind) if st.entry != StageEntry::Spark => {
-                    // effect_ready() preflighted every named pipeline; a missing one skips the stage instead of
-                    // panicking a running game.
-                    let Some(pipeline) = self.built_in_post[kind as usize].pipelines.get(&key).and_then(|p| p.as_ref()) else {
-                        log::error!("post: {} has no pipeline for this target; skipping the stage", kind.name());
-                        continue;
-                    };
-                    pipeline
-                }
-                r => self.pipeline(r, key),
-            };
-            let out = match st.output {
-                TexRef::Output => view,
-                TexRef::Scene => &scene_view,
-                TexRef::Chain(s) | TexRef::Pool(s) => &self.post_targets[s].view,
-            };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("spark post"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: out,
-                    depth_slice: None,
-                    resolve_target: None,
-                    // The fullscreen triangle overwrites every pixel; the clear is only the guaranteed initial
-                    // state (wgpu exposes LoadOp::DontCare behind an unsafe token, which is not worth it here).
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.set_bind_group(1, resources, &[]);
-            pass.draw(0..3, 0..1);
-            if st.output == TexRef::Output {
-                // 2D "ui" layer: crisp, at full output resolution.
-                self.draw_canvas_batches(&mut pass, format, &world.canvas.layer_data(Layer::Ui).batches, self.canvas_ui_base);
-            }
-            drop(pass);
-            if st.link_end
-                && st.shader == taa
-                && st.output != TexRef::Output
-                && let Some(slot) = st.output.slot()
-            {
-                let taa_target = self.post_targets[slot]._texture.clone();
-                let history = self.taa.as_ref().map(|h| h.texture.clone());
-                if let (Some(history), Some(h)) = (history, self.taa.as_mut()) {
-                    encoder.copy_texture_to_texture(taa_target.as_image_copy(), history.as_image_copy(), extent(h.size));
-                    h.frame = Some(world.time.frame);
-                }
-                // The history holds the 3D image only; the 2D layer is drawn over it for the passes that follow.
-                self.draw_scene_layer_into(encoder, world, &self.post_targets[slot].view);
+            if ran {
+                self.graph_pass_end(encoder, index, name);
             }
         }
         game_passes

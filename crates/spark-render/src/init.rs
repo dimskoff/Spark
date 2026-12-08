@@ -483,6 +483,7 @@ impl Renderer {
             canvas_pipelines.entry(f).or_insert_with(|| canvas_pipeline(&device, &canvas_pipeline_layout, &canvas_shader, f));
         }
         let canvas_vertices = vertex_buffer(&device, 64 * 1024);
+        let pass_clock = crate::pass_graph::PassClock::new(&device, &queue);
 
         Ok(Self {
             instance: instance.clone(),
@@ -588,6 +589,13 @@ impl Renderer {
             seen_level: u64::MAX,
             last_camera: None,
             last_stats: FrameStats::default(),
+            graph: crate::pass_graph::FrameGraph::new(),
+            executed: Vec::new(),
+            disabled_passes: Vec::new(),
+            copies_after: Vec::new(),
+            pass_clock,
+            pass_timing: std::env::var_os("SPARK_PASS_TIMINGS").is_some(),
+            last_pass_ms: Vec::new(),
             presented: false,
         })
     }

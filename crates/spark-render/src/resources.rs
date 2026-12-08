@@ -29,6 +29,9 @@ pub(crate) struct GpuTexture {
     pub(crate) linear: wgpu::BindGroup,
     pub(crate) nearest_clamp: wgpu::BindGroup,
     pub(crate) linear_clamp: wgpu::BindGroup,
+    /// Why this texture is uncompressed pixels instead of its imported block chain (the device cannot sample BC
+    /// formats); None when it is uploaded as imported. Reported by Renderer::uncompressed_fallbacks.
+    pub(crate) fallback: Option<&'static str>,
 }
 
 /// A shader on the GPU: module, its `Params` buffer + resources, pipelines per output format.

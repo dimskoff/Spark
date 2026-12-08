@@ -9,6 +9,7 @@ use crate::consts::*;
 use crate::culling::*;
 use crate::gpu_util::*;
 use crate::lighting::*;
+use crate::pass_graph::{FrameGraph, PassKind, ScenePasses};
 use crate::renderer::*;
 use crate::resources::*;
 use crate::stats::*;
@@ -300,6 +301,7 @@ impl Renderer {
                 _ => 0,
             } | if m.double_sided { VARIANT_DOUBLE_SIDED } else { 0 };
             let normal_map = m.normal_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+            let normal_two_channel = self.normal_map_is_two_channel(&world.assets, normal_map);
             let orm_map = m.orm_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
             let emissive_map = m.emissive_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
             let emissive = m.emissive.to_linear();
@@ -323,7 +325,7 @@ impl Renderer {
                         m.metallic,
                         m.roughness,
                         flag(normal_map.is_some()),
-                        flag(orm_map.is_some()) + 2.0 * flag(emissive_map.is_some()),
+                        flag(orm_map.is_some()) + 2.0 * flag(emissive_map.is_some()) + 4.0 * flag(normal_two_channel),
                     ],
                     emissive: [emissive[0], emissive[1], emissive[2], cutoff],
                 },
@@ -500,18 +502,70 @@ impl Renderer {
         }
         self.scratch = scratch;
 
-        self.draw_shadow_passes(
-            encoder,
-            shadows,
-            &shadow_batches,
-            &cascade_batches,
-            &light_render,
-            &light_batches,
-            &light_owner,
-            &light_faces,
-        );
+        // The batches the pass executors read: they live in `self` (the color pass takes its own back out, see
+        // `encode_scene_color`).
+        self.batches = batches;
+        self.shadow_batches = shadow_batches;
+        self.cascade_batches = cascade_batches;
+        self.light_batches = light_batches;
+        self.light_batch_owner = light_owner;
+        self.light_batch_faces = light_faces;
 
-        let nearest = rs.filter == TextureFilter::Nearest;
+        // The frame's passes as data, in the order they run (the post stages are appended to this same list by
+        // `draw_post`). These facts mirror exactly the passes decided above.
+        self.begin_frame_graph();
+        self.graph = FrameGraph::scene(ScenePasses {
+            shadows,
+            light_shadows: self.light_shadow.is_some(),
+            msaa: samples > 1,
+            depth_wanted: !world.render.post.is_empty() || world.render.postfx.is_active() || self.occlusion_enabled(),
+            taa: rs.postfx.taa,
+            occlusion: self.occlusion_enabled(),
+        });
+
+        // The 2D canvas vertices are uploaded once per frame here: the "scene" layer pass draws them inside the 3D
+        // phase, and with temporal antialiasing that layer is drawn by the post chain instead (see `draw_scene_canvas`).
+        self.prepare_canvas(&world.canvas);
+
+        // Execute the declared 3D passes in order: the graph, not this function, says what the frame encodes.
+        let count = self.graph.len();
+        for index in 0..count {
+            let Some(pass) = self.graph.pass(index).cloned() else { continue };
+            self.graph_pass_begin(encoder, index);
+            match pass.kind {
+                PassKind::SunShadow => self.draw_sun_shadows(encoder, shadows, &self.shadow_batches, &self.cascade_batches),
+                PassKind::LightShadow => {
+                    self.draw_light_shadows(encoder, &light_render, &self.light_batches, &self.light_batch_owner, &self.light_batch_faces)
+                }
+                PassKind::SceneColor => self.encode_scene_color(encoder, world),
+                PassKind::DepthResolve => self.resolve_depth(encoder, world, samples),
+                PassKind::OcclusionRecord => {
+                    // Record this frame's depth for the next frame's phase 2. It goes after the resolve: with MSAA the
+                    // single sample depth is what the pyramid is built from.
+                    if let Err(err) = self.occlusion_record(encoder, internal, samples, view_proj, cam.position, cam.near, cam.far) {
+                        log::warn!("occlusion record failed, next frame draws without phase 2: {err}");
+                    }
+                }
+                // The 2D "scene" layer is drawn into the 3D image, so it goes through the post passes.
+                PassKind::SceneLayer => self.draw_scene_canvas(encoder, world),
+                PassKind::Post(_) => log::error!("a post pass was declared in the 3D phase"),
+            }
+            self.graph_pass_end(encoder, index, pass.name);
+        }
+        Ok(stats)
+    }
+
+    /// The main 3D color pass: sky, then the opaque batches, then the transparent ones, into the scene target (and its
+    /// MSAA target). It reads what it needs from `self` / `world`, so the pass executor above can run it without
+    /// threading the frame's locals through.
+    fn encode_scene_color(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) {
+        let samples = self.scene_target.as_ref().expect("scene target").samples; // ensure_scene_target() was called
+        let sky = world.scene.sky;
+        let nearest = world.render.filter == TextureFilter::Nearest;
+        let bg = world.scene.background.to_linear();
+        // The material bind groups below need `self` mutably while they read the batches: borrow the list out and hand
+        // it back before returning.
+        let batches = std::mem::take(&mut self.batches);
         for b in &batches {
             let Some(key) = b.maps(nearest) else { continue };
             if !self.normal_mapped_groups.contains_key(&key) {
@@ -551,7 +605,6 @@ impl Renderer {
             self.ensure_sky_pipeline(samples);
         }
         let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
-        let bg = scene.background.to_linear();
         {
             let (color_view, resolve, depth_view) = match &target.msaa {
                 Some((_, cv, _, dv)) => (cv, Some(&target.color_view), dv),
@@ -617,21 +670,5 @@ impl Renderer {
             }
         }
         self.batches = batches;
-        self.shadow_batches = shadow_batches;
-        self.cascade_batches = cascade_batches;
-        self.light_batches = light_batches;
-        self.light_batch_owner = light_owner;
-        self.light_batch_faces = light_faces;
-
-        self.resolve_depth(encoder, world, samples);
-        // Record this frame's depth for the next frame's phase 2. It goes after the resolve: with MSAA the single
-        // sample depth is what the pyramid is built from.
-        if let Err(err) = self.occlusion_record(encoder, internal, samples, view_proj, cam.position, cam.near, cam.far) {
-            log::warn!("occlusion record failed, next frame draws without phase 2: {err}");
-        }
-
-        // 2D "scene" layer: drawn into the 3D image, so it goes through the post passes.
-        self.draw_scene_canvas(encoder, world);
-        Ok(stats)
     }
 }

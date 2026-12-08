@@ -15,6 +15,18 @@ impl std::fmt::Display for GpuInfo {
     }
 }
 
+/// Most passes one frame can report a timing for: every 3D pass plus the longest post chain with room to spare.
+pub const MAX_PASS_TIMINGS: usize = 32;
+
+/// The GPU time one pass of the frame took, filled only when per-pass timings are turned on (see
+/// [`Renderer::set_pass_timings`](crate::Renderer::set_pass_timings)); the debug flag SPARK_PASS_TIMINGS=1 turns them on
+/// for a run. `gpu_ms` is 0.0 on an adapter that cannot record timestamps, while the name still reports the pass order.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PassTiming {
+    pub name: &'static str,
+    pub gpu_ms: f32,
+}
+
 /// Numbers about the last rendered frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
@@ -35,4 +47,9 @@ pub struct FrameStats {
     pub internal_size: (u32, u32),
     /// Post passes run (0 = plain upscale).
     pub post_passes: u32,
+    /// Passes whose GPU time was recorded this frame, in the order they ran (0 = per-pass timings are off).
+    pub pass_count: u8,
+    /// The executed order with each pass's GPU time. Entries past `pass_count` are unused. The times are of the
+    /// previous submitted frame (the timestamps are read back a frame later); the names are this frame's order.
+    pub passes: [PassTiming; MAX_PASS_TIMINGS],
 }

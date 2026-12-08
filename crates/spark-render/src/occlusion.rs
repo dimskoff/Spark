@@ -7,6 +7,10 @@
 //! its four children. A box is hidden when every tile under its screen rectangle holds a real surface that is nearer
 //! than the box's own nearest point, with a margin.
 //!
+//! - **Never waits**: the readback polls the device once (`PollType::Poll`) and takes the map only if the copy has
+//!   already landed. A frame whose map is still in flight draws everything, exactly as the first frame does, so
+//!   phase 2 can never turn the previous frame's GPU latency into this frame's CPU time.
+//!
 //! Two properties matter more than the culling rate:
 //!
 //! - **Conservative**: every doubt (no pyramid, an empty box, a box reaching the camera plane, a background tile, a
@@ -59,6 +63,11 @@ pub(crate) struct Pyramid {
     pub forward: Vec3,
     pub near: f32,
     pub far: f32,
+    /// The nearest surface anywhere in level 0, as the same distance: a box can only be hidden by a surface
+    /// nearer than its own nearest point, so a box at or in front of this distance can never be rejected.
+    /// Deciding that with one dot product instead of projecting its eight corners is what keeps the query
+    /// cheap on a frame that has thousands of objects nothing can hide (see hidden below).
+    pub nearest: f32,
 }
 
 /// Hi-Z occlusion culling state: the switch, the GPU reduce with its staging buffer, the frame waiting to be read
@@ -203,8 +212,9 @@ struct Recorded {
 }
 
 impl Renderer {
-    /// Start of a frame: map the previous frame's readback and rebuild the CPU pyramid. `Err` = fence failed; the
-    /// frame then runs with no occlusion.
+    /// Start of a frame: poll the previous frame's readback *without waiting* and rebuild the CPU pyramid from it.
+    /// A map that has not landed yet leaves the frame with no pyramid (it culls nothing, like the first frame);
+    /// `Err` = the device reported an error, and the frame then runs with no occlusion as well.
     pub(crate) fn occlusion_begin(&mut self) -> Result<(), String> {
         // The pyramid is always one frame old, and only a frame that was recorded may be used: drop what is left over
         // from a failed or skipped record before installing this frame's.
@@ -386,9 +396,14 @@ fn encode_reduce(encoder: &mut wgpu::CommandEncoder, pipeline: &ReducePipeline, 
     );
 }
 
-/// Map the staging buffer, wait for the copy that was submitted last frame, and build the pyramid from it.
+/// Map the staging buffer, poll once without waiting, and build the pyramid from the grid when the copy that
+/// was submitted last frame has landed. `Ok(None)` = still in flight: the frame culls nothing rather than
+/// waiting for it.
 fn read_back(device: &wgpu::Device, target: &mut ReduceTarget, recorded: &Recorded) -> Result<Option<Pyramid>, String> {
-    // A mapped buffer cannot take a copy. Every read unmaps, so this only guards against a half-finished earlier one.
+    // One readback owns this buffer: nothing else maps it, and this function unmaps on every path out. A map
+    // still in flight here would mean a second reader, which this design forbids; a release build drops the
+    // stale map instead of carrying it into the next frame.
+    debug_assert!(!target.mapped, "the occlusion staging buffer is already mapped: two readbacks share it");
     if target.mapped {
         target.staging.unmap();
         target.mapped = false;
@@ -396,16 +411,32 @@ fn read_back(device: &wgpu::Device, target: &mut ReduceTarget, recorded: &Record
     target.staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     target.mapped = true;
     let slice = target.staging.slice(..);
-    let built = match device.poll(wgpu::PollType::wait_indefinitely()) {
-        Err(err) => Err(format!("occlusion readback: GPU wait failed: {err}")),
-        Ok(_) => match slice.get_mapped_range() {
-            Err(err) => Err(format!("occlusion readback: cannot map the tile grid: {err:?}")),
-            Ok(data) => Ok(build_pyramid(&data, recorded)),
-        },
-    };
+    // One non-blocking poll: it fires every callback that is already due and returns. A frame never waits
+    // for the copy it queued last frame, so the GPU's latency is never put in front of this frame.
+    let polled = device.poll(READBACK_POLL);
+    let mapped = polled.is_ok().then(|| slice.get_mapped_range().ok()).flatten();
+    let built = landed_pyramid(mapped.as_deref(), |data| build_pyramid(data, recorded));
+    // wgpu asserts (not errors) when a buffer is unmapped while a view of it is alive, so the view is dropped
+    // before the unmap rather than left to the end of the scope.
+    drop(mapped);
     target.staging.unmap();
     target.mapped = false;
-    built
+    match polled {
+        Err(err) => Err(format!("occlusion readback: GPU poll failed: {err}")),
+        Ok(_) => Ok(built),
+    }
+}
+
+/// The poll every readback uses. Not a wait: waiting for the map turns the frame before this one's whole
+/// GPU latency into this frame's CPU time, and nothing is bought by it, because a frame with no pyramid
+/// draws everything exactly as the first frame does. `the_readback_poll_never_waits` pins that choice.
+const READBACK_POLL: wgpu::PollType = wgpu::PollType::Poll;
+
+/// The pyramid a frame may cull with. `ready` is the tile grid when this frame's poll found the copy
+/// had landed, and `None` while the map is still in flight: a frame whose map is not ready culls nothing
+/// (it is the first-frame frame), it never decodes a half-written grid, and it never waits for one.
+fn landed_pyramid(ready: Option<&[u8]>, decode: impl FnOnce(&[u8]) -> Option<Pyramid>) -> Option<Pyramid> {
+    decode(ready?)
 }
 
 /// Decode the tile grid into a pyramid of eye distances. `None` when the frame cannot be decoded at all (a singular
@@ -429,6 +460,10 @@ fn build_pyramid(data: &[u8], recorded: &Recorded) -> Option<Pyramid> {
         }
     }
     let tiles = (tw as u32, th as u32);
+    // The nearest surface of the frame, taken before the mip chain consumes the base grid. A tile with no
+    // surface holds INFINITY, so a grid of background keeps INFINITY here and prunes nothing in the wrong
+    // direction.
+    let nearest = base.iter().copied().fold(f32::INFINITY, f32::min);
     Some(Pyramid {
         tiles,
         levels: mip_chain(base, tiles),
@@ -437,6 +472,7 @@ fn build_pyramid(data: &[u8], recorded: &Recorded) -> Option<Pyramid> {
         forward,
         near: recorded.near,
         far: recorded.far,
+        nearest,
     })
 }
 
@@ -505,6 +541,20 @@ fn hidden(pyramid: &Pyramid, bounds: &Aabb, model: &Mat4, center: Vec3, radius: 
         return false;
     }
     let (tw, th) = (pyramid.tiles.0.max(1), pyramid.tiles.1.max(1));
+    // The box's own nearest point, as a distance along the camera axis (the axis every level value is measured
+    // along), clamped to the near plane.
+    let near_distance = ((center - pyramid.camera).dot(pyramid.forward) - radius).max(pyramid.near);
+    if !near_distance.is_finite() {
+        return false;
+    }
+    // An exact prune, not a heuristic: hiding a box needs every tile of its rectangle to hold a surface
+    // nearer than the box, so it needs one somewhere on the whole screen. When not even the nearest surface
+    // of the frame is nearer than the box, no tile can prove anything and the eight corners need not be
+    // projected at all. That is the whole cost of a query on a frame nothing can hide, and it is the reason
+    // thousands of visible objects do not pay for the grid.
+    if !(pyramid.nearest + MARGIN_BASE + MARGIN_FRACTION * pyramid.nearest < near_distance) {
+        return false;
+    }
     let mvp = pyramid.vp * *model;
     // The box's screen rectangle in tile coordinates (y down, like the depth image).
     let (mut x0, mut x1) = (f32::INFINITY, f32::NEG_INFINITY);
@@ -546,12 +596,6 @@ fn hidden(pyramid: &Pyramid, bounds: &Aabb, model: &Mat4, center: Vec3, radius: 
     let Some(tiles) = pyramid.levels.get(level) else {
         return false;
     };
-    // The box's own nearest point, as a distance along the camera axis (the axis every level value is measured
-    // along), clamped to the near plane.
-    let near_distance = ((center - pyramid.camera).dot(pyramid.forward) - radius).max(pyramid.near);
-    if !near_distance.is_finite() {
-        return false;
-    }
     for ty in (c >> level)..=(d >> level) {
         for tx in (a >> level)..=(b >> level) {
             if ty >= lh || tx >= lw {
@@ -595,7 +639,8 @@ mod tests {
         let (vp, camera, near, far) = test_view();
         let forward = forward_axis(&vp.try_inverse().expect("a perspective view-projection is invertible"), camera)
             .expect("the camera has a forward axis");
-        Pyramid { tiles, levels: mip_chain(base, tiles), vp, camera, forward, near, far }
+        let nearest = base.iter().copied().fold(f32::INFINITY, f32::min);
+        Pyramid { tiles, levels: mip_chain(base, tiles), vp, camera, forward, near, far, nearest }
     }
 
     /// A pyramid of `tiles` tiles where every tile holds the same far distance (its mip chain built from it).
@@ -747,5 +792,57 @@ mod tests {
         // A degenerate size still makes one tile.
         assert_eq!(grid((0, 0)), (16, (1, 1)));
         assert_eq!(grid((1, 1)), (16, (1, 1)));
+    }
+
+    /// A readback that waits for its map is a frame that pays for the frame before it. The one poll the
+    /// readback makes must be a poll, and `is_wait()` is false for exactly that.
+    #[test]
+    fn the_readback_poll_never_waits() {
+        assert!(!READBACK_POLL.is_wait(), "the occlusion readback must poll, not wait: {READBACK_POLL:?}");
+    }
+
+    #[test]
+    fn a_map_that_is_not_ready_culls_nothing_and_decodes_nothing() {
+        // One poll that finds the copy still in flight: the frame must behave exactly like the first frame, which
+        // has no depth at all. Nothing is decoded (there is no half-written grid to guess from) and nothing waits.
+        let mut decoded = false;
+        let none = landed_pyramid(None, |_| {
+            decoded = true;
+            None
+        });
+        assert!(none.is_none(), "a map in flight must not produce a pyramid");
+        assert!(!decoded, "a map in flight must not be decoded");
+        // The same call with the grid in hand hands the bytes to the decode: a landed map is used, not dropped.
+        let mut seen = 0usize;
+        let _ = landed_pyramid(Some(&[0u8; 8]), |data| {
+            seen = data.len();
+            None
+        });
+        assert_eq!(seen, 8, "a landed map must reach the decode");
+    }
+
+    #[test]
+    fn the_nearest_surface_prune_never_changes_a_decision() {
+        // The prune compares the box with the nearest surface on the whole screen; the query itself compares it
+        // with the tiles under the box's own rectangle. The prune may only skip work, so with it disabled (a
+        // pyramid whose nearest is NEG_INFINITY, which no real grid produces) every box must decide the same way.
+        let (tw, th) = (16u32, 16u32);
+        let mut base = vec![3.0f32; (tw * th) as usize];
+        for (x, y) in [(0usize, 0usize), (7, 9), (15, 15)] {
+            base[y * tw as usize + x] = 0.5; // a few tiles hold a surface much nearer than the rest
+        }
+        let pruned = pyramid_from((tw, th), base.clone());
+        let unpruned = Pyramid { nearest: f32::NEG_INFINITY, ..pyramid_from((tw, th), base) };
+        assert_eq!(pruned.nearest, 0.5, "the nearest surface is the nearest tile");
+        for z in [1.0f32, 2.0, 4.0, 10.0, 40.0] {
+            for x in [-8.0f32, 0.0, 8.0] {
+                let (bounds, center, radius) = box_at(x, 0.0, -z);
+                assert_eq!(
+                    hidden(&pruned, &bounds, &Mat4::IDENTITY, center, radius),
+                    hidden(&unpruned, &bounds, &Mat4::IDENTITY, center, radius),
+                    "a box at x {x}, {z} m away decides differently with the prune"
+                );
+            }
+        }
     }
 }

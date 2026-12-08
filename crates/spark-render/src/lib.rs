@@ -17,6 +17,7 @@
 //! - `lighting`     - light collection, sun and point-light shadow maps
 //! - `scene_target` - scene color / depth targets, MSAA, sky pipeline
 //! - `ibl`          - the scene sky prefiltered into irradiance / specular cubes and the BRDF LUT
+//! - `pass_graph`   - the frame's passes as data: order, resources, lifetimes and per-pass timings
 //! - `post`         - post chain and the final 2D "ui" layer
 //! - `canvas`       - 2D canvas drawing
 //! - `shaders`      - game / built-in shader modules and pipelines
@@ -36,6 +37,7 @@ mod lighting;
 mod limits;
 mod mips;
 mod occlusion;
+mod pass_graph;
 mod post;
 mod renderer;
 mod resources;

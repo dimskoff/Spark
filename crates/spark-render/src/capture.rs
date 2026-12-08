@@ -54,6 +54,8 @@ impl Renderer {
         // ensure_capture() was just called, so self.capture is Some.
         let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
         stats.post_passes = self.draw_post(&mut encoder, &capture.view, COLOR_FORMAT, world);
+        self.resolve_pass_timings(&mut encoder);
+        self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
         self.capture = Some(capture);
         self.read_capture(encoder)
@@ -72,6 +74,8 @@ impl Renderer {
         let mut stats = self.draw_scene(&mut encoder, world)?;
         let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
         stats.post_passes = self.draw_post(&mut encoder, &capture.view, COLOR_FORMAT, world);
+        self.resolve_pass_timings(&mut encoder);
+        self.finish_pass_stats(&mut stats);
         self.capture = Some(capture);
         self.last_stats = stats;
         let commands = encoder.finish();

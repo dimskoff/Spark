@@ -588,15 +588,32 @@ fn finish(world: &World, renderer: &mut Renderer, args: &RunArgs, always_render:
 
 /// The scene dump plus the last frame's render numbers: an agent reading `spark inspect --json` sees how many
 /// instance records the frame drew (`instances`) and how many objects occlusion culling removed (`occluded`).
+/// With per-pass timings on (`SPARK_PASS_TIMINGS=1` or `Renderer::set_pass_timings(true)`) it also sees the order the
+/// frame's passes ran in (`passes`), each with the GPU time it took. Timings off: the key is absent and the frame is as before.
 fn with_render_stats(scene: String, stats: spark_render::FrameStats) -> String {
     let mut json = scene.trim_end().to_string();
     if !json.ends_with('}') {
         return json;
     }
     json.pop(); // the closing brace: the render member follows
-    json.push_str(&format!(",\"render\":{{\"instances\":{},\"occluded\":{}}}", stats.instances, stats.occluded));
-    json.push('}');
+    json.push_str(&format!(",\"render\":{{\"instances\":{},\"occluded\":{}", stats.instances, stats.occluded));
+    // Only the passes that actually ran this frame; a count past the buffer's length cannot slice past its end.
+    let shown = (stats.pass_count as usize).min(stats.passes.len());
+    if shown > 0 {
+        let order: Vec<String> = stats.passes[..shown]
+            .iter()
+            .map(|p| format!("{{\"name\":{},\"gpu_ms\":{}}}", serde_json::Value::String(p.name.to_string()), pass_ms(p.gpu_ms)))
+            .collect();
+        json.push_str(&format!(",\"passes\":[{}]", order.join(",")));
+    }
+    json.push_str("}}");
     json
+}
+
+/// A pass's GPU time as a JSON number, to the microsecond: a finite value always prints as valid JSON, and an adapter
+/// without timestamp support reports 0.0 rather than the NaN that would make the whole dump unparseable.
+fn pass_ms(ms: f32) -> f64 {
+    if ms.is_finite() { (f64::from(ms) * 1000.0).round() / 1000.0 } else { 0.0 }
 }
 
 /// The one shutdown path every runner uses: stops audio, writes the requested outputs, says bye to the editor,
@@ -1742,5 +1759,28 @@ mod input_script_tests {
         let json: serde_json::Value = serde_json::from_str(&dump).unwrap();
         assert_eq!((json["render"]["instances"].as_u64(), json["render"]["occluded"].as_u64()), (Some(12), Some(3)), "{dump}");
         assert_eq!(json["time"]["frame"].as_u64(), Some(3), "the rest of the dump is untouched: {dump}");
+        // Per-pass timings off: the frame is as before, so the render member carries no pass list.
+        assert!(json["render"].get("passes").is_none(), "no passes while the timings are off: {dump}");
+    }
+
+    #[test]
+    fn the_scene_dump_reports_the_executed_pass_order() {
+        let mut stats = spark_render::FrameStats { instances: 12, occluded: 3, pass_count: 3, ..Default::default() };
+        for (i, (name, gpu_ms)) in [("shadow", 0.5f32), ("color\"x", 1.25), ("bloom", 0.0)].into_iter().enumerate() {
+            stats.passes[i].name = name;
+            stats.passes[i].gpu_ms = gpu_ms;
+        }
+        let dump = with_render_stats(r#"{"objects":[]}"#.to_string(), stats);
+        let json: serde_json::Value = serde_json::from_str(&dump).unwrap();
+        let passes = json["render"]["passes"].as_array().cloned().unwrap_or_default();
+        let order: Vec<(&str, Option<f64>)> =
+            passes.iter().map(|p| (p["name"].as_str().unwrap_or_default(), p["gpu_ms"].as_f64())).collect();
+        // Exactly the passes that ran, in the order they ran, each with its GPU time; a name is escaped like any JSON string.
+        assert_eq!(order, vec![("shadow", Some(0.5)), ("color\"x", Some(1.25)), ("bloom", Some(0.0))], "{dump}");
+        assert_eq!(json["render"]["instances"].as_u64(), Some(12), "the frame's numbers still precede it: {dump}");
+
+        // A frame with timings on but no pass recorded adds no empty list, and the dump stays valid JSON.
+        let dump = with_render_stats(r#"{"objects":[]}"#.to_string(), spark_render::FrameStats::default());
+        assert!(serde_json::from_str::<serde_json::Value>(&dump).is_ok(), "{dump}");
     }
 }

@@ -95,8 +95,10 @@ impl Renderer {
     /// 2D "scene" layer: drawn into the 3D image, so it goes through the post passes. With temporal antialiasing it is
     /// drawn later, into the output of the TAA pass (see `draw_post`): it is not jittered and has no motion of its own,
     /// so blending it with the history of the 3D image smears it.
+    ///
+    /// This frame's vertices are already uploaded: `draw_scene` calls `prepare_canvas` once per frame, before it runs
+    /// the pass graph, because with temporal antialiasing this layer is drawn by the post chain and no 3D pass draws it.
     pub(crate) fn draw_scene_canvas(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) {
-        self.prepare_canvas(&world.canvas);
         if world.render.postfx.taa {
             return;
         }

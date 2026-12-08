@@ -161,6 +161,21 @@ pub struct Renderer {
     pub(crate) last_camera: Option<(spark_core::Vec3, spark_core::Vec3)>,
     /// Numbers about the last frame drawn by [`Renderer::render`] (shown by the debug overlay).
     pub(crate) last_stats: FrameStats,
+    /// The passes of the frame being recorded: `FrameGraph::scene` declares the 3D ones, `draw_post` appends the post
+    /// stages. Execution follows this list, so a pass is added, disabled or reordered here and nowhere else.
+    pub(crate) graph: crate::pass_graph::FrameGraph,
+    /// Names of the passes executed this frame, in execution order (what `FrameStats::passes` reports).
+    pub(crate) executed: Vec<&'static str>,
+    /// Passes a debug toggle took out of the frame (see [`Renderer::set_pass_enabled`]).
+    pub(crate) disabled_passes: Vec<&'static str>,
+    /// Effects a plain copy pass is inserted after (see [`Renderer::insert_copy_after`]).
+    pub(crate) copies_after: Vec<&'static str>,
+    /// GPU timestamps of the passes; records nothing while `pass_timing` is off.
+    pub(crate) pass_clock: crate::pass_graph::PassClock,
+    /// Per-pass GPU timings are recorded (the debug flag, see [`Renderer::set_pass_timings`]).
+    pub(crate) pass_timing: bool,
+    /// GPU milliseconds of each pass of the previous submitted frame, aligned with `executed`.
+    pub(crate) last_pass_ms: Vec<f32>,
     /// The last `render*` call presented a frame (see [`Renderer::presented`]).
     pub(crate) presented: bool,
 }
@@ -257,6 +272,8 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark view") });
         let mut stats = self.draw_scene(&mut encoder, world)?;
         stats.post_passes = self.draw_post(&mut encoder, view, format, world);
+        self.resolve_pass_timings(&mut encoder);
+        self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
         self.queue.submit([encoder.finish()]);
         Ok(stats)
@@ -403,6 +420,8 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark frame") });
         let mut stats = self.draw_scene(&mut encoder, world)?;
         stats.post_passes = self.draw_post(&mut encoder, &view, view_format, world);
+        self.resolve_pass_timings(&mut encoder);
+        self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
         if !capture {
             self.queue.submit([encoder.finish()]);
@@ -414,6 +433,8 @@ impl Renderer {
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         // ensure_capture() was just called, so self.capture is Some.
         let target = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
+        // The picture is drawn again for the capture target: declare the post tail once, not twice.
+        self.rewind_post_graph();
         self.draw_post(&mut encoder, &target.view, COLOR_FORMAT, world);
         self.capture = Some(target);
         let image = self.read_capture(encoder);
