@@ -1,0 +1,722 @@
+//! `spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]`: ONE
+//! headless run of the game, and ONE JSON document with everything an agent needs from that run. It is the superset of
+//! `spark profile --json`, `spark bench --json` and `spark inspect --json` (ROADMAP R1, docs/dev/RND.md
+//! "RND-TELEMETRY"): three commands become one, and no field may disappear. The drift test in
+//! `crates/spark-cli/tests/report.rs` compares every key path of the three sources against this document, so a dropped
+//! or renamed field fails the build.
+//!
+//! The run happens in this process, exactly once: `ScriptGame` + `World` + a headless `Renderer`, the same pieces the
+//! engine's headless runner uses (`run_headless` in `crates/spark/src/app.rs`), with the profiler on. There is no child
+//! process and no second run, so `run.runs` is always 1 and every number in the document describes the same frames.
+//!
+//! The document (stable shape; the drift test depends on it):
+//!
+//! ```text
+//! {
+//!   "command": "report", "ok": true, "exit_code": 0,
+//!   "engine": {"name": "spark", "version": "1.0.0", "profile": "debug" | "release"},
+//!   "run":    {"seed": 0, "frames": 60, "requested_frames": 60, "viewport": [1280, 720], "input": null, "runs": 1},
+//!   "profile": {"frames": 60, "mean_ms": 0.9, "systems": [{"name", "calls", "mean_ms", "last_ms", "share"}, ...]},
+//!   "bench":  {"frames", "width", "height", "objects", "draw_calls", "instances", "occluded", "triangles",
+//!              "update_ms", "record_ms", "gpu_ms", "frame_ms", "all_frame_ms", "all_update_ms", "total_frames",
+//!              "frames_over_60hz_budget", "gpu", "resources": {...}},
+//!   "scene":  {... what `spark inspect --json` prints under "scene" ...},
+//!   "render": {"draw_calls", "culled", "occluded", "instances", "lights_dropped", "triangles", "post_passes",
+//!              "internal_size", "pass_count", "passes": [{"name", "gpu_ms"}, ...]},
+//!   "error":  null | {"code": "SPK-1000", "file": "main.luau", "line": 3, "message": "..."}
+//! }
+//! ```
+//!
+//! A game that fails is a result, not a tool error: `ok` is false, `error` carries the same stable `SPK-` code `spark
+//! check` reports for the same script error, and the exit code is 1 (2 = bad usage or no GPU).
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use engine::script::ScriptGame;
+use engine::{FrameStats, Game, GpuInfo, Renderer, World, run_frame_fixed};
+use serde_json::{Value, json};
+
+use crate::manifest::Manifest;
+use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE};
+
+/// Game runs one invocation performs. A report that needs a second run for a field would describe two different
+/// frames, so the number is a constant and [`Report::to_json`] writes it into the document instead of the document
+/// carrying its own copy.
+const RUNS_PER_INVOCATION: u32 = 1;
+
+pub const USAGE: &str = "usage: spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]";
+
+/// One logic frame is one fixed simulation step, exactly what `spark bench` runs.
+const FIXED_DT: f32 = 1.0 / 60.0;
+/// `Instant` pairs measured once at startup, so the document states the profiler's own cost instead of guessing
+/// (the same idea, and count, as `spark profile`).
+const CALIBRATION_PASSES: u32 = 512;
+/// The slowest systems the human summary lists; the JSON document always carries every one.
+const HUMAN_SYSTEMS: usize = 4;
+
+/// What one run is asked for. `frames` counts game logic frames (0 = `start()` only), like `spark bench`.
+#[derive(Debug, Clone)]
+pub struct Opts {
+    pub frames: u32,
+    pub size: String,
+    pub seed: u64,
+    pub input: Option<String>,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Self { frames: 60, size: "1280x720".into(), seed: 0, input: None }
+    }
+}
+
+/// A finished report: the document plus what the run reached.
+#[derive(Debug, Clone)]
+pub struct Report {
+    /// The whole document (see the module docs).
+    pub json: Value,
+    /// Game runs this command performed. One invocation means one run: a field filled by a second run would describe
+    /// different frames than the rest of the document.
+    pub runs: u32,
+    /// Coded problems (`SPK-`), the same shape `spark check` reports.
+    pub errors: Vec<crate::check::Problem>,
+}
+
+impl Report {
+    pub fn ok(&self) -> bool {
+        self.errors.is_empty() && self.json.get("ok").and_then(Value::as_bool) == Some(true)
+    }
+
+    /// The document as one line of JSON (`--json` prints exactly this). `run.runs` is written from the field, so the
+    /// document cannot claim a number of runs the command did not perform.
+    pub fn to_json(&self) -> String {
+        let mut document = self.json.clone();
+        match document.get_mut("run").and_then(Value::as_object_mut) {
+            Some(run) => run.insert("runs".into(), Value::from(self.runs)),
+            None => None,
+        };
+        serde_json::to_string(&document).unwrap_or_else(|_| "{}".into())
+    }
+}
+
+/// `spark report`: parse the flags, run once, print the document (or the human summary).
+pub fn run(args: &[String]) -> i32 {
+    let json = args.iter().any(|a| a == "--json");
+    let mut game: Option<PathBuf> = None;
+    let mut opts = Opts::default();
+    let usage = |msg: String| -> i32 {
+        if json {
+            crate::util::print_json(&crate::util::json_error("report", &msg));
+        }
+        eprintln!("spark report: {msg}\n{USAGE}");
+        EXIT_USAGE
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => {}
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return EXIT_OK;
+            }
+            "--frames" => match it.next().and_then(|n| n.parse::<u32>().ok()) {
+                Some(n) => opts.frames = n,
+                None => return usage("--frames needs a whole number, e.g. --frames 120".into()),
+            },
+            "--size" => match it.next() {
+                Some(v) if v.contains(['x', 'X']) => opts.size = v.clone(),
+                _ => return usage("--size needs WIDTHxHEIGHT, e.g. --size 1280x720".into()),
+            },
+            "--seed" => match it.next().and_then(|n| n.parse::<u64>().ok()) {
+                Some(n) => opts.seed = n,
+                None => return usage("--seed needs a whole number, e.g. --seed 42".into()),
+            },
+            "--input" => match it.next() {
+                Some(v) if !v.starts_with('-') => opts.input = Some(v.clone()),
+                _ => return usage("--input needs a file, e.g. --input run.input".into()),
+            },
+            _ if game.is_none() && !a.starts_with("--") => game = Some(PathBuf::from(a)),
+            _ => return usage(format!("unexpected argument '{a}'")),
+        }
+    }
+    let game = game.unwrap_or_else(|| PathBuf::from("."));
+    match collect(&game, &opts) {
+        Ok(report) => {
+            if json {
+                println!("{}", report.to_json());
+            } else {
+                print_human(&report);
+            }
+            if report.ok() { EXIT_OK } else { EXIT_FAILED }
+        }
+        Err(e) => usage(e),
+    }
+}
+
+/// Runs `path` once, headless, with the profiler and the renderer on, and builds the document. `Err` is a usage or
+/// environment problem (missing game, no GPU adapter), never a game failure.
+pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
+    let (dir, main) = game_location(path)?;
+    let (w, h) = viewport(&opts.size)?;
+    // The scripted input is read before the device is made: a bad file must not look like a GPU problem.
+    let script = match &opts.input {
+        Some(p) => parse_input_script(&std::fs::read_to_string(p).map_err(|e| format!("--input {p}: {e}"))?)?,
+        None => Vec::new(),
+    };
+    let asset_memory_limit = Manifest::load(&dir).ok().and_then(|m| m.asset_memory_limit_kib.map(|kib| kib * 1024));
+    // The same order as `run_headless`: the renderer owns the GPU device for the whole run.
+    let mut renderer = Renderer::new_headless(w, h).map_err(|e| format!("no GPU adapter: {e}"))?;
+    let mut world = World::new();
+    world.time.fixed_dt = FIXED_DT;
+    engine::physics::install(&mut world);
+    renderer.configure_skinning(&mut world);
+    world.canvas.set_output_size(w, h);
+    world.profile.set_enabled(true);
+    world.profile.calibrate(CALIBRATION_PASSES);
+    let mut game = ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(opts.seed));
+    game.start(&mut world);
+    let mut bench = Bench::default();
+    let mut next_event = 0usize;
+    let mut last = Instant::now();
+    while world.time.frame < u64::from(opts.frames) {
+        // Events for the frame about to run (frame numbers start at 1, like time.frame).
+        let frame = world.time.frame + 1;
+        while let Some((at, event)) = script.get(next_event) {
+            if *at > frame {
+                break;
+            }
+            apply_input(&mut world, event);
+            next_event += 1;
+        }
+        if game.error().is_some() {
+            break;
+        }
+        let frame_start = Instant::now();
+        let real = frame_start.duration_since(last).as_secs_f32();
+        last = frame_start;
+        // One simulated step per frame, deterministic; `real` only feeds the wall clock.
+        run_frame_fixed(&mut game, &mut world, real, FIXED_DT);
+        let update = frame_start.elapsed();
+        // Every frame is drawn and timed, like `spark bench`: the counters and the frame times describe the same run.
+        let (record, gpu) =
+            renderer.draw_timed(&world).map_err(|e| format!("the renderer failed after {} frames: {e}", world.time.frame))?;
+        bench.add(update, record, gpu);
+        if game.error().is_some() || world.quit_requested() {
+            break;
+        }
+    }
+    // Read every number while the renderer is alive: dropping it frees the GPU device.
+    let frames = world.time.frame;
+    let objects = world.scene.len();
+    let stats = renderer.last_stats();
+    let gpu = renderer.info().clone();
+    let gpu_bytes = renderer.asset_memory_bytes();
+    let profile = world.profile.report();
+    let mut bench_json = bench.json(&gpu, stats, (w, h), objects);
+    if let Value::Object(members) = &mut bench_json {
+        members.insert("resources".into(), resources(&world, gpu_bytes));
+    }
+    let scene = scene_value(&world.inspect_json(), stats);
+    let render = render_value(stats);
+    // `spark profile --json` prints exactly this object; it is parsed, never rebuilt by hand, so the two cannot drift.
+    let profile_json = serde_json::from_str::<Value>(&profile.to_json()).unwrap_or(Value::Null);
+    // A game that fails is a result: the coded error `spark check` reports for the same script error, and exit code 1.
+    let problem = game.error().map(|e| crate::check::parse_error(&format!("script error: {e}"), "main.luau"));
+    let error = match &problem {
+        Some(p) => json!({ "code": p.code, "file": p.file.as_str(), "line": p.line, "message": p.message.as_str() }),
+        None => Value::Null,
+    };
+    let ok = problem.is_none();
+    let document = json!({
+        "command": "report",
+        "ok": ok,
+        "exit_code": if ok { EXIT_OK } else { EXIT_FAILED },
+        "engine": {
+            "name": "spark",
+            "version": engine::VERSION,
+            "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        },
+        "run": {
+            "seed": opts.seed,
+            "frames": frames,
+            "requested_frames": opts.frames,
+            "viewport": [w, h],
+            "input": opts.input.as_deref(),
+            "runs": RUNS_PER_INVOCATION,
+        },
+        "profile": profile_json,
+        "bench": bench_json,
+        "scene": scene,
+        "render": render,
+        "error": error,
+    });
+    // The game owns the save file: dropping it flushes it (its Drop also stops the script workers).
+    drop(game);
+    Ok(Report { json: document, runs: RUNS_PER_INVOCATION, errors: problem.into_iter().collect() })
+}
+
+/// The game folder and its `main.luau`: a missing one names the command that creates a game.
+fn game_location(path: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
+    let Some(parent) = main.parent() else {
+        return Err(format!("game folder not found: {}", path.display()));
+    };
+    let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+    let dir = dir.canonicalize().map_err(|e| format!("game folder not found: {}: {e}", dir.display()))?;
+    let main = dir.join(main.file_name().unwrap_or_default());
+    if !main.is_file() {
+        return Err(format!("no main.luau in '{}' (create a game with: spark new {})", dir.display(), path.display()));
+    }
+    Ok((dir, main))
+}
+
+/// `--size WxH`, both sides above 0: the validation (and the message) of `spark screenshot`.
+fn viewport(size: &str) -> Result<(u32, u32), String> {
+    let Some((w, h)) = size.split_once(['x', 'X']) else {
+        return Err(format!("--size: expected WIDTHxHEIGHT, e.g. 1280x720, got '{size}'"));
+    };
+    let side = |n: &str| {
+        let digits = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| n.parse::<u32>().ok()).flatten().filter(|n| *n > 0)
+    };
+    match (side(w), side(h)) {
+        (Some(w), Some(h)) => Ok((w, h)),
+        _ => Err(format!("--size: expected WIDTHxHEIGHT above 0, e.g. 1280x720, got '{size}'")),
+    }
+}
+
+/// One scripted input event (`--input`).
+#[derive(Clone, Debug, PartialEq)]
+enum InputEvent {
+    Key(engine::Key, bool),
+    Button(engine::MouseButton, bool),
+    Move(f32, f32),
+    Wheel(f32),
+    Text(String),
+}
+
+/// Parses an `--input` script: `FRAME key|mouse_button DOWN|UP NAME`, `FRAME mouse X Y`,
+/// `FRAME wheel AMOUNT`, `FRAME text STRING`; `#` starts a comment. The frame is the logic frame the event belongs
+/// to (they count from 1, like `time.frame`), in the format the runner accepts.
+fn parse_input_script(src: &str) -> Result<Vec<(u64, InputEvent)>, String> {
+    let mut out: Vec<(u64, InputEvent)> = Vec::new();
+    for (n, line) in src.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let err = |m: &str| format!("--input line {}: {m}: '{line}'", n + 1);
+        let mut parts = line.split_whitespace();
+        let frame: u64 = parts.next().and_then(|f| f.parse().ok()).ok_or_else(|| err("expected a frame number first"))?;
+        let kind = parts.next().ok_or_else(|| err("missing event"))?.to_ascii_lowercase();
+        let rest: Vec<&str> = parts.collect();
+        let down = |s: Option<&&str>| match s.map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("down" | "press") => Ok(true),
+            Some("up" | "release") => Ok(false),
+            _ => Err(err("expected down / up")),
+        };
+        let event = match kind.as_str() {
+            "key" => {
+                let name = rest.get(1).ok_or_else(|| err("missing key name"))?;
+                let key = engine::Key::from_name(name).ok_or_else(|| err("unknown key"))?;
+                InputEvent::Key(key, down(rest.first())?)
+            }
+            "mouse_button" | "button" => {
+                let name = rest.get(1).ok_or_else(|| err("missing button name"))?;
+                let button = engine::MouseButton::from_name(name).ok_or_else(|| err("unknown mouse button"))?;
+                InputEvent::Button(button, down(rest.first())?)
+            }
+            "mouse" | "move" => {
+                let x = rest.first().and_then(|v| v.parse().ok()).ok_or_else(|| err("expected X Y"))?;
+                let y = rest.get(1).and_then(|v| v.parse().ok()).ok_or_else(|| err("expected X Y"))?;
+                InputEvent::Move(x, y)
+            }
+            "wheel" => InputEvent::Wheel(rest.first().and_then(|v| v.parse().ok()).ok_or_else(|| err("expected an amount"))?),
+            "text" => InputEvent::Text(rest.join(" ")),
+            _ => return Err(err("unknown event (key, mouse_button, mouse, wheel, text)")),
+        };
+        out.push((frame, event));
+    }
+    out.sort_by_key(|e| e.0);
+    Ok(out)
+}
+
+/// Sends one scripted event to the input of the frame about to run.
+fn apply_input(world: &mut World, event: &InputEvent) {
+    let input = &mut world.input;
+    match event {
+        InputEvent::Key(k, down) => input.key_event(*k, *down),
+        InputEvent::Button(b, down) => input.mouse_button_event(*b, *down),
+        InputEvent::Move(x, y) => input.mouse_moved(engine::Vec2::new(*x, *y)),
+        InputEvent::Wheel(amount) => input.wheel_event(*amount),
+        InputEvent::Text(text) => input.text_event(text),
+    }
+}
+
+/// Frame times of the run (milliseconds), filled the way `spark bench` fills its own.
+#[derive(Default)]
+struct Bench {
+    update: Vec<f64>,
+    record: Vec<f64>,
+    gpu: Vec<f64>,
+}
+
+impl Bench {
+    fn add(&mut self, update: Duration, record: Duration, gpu: Duration) {
+        for (list, d) in [(&mut self.update, update), (&mut self.record, record), (&mut self.gpu, gpu)] {
+            list.push(finite(d.as_secs_f64() * 1000.0));
+        }
+    }
+
+    /// The object `spark bench --json` prints under "bench", with the same numbers and the same accounting: the
+    /// first frames (a tenth, at least five) load things and are not counted in `update_ms` / `record_ms` /
+    /// `gpu_ms` / `frame_ms`, while `all_frame_ms` and `all_update_ms` cover every frame.
+    fn json(&self, gpu: &GpuInfo, stats: FrameStats, size: (u32, u32), objects: usize) -> Value {
+        let skip = (self.update.len() / 10).max(5).min(self.update.len().saturating_sub(1));
+        let mut total: Vec<f64> = Vec::with_capacity(self.update.len());
+        for ((update, record), gpu) in self.update.iter().zip(&self.record).zip(&self.gpu) {
+            total.push(finite(update + record + gpu));
+        }
+        // The GPU name is free text from the driver: the document must stay one line of clean JSON.
+        let name: String = gpu.to_string().chars().filter(|c| !matches!(c, '"' | '\\') && !c.is_control()).collect();
+        json!({
+            "frames": self.update.len() - skip,
+            "width": size.0,
+            "height": size.1,
+            "objects": objects,
+            "draw_calls": stats.draw_calls,
+            "instances": stats.instances,
+            "occluded": stats.occluded,
+            "triangles": stats.triangles,
+            "update_ms": measure(percentiles(&self.update[skip..])),
+            "record_ms": measure(percentiles(&self.record[skip..])),
+            "gpu_ms": measure(percentiles(&self.gpu[skip..])),
+            "frame_ms": measure(percentiles(&total[skip..])),
+            "all_frame_ms": measure(percentiles(&total)),
+            "all_update_ms": measure(percentiles(&self.update)),
+            "total_frames": total.len(),
+            "frames_over_60hz_budget": total.iter().filter(|&&ms| ms > 1000.0 / 60.0).count(),
+            "gpu": name,
+        })
+    }
+}
+
+/// p50 / p95 / max of `values`, exactly as `spark bench` computes them: the values are sorted,
+/// `at(q)` is `v[round((len-1)*q)]`, and every answer has 3 decimals. An empty list is 0 (never a NaN).
+fn percentiles(values: &[f64]) -> (f64, f64, f64) {
+    let mut sorted: Vec<f64> = values.iter().map(|&v| finite(v)).collect();
+    sorted.sort_by(f64::total_cmp);
+    let at = |q: f64| sorted.get(((sorted.len().saturating_sub(1)) as f64 * q).round() as usize).copied().unwrap_or(0.0);
+    (round3(at(0.5)), round3(at(0.95)), round3(at(1.0)))
+}
+
+/// One `{p50, p95, max}` member of the bench object.
+fn measure(q: (f64, f64, f64)) -> Value {
+    json!({ "p50": number(q.0), "p95": number(q.1), "max": number(q.2) })
+}
+
+/// A JSON number that cannot be NaN or infinity (which the format cannot represent).
+fn number(v: f64) -> Value {
+    serde_json::Number::from_f64(finite(v)).map_or(Value::Null, Value::Number)
+}
+
+/// `v` with NaN and the infinities replaced by 0.
+fn finite(v: f64) -> f64 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// `v` to 3 decimals, the precision `spark bench` prints its frame times with.
+fn round3(v: f64) -> f64 {
+    finite((finite(v) * 1000.0).round() / 1000.0)
+}
+
+/// The `resources` member of the bench object: what the run loaded, in RAM and on the GPU.
+fn resources(world: &World, gpu: (u64, u64)) -> Value {
+    json!({
+        "mesh_bytes": world.assets.mesh_bytes(),
+        "texture_bytes": world.assets.texture_bytes(),
+        "gpu_mesh_bytes": gpu.0,
+        "gpu_texture_bytes": gpu.1,
+        "assets": world.assets.memory_by_path().into_iter()
+            .map(|(path, bytes)| json!({"path": path, "bytes": bytes}))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// What `spark inspect --json` prints under "scene", plus the member `with_render_stats` adds in `app.rs`: how many
+/// instance records the last frame drew, how many objects occlusion culling removed, and — only when per-pass timings
+/// are on — the passes of that frame with their GPU time. The keys and their shape are the ones the engine's own dump
+/// writes; when that dump grows a member, the drift test in `tests/report.rs` fails until it is mirrored here, which is
+/// the point of comparing against the real command instead of a written list.
+fn scene_value(scene: &str, stats: FrameStats) -> Value {
+    let mut render = json!({"instances": stats.instances, "occluded": stats.occluded});
+    // The key is absent when the timings are off, exactly like `spark inspect`; a count past the buffer's length
+    // cannot slice past its end.
+    if !passes(stats).is_empty() {
+        render["passes"] = Value::Array(passes(stats));
+    }
+    match serde_json::from_str::<Value>(scene.trim()) {
+        Ok(Value::Object(mut members)) => {
+            members.insert("render".into(), render);
+            Value::Object(members)
+        }
+        _ => Value::Null,
+    }
+}
+
+/// The passes that ran this frame, in order, with their GPU time — the same `{name, gpu_ms}` objects
+/// `with_render_stats` writes in `app.rs`. Empty when per-pass timings are off.
+fn passes(stats: FrameStats) -> Vec<Value> {
+    let shown = (stats.pass_count as usize).min(stats.passes.len());
+    stats.passes[..shown].iter().map(|p| json!({"name": p.name, "gpu_ms": pass_ms(p.gpu_ms)})).collect()
+}
+
+/// A pass's GPU time in milliseconds to 3 decimals: a finite value always prints as valid JSON, and an adapter without
+/// timestamp support reports 0.0 rather than the NaN that would make the document unparseable (the guard `pass_ms`
+/// uses in `app.rs`).
+fn pass_ms(ms: f32) -> f64 {
+    round3(f64::from(ms))
+}
+
+/// Every `FrameStats` field of the last drawn frame, named the way `spark inspect` and the editor read them.
+fn render_value(stats: FrameStats) -> Value {
+    json!({
+        "draw_calls": stats.draw_calls,
+        "culled": stats.culled,
+        "occluded": stats.occluded,
+        "instances": stats.instances,
+        "lights_dropped": stats.lights_dropped,
+        "triangles": stats.triangles,
+        "post_passes": stats.post_passes,
+        "internal_size": [stats.internal_size.0, stats.internal_size.1],
+        "pass_count": (stats.pass_count as usize).min(stats.passes.len()),
+        "passes": passes(stats),
+    })
+}
+
+/// The human summary: one line, the slowest systems, the render counters, the resources, the objects and the GPU.
+fn print_human(report: &Report) {
+    let doc = &report.json;
+    let frames = doc["run"]["frames"].as_u64().unwrap_or(0);
+    let requested = doc["run"]["requested_frames"].as_u64().unwrap_or(0);
+    let objects = doc["bench"]["objects"].as_u64().unwrap_or(0);
+    let width = doc["run"]["viewport"][0].as_u64().unwrap_or(0);
+    let height = doc["run"]["viewport"][1].as_u64().unwrap_or(0);
+    let mean = doc["profile"]["mean_ms"].as_f64().unwrap_or(0.0);
+    let ran = if frames == requested { format!("{frames} frames") } else { format!("{frames}/{requested} frames") };
+    println!("spark report: {ran}, mean {mean:.3} ms, {objects} objects ({width}x{height})");
+
+    if let Some(systems) = doc["profile"]["systems"].as_array() {
+        println!("  {:<14}{:>8}{:>12}{:>12}{:>9}", "system", "calls", "mean ms", "last ms", "share");
+        let timed = systems.iter().filter(|s| s["calls"].as_u64().unwrap_or(0) > 0);
+        for system in timed.take(HUMAN_SYSTEMS) {
+            println!(
+                "  {:<14}{:>8}{:>12.3}{:>12.3}{:>9.1}%",
+                system["name"].as_str().unwrap_or("?"),
+                system["calls"].as_u64().unwrap_or(0),
+                system["mean_ms"].as_f64().unwrap_or(0.0),
+                system["last_ms"].as_f64().unwrap_or(0.0),
+                system["share"].as_f64().unwrap_or(0.0) * 100.0
+            );
+        }
+    }
+
+    let render = &doc["render"];
+    println!(
+        "  render: {} draw calls, {} instances ({} culled, {} occluded), {} triangles, {} post passes, {}x{} internal",
+        render["draw_calls"],
+        render["instances"],
+        render["culled"],
+        render["occluded"],
+        render["triangles"],
+        render["post_passes"],
+        render["internal_size"][0],
+        render["internal_size"][1]
+    );
+
+    let load = &doc["bench"]["resources"];
+    let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+    let assets = load["assets"].as_array().map_or(0, Vec::len);
+    println!(
+        "  resources: {:.2} MB of meshes, {:.2} MB of textures (GPU {:.2} MB / {:.2} MB), {} assets",
+        mb(load["mesh_bytes"].as_u64().unwrap_or(0)),
+        mb(load["texture_bytes"].as_u64().unwrap_or(0)),
+        mb(load["gpu_mesh_bytes"].as_u64().unwrap_or(0)),
+        mb(load["gpu_texture_bytes"].as_u64().unwrap_or(0)),
+        assets
+    );
+    println!("  objects: {objects} after {frames} frames");
+    println!("  gpu: {}", doc["bench"]["gpu"].as_str().unwrap_or("unknown"));
+
+    if let Some(error) = doc.get("error").filter(|e| !e.is_null()) {
+        let code = error["code"].as_str().unwrap_or("SPK-1000");
+        let file = error["file"].as_str().unwrap_or("main.luau");
+        let message = error["message"].as_str().unwrap_or("");
+        match error["line"].as_u64() {
+            Some(line) => eprintln!("spark report: {code} {file}:{line}: {message} (after {frames} frames)"),
+            None => eprintln!("spark report: {code} {file}: {message} (after {frames} frames)"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One headless device at a time: several in parallel have deadlocked the Windows driver (see
+    /// `crates/spark-render/src/tests.rs`).
+    fn gpu_guard() -> std::sync::MutexGuard<'static, ()> {
+        static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        GPU.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The only way a GPU test may stop: under the release gate a skipped GPU test is a failure.
+    fn unavailable(reason: &str) {
+        assert!(std::env::var_os("SPARK_REQUIRE_GPU_TESTS").is_none(), "required GPU test unavailable: {reason}");
+        eprintln!("skipping GPU test: {reason}");
+    }
+
+    fn game(files: &[(&str, &str)]) -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("spark-report-unit-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (rel, text) in files {
+            let p = dir.join(rel);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).expect("create the game folder");
+            }
+            std::fs::write(p, text).expect("write a game file");
+        }
+        dir
+    }
+
+    /// `collect` for a tiny game; `None` when this machine has no adapter (only allowed off the gate).
+    fn collect_or_skip(dir: &Path, opts: &Opts) -> Option<Report> {
+        match collect(dir, opts) {
+            Ok(report) => Some(report),
+            Err(e) if e.starts_with("no GPU adapter") => {
+                unavailable(&e);
+                None
+            }
+            Err(e) => panic!("the report could not run: {e}"),
+        }
+    }
+
+    /// The frame-time statistics `spark bench` prints, on values whose answer can be checked by hand.
+    #[test]
+    fn report_percentiles_are_the_bench_numbers() {
+        // Empty and single: 0 (never NaN) and the value itself.
+        assert_eq!(percentiles(&[]), (0.0, 0.0, 0.0));
+        assert_eq!(percentiles(&[5.0]), (5.0, 5.0, 5.0));
+        // Unsorted input is sorted first; at(q) = v[round((len-1)*q)].
+        assert_eq!(percentiles(&[10.0, 1.0, 5.0]), (5.0, 10.0, 10.0));
+        let ten: Vec<f64> = (1..=10).map(f64::from).collect();
+        assert_eq!(percentiles(&ten), (6.0, 10.0, 10.0));
+        // 3 decimals, and a NaN or an infinity never reaches the document.
+        assert_eq!(percentiles(&[0.1234567]), (0.123, 0.123, 0.123));
+        assert_eq!(percentiles(&[f64::NAN, 2.0, 4.0]), (2.0, 4.0, 4.0));
+        assert_eq!(percentiles(&[f64::INFINITY, 1.0]), (1.0, 1.0, 1.0));
+        let (p50, p95, max) = percentiles(&[0.1, 0.2, 0.30000000000000004]);
+        assert!([p50, p95, max].iter().all(|v| v.is_finite()), "{p50} {p95} {max}");
+    }
+
+    /// The scene member of the report is the `spark inspect` document plus the render counters `with_render_stats`
+    /// appends in `app.rs`, and nothing else: the two documents must stay the same shape.
+    #[test]
+    fn the_scene_render_member_is_the_one_inspect_adds() {
+        let stats = FrameStats { draw_calls: 3, instances: 41, occluded: 7, ..Default::default() };
+        let scene = scene_value("{\"objects\":[],\"time\":{\"frame\":2}}", stats);
+        assert_eq!(scene["render"], json!({"instances": 41, "occluded": 7}), "{scene}");
+        assert_eq!(scene["time"]["frame"], 2, "the rest of the inspect document is kept as it is");
+        // Per-pass timings on: the same members `with_render_stats` writes, in the order the passes ran.
+        let mut timed = FrameStats { instances: 41, occluded: 7, pass_count: 2, ..Default::default() };
+        // Field by field: the pass type itself is not exported by the engine, its fields are public.
+        timed.passes[0].name = "main";
+        timed.passes[0].gpu_ms = 0.5;
+        timed.passes[1].name = "post";
+        timed.passes[1].gpu_ms = f32::NAN;
+        let scene = scene_value("{\"objects\":[]}", timed);
+        assert_eq!(scene["render"]["passes"], json!([{"name": "main", "gpu_ms": 0.5}, {"name": "post", "gpu_ms": 0.0}]), "{scene}");
+        let render = render_value(timed);
+        assert_eq!(render["pass_count"], 2, "the flat render numbers say how many passes were timed");
+        assert_eq!(render["passes"][1]["gpu_ms"], 0.0, "a NaN time prints as 0.0, never as invalid JSON");
+        assert_eq!(scene_value("not json", stats), Value::Null, "an unparseable dump is null, never a broken document");
+    }
+
+    /// The superset property end to end: one run fills profile, bench, scene and render with the same frames.
+    #[test]
+    fn one_report_run_is_a_superset_of_profile_bench_and_inspect() {
+        let _gpu = gpu_guard();
+        let dir = game(&[
+            (
+                "main.luau",
+                "local box\n\
+                 function start()\n\
+                 \x20   sun(vec3(-0.4, -1, -0.3), \"white\", 1.2)\n\
+                 \x20   box = spawn(Mesh.cube(), \"orange\", { position = vec3(0, 0.5, 0) })\n\
+                 \x20   camera.position = vec3(0, 1.5, 4)\n\
+                 \x20   camera:look_at(vec3(0, 0.5, 0))\n\
+                 end\n\
+                 function update(dt)\n\
+                 \x20   box:translate(vec3(0.2 * dt, 0, 0))\n\
+                 end\n",
+            ),
+            ("game.toml", "title = \"Report\"\nspark = \"1.0\"\n"),
+        ]);
+        let opts = Opts { frames: 5, size: "160x120".into(), seed: 7, input: None };
+        let Some(report) = collect_or_skip(&dir, &opts) else { return };
+        assert_eq!(report.runs, 1, "one invocation is one run");
+        assert!(report.ok(), "{}", report.to_json());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let json = &report.json;
+        assert_eq!(json["command"], "report");
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["exit_code"], 0);
+        assert_eq!(json["run"]["runs"], 1);
+        assert_eq!(json["run"]["frames"], 5);
+        assert_eq!(json["run"]["requested_frames"], 5);
+        assert_eq!(json["run"]["viewport"], json!([160, 120]));
+        assert_eq!(json["run"]["seed"], 7);
+        assert_eq!(json["profile"]["frames"], 5, "the profiler measured the same frames");
+        assert_eq!(json["bench"]["total_frames"], 5, "the bench measured the same frames");
+        assert_eq!(json["engine"]["name"], "spark");
+        assert_eq!(json["engine"]["version"], engine::VERSION);
+        assert!(json["error"].is_null(), "a healthy game has no error");
+        let objects = json["scene"]["objects"].as_array().expect("the scene lists its objects");
+        assert!(!objects.is_empty(), "{}", json["scene"]);
+        assert!(json["render"]["triangles"].is_number(), "{}", json["render"]);
+        assert!(json["scene"]["render"]["instances"].is_number(), "{}", json["scene"]["render"]);
+        let systems = json["profile"]["systems"].as_array().expect("systems is an array");
+        assert!(systems.iter().any(|s| s["name"] == "physics"), "{systems:?}");
+        // The document is one line of JSON without NaN or Infinity in it.
+        let text = report.to_json();
+        assert!(!text.contains('\n'), "{text}");
+        assert!(serde_json::from_str::<Value>(&text).is_ok(), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A game that fails in `start()` is a result: exit code 1 and the coded error `spark check` reports.
+    #[test]
+    fn a_broken_game_reports_a_coded_failure_not_a_tool_error() {
+        let _gpu = gpu_guard();
+        let dir = game(&[
+            ("main.luau", "function start()\n  local t = nil\n  return t.x\nend\nfunction update(dt) end\n"),
+            ("game.toml", "title = \"Broken\"\nspark = \"1.0\"\n"),
+        ]);
+        let opts = Opts { frames: 5, size: "160x120".into(), seed: 0, input: None };
+        let Some(report) = collect_or_skip(&dir, &opts) else { return };
+        assert!(!report.ok(), "{}", report.to_json());
+        let json = &report.json;
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["exit_code"], 1);
+        assert_eq!(json["run"]["runs"], 1, "a failed game is still one run");
+        assert_eq!(json["run"]["frames"], 0, "the failure happened before the first frame");
+        let code = json["error"]["code"].as_str().expect("the failure has a stable code");
+        assert!(code.starts_with("SPK-"), "got {code:?} in {}", report.to_json());
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert_eq!(report.errors[0].code, code, "the report and its coded error agree");
+        assert!(json["error"]["file"].as_str().is_some_and(|f| f.ends_with(".luau")), "{}", json["error"]["file"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

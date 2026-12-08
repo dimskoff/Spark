@@ -90,6 +90,18 @@ fn base_tools() -> Vec<Value> {
             &["path"],
         ),
         tool(
+            "spark_report",
+            "One headless run that replaces spark_profile + spark_bench + spark_inspect: per-system CPU time, frame times (p50/p95/max), render counters (draw_calls, culled, occluded, instances, triangles, lights_dropped), physics counters, resource counts and bytes, the scene and the run identity (seed, viewport, frames, engine version) in one JSON. Prefer it over the three calls when you need the numbers of one run.",
+            json!({
+                "path": path_prop(),
+                "frames": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "frames to run (default 60)" },
+                "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" },
+                "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" },
+                "input": { "type": "string", "description": "scripted input file (one event per line, see spark_screenshot)" },
+            }),
+            &["path"],
+        ),
+        tool(
             "spark_map",
             "Map the scene for an agent: runs the game headless and groups every object by its role (camera, light, body3d, body2d, script, prefab_root, prefab_member, mesh, group) with node id, parent/children, world position, visibility, the components it really has, attached script props and the prefab it came from. Same bytes for the same game and frames.",
             json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "frames to run before the map (default 60; 0 = after start only)" } }),
@@ -456,6 +468,26 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             }
             from_child(&args)
         }
+        "spark_report" => {
+            // One run, one document: the counters of the same frames as the CPU profile and the scene.
+            let mut args = vec![s("report"), path(true)?.unwrap_or_default(), s("--json")];
+            if let Some(n) = a.get("frames").and_then(Value::as_u64) {
+                args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
+            }
+            if let Some(sz) = str_arg(a, "size").filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X')) {
+                args.extend([s("--size"), sz.to_string()]);
+            }
+            if let Some(n) = a.get("seed").and_then(Value::as_u64) {
+                args.extend([s("--seed"), n.to_string()]);
+            }
+            if let Some(f) = str_arg(a, "input") {
+                if f.starts_with('-') {
+                    return Err("input must not start with '-'".into());
+                }
+                args.extend([s("--input"), f.to_string()]);
+            }
+            from_child(&args)
+        }
         "spark_map" => {
             let mut args = vec![s("map"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
@@ -785,6 +817,7 @@ mod tests {
                 && names.contains(&"spark_logs")
                 && names.contains(&"spark_state_diff")
                 && names.contains(&"spark_schema")
+                && names.contains(&"spark_report")
                 && names.contains(&"attach")
         );
         let frames_min = |name: &str| {
@@ -798,6 +831,7 @@ mod tests {
         assert_eq!(frames_min("spark_check"), Some(0), "a startup-only check is a valid request");
         assert_eq!(frames_min("spark_inspect"), Some(0), "a startup snapshot is a valid request");
         assert_eq!(frames_min("spark_screenshot"), Some(1), "a screenshot needs a frame");
+        assert_eq!(frames_min("spark_report"), Some(0), "a report of the startup state is a valid request");
         let has_property = |name: &str, property: &str| {
             r["result"]["tools"]
                 .as_array()
@@ -812,6 +846,9 @@ mod tests {
         assert!(has_property("spark_check", "seed"), "check reports its seed");
         assert!(has_property("spark_screenshot", "input"), "a screenshot can be driven by input");
         assert!(has_property("spark_logs", "tail"), "spark_logs takes the same --tail as the CLI");
+        for property in ["frames", "seed", "size", "input"] {
+            assert!(has_property("spark_report", property), "spark_report takes the same --{property} as the CLI");
+        }
         let r = handle(&json!({"jsonrpc":"2.0","id":3,"method":"nope"})).unwrap();
         assert_eq!(r["error"]["code"], -32601);
     }
@@ -821,6 +858,7 @@ mod tests {
         let request = |name: &str| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}});
         assert!(parallel_tool(&request("spark_check")).is_some(), "a check spawns a child and may run on a worker");
         assert!(parallel_tool(&request("spark_guide")).is_some(), "a guide answer may run on a worker");
+        assert!(parallel_tool(&request("spark_report")).is_some(), "a report runs in a child process");
         assert!(parallel_tool(&request("scene_read")).is_none(), "scene tools use thread-local session state");
         assert!(parallel_tool(&request("game_control")).is_none(), "live-game tools use thread-local session state");
         assert!(parallel_tool(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).is_none(), "handshake stays inline");
@@ -855,6 +893,11 @@ mod tests {
             handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spark_check","arguments":{"path":"--evil"}}}))
                 .unwrap();
         assert_eq!(r["result"]["isError"], true);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("must not start"));
+        let r =
+            handle(&json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"spark_report","arguments":{"path":"--evil"}}}))
+                .unwrap();
+        assert_eq!(r["result"]["isError"], true, "spark_report guards its path like every other child tool");
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("must not start"));
         let r = handle(&json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope","arguments":{}}})).unwrap();
         assert_eq!(r["result"]["isError"], true);

@@ -14,6 +14,8 @@
 //! `spark schema [--json]` - the machine-readable contract an agent plans against (see `schema_cmd.rs`).
 //! `spark state-diff a.json b.json [--json]` - what changed between two `spark inspect --json` reports (see `state_diff.rs`).
 //! `spark replay record|verify` - record one headless run to a file and replay it byte-for-byte (see `replay.rs`).
+//! `spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]` - one headless run with
+//! every number of it: per-system CPU, frame times, render and physics counters, the scene and the run identity (see `report.rs`).
 //!
 //! `spark build path/to/game` - a player build: ONE executable (this binary, no console window) with
 //! every game file packed inside, plus a .zip. When such an executable starts it runs its packed game.
@@ -41,6 +43,7 @@ mod new;
 mod packages;
 mod profile;
 mod replay;
+mod report;
 mod schema_cmd;
 mod state_diff;
 mod test;
@@ -68,6 +71,8 @@ const USAGE: &str = "Usage:
                                           scene: a level in scenes/main.scene (for Spark Editor) with a script on an object
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
   spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
+  spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]
+                           one headless run, one JSON: per-system CPU, render counters, physics, resources, scene, identity
   spark map path/to/game [--frames N] [--json]       the scene for an agent: objects grouped by role, scripts, prefabs
   spark check path/to/game [--frames N]   find script errors without a window or GPU (default 60 frames)
                            [--seed N]     math.random seed of the run (default 0)
@@ -99,7 +104,7 @@ const USAGE: &str = "Usage:
   spark replay verify FILE   replay it and compare the state and image hashes [--game DIR] [--json]
                           exit 0 = reproduced, 1 = different, 2 = not a replay file (a stable `code` says why)
   spark assets [path/to/game]             asset ids, SHA-256, who uses what, broken references [--update] [--check] [--json]
-  spark import [path/to/game]             offline texture and glTF preparation [--bc3] [--lod] [--force | --check] [--json]
+  spark import [path/to/game]             offline texture and glTF preparation [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
   spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
@@ -155,6 +160,7 @@ fn main() {
         Some("docs") => std::process::exit(new::run_docs(&raw[1..])),
         Some("check") => std::process::exit(check::run(&raw[1..])),
         Some("profile") => std::process::exit(profile::run(&raw[1..])),
+        Some("report") => std::process::exit(report::run(&raw[1..])),
         Some("map") => std::process::exit(map_cmd::run(&rest)),
         Some("test") => std::process::exit(test::run(&raw[1..])),
         Some("update") => std::process::exit(update::run(&raw[1..])),
@@ -331,7 +337,7 @@ mod tests {
     /// `--help` of a command prints its own block of the overview (and exits 0), not an "unknown flag" error.
     #[test]
     fn every_command_has_its_own_help() {
-        for cmd in ["new", "docs", "api", "migrate", "update"] {
+        for cmd in ["new", "docs", "api", "migrate", "update", "report"] {
             let help = command_help(cmd);
             assert!(help.starts_with(&format!("spark {cmd}")), "{cmd}: {help}");
         }
