@@ -109,8 +109,8 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_assets",
-            "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). update=true writes spark.assets.toml; rename_from + rename_to move an asset and rewrite every reference (dry_run=true only lists the edits).",
-            json!({ "path": path_prop(), "update": { "type": "boolean" }, "rename_from": { "type": "string" }, "rename_to": { "type": "string" }, "dry_run": { "type": "boolean" } }),
+            "List the assets of a game with stable ids, SHA-256 and who uses each one; unused assets and broken references (with the file that was probably meant). update=true writes spark.assets.toml; rename_from + rename_to move an asset and rewrite every reference (dry_run=true only lists the edits). validate=true checks the whole corpus (registry rows, spark.import_cache and the references in scenes and scripts) and reports every defect with a stable code (SPK-1601 cache row whose file is gone, SPK-1602 stale cache, SPK-1603 unknown guid, SPK-1604 duplicate guid, SPK-1605 wrong kind, SPK-1103 missing path), its cause and the repair command, bounded to 100 items with a count of the rest; the call fails while a defect remains.",
+            json!({ "path": path_prop(), "update": { "type": "boolean" }, "validate": { "type": "boolean", "description": "check the corpus and report each defect with a code and a repair" }, "rename_from": { "type": "string" }, "rename_to": { "type": "string" }, "dry_run": { "type": "boolean" } }),
             &["path"],
         ),
         tool(
@@ -127,7 +127,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_build",
-            "Build a player executable (dist/<Name>) with everything packed inside. Validates the game with `spark check` first, so a syntax error or a missing asset fails the build instead of shipping. path is the game folder; out writes the artifacts to that folder instead of dist/; loose keeps the exe and the game files in a folder instead of one packed exe; no_zip skips the .zip / .tar.gz; app also builds a macOS <Name>.app bundle; skip_check packages without validating; allow_broken packages even when validation fails (reported as a warning); check_frames runs that many frames to validate (0 = start only).",
+            "Build a player executable (dist/<Name>) with everything packed inside. Validates the game with `spark check` first, so a syntax error fails the build instead of shipping, and validates the asset corpus with `spark assets --validate` too: an invalid asset (a stale or missing spark.import_cache row, an unknown guid, a path to a file that does not exist) refuses the build unless allow_broken is set. path is the game folder; out writes the artifacts to that folder instead of dist/; loose keeps the exe and the game files in a folder instead of one packed exe; no_zip skips the .zip / .tar.gz; app also builds a macOS <Name>.app bundle; skip_check packages without validating (assets included); allow_broken packages even when validation fails (reported as a warning); check_frames runs that many frames to validate (0 = start only). The envelope also carries asset_validation: {ok, findings, errors, shown, truncated, items} with the first 10 findings.",
             json!({
                 "path": path_prop(),
                 "out": { "type": "string", "description": "output folder (default dist/)" },
@@ -503,6 +503,9 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             let mut args = vec![s("assets"), path(true)?.unwrap_or_default(), s("--json")];
             if a.get("update").and_then(Value::as_bool) == Some(true) {
                 args.push(s("--update"));
+            }
+            if a.get("validate").and_then(Value::as_bool) == Some(true) {
+                args.push(s("--validate"));
             }
             if let (Some(from), Some(to)) = (str_arg(a, "rename_from"), str_arg(a, "rename_to")) {
                 if from.starts_with('-') || to.starts_with('-') {

@@ -82,6 +82,10 @@ Files next to the exe are still found when the pack doesn't have them (e.g. mods
 A build is put together next to its target and swapped in at the end: when anything fails (a file cannot be written, `tar`
 is missing) the previous build stays. Only what an earlier `spark build` made is replaced; the game's own folder and other
 files under the same name are refused. `--json` lists the `artifacts` (`kind`, `path`, `bytes`) that were made.
+A build validates the game first, with `spark check` and the asset corpus check of `spark assets --validate`: a game that
+fails either is refused before anything is written, with the code and the file. `--allow-broken` packages it anyway and
+says so (`--json` carries the findings as `asset_validation`), `--skip-check` packages without validating, and
+`--check-frames N` also runs N frames of the game.
 
 Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
 `exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:
@@ -1106,6 +1110,18 @@ by name on first use; sounds without `bus` go straight to the master output (`so
 - Bus effects also accept `compressor_threshold` and `compressor_makeup` (dB), `compressor_ratio`, `compressor_attack` and `compressor_release` (seconds). Set ratio to 1 to disable compression. The three-band EQ takes `eq_low`, `eq_mid`, `eq_high` (dB), `eq_low_frequency`, `eq_mid_frequency`, `eq_high_frequency` (Hz), and `eq_mid_q`.
 - `delay_time` sets an echo delay between 0.001 and 2 seconds, `delay_feedback` controls repeats (0..0.99), and `delay_mix` controls the wet signal (0..1).
 
+A mid-session device loss (a headset unplugged, a driver reset, the default output switched) does not stop the game: the
+engine detects the failed stream, reopens the new default device, re-sends the mixer the game configured - bus volumes,
+effects and pause state survive - and resumes each playing playlist on the track it was on, so a device change is not a
+track skip. The silence in between is a bounded gap and the event is logged with a stable slug. `spark report --json`'s
+`audio` member prints it, and it is always there - a run that never opened a device says so instead of going quiet:
+`status` is `active`, `lost`, `recovered` or `unavailable`; `event` is `opened`, `stream-error`, `lost`, `reopened`,
+`reopen-failed`, `gave-up`, `no-device`, `open-failed` or `unreported`; with the device name, `recoveries`,
+`last_gap_ms`, the buses the game configured and `active_streams`. `spark report --audio` opens the real default output
+device for the run (opt-in, since CI has no sound card); a device that will not open is `open-failed` with an empty name.
+A host with no output device is that coded `unavailable` / `no-device` state, never a panic: `sound.enabled()` is false
+and calls do nothing.
+
 ```lua
 -- layered music: all layers loop in sync, the mix follows the action
 local music = sound.bus("music")
@@ -1710,6 +1726,16 @@ end
  reference, `spark check` reports a string that names a missing asset (`SPK-1103`). In a script `asset("a0001")` returns the current path of
  that id, so `Texture.load(asset("a0001"))` keeps working after the file is renamed or moved. An unknown id is an error with the closest
  id. The registry file is packed into builds like any other game file.
+
+**Validation.** `spark assets --validate [--json]` reads the files, `spark.assets.toml` and `spark.import_cache` and reports every
+defect with a stable code, the file (and line), the cause and a repair command, in one call with a summary count:
+`SPK-1601` (an import cache row whose file is gone), `SPK-1602` (a row whose SHA-256 is not the file's, a cache in another
+format, or a missing cache while a scene names a `guid:`), `SPK-1603` (a `guid:<32 hex>` reference with no cache row),
+`SPK-1604` (two rows claiming one GUID), `SPK-1605` (a registry row whose kind is not the kind of its extension) and
+`SPK-1103` (a path reference to a file that does not exist). `spark assets . --update` is the repair for the
+cache classes; a wrong kind or a duplicate GUID is a manual row edit. A `--json` report is bounded: `items` stops at 100 findings,
+`shown` and `truncated` say so, and `findings`, `errors` and `checked` always count everything. `spark build` refuses to pack a game
+with an error-severity finding (it names the code and the file and exits non-zero); `--allow-broken` packs it anyway and says so.
 
 `Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
 

@@ -84,6 +84,10 @@ Files next to the exe are still found when the pack doesn't have them (e.g. mods
 A build is put together next to its target and swapped in at the end: when anything fails (a file cannot be written, `tar`
 is missing) the previous build stays. Only what an earlier `spark build` made is replaced; the game's own folder and other
 files under the same name are refused. `--json` lists the `artifacts` (`kind`, `path`, `bytes`) that were made.
+A build validates the game first, with `spark check` and the asset corpus check of `spark assets --validate`: a game that
+fails either is refused before anything is written, with the code and the file. `--allow-broken` packages it anyway and
+says so (`--json` carries the findings as `asset_validation`), `--skip-check` packages without validating, and
+`--check-frames N` also runs N frames of the game.
 
 Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
 `exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:

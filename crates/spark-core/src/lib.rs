@@ -38,6 +38,7 @@ pub mod node_id;
 pub mod panics;
 pub mod particles;
 pub mod paths;
+pub mod phases;
 pub mod physics;
 pub mod physics2d;
 pub mod pick;
@@ -81,6 +82,7 @@ pub use mesh::{Aabb, MeshData, ShapeHint, SurfaceOpts, Vertex};
 pub use mesh_source::MeshSource;
 pub use model::{ModelData, ModelId};
 pub use node_id::{InvalidNodeId, NodeId};
+pub use phases::{FramePhase, PhaseLog, PhaseOwner, frame_phases, frame_schedule};
 pub use physics::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, JointMotor, Physics, PhysicsBackend, QueryOptions, RayHit,
     Shape, layer_name,

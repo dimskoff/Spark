@@ -49,6 +49,16 @@ scene.save("levels/arena.scene")                                     -- ...is sa
  that id, so `Texture.load(asset("a0001"))` keeps working after the file is renamed or moved. An unknown id is an error with the closest
  id. The registry file is packed into builds like any other game file.
 
+**Validation.** `spark assets --validate [--json]` reads the files, `spark.assets.toml` and `spark.import_cache` and reports every
+defect with a stable code, the file (and line), the cause and a repair command, in one call with a summary count:
+`SPK-1601` (an import cache row whose file is gone), `SPK-1602` (a row whose SHA-256 is not the file's, a cache in another
+format, or a missing cache while a scene names a `guid:`), `SPK-1603` (a `guid:<32 hex>` reference with no cache row),
+`SPK-1604` (two rows claiming one GUID), `SPK-1605` (a registry row whose kind is not the kind of its extension) and
+`SPK-1103` (a path reference to a file that does not exist). `spark assets . --update` is the repair for the
+cache classes; a wrong kind or a duplicate GUID is a manual row edit. A `--json` report is bounded: `items` stops at 100 findings,
+`shown` and `truncated` say so, and `findings`, `errors` and `checked` always count everything. `spark build` refuses to pack a game
+with an error-severity finding (it names the code and the file and exits non-zero); `--allow-broken` packs it anyway and says so.
+
 `Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
 
 **Asset identity.** The engine keeps one 16-byte id (a GUID) per asset file in `spark.import_cache`, beside the registry;

@@ -1,8 +1,10 @@
 //! `spark build path/to/game [--out DIR] [--loose] [--no-zip]`: a build that players double-click.
 //!
 //! A build validates the game first, with the same `spark check` pass an author would run: a game with a syntax
-//! error, a broken prefab or a missing asset is refused before anything is written, because a successful build is
-//! what a player (and an AI agent) reads as "this works". `--skip-check` packages without looking; `--allow-broken`
+//! error or a broken prefab is refused before anything is written, because a successful build is what a player (and an
+//! AI agent) reads as "this works". The asset corpus is validated too (`spark_project::assets::validate`): a cache row
+//! whose file is gone, a `guid:` reference nothing knows or a path reference to a file that does not exist refuses the
+//! pack with the same code `spark assets --validate` prints. `--skip-check` packages without looking; `--allow-broken`
 //! packages despite errors and says so in the report; `--check-frames N` also exercises N frames of the game.
 //!
 //! Default: ONE executable (`<Name>.exe` on Windows, `<Name>` with the executable bit on Linux / macOS).
@@ -17,11 +19,15 @@
 use std::path::{Path, PathBuf};
 
 use engine::vfs::{PackWriter, strip_pack};
+use spark_project::assets::validate;
 
 use crate::manifest::Manifest;
 
 /// Third-party license notices written next to the executable (the licenses require shipping them with the binary).
 const NOTICE_FILE: &str = "THIRD_PARTY_LICENSES.txt";
+
+/// How many invalid assets the refusal, the warning and `--json` name before summarizing the rest.
+const ASSET_DETAIL_MAX: usize = 10;
 
 /// Never copied into a build.
 const SKIP_DIRS: &[&str] = &["tools", "dist", "screenshots", "target", ".git", ".vscode", ".idea"];
@@ -43,6 +49,8 @@ struct Log {
     warnings: Vec<String>,
     /// What the pre-build `spark check` found. `None` when `--skip-check` asked for a packaging-only build.
     validation: Option<crate::check::Report>,
+    /// What the asset validation found. `None` with `--skip-check`, like `validation`.
+    assets: Option<validate::Report>,
 }
 
 impl Log {
@@ -97,6 +105,8 @@ pub fn run_json(args: &[String]) -> i32 {
         Some(report) => serde_json::from_str(&report.to_json()).unwrap_or(serde_json::Value::Null),
         None => serde_json::Value::Null,
     };
+    // Additive: the keys above are unchanged, this one says what the asset corpus looked like.
+    let asset_validation = asset_validation_json(log.assets.as_ref());
     crate::util::print_json(&serde_json::json!({
         "command": "build",
         "ok": code == 0,
@@ -104,6 +114,7 @@ pub fn run_json(args: &[String]) -> i32 {
         "path": args.iter().find(|a| !a.starts_with("--")),
         "validated": log.validation.is_some(),
         "validation": validation,
+        "asset_validation": asset_validation,
         "artifacts": artifacts,
         "warnings": log.warnings,
         "stdout": log.out.join("\n"),
@@ -272,6 +283,39 @@ fn summarize(errors: &[crate::check::Problem], max: usize) -> String {
     lines.join("\n")
 }
 
+/// The first `max` invalid assets as `  <file>:<line>: <code>: <cause>` lines, the code a caller branches on.
+fn summarize_assets(errors: &[&validate::Finding], max: usize) -> String {
+    let mut lines: Vec<String> = errors
+        .iter()
+        .take(max)
+        .map(|f| match f.line {
+            Some(line) => format!("  {}:{}: {}: {}", f.file, line, f.code, f.cause),
+            None => format!("  {}: {}: {}", f.file, f.code, f.cause),
+        })
+        .collect();
+    if errors.len() > max {
+        lines.push(format!("  ... and {} more", errors.len() - max));
+    }
+    lines.join("\n")
+}
+
+/// The `asset_validation` member of `spark build --json`: the counts of the whole corpus and the first
+/// ASSET_DETAIL_MAX error findings in the same item shape `spark assets --validate --json` prints. `null` with
+/// `--skip-check`, like `validation`.
+fn asset_validation_json(report: Option<&validate::Report>) -> serde_json::Value {
+    let Some(report) = report else { return serde_json::Value::Null };
+    let errors: Vec<&validate::Finding> = report.errors().collect();
+    let items: Vec<serde_json::Value> = errors.iter().take(ASSET_DETAIL_MAX).map(|f| crate::assets_cmd::finding_json(f)).collect();
+    serde_json::json!({
+        "ok": report.ok(),
+        "findings": report.findings.len(),
+        "errors": errors.len(),
+        "shown": items.len(),
+        "truncated": errors.len() > items.len(),
+        "items": items,
+    })
+}
+
 fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut game: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
@@ -328,6 +372,28 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
                      fix them, or pass --skip-check to package it anyway"
                 ));
             }
+        }
+        // The asset corpus, by the same rule: a cache row whose file is gone, a guid nothing knows or a path that does
+        // not exist is refused with the code `spark assets --validate` prints and the command that repairs it. A
+        // folder the validator cannot read fails too: "unreadable" is not "valid".
+        let assets = validate::validate(&dir).map_err(|e| format!("cannot validate the assets of '{}': {e}", dir.display()))?;
+        let invalid: Vec<&validate::Finding> = assets.errors().collect();
+        let count = invalid.len();
+        let detail = summarize_assets(&invalid, ASSET_DETAIL_MAX);
+        let (rows, cache_rows, refs) = (assets.registry_rows, assets.cache_rows, assets.references);
+        log.assets = Some(assets);
+        if count > 0 {
+            let plural = if count == 1 { "" } else { "s" };
+            if allow_broken {
+                log.warn(format!("packaging a game with {count} invalid asset{plural} (--allow-broken):\n{detail}"));
+            } else {
+                return Err(format!(
+                    "the game's assets are invalid ({count} error{plural}):\n{detail}\n\
+                     fix them (spark assets . --validate lists every one, --update repairs the cache), or pass --allow-broken to package it anyway"
+                ));
+            }
+        } else {
+            log.say(format!("assets: the corpus is valid ({rows} assets, {cache_rows} cache rows, {refs} references)"));
         }
     }
     let package_access = spark_project::packages::read_access(&dir)?;
@@ -732,6 +798,54 @@ mod tests {
         assert!(report.errors.iter().any(|e| e.file.ends_with("main.luau")), "{:?}", report.errors);
         assert!(!dir.join("dist").exists(), "the build must write nothing before validation passes");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An asset the corpus names but cannot load refuses the build with the code and the command that repairs it;
+    /// `--allow-broken` packages it and says so, and `--skip-check` skips asset validation like the check. A game with no
+    /// import cache and no guid reference still builds - which every other test here exercises.
+    #[test]
+    fn an_invalid_asset_blocks_the_build_unless_overridden() {
+        let (parent, game) = temp_parent("invalid-asset");
+        // A real PNG: `spark check` decodes every texture, so a fake one would fail before the asset gate.
+        engine::ImageData::new(2, 2, [255u8, 0, 0, 255].repeat(4)).save_png(&game.join("assets/hero.png")).expect("write a real png");
+        // A valid corpus first: the registry and the import cache `--update` writes.
+        assert_eq!(crate::assets_cmd::run(vec![game.display().to_string(), "--update".into()]), 0);
+        let out = parent.join("out");
+        // Then the defect a hand edit leaves: the cache row of the png no longer holds the file's sha256.
+        let mut store = spark_project::assets::GuidStore::load(&game).unwrap();
+        assert!(store.guid_for_path("assets/hero.png").is_some(), "the cache knows the png");
+        store.register("assets/hero.png", Some("0".repeat(64)));
+        store.save().unwrap();
+
+        let err = run_build(&game, &out, &["--no-zip"]).expect_err("an invalid asset must not be packaged");
+        assert!(err.contains(validate::CODE_CACHE_STALE), "the refusal names the code: {err}");
+        assert!(err.contains("spark assets . --validate"), "the refusal names the command that lists every defect: {err}");
+        assert!(err.contains("--allow-broken"), "the refusal names the override: {err}");
+        assert!(!out.exists(), "a refused build writes no output folder");
+
+        assert!(run_build(&game, &out, &["--no-zip", "--skip-check"]).is_ok(), "--skip-check skips asset validation like the check");
+
+        // The override is visible: the build succeeds and the warning carries the code, the file and the count.
+        let mut log = Log { keep: true, ..Default::default() };
+        let args = vec![game.display().to_string(), "--out".into(), out.display().to_string(), "--no-zip".into(), "--allow-broken".into()];
+        let artifacts = build(&args, &mut log).expect("--allow-broken packages an invalid corpus anyway");
+        assert!(!artifacts.is_empty(), "the build made its artifacts");
+        assert!(
+            log.warnings
+                .iter()
+                .any(|w| w.contains("invalid asset") && w.contains("(--allow-broken)") && w.contains(validate::CODE_CACHE_STALE)),
+            "the override is reported with the findings: {:?}",
+            log.warnings
+        );
+        // The JSON says the same thing, additively and in the item shape `spark assets --validate --json` prints.
+        let v = asset_validation_json(log.assets.as_ref());
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["findings"], v["errors"]);
+        let codes: Vec<&str> = v["items"].as_array().unwrap().iter().filter_map(|item| item["code"].as_str()).collect();
+        assert!(codes.contains(&validate::CODE_CACHE_STALE), "{codes:?}");
+        assert_eq!(v["truncated"], false);
+        assert_eq!(asset_validation_json(None), serde_json::Value::Null, "no report with --skip-check");
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     fn temp_game(tag: &str) -> PathBuf {

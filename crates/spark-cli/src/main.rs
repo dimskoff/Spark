@@ -104,6 +104,7 @@ const USAGE: &str = "Usage:
   spark replay verify FILE   replay it and compare the state and image hashes [--game DIR] [--json]
                           exit 0 = reproduced, 1 = different, 2 = not a replay file (a stable `code` says why)
   spark assets [path/to/game]             asset ids, SHA-256, who uses what, broken references [--update] [--check] [--json]
+                          [--validate]    every defect with a stable code, its cause and the repair (exit 1 while one remains)
   spark import [path/to/game]             offline texture and glTF preparation [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]

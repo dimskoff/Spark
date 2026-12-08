@@ -68,7 +68,7 @@ carries the short form of it as `instructions`.
 - [spark_api_search](#spark_api_search) - find an API name.
 - [spark_api_show](#spark_api_show) - one signature and its docs.
 - [spark_guide](#spark_guide) - the guides and the `docs/api/` pages.
-- [spark_assets](#spark_assets) - asset ids, unused files, broken references, renames.
+- [spark_assets](#spark_assets) - asset ids, unused files, broken references, renames, a validity verdict.
 - [spark_migrate](#spark_migrate) - check or migrate scene and prefab formats.
 - [spark_doctor](#spark_doctor) - the environment, and a game's manifest and docs.
 
@@ -438,10 +438,21 @@ references (with the file that was probably meant). Returns `{command, ok, asset
 broken_references, pending_changes}`; `rename_from` with `rename_to` moves an asset, rewrites every reference and
 answers `{command, ok, dry_run, id, from, to, edits}`.
 
+`validate: true` is the third mode: it reads the files, `spark.assets.toml` and `spark.import_cache` and answers
+`{command, validate, ok, findings, errors, checked:{cache_rows, registry_rows, references}, shown, truncated,
+exit_code, items:[{code, severity, file, line, cause, repair, repair_is_command}]}`. One item per defect, each with the
+stable code to branch on (`SPK-1601` a cache row whose file is gone, `SPK-1602` a cache row whose SHA-256 is not
+the file's, `SPK-1603` a `guid:` nothing knows, `SPK-1604` two rows for one guid, `SPK-1605` a registry row of the
+wrong kind, `SPK-1103` a path to a file that does not exist) and the repair, which is a command when
+`repair_is_command` is true. `items` holds at most 100 findings and `truncated` says more exist; the
+counts always describe the whole corpus. The call fails (`ok:false`, exit 1) while a defect remains. It writes
+nothing, so it is refused next to `update`, a rename or `dry_run`.
+
 | Argument | Type | Required | What it means |
 |---|---|---|---|
 | `path` | string | yes | Game folder (the one with `main.luau`). |
 | `update` | boolean | no | Write `spark.assets.toml`. |
+| `validate` | boolean | no | Check the corpus and report each defect with a code and a repair (`--validate`). |
 | `rename_from` | string | no | Current asset path; needs `rename_to`, and neither may start with `-`. |
 | `rename_to` | string | no | New asset path. |
 | `dry_run` | boolean | no | With a rename: only list the edits, change no file. |
@@ -488,9 +499,15 @@ Example call:
 ## spark_build
 
 Build a player executable (`dist/<Name>`) with every game file packed inside. The build validates the game with
-`spark check` first, so a syntax error, a broken prefab or a missing asset fails the build instead of shipping.
-Returns `{command, ok, exit_code, path, validated, validation, artifacts:[{kind, path, bytes}], warnings, stdout,
-stderr}`: `validation` is the `spark check` report (`null` with `skip_check`), and an artifact's `kind` is
+`spark check` first, so a syntax error or a broken prefab fails the build instead of shipping, and it validates the
+asset corpus with `spark assets --validate` after it: an invalid asset (a `spark.import_cache` row whose file is gone
+or whose SHA-256 is not the file's, an unknown `guid:`, a row of the wrong kind, a path reference to a file that does
+not exist) refuses the build with its code and the repair, unless `allow_broken` is set, in which case the build
+succeeds with a warning that names the findings.
+Returns `{command, ok, exit_code, path, validated, validation, asset_validation, artifacts:[{kind, path, bytes}],
+warnings, stdout, stderr}`: `validation` is the `spark check` report (`null` with `skip_check`),
+`asset_validation` is `{ok, findings, errors, shown, truncated, items}` with the first 10 findings in the
+`spark_assets` item shape (`null` with `skip_check`, which skips both gates), and an artifact's `kind` is
 `executable`, `folder`, `app`, `licenses` or `archive`. This is the one tool with the longer 1800 s limit.
 
 | Argument | Type | Required | What it means |
@@ -498,8 +515,8 @@ stderr}`: `validation` is the `spark check` report (`null` with `skip_check`), a
 | `path` | string | yes | Game folder (the one with `main.luau`); empty or a leading `-` is rejected. |
 | `out` | string | no | Output folder (`--out DIR`), default `dist`; same rules as `path`. |
 | `check_frames` | integer | no | Also run N frames while validating (`--check-frames N`), minimum 0, maximum 3600; the plain check validates `start()` only. |
-| `skip_check` | boolean | no | Package without validating (`--skip-check`). |
-| `allow_broken` | boolean | no | Package despite `spark check` errors and say so in the report (`--allow-broken`). |
+| `skip_check` | boolean | no | Package without validating the scripts or the assets (`--skip-check`). |
+| `allow_broken` | boolean | no | Package despite `spark check` errors or invalid assets and say so in the report (`--allow-broken`). |
 | `loose` | boolean | no | The old layout: the executable plus the game files in a folder (`--loose`). |
 | `no_zip` | boolean | no | Do not write the archive next to the build (`--no-zip`). |
 | `app` | boolean | no | macOS only: also wrap the executable in `<Name>.app` (`--app`); ignored with a warning elsewhere. |

@@ -6,7 +6,11 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
 ## Available today
 
 - **Game runtime.** Luau scripting, one frame loop for windowed and headless workflows, scene
-  reload and restart, timers, object events and separate 2D and 3D physics.
+  reload and restart, timers, object events and separate 2D and 3D physics. The frame's phases are data
+  (`crates/spark-core/src/phases.rs`): `frame_schedule` declares the order, `World::phases()` reports what ran, and a
+  test holds the executed list equal to the declaration for a windowed, a headless, a `check` and a `test` frame
+  ([ADR 0014](adr/0014-world-phases.md)). `World` itself is still a public-field bag; the subsystems move behind
+  accessors one slice at a time.
 - **Authoring.** Text scenes and prefabs, stable document IDs, the desktop editor, undo/redo,
   recovery drafts, asset references and previews. File-based MCP can read and apply commands to
   scenes with a revision check. When Spark writers conflict, the rejected editor edit can be
@@ -15,7 +19,11 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   navigation, animation, 2D drawing, Tiled maps, UI, audio, localization and persistent game data.
   An asset has one identity: a GUID the engine keeps in `spark.import_cache`, so renaming or moving the
   file keeps a scene loading (a path stays the alias), two references to one asset share one copy, and
-  unloading is observable. Some systems are driven by Luau. Editor authoring and serialization vary by component.
+  unloading is observable. `spark assets --validate [--json]` reads the files, the registry and the import cache and
+  reports each defect (a missing file, a stale or foreign-format cache, an unknown or duplicated GUID, a row whose kind
+  is not its extension, a reference to a deleted asset) with a code, the file, the cause and a repair, and `spark build`
+  refuses to pack a game that has one unless `--allow-broken`. Some systems are driven by Luau. Editor authoring and
+  serialization vary by component.
 - **Particles.** An emitter is the object's `particles` component: authored in a scene file as `[node.particles]`,
   saved and reloaded with the scene, undoable through the command layer, and seeded, so the same document makes the
   same particles in every run. `obj:particles()` returns the emitter the object already has, the editor inspector and
@@ -27,6 +35,13 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   reloaded with the scene, edited by the inspector and the `animator.*` command paths, and undone exactly. A saved
   machine starts before any script runs, `obj:animate()` still starts one from Luau, and a marker reaches the
   `animation_event` callback with its payload. Layered animation is code-only; the editor has no machine preview yet.
+- **Sound.** A mid-session device loss is survivable: when the output device goes away (a headset unplugged, a driver
+  reset, the default output switched) the engine detects it, reopens the new default device, re-sends the mixer the game
+  configured (bus volumes, effects and pause state) and resumes each playing playlist on the track it was on, so a device
+  change is not a track skip; the silence is a bounded gap and the event carries a stable slug. `spark report --json`
+  exposes that mixer under its `audio` member (the device, its status, the buses and the live streams), and a host with no
+  output device is the coded `unavailable`/`no-device` state, not a panic. The real-device matrix on each desktop
+  platform is still open (AUDIO-01).
 - **UI menus.** Widgets and retained-view nodes take named styles: `ui.define_style` names `background`, `border`, `text`,
   `text_size`, `pad` and `gap`, `extends` chains styles, and a node uses one by name. A field resolves lowest first: the
   `ui.theme` palette, the `extends` chain (root first), the text colour and size a parent node hands down, then the node's own

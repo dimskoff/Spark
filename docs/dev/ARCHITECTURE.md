@@ -45,13 +45,23 @@ The core and backend crates do not depend on Luau; spark-script is the scripting
 
 `run_frame` (`crates/spark-core/src/game.rs`) is the only frame loop; the window, headless runs, `check`, `test` and the editor use it.
 
-1. `time.advance` (frame time is capped), canvas cleared
-2. 0..N fixed steps: `fixed_update` -> walkers (`nav`) -> physics -> interpolation state
-3. UI state, `update`, camera node sync
-4. model animation (state machine, root motion, blending, IK, CPU skinning)
-5. `late_update`, camera node sync, particles
-6. `draw` (Luau `render()`), UI and input end of frame
-7. audio commands to the backend; then the renderer draws the world
+The frame's phases are data ([ADR 0014](adr/0014-world-phases.md)): `phases::frame_schedule(fixed_steps)` declares the phases a frame runs, in the order it runs them, and `World::phases()` reports the order the last frame entered. `run_frame` enters exactly the declared schedule, and a test holds the two lists equal for a windowed, a headless, a `check` and a `test` frame, so a new or reordered phase is a change to the declaration.
+
+| Phase (model order) | Runs |
+|---|---|
+| `input` | this frame's input edges rotated for each fixed step |
+| `object_scripts` | the script stages: `fixed_update` per step, `update`, `late_update`, `draw` |
+| `fixed_simulation` | `nav` walkers, 3D and 2D physics, per fixed step |
+| `deferred_commands` | the script host flushes deferred callbacks after `update` |
+| `animation` | model animation (state machine, root motion, blending, IK, CPU skinning) |
+| `particles` | emitters advance, after the render camera is re-synced |
+| `audio` | queued audio commands reach the backend |
+| `replication` | the host dispatches network messages once, before the frame's gameplay |
+| `ui` | immediate-mode UI opens before scripts and closes after `draw` |
+| `render_preparation` | the canvas is cleared and its internal size taken; the camera node is synced to the render camera |
+| `cleanup` | the previous frame's physics event queues are retired; input and UI state close |
+
+The declared order is the executed one. The frame opens with `render_preparation` and `cleanup` (a fixed step must not see the previous frame's collisions), runs `fixed_steps` groups of `input`, `object_scripts`, `fixed_simulation`, has `ui` open before the variable `update`, and closes with `cleanup` then `audio`. `time.advance` runs before the first phase; the renderer draws the world after the last one, from the state these phases leave (`render_submit` stays a separate profile system).
 
 ### Cross-system contracts (current behavior and requirements)
 
@@ -113,7 +123,7 @@ needs: the registry attribute, an accessor, the hand-written lists, two snapshot
    inspector. Particles, joints, state machines, the nav grid, tile maps, post effects and render settings exist only through Luau calls.
 2. **Hand-written `spark.d.luau`** instead of types derived from the bindings.
 3. **API tables are plain Luau tables**: a wrong function name is `attempt to call a nil value`, unlike objects and globals.
-4. **`World` is a bag of public fields.** Systems (animation, particles, nav, audio) keep side tables by `ObjectId` and clean up by scanning.
+4. **`World` is a bag of public fields.** Systems (animation, particles, nav, audio) keep side tables by `ObjectId` and clean up by scanning. The frame's phases are declared and tested now ([ADR 0014](adr/0014-world-phases.md)); the ADR lists every side table with its cleanup rule and the slices that privatize them one subsystem at a time.
 5. **Asset representation is split between stable registry IDs and runtime handles.** Import caching and asynchronous preparation exist, but unloading, compressed target formats and GUID-addressed runtime loading are not complete.
 6. **Importers live in the core** (`fbx.rs`, `model.rs`).
 7. **The renderer has no pass graph**: each effect is wired by hand into `scene.rs` / `post.rs`; the vertex format is incomplete, and there is no clustered lighting or occlusion culling. GPU skinning has an implementation path, and the large-world roadmap calls for profiling it under load.

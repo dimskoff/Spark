@@ -18,6 +18,7 @@
 //! | `SPK-13xx` | packages | `spark check` and `spark test` (package health and `spark.lock`) |
 //! | `SPK-14xx` | CLI tools | `spark logs` (`1401`), `spark state-diff` (`1402`) and `spark map` (`1403`) |
 //! | `SPK-15xx` | render device | `spark_render::init` (the GPU is refused at startup) and `spark_render::resources` (a frame over the instance binding) |
+//! | `SPK-16xx` | assets | `spark assets --validate` and the `spark build` refusal (cache and guid health, registry kind) |
 //! | `SPK-<AREA>-<NAME>` | diagnose | `spark diagnose` findings (mnemonic, not numbered) |
 //!
 //! The runtime block is `10xx` because it is the original one; `11xx` onward were added later. Do not move it to `12xx`
@@ -47,6 +48,8 @@ pub enum Surface {
     Logs,
     /// `spark state-diff` (`SPK-14xx`).
     StateDiff,
+    /// Asset validation (`SPK-16xx`): `spark assets --validate` and the packer's refusal.
+    Assets,
     /// `spark map` (`SPK-14xx`).
     Map,
     /// GPU bring-up and per-frame render limits (`SPK-15xx`).
@@ -66,6 +69,7 @@ impl Surface {
             Surface::StateDiff => "state-diff",
             Surface::Map => "map",
             Surface::Render => "render",
+            Surface::Assets => "assets",
         }
     }
 }
@@ -219,6 +223,31 @@ define_codes! {
         "Frame exceeds the instance binding",
         "One frame needs more instance records (color, shadow cascade and light-cube passes share one buffer) than the single instance storage binding holds, so binding it would be a validation error that draws nothing reliable.",
         "Reduce the visible objects or the shadow casters (fewer shadow cascades or light shadows, a shorter shadow distance), then draw again; the message carries the granted and needed numbers.";
+
+    AssetCacheMissing => "SPK-1601", Assets,
+        "Import cache row whose file is gone",
+        "A row in `spark.import_cache` names a source file that no longer exists, so a `guid:` reference to it cannot resolve.",
+        "Run `spark assets . --update` to drop the row of the vanished file; restore the asset first if it is supposed to exist.";
+
+    AssetCacheStale => "SPK-1602", Assets,
+        "Import cache row stale or in another format",
+        "An import cache row is not what the files say: its SHA-256 is stale, the cache is in another format (or malformed, or names one file twice), or the cache is missing while a scene names a `guid:` reference.",
+        "Run `spark assets . --update`: it rewrites the cache in the current format and re-hashes every row.";
+
+    AssetGuidUnknown => "SPK-1603", Assets,
+        "A guid reference has no import cache row",
+        "A scene or prefab names an asset as `guid:<32 hex>` and the import cache has no row for that guid, so the asset cannot be loaded at all.",
+        "Run `spark assets . --update` to re-register the files (a guid derived from a path comes back), or point the reference at a path that exists; `spark assets . --validate` names the file, the line and the guid.";
+
+    AssetGuidDuplicate => "SPK-1604", Assets,
+        "Two cache rows claim one guid",
+        "Two rows, in `spark.import_cache` or in `spark.assets.toml`, claim one guid, so every reference to it is ambiguous and one of the assets can never load.",
+        "Edit the file to drop or re-mint one row, then run `spark assets . --update`; a cache with duplicate guids cannot be loaded, so the repair is manual.";
+
+    AssetKindMismatch => "SPK-1605", Assets,
+        "Registry row kind does not match its extension",
+        "The asset registry says a file is a texture/model/sound while its extension says otherwise, so the importer and the loader disagree about it.",
+        "Fix the kind in `spark.assets.toml` (or rename the file) and re-run `spark assets --update`.";
 
     AnimNoClip => "SPK-ANIM-NO-CLIP", Diagnose,
         "Animation machine has no clip",

@@ -6,6 +6,7 @@ use crate::canvas::Canvas;
 use crate::input::Input;
 use crate::material::Material;
 use crate::mesh::MeshData;
+use crate::phases::PhaseLog;
 use crate::physics::Physics;
 use crate::physics2d::Physics2d;
 use crate::render::RenderSettings;
@@ -102,6 +103,8 @@ pub struct World {
     pub(crate) nodes: crate::node_id::NodeIndex,
     /// Live prefab instances (see [`crate::doc::PrefabInstance`]).
     pub(crate) prefabs: crate::doc::PrefabTable,
+    /// The phases the last frame entered, in order (see [`crate::phases`] and [`World::phases`]).
+    pub(crate) phases: PhaseLog,
     script_failures: Vec<ScriptFailure>,
     quit: bool,
     restart: bool,
@@ -181,6 +184,12 @@ impl World {
     /// How many times [World::reset] ran: node ids and handles taken before a change are stale (devtools drops its undo tokens).
     pub fn resets(&self) -> u64 {
         self.resets
+    }
+
+    /// The phases of the last completed frame, in the order [`crate::game::run_frame`] entered them: the executed order
+    /// that [`crate::phases::frame_schedule`] declares (see [`crate::phases`]).
+    pub fn phases(&self) -> &PhaseLog {
+        &self.phases
     }
 
     /// Everything an agent can read without a window (`spark inspect`): the scene dump of [`Scene::dump_json`] plus
@@ -306,7 +315,8 @@ impl World {
 
     /// The state a game starts from: clears scene, render settings, bodies, sounds and what scripts changed (time scale,
     /// mouse lock, title). Keeps input, the clock, backends, the asset root and the assets loaded from files that did
-    /// not change. Used by hot reload and `restart()`.
+    /// not change, and the phase log of the frame that is running (see [`crate::phases`]). Used by hot reload and
+    /// `restart()`, both of which run inside a script callback.
     pub fn reset(&mut self) {
         self.resets += 1;
         self.level.files.clear();
@@ -325,6 +335,8 @@ impl World {
         self.nodes.clear();
         self.prefabs.clear();
         self.script_failures.clear();
+        // The phase log is the frame's own record and is left alone: a restart or hot reload runs inside a script
+        // callback, in the middle of a frame, and `run_frame` begins the next frame's log itself.
         self.physics.clear();
         self.physics.gravity = Physics::default().gravity;
         self.physics.enabled = true;

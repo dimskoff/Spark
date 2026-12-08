@@ -89,6 +89,13 @@ def default_jobs():
 
 
 def snapshot_root(sha):
+    """Exported HEAD, or the existing export of the same sha.
+
+    Pitfall measured 2026-12-08: run the snapshot gate with a FRESH CARGO_TARGET_DIR per commit. A shared target
+    directory reused release artifacts of `spark`/`spark-render` from an earlier snapshot and the release CLI build
+    then failed against its own newer sources ('cannot find function with_sim_state', 'no field clusters'). Set
+    CARGO_TARGET_DIR to something like target/gate-<sha8> for each run.
+    """
     """Export HEAD into target/gate-snapshot/<sha>; the gate then runs that immutable tree."""
     dest = TARGET / "gate-snapshot" / sha
     marker = dest / SNAPSHOT
@@ -735,7 +742,9 @@ def verify(args):
                                shutil.which("git") or "git", work, cwd=work, env=isolated, timeout=150, capture=True),
                    needs=installed and gpu)
         gate.check("required GPU renderer tests", lambda: test_gpu(cargo, jobs[1], env), needs=gpu)
-        gate.check("measurement budgets", lambda: measurement_budgets(cargo, jobs[1], env))
+        # Pass the whole jobs tuple: passing jobs[1] (the string "2") made the splat send "2" to cargo as a test-name
+        # FILTER, so every budget test was filtered out and the step read "running 0 tests, 16 filtered out".
+        gate.check("measurement budgets", lambda: measurement_budgets(cargo, jobs, env))
         scene = check_templates(spark, work, isolated, gate, installed)
         check_examples(spark, work, isolated, gate, installed, gpu)
         game_ready = (scene / "game.toml").is_file()

@@ -6,22 +6,32 @@
 //!
 //! An engine reference is `guid:<32 hex>`; a path is its alias and keeps loading forever, so scenes and scripts written
 //! before guids existed keep working. A rename keeps the guid, so a scene that names the guid never breaks.
+//!
+//! `--validate` is a third mode: it reports every defect of the corpus (a cache row whose file is gone or whose sha256 is
+//! not the file's, a `guid:` reference nothing knows, a row whose kind is not its extension, a path reference to a file
+//! that does not exist) with a stable code, its cause and the command that repairs it. `spark build` refuses the same
+//! defects, so an author and the packer never disagree about what a valid corpus is.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use spark_project::assets::{self, AssetGuid, Change, GuidStore, IMPORT_CACHE_FILE, Reference, Registry};
+use spark_project::assets::{self, AssetGuid, Change, GuidStore, IMPORT_CACHE_FILE, Reference, Registry, validate};
 
 use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, print_json, take_flag};
 
-const USAGE: &str = "usage: spark assets [path/to/game] [--update] [--check] [--json]\n       spark assets [path/to/game] --rename OLD NEW [--dry-run] [--json]\n  \
+/// The most findings `--json` lists; `shown` and `truncated` say how many were left out, the counts describe all of them.
+const MAX_JSON_FINDINGS: usize = 100;
+
+const USAGE: &str = "usage: spark assets [path/to/game] [--update] [--check] [--json]\n       spark assets [path/to/game] --validate [--json]\n       spark assets [path/to/game] --rename OLD NEW [--dry-run] [--json]\n  \
      Lists the assets of a game (textures, models, shaders, sounds, fonts, scenes, prefabs) with their GUIDs, stable ids\n  \
      and SHA-256, who refers to each one, unused assets and broken references (with the file that was probably meant).\n  \
      An engine reference is `guid:<32 hex>`; a path is its alias and keeps loading forever.\n  \
      --update  write spark.assets.toml and spark.import_cache: new files get ids and GUIDs, renamed and edited files keep\n  \
      \x20         theirs\n  \
      --check   also fail when spark.assets.toml or spark.import_cache is out of date or missing (for CI)\n  \
+     --validate  check the whole corpus (registry rows, spark.import_cache and the references) and report every defect with\n  \
+     \x20         a stable code, its cause and the repair; exit 1 while one remains\n  \
      --rename  move an asset and rewrite every reference to it (the id and the GUID stay); --dry-run only lists the edits";
 
 /// The engine import cache of the game, as one run sees it.
@@ -250,6 +260,87 @@ fn rename(dir: PathBuf, from: &str, to: &str, dry_run: bool, json: bool) -> i32 
     EXIT_OK
 }
 
+/// One finding as the JSON both `spark assets --validate --json` and `spark build --json` print, so a caller parses
+/// one item shape wherever it reads a defect.
+pub fn finding_json(f: &validate::Finding) -> Value {
+    json!({
+        "code": f.code,
+        "severity": f.severity.as_str(),
+        "file": f.file,
+        "line": f.line,
+        "cause": f.cause,
+        "repair": f.repair,
+        "repair_is_command": f.repair_is_command,
+    })
+}
+
+/// The one document `--validate --json` prints: the counts describe every finding, `items` is bounded.
+fn validate_result_json(report: &validate::Report) -> Value {
+    let items: Vec<Value> = report.findings.iter().take(MAX_JSON_FINDINGS).map(finding_json).collect();
+    let ok = report.ok();
+    json!({
+        "command": "assets",
+        "validate": true,
+        "ok": ok,
+        "findings": report.findings.len(),
+        "errors": report.errors().count(),
+        "checked": {
+            "cache_rows": report.cache_rows,
+            "registry_rows": report.registry_rows,
+            "references": report.references,
+        },
+        "shown": items.len(),
+        "truncated": report.findings.len() > items.len(),
+        "items": items,
+        "exit_code": if ok { EXIT_OK } else { EXIT_FAILED },
+    })
+}
+
+/// `--validate`: one call with the verdict, every defect and its repair. A corpus the validator cannot read fails too:
+/// an unreadable folder is not a valid one.
+fn validate_corpus(dir: &Path, json: bool) -> i32 {
+    let report = match validate::validate(dir) {
+        Ok(report) => report,
+        Err(e) => {
+            eprintln!("spark assets: {e}");
+            if json {
+                // An unreadable folder is not a valid one: the same document, with the reason a caller can branch on.
+                let mut v = validate_result_json(&validate::Report::default());
+                v["ok"] = json!(false);
+                v["exit_code"] = json!(EXIT_FAILED);
+                v["error"] = json!(e);
+                print_json(&v);
+            }
+            return EXIT_FAILED;
+        }
+    };
+    let code = if report.ok() { EXIT_OK } else { EXIT_FAILED };
+    if json {
+        print_json(&validate_result_json(&report));
+        return code;
+    }
+    let errors = report.errors().count();
+    if report.ok() {
+        println!(
+            "spark assets: valid ({} assets, {} cache rows, {} references, {} findings)",
+            report.registry_rows,
+            report.cache_rows,
+            report.references,
+            report.findings.len()
+        );
+        return code;
+    }
+    for f in &report.findings {
+        match f.line {
+            Some(line) => println!("  {}:{}: {}: {}", f.file, line, f.code, f.cause),
+            None => println!("  {}: {}: {}", f.file, f.code, f.cause),
+        }
+        println!("    repair: {}{}", f.repair, if f.repair_is_command { "" } else { " (manual)" });
+    }
+    println!("spark assets: {} findings ({errors} errors)", report.findings.len());
+    code
+}
+
 pub fn run(mut args: Vec<String>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
@@ -259,6 +350,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let update = take_flag(&mut args, "--update");
     let check = take_flag(&mut args, "--check");
     let dry_run = take_flag(&mut args, "--dry-run");
+    let validate_only = take_flag(&mut args, "--validate");
     let usage = |msg: String| {
         if json {
             print_json(&crate::util::json_error("assets", &msg));
@@ -266,6 +358,15 @@ pub fn run(mut args: Vec<String>) -> i32 {
         eprintln!("spark assets: {msg}\n{USAGE}");
         EXIT_USAGE
     };
+    // `--validate` reads and reports; every mode that writes (or that adds its own notion of "out of date") says so
+    // instead of quietly winning or losing the combination.
+    if validate_only {
+        let conflicts =
+            [(update, "--update"), (check, "--check"), (dry_run, "--dry-run"), (args.iter().any(|a| a == "--rename"), "--rename")];
+        if let Some((_, flag)) = conflicts.iter().find(|(asked, _)| *asked) {
+            return usage(format!("--validate cannot be combined with {flag}: it only checks the corpus"));
+        }
+    }
     if let Some(at) = args.iter().position(|a| a == "--rename") {
         if args.len() < at + 3 {
             return usage("--rename needs two paths: --rename OLD NEW".into());
@@ -285,6 +386,9 @@ pub fn run(mut args: Vec<String>) -> i32 {
     }
     if args.len() > 1 {
         return usage(format!("unexpected argument '{}'", args[1]));
+    }
+    if validate_only {
+        return validate_corpus(Path::new(args.first().map(String::as_str).unwrap_or(".")), json);
     }
     let dir = PathBuf::from(args.first().map(String::as_str).unwrap_or("."));
     let mut report = match analyze(&dir) {
@@ -514,6 +618,131 @@ mod tests {
             "the same guid names the file after the rename: {:?}",
             report.refs
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A game whose `spark.assets.toml` and `spark.import_cache` `--update` wrote: the corpus the validator must call
+    /// valid. Four assets, four cache rows, two references (the script and the scene both name the hero png).
+    fn valid_game() -> PathBuf {
+        let dir = game(&[
+            ("main.luau", b"local hero = 'assets/hero.png'\n"),
+            ("scenes/level.scene", b"format_version = 2\n[texture]\npath = \"assets/hero.png\"\n"),
+            ("assets/hero.png", b"hero"),
+            ("assets/coin.ogg", b"coin"),
+            ("shaders/tint.wgsl", b"fn main() {}\n"),
+        ]);
+        assert_eq!(run(vec![dir.display().to_string(), "--update".into()]), EXIT_OK);
+        dir
+    }
+
+    /// The keys of a validate document: stable, so a caller parses one shape wherever it reads one.
+    fn validate_keys(v: &Value) -> Vec<String> {
+        v.as_object().expect("one JSON object").keys().cloned().collect()
+    }
+
+    /// A clean corpus is one call with a summary count and exit 0, and its JSON has the documented keys and counts.
+    #[test]
+    fn validate_reports_a_clean_corpus_in_one_call() {
+        let dir = valid_game();
+        let report = validate::validate(&dir).expect("a corpus `--update` just wrote is readable");
+        assert!(report.ok(), "a just-updated corpus has no error finding: {:?}", report.findings);
+        assert!(report.findings.is_empty(), "a clean corpus has no finding at all: {:?}", report.findings);
+        assert_eq!(report.registry_rows, 4, "the four assets of the fixture");
+        assert_eq!(report.cache_rows, 4, "one cache row per asset");
+        assert!(report.references >= 2, "the script and the scene both name the hero: {}", report.references);
+
+        let v = validate_result_json(&report);
+        assert_eq!(
+            validate_keys(&v),
+            ["checked", "command", "errors", "exit_code", "findings", "items", "ok", "shown", "truncated", "validate"]
+        );
+        assert_eq!(v["command"], "assets");
+        assert_eq!(v["validate"], true);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["findings"], 0);
+        assert_eq!(v["errors"], 0);
+        assert_eq!(v["checked"], json!({ "cache_rows": 4, "registry_rows": 4, "references": report.references }));
+        assert_eq!(v["shown"], 0);
+        assert_eq!(v["truncated"], false);
+        assert_eq!(v["items"], json!([]));
+        assert_eq!(v["exit_code"], EXIT_OK);
+        // The process agrees, in text and JSON, and needs no second call to say the rest.
+        assert_eq!(run(vec![dir.display().to_string(), "--validate".into()]), EXIT_OK);
+        assert_eq!(run(vec![dir.display().to_string(), "--validate".into(), "--json".into()]), EXIT_OK);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The JSON is bounded: 100 items, `truncated` says more exist, and the counts still describe everything.
+    #[test]
+    fn validate_json_is_bounded_but_counts_everything() {
+        let finding = |n: u32| validate::Finding {
+            code: validate::CODE_CACHE_STALE,
+            severity: validate::Severity::Error,
+            file: format!("assets/tex{n}.png"),
+            line: Some(n),
+            cause: "the cache row's sha256 is not the file's".to_string(),
+            repair: "spark assets . --update".to_string(),
+            repair_is_command: true,
+        };
+        let report = validate::Report { findings: (1..=150).map(finding).collect(), cache_rows: 150, registry_rows: 150, references: 3 };
+        let v = validate_result_json(&report);
+        assert_eq!(v["findings"], 150);
+        assert_eq!(v["errors"], 150);
+        assert_eq!(v["shown"], MAX_JSON_FINDINGS);
+        assert_eq!(v["truncated"], true);
+        assert_eq!(v["items"].as_array().map(Vec::len), Some(MAX_JSON_FINDINGS), "items is capped at {MAX_JSON_FINDINGS}");
+        assert_eq!(v["checked"]["references"], 3, "the counts describe the whole corpus, not the shown page");
+        assert_eq!(v["items"][0]["code"], validate::CODE_CACHE_STALE);
+        assert_eq!(v["items"][0]["severity"], "error");
+        assert_eq!(v["items"][0]["repair_is_command"], true);
+        assert_eq!(v["exit_code"], EXIT_FAILED);
+    }
+
+    /// One planted defect: the call fails, the code is in the JSON items and the text names the file it is in.
+    #[test]
+    fn validate_names_a_planted_defect_and_fails() {
+        let dir = valid_game();
+        // What a hand edit of an asset leaves behind: the cache row of a file whose content changed keeps the old sha256.
+        let mut store = GuidStore::load(&dir).expect("the fixture has an import cache");
+        assert!(store.guid_for_path("assets/hero.png").is_some(), "the cache knows the hero");
+        store.register("assets/hero.png", Some("0".repeat(64)));
+        store.save().expect("rewrite the import cache");
+
+        let report = validate::validate(&dir).expect("the corpus is readable");
+        assert!(!report.ok(), "a stale cache row is an error finding");
+        let stale: Vec<&validate::Finding> = report.findings.iter().filter(|f| f.code == validate::CODE_CACHE_STALE).collect();
+        assert!(!stale.is_empty(), "a cache row whose sha256 is not the file's is {}: {:?}", validate::CODE_CACHE_STALE, report.findings);
+        assert!(stale.iter().any(|f| f.file == IMPORT_CACHE_FILE), "the defect is in the cache: {stale:?}");
+
+        let v = validate_result_json(&report);
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["errors"], report.errors().count());
+        assert_eq!(v["exit_code"], EXIT_FAILED);
+        let codes: Vec<&str> = v["items"].as_array().unwrap().iter().filter_map(|item| item["code"].as_str()).collect();
+        assert!(codes.contains(&validate::CODE_CACHE_STALE), "the JSON names the code: {codes:?}");
+        assert_eq!(v["shown"], v["items"].as_array().unwrap().len());
+        assert_eq!(run(vec![dir.display().to_string(), "--validate".into()]), EXIT_FAILED);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--validate` writes nothing: pairing it with a mode that does is a usage error that names the conflict.
+    #[test]
+    fn validate_refuses_the_modes_that_write() {
+        let dir = valid_game();
+        let d = dir.display().to_string();
+        let cases: Vec<(Vec<String>, &str)> = vec![
+            (vec![d.clone(), "--validate".into(), "--update".into()], "--update"),
+            (vec![d.clone(), "--validate".into(), "--check".into()], "--check"),
+            (vec![d.clone(), "--validate".into(), "--dry-run".into()], "--dry-run"),
+            (vec![d.clone(), "--validate".into(), "--rename".into(), "assets/hero.png".into(), "assets/knight.png".into()], "--rename"),
+        ];
+        for (args, conflict) in cases {
+            assert_eq!(run(args), EXIT_USAGE, "{conflict} must be refused next to --validate");
+        }
+        // Nothing was written or moved by the refused calls, and the corpus is still valid.
+        assert!(dir.join("assets/hero.png").is_file());
+        assert!(!dir.join("assets/knight.png").exists());
+        assert_eq!(run(vec![d, "--validate".into()]), EXIT_OK);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

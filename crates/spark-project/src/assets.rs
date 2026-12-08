@@ -25,6 +25,8 @@ use spark_core::file_tx::{self, DirectoryGuard, Revision};
 
 use crate::sha256::{Sha256, hex};
 
+pub mod validate;
+
 /// Name of the registry file in the game folder.
 pub const REGISTRY_FILE: &str = "spark.assets.toml";
 

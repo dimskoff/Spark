@@ -89,6 +89,18 @@ by name on first use; sounds without `bus` go straight to the master output (`so
 - Bus effects also accept `compressor_threshold` and `compressor_makeup` (dB), `compressor_ratio`, `compressor_attack` and `compressor_release` (seconds). Set ratio to 1 to disable compression. The three-band EQ takes `eq_low`, `eq_mid`, `eq_high` (dB), `eq_low_frequency`, `eq_mid_frequency`, `eq_high_frequency` (Hz), and `eq_mid_q`.
 - `delay_time` sets an echo delay between 0.001 and 2 seconds, `delay_feedback` controls repeats (0..0.99), and `delay_mix` controls the wet signal (0..1).
 
+A mid-session device loss (a headset unplugged, a driver reset, the default output switched) does not stop the game: the
+engine detects the failed stream, reopens the new default device, re-sends the mixer the game configured - bus volumes,
+effects and pause state survive - and resumes each playing playlist on the track it was on, so a device change is not a
+track skip. The silence in between is a bounded gap and the event is logged with a stable slug. `spark report --json`'s
+`audio` member prints it, and it is always there - a run that never opened a device says so instead of going quiet:
+`status` is `active`, `lost`, `recovered` or `unavailable`; `event` is `opened`, `stream-error`, `lost`, `reopened`,
+`reopen-failed`, `gave-up`, `no-device`, `open-failed` or `unreported`; with the device name, `recoveries`,
+`last_gap_ms`, the buses the game configured and `active_streams`. `spark report --audio` opens the real default output
+device for the run (opt-in, since CI has no sound card); a device that will not open is `open-failed` with an empty name.
+A host with no output device is that coded `unavailable` / `no-device` state, never a panic: `sound.enabled()` is false
+and calls do nothing.
+
 ```lua
 -- layered music: all layers loop in sync, the mix follows the action
 local music = sound.bus("music")

@@ -1,4 +1,4 @@
-//! `spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]`: ONE
+//! `spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--audio] [--json]`: ONE
 //! headless run of the game, and ONE JSON document with everything an agent needs from that run. It is the superset of
 //! `spark profile --json`, `spark bench --json` and `spark inspect --json` (ROADMAP R1, docs/dev/RND.md
 //! "RND-TELEMETRY"): three commands become one, and no field may disappear. The drift test in
@@ -16,6 +16,9 @@
 //!   "command": "report", "ok": true, "exit_code": 0,
 //!   "engine": {"name": "spark", "version": "1.0.0", "profile": "debug" | "release"},
 //!   "run":    {"seed": 0, "frames": 60, "requested_frames": 60, "viewport": [1280, 720], "input": null, "runs": 1},
+//!   "audio":  {"device": "", "status": "unavailable", "event": "no-device", "recoveries": 0, "last_gap_ms": 0,
+//!              "master_volume": 1.0, "buses": [{"name", "volume", "paused", "effects": {... 18 keys ...}}],
+//!              "buses_omitted": 0, "active_streams": 0, "cache_entries": 0},
 //!   "profile": {"frames": 60, "mean_ms": 0.9, "systems": [{"name", "calls", "mean_ms", "last_ms", "share"}, ...]},
 //!   "bench":  {"frames", "width", "height", "objects", "draw_calls", "instances", "occluded", "lights_dropped",
 //!              "clusters", "triangles", "update_ms", "record_ms", "gpu_ms", "frame_ms", "all_frame_ms",
@@ -30,6 +33,14 @@
 //!
 //! A game that fails is a result, not a tool error: `ok` is false, `error` carries the same stable `SPK-` code `spark
 //! check` reports for the same script error, and the exit code is 1 (2 = bad usage or no GPU).
+//!
+//! The `audio` member is always there, which is why a report never stays silent about sound: a run without a device
+//! says so (`"status": "unavailable"`, `"event": "no-device"`) instead of leaving the question open, and the buses are
+//! the ones the game configured with `sound.*` during the run, listed by name. `--audio` is opt-in: without it the run
+//! is exactly as headless and silent as before (CI has no sound card), with it the real default output device is opened
+//! before `start()`, so the member carries that device's name, status, event, recovery count and the run's stream and
+//! cache numbers. A device that will not open is `"event": "open-failed"` with an empty name — never an error, and
+//! never silence.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -46,7 +57,7 @@ use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE};
 /// carrying its own copy.
 const RUNS_PER_INVOCATION: u32 = 1;
 
-pub const USAGE: &str = "usage: spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]";
+pub const USAGE: &str = "usage: spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--audio] [--json]";
 
 /// One logic frame is one fixed simulation step, exactly what `spark bench` runs.
 const FIXED_DT: f32 = 1.0 / 60.0;
@@ -63,11 +74,14 @@ pub struct Opts {
     pub size: String,
     pub seed: u64,
     pub input: Option<String>,
+    /// `--audio`: open the real default output device for the run. Opt-in, so a report stays silent and fast by
+    /// default and no existing run starts touching a sound card.
+    pub audio: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { frames: 60, size: "1280x720".into(), seed: 0, input: None }
+        Self { frames: 60, size: "1280x720".into(), seed: 0, input: None, audio: false }
     }
 }
 
@@ -116,6 +130,7 @@ pub fn run(args: &[String]) -> i32 {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => {}
+            "--audio" => opts.audio = true,
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return EXIT_OK;
@@ -170,6 +185,14 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     let mut world = World::new();
     world.time.fixed_dt = FIXED_DT;
     engine::physics::install(&mut world);
+    // `--audio` is opt-in: without it the run stays silent and headless like every other report, so no test and no CI
+    // job needs a sound card. A device that will not open is a state of the document (`open-failed`, see
+    // [`audio_value`]), never an error: the game still runs, and the report states what happened.
+    if opts.audio
+        && let Some(backend) = engine::audio::KiraBackend::new()
+    {
+        world.audio.set_backend(Box::new(backend));
+    }
     renderer.configure_skinning(&mut world);
     world.canvas.set_output_size(w, h);
     world.profile.set_enabled(true);
@@ -213,6 +236,9 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     let gpu = renderer.info().clone();
     let gpu_bytes = renderer.asset_memory_bytes();
     let profile = world.profile.report();
+    // The mixer as the game left it. Read here, with the profile and the render counters, because the world (and the
+    // audio backend that owns the output device) is dropped when this function returns.
+    let audio = audio_value(&world.audio, opts.audio);
     let mut bench_json = bench.json(&gpu, stats, (w, h), objects);
     if let Value::Object(members) = &mut bench_json {
         members.insert("resources".into(), resources(&world, gpu_bytes));
@@ -247,6 +273,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
             "input": opts.input.as_deref(),
             "runs": RUNS_PER_INVOCATION,
         },
+        "audio": audio,
         "profile": profile_json,
         "bench": bench_json,
         "scene": scene,
@@ -503,6 +530,77 @@ fn render_value(stats: FrameStats) -> Value {
     })
 }
 
+/// Longest device name the document keeps. The core bounds `MixerDump::device` to the same number (its own
+/// `MAX_DEVICE_NAME`); the report states the bound in its own code too, so the document's contract does not depend on
+/// a constant of a crate this one only reaches through the engine.
+const MAX_DEVICE_NAME: usize = 96;
+
+/// The `audio` member of the document: the mixer the run left behind, in a shape an agent compares between two runs.
+///
+/// Always present, which is the point: a run that never opened a device says so (`status` `"unavailable"`, `event`
+/// `"no-device"`) instead of staying silent about audio. When `--audio` was asked for and no device opened, `event` is
+/// `"open-failed"` and `device` stays empty — the report states the failure instead of hiding it. The buses are the
+/// ones the game configured with `sound.*` during the run, listed by name (at most 32, the rest counted in
+/// `buses_omitted`) with their volumes, pause state and the effect keys.
+///
+/// Built from `engine::Audio::mixer_dump` and nothing else, so the shape is tested without a GPU, a device or a run.
+fn audio_value(audio: &engine::Audio, open_requested: bool) -> Value {
+    let dump = audio.mixer_dump();
+    // `--audio` asked for a device and no backend exists: that must not look like a run that never asked for one.
+    let event = if open_requested && !audio.has_backend() { "open-failed" } else { dump.event.code() };
+    json!({
+        "device": bound_device(&dump.device),
+        "status": dump.status.code(),
+        "event": event,
+        "recoveries": dump.recoveries,
+        "last_gap_ms": dump.last_gap_ms,
+        "master_volume": number(f64::from(dump.master_volume)),
+        "buses": dump.buses.iter().map(|bus| json!({
+            "name": bus.name.as_str(),
+            "volume": number(f64::from(bus.volume)),
+            "paused": bus.paused,
+            "effects": effects_value(&bus.effects),
+        })).collect::<Vec<_>>(),
+        "buses_omitted": dump.buses_omitted,
+        "active_streams": dump.active_streams,
+        "cache_entries": dump.cache_entries,
+    })
+}
+
+/// One bus's effects object, in a fixed key order, every value a finite number (a NaN never reaches the document).
+fn effects_value(effects: &engine::BusEffects) -> Value {
+    let n = |v: f32| number(f64::from(v));
+    json!({
+        "lowpass": n(effects.lowpass),
+        "reverb": n(effects.reverb),
+        "room": n(effects.room),
+        "compressor_threshold": n(effects.compressor_threshold),
+        "compressor_ratio": n(effects.compressor_ratio),
+        "compressor_attack": n(effects.compressor_attack),
+        "compressor_release": n(effects.compressor_release),
+        "compressor_makeup": n(effects.compressor_makeup),
+        "eq_low": n(effects.eq_low),
+        "eq_mid": n(effects.eq_mid),
+        "eq_high": n(effects.eq_high),
+        "eq_low_frequency": n(effects.eq_low_frequency),
+        "eq_mid_frequency": n(effects.eq_mid_frequency),
+        "eq_high_frequency": n(effects.eq_high_frequency),
+        "eq_mid_q": n(effects.eq_mid_q),
+        "delay_time": n(effects.delay_time),
+        "delay_feedback": n(effects.delay_feedback),
+        "delay_mix": n(effects.delay_mix),
+    })
+}
+
+/// A device name cut to [`MAX_DEVICE_NAME`] characters on a character boundary: a runaway driver string cannot flood
+/// the document, and a multi-byte name is never cut inside a character.
+fn bound_device(name: &str) -> String {
+    match name.char_indices().nth(MAX_DEVICE_NAME) {
+        Some((at, _)) => name[..at].to_string(),
+        None => name.to_string(),
+    }
+}
+
 /// The human summary: one line, the slowest systems, the render counters, the resources, the objects and the GPU.
 fn print_human(report: &Report) {
     let doc = &report.json;
@@ -556,6 +654,7 @@ fn print_human(report: &Report) {
     );
     println!("  objects: {objects} after {frames} frames");
     println!("  gpu: {}", doc["bench"]["gpu"].as_str().unwrap_or("unknown"));
+    println!("  audio: {}", audio_line(&doc["audio"]));
 
     if let Some(error) = doc.get("error").filter(|e| !e.is_null()) {
         let code = error["code"].as_str().unwrap_or("SPK-1000");
@@ -566,6 +665,37 @@ fn print_human(report: &Report) {
             None => eprintln!("spark report: {code} {file}: {message} (after {frames} frames)"),
         }
     }
+}
+
+/// The one human line about audio: the device (or why there is none), the bus volumes the game left, and how often the
+/// device had to be reopened. Reads the `audio` member, so the line always agrees with the document.
+fn audio_line(audio: &Value) -> String {
+    let device = audio["device"].as_str().unwrap_or("");
+    let status = audio["status"].as_str().unwrap_or("unavailable");
+    let event = audio["event"].as_str().unwrap_or("no-device");
+    let mut line = match (device.is_empty(), event) {
+        // A report of a run that never opened audio says how to change that instead of showing a blank device.
+        (true, "no-device") => "no device (not opened; pass --audio)".to_string(),
+        (true, _) => format!("no device ({event})"),
+        (false, _) => format!("{device} ({status})"),
+    };
+    let buses = audio["buses"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let volumes: Vec<String> =
+        buses.iter().map(|bus| format!("{} {:.2}", bus["name"].as_str().unwrap_or("?"), bus["volume"].as_f64().unwrap_or(0.0))).collect();
+    if !volumes.is_empty() {
+        line.push_str(", ");
+        line.push_str(&volumes.join(", "));
+    }
+    if let Some(omitted) = audio["buses_omitted"].as_u64().filter(|n| *n > 0) {
+        line.push_str(&format!(" (+{omitted} more)"));
+    }
+    let gap = audio["last_gap_ms"].as_u64().unwrap_or(0);
+    match audio["recoveries"].as_u64().unwrap_or(0) {
+        0 => {}
+        1 => line.push_str(&format!(", 1 device recovery (last gap {gap} ms)")),
+        n => line.push_str(&format!(", {n} device recoveries (last gap {gap} ms)")),
+    }
+    line
 }
 
 #[cfg(test)]
@@ -658,6 +788,112 @@ mod tests {
         assert_eq!(scene_value("not json", stats), Value::Null, "an unparseable dump is null, never a broken document");
     }
 
+    /// The audio member is stable and bounded: the honest no-device state (with and without `--audio`), the bus order
+    /// and cap, the effect keys a game reads by name, and the device-name cut. No GPU, no sound card and no run: the
+    /// mixer is built from `engine::Audio` by hand.
+    #[test]
+    fn the_audio_member_is_the_mixer_bounded_and_honest() {
+        // A run that never opened audio says so; the document stays silent about nothing.
+        let idle = audio_value(&engine::Audio::default(), false);
+        let keys: std::collections::BTreeSet<&str> =
+            idle.as_object().expect("the audio member is an object").keys().map(String::as_str).collect();
+        let documented: std::collections::BTreeSet<&str> = [
+            "device",
+            "status",
+            "event",
+            "recoveries",
+            "last_gap_ms",
+            "master_volume",
+            "buses",
+            "buses_omitted",
+            "active_streams",
+            "cache_entries",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(keys, documented, "the audio member has the documented keys: {idle}");
+        assert_eq!(
+            (idle["device"].as_str(), idle["status"].as_str(), idle["event"].as_str()),
+            (Some(""), Some("unavailable"), Some("no-device")),
+            "{idle}"
+        );
+        assert_eq!(idle["master_volume"].as_f64(), Some(1.0), "{idle}");
+        assert_eq!(idle["buses"].as_array().map(Vec::len), Some(0), "{idle}");
+        for key in ["recoveries", "last_gap_ms", "buses_omitted", "active_streams", "cache_entries"] {
+            assert_eq!(idle[key].as_u64(), Some(0), "{key} is 0 without a backend: {idle}");
+        }
+        assert_eq!(audio_line(&idle), "no device (not opened; pass --audio)");
+
+        // `--audio` asked for a device and got none: a coded event, not a silent headless run.
+        let failed = audio_value(&engine::Audio::default(), true);
+        assert_eq!(failed["event"].as_str(), Some("open-failed"), "{failed}");
+        assert_eq!(failed["device"].as_str(), Some(""), "a device that never opened has no name: {failed}");
+
+        // The buses the game made, created out of name order: the document lists them by name so two runs compare.
+        let mut audio = engine::Audio::default();
+        let music = audio.bus("music");
+        audio.bus("sfx");
+        let ui = audio.bus("ui");
+        audio.set_bus_volume(music, 0.25, 0.0);
+        audio.pause_bus(ui, true, 0.0);
+        audio.set_master_volume(0.5);
+        let member = audio_value(&audio, false);
+        assert_eq!(member["master_volume"].as_f64(), Some(0.5), "{member}");
+        let buses = member["buses"].as_array().expect("buses is an array");
+        let names: Vec<&str> = buses.iter().map(|bus| bus["name"].as_str().unwrap_or("")).collect();
+        assert_eq!(names, ["music", "sfx", "ui"], "buses are listed by name, not creation order: {member}");
+        assert_eq!(buses[0]["volume"].as_f64(), Some(0.25), "{member}");
+        assert_eq!(buses[2]["paused"].as_bool(), Some(true), "{member}");
+        // The effects object is exactly the keys a game sets, so an agent reads them by name instead of by guess.
+        let effects = buses[0]["effects"].as_object().expect("effects is an object");
+        let set: std::collections::BTreeSet<&str> = effects.keys().map(String::as_str).collect();
+        let documented: std::collections::BTreeSet<&str> = [
+            "lowpass",
+            "reverb",
+            "room",
+            "compressor_threshold",
+            "compressor_ratio",
+            "compressor_attack",
+            "compressor_release",
+            "compressor_makeup",
+            "eq_low",
+            "eq_mid",
+            "eq_high",
+            "eq_low_frequency",
+            "eq_mid_frequency",
+            "eq_high_frequency",
+            "eq_mid_q",
+            "delay_time",
+            "delay_feedback",
+            "delay_mix",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(set, documented, "the effects object has the documented keys: {}", buses[0]["effects"]);
+        assert_eq!(effects["lowpass"].as_f64(), Some(20_000.0), "the default lowpass is off, not a guess");
+        assert_eq!(effects["delay_mix"].as_f64(), Some(0.0));
+
+        // Bounded: past 32 buses the document counts the rest instead of growing without end.
+        for i in 0..40 {
+            audio.bus(&format!("bus{i:02}"));
+        }
+        let capped = audio_value(&audio, false);
+        let listed = capped["buses"].as_array().expect("buses is an array");
+        assert_eq!(listed.len(), 32, "at most 32 buses are listed: {capped}");
+        assert_eq!(capped["buses_omitted"].as_u64(), Some(11), "the other 11 buses are counted: {capped}");
+        let names: Vec<&str> = listed.iter().map(|bus| bus["name"].as_str().unwrap_or("")).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted, "the listed buses are sorted by name: {capped}");
+        assert_eq!((names.first(), names.last()), (Some(&"bus00"), Some(&"bus31")), "{capped}");
+
+        // A driver's runaway name is cut to 96 characters on a character boundary (the core bounds its dump too).
+        assert_eq!(bound_device(&"A".repeat(120)).chars().count(), 96);
+        assert_eq!(bound_device(&"é".repeat(120)).chars().count(), 96, "a name is cut between characters, never inside one");
+        assert_eq!(bound_device("Speakers"), "Speakers", "a normal name is kept whole");
+        assert_eq!(bound_device(""), "");
+    }
+
     /// The superset property end to end: one run fills profile, bench, scene and render with the same frames.
     #[test]
     fn one_report_run_is_a_superset_of_profile_bench_and_inspect() {
@@ -666,11 +902,17 @@ mod tests {
             (
                 "main.luau",
                 "local box\n\
+                 local music\n\
                  function start()\n\
                  \x20   sun(vec3(-0.4, -1, -0.3), \"white\", 1.2)\n\
                  \x20   box = spawn(Mesh.cube(), \"orange\", { position = vec3(0, 0.5, 0) })\n\
                  \x20   camera.position = vec3(0, 1.5, 4)\n\
                  \x20   camera:look_at(vec3(0, 0.5, 0))\n\
+                 \x20   music = sound.bus(\"music\")\n\
+                 \x20   music.volume = 0.25\n\
+                 \x20   music:effects({ reverb = 0.4 })\n\
+                 \x20   sound.bus(\"sfx\")\n\
+                 \x20   sound.volume = 0.5\n\
                  end\n\
                  function update(dt)\n\
                  \x20   box:translate(vec3(0.2 * dt, 0, 0))\n\
@@ -678,7 +920,7 @@ mod tests {
             ),
             ("game.toml", "title = \"Report\"\nspark = \"1.0\"\n"),
         ]);
-        let opts = Opts { frames: 5, size: "160x120".into(), seed: 7, input: None };
+        let opts = Opts { frames: 5, size: "160x120".into(), seed: 7, input: None, audio: false };
         let Some(report) = collect_or_skip(&dir, &opts) else { return };
         assert_eq!(report.runs, 1, "one invocation is one run");
         assert!(report.ok(), "{}", report.to_json());
@@ -697,6 +939,21 @@ mod tests {
         assert_eq!(json["engine"]["name"], "spark");
         assert_eq!(json["engine"]["version"], engine::VERSION);
         assert!(json["error"].is_null(), "a healthy game has no error");
+        // Audio is a member of every report: `--audio` is opt-in, so this run opened no device, and the buses the game
+        // configured with sound.* are listed with the volumes and effects it gave them.
+        let audio = &json["audio"];
+        assert_eq!(audio["status"], "unavailable", "{}", audio);
+        assert_eq!(audio["event"], "no-device", "{}", audio);
+        assert_eq!(audio["device"], "", "{}", audio);
+        assert_eq!(audio["master_volume"], 0.5, "sound.volume is the master volume of the dump: {audio}");
+        let buses = audio["buses"].as_array().expect("buses is an array");
+        let names: Vec<&str> = buses.iter().map(|bus| bus["name"].as_str().unwrap_or("")).collect();
+        assert_eq!(names, ["music", "sfx"], "the game's buses, by name: {audio}");
+        assert_eq!(buses[0]["volume"], 0.25, "{audio}");
+        assert_eq!(buses[0]["paused"], false, "{audio}");
+        let reverb = buses[0]["effects"]["reverb"].as_f64().unwrap_or(0.0);
+        assert!((reverb - 0.4).abs() < 1e-6, "the effect the game set: {audio}");
+        assert_eq!(audio["buses_omitted"], 0, "{audio}");
         let objects = json["scene"]["objects"].as_array().expect("the scene lists its objects");
         assert!(!objects.is_empty(), "{}", json["scene"]);
         assert!(json["render"]["triangles"].is_number(), "{}", json["render"]);
@@ -718,7 +975,7 @@ mod tests {
             ("main.luau", "function start()\n  local t = nil\n  return t.x\nend\nfunction update(dt) end\n"),
             ("game.toml", "title = \"Broken\"\nspark = \"1.0\"\n"),
         ]);
-        let opts = Opts { frames: 5, size: "160x120".into(), seed: 0, input: None };
+        let opts = Opts { frames: 5, size: "160x120".into(), seed: 0, input: None, audio: false };
         let Some(report) = collect_or_skip(&dir, &opts) else { return };
         assert!(!report.ok(), "{}", report.to_json());
         let json = &report.json;
@@ -726,6 +983,8 @@ mod tests {
         assert_eq!(json["exit_code"], 1);
         assert_eq!(json["run"]["runs"], 1, "a failed game is still one run");
         assert_eq!(json["run"]["frames"], 0, "the failure happened before the first frame");
+        assert_eq!(json["audio"]["status"], "unavailable", "a failed run still states what audio did: {}", json["audio"]);
+        assert_eq!(json["audio"]["event"], "no-device", "{}", json["audio"]);
         let code = json["error"]["code"].as_str().expect("the failure has a stable code");
         assert!(code.starts_with("SPK-"), "got {code:?} in {}", report.to_json());
         assert_eq!(report.errors.len(), 1, "{:?}", report.errors);

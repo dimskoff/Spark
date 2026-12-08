@@ -217,6 +217,125 @@ struct BusState {
     paused: bool,
 }
 
+/// The state of the audio output device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceStatus {
+    /// An output device is open and playing.
+    Active,
+    /// The device disappeared; the backend is reopening it. Nothing is audible during the gap.
+    Lost,
+    /// The engine reopened a device after losing one: it plays again.
+    Recovered,
+    /// No output device is open: a headless host, no sound card, `--mute`, or every reopen failed.
+    Unavailable,
+}
+
+impl DeviceStatus {
+    /// Stable slug for the mixer dump and the log line (`"active"`, `"recovered"`, ...).
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Lost => "lost",
+            Self::Recovered => "recovered",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// The last thing that happened to the output device: the coded event the log line carries too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceEvent {
+    /// A device was opened.
+    Opened,
+    /// The OS reported an error on the output stream (unplugged, driver reset, default changed).
+    StreamError,
+    /// No device is open and a reopen attempt is pending.
+    Lost,
+    /// A lost device was reopened: the mixer was restored and the playlists resumed.
+    Reopened,
+    /// A reopen attempt failed; the next one is later.
+    ReopenFailed,
+    /// Every reopen attempt failed: audio stays off until the process makes a new backend.
+    GaveUp,
+    /// There was nothing to open (headless host, no default output device, muted).
+    NoDevice,
+    /// A device was asked for and could not be opened.
+    OpenFailed,
+    /// The backend cannot say what its device is doing (the default of [`AudioBackend::report`]).
+    Unreported,
+}
+
+impl DeviceEvent {
+    /// Stable slug for the mixer dump and the log line (`"stream-error"`, `"reopened"`, ...).
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Opened => "opened",
+            Self::StreamError => "stream-error",
+            Self::Lost => "lost",
+            Self::Reopened => "reopened",
+            Self::ReopenFailed => "reopen-failed",
+            Self::GaveUp => "gave-up",
+            Self::NoDevice => "no-device",
+            Self::OpenFailed => "open-failed",
+            Self::Unreported => "unreported",
+        }
+    }
+}
+
+/// Longest device and bus name a dump keeps, so a runaway driver or game string cannot flood the document.
+pub const MAX_DEVICE_NAME: usize = 96;
+/// Buses a dump lists; the rest are counted in [`MixerDump::buses_omitted`].
+pub const MAX_DUMP_BUSES: usize = 32;
+/// A gap longer than this is reported as this (a backend cannot stall the truth beyond a minute).
+pub const MAX_GAP_MS: u32 = 60_000;
+
+/// What the audio backend knows about its output device and its own memory: the half of a
+/// [`MixerDump`] the world cannot compute.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BackendReport {
+    /// Name of the open device (`""` when none is open).
+    pub device: String,
+    pub status: DeviceStatus,
+    pub event: DeviceEvent,
+    /// Device losses this backend recovered from (0 = never lost).
+    pub recoveries: u32,
+    /// How long the last loss was silent, in milliseconds (capped at [`MAX_GAP_MS`]).
+    pub last_gap_ms: u32,
+    /// Sounds playing right now, counted by the backend.
+    pub active_streams: u32,
+    /// Distinct decoded files this backend keeps in memory.
+    pub cache_entries: u32,
+}
+
+/// One bus of a mixer dump.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BusDump {
+    pub name: String,
+    /// Linear volume, as the game set it.
+    pub volume: f32,
+    pub paused: bool,
+    pub effects: BusEffects,
+}
+
+/// The mixer as a tool reads it: sorted by name, bounded, and honest about the device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixerDump {
+    /// Name of the open device (`""` when none is open).
+    pub device: String,
+    pub status: DeviceStatus,
+    pub event: DeviceEvent,
+    pub recoveries: u32,
+    pub last_gap_ms: u32,
+    /// Linear master volume, as the game set it.
+    pub master_volume: f32,
+    /// Buses sorted by name (at most [`MAX_DUMP_BUSES`]).
+    pub buses: Vec<BusDump>,
+    /// Buses past the dump's bound.
+    pub buses_omitted: usize,
+    pub active_streams: u32,
+    pub cache_entries: u32,
+}
+
 /// Something that can play sounds (see `spark-audio`).
 /// `Send`: a world (and its backends) may be built on one thread and used on another (the editor builds its preview off
 /// the UI thread).
@@ -233,6 +352,21 @@ pub trait AudioBackend: Send {
     fn progress(&self, _id: SoundId) -> Option<(f64, f64)> {
         None
     }
+    /// Device and stream facts for [`Audio::mixer_dump`]. `None` (the default) is a backend that cannot say
+    /// anything about its device; the dump then reports the honest [`DeviceEvent::Unreported`].
+    fn report(&self) -> Option<BackendReport> {
+        None
+    }
+    /// Changes when the backend opened a different output device. [`Audio::flush`] re-sends the mixer and resumes
+    /// the playlists on a change, so a backend that never loses its device keeps returning 0.
+    fn device_epoch(&self) -> u64 {
+        0
+    }
+    /// Whether the backend can play right now: `false` while its output device is gone. A playlist is not advanced
+    /// while audio is silent, so losing a device and reopening one does not skip a track.
+    fn is_device_ready(&self) -> bool {
+        true
+    }
 }
 
 /// Audio queue + backend.
@@ -247,6 +381,8 @@ pub struct Audio {
     backend: Option<Box<dyn AudioBackend>>,
     playlists: Vec<Playlist>,
     next_playlist: u64,
+    /// The backend's device generation the mixer was last restored for (see [`Audio::flush`]).
+    device_epoch: u64,
 }
 
 impl std::fmt::Debug for Audio {
@@ -394,6 +530,12 @@ impl Audio {
 
     fn update_playlists(&mut self) {
         if self.backend.is_none() {
+            return;
+        }
+        // A backend that lost its device may have reopened it: restore before the playlists notice dead handles.
+        self.restore_mixer();
+        // While the device is gone there is nothing to decide: the playlist resumes on its track when audio returns.
+        if self.backend.as_ref().is_some_and(|b| !b.is_device_ready()) {
             return;
         }
         let playlists = std::mem::take(&mut self.playlists);
@@ -716,13 +858,89 @@ impl Audio {
     }
 
     /// Sends queued commands to the backend (or drops them). Called by `run_frame`.
+    ///
+    /// A backend is applied every frame even with nothing queued: that is when it looks for a lost output device.
+    /// A backend that opened a new device has its mixer re-sent and its playlists resumed first
+    /// (see [`Audio::restore_mixer`]).
     pub fn flush(&mut self) {
+        self.restore_mixer();
         let commands = std::mem::take(&mut self.commands);
-        if let Some(b) = self.backend.as_mut()
-            && !commands.is_empty()
-        {
+        if let Some(b) = self.backend.as_mut() {
             b.apply(commands);
         }
+    }
+
+    /// What the mixer is doing, for a tool: the buses the game configured, the master volume, and the backend's
+    /// honest device and stream facts. Always available, even with no backend (a headless run), so a report can
+    /// state that audio was never opened instead of staying silent about it.
+    pub fn mixer_dump(&self) -> MixerDump {
+        let report = self.backend.as_ref().and_then(|b| b.report());
+        let mut buses: Vec<BusDump> = self
+            .buses
+            .iter()
+            .map(|b| BusDump { name: bound_name(&b.name), volume: b.volume, paused: b.paused, effects: b.effects })
+            .collect();
+        // Sorted by name: a dump an agent compares between two runs cannot depend on creation order.
+        buses.sort_by(|left, right| left.name.cmp(&right.name));
+        let buses_omitted = buses.len().saturating_sub(MAX_DUMP_BUSES);
+        buses.truncate(MAX_DUMP_BUSES);
+        MixerDump {
+            device: report.as_ref().map_or_else(String::new, |r| bound_name(&r.device)),
+            status: report.as_ref().map_or(DeviceStatus::Unavailable, |r| r.status),
+            event: report.as_ref().map_or(DeviceEvent::NoDevice, |r| r.event),
+            recoveries: report.as_ref().map_or(0, |r| r.recoveries),
+            last_gap_ms: report.as_ref().map_or(0, |r| r.last_gap_ms.min(MAX_GAP_MS)),
+            master_volume: self.master_volume(),
+            buses,
+            buses_omitted,
+            active_streams: report.as_ref().map_or(0, |r| r.active_streams),
+            cache_entries: report.as_ref().map_or(0, |r| r.cache_entries),
+        }
+    }
+
+    /// After the backend reopened its output device: the mixer the game configured is authoritative here, so the
+    /// world re-sends it (buses, effects, pause, master) and resumes every playing playlist on the track it was on.
+    /// A device change is not a track skip: the playlist keeps its index and only the reopened device's latency is
+    /// audible. One-shot and 3D sounds are not replayed; their handle died with the old device.
+    fn restore_mixer(&mut self) {
+        let Some(backend) = self.backend.as_mut() else { return };
+        let epoch = backend.device_epoch();
+        if epoch == self.device_epoch {
+            return;
+        }
+        self.device_epoch = epoch;
+        if self.master_set {
+            self.commands.push(AudioCommand::MasterVolume { volume: self.master_volume });
+        }
+        for index in 0..self.buses.len() {
+            let bus = BusId(index as u32);
+            let volume = self.buses[index].volume;
+            let effects = self.buses[index].effects;
+            let paused = self.buses[index].paused;
+            self.commands.push(AudioCommand::BusVolume { bus, volume, fade: 0.0 });
+            self.commands.push(AudioCommand::BusEffects { bus, effects, fade: 0.0 });
+            self.commands.push(AudioCommand::PauseBus { bus, paused, fade: 0.0 });
+        }
+        let mut playlists = std::mem::take(&mut self.playlists);
+        for playlist in &mut playlists {
+            playlist.failures = 0;
+            if !playlist.playing || playlist.paused {
+                continue;
+            }
+            let mut params = playlist.params;
+            // Fade in: the new device must not click, and a crossfading playlist keeps its gap bounded to the reopen.
+            params.fade_in = playlist.crossfade;
+            playlist.sound = Some(self.play(playlist.tracks[playlist.index].clone(), params));
+        }
+        self.playlists = playlists;
+    }
+}
+
+/// A device name cut to [`MAX_DEVICE_NAME`] characters, on a character boundary.
+fn bound_name(name: &str) -> String {
+    match name.char_indices().nth(MAX_DEVICE_NAME) {
+        Some((at, _)) => name[..at].to_string(),
+        None => name.to_string(),
     }
 }
 
@@ -858,5 +1076,130 @@ mod tests {
         a.play("x.wav", PlayParams { bus: Some(music), ..Default::default() });
         assert!(matches!(a.pending().last(), Some(AudioCommand::Play { params, .. }) if params.bus == Some(music)));
         assert_eq!(a.bus_names(), vec!["music", "sfx"]);
+    }
+
+    #[test]
+    fn the_mixer_dump_is_sorted_bounded_and_honest_without_a_backend() {
+        let mut a = Audio::default();
+        // A headless host is a coded state, not silence about audio: no device, and the dump says so.
+        let empty = a.mixer_dump();
+        assert_eq!((empty.status, empty.event), (DeviceStatus::Unavailable, DeviceEvent::NoDevice));
+        assert_eq!((empty.device.as_str(), empty.buses.len(), empty.master_volume), ("", 0, 1.0));
+        assert_eq!((empty.active_streams, empty.cache_entries, empty.recoveries), (0, 0, 0));
+        assert_eq!((DeviceStatus::Recovered.code(), DeviceEvent::Reopened.code()), ("recovered", "reopened"));
+
+        // Buses are listed by name (not creation order), with the volume and effects the game set, and the list is
+        // bounded: an agent comparing two dumps never depends on creation order or on a runaway bus count.
+        // "zz" sorts after "music", so the bounded window keeps the one bus the test asserts on.
+        let names: Vec<String> = (0..MAX_DUMP_BUSES + 2).map(|i| format!("zz{i:02}")).collect();
+        for name in &names {
+            let bus = a.bus(name);
+            a.set_bus_volume(bus, 0.5, 0.0);
+        }
+        let music = a.bus("music");
+        a.set_bus_volume(music, 0.25, 0.0);
+        a.set_bus_effects(music, BusEffects { reverb: 0.4, ..Default::default() }, 0.0);
+        a.set_master_volume(0.5);
+        let dump = a.mixer_dump();
+        assert_eq!(dump.buses.len(), MAX_DUMP_BUSES);
+        assert_eq!(dump.buses_omitted, names.len() + 1 - MAX_DUMP_BUSES);
+        assert_eq!(dump.master_volume, 0.5);
+        let listed: Vec<&str> = dump.buses.iter().map(|b| b.name.as_str()).collect();
+        let mut sorted = listed.clone();
+        sorted.sort_unstable();
+        assert_eq!(listed, sorted, "the dump is sorted by bus name");
+        assert_eq!(listed.first().copied(), Some("music"), "the lowest name is listed first");
+        let music_dump = dump.buses.iter().find(|b| b.name == "music").expect("music is listed");
+        assert_eq!(music_dump.volume, 0.25);
+        assert_eq!(music_dump.effects.reverb, 0.4);
+        assert!(!music_dump.paused);
+    }
+
+    /// A backend whose output device can disappear and reopen, and which records what the world sent it.
+    #[derive(Default)]
+    struct FakeDevice {
+        epoch: u64,
+        ready: bool,
+        report: Option<BackendReport>,
+        seen: Vec<AudioCommand>,
+    }
+
+    struct FakeBackend(std::sync::Arc<std::sync::Mutex<FakeDevice>>);
+
+    impl AudioBackend for FakeBackend {
+        fn apply(&mut self, commands: Vec<AudioCommand>) {
+            self.0.lock().unwrap().seen.extend(commands);
+        }
+        fn is_playing(&self, _: SoundId) -> bool {
+            self.0.lock().unwrap().ready
+        }
+        fn report(&self) -> Option<BackendReport> {
+            self.0.lock().unwrap().report.clone()
+        }
+        fn device_epoch(&self) -> u64 {
+            self.0.lock().unwrap().epoch
+        }
+        fn is_device_ready(&self) -> bool {
+            self.0.lock().unwrap().ready
+        }
+    }
+
+    /// A lost device must not cost the game its mixer or its place in the playlist: the new device gets the same bus
+    /// volumes and effects, and the playlist resumes on the track it was on instead of skipping one.
+    #[test]
+    fn a_device_change_keeps_the_mixer_and_resumes_the_playlist() {
+        let device = std::sync::Arc::new(std::sync::Mutex::new(FakeDevice { ready: true, ..Default::default() }));
+        let mut a = Audio::default();
+        a.set_backend(Box::new(FakeBackend(device.clone())));
+        let music = a.bus("music");
+        a.set_bus_volume(music, 0.25, 0.0);
+        a.set_bus_effects(music, BusEffects { reverb: 0.4, ..Default::default() }, 0.0);
+        a.set_master_volume(0.5);
+        let playlist = a.playlist(vec!["one.ogg".into(), "two.ogg".into()], PlayParams::default(), 0.0, false).unwrap();
+        a.flush();
+        assert_eq!(a.playlist_status(playlist), Some((0, true)));
+
+        // The device disappears: the world does not know yet, and it must not advance the playlist while it is silent.
+        device.lock().unwrap().ready = false;
+        a.update_playlists();
+        assert_eq!(a.playlist_status(playlist), Some((0, true)), "silent is not a finished track");
+
+        // The backend reopened a different device: same mixer, same track, one new Play.
+        {
+            let mut d = device.lock().unwrap();
+            d.ready = true;
+            d.epoch = 1;
+            d.report = Some(BackendReport {
+                device: "USB Headset".into(),
+                status: DeviceStatus::Recovered,
+                event: DeviceEvent::Reopened,
+                recoveries: 1,
+                last_gap_ms: 42,
+                active_streams: 1,
+                cache_entries: 0,
+            });
+        }
+        a.update_playlists();
+        assert_eq!(a.playlist_status(playlist), Some((0, true)), "a device change is not a track skip");
+        a.flush();
+        let seen = device.lock().unwrap().seen.clone();
+        assert!(seen.iter().any(|c| matches!(c, AudioCommand::MasterVolume { volume } if (volume - 0.5).abs() < 1e-6)));
+        assert!(
+            seen.iter().any(|c| matches!(c, AudioCommand::BusVolume { bus, volume, .. } if *bus == music && (volume - 0.25).abs() < 1e-6))
+        );
+        assert!(
+            seen.iter().any(
+                |c| matches!(c, AudioCommand::BusEffects { bus, effects, .. } if *bus == music && (effects.reverb - 0.4).abs() < 1e-6)
+            )
+        );
+        assert_eq!(
+            seen.iter().filter(|c| matches!(c, AudioCommand::Play { .. })).count(),
+            2,
+            "the track is replayed once on the new device"
+        );
+        assert_eq!(a.bus_volume(music), 0.25, "the mixer the game set is untouched by the device change");
+        let dump = a.mixer_dump();
+        assert_eq!((dump.status, dump.event), (DeviceStatus::Recovered, DeviceEvent::Reopened));
+        assert_eq!((dump.device.as_str(), dump.recoveries, dump.last_gap_ms), ("USB Headset", 1, 42));
     }
 }
