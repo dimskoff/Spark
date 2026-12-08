@@ -17,6 +17,7 @@
 mod api;
 mod application;
 mod audio;
+mod camera_rig;
 mod convert;
 mod debug_api;
 mod discord;

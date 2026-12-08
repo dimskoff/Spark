@@ -16,6 +16,7 @@ pub mod audio;
 pub mod bc7;
 pub mod branding;
 pub mod camera;
+pub mod camera_rig;
 pub mod canvas;
 pub mod color;
 pub mod command;
@@ -69,6 +70,7 @@ pub use assets::{
 pub use audio::{Audio, AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, PlaylistId, SoundId, SoundSource};
 pub use branding::{BadgeParams, BadgeState, Branding, SPARK_URL, Splash};
 pub use camera::{Camera, CameraNode};
+pub use camera_rig::{CameraRig, CameraRigMode, CameraRigs, Shake, damp, damping_alpha};
 pub use canvas::{Align, Batch, Canvas, CanvasTexture, Layer, LayerData, SpriteParams, TextParams, Vertex2D};
 pub use color::Color;
 pub use command::{Applied, Command, CommandError, ComponentState, MeshDoc, MeshState, NodeDoc, SceneDoc};

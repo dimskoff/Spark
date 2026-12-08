@@ -504,6 +504,29 @@ object itself (`find("Cam").position = ...`) moves `camera` at the end of `updat
 objects the first **active** one (in the order they were created / loaded) is used; `active = false` hands over to the next.
 A scene with no camera object behaves exactly as before. There is no `obj.fov`: scripts use the `camera` global.
 
+### Camera rigs
+
+`camera.rig(opts)` makes an authorable rig that drives the camera until it is stopped:
+
+```lua
+local rig = camera.rig({
+    mode = "follow", target = player, offset = vec3(0, 2, 6),
+    damping = 0.15, look_damping = 0.08, look_ahead = 0.2,
+    collision = true, transition = 1,
+})
+rig:shake(0.6)                         -- a hit: deterministic trauma shake
+rig:set({ mode = "orbit", distance = 7, yaw = 30, pitch = 25 })
+rig:stop()                             -- the camera stays where it is
+```
+
+`follow` sits at `target + offset` and looks at the target (ahead by `look_ahead` seconds of its velocity). `orbit`
+circles it at `distance`, `yaw` and `pitch` (degrees; limits clamp them). Both damp with `1 - exp(-dt / tau)`, so a
+rig behaves the same at any frame rate. `collision` raycasts from the target and pulls the camera short of a wall;
+`transition` eases from the camera that was showing over the given seconds with smoothstep; `shake` adds a
+trauma-based offset whose noise is seeded per rig (`seed`), so the same seed and inputs give the same camera.
+A new `camera.rig` replaces the old rig and makes its handle stale. The rig runs after `late_update`, so it follows
+the final position of the frame, and it wins over an active camera object. `rig:set` takes the same keys.
+
 ## Object scripts
 
 A script can belong to one object instead of living in `main.luau`. The module returns a table with optional

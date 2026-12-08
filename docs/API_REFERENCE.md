@@ -52,7 +52,9 @@ spark-api`. `spark api show <name>` prints one item.
 - `dump_scene() -> string` - global function
 - `Object` (class)
 - `Camera` (class)
+- `CameraRig` (class) - A camera rig returned by `camera.rig`. It updates once per frame after `late_update`, then writes the scene camera.
 - `camera: Camera` (value) - The scene's camera. A loaded scene can contain an object with a `camera` component (`[node.camera]`); then this camera
+- `CameraRigSpec` (type) - Options of `camera.rig` and `rig:set`. Omitted keys keep the current value (and the defaults below on a new rig).
 - `SpawnProps` (type)
 
 ## Object scripts and type checking

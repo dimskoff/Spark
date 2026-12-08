@@ -11,9 +11,9 @@ use crate::world::World;
 ///    then independent 3D and 2D physics steps, in that order
 /// 2. `update` once (variable `dt`), in an `object_scripts` entry
 /// 3. animations advance after it (models spawned from glTF files are posed and skinned)
-/// 4. `late_update` once (cameras, things that follow other things), in the next `object_scripts` entry; a scene with
-///    an active camera node renders from that node (the render camera is synced from it after `update` and after
-///    `late_update`)
+/// 4. `late_update` once (cameras, things that follow other things), in the next `object_scripts` entry; then the
+///    active camera rig updates and the scene camera is synced from its camera node (a scene with an active camera
+///    node renders from that node; the rig wins over it)
 /// 5. `draw` once (2D drawing on `world.canvas`; the canvas is cleared at the start of every frame)
 ///
 /// The engine then sends queued sounds to the audio backend and the runner renders. See [`crate::phases`] for the
@@ -148,9 +148,13 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     game.late_update(world, dt);
     world.profile.record(Phase::Scripts, t);
-    world.phases.enter(FramePhase::Particles);
+    world.phases.enter(FramePhase::CameraRig);
     t = world.profile.mark();
     world.scene.sync_camera_from_node();
+    crate::camera_rig::update(world, dt);
+    world.profile.record(Phase::Other, t);
+    world.phases.enter(FramePhase::Particles);
+    t = world.profile.mark();
     crate::particles::update(world, dt);
     world.profile.record(Phase::Other, t);
     world.phases.enter(FramePhase::ObjectScripts);
@@ -252,6 +256,7 @@ mod tests {
                 (FramePhase::Replication, 1),
                 (FramePhase::DeferredCommands, 1),
                 (FramePhase::Animation, 1),
+                (FramePhase::CameraRig, 1),
                 (FramePhase::Particles, 1),
                 (FramePhase::Audio, 1),
             ] {

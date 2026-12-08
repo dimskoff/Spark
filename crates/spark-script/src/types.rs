@@ -619,6 +619,8 @@ pub(crate) struct Cam;
 
 impl UserData for Cam {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        // `camera.rig({...})` is a field holding a function: the dot form, not `camera:rig(...)`, is the API.
+        f.add_field_method_get("rig", |lua, _| lua.create_function(|lua, opts: Table| crate::camera_rig::create(lua, &opts)));
         f.add_field_method_get("position", |lua, _| with(lua, |w| Ok(vv(w.scene.camera.position))));
         f.add_field_method_set("position", |lua, _, v: Value| {
             let p = to_vec3(&v, "camera.position")?;

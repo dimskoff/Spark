@@ -1260,6 +1260,118 @@
       ]
     },
     {
+      "name": "CameraRigSpec",
+      "def": "{ mode: (\"follow\" | \"orbit\")?, target: Object?, offset: vector?, damping: number?, look_damping: number?, look_ahead: number?, distance: number?, yaw: number?, pitch: number?, min_pitch: number?, max_pitch: number?, min_distance: number?, max_distance: number?, collision: boolean?, collision_radius: number?, transition: number?, shake_amplitude: number?, shake_rotation: number?, shake_decay: number?, shake_frequency: number?, seed: number?, }",
+      "doc": "Options of `camera.rig` and `rig:set`. Omitted keys keep the current value (and the defaults below on a new rig).",
+      "fields": [
+        {
+          "name": "mode",
+          "ty": "(\"follow\" | \"orbit\")?",
+          "doc": "\"follow\" (default) keeps the camera at target + offset; \"orbit\" circles the target. Required on `camera.rig`."
+        },
+        {
+          "name": "target",
+          "ty": "Object?",
+          "doc": "Object to follow. Required on the first call; `rig:set` keeps it when omitted."
+        },
+        {
+          "name": "offset",
+          "ty": "vector?",
+          "doc": "Follow: world offset from the target. Default vec3(0, 0, 0)."
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": "Follow: position smoothing time constant in seconds; 0 = instant. Default 0.15."
+        },
+        {
+          "name": "look_damping",
+          "ty": "number?",
+          "doc": "Follow: smoothing of the look point in seconds; 0 = instant. Default 0."
+        },
+        {
+          "name": "look_ahead",
+          "ty": "number?",
+          "doc": "Follow: how many seconds of the target's velocity the look point leads by. Default 0."
+        },
+        {
+          "name": "distance",
+          "ty": "number?",
+          "doc": "Orbit: distance from the target in metres. Default 6."
+        },
+        {
+          "name": "yaw",
+          "ty": "number?",
+          "doc": "Orbit: horizontal angle in degrees; 0 = behind the target on +Z. Default 0."
+        },
+        {
+          "name": "pitch",
+          "ty": "number?",
+          "doc": "Orbit: pitch above the target in degrees. Default 20."
+        },
+        {
+          "name": "min_pitch",
+          "ty": "number?",
+          "doc": "Orbit: lowest pitch in degrees. Default -85."
+        },
+        {
+          "name": "max_pitch",
+          "ty": "number?",
+          "doc": "Orbit: highest pitch in degrees. Default 85."
+        },
+        {
+          "name": "min_distance",
+          "ty": "number?",
+          "doc": "Orbit: closest distance in metres. Default 0.5."
+        },
+        {
+          "name": "max_distance",
+          "ty": "number?",
+          "doc": "Orbit: farthest distance in metres. Default 100."
+        },
+        {
+          "name": "collision",
+          "ty": "boolean?",
+          "doc": "Pull the camera toward the target when geometry sits between them. Default false."
+        },
+        {
+          "name": "collision_radius",
+          "ty": "number?",
+          "doc": "Space kept from that geometry in metres. Default 0.2."
+        },
+        {
+          "name": "transition",
+          "ty": "number?",
+          "doc": "Blend from the camera that was showing over this many seconds (smoothstep). Default 0 = instant."
+        },
+        {
+          "name": "shake_amplitude",
+          "ty": "number?",
+          "doc": "Shake at full trauma: offset in metres (default 0.12) and rotation in degrees (default 2)."
+        },
+        {
+          "name": "shake_rotation",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "shake_decay",
+          "ty": "number?",
+          "doc": "Trauma lost per second (default 1.5) and noise samples per second (default 10)."
+        },
+        {
+          "name": "shake_frequency",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "seed",
+          "ty": "number?",
+          "doc": "Noise seed: the same seed and inputs shake identically. Default 0."
+        }
+      ]
+    },
+    {
       "name": "SceneLoadOptions",
       "def": "{ replace: boolean? }",
       "doc": "Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn(\"prefabs/door.prefab\", props)` makes\nan instance of a prefab: the second argument is the props table.",
@@ -4459,9 +4571,62 @@
           "params": [],
           "ret": "vector",
           "doc": ""
+        },
+        {
+          "name": "rig",
+          "generics": "",
+          "params": [
+            {
+              "name": "opts",
+              "ty": "CameraRigSpec",
+              "optional": false
+            }
+          ],
+          "ret": "CameraRig",
+          "doc": "Makes a camera rig the one that drives the camera and returns its handle. A new call replaces the old rig."
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "CameraRig",
+      "fields": [],
+      "methods": [
+        {
+          "name": "set",
+          "generics": "",
+          "params": [
+            {
+              "name": "opts",
+              "ty": "CameraRigSpec",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Changes the rig; the same keys as CameraRigSpec (`mode` and `target` optional). Unknown keys are errors."
+        },
+        {
+          "name": "shake",
+          "generics": "",
+          "params": [
+            {
+              "name": "trauma",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Adds 0..1 trauma: the rig shakes deterministically and the trauma decays every frame."
+        },
+        {
+          "name": "stop",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Stops the rig; the camera stays where it is and this handle becomes stale."
+        }
+      ],
+      "doc": "A camera rig returned by `camera.rig`. It updates once per frame after `late_update`, then writes the scene camera."
     }
   ],
   "namespaces": [

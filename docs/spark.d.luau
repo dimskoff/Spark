@@ -904,6 +904,62 @@ declare extern type Camera with
     function forward(self): vector
     function right(self): vector
     function up(self): vector
+    -- Makes a camera rig the one that drives the camera and returns its handle. A new call replaces the old rig.
+    rig: (opts: CameraRigSpec) -> CameraRig
+end
+
+-- Options of `camera.rig` and `rig:set`. Omitted keys keep the current value (and the defaults below on a new rig).
+export type CameraRigSpec = {
+    -- "follow" (default) keeps the camera at target + offset; "orbit" circles the target. Required on `camera.rig`.
+    mode: ("follow" | "orbit")?,
+    -- Object to follow. Required on the first call; `rig:set` keeps it when omitted.
+    target: Object?,
+    -- Follow: world offset from the target. Default vec3(0, 0, 0).
+    offset: vector?,
+    -- Follow: position smoothing time constant in seconds; 0 = instant. Default 0.15.
+    damping: number?,
+    -- Follow: smoothing of the look point in seconds; 0 = instant. Default 0.
+    look_damping: number?,
+    -- Follow: how many seconds of the target's velocity the look point leads by. Default 0.
+    look_ahead: number?,
+    -- Orbit: distance from the target in metres. Default 6.
+    distance: number?,
+    -- Orbit: horizontal angle in degrees; 0 = behind the target on +Z. Default 0.
+    yaw: number?,
+    -- Orbit: pitch above the target in degrees. Default 20.
+    pitch: number?,
+    -- Orbit: lowest pitch in degrees. Default -85.
+    min_pitch: number?,
+    -- Orbit: highest pitch in degrees. Default 85.
+    max_pitch: number?,
+    -- Orbit: closest distance in metres. Default 0.5.
+    min_distance: number?,
+    -- Orbit: farthest distance in metres. Default 100.
+    max_distance: number?,
+    -- Pull the camera toward the target when geometry sits between them. Default false.
+    collision: boolean?,
+    -- Space kept from that geometry in metres. Default 0.2.
+    collision_radius: number?,
+    -- Blend from the camera that was showing over this many seconds (smoothstep). Default 0 = instant.
+    transition: number?,
+    -- Shake at full trauma: offset in metres (default 0.12) and rotation in degrees (default 2).
+    shake_amplitude: number?,
+    shake_rotation: number?,
+    -- Trauma lost per second (default 1.5) and noise samples per second (default 10).
+    shake_decay: number?,
+    shake_frequency: number?,
+    -- Noise seed: the same seed and inputs shake identically. Default 0.
+    seed: number?,
+}
+
+-- A camera rig returned by `camera.rig`. It updates once per frame after `late_update`, then writes the scene camera.
+declare extern type CameraRig with
+    -- Changes the rig; the same keys as CameraRigSpec (`mode` and `target` optional). Unknown keys are errors.
+    function set(self, opts: CameraRigSpec): ()
+    -- Adds 0..1 trauma: the rig shakes deterministically and the trauma decays every frame.
+    function shake(self, trauma: number): ()
+    -- Stops the rig; the camera stays where it is and this handle becomes stale.
+    function stop(self): ()
 end
 
 -- ===================================================================== math

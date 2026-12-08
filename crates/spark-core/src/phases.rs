@@ -17,6 +17,7 @@
 //! | `fixed_simulation` | the deterministic simulation of one fixed step: nav walkers, 3D physics, 2D physics | core |
 //! | `deferred_commands` | boundary: the script host flushes the callbacks queued during `update` | script host |
 //! | `animation` | the animation / animation-graph update of the variable-dt part of the frame | core |
+//! | `camera_rig` | the active camera rig (and the camera-node sync for movers of `late_update`) | core |
 //! | `particles` | the particle update, behind the camera re-sync it draws with | core |
 //! | `audio` | queued sounds are sent to the audio backend | core |
 //! | `replication` | boundary: the script host dispatches network messages before the frame's gameplay | script host |
@@ -39,8 +40,8 @@
 //!   laid out after `draw`;
 //! - `object_scripts` recurs: `update`, then `late_update`, then `draw`; `deferred_commands` sits between
 //!   `update` and the animation that reads its command results;
-//! - the camera is synced for the renderer twice (`render_preparation` after update, and inside `particles` for
-//!   the movers of `late_update`);
+//! - the camera is synced for the renderer twice (`render_preparation` after update, and in `camera_rig` for the
+//!   movers of `late_update`; an active rig then writes the camera before particles read it);
 //! - `deferred_commands` and `replication` are boundaries: `run_frame` enters them, the script host runs the body.
 //!
 //! # The guarantee
@@ -63,6 +64,7 @@
 //! | `fixed_simulation` | `physics`, `scene` |
 //! | `deferred_commands` | - |
 //! | `animation` | `animation` |
+//! | `camera_rig` | `other` |
 //! | `particles` | `other` |
 //! | `audio` | `audio` |
 //! | `replication` | - |
@@ -96,6 +98,8 @@ pub enum FramePhase {
     DeferredCommands,
     /// The animation / animation-graph update.
     Animation,
+    /// The active camera rig plus the camera-node sync for movers of `late_update`.
+    CameraRig,
     /// The particle update.
     Particles,
     /// Queued sounds sent to the audio backend.
@@ -112,12 +116,13 @@ pub enum FramePhase {
 
 impl FramePhase {
     /// Every phase, in the canonical model order (`FramePhase::ALL[i] as usize == i`).
-    pub const ALL: [FramePhase; 11] = [
+    pub const ALL: [FramePhase; 12] = [
         FramePhase::Input,
         FramePhase::ObjectScripts,
         FramePhase::FixedSimulation,
         FramePhase::DeferredCommands,
         FramePhase::Animation,
+        FramePhase::CameraRig,
         FramePhase::Particles,
         FramePhase::Audio,
         FramePhase::Replication,
@@ -127,7 +132,7 @@ impl FramePhase {
     ];
 
     /// Number of phases in [`FramePhase::ALL`].
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
 
     /// The stable name used in the log, the report and the tests.
     pub fn name(self) -> &'static str {
@@ -137,6 +142,7 @@ impl FramePhase {
             FramePhase::FixedSimulation => "fixed_simulation",
             FramePhase::DeferredCommands => "deferred_commands",
             FramePhase::Animation => "animation",
+            FramePhase::CameraRig => "camera_rig",
             FramePhase::Particles => "particles",
             FramePhase::Audio => "audio",
             FramePhase::Replication => "replication",
@@ -163,6 +169,7 @@ impl FramePhase {
             FramePhase::FixedSimulation => FIXED_SIMULATION_SYSTEMS,
             FramePhase::DeferredCommands | FramePhase::Replication => &[],
             FramePhase::Animation => ANIMATION_SYSTEMS,
+            FramePhase::CameraRig => OTHER_SYSTEMS,
             FramePhase::Particles => OTHER_SYSTEMS,
             FramePhase::Audio => AUDIO_SYSTEMS,
             FramePhase::Ui => OTHER_SYSTEMS,
@@ -180,7 +187,8 @@ const OBJECT_SCRIPT_SYSTEMS: &[Phase] = &[Phase::Scripts, Phase::Update, Phase::
 const FIXED_SIMULATION_SYSTEMS: &[Phase] = &[Phase::Physics, Phase::Scene];
 /// The profile systems of [`FramePhase::Animation`].
 const ANIMATION_SYSTEMS: &[Phase] = &[Phase::Animation];
-/// The profile system of the housekeeping phases ([`FramePhase::Particles`], [`FramePhase::Ui`]).
+/// The profile system of the housekeeping phases ([`FramePhase::CameraRig`], [`FramePhase::Particles`],
+/// [`FramePhase::Ui`]).
 const OTHER_SYSTEMS: &[Phase] = &[Phase::Other];
 /// The profile systems of [`FramePhase::Audio`].
 const AUDIO_SYSTEMS: &[Phase] = &[Phase::Audio];
@@ -214,7 +222,8 @@ pub fn frame_schedule(fixed_steps: u32) -> Vec<FramePhase> {
     s.push(FramePhase::RenderPreparation); // camera node -> render camera
     s.push(FramePhase::Animation); // crate::animation::update
     s.push(FramePhase::ObjectScripts); // game.late_update
-    s.push(FramePhase::Particles); // camera re-sync + crate::particles::update
+    s.push(FramePhase::CameraRig); // camera node -> render camera for late_update movers, then the active camera rig
+    s.push(FramePhase::Particles); // crate::particles::update
     s.push(FramePhase::ObjectScripts); // game.draw
     s.push(FramePhase::Ui); // ui.end
     s.push(FramePhase::Cleanup); // input.end_frame (+ drop_carried while paused)
@@ -230,9 +239,9 @@ pub struct PhaseLog {
     /// The phases the frame entered, in entry order, repeats kept.
     order: Vec<FramePhase>,
     /// How many times each phase was entered this frame.
-    calls: [u32; 11],
+    calls: [u32; FramePhase::COUNT],
     /// Whether the body of each phase did work this frame (a boundary entered by core does not).
-    worked: [bool; 11],
+    worked: [bool; FramePhase::COUNT],
     /// The number of fixed steps this frame resolved (the argument of [`frame_schedule`]).
     fixed_steps: u32,
     /// Frames begun through [`PhaseLog::begin_frame`] since the last [`PhaseLog::clear`].
@@ -244,8 +253,8 @@ impl PhaseLog {
     /// keeps the buffer (so a steady run allocates on its first frame only) and counts the frame.
     pub fn begin_frame(&mut self, fixed_steps: u32) {
         self.order.clear();
-        self.calls = [0; 11];
-        self.worked = [false; 11];
+        self.calls = [0; FramePhase::COUNT];
+        self.worked = [false; FramePhase::COUNT];
         self.fixed_steps = fixed_steps;
         self.frames += 1;
     }
@@ -304,8 +313,8 @@ impl PhaseLog {
     /// every frame itself) and `World::reset` does not call it: a restart happens mid-frame, inside a script callback.
     pub fn clear(&mut self) {
         self.order.clear();
-        self.calls = [0; 11];
-        self.worked = [false; 11];
+        self.calls = [0; FramePhase::COUNT];
+        self.worked = [false; FramePhase::COUNT];
         self.fixed_steps = 0;
         self.frames = 0;
     }
@@ -333,6 +342,7 @@ mod tests {
                 "fixed_simulation",
                 "deferred_commands",
                 "animation",
+                "camera_rig",
                 "particles",
                 "audio",
                 "replication",
@@ -348,7 +358,7 @@ mod tests {
             let found = FramePhase::ALL.iter().position(|other| other.name() == phase.name());
             assert_eq!(found, Some(i), "{} has no unique place in ALL", phase.name());
         }
-        assert_eq!(FramePhase::COUNT, 11);
+        assert_eq!(FramePhase::COUNT, 12);
         assert_eq!(frame_phases().len(), FramePhase::COUNT);
         // Only the two boundaries belong to the script host.
         let script_host: Vec<&str> =
@@ -373,6 +383,7 @@ mod tests {
                 "render_preparation",
                 "animation",
                 "object_scripts",
+                "camera_rig",
                 "particles",
                 "object_scripts",
                 "ui",
@@ -397,6 +408,7 @@ mod tests {
                 "render_preparation",
                 "animation",
                 "object_scripts",
+                "camera_rig",
                 "particles",
                 "object_scripts",
                 "ui",
@@ -427,6 +439,7 @@ mod tests {
                 "render_preparation",
                 "animation",
                 "object_scripts",
+                "camera_rig",
                 "particles",
                 "object_scripts",
                 "ui",
@@ -434,7 +447,7 @@ mod tests {
                 "audio",
             ]
         );
-        assert_eq!(three.len(), 24);
+        assert_eq!(three.len(), 25);
 
         // A frame of one step enters every phase of the model, core-owned and boundary alike.
         let schedule = frame_schedule(1);
@@ -465,6 +478,7 @@ mod tests {
         assert_eq!(FramePhase::ObjectScripts.profile_systems(), &[Phase::Scripts, Phase::Update, Phase::FixedUpdate]);
         assert_eq!(FramePhase::FixedSimulation.profile_systems(), &[Phase::Physics, Phase::Scene]);
         assert_eq!(FramePhase::Animation.profile_systems(), &[Phase::Animation]);
+        assert_eq!(FramePhase::CameraRig.profile_systems(), &[Phase::Other]);
         assert_eq!(FramePhase::Particles.profile_systems(), &[Phase::Other]);
         assert_eq!(FramePhase::Audio.profile_systems(), &[Phase::Audio]);
         assert_eq!(FramePhase::Ui.profile_systems(), &[Phase::Other]);

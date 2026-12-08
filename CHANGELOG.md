@@ -6,6 +6,14 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+### Camera
+
+- `camera.rig(opts)` makes an authorable, deterministic camera rig: `follow` (offset, frame-rate-independent position
+  and look damping, velocity look-ahead) or `orbit` (distance, yaw, pitch with min/max limits). Both can pull in when
+  a ray from the target hits geometry, blend from the current camera over N seconds with smoothstep, and shake with
+  trauma 0..1 that decays per second and uses noise seeded per rig. `rig:set(opts)`, `rig:shake(trauma)` and
+  `rig:stop()`; the rig updates once per frame after `late_update` and writes the scene camera.
+
 ### AI tooling
 
 - `spark map path/to/game [--frames N] [--json]` reads the scene as an agent plans against it: every object with its
