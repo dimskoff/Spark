@@ -8,7 +8,7 @@ use spark_core::doc::{
     ComponentError, Environment, FileKind, FileNode, RESERVED_COMPONENTS, SceneFile, StructureError, component_names, normalize_component,
 };
 use spark_core::registry::registry;
-use spark_core::{Fog, MATERIAL_ASSETS, Material, MeshSource, NodeId, Sky, Sun};
+use spark_core::{Fog, MeshSource, NodeId, Sky, Sun, guid_of_reference, is_guid_reference};
 use spark_reflect::{
     EnumInfo, FieldFlags, FieldInfo, FieldType, Reflect, ReflectEnum, ReflectError, Unit, Value, VariantInfo, did_you_mean, unknown_field,
 };
@@ -150,18 +150,61 @@ fn name_error(what: &str, name: &str, near: Vec<&'static str>, all: &[&str]) -> 
     }
 }
 
-/// A handle that files hold as a project path: the assets of a material.
-fn is_path_field(ty: &str, f: &FieldInfo) -> bool {
-    ty == Material::type_info().name && MATERIAL_ASSETS.contains(&f.name)
+/// A runtime handle that a file holds as a project path: the assets of a material, the texture of a particle
+/// emitter (and any other asset-typed field the engine marks as runtime state).
+fn is_path_field(_ty: &str, f: &FieldInfo) -> bool {
+    let asset = |t: &FieldType| match t {
+        FieldType::Asset(_) => true,
+        FieldType::Option(inner) => matches!(**inner, FieldType::Asset(_)),
+        _ => false,
+    };
+    f.flags.contains(FieldFlags::TRANSIENT) && asset(&f.ty)
 }
 
 struct Reader {
     src: Source,
 }
 
+/// Whether a field's value is an asset reference (an asset, or an optional one).
+fn is_asset_type(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::Asset(_) => true,
+        FieldType::Option(inner) => is_asset_type(inner),
+        _ => false,
+    }
+}
+
 impl Reader {
     fn err(&self, span: &Span, kind: ErrorKind, message: impl Into<String>) -> SceneError {
         self.src.error(span, kind, message)
+    }
+
+    /// A value where an asset may be referenced (`texture`, a mesh's `asset`, `cubemap`): a project path, or a GUID
+    /// reference `guid:<32 lowercase hex>`. `spark-core` resolves the identity when the scene is instantiated; a file
+    /// only carries the spelling, so this checks that a `guid:` token is well formed (a mistyped one would otherwise
+    /// be loaded as a file name).
+    fn check_reference(&self, s: &str, span: &Span, field: &str) -> R<()> {
+        if is_guid_reference(s) && guid_of_reference(s).is_none() {
+            return Err(self.err(
+                span,
+                ErrorKind::Invalid,
+                format!("`{field}`: {s:?} is not an asset reference; a GUID reference is `guid:` and 32 lowercase hex digits"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A value that is a file path and never an asset reference (a prefab, a script's `path`): `guid:` has no meaning
+    /// there, so it is an error instead of a path that would only fail later.
+    fn check_path_only(&self, s: &str, span: &Span, what: &str) -> R<()> {
+        if is_guid_reference(s) {
+            return Err(self.err(
+                span,
+                ErrorKind::Invalid,
+                format!("{what} is a file path, not an asset reference: it cannot be a `guid:` reference"),
+            ));
+        }
+        Ok(())
     }
 
     // ----- values ------------------------------------------------------------------------------------------
@@ -208,10 +251,16 @@ impl Reader {
                 _ => return Err(bad("a node id (a string)")),
             },
             FieldType::Asset(_) => match &n.v {
-                Tv::Str(s) => Value::Asset(s.clone()),
-                // The GUID form (analysis 10.4): the path is what is used until `.meta` files exist.
+                // `guid:<32 lowercase hex>` or a project path (the alias): both are just strings to the parser.
+                Tv::Str(s) => {
+                    self.check_reference(s, &n.span, info.name)?;
+                    Value::Asset(s.clone())
+                }
                 Tv::Table(_) => match n.get("path").and_then(|p| p.val.as_str()) {
-                    Some(p) => Value::Asset(p.to_string()),
+                    Some(p) => {
+                        self.check_reference(p, &n.span, info.name)?;
+                        Value::Asset(p.to_string())
+                    }
                     None => return Err(bad("a path string, or a table with `path`")),
                 },
                 _ => return Err(bad("a path string")),
@@ -305,6 +354,11 @@ impl Reader {
                     format!("`{}` is runtime state and cannot be set in a file", f.name),
                 ));
             }
+            if is_asset_type(&f.ty)
+                && let Tv::Str(s) = &e.val.v
+            {
+                self.check_reference(s, &e.key_span, f.name)?;
+            }
             out.push((f.name.to_string(), self.value(&f.ty, f, &e.val)?));
         }
         Ok(out)
@@ -393,6 +447,11 @@ impl Reader {
                     name_error("key", &e.key, did_you_mean(&e.key, known.iter().copied()), &known),
                 ));
             };
+            if is_asset_type(&f.ty)
+                && let Tv::Str(s) = &e.val.v
+            {
+                self.check_reference(s, &e.key_span, f.name)?;
+            }
             fields.push((f.name.to_string(), self.value(&f.ty, f, &e.val)?));
         }
         Ok(Value::Enum { variant: variant.to_string(), fields })
@@ -438,6 +497,13 @@ impl Reader {
             return Err(self.err(&n.span, ErrorKind::Invalid, format!("component `{name}` must be a table: write [node.{name}]")));
         };
         if RESERVED_COMPONENTS.contains(&name) {
+            // `[node.script]` names a Luau module: a path, never an asset reference.
+            if name == "script"
+                && let Some(p) = n.as_table().unwrap_or_default().iter().find(|e| e.key == "path")
+            {
+                let path = self.string(p)?;
+                self.check_path_only(path, &p.val.span, "the script `path`")?;
+            }
             return self.generic(n);
         }
         let info = registry().component(name).expect("the name was checked");
@@ -598,7 +664,11 @@ impl Reader {
                     Tv::Bool(b) => node.visible = b,
                     _ => return Err(self.err(&e.val.span, ErrorKind::Invalid, "`visible` must be true or false").with_context(&ctx)),
                 },
-                "prefab" => node.prefab = Some(self.string(e).map_err(|x| x.with_context(&ctx))?.to_string()),
+                "prefab" => {
+                    let path = self.string(e).map_err(|x| x.with_context(&ctx))?;
+                    self.check_path_only(path, &e.val.span, "`prefab`").map_err(|x| x.with_context(&ctx))?;
+                    node.prefab = Some(path.to_string());
+                }
                 "tags" => {
                     let Tv::Array(items) = &e.val.v else {
                         return Err(self.err(&e.val.span, ErrorKind::Invalid, "`tags` must be an array of strings").with_context(&ctx));
@@ -679,7 +749,10 @@ impl Reader {
                 "sky" => {
                     env.sky = Some(Sky::from_value(&table("sky", Sky::type_info())?).map_err(located)?);
                     if let Some(c) = e.val.as_table().unwrap_or_default().iter().find(|x| x.key == "cubemap") {
-                        cubemap = Some(self.string(c)?.to_string());
+                        let s = self.string(c)?;
+                        // A cube map is an asset: `guid:<hex>` or a path (`Assets::load_cubemap_ref` decides which).
+                        self.check_reference(s, &c.key_span, "cubemap")?;
+                        cubemap = Some(s.to_string());
                     }
                 }
                 other => {

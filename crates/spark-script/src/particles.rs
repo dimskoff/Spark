@@ -9,7 +9,7 @@ use crate::convert::*;
 use crate::types::Obj;
 
 const KEYS: &str =
-    "rate, life, speed, direction, spread, shape, gravity, drag, size, color, spin, blend, texture, grid, local, max, duration";
+    "rate, life, speed, direction, spread, shape, gravity, drag, size, color, spin, blend, texture, grid, local, max, duration, seed";
 
 /// A number, or `{ a, b }` (exactly two).
 fn pair(v: &Value, what: &str) -> LuaResult<[f32; 2]> {
@@ -39,8 +39,8 @@ fn spec(w: &mut World, t: &Table) -> LuaResult<ParticleSpec> {
             // A radius (ball) or a size (box).
             "shape" => {
                 s.shape = match &v {
-                    Value::Vector(_) => EmitShape::Box(to_vec3(&v, &at)?),
-                    v => EmitShape::Sphere(non_negative(to_num(v, &at)?, &at)?),
+                    Value::Vector(_) => EmitShape::Box { size: to_vec3(&v, &at)? },
+                    v => EmitShape::Sphere { radius: non_negative(to_num(v, &at)?, &at)? },
                 }
             }
             "gravity" => s.gravity = to_vec3(&v, &at)?,
@@ -72,7 +72,8 @@ fn spec(w: &mut World, t: &Table) -> LuaResult<ParticleSpec> {
                 s.grid = g.map(|n| n as u32);
             }
             "local" => s.local = to_bool(&v, &at)?,
-            "max" => s.max = in_range(to_num(&v, &at)?, 1.0, MAX_PARTICLES as f32, &at, "")? as usize,
+            "max" => s.max = in_range(to_num(&v, &at)?, 1.0, MAX_PARTICLES as f32, &at, "")? as u32,
+            "seed" => s.seed = in_range(to_num(&v, &at)?, 0.0, u32::MAX as f32, &at, "")? as u32,
             "duration" => s.duration = Some(positive(to_num(&v, &at)?, &at)?),
             _ => return Err(rt(format!("particles: unknown key '{k}' (allowed: {KEYS})"))),
         }
@@ -94,14 +95,17 @@ impl UserData for LuaParticles {
                 Ok(())
             })
         });
+        // The rate is a field of the `particles` component (what the scene file and the inspector edit); the
+        // running emitter picks it up on the next frame.
         f.add_field_method_set("rate", |lua, this, Num(v): Num| {
             let v = non_negative(v, "particles: rate")?;
             with(lua, |w| {
-                w.particles.get_mut(this.0).ok_or_else(|| rt("particles: the emitter is gone"))?.spec.rate = v;
+                let spec = w.scene.get_mut(this.0).and_then(|o| o.emitter.as_mut());
+                spec.ok_or_else(|| rt("particles: the emitter is gone"))?.rate = v;
                 Ok(())
             })
         });
-        f.add_field_method_get("rate", |lua, this| with(lua, |w| Ok(w.particles.get(this.0).map_or(0.0, |e| e.spec.rate))));
+        f.add_field_method_get("rate", |lua, this| with(lua, |w| Ok(w.scene.get(this.0).and_then(|o| o.emitter).map_or(0.0, |s| s.rate))));
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -114,14 +118,22 @@ impl UserData for LuaParticles {
 }
 
 pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
-    m.add_method("particles", |lua: &Lua, this, t: Table| {
+    // `obj:particles({ ... })` gives the object an emitter (one per object; the old one is replaced).
+    // `obj:particles()` (no spec) returns the emitter the object already has, which is what a saved one is.
+    m.add_method("particles", |lua: &Lua, this, t: Option<Table>| {
         with(lua, |w| {
             if !w.scene.contains(this.0) {
                 return Err(dead());
             }
-            let s = spec(w, &t)?;
-            particles::attach(w, this.0, s);
-            Ok(LuaParticles(this.0))
+            match t {
+                Some(t) => {
+                    let s = spec(w, &t)?;
+                    particles::attach(w, this.0, s);
+                    Ok(LuaParticles(this.0))
+                }
+                None if w.scene[this.0].emitter.is_some() => Ok(LuaParticles(this.0)),
+                None => Err(rt("particles: the object has no emitter (obj:particles({ ... }) adds one)")),
+            }
         })
     });
 }

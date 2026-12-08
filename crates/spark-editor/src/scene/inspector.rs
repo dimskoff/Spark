@@ -1340,7 +1340,7 @@ mod tests {
 
         let mut doc = document();
         let id = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
-        for name in ["body", "light", "camera"] {
+        for name in ["body", "light", "camera", "particles"] {
             doc.add_component(std::slice::from_ref(&id), name, None).unwrap();
         }
         let planar = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
@@ -1370,7 +1370,7 @@ mod tests {
 
         let id = doc.create(&NewNode::cube(), None, Vec3::ZERO).unwrap();
         let sel = [id.clone()];
-        for name in ["body", "light", "camera"] {
+        for name in ["body", "light", "camera", "particles"] {
             doc.add_component(&sel, name, None).unwrap();
         }
         let script = Value::Map(vec![

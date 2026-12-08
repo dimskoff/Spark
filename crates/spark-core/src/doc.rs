@@ -36,6 +36,7 @@ use crate::command::{Command, CommandError, MeshDoc, MeshState, NodeDoc, SceneDo
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh_source::MeshSource;
 use crate::node_id::NodeId;
+use crate::particles::ParticleSpec;
 use crate::registry::registry;
 use crate::scene::{Fog, Object, ObjectId, Scene, ScriptComponent, Sky, Sun};
 use crate::world::World;
@@ -397,12 +398,32 @@ impl fmt::Display for ComponentError {
 
 impl std::error::Error for ComponentError {}
 
-/// The project path an asset value names; `None` for a runtime handle (`runtime:texture/3`) and for anything else.
+/// The reference an asset value carries: a project path (`tex/wall.png`, the alias) or a stable asset id
+/// (`guid:<32 hex>`, see [`crate::AssetGuid::reference`]); `None` for a runtime handle (`runtime:texture/3`) and for
+/// anything else. Both spellings are asset values: loading resolves the reference, so a renamed file keeps working.
 pub fn asset_path(v: &Value) -> Option<&str> {
     match v {
         Value::Asset(s) if !s.is_empty() && !s.starts_with("runtime:") => Some(s),
         _ => None,
     }
+}
+
+/// Takes one asset field of a component value out as a project path: the typed value holds a handle. A plain string
+/// counts as a path. `None` when the field is absent or names a runtime handle.
+fn take_asset_path(v: &mut Value, field: &str) -> Option<String> {
+    let Value::Map(pairs) = v else { return None };
+    let mut path = None;
+    pairs.retain(|(k, val)| {
+        if k != field {
+            return true;
+        }
+        path = match val {
+            Value::Str(s) if !s.is_empty() => Some(s.clone()),
+            other => asset_path(other).map(str::to_string),
+        };
+        path.is_none()
+    });
+    path
 }
 
 /// Takes the assets given as paths ([`MATERIAL_ASSETS`]) out of a material value: the typed [`Material`] holds handles.
@@ -425,13 +446,14 @@ fn take_material_paths(v: &mut Value) -> Vec<(&'static str, String)> {
 }
 
 impl World {
-    /// Sets one asset field of a material ([`MATERIAL_ASSETS`]) from a project path, loading the file. `None` clears it.
+    /// Sets one asset field of a material ([`MATERIAL_ASSETS`]) from an asset reference (a project path or
+    /// `guid:<hex>`), loading the file. `None` clears it.
     pub fn set_material_asset(&mut self, material: &mut Material, field: &str, path: Option<&str>) -> Result<(), String> {
         if field == "shader" {
-            material.shader = path.map(|p| self.assets.load_shader(p)).transpose()?;
+            material.shader = path.map(|p| self.assets.load_shader_ref(p)).transpose()?;
             return Ok(());
         }
-        let texture = path.map(|p| self.assets.load_texture(p)).transpose()?;
+        let texture = path.map(|p| self.assets.load_texture_ref(p)).transpose()?;
         match field {
             "texture" => material.texture = texture,
             "normal_map" => material.normal_map = texture,
@@ -454,12 +476,53 @@ impl World {
         }
     }
 
-    /// A material as a document holds it: assets as project paths where they have one.
+    /// The reference a saved material should carry for one asset field: `guid:<hex>` when the persisted import cache
+    /// knows the file, else its project path, else `None`. This is what makes a save keep writing paths until the
+    /// project has run `spark assets --update`.
+    pub fn material_asset_ref(&self, material: &Material, field: &str) -> Option<String> {
+        match field {
+            "shader" => material.shader.and_then(|s| self.assets.shader_ref(s)),
+            "texture" => material.texture.and_then(|t| self.assets.texture_ref(t)),
+            "normal_map" => material.normal_map.and_then(|t| self.assets.texture_ref(t)),
+            "orm_map" => material.orm_map.and_then(|t| self.assets.texture_ref(t)),
+            "emissive_map" => material.emissive_map.and_then(|t| self.assets.texture_ref(t)),
+            _ => None,
+        }
+    }
+
+    /// A material as a document holds it: assets as their reference where they have one.
     pub fn material_value(&self, material: &Material) -> Value {
         let mut v = material.to_value();
         if let Value::Map(pairs) = &mut v {
             for (k, val) in pairs.iter_mut().filter(|(k, _)| MATERIAL_ASSETS.contains(&k.as_str())) {
-                if let Some(p) = self.material_asset(material, k) {
+                if let Some(p) = self.material_asset_ref(material, k) {
+                    *val = Value::Asset(p);
+                }
+            }
+        }
+        v
+    }
+
+    /// Sets the texture of a particle emitter from a project path, loading the file. `None` clears it.
+    pub fn set_emitter_asset(&mut self, spec: &mut ParticleSpec, field: &str, path: Option<&str>) -> Result<(), String> {
+        if field != "texture" {
+            return Err(format!("a particle emitter has no asset field '{field}'"));
+        }
+        spec.texture = path.map(|p| self.assets.load_texture(p)).transpose()?;
+        Ok(())
+    }
+
+    /// The project path of the texture of an emitter; `None` when it has none or it was made by code.
+    pub fn emitter_asset(&self, spec: &ParticleSpec, field: &str) -> Option<String> {
+        (field == "texture").then(|| spec.texture.and_then(|t| self.assets.texture_path(t))).flatten()
+    }
+
+    /// An emitter as a document holds it: the texture as its project path where it has one.
+    pub fn emitter_value(&self, spec: &ParticleSpec) -> Value {
+        let mut v = spec.to_value();
+        if let Value::Map(pairs) = &mut v {
+            for (k, val) in pairs.iter_mut().filter(|(k, _)| *k == "texture") {
+                if let Some(p) = self.emitter_asset(spec, k) {
                     *val = Value::Asset(p);
                 }
             }
@@ -616,13 +679,19 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
     }
     let mut o = Object::empty();
     let mut v = v.clone();
-    let paths = if name == "material" { take_material_paths(&mut v) } else { Vec::new() };
+    let mut paths: Vec<(String, String)> = Vec::new();
+    if name == "material" {
+        paths.extend(take_material_paths(&mut v).into_iter().map(|(f, p)| (f.to_string(), p)));
+    }
+    if let Some(p) = take_asset_path(&mut v, "texture") {
+        paths.push(("texture".to_string(), p));
+    }
     let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
     res.map_err(ComponentError::Invalid)?;
     let full = (info.get)(&o).expect("the component was just stored");
     let mut out = strip_transient(info.info(), full, false);
     if let Value::Map(pairs) = &mut out {
-        pairs.extend(paths.into_iter().map(|(k, p)| (k.to_string(), Value::Asset(p))));
+        pairs.extend(paths.into_iter().map(|(k, p)| (k, Value::Asset(p))));
     }
     Ok(round_angles(info.info(), out))
 }
@@ -637,8 +706,8 @@ pub fn capture(world: &mut World) -> SceneFile {
     let roots: Vec<ObjectId> = world.scene.roots();
     let mut file = capture_roots(world, &roots);
     file.environment = Environment::of(&world.scene);
-    file.sky_cubemap = world.scene.sky.and_then(|s| s.cubemap).and_then(|c| world.assets.cubemap_path(c));
-    // A handle that has a path is the path.
+    file.sky_cubemap = world.scene.sky.and_then(|s| s.cubemap).and_then(|c| world.assets.cubemap_ref(c));
+    // A handle that has a reference (a project path or a stable id) is the reference.
     if let (Some(_), Some(sky)) = (&file.sky_cubemap, &mut file.environment.sky) {
         sky.cubemap = None;
     }
@@ -690,7 +759,11 @@ fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
                     node.components.push(("mesh".into(), mesh_to_value(&ms.mesh.source, &lod)));
                 }
             } else if let Some(v) = (c.get)(&obj) {
-                let v = if c.name == "material" { world.material_value(&obj.material) } else { v };
+                let v = match (c.name, &obj.emitter) {
+                    ("material", _) => world.material_value(&obj.material),
+                    ("particles", Some(spec)) => world.emitter_value(spec),
+                    _ => v,
+                };
                 let v = if RESERVED_COMPONENTS.contains(&c.name) { v } else { round_angles(c.info(), strip_transient(c.info(), v, true)) };
                 node.components.push((c.name.to_string(), v));
             }
@@ -881,7 +954,7 @@ fn build_staged(
         Some(p) => Some(
             world
                 .assets
-                .load_cubemap(p)
+                .load_cubemap_ref(p)
                 .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("environment.sky.cubemap: {e}"))))?,
         ),
         None => None,
@@ -1095,8 +1168,25 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
         }
         let mut v = v.clone();
         let paths = if name == "material" { take_material_paths(&mut v) } else { Vec::new() };
+        let emitter_texture = take_asset_path(&mut v, "texture");
         let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
         res.map_err(|e| fail(name, ComponentError::Invalid(e)))?;
+        if let Some(path) = emitter_texture {
+            let mut spec = o.emitter.ok_or_else(|| {
+                fail(
+                    name,
+                    ComponentError::Invalid(ReflectError::WrongType {
+                        path: "texture".into(),
+                        expected: "a particle emitter",
+                        got: "none",
+                    }),
+                )
+            })?;
+            world
+                .set_emitter_asset(&mut spec, "texture", Some(&path))
+                .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("node '{}', particles.texture: {e}", n.id))))?;
+            o.emitter = Some(spec);
+        }
         for (field, path) in paths {
             let mut m = o.material;
             world
@@ -1111,6 +1201,7 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.body2d = o.body2d;
     d.light = o.light;
     d.camera = o.camera;
+    d.emitter = o.emitter;
     if let Some(s) = &d.script
         && s.path.trim().is_empty()
     {

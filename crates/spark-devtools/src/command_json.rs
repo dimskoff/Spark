@@ -31,6 +31,7 @@
 //! resolver for the stored command, so a token is accepted anywhere a command is, also inside a `batch`.
 
 use serde_json::{Map, Number, Value as Json};
+use spark_core::doc::strip_transient;
 use spark_core::{Command, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, Object, SceneDoc, registry::registry};
 use spark_reflect::{ReflectEnum, Value};
 
@@ -176,6 +177,9 @@ fn node_to_json(n: &NodeDoc) -> Json {
     o.body = n.body.clone();
     o.body2d = n.body2d.clone();
     o.light = n.light;
+    // The emitter is a node component like the others: without it here a spawned emitter (or a captured subtree,
+    // which the inverse of a delete carries) would lose its particles on the way through JSON.
+    o.emitter = n.emitter;
     let mut comps = Map::new();
     if let Some(c) = &n.camera {
         comps.insert("camera".into(), value_to_json(&spark_reflect::Reflect::to_value(c)));
@@ -187,6 +191,9 @@ fn node_to_json(n: &NodeDoc) -> Json {
         if c.name != "mesh"
             && let Some(v) = (c.get)(&o)
         {
+            // The texture of an emitter is a runtime handle, and a handle cannot be made from a value: JSON carries
+            // the project path as the property command `set particles.texture` instead, so the handle stays out.
+            let v = if c.name == "particles" { strip_transient(c.info(), v, false) } else { v };
             comps.insert(c.name.to_string(), value_to_json(&v));
         }
     }
@@ -284,6 +291,7 @@ fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
     n.body = o.body;
     n.body2d = o.body2d;
     n.light = o.light;
+    n.emitter = o.emitter;
     if let Some(mesh) = mesh {
         let mut lod = Vec::new();
         if let Some(Json::Array(levels)) = m.get("lod") {
@@ -552,6 +560,7 @@ mod tests {
         crate_node.transform = Transform { position: Vec3::new(1.0, 0.1, -3.5), ..Transform::IDENTITY };
         crate_node.body = Some(Body::default());
         crate_node.light = Some(Light::default());
+        crate_node.emitter = Some(spark_core::particles::ParticleSpec::default());
         crate_node.camera = Some(Default::default());
         crate_node.tags = vec!["enemy".into(), "boss".into()];
         crate_node.mesh = Some(MeshState { mesh: MeshDoc::from_source(MeshSource::Cube { size: 2.0 }), lod: Vec::new() });
@@ -590,8 +599,26 @@ mod tests {
                 ])),
             },
             Command::SetProperty { node: nid("a1"), path: "script.props.speed".into(), value: Value::Int(5) },
+            Command::SetProperty { node: nid("a1"), path: "particles.rate".into(), value: Value::Float(12.5) },
+            Command::SetProperty { node: nid("a1"), path: "particles.seed".into(), value: Value::Int(9) },
+            Command::SetProperty {
+                node: nid("a1"),
+                path: "particles.grid".into(),
+                value: Value::Map(vec![("columns".into(), Value::Int(2)), ("rows".into(), Value::Int(4))]),
+            },
+            Command::SetProperty {
+                node: nid("a1"),
+                path: "particles.color".into(),
+                // A JSON object is sorted by key, so the map comes back in that order.
+                value: Value::Map(vec![
+                    ("end".into(), Value::Color([1.0, 0.5, 0.0, 0.0])),
+                    ("start".into(), Value::Color([1.0, 0.5, 0.0, 1.0])),
+                ]),
+            },
+            Command::AddComponent { node: nid("a1"), component: "particles".into(), value: None },
             Command::RemoveComponent { node: nid("a1"), component: "script".into() },
             Command::RemoveComponent { node: nid("a1"), component: "light".into() },
+            Command::RemoveComponent { node: nid("a1"), component: "particles".into() },
             Command::Batch(vec![
                 Command::Delete { node: nid("a1") },
                 Command::Batch(vec![Command::SetProperty { node: nid("b"), path: "visible".into(), value: Value::Bool(false) }]),
@@ -684,6 +711,79 @@ mod tests {
         assert_eq!(w.scene[s].script().unwrap().props, vec![("speed".to_string(), Value::Int(9))]);
     }
 
+    #[test]
+    fn an_emitter_component_round_trips_between_the_editor_and_the_game() {
+        use spark_core::particles::ParticleSpec;
+        let json = |s: &str| serde_json::from_str(s).unwrap();
+        let cmd = |s: &str| command_from_json(&json(s), &none).unwrap();
+        let spec = ParticleSpec { rate: 30.0, life: [0.5, 1.5], seed: 9, max: 500, ..ParticleSpec::default() };
+
+        // A captured subtree (the inverse of a delete) or a spawn keeps its emitter on the wire: the components of a
+        // node carry it like body / light do.
+        let mut node = NodeDoc::named("Fire");
+        node.id = Some(nid("fire1"));
+        node.emitter = Some(spec);
+        let spawn = Command::Spawn { subtree: SceneDoc::new(node), parent: None, index: None };
+        assert_eq!(round_trip(&spawn), spawn);
+        let j = command_to_json(&spawn).unwrap();
+        assert_eq!(j.pointer("/node/components/particles/rate"), Some(&serde_json::json!(30.0)), "{j}");
+        let mut w = spark_core::World::new();
+        w.apply(&spawn).unwrap();
+        let id = w.scene.find("Fire").unwrap();
+        assert_eq!(w.scene[id].emitter, Some(spec));
+
+        // The texture is a runtime handle: it has no JSON form (a value cannot make one), so it is left out and the
+        // node still spawns; the editor sets a texture by project path with `set particles.texture`.
+        let mut smoke = NodeDoc::named("Smoke");
+        smoke.id = Some(nid("smoke1"));
+        smoke.emitter = Some(ParticleSpec { texture: Some(spark_core::TextureId(3)), ..ParticleSpec::default() });
+        let with_texture = Command::Spawn { subtree: SceneDoc::new(smoke), parent: None, index: None };
+        let j = command_to_json(&with_texture).unwrap();
+        assert!(j.pointer("/node/components/particles/texture").is_none(), "{j}");
+        w.apply(&command_from_json(&json(&serde_json::to_string(&j).unwrap()), &none).unwrap()).unwrap();
+
+        // The property commands of the emitter: a number, and the two fields the registry reflects as structs
+        // (`grid = { columns, rows }`, `color = { start, end }`).
+        let set = cmd(r#"{"op":"set","node":"fire1","path":"particles.rate","value":3.0}"#);
+        assert_eq!(round_trip(&set), set);
+        w.apply(&set).unwrap();
+        assert_eq!(w.scene[id].emitter.map(|s| s.rate), Some(3.0));
+        let grid = cmd(r#"{"op":"set","node":"fire1","path":"particles.grid","value":{"columns":2,"rows":4}}"#);
+        assert_eq!(round_trip(&grid), grid);
+        w.apply(&grid).unwrap();
+        assert_eq!(w.scene[id].emitter.map(|s| s.grid), Some([2, 4]));
+        let fade = cmd(
+            r#"{"op":"set","node":"fire1","path":"particles.color","value":{"start":{"$color":[1.0,0.5,0.0,1.0]},"end":{"$color":[1.0,0.5,0.0,0.0]}}}"#,
+        );
+        assert_eq!(round_trip(&fade), fade);
+        w.apply(&fade).unwrap();
+        assert_eq!(w.scene[id].emitter.map(|s| s.color[0]), Some(spark_core::Color::rgba(1.0, 0.5, 0.0, 1.0)));
+        let shape = cmd(r#"{"op":"set","node":"fire1","path":"particles.shape","value":{"$variant":"sphere","radius":0.5}}"#);
+        assert_eq!(round_trip(&shape), shape);
+        w.apply(&shape).unwrap();
+
+        // add / remove: the inverse of an add is a remove, and the inverse of a remove carries the exact emitter,
+        // which has no JSON form: the game keeps it and hands out a token that is read anywhere a command is.
+        w.apply(&cmd(r#"{"op":"spawn","node":{"id":"box","name":"Box"}}"#)).unwrap();
+        let box_id = w.scene.find("Box").unwrap();
+        let add = cmd(
+            r#"{"op":"add_component","node":"box","component":"particles","value":{"rate":12.0,"grid":{"columns":2,"rows":2},"seed":4}}"#,
+        );
+        assert_eq!(round_trip(&add), add);
+        let applied = w.apply(&add).unwrap();
+        assert_eq!(w.scene[box_id].emitter.map(|s| (s.rate, s.grid, s.seed)), Some((12.0, [2, 2], 4)));
+        assert_eq!(applied.inverse, Command::RemoveComponent { node: nid("box"), component: "particles".into() });
+        assert_eq!(round_trip(&applied.inverse), applied.inverse);
+        let applied = w.apply(&applied.inverse).unwrap();
+        assert_eq!(w.scene[box_id].emitter, None);
+        assert!(needs_token(&applied.inverse), "a removed emitter comes back whole");
+        let Command::Restore { state, .. } = &applied.inverse else { panic!("the inverse of a remove is a restore") };
+        assert!(matches!(state, ComponentState::Particles(Some(s)) if s.rate == 12.0 && s.grid == [2, 2]));
+        assert_eq!(command_to_json(&applied.inverse).unwrap_err().code, "not_representable");
+        let stored = applied.inverse.clone();
+        let token: Json = json(r#"{"op":"restore","token":3}"#);
+        assert_eq!(command_from_json(&token, &|t| (t == 3).then(|| stored.clone())).unwrap(), stored);
+    }
     #[test]
     fn environment_address_round_trips_and_is_not_a_spawn_id() {
         let set = Command::SetProperty { node: NodeId::environment(), path: "sun.intensity".into(), value: Value::Float(2.0) };

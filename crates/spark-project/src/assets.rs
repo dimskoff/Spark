@@ -5,14 +5,22 @@
 //! - [`Registry`] is `spark.assets.toml`: one stable id (`a0001`) per asset. [`reconcile`] compares it with a scan:
 //!   a new path is *added*, a path with a new hash is *modified* (same id), a vanished path whose hash shows up under
 //!   another path is a *rename* (same id), a vanished path alone is *removed*.
-//! - [`references`] reads the paths in scripts, scenes, prefabs, `game.toml`, glTF and Tiled JSON files and resolves the
-//!   ones that look like asset paths; the ones that do not resolve are *broken* (with a suggestion where the file went).
+//! - [`references`] reads the paths (and the `guid:<32 hex>` identity references) in scripts, scenes, prefabs,
+//!   `game.toml`, glTF and Tiled JSON files and resolves the ones that name an asset; the ones that do not resolve are
+//!   *broken* (with a suggestion where the file went).
 //!
-//! The registry is data for tools and agents; the engine itself still loads assets by path.
+//! Every asset has two names: the stable [`AssetGuid`] the engine knows (its import cache `spark.import_cache`, written
+//! by `spark assets --update`) and the human `a0001` id. An engine reference is `guid:<32 hex>`; a path is the alias
+//! and keeps loading forever, so old files and old readers stay valid. `spark.assets.toml` records the guid of every
+//! asset, so the registry and the engine cache cannot disagree. A registry written before guids existed (no
+//! `guid = "..."` lines) still reads: each asset gets `AssetGuid::from_path`, the same id the engine would assign, and
+//! the next `--update` writes it out.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+pub use spark_core::assets::guid::{AssetGuid, GuidStore, IMPORT_CACHE_FILE};
+use spark_core::assets::guid::{guid_of_reference, is_guid_reference};
 use spark_core::file_tx::{self, DirectoryGuard, Revision};
 
 use crate::sha256::{Sha256, hex};
@@ -71,7 +79,10 @@ pub struct Entry {
 /// An entry with its stable id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registered {
+    /// The human id (`a0001`), unique within the game's registry.
     pub id: String,
+    /// The engine's stable identity for the asset; a rename keeps it (see `spark.import_cache`).
+    pub guid: AssetGuid,
     pub entry: Entry,
 }
 
@@ -155,8 +166,9 @@ impl Registry {
         s.push_str(&format!("format_version = 1\nnext_id = {}\n", self.next_id));
         for a in &self.assets {
             s.push_str(&format!(
-                "\n[[asset]]\nid = \"{}\"\npath = \"{}\"\nsha256 = \"{}\"\nsize = {}\nkind = \"{}\"\n",
+                "\n[[asset]]\nid = \"{}\"\nguid = \"{}\"\npath = \"{}\"\nsha256 = \"{}\"\nsize = {}\nkind = \"{}\"\n",
                 a.id,
+                a.guid,
                 a.entry.path.replace('\\', "\\\\").replace('"', "\\\""),
                 a.entry.sha256,
                 a.entry.size,
@@ -192,6 +204,12 @@ impl Registry {
             let field =
                 |k: &str| a.get(k).and_then(toml::Value::as_str).map(str::to_string).ok_or(format!("asset #{}: '{k}' is missing", n + 1));
             let (id, path, sha256) = (field("id")?, field("path")?, field("sha256")?);
+            // A registry written before asset guids existed has no `guid` line: the asset gets the same id the engine
+            // would assign for its path, so reading an old file is not an error and `--update` can write it out.
+            let guid = match a.get("guid").and_then(toml::Value::as_str) {
+                Some(text) => text.parse::<AssetGuid>().map_err(|e| format!("asset #{}: 'guid': {e}", n + 1))?,
+                None => AssetGuid::from_path(&path),
+            };
             let size =
                 a.get("size").and_then(toml::Value::as_integer).filter(|s| *s >= 0).ok_or(format!("asset #{}: 'size' is missing", n + 1))?
                     as u64;
@@ -202,7 +220,7 @@ impl Registry {
             if !paths.insert(path.clone()) {
                 return Err(format!("the path '{path}' is listed twice"));
             }
-            assets.push(Registered { id, entry: Entry { path, size, sha256, kind } });
+            assets.push(Registered { guid, id, entry: Entry { path, size, sha256, kind } });
         }
         Ok(Self { next_id, assets })
     }
@@ -215,6 +233,16 @@ impl Registry {
     /// The id of the asset at `path`.
     pub fn id_of(&self, path: &str) -> Option<&str> {
         self.assets.iter().find(|a| a.entry.path == path).map(|a| a.id.as_str())
+    }
+
+    /// The engine guid of the asset at `path`.
+    pub fn guid_of(&self, path: &str) -> Option<AssetGuid> {
+        self.assets.iter().find(|a| a.entry.path == path).map(|a| a.guid)
+    }
+
+    /// The guid of the asset with this human id (`a0001`).
+    pub fn guid_by_id(&self, id: &str) -> Option<AssetGuid> {
+        self.assets.iter().find(|a| a.id == id).map(|a| a.guid)
     }
 }
 
@@ -233,7 +261,7 @@ pub fn reconcile(old: &Registry, scan: &[Entry]) -> (Registry, Vec<Change>) {
                 if now.sha256 != a.entry.sha256 {
                     changes.push(Change::Modified { id: a.id.clone(), path: a.entry.path.clone() });
                 }
-                result.push(Registered { id: a.id.clone(), entry: (*now).clone() });
+                result.push(Registered { id: a.id.clone(), guid: a.guid, entry: (*now).clone() });
             }
             None => vanished.push(a),
         }
@@ -245,7 +273,7 @@ pub fn reconcile(old: &Registry, scan: &[Entry]) -> (Registry, Vec<Change>) {
             Some(i) => {
                 let e = fresh.remove(i);
                 changes.push(Change::Renamed { id: gone.id.clone(), from: gone.entry.path.clone(), to: e.path.clone() });
-                result.push(Registered { id: gone.id.clone(), entry: e.clone() });
+                result.push(Registered { id: gone.id.clone(), guid: gone.guid, entry: e.clone() });
             }
             None => changes.push(Change::Removed { id: gone.id.clone(), path: gone.entry.path.clone() }),
         }
@@ -253,7 +281,7 @@ pub fn reconcile(old: &Registry, scan: &[Entry]) -> (Registry, Vec<Change>) {
     let mut next = old.next_id.max(1);
     for e in fresh {
         changes.push(Change::Added { path: e.path.clone() });
-        result.push(Registered { id: format!("a{next:04}"), entry: e.clone() });
+        result.push(Registered { id: format!("a{next:04}"), guid: AssetGuid::from_path(&e.path), entry: e.clone() });
         next += 1;
     }
     result.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
@@ -466,6 +494,19 @@ fn join(base: &str, rel: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// The asset each `guid:<32 hex>` identity reference names: the registry's guids and the engine import cache's. A
+/// writer only emits `guid:` for an asset the cache knows, so this is the set a scene may name.
+pub fn identity_index(registry: Option<&Registry>, cache: Option<&[(AssetGuid, String)]>) -> BTreeMap<AssetGuid, String> {
+    let mut index: BTreeMap<AssetGuid, String> = BTreeMap::new();
+    for asset in registry.into_iter().flat_map(|registry| &registry.assets) {
+        index.insert(asset.guid, asset.entry.path.clone());
+    }
+    for (guid, path) in cache.into_iter().flatten() {
+        index.insert(*guid, path.clone());
+    }
+    index
+}
+
 /// Every string of the sources of the game that names an asset, resolved against `assets` (the result of [`scan`]).
 pub fn references(dir: &Path, assets: &[Entry]) -> Result<Vec<Reference>, String> {
     references_with_registry(dir, assets, None)
@@ -473,13 +514,25 @@ pub fn references(dir: &Path, assets: &[Entry]) -> Result<Vec<Reference>, String
 
 /// Resolves known ids in scripts without rewriting them when an asset moves.
 pub fn references_with_registry(dir: &Path, assets: &[Entry], registry: Option<&Registry>) -> Result<Vec<Reference>, String> {
-    Ok(read_references(dir, assets, registry, |_, _, _| {}))
+    Ok(read_references(dir, assets, registry, &BTreeMap::new(), |_, _, _| {}))
+}
+
+/// [`references_with_registry`] that also resolves `guid:<32 hex>` identity references through `guids` (see
+/// [`identity_index`]). A guid the game does not know is a *broken* reference, like a path that does not exist.
+pub fn references_with_identity(
+    dir: &Path,
+    assets: &[Entry],
+    registry: Option<&Registry>,
+    guids: &BTreeMap<AssetGuid, String>,
+) -> Result<Vec<Reference>, String> {
+    Ok(read_references(dir, assets, registry, guids, |_, _, _| {}))
 }
 
 fn read_references(
     dir: &Path,
     assets: &[Entry],
     registry: Option<&Registry>,
+    guids: &BTreeMap<AssetGuid, String>,
     mut source_read: impl FnMut(String, Vec<u8>, &[Reference]),
 ) -> Vec<Reference> {
     let paths: BTreeSet<&str> = assets.iter().map(|e| e.path.as_str()).collect();
@@ -518,6 +571,15 @@ fn read_references(
         }
         let comment = if rel.ends_with(".luau") { "--" } else { "#" };
         for (line, s, context) in literals(text, comment) {
+            if is_guid_reference(&s) {
+                // An identity reference names the asset itself, never a file: it resolves through the engine import
+                // cache and the registry (a guid the game does not know is *broken*, like a path that is gone), and a
+                // rename of the file does not change it.
+                let resolved =
+                    guid_of_reference(&s).and_then(|guid| guids.get(&guid).filter(|path| paths.contains(path.as_str())).cloned());
+                out.push(Reference { from: rel.into(), line, text: s, resolved, suggestion: None });
+                continue;
+            }
             if rel.ends_with(".luau")
                 && let Some(path) = ids.get(s.as_str())
             {
@@ -581,6 +643,8 @@ fn suggest(text: &str, assets: &[Entry]) -> Option<String> {
 pub struct Renamed {
     /// The id the asset keeps.
     pub id: Option<String>,
+    /// The engine guid the asset keeps (see `spark.import_cache`); `None` when the game has no registry yet.
+    pub guid: Option<AssetGuid>,
     /// `(file, line, old text, new text)` of every rewritten reference.
     pub edits: Vec<(String, u32, String, String)>,
 }
@@ -602,8 +666,10 @@ fn relative(folder: &str, to: &str) -> String {
 pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed, String> {
     let plan = plan_rename(dir, from, to)?;
     if dry_run {
-        let id = Registry::load(dir)?.id_of(&plan.from).map(str::to_string);
-        return Ok(Renamed { id, edits: plan.edits });
+        let registry = Registry::load(dir)?;
+        let id = registry.id_of(&plan.from).map(str::to_string);
+        let guid = registry.guid_of(&plan.from);
+        return Ok(Renamed { id, guid, edits: plan.edits });
     }
     plan.commit(dir)
 }
@@ -656,7 +722,7 @@ fn plan_rename(dir: &Path, from: &str, to: &str) -> Result<RenamePlan, String> {
     }
     // Keep the bytes that produced the reference locations, not another read of a potentially newer file.
     let mut originals = BTreeMap::new();
-    let refs = read_references(dir, &assets, None, |file, bytes, found| {
+    let refs = read_references(dir, &assets, None, &BTreeMap::new(), |file, bytes, found| {
         if file == from || found.iter().any(|r| r.resolved.as_deref() == Some(from.as_str())) {
             originals.insert(file, bytes);
         }
@@ -791,7 +857,8 @@ impl RenamePlan {
             .map(|p| DirectoryGuard::acquire(p).map_err(|e| format!("cannot lock '{}': {e}", p.display())))
             .collect::<Result<_, _>>()?;
         let mut registry = Registry::load(dir)?;
-        let id = registry.id_of(&from).map(str::to_string);
+        // The id and the guid of the asset (like the move itself, they are found again when the registry is behind).
+        let (mut id, mut guid) = (registry.id_of(&from).map(str::to_string), registry.guid_of(&from));
 
         check_destination(&from, &to, &old_full, &new_full)?;
         check_revision(&old_full, moved_revision)?;
@@ -811,7 +878,12 @@ impl RenamePlan {
                 if let Some(asset) = registry.assets.iter_mut().find(|asset| asset.entry.path == from) {
                     asset.entry.path = to.clone();
                 }
-                reconcile(&registry, &scan(dir)?).0.save(dir)?;
+                let (next, _) = reconcile(&registry, &scan(dir)?);
+                // A registry that still names the old path of a hand-renamed file: the reconciled one knows the id and
+                // the guid the asset keeps at its new path.
+                id = next.id_of(&to).map(str::to_string);
+                guid = next.guid_of(&to);
+                next.save(dir)?;
             }
             Ok(())
         })();
@@ -832,7 +904,7 @@ impl RenamePlan {
             }
             return Err(if rollback.is_empty() { error } else { format!("{error}; rollback: {}", rollback.join(", ")) });
         }
-        Ok(Renamed { id, edits })
+        Ok(Renamed { id, guid, edits })
     }
 }
 

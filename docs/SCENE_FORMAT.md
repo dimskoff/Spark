@@ -68,7 +68,7 @@ does not break anything that points at it.
 ## Components
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
-`[node.light]`, `[node.camera]` and `[node.script]`. A missing
+`[node.light]`, `[node.camera]`, `[node.particles]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
 
@@ -88,7 +88,7 @@ line 8: unknown field `masss` on Body; did you mean `mass`? (node 'crate', [node
 | Angle | degrees (`rotation = [-20, 0, 0]`: pitch, yaw, roll). The Luau API uses radians; files and the inspector use degrees. |
 | Color | `"#rrggbb"` or `"#rrggbbaa"`; `[r, g, b, a]` (0 to 1) for colors that are not exactly a byte value |
 | Enum | `kind = "static"`, or with data `kind = { type = "spot", angle = 50.0, softness = 0.4 }` |
-| Asset | a project-relative path with forward slashes, `"assets/hero.glb"`; `{ guid = "...", path = "..." }` is also read |
+| Asset | a project-relative path with forward slashes (`"assets/hero.glb"`) or a GUID reference `"guid:<32 lowercase hex>"` (see "Asset ids and renames"); `{ path = "..." }` is also read |
 | Number | integers for integer fields; `1.0` style for float fields (an integer is accepted there, too) |
 
 ### Compound bodies
@@ -200,7 +200,7 @@ name = "Knob"
 
 - One blank line before every table, one final newline, TOML 1.0 constructs only.
 - Node keys in the order `id`, `parent`, `name`, `visible` (only when `false`), `prefab`, `tags`; then the component
-  tables in the order `transform`, `mesh`, `material`, `body`, `light`, `camera`, `script`, `overrides`.
+  tables in the order `transform`, `mesh`, `material`, `body`, `light`, `camera`, `particles`, `script`, `overrides`.
 - Fields in the order the API documents them; fields equal to their default are left out; a present optional component with
   only defaults is written as an empty table (`[node.body]`); runtime-only fields (velocity) are never written.
 - Numbers use the shortest text that reads back as the same value. A float scalar always has a decimal point (`12.0`),
@@ -227,9 +227,25 @@ commands and retry with the fresh revision.
 Texture, cubemap, shader and compatible model updates do not reopen the document or clear its history. If a changed
 asset cannot be read, the previous asset remains in use.
 
-Textures and shaders of a material are project paths: `texture`, `normal_map`, `orm_map`, `emissive_map`, `shader`
+Textures and shaders of a material are asset references: `texture`, `normal_map`, `orm_map`, `emissive_map`, `shader`
 (`texture = "assets/wall.png"`; `"assets/robot.glb#2"` is the third texture inside a model), and `cubemap` in
 `[environment.sky]`. A file that is missing is an error when the scene is loaded.
+
+### Asset ids and renames
+
+An asset reference is a project path or a GUID reference: `"guid:"` and the asset's id, 32 lowercase hex digits
+(`texture = "guid:0f3a4b5c6d7e8091a2b3c4d5e6f70819"`). The GUID is the identity of the asset, so it survives a rename or a
+move of the file; a path is the alias of the same asset and is accepted everywhere, so both spellings load. A `guid:`
+token is only an asset reference: a `prefab`, a node `id` and a script's `path` are file paths and reject it.
+
+Spark writes `guid:` only for an asset whose id the game folder's import cache already knows. That cache is
+`spark.import_cache` at the game folder's root: tab-separated text with a `version 1` header and one asset per line (its
+32 hex digit id, its relative path, the sha256 of the file or `-`), sorted by id, written by `spark assets --update` and
+safe to commit. Loading a scene that names a path registers that asset's id in the cache in memory (no file changes); after
+`spark assets --update` the next save of the scene writes the reference as `guid:<hex>`. The cache also finds an asset
+that moved: when a recorded path no longer exists, Spark loads the file with that sha256 (or, with no sha256, the only
+file with the same name under the game folder) and rewrites the path in memory. No `format_version` changes for any of
+this: version 2 text is valid with paths, with `guid:` references, or with both.
 
 Some things have no file form: a mesh, texture, shader or cube map made by code (`Mesh.custom`, `Texture.checker`,
 `Shader.new`). Saving reports them by node and component instead of dropping them silently:
@@ -260,6 +276,7 @@ Version history:
 | Version | Change |
 |---|---|
 | 1 | First released format. (Version 0 was the draft: data-carrying enum tables named their variant with `kind` instead of `type`.) |
+| 2 | Nested prefabs (see "Prefabs"). An asset reference may also be written as `guid:<hex>`; that needs no version of its own, because a path stays an alias of the same asset (see "Asset ids and renames"). |
 
 ## For tools
 

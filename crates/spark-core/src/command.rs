@@ -210,6 +210,8 @@ pub struct NodeDoc {
     pub body: Option<Body>,
     pub body2d: Option<Body2d>,
     pub light: Option<Light>,
+    /// The particle emitter of the object.
+    pub emitter: Option<crate::particles::ParticleSpec>,
     pub mesh: Option<MeshState>,
     /// The attached script and its props.
     pub script: Option<ScriptComponent>,
@@ -230,6 +232,7 @@ impl Default for NodeDoc {
             body: None,
             body2d: None,
             light: None,
+            emitter: None,
             mesh: None,
             script: None,
             camera: None,
@@ -285,6 +288,7 @@ pub enum ComponentState {
     Body(Option<Body>),
     Body2d(Option<Body2d>),
     Light(Option<Light>),
+    Particles(Option<crate::particles::ParticleSpec>),
     Camera(Option<CameraNode>),
     Script(Option<ScriptComponent>),
     Mesh(Option<MeshState>),
@@ -301,6 +305,7 @@ impl ComponentState {
             ComponentState::Body(_) => "body",
             ComponentState::Body2d(_) => "body2d",
             ComponentState::Light(_) => "light",
+            ComponentState::Particles(_) => "particles",
             ComponentState::Camera(_) => "camera",
             ComponentState::Script(_) => "script",
             ComponentState::Mesh(_) => "mesh",
@@ -315,6 +320,7 @@ impl ComponentState {
             ComponentState::Body(None)
                 | ComponentState::Body2d(None)
                 | ComponentState::Light(None)
+                | ComponentState::Particles(None)
                 | ComponentState::Camera(None)
                 | ComponentState::Script(None)
                 | ComponentState::Mesh(None)
@@ -332,6 +338,9 @@ impl World {
         if applied.is_ok() {
             // A scene with a camera node renders from it (ADR 0005, section 5); no camera node = one empty-list check.
             self.scene.sync_camera_from_node();
+            // A spawned or edited `particles` component starts (or reaches) its emitter now, so scripts that run
+            // before the next frame already find it (`obj:particles():burst(10)`).
+            crate::particles::sync(self);
         }
         applied
     }
@@ -503,6 +512,7 @@ impl World {
             o.body2d = Some(b.clone());
         }
         o.light = n.light;
+        o.emitter = n.emitter;
         o.script = n.script.clone();
         o.camera = n.camera;
         o.tags = n.tags.clone();
@@ -563,6 +573,7 @@ impl World {
                 body: ob.body.clone(),
                 body2d: ob.body2d.clone(),
                 light: ob.light,
+                emitter: ob.emitter,
                 mesh: self.mesh_state(ob),
                 script: ob.script.clone(),
                 camera: ob.camera,
@@ -589,6 +600,9 @@ impl World {
         let (head, rest) = split_path(path);
         if head == "material" && MATERIAL_ASSETS.contains(&rest) {
             return self.apply_material_asset(node, oid, rest, value);
+        }
+        if head == "particles" && rest == "texture" {
+            return self.apply_emitter_asset(node, oid, value);
         }
         let inverse = if reg.component(head).is_some() {
             let before = self.component_state(oid, head).expect("registry components have a state");
@@ -646,6 +660,36 @@ impl World {
             (None, true) => Command::SetProperty { node: node.clone(), path: path(), value: Value::None },
             // Made by code: only the handle brings it back.
             (None, false) => Command::Restore { node: node.clone(), state: ComponentState::Material(before) },
+        };
+        Ok(applied(inverse, vec![node.clone()]))
+    }
+
+    /// `particles.texture`: a project path (a string or an asset value) or nothing. The component keeps a handle, so
+    /// the inverse names the old path, or restores the whole emitter when its texture was made by code.
+    fn apply_emitter_asset(&mut self, node: &NodeId, oid: ObjectId, value: &Value) -> Result<Applied, CommandError> {
+        let path = || "particles.texture".to_string();
+        let new = match value {
+            Value::None => None,
+            Value::Str(s) if s.is_empty() => None,
+            Value::Str(s) if !s.starts_with("runtime:") => Some(s.as_str()),
+            v => Some(asset_path(v).ok_or_else(|| ReflectError::WrongType {
+                path: path(),
+                expected: "project path of an asset",
+                got: value.type_name(),
+            })?),
+        };
+        let before = self.scene[oid]
+            .emitter
+            .ok_or_else(|| CommandError::NoSuchComponent { node: node.clone(), component: "particles".to_string() })?;
+        let old = self.emitter_asset(&before, "texture");
+        let mut spec = before;
+        self.set_emitter_asset(&mut spec, "texture", new).map_err(|e| CommandError::Invalid(format!("{}: {e}", path())))?;
+        self.scene[oid].emitter = Some(spec);
+        let inverse = match (old, before.texture.is_none()) {
+            (Some(p), _) => Command::SetProperty { node: node.clone(), path: path(), value: Value::Asset(p) },
+            (None, true) => Command::SetProperty { node: node.clone(), path: path(), value: Value::None },
+            // Made by code: only the whole component brings it back.
+            (None, false) => Command::Restore { node: node.clone(), state: ComponentState::Particles(Some(before)) },
         };
         Ok(applied(inverse, vec![node.clone()]))
     }
@@ -729,6 +773,7 @@ impl World {
             "body" => ComponentState::Body(o.body.clone()),
             "body2d" => ComponentState::Body2d(o.body2d.clone()),
             "light" => ComponentState::Light(o.light),
+            "particles" => ComponentState::Particles(o.emitter),
             "camera" => ComponentState::Camera(o.camera),
             "script" => ComponentState::Script(o.script.clone()),
             "mesh" => ComponentState::Mesh(self.mesh_state(o)),
@@ -753,6 +798,7 @@ impl World {
                 self.scene[oid].body2d = b;
             }
             ComponentState::Light(l) => self.scene[oid].light = l,
+            ComponentState::Particles(p) => self.scene[oid].emitter = p,
             ComponentState::Camera(c) => {
                 self.scene.set_camera_node(oid, c);
             }

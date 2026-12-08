@@ -103,6 +103,7 @@ fn restore(node: &NodeId, state: &ComponentState) -> Option<Vec<Json>> {
         ComponentState::Body(b) => optional(node, "body", b.as_ref()),
         ComponentState::Body2d(b) => optional(node, "body2d", b.as_ref()),
         ComponentState::Light(l) => optional(node, "light", l.as_ref()),
+        ComponentState::Particles(p) => optional(node, "particles", p.as_ref()),
         ComponentState::Camera(c) => optional(node, "camera", c.as_ref()),
         ComponentState::Script(Some(s)) => vec![add(node, "script", &s.to_value())],
         ComponentState::Script(None) => vec![remove(node, "script")],

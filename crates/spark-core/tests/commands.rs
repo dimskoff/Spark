@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use spark_core::{
     Body, Command, CommandError, ComponentState, History, Light, MeshData, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, ObjectId,
     SceneDoc, ScriptComponent, Transform, Vec3, World,
+    particles::{EmitShape, ParticleSpec},
 };
 use spark_reflect::{Reflect, ReflectEnum, Value};
 
@@ -19,7 +20,7 @@ fn dump(w: &World) -> String {
         let o = &w.scene[oid];
         let _ = writeln!(
             out,
-            "{}{} {:?} vis={} {:?} {:?} body={:?} body2d={:?} light={:?} script={:?} mesh={:?}/{:?} lod={:?} bounds={:?}",
+            "{}{} {:?} vis={} {:?} {:?} body={:?} body2d={:?} light={:?} emitter={:?} script={:?} mesh={:?}/{:?} lod={:?} bounds={:?}",
             "  ".repeat(depth),
             o.node_id().map_or("-".to_string(), |n| n.to_string()),
             o.name,
@@ -29,6 +30,7 @@ fn dump(w: &World) -> String {
             o.body,
             o.body2d,
             o.light,
+            o.emitter,
             o.script(),
             o.mesh,
             o.mesh.map(|m| w.assets.mesh_source(m).clone()),
@@ -288,6 +290,84 @@ fn component_commands_roundtrip() {
             state: ComponentState::Transform(Transform { position: Vec3::new(4.0, 4.0, 4.0), ..Transform::default() }),
         },
     );
+}
+
+/// A particle emitter is a component like a body or a light: added, edited field by field, replaced whole, removed,
+/// with an inverse that puts back exactly what was there.
+#[test]
+fn particle_emitter_commands_roundtrip() {
+    let mut w = fixture();
+    let (_, a, _, c) = ids(&w);
+    let add = |n: &NodeId, v: Option<Value>| Command::AddComponent { node: n.clone(), component: "particles".into(), value: v };
+    let rm = |n: &NodeId| Command::RemoveComponent { node: n.clone(), component: "particles".into() };
+    let oid = w.find_node(&c).unwrap();
+    // An object starts without one, and its path is not there either.
+    assert_eq!(w.scene[oid].emitter, None);
+    assert!(w.apply(&set_n(&c, "particles.rate", Value::Float(1.0))).is_err());
+    roundtrip(&mut w, &add(&c, None));
+    // (`roundtrip` leaves the scene as it found it, so the emitter has to be added for the writes below.)
+    w.apply(&add(&c, None)).unwrap();
+    assert_eq!(w.scene[oid].emitter, Some(ParticleSpec::default()));
+    // The registry reads and writes the emitter like any other component.
+    assert_eq!(w.scene[oid].get_prop("particles.rate"), Ok(Value::Float(20.0)));
+    // A field write is undone by the previous value, exactly (acceptance: an exact inverse, not the default).
+    let before_rate = w.scene[oid].emitter.unwrap().rate;
+    let applied = w.apply(&set_n(&c, "particles.rate", Value::Float(42.5))).unwrap();
+    assert_eq!(w.scene[oid].emitter.unwrap().rate, 42.5);
+    assert_eq!(
+        applied.inverse,
+        Command::SetProperty { node: c.clone(), path: "particles.rate".into(), value: Value::Float(f64::from(before_rate)) }
+    );
+    w.apply(&applied.inverse).unwrap();
+    assert_eq!(w.scene[oid].emitter.unwrap().rate, before_rate);
+    roundtrip(&mut w, &set_n(&c, "particles.rate", Value::Float(42.5)));
+    roundtrip(&mut w, &set_n(&c, "particles.seed", Value::Int(7)));
+    roundtrip(&mut w, &set_n(&c, "particles.max", Value::Int(50)));
+    roundtrip(&mut w, &set_n(&c, "particles.life", Value::Vec2([0.5, 1.5])));
+    roundtrip(
+        &mut w,
+        &set_n(&c, "particles.shape", Value::Enum { variant: "sphere".into(), fields: vec![("radius".into(), Value::Float(1.5))] }),
+    );
+    let fade =
+        || Value::Map(vec![("start".into(), Value::Color([1.0, 0.0, 0.0, 1.0])), ("end".into(), Value::Color([0.0, 0.0, 1.0, 0.0]))]);
+    let cells = |columns: i64, rows: i64| Value::Map(vec![("columns".into(), Value::Int(columns)), ("rows".into(), Value::Int(rows))]);
+    roundtrip(&mut w, &set_n(&c, "particles.color", fade()));
+    roundtrip(&mut w, &set_n(&c, "particles.grid", cells(2, 2)));
+    // The writes reach the typed component; the two fields the registry holds as a nested struct arrive as a map,
+    // which is what a scene file and an inspector widget write.
+    w.apply(&set_n(&c, "particles.shape", Value::Enum { variant: "sphere".into(), fields: vec![("radius".into(), Value::Float(1.5))] }))
+        .unwrap();
+    assert_eq!(w.scene[oid].emitter.unwrap().shape, EmitShape::Sphere { radius: 1.5 });
+    w.apply(&set_n(&c, "particles.grid", cells(2, 3))).unwrap();
+    assert_eq!(w.scene[oid].emitter.unwrap().grid, [2, 3]);
+    w.apply(&set_n(&c, "particles.color", fade())).unwrap();
+    assert_eq!(w.scene[oid].emitter.unwrap().color[1].a, 0.0);
+    // A nested path is a property like `transform.position.x`, with the same exact inverse.
+    roundtrip(&mut w, &set_n(&c, "particles.color.end", Value::Color([0.0, 0.0, 1.0, 0.5])));
+    roundtrip(&mut w, &set_n(&c, "particles.grid.columns", Value::Int(4)));
+    // Values are validated like any other component: a bad value changes nothing.
+    let before = dump(&w);
+    assert!(w.apply(&set_n(&c, "particles.shape", Value::Enum { variant: "ring".into(), fields: Vec::new() })).is_err());
+    assert!(w.apply(&set_n(&c, "particles.blend", Value::Str("glow".into()))).is_err());
+    assert!(w.apply(&set_n(&c, "particles.color.start", Value::Int(3))).is_err());
+    assert_eq!(before, dump(&w));
+    // The two limits clamp instead of failing, as the registry says (`range`, `clamp`).
+    w.apply(&set_n(&c, "particles.max", Value::Int(1_000_000))).unwrap();
+    assert_eq!(w.scene[oid].emitter.unwrap().max, spark_core::particles::MAX_PARTICLES as u32);
+    w.apply(&set_n(&c, "particles.rate", Value::Float(-3.0))).unwrap();
+    assert_eq!(w.scene[oid].emitter.unwrap().rate, 0.0);
+    // Replacing the whole component is undone exactly (a `Restore` of the captured state), removing it too.
+    roundtrip(&mut w, &set_n(&c, "particles", ParticleSpec { rate: 5.0, seed: 3, ..ParticleSpec::default() }.to_value()));
+    // An emitter on another object: replaced whole, then removed, both undone exactly.
+    w.apply(&add(&a, Some(ParticleSpec { local: true, ..ParticleSpec::default() }.to_value()))).unwrap();
+    roundtrip(&mut w, &add(&a, Some(ParticleSpec { rate: 3.0, ..ParticleSpec::default() }.to_value())));
+    roundtrip(&mut w, &rm(&a));
+    let restored = ComponentState::Particles(Some(ParticleSpec { rate: 1.0, ..ParticleSpec::default() }));
+    roundtrip(&mut w, &Command::Restore { node: c.clone(), state: restored });
+    // Removing the component stops the simulation without touching the object.
+    w.apply(&rm(&c)).unwrap();
+    assert_eq!(w.scene[oid].emitter, None);
+    w.apply(&add(&c, None)).unwrap();
 }
 
 #[test]

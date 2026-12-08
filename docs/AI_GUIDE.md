@@ -41,6 +41,10 @@ spark screenshot . --frames 120 --out shot.png
   `body2d`, `script`, `prefab_root`, `prefab_member`, `mesh`, `group`), plus the script errors. `--frames N` picks the
   frame (default 60). A folder without `main.luau` is `SPK-1403`: pass the game folder or create one with `spark new NAME`.
 - Use `spark .` to play in a window and `spark build .` to export the game.
+- Renaming an asset file does not break a scene. A `.scene` may name an asset by its id (`guid:<32 hex>`) and the engine
+  finds a renamed file by its content, so an old scene keeps loading; a plain path is the alias and always works. After
+  adding art run `spark assets . --update` (it writes `spark.assets.toml` and the engine's `spark.import_cache`) and move
+  art with `spark assets . --rename OLD NEW`, which keeps the id and rewrites the references.
 
 ## Look up the next thing you need
 
@@ -52,6 +56,8 @@ spark screenshot . --frames 120 --out shot.png
 | Copy a working pattern | [Recipes](GAME_RECIPES.md) for 3D and 2D movement, navigation, menus, pickups and scenario tests |
 | Add static type checking | [Type definitions](spark.d.luau) with luau-lsp installed, then `spark check . --types` |
 | Write a shader | The [shader guide](SPARK_SHADERS.md) |
+| Drive the whole loop from an MCP client | The [MCP server](MCP.md) page: every tool, its arguments and its result shape |
+| Avoid the mistakes that waste a session | [Pitfalls](PITFALLS.md): symptom, cause and fix, with the page that owns each rule |
 
 The [units and axes table](CONTRACTS.md#units-axes-and-angles) is the one place for this: 3D is meters, Y-up and
 radians in Luau; 2D drawing and UI are virtual pixels with Y down; `.scene` files write angles in degrees;
@@ -63,6 +69,8 @@ Use game-relative paths and finite numbers. Look up names and option keys before
 Use `spark_check`, `spark_test`, `spark_inspect`, `spark_diagnose` and `spark_screenshot` for the same workflow.
 A tool result with `ok:false` or `status:"failed"` is a real answer: read its errors and fix the game. `isError`
 is reserved for bad arguments, a broken environment or a timeout, where the call itself did not run.
-With `spark_guide`, request `{"topic":"contents"}`, then a relevant section, for example
-`{"topic":"guide","section":"Physics"}`. Use `{"topic":"recipes"}` for runnable examples.
+With `spark_guide`, request `{"topic":"pages"}` to list every topic page under `docs/api/`, then
+`{"topic":"page","page":"physics-3d"}` to read one. `{"topic":"contents"}` plus `{"topic":"guide","section":"Physics"}`
+reads a section of the guide router, and `{"topic":"recipes"}` gives runnable examples. `docs/MCP.md` catalogues all
+28 tools with their arguments.
 Use scenario tests to drive input and reach the state you want to test.

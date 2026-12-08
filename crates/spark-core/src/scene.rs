@@ -10,6 +10,7 @@ use crate::material::Material;
 use crate::math::look_rotation;
 use crate::mesh::Aabb;
 use crate::node_id::NodeId;
+use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
 
@@ -170,6 +171,8 @@ pub struct Object {
     pub body2d: Option<Body2d>,
     /// Light emitted from the object's position (spot lights shine along -Z).
     pub light: Option<Light>,
+    /// Particle emitter (`None` = none): the `particles` component, simulated by [`crate::particles`].
+    pub emitter: Option<ParticleSpec>,
     /// Script attached to the object (`None` = none). Changed through [`Scene::set_script`] (or set before
     /// [`Scene::add`]) so that the scene can list the scripted objects in spawn order.
     pub(crate) script: Option<ScriptComponent>,
@@ -218,6 +221,7 @@ impl Object {
             body: None,
             body2d: None,
             light: None,
+            emitter: None,
             script: None,
             camera: None,
             tags: Vec::new(),

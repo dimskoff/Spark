@@ -9,7 +9,10 @@ use crate::model::{ModelData, ModelId};
 use crate::shader::{ShaderData, ShaderId};
 use crate::texture_import::{self, TextureMips};
 
+pub mod guid;
 mod hot_reload;
+
+pub use guid::*;
 
 /// Handle to a mesh stored in [`Assets`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -177,6 +180,26 @@ pub struct AssetMark {
     shaders: usize,
 }
 
+/// What [`Assets::import_stats`] reports: what the reference -> handle cache did for this session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImportStats {
+    /// References that really decoded their file.
+    pub decoded: u64,
+    /// References answered from the cache (the asset was already loaded through another reference).
+    pub shared: u64,
+    /// Entries in the reference -> handle cache right now.
+    pub live: usize,
+}
+
+/// What a reference loaded: one handle per asset, however many references name it.
+#[derive(Clone, Copy, Debug)]
+enum Imported {
+    Texture(TextureId),
+    Model(ModelId),
+    Cubemap(CubemapId),
+    Shader(ShaderId),
+}
+
 /// All meshes and textures of a game. Pure data: the renderer uploads new entries automatically.
 #[derive(Debug, Default)]
 pub struct Assets {
@@ -223,6 +246,14 @@ pub struct Assets {
     pub confine: bool,
     /// Maximum CPU payload bytes for a single file-based asset.
     pub asset_memory_limit: Option<u64>,
+    /// What a reference loaded, by stable id: two references to one asset share one handle.
+    imported: HashMap<AssetGuid, Imported>,
+    /// What the reference cache did for the session (see [`Assets::import_stats`]).
+    stats: ImportStats,
+    /// Stable asset ids of the files these assets came from, read from `<root>/spark.import_cache` on first use.
+    guid_store: std::sync::OnceLock<GuidStore>,
+    /// The store handed out when the lock above is somehow empty (unreachable; it keeps that path panic free).
+    guid_store_spare: GuidStore,
 }
 
 /// Model and its resources, prepared without access to the live game's asset ids.
@@ -602,10 +633,22 @@ impl Assets {
             });
             self.embedded.retain(|_, id| (id.0 as usize) < t);
         }
+        // A handle given out again must not be answered from the reference cache.
+        self.imported.retain(|_, loaded| match loaded {
+            Imported::Texture(id) => (id.0 as usize) < mark.textures,
+            Imported::Model(id) => (id.0 as usize) < mark.models,
+            Imported::Cubemap(id) => (id.0 as usize) < mark.cubemaps,
+            Imported::Shader(id) => (id.0 as usize) < mark.shaders,
+        });
     }
 
     /// Loads a glTF model (`.glb` / `.gltf`) once; later calls with the same path return the same id.
+    /// A `guid:<hex>` reference is resolved through the import cache first (see [`Assets::load_texture`]).
     pub fn load_model(&mut self, path: &str) -> Result<ModelId, String> {
+        if is_guid_reference(path) {
+            let path = self.resolve_reference(path)?;
+            return self.load_model(&path);
+        }
         let full = self.resolve(path)?;
         if let Some(&id) = self.model_paths.get(&full) {
             return Ok(id);
@@ -740,7 +783,14 @@ impl Assets {
 
     /// Loads an image file once; later calls with the same path return the same id.
     /// `"model.glb#2"` is the third texture inside a model.
+    ///
+    /// A `guid:<hex>` reference is resolved through the import cache first (also when the file was renamed), so every
+    /// caller of this gets rename safety; a project path behaves exactly as before.
     pub fn load_texture(&mut self, path: &str) -> Result<TextureId, String> {
+        if is_guid_reference(path) {
+            let path = self.resolve_reference(path)?;
+            return self.load_texture(&path);
+        }
         if let Some((model, index)) = path.rsplit_once('#')
             && index.parse::<usize>().is_ok()
         {
@@ -837,6 +887,12 @@ impl Assets {
         self.embedded.iter().filter(|(_, t)| **t == id).map(|(p, _)| p.clone()).min()
     }
 
+    /// The project path of a model ([`Assets::load_model`] gives the same model for it); `None` for one made by
+    /// code.
+    pub fn model_path(&self, id: ModelId) -> Option<String> {
+        self.model_paths.iter().find(|(_, m)| **m == id).map(|(p, _)| self.relative(p))
+    }
+
     /// The project path of a shader loaded from a file.
     pub fn shader_path(&self, id: ShaderId) -> Option<String> {
         self.shader_paths.iter().find(|(_, s)| **s == id).map(|(p, _)| self.relative(p))
@@ -885,7 +941,12 @@ impl Assets {
 
     /// Loads a cubemap once from a horizontal strip image (6 square faces side by side, in
     /// +X, -X, +Y, -Y, +Z, -Z order, so the image is 6 times wider than tall).
+    /// A `guid:<hex>` reference is resolved through the import cache first (see [`Assets::load_texture`]).
     pub fn load_cubemap(&mut self, path: &str) -> Result<CubemapId, String> {
+        if is_guid_reference(path) {
+            let path = self.resolve_reference(path)?;
+            return self.load_cubemap(&path);
+        }
         let full = self.resolve(path)?;
         if let Some(&id) = self.cubemap_paths.get(&full) {
             return Ok(id);
@@ -913,7 +974,12 @@ impl Assets {
     }
 
     /// Loads and compiles a `.wgsl` file once; later calls with the same path return the same id.
+    /// A `guid:<hex>` reference is resolved through the import cache first (see [`Assets::load_texture`]).
     pub fn load_shader(&mut self, path: &str) -> Result<ShaderId, String> {
+        if is_guid_reference(path) {
+            let path = self.resolve_reference(path)?;
+            return self.load_shader(&path);
+        }
         let full = self.resolve(path)?;
         if let Some(&id) = self.shader_paths.get(&full) {
             return Ok(id);
@@ -1082,6 +1148,9 @@ impl Assets {
         self.mesh_uids.clear();
         self.texture_uids.clear();
         self.cubemap_uids.clear();
+        // The handles a reference loaded are gone; the import cache itself (a file) stays as it was read.
+        self.imported.clear();
+        self.stats = ImportStats::default();
         self.generation += 1;
     }
 
@@ -1100,6 +1169,234 @@ impl Assets {
     /// Changes every time [`Assets::clear`] or [`Assets::reload`] is called (ids are not valid any more).
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Stable asset ids (GUID) and the import cache
+
+impl Assets {
+    /// The project's import cache (see [`crate::assets::guid`]), read from `<root>/spark.import_cache` on first use.
+    ///
+    /// An empty store when the file is missing, and also when it is damaged: the calls that report errors (see
+    /// [`Assets::register_asset`], [`Assets::load_texture_ref`], [`Assets::save_import_cache`]) name the bad line.
+    pub fn guid_store(&self) -> &GuidStore {
+        self.guid_store.get_or_init(|| GuidStore::load(&self.root).unwrap_or_else(|_| GuidStore::new(&self.root)))
+    }
+
+    /// The import cache to change: read again when [`Assets::root`] changed since it was read.
+    pub fn guid_store_mut(&mut self) -> &mut GuidStore {
+        if self.guid_store.get().is_none_or(|store| !store.matches_root(&self.root)) {
+            let store = GuidStore::load(&self.root).unwrap_or_else(|_| GuidStore::new(&self.root));
+            self.guid_store = std::sync::OnceLock::from(store);
+        }
+        match self.guid_store.get_mut() {
+            Some(store) => store,
+            // `OnceLock::from` above is always initialized; the spare store keeps this function panic free.
+            None => &mut self.guid_store_spare,
+        }
+    }
+
+    /// The store for the calls that report a damaged sidecar, which is left unread so the next call reports it again.
+    fn ensure_store(&mut self) -> Result<&mut GuidStore, String> {
+        if self.guid_store.get().is_none_or(|store| !store.matches_root(&self.root)) {
+            match GuidStore::load(&self.root) {
+                Ok(store) => self.guid_store = std::sync::OnceLock::from(store),
+                Err(e) => {
+                    self.guid_store.take();
+                    return Err(e);
+                }
+            }
+        }
+        match self.guid_store.get_mut() {
+            Some(store) => Ok(store),
+            None => Err(format!("the import cache of '{}' could not be read", self.root.display())),
+        }
+    }
+
+    /// Writes `<root>/spark.import_cache` (what `spark assets --update` does; the editor and tools use it too).
+    ///
+    /// The text is canonical: saving twice with no change writes the same bytes, so an update does not dirty a tree.
+    pub fn save_import_cache(&mut self) -> Result<(), String> {
+        self.ensure_store()?.save()
+    }
+
+    /// Registers a project path in the import cache in memory, returning its stable id; hashes the file when it can.
+    ///
+    /// The id is *not* persisted: only `spark assets --update` records one. A save therefore writes `guid:` references
+    /// for the assets the project has committed, and never just because a document loaded a file.
+    pub fn register_asset(&mut self, path: &str) -> Result<AssetGuid, String> {
+        Ok(self.ensure_store()?.remember(path))
+    }
+
+    /// The stable id of a project path, if the *persisted* cache knows it: what a writer may emit as a reference.
+    ///
+    /// `None` for a path this session merely loaded (see [`Assets::register_asset`]), so an un-updated project keeps
+    /// writing paths.
+    pub fn persisted_guid_of(&self, path: &str) -> Option<AssetGuid> {
+        let store = self.guid_store();
+        if !store.matches_root(&self.root) {
+            return None;
+        }
+        store.persisted_guid_of(path)
+    }
+
+    /// The project path a reference means now: `guid:<hex>` is followed through the cache (also when the file was
+    /// renamed), and a path alias is returned as the project path it is.
+    pub fn resolve_reference(&mut self, reference: &str) -> Result<String, String> {
+        Ok(self.ensure_store()?.resolve(reference)?.path)
+    }
+
+    /// The stable id a reference names; a path alias registers its id in memory (that is the migration).
+    fn reference_guid(&mut self, reference: &str) -> Result<AssetGuid, String> {
+        if is_guid_reference(reference) {
+            return guid_of_reference(reference)
+                .ok_or_else(|| format!("'{reference}' is not a stable asset id: expected \"guid:\" and 32 hex digits"));
+        }
+        Ok(self.ensure_store()?.remember(reference))
+    }
+
+    fn cached_texture(&self, guid: AssetGuid) -> Option<TextureId> {
+        match self.imported.get(&guid) {
+            Some(Imported::Texture(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn cached_model(&self, guid: AssetGuid) -> Option<ModelId> {
+        match self.imported.get(&guid) {
+            Some(Imported::Model(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn cached_cubemap(&self, guid: AssetGuid) -> Option<CubemapId> {
+        match self.imported.get(&guid) {
+            Some(Imported::Cubemap(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn cached_shader(&self, guid: AssetGuid) -> Option<ShaderId> {
+        match self.imported.get(&guid) {
+            Some(Imported::Shader(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Loads a texture named by a reference: `guid:<hex>` (resolved through the import cache, rename aware) or a
+    /// project path (the alias, which registers its id in memory the first time = the migration).
+    ///
+    /// Two references to one asset give the same [`TextureId`], and the file is decoded once.
+    pub fn load_texture_ref(&mut self, reference: &str) -> Result<TextureId, String> {
+        let guid = self.reference_guid(reference)?;
+        if let Some(id) = self.cached_texture(guid) {
+            self.stats.shared += 1;
+            return Ok(id);
+        }
+        let path = self.resolve_reference(reference)?;
+        let id = self.load_texture(&path).map_err(|e| format!("reference '{reference}' (asset '{guid}'): {e}"))?;
+        self.imported.insert(guid, Imported::Texture(id));
+        self.stats.decoded += 1;
+        Ok(id)
+    }
+
+    /// Loads a model named by a reference (see [`Assets::load_texture_ref`]).
+    pub fn load_model_ref(&mut self, reference: &str) -> Result<ModelId, String> {
+        let guid = self.reference_guid(reference)?;
+        if let Some(id) = self.cached_model(guid) {
+            self.stats.shared += 1;
+            return Ok(id);
+        }
+        let path = self.resolve_reference(reference)?;
+        let id = self.load_model(&path).map_err(|e| format!("reference '{reference}' (asset '{guid}'): {e}"))?;
+        self.imported.insert(guid, Imported::Model(id));
+        self.stats.decoded += 1;
+        Ok(id)
+    }
+
+    /// Loads a cubemap named by a reference (see [`Assets::load_texture_ref`]).
+    pub fn load_cubemap_ref(&mut self, reference: &str) -> Result<CubemapId, String> {
+        let guid = self.reference_guid(reference)?;
+        if let Some(id) = self.cached_cubemap(guid) {
+            self.stats.shared += 1;
+            return Ok(id);
+        }
+        let path = self.resolve_reference(reference)?;
+        let id = self.load_cubemap(&path).map_err(|e| format!("reference '{reference}' (asset '{guid}'): {e}"))?;
+        self.imported.insert(guid, Imported::Cubemap(id));
+        self.stats.decoded += 1;
+        Ok(id)
+    }
+
+    /// Loads and compiles a shader named by a reference (see [`Assets::load_texture_ref`]).
+    pub fn load_shader_ref(&mut self, reference: &str) -> Result<ShaderId, String> {
+        let guid = self.reference_guid(reference)?;
+        if let Some(id) = self.cached_shader(guid) {
+            self.stats.shared += 1;
+            return Ok(id);
+        }
+        let path = self.resolve_reference(reference)?;
+        let id = self.load_shader(&path).map_err(|e| format!("reference '{reference}' (asset '{guid}'): {e}"))?;
+        self.imported.insert(guid, Imported::Shader(id));
+        self.stats.decoded += 1;
+        Ok(id)
+    }
+
+    /// The reference a saved document should carry for a texture: `guid:<hex>` when the persisted import cache knows
+    /// the file, else its project path, else `None` (made by code).
+    pub fn texture_ref(&self, id: TextureId) -> Option<String> {
+        Some(self.reference_for(self.texture_path(id)?))
+    }
+
+    /// The reference a saved document should carry for a model (see [`Assets::texture_ref`]).
+    pub fn model_ref(&self, id: ModelId) -> Option<String> {
+        Some(self.reference_for(self.model_path(id)?))
+    }
+
+    /// The reference a saved document should carry for a cubemap (see [`Assets::texture_ref`]).
+    pub fn cubemap_ref(&self, id: CubemapId) -> Option<String> {
+        Some(self.reference_for(self.cubemap_path(id)?))
+    }
+
+    /// The reference a saved document should carry for a shader (see [`Assets::texture_ref`]).
+    pub fn shader_ref(&self, id: ShaderId) -> Option<String> {
+        Some(self.reference_for(self.shader_path(id)?))
+    }
+
+    fn reference_for(&self, path: String) -> String {
+        match self.persisted_guid_of(&path) {
+            Some(guid) => guid.reference(),
+            None => path,
+        }
+    }
+
+    /// Drops what a reference loaded (pixels / model / cubemap) and forgets its cache entry, so a later reference loads
+    /// it again (with a new handle). False when the reference loaded nothing here.
+    ///
+    /// The stable id stays in the import cache: a reference keeps naming the same asset.
+    pub fn unload_reference(&mut self, reference: &str) -> bool {
+        let Ok(guid) = self.reference_guid(reference) else { return false };
+        match self.imported.remove(&guid) {
+            Some(Imported::Texture(id)) => self.free_texture(id),
+            Some(Imported::Model(id)) => {
+                let had = self.model(id).is_some();
+                self.free_model(id);
+                had
+            }
+            Some(Imported::Cubemap(id)) => self.free_cubemap(id),
+            Some(Imported::Shader(id)) => {
+                // A compiled shader has no storage to drop; forgetting its file makes a later load compile it again.
+                self.shader_paths.retain(|_, s| *s != id);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// What the reference cache did for this session (see [`ImportStats`]).
+    pub fn import_stats(&self) -> ImportStats {
+        ImportStats { live: self.imported.len(), ..self.stats }
     }
 }
 

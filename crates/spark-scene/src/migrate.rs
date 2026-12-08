@@ -4,6 +4,18 @@
 //! leaves version `N`, then the next, ... until [`FORMAT_VERSION`], and only then decodes through the registry. A step is
 //! a pure function on the table. Adding a version means: raise `FORMAT_VERSION`, append a [`Step`] to [`STEPS`], add a
 //! golden fixture for the old version to the tests (the test `steps_are_a_chain` checks the list is complete).
+//!
+//! ## Asset references are a data migration, not a new version
+//!
+//! `format_version` describes the *text*. A file names an asset by a project path (`texture = "tex/wall.png"`) or by a
+//! GUID reference (`texture = "guid:3f2a...c0"`, 32 lowercase hex digits); both are one plain string in the same field,
+//! so v2 text with either spelling means the same thing and [`FORMAT_VERSION`] stays 2. The engine-side migration is
+//! data: loading a document registers the id of every path reference in the project's import cache
+//! (`<Assets::root>/spark.import_cache`, `spark_core::GuidStore`), and a re-save then writes the reference as
+//! `guid:<hex>` once the cache persists that id (`spark assets --update`). A load never rewrites a file, so a project
+//! that has not persisted the cache keeps writing paths — text an older Spark reads — and only after the update does the
+//! next save use the ids. That is why this needs no step in [`STEPS`]: v2 text stays valid, and `guid:` is an additional
+//! spelling of an asset reference, not a new shape of file.
 
 use toml::{Table, Value};
 

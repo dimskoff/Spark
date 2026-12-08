@@ -1,8 +1,8 @@
 //! The component registry over [`Object`] (ADR 0004, ADR 0005).
 //!
 //! An object is a node (name, visibility, hierarchy) plus a closed set of components: `transform`, `mesh`,
-//! `material`, `body`, `body2d`, `light`, `camera` and `script` (`script.props` is a free-form map; `tags` is a plain list: see
-//! [`FieldDecision::Free`]).
+//! `material`, `body`, `body2d`, `light`, `camera`, `particles` and `script` (`script.props` is a free-form map; `tags` is
+//! a plain list: see [`FieldDecision::Free`]).
 //! [`registry()`] lists them with their field
 //! metadata ([`TypeInfo`]) and four accessors each, so that scripts, the inspector, scene files and commands all read
 //! and write an object the same way, with the same validation:
@@ -32,6 +32,7 @@ use crate::assets::MeshId;
 use crate::camera::CameraNode;
 use crate::material::Material;
 use crate::mesh::Aabb;
+use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
 use crate::scene::{Light, Object, ScriptComponent, Transform};
@@ -99,6 +100,7 @@ pub fn registry() -> &'static Registry {
             component::<Body2d>(),
             component::<Light>(),
             component::<CameraNode>(),
+            component::<ParticleSpec>(),
             component::<ScriptComponent>(),
         ],
     };
@@ -264,6 +266,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("light", FieldDecision::Component("light")),
     ("script", FieldDecision::Component("script")),
     ("camera", FieldDecision::Component("camera")),
+    ("emitter", FieldDecision::Component("particles")),
     ("tags", FieldDecision::Free("tags")),
     ("parent", FieldDecision::Hierarchy),
     ("children", FieldDecision::Hierarchy),
@@ -531,6 +534,37 @@ impl Component for CameraNode {
     }
 }
 
+impl Component for ParticleSpec {
+    const NAME: &'static str = "particles";
+    const REQUIRED: bool = false;
+    // Scripts reach it through `obj:particles()`, whose handle has `rate`, `count`, `emitting`, `burst` and `remove`.
+    const LUA: LuaScope = LuaScope::Handle("particles");
+    fn load(o: &Object) -> Option<Self> {
+        o.emitter
+    }
+    fn store(self, o: &mut Object) {
+        o.emitter = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.emitter.take().is_some()
+    }
+    fn validate(&self, _: &Object) -> Result<(), ReflectError> {
+        // `max` is the one limit the registry range cannot state: the engine caps every emitter at `MAX_PARTICLES`.
+        if self.max == 0 || self.max as usize > crate::particles::MAX_PARTICLES {
+            return Err(ReflectError::OutOfRange {
+                path: "max".into(),
+                value: f64::from(self.max),
+                min: 1.0,
+                max: crate::particles::MAX_PARTICLES as f64,
+            });
+        }
+        Ok(())
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // The `script` component: `path` plus free-form `props`
 
@@ -738,6 +772,7 @@ mod tests {
             body,
             body2d,
             light,
+            emitter,
             script,
             camera,
             tags,

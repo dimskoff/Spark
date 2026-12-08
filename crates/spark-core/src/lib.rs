@@ -58,7 +58,10 @@ pub mod world;
 pub use glam::{self, EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec2, vec3, vec4};
 
 pub use animation::{AnimParams, Animator};
-pub use assets::{Assets, CUBE_FACES, CubemapId, ImageData, MAX_IMAGE_SIDE, MeshId, TextureId};
+pub use assets::{
+    AssetGuid, Assets, CUBE_FACES, CubemapId, GuidEntry, GuidStore, IMPORT_CACHE_FILE, ImageData, ImportStats, MAX_IMAGE_SIDE, MeshId,
+    TextureId, guid_of_reference, is_guid_reference,
+};
 pub use audio::{Audio, AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, PlaylistId, SoundId, SoundSource};
 pub use branding::{BadgeParams, BadgeState, Branding, SPARK_URL, Splash};
 pub use camera::{Camera, CameraNode};
