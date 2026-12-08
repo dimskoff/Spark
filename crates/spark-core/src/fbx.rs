@@ -632,9 +632,22 @@ fn find_by_tokens(
     best.map(|(_, p)| p.clone())
 }
 
+/// A texture next to the model, or `None` when it is missing, unreadable or over [`crate::assets::MAX_IMAGE_SIDE`]:
+/// every image this returns is one `ImageData::new` accepts, so an oversized file is skipped instead of panicking.
 fn read_image(path: &Path) -> Option<image::RgbaImage> {
     let data = crate::vfs::read(path).ok()?;
-    image::load_from_memory(&data).ok().map(|i| i.to_rgba8())
+    let img = image::load_from_memory(&data).ok()?.to_rgba8();
+    if img.width() > crate::assets::MAX_IMAGE_SIDE || img.height() > crate::assets::MAX_IMAGE_SIDE {
+        log::warn!(
+            "{}: texture {}x{} is over the {} pixel side limit, skipped",
+            path.display(),
+            img.width(),
+            img.height(),
+            crate::assets::MAX_IMAGE_SIDE
+        );
+        return None;
+    }
+    Some(img)
 }
 
 fn load_plain_texture(path: &Path, assets: &mut Assets, cache: &mut HashMap<std::path::PathBuf, Option<TextureId>>) -> Option<TextureId> {
@@ -1368,4 +1381,25 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
         return Err(err("the file has no polygon meshes".into()));
     }
     Ok(model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A texture wider than the side limit used to reach `ImageData::new` and panic the import; it is skipped now.
+    #[test]
+    fn an_oversized_texture_is_skipped_not_a_panic() {
+        let dir = std::env::temp_dir().join(format!("spark-fbx-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("wide.png");
+        image::RgbaImage::new(crate::assets::MAX_IMAGE_SIDE + 1, 1).save(&big).unwrap();
+        let ok = dir.join("ok.png");
+        image::RgbaImage::new(2, 2).save(&ok).unwrap();
+        let mut assets = Assets::new();
+        let mut cache = HashMap::new();
+        assert_eq!(load_plain_texture(&big, &mut assets, &mut cache), None);
+        assert!(load_plain_texture(&ok, &mut assets, &mut cache).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

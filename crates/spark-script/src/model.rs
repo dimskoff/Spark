@@ -581,7 +581,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
                 return Err(rt("move: character controller requires a kinematic body"));
             }
             let compound = !body.colliders.is_empty();
-            if !w.physics.has_backend() { return Err(rt("move: no physics backend is available")); }
+            if !w.physics().has_backend() { return Err(rt("move: no physics backend is available")); }
             spark_core::physics::sync(w).map_err(|e| rt(format!("move: {e}")))?;
             let (rot, pos) = if compound {
                 (w.scene.rigid_rotation(this.0), w.scene.world_position(this.0))
@@ -590,7 +590,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
                 (rot, pos)
             };
             let dt = w.time.dt;
-            let m = w.physics.move_character_configured(this.0, pos, rot, d, dt, &config)
+            let m = w.physics().move_character_configured(this.0, pos, rot, d, dt, &config)
                 .ok_or_else(|| rt("move: the physics backend could not create the character controller"))?;
             let (t, grounded) = (m.translation, m.grounded);
             w.scene.translate_world(this.0, t);

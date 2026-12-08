@@ -379,7 +379,7 @@ pub(crate) fn add_fields<F: UserDataFields<Obj>>(f: &mut F) {
                 let o = w.scene.get_mut(this.0).ok_or_else(dead)?;
                 set(o, staged, &what)?;
                 if let Some(name) = new_layer {
-                    w.physics.claim_layers(&[&name]);
+                    w.physics_mut().claim_layers(&[&name]);
                 }
                 Ok(())
             })

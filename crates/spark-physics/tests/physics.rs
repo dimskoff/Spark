@@ -9,7 +9,7 @@ impl Game for Nothing {}
 
 fn setup() -> World {
     let mut world = World::new();
-    world.physics.set_backend(Box::new(RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(RapierBackend::new()));
     let plane = world.add_mesh(MeshData::plane(20.0, 20.0));
     let ground = world.spawn(plane, Material::default());
     world.scene[ground].body = Some(Body::fixed());
@@ -21,7 +21,7 @@ fn run(world: &mut World, seconds: f32) -> usize {
     let frames = (seconds * 60.0) as usize;
     for _ in 0..frames {
         run_frame(&mut Nothing, world, 1.0 / 60.0);
-        events += world.physics.events.len();
+        events += world.physics().events.len();
     }
     events
 }
@@ -41,10 +41,10 @@ fn box_falls_and_lands_on_plane() {
     let v = world.scene[id].body.as_ref().unwrap().velocity;
     assert!(v.length() < 0.1, "cube is at rest, v = {v}");
 
-    let hit = world.physics.raycast(Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y, 100.0, None).expect("hit");
+    let hit = world.physics().raycast(Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y, 100.0, None).expect("hit");
     assert_eq!(hit.object, id);
     assert!((hit.point.y - 1.0).abs() < 0.05, "top of the cube, {:?}", hit.point);
-    let hit = world.physics.raycast(Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y, 100.0, Some(id)).expect("hit");
+    let hit = world.physics().raycast(Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y, 100.0, Some(id)).expect("hit");
     assert!(hit.point.y.abs() < 0.01, "ignore skips the cube, {:?}", hit.point);
 }
 
@@ -74,7 +74,7 @@ fn teleport_velocity_impulse_and_destroy() {
 
     world.scene.destroy(id);
     run(&mut world, 1.0 / 60.0);
-    assert!(world.physics.raycast(Vec3::new(3.0, 10.0, 0.0), Vec3::NEG_Y, 7.0, None).is_none());
+    assert!(world.physics().raycast(Vec3::new(3.0, 10.0, 0.0), Vec3::NEG_Y, 7.0, None).is_none());
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn sensor_reports_overlap() {
     let mut left = false;
     for _ in 0..180 {
         run_frame(&mut Nothing, &mut world, 1.0 / 60.0);
-        for c in &world.physics.events {
+        for c in &world.physics().events {
             if c.sensor && (c.a == zone || c.b == zone) {
                 if c.started { entered = true } else { left = true }
             }
@@ -118,7 +118,7 @@ fn only(layer: &str) -> QueryOptions {
 #[test]
 fn layers_decide_what_collides() {
     let mut world = setup();
-    world.physics.set_layers_collide("ghost", "default", false);
+    world.physics_mut().set_layers_collide("ghost", "default", false);
     let ghost = ball_at(&mut world, Vec3::new(0.0, 2.0, 0.0), Body { layer: "ghost".into(), ..Body::dynamic() });
     let solid = ball_at(&mut world, Vec3::new(3.0, 2.0, 0.0), Body::dynamic());
     run(&mut world, 1.5);
@@ -127,7 +127,7 @@ fn layers_decide_what_collides() {
 
     // Turned back on while it lies on the ground: a sleeping body notices.
     run(&mut world, 3.0);
-    world.physics.set_layers_collide("default", "default", false);
+    world.physics_mut().set_layers_collide("default", "default", false);
     run(&mut world, 1.0);
     assert!(world.scene[solid].transform.position.y < -1.0, "the ground is gone for it");
 }
@@ -140,7 +140,7 @@ fn queries_see_layers_sensors_and_everything_on_the_way() {
     let sensor = ball_at(&mut world, Vec3::new(0.0, 7.0, 0.0), Body { sensor: true, ..Body::fixed() });
     run(&mut world, 1.0 / 60.0);
     let (from, down) = (Vec3::new(0.0, 10.0, 0.0), Vec3::NEG_Y);
-    let p = &world.physics;
+    let p = world.physics();
     assert_eq!(p.raycast_with(from, down, 100.0, &QueryOptions::default()).unwrap().object, near);
     assert_eq!(p.raycast_with(from, down, 100.0, &only("b")).unwrap().object, far);
     assert!(p.raycast_with(from, down, 100.0, &only("nobody")).is_none());
@@ -176,26 +176,26 @@ fn joints_hold_limit_and_drive() {
     let mut rope = Joint::at(&world, hook, weight, JointKind::Rope { length: 3.0 }, Vec3::ZERO, Vec3::Y).unwrap();
     rope.frame_a.0 = Vec3::ZERO;
     rope.frame_b.0 = Vec3::ZERO;
-    let rope = world.physics.add_joint(rope);
+    let rope = world.physics_mut().add_joint(rope);
     // A slider with a limit, pushed by its motor.
     let base = ball_at(&mut world, Vec3::new(5.0, 4.0, 0.0), Body::fixed());
     let cart = ball_at(&mut world, Vec3::new(5.0, 6.0, 0.0), free());
     let mut slider =
         Joint::at(&world, base, cart, JointKind::Slider { limits: Some([-1.0, 1.5]) }, Vec3::new(5.0, 6.0, 0.0), Vec3::X).unwrap();
     slider.motor = Some(JointMotor { speed: 2.0, force: 1000.0 });
-    let slider = world.physics.add_joint(slider);
+    let slider = world.physics_mut().add_joint(slider);
     // A hinge with a motor.
     let post = ball_at(&mut world, Vec3::new(-5.0, 4.0, 0.0), Body::fixed());
     let wheel = ball_at(&mut world, Vec3::new(-5.0, 6.0, 0.0), free());
     let mut hinge = Joint::at(&world, post, wheel, JointKind::Hinge { limits: None }, Vec3::new(-5.0, 6.0, 0.0), Vec3::Z).unwrap();
     hinge.motor = Some(JointMotor { speed: 3.0, force: 1000.0 });
-    world.physics.add_joint(hinge);
+    world.physics_mut().add_joint(hinge);
     // Glued: follows its partner.
     let a = ball_at(&mut world, Vec3::new(0.0, 4.0, 8.0), free());
     let b = ball_at(&mut world, Vec3::new(1.5, 4.0, 8.0), free());
     world.scene[a].body.as_mut().unwrap().velocity = Vec3::new(0.0, 0.0, 1.0);
     let glue = Joint::at(&world, a, b, JointKind::Fixed, Vec3::new(0.0, 4.0, 8.0), Vec3::Y).unwrap();
-    world.physics.add_joint(glue);
+    world.physics_mut().add_joint(glue);
     run(&mut world, 3.0);
 
     let y = world.scene[weight].transform.position.y;
@@ -208,22 +208,22 @@ fn joints_hold_limit_and_drive() {
     assert!((gap - 1.5).abs() < 0.05, "glued, {gap}");
 
     // The motor turns around, the joint goes away with one of its objects.
-    world.physics.joint_mut(slider).unwrap().motor = Some(JointMotor { speed: -2.0, force: 1000.0 });
+    world.physics_mut().joint_mut(slider).unwrap().motor = Some(JointMotor { speed: -2.0, force: 1000.0 });
     run(&mut world, 3.0);
     assert!((world.scene[cart].transform.position.x - 4.0).abs() < 0.1, "{}", world.scene[cart].transform.position);
-    assert!(world.physics.remove_joint(rope) && !world.physics.remove_joint(rope));
+    assert!(world.physics_mut().remove_joint(rope) && !world.physics_mut().remove_joint(rope));
     run(&mut world, 2.0);
     assert!(world.scene[weight].transform.position.y < 1.0, "fell");
     world.scene.destroy(cart);
     run(&mut world, 1.0 / 60.0);
-    assert!(world.physics.joint(slider).is_none());
+    assert!(world.physics().joint(slider).is_none());
 
     assert!(Joint::at(&world, a, a, JointKind::Ball, Vec3::ZERO, Vec3::Y).is_err());
     world.scene[b].body = None;
     assert!(Joint::at(&world, a, b, JointKind::Ball, Vec3::ZERO, Vec3::Y).is_err());
     run(&mut world, 0.1);
-    world.physics.clear();
-    assert_eq!(world.physics.joints().count(), 0);
+    world.physics_mut().clear();
+    assert_eq!(world.physics().joints().count(), 0);
 }
 
 #[test]
@@ -235,28 +235,28 @@ fn each_joint_type_holds_its_exact_constraint() {
     let post = ball_at(&mut world, Vec3::new(0.0, 4.0, 0.0), Body::fixed());
     let wheel = ball_at(&mut world, Vec3::new(0.0, 4.0, 0.0), free());
     let hinge = Joint::at(&world, post, wheel, JointKind::Hinge { limits: None }, Vec3::new(0.0, 4.0, 0.0), Vec3::Z).unwrap();
-    world.physics.add_joint(hinge);
+    world.physics_mut().add_joint(hinge);
     world.scene[wheel].body.as_mut().unwrap().angular_velocity = Vec3::new(0.0, 0.0, 4.0);
 
     // A slider only translates along its axis, even with velocity across it.
     let rail = ball_at(&mut world, Vec3::new(5.0, 4.0, 0.0), Body::fixed());
     let cart = ball_at(&mut world, Vec3::new(5.0, 4.0, 0.0), free());
     let slider = Joint::at(&world, rail, cart, JointKind::Slider { limits: None }, Vec3::new(5.0, 4.0, 0.0), Vec3::X).unwrap();
-    world.physics.add_joint(slider);
+    world.physics_mut().add_joint(slider);
     world.scene[cart].body.as_mut().unwrap().velocity = Vec3::new(1.0, 2.0, 2.0);
 
     // A ball turns freely around a fixed point.
     let ball_post = ball_at(&mut world, Vec3::new(10.0, 4.0, 0.0), Body::fixed());
     let ball = ball_at(&mut world, Vec3::new(10.0, 4.0, 0.0), free());
     let ball_joint = Joint::at(&world, ball_post, ball, JointKind::Ball, Vec3::new(10.0, 4.0, 0.0), Vec3::Y).unwrap();
-    world.physics.add_joint(ball_joint);
+    world.physics_mut().add_joint(ball_joint);
     world.scene[ball].body.as_mut().unwrap().angular_velocity = Vec3::new(4.0, 0.0, 0.0);
 
     // Fixed keeps both the distance and the relative rotation.
     let glued = ball_at(&mut world, Vec3::new(15.0, 4.0, 0.0), Body::fixed());
     let follower = ball_at(&mut world, Vec3::new(16.0, 4.0, 0.0), free());
     let glue = Joint::at(&world, glued, follower, JointKind::Fixed, Vec3::new(16.0, 4.0, 0.0), Vec3::Y).unwrap();
-    world.physics.add_joint(glue);
+    world.physics_mut().add_joint(glue);
     world.scene[follower].body.as_mut().unwrap().velocity = Vec3::new(0.0, 0.0, 3.0);
     world.scene[follower].body.as_mut().unwrap().angular_velocity = Vec3::new(0.0, 3.0, 0.0);
 
@@ -266,7 +266,7 @@ fn each_joint_type_holds_its_exact_constraint() {
     let mut rope = Joint::at(&world, hook, weight, JointKind::Rope { length: 3.0 }, Vec3::ZERO, Vec3::Y).unwrap();
     rope.frame_a.0 = Vec3::ZERO;
     rope.frame_b.0 = Vec3::ZERO;
-    world.physics.add_joint(rope);
+    world.physics_mut().add_joint(rope);
 
     // A spring pulls the anchors toward its rest length.
     let spring_post = ball_at(&mut world, Vec3::new(25.0, 10.0, 0.0), Body::fixed());
@@ -282,7 +282,7 @@ fn each_joint_type_holds_its_exact_constraint() {
     .unwrap();
     spring.frame_a.0 = Vec3::ZERO;
     spring.frame_b.0 = Vec3::ZERO;
-    world.physics.add_joint(spring);
+    world.physics_mut().add_joint(spring);
 
     run(&mut world, 2.0);
 
@@ -393,7 +393,8 @@ fn a_character_climbs_a_step_a_ramp_and_snaps_to_the_ground() {
     let mut pos = Vec3::new(0.0, 0.9, 0.0);
     let mut on_step = None;
     for _ in 0..20 {
-        let m = world.physics.move_character_configured(hero, pos, Quat::IDENTITY, Vec3::new(0.1, 0.0, 0.0), 1.0 / 60.0, &options).unwrap();
+        let m =
+            world.physics().move_character_configured(hero, pos, Quat::IDENTITY, Vec3::new(0.1, 0.0, 0.0), 1.0 / 60.0, &options).unwrap();
         pos += m.translation;
         on_step = Some((m, pos));
     }
@@ -404,7 +405,7 @@ fn a_character_climbs_a_step_a_ramp_and_snaps_to_the_ground() {
     let mut ramp_end = None;
     for _ in 0..30 {
         let m = world
-            .physics
+            .physics()
             .move_character_configured(ramp_hero, pos, Quat::IDENTITY, Vec3::new(0.15, 0.0, 0.0), 1.0 / 60.0, &options)
             .unwrap();
         pos += m.translation;
@@ -425,7 +426,7 @@ fn a_character_climbs_a_step_a_ramp_and_snaps_to_the_ground() {
     let mut pos = from;
     let mut snap = None;
     for _ in 0..20 {
-        let m = world.physics.move_character_configured(off_a_ledge, pos, Quat::IDENTITY, walk, 1.0 / 60.0, &options).unwrap();
+        let m = world.physics().move_character_configured(off_a_ledge, pos, Quat::IDENTITY, walk, 1.0 / 60.0, &options).unwrap();
         pos += m.translation;
         snap = Some(m);
     }
@@ -434,7 +435,7 @@ fn a_character_climbs_a_step_a_ramp_and_snaps_to_the_ground() {
     let no_snap = CharacterConfig { snap: 0.0, ..options };
     let mut loose = None;
     for _ in 0..20 {
-        let m = world.physics.move_character_configured(off_a_ledge, pos2, Quat::IDENTITY, walk, 1.0 / 60.0, &no_snap).unwrap();
+        let m = world.physics().move_character_configured(off_a_ledge, pos2, Quat::IDENTITY, walk, 1.0 / 60.0, &no_snap).unwrap();
         pos2 += m.translation;
         loose = Some(m);
     }
@@ -458,10 +459,10 @@ fn a_character_does_not_climb_a_slope_past_its_limit() {
     spark_core::physics::sync(&mut world).unwrap();
     let at = Vec3::new(-1.5, 0.9, 0.0);
     let blocked = CharacterConfig { max_slope: 50f32.to_radians(), slide_slope: 40f32.to_radians(), ..Default::default() };
-    let stop = world.physics.move_character_configured(hero, at, Quat::IDENTITY, Vec3::new(3.0, 0.0, 0.0), 1.0, &blocked).unwrap();
+    let stop = world.physics().move_character_configured(hero, at, Quat::IDENTITY, Vec3::new(3.0, 0.0, 0.0), 1.0, &blocked).unwrap();
     assert!(stop.translation.y < 0.5, "a 60 degree slope is past the 50 degree limit: {stop:?}");
     let allowed = CharacterConfig { max_slope: 75f32.to_radians(), slide_slope: 65f32.to_radians(), ..Default::default() };
-    let climb = world.physics.move_character_configured(hero, at, Quat::IDENTITY, Vec3::new(3.0, 0.0, 0.0), 1.0, &allowed).unwrap();
+    let climb = world.physics().move_character_configured(hero, at, Quat::IDENTITY, Vec3::new(3.0, 0.0, 0.0), 1.0, &allowed).unwrap();
     assert!(
         climb.translation.y > 0.2 && climb.translation.y > stop.translation.y + 0.2,
         "the same slope is climbed with a 75 degree limit: blocked {stop:?}, allowed {climb:?}"
@@ -471,7 +472,7 @@ fn a_character_does_not_climb_a_slope_past_its_limit() {
 #[test]
 fn a_mirrored_mesh_collides_where_it_is_drawn() {
     let mut world = World::new();
-    world.physics.set_backend(Box::new(RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(RapierBackend::new()));
     // A floor on the +X side only, seen from above.
     let corner = |x: f32, z: f32| spark_core::Vertex { position: [x, 0.0, z], ..Default::default() };
     let mesh = MeshData::new(vec![corner(1.0, -2.0), corner(1.0, 2.0), corner(5.0, 2.0), corner(5.0, -2.0)], vec![0, 1, 2, 0, 2, 3]);
@@ -480,7 +481,7 @@ fn a_mirrored_mesh_collides_where_it_is_drawn() {
     world.scene[id].transform.scale.x = -1.0;
     world.scene[id].body = Some(Body::fixed());
     run(&mut world, 1.0 / 60.0);
-    let down = |x: f32| world.physics.raycast(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 100.0, None);
+    let down = |x: f32| world.physics().raycast(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 100.0, None);
     assert!(down(-3.0).is_some() && down(3.0).is_none());
 }
 
@@ -598,16 +599,17 @@ fn a_body_scaled_to_nothing_stays_finite() {
 #[test]
 fn a_character_passes_what_its_layer_does_not_collide_with() {
     let mut world = setup();
-    world.physics.set_layers_collide("ghost", "default", false);
+    world.physics_mut().set_layers_collide("ghost", "default", false);
     let cube = world.add_mesh(MeshData::cube(1.0));
     let wall = world.spawn(cube, Material::default());
     world.scene[wall].transform.position = Vec3::new(2.0, 1.0, 0.0);
     world.scene[wall].body = Some(Body { layer: "ghost".into(), ..Body::fixed() });
     let hero = ball_at(&mut world, Vec3::new(0.0, 1.0, 0.0), Body { kind: spark_core::BodyKind::Kinematic, ..Body::dynamic() });
     run(&mut world, 1.0 / 60.0);
-    let step = |w: &World| w.physics.move_character(hero, Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, Vec3::new(3.0, 0.0, 0.0), 1.0).unwrap();
+    let step =
+        |w: &World| w.physics().move_character(hero, Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, Vec3::new(3.0, 0.0, 0.0), 1.0).unwrap();
     assert!(step(&world).translation.x > 2.9);
-    world.physics.set_layers_collide("ghost", "default", true);
+    world.physics_mut().set_layers_collide("ghost", "default", true);
     run(&mut world, 1.0 / 60.0);
     assert!(step(&world).translation.x < 1.5, "and stops when they collide");
 }
@@ -629,7 +631,7 @@ fn baking_sees_the_present_and_changes_nothing() {
     assert!(free > 100, "before the first step: {free}");
     assert_eq!(world.scene[id].body.as_ref().unwrap().impulse.x, 2.0, "left for the step");
     assert_eq!(world.scene[id].transform.position, Vec3::new(0.0, 3.0, 0.0));
-    assert!(world.physics.events.is_empty());
+    assert!(world.physics().events.is_empty());
 
     // Moved and destroyed things count too; the block stands on the grid now.
     world.scene[block].transform.position.x = 0.0;

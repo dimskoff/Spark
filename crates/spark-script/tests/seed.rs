@@ -24,7 +24,7 @@ fn draw(seed: Option<u64>, restarts: usize) -> Vec<String> {
     std::fs::write(&path, SCRIPT).unwrap();
     let mut game = ScriptGame::new(path).hot_reload(false).seed(seed);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..2 {
         run_frame(&mut game, &mut world, 1.0 / 60.0);

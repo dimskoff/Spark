@@ -19,6 +19,9 @@
 //!
 //! The decision itself (`hidden`) is a pure function of a `Pyramid` and a box, so it is unit tested without a GPU.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use spark_core::{Aabb, Mat4, Vec3, Vec4};
 
 use crate::renderer::Renderer;
@@ -51,6 +54,10 @@ const TILE_BYTES: usize = 8;
 pub(crate) struct Pyramid {
     /// Tiles at level 0: x, y.
     pub tiles: (u32, u32),
+    /// Tiles per full screen width and height (scene size / tile edge). The grid is `ceil` of that, so its last
+    /// column and row are partly off screen: a box is mapped with this, not with `tiles`, or it lands up to half a
+    /// tile off near the right and bottom edges and skips the tile it really covers.
+    pub scale: (f32, f32),
     /// Level 0 (the grid) first, then each level up to 1 x 1.
     pub levels: Vec<Vec<f32>>,
     /// The view-projection that rendered this depth (TAA shift included): boxes are projected with it.
@@ -195,8 +202,23 @@ struct ReduceTarget {
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     staging: wgpu::Buffer,
-    /// The staging buffer is mapped right now, so it cannot take the next copy until it is unmapped.
+    /// A map of the staging buffer is requested or held, so it cannot take the next copy until it is unmapped.
     mapped: bool,
+    /// The map callback's answer: [`MAP_PENDING`], [`MAP_OK`] or [`MAP_FAILED`]. A map that has not landed stays
+    /// requested across frames instead of being cancelled, so a GPU running a frame or two behind still delivers.
+    map_state: Arc<AtomicU8>,
+}
+
+const MAP_PENDING: u8 = 0;
+const MAP_OK: u8 = 1;
+const MAP_FAILED: u8 = 2;
+
+/// What one readback attempt found.
+enum ReadBack {
+    /// The copy landed (and decoded to a pyramid, or did not).
+    Landed(Option<Pyramid>),
+    /// The map is still in flight: keep it, cull nothing this frame, try again next frame.
+    InFlight,
 }
 
 /// A recorded frame whose grid has not been read back yet: what the pyramid needs to decode it.
@@ -222,20 +244,33 @@ impl Renderer {
         if !self.occlusion.enabled {
             return Ok(());
         }
-        let Some(recorded) = self.occlusion.pending.take() else {
+        let Some(recorded) = self.occlusion.pending.as_ref() else {
+            // A forgotten frame can leave its map behind: release it so the next record can copy again.
+            if let Some(target) = self.occlusion.reduce.as_mut()
+                && target.mapped
+            {
+                target.staging.unmap();
+                target.mapped = false;
+            }
             return Ok(());
         };
         let device = &self.device;
         let Some(target) = self.occlusion.reduce.as_mut().filter(|t| t.key == recorded.key) else {
+            self.occlusion.pending = None;
             return Ok(());
         };
-        match read_back(device, target, &recorded) {
-            Ok(Some(pyramid)) => {
-                self.occlusion.pyramid = Some(pyramid);
+        let result = read_back(device, target, recorded);
+        match result {
+            Ok(ReadBack::InFlight) => Ok(()),
+            Ok(ReadBack::Landed(pyramid)) => {
+                self.occlusion.pending = None;
+                self.occlusion.pyramid = pyramid;
                 Ok(())
             }
-            Ok(None) => Ok(()),
-            Err(err) => Err(err),
+            Err(err) => {
+                self.occlusion.pending = None;
+                Err(err)
+            }
         }
     }
 
@@ -266,9 +301,16 @@ impl Renderer {
             self.occlusion.forget();
             return Ok(());
         };
-        // A new scene size or sample count is the only thing that rebuilds the grid (never a frame). `ensure_scene_target`
-        // calls `forget_occlusion()` when it makes a new target, so a cached bind group always reads the depth of the
-        // target it was built for.
+        // `occlusion.wgsl` reduces fixed TILE x TILE blocks. A scene so large that the grid would need a wider edge
+        // (over MAX_TILES * TILE pixels a side) would have its tiles read from the wrong pixels: stay off instead.
+        if grid(scene_size).0 != TILE {
+            self.occlusion.note_once("the scene is wider than the occlusion grid covers");
+            self.occlusion.forget();
+            return Ok(());
+        }
+        // A new scene size or sample count rebuilds the grid (never a frame), and `ensure_scene_target` drops it through
+        // `forget_occlusion_target()` whenever it makes a new target, so a cached bind group always reads the depth of
+        // the target it was built for.
         let key = (scene_size.0, scene_size.1, samples);
         if self.occlusion.reduce.as_ref().is_none_or(|target| target.key != key) {
             if self.occlusion.pipeline.is_none() {
@@ -286,6 +328,11 @@ impl Renderer {
             let Some(target) = self.occlusion.reduce.as_ref() else {
                 return Ok(());
             };
+            // The staging buffer still holds a map in flight: it cannot take a copy, and the frame it belongs to is
+            // still `pending`. This frame records nothing; the next one after the map lands records again.
+            if target.mapped {
+                return Ok(());
+            }
             encode_reduce(encoder, pipeline, target);
             (target.tiles, target.bytes_per_row)
         };
@@ -308,6 +355,13 @@ impl Renderer {
     /// frame is recorded.
     pub(crate) fn forget_occlusion(&mut self) {
         self.occlusion.forget();
+    }
+
+    /// A new scene target: also drop the grid and its bind group, which read the old target's depth view. Keying the
+    /// cache on (size, samples) alone would keep a stale view if the target were ever rebuilt at the same size.
+    pub(crate) fn forget_occlusion_target(&mut self) {
+        self.occlusion.forget();
+        self.occlusion.reduce = None;
     }
 }
 
@@ -349,7 +403,17 @@ fn build_reduce(device: &wgpu::Device, depth: &wgpu::TextureView, layout: &wgpu:
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    ReduceTarget { key, tiles, bytes_per_row, texture, view, bind_group, staging, mapped: false }
+    ReduceTarget {
+        key,
+        tiles,
+        bytes_per_row,
+        texture,
+        view,
+        bind_group,
+        staging,
+        mapped: false,
+        map_state: Arc::new(AtomicU8::new(MAP_PENDING)),
+    }
 }
 
 /// The reduce pass (one fragment per tile) and the copy of the grid into the staging buffer.
@@ -396,34 +460,39 @@ fn encode_reduce(encoder: &mut wgpu::CommandEncoder, pipeline: &ReducePipeline, 
     );
 }
 
-/// Map the staging buffer, poll once without waiting, and build the pyramid from the grid when the copy that
-/// was submitted last frame has landed. `Ok(None)` = still in flight: the frame culls nothing rather than
-/// waiting for it.
-fn read_back(device: &wgpu::Device, target: &mut ReduceTarget, recorded: &Recorded) -> Result<Option<Pyramid>, String> {
-    // One readback owns this buffer: nothing else maps it, and this function unmaps on every path out. A map
-    // still in flight here would mean a second reader, which this design forbids; a release build drops the
-    // stale map instead of carrying it into the next frame.
-    debug_assert!(!target.mapped, "the occlusion staging buffer is already mapped: two readbacks share it");
-    if target.mapped {
+/// Request the map of the staging buffer (once per copy), poll once without waiting, and build the pyramid when
+/// the copy submitted earlier has landed. `InFlight` = not yet: the frame culls nothing rather than waiting, and the
+/// map stays requested, because unmapping a pending map cancels it and a GPU that runs a frame behind would then
+/// never deliver a grid at all.
+fn read_back(device: &wgpu::Device, target: &mut ReduceTarget, recorded: &Recorded) -> Result<ReadBack, String> {
+    if !target.mapped {
+        target.map_state.store(MAP_PENDING, Ordering::Release);
+        let state = Arc::clone(&target.map_state);
+        target.staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            state.store(if result.is_ok() { MAP_OK } else { MAP_FAILED }, Ordering::Release);
+        });
+        target.mapped = true;
+    }
+    // One non-blocking poll: it fires every callback that is already due and returns. A frame never waits
+    // for the copy, so the GPU's latency is never put in front of this frame.
+    if let Err(err) = device.poll(READBACK_POLL) {
         target.staging.unmap();
         target.mapped = false;
+        return Err(format!("occlusion readback: GPU poll failed: {err}"));
     }
-    target.staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-    target.mapped = true;
-    let slice = target.staging.slice(..);
-    // One non-blocking poll: it fires every callback that is already due and returns. A frame never waits
-    // for the copy it queued last frame, so the GPU's latency is never put in front of this frame.
-    let polled = device.poll(READBACK_POLL);
-    let mapped = polled.is_ok().then(|| slice.get_mapped_range().ok()).flatten();
-    let built = landed_pyramid(mapped.as_deref(), |data| build_pyramid(data, recorded));
-    // wgpu asserts (not errors) when a buffer is unmapped while a view of it is alive, so the view is dropped
-    // before the unmap rather than left to the end of the scope.
-    drop(mapped);
-    target.staging.unmap();
-    target.mapped = false;
-    match polled {
-        Err(err) => Err(format!("occlusion readback: GPU poll failed: {err}")),
-        Ok(_) => Ok(built),
+    match target.map_state.load(Ordering::Acquire) {
+        MAP_PENDING => Ok(ReadBack::InFlight),
+        state => {
+            let slice = target.staging.slice(..);
+            let mapped = (state == MAP_OK).then(|| slice.get_mapped_range().ok()).flatten();
+            let built = landed_pyramid(mapped.as_deref(), |data| build_pyramid(data, recorded));
+            // wgpu asserts (not errors) when a buffer is unmapped while a view of it is alive, so the view is
+            // dropped before the unmap rather than left to the end of the scope.
+            drop(mapped);
+            target.staging.unmap();
+            target.mapped = false;
+            Ok(ReadBack::Landed(built))
+        }
     }
 }
 
@@ -464,8 +533,10 @@ fn build_pyramid(data: &[u8], recorded: &Recorded) -> Option<Pyramid> {
     // surface holds INFINITY, so a grid of background keeps INFINITY here and prunes nothing in the wrong
     // direction.
     let nearest = base.iter().copied().fold(f32::INFINITY, f32::min);
+    let scale = (recorded.key.0.max(1) as f32 / TILE as f32, recorded.key.1.max(1) as f32 / TILE as f32);
     Some(Pyramid {
         tiles,
+        scale,
         levels: mip_chain(base, tiles),
         vp: recorded.vp,
         camera: recorded.camera,
@@ -569,8 +640,8 @@ fn hidden(pyramid: &Pyramid, bounds: &Aabb, model: &Mat4, center: Vec3, radius: 
         if !ndc.x.is_finite() || !ndc.y.is_finite() {
             return false;
         }
-        let tx = (ndc.x * 0.5 + 0.5) * tw as f32;
-        let ty = (0.5 - ndc.y * 0.5) * th as f32;
+        let tx = (ndc.x * 0.5 + 0.5) * pyramid.scale.0;
+        let ty = (0.5 - ndc.y * 0.5) * pyramid.scale.1;
         (x0, x1) = (x0.min(tx), x1.max(tx));
         (y0, y1) = (y0.min(ty), y1.max(ty));
     }
@@ -640,7 +711,7 @@ mod tests {
         let forward = forward_axis(&vp.try_inverse().expect("a perspective view-projection is invertible"), camera)
             .expect("the camera has a forward axis");
         let nearest = base.iter().copied().fold(f32::INFINITY, f32::min);
-        Pyramid { tiles, levels: mip_chain(base, tiles), vp, camera, forward, near, far, nearest }
+        Pyramid { tiles, scale: (tiles.0 as f32, tiles.1 as f32), levels: mip_chain(base, tiles), vp, camera, forward, near, far, nearest }
     }
 
     /// A pyramid of `tiles` tiles where every tile holds the same far distance (its mip chain built from it).
@@ -664,6 +735,19 @@ mod tests {
         // The same box, transformed instead of moved: the model matrix is part of the projection.
         let local = Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5));
         assert!(hidden(&pyramid, &local, &Mat4::from_translation(center), center, radius));
+    }
+
+    #[test]
+    fn a_box_is_mapped_by_the_scene_size_not_the_rounded_up_grid() {
+        // A 24 px scene: a 2 x 2 grid of 16 px tiles whose second column and row are half off screen. Column 0 is a
+        // gap (nothing until the far plane), column 1 a wall at 2 m. The box sits at 13-15 px across, inside the gap:
+        // mapping by the rounded-up grid (x 2 instead of x 1.5) put it in column 1 and hid a visible object.
+        let mut pyramid = pyramid_from((2, 2), vec![100.0, 2.0, 100.0, 2.0]);
+        pyramid.scale = (1.5, 1.5);
+        let (bounds, center, radius) = box_at(1.7, 0.0, -10.0);
+        assert!(!hidden(&pyramid, &bounds, &Mat4::IDENTITY, center, radius), "the box is over the gap: it stays drawn");
+        let grid_only = Pyramid { scale: (2.0, 2.0), ..pyramid };
+        assert!(hidden(&grid_only, &bounds, &Mat4::IDENTITY, center, radius), "the same box mapped by the grid lands on the wall");
     }
 
     #[test]

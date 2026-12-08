@@ -16,7 +16,7 @@ fn rig_world(name: &str) -> (World, std::path::PathBuf) {
     common::write_test_rig(&dir.join("rig.glb"));
     let mut world = World::new();
     world.assets.root = dir.clone();
-    world.physics.set_backend(Box::new(RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(RapierBackend::new()));
     let plane = world.add_mesh(MeshData::plane(30.0, 30.0));
     let ground = world.spawn(plane, Material::default());
     world.scene[ground].body = Some(Body::fixed());
@@ -58,7 +58,7 @@ fn a_ragdolls_bones_fall_and_stay_joined() {
         assert_eq!(world.scene[body].body.as_ref().unwrap().kind, BodyKind::Dynamic, "bones are dynamic");
     }
     for &joint in &ragdoll.joints {
-        assert!(world.physics.joint(joint).is_some(), "the joint exists");
+        assert!(world.physics().joint(joint).is_some(), "the joint exists");
     }
 
     for _ in 0..180 {
@@ -127,7 +127,7 @@ fn the_luau_ragdoll_binding_returns_bodies_and_joints() {
 
     let mut game = ScriptGame::new(script.clone()).hot_reload(false);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..240 {
         if world.quit_requested() || game.error().is_some() {

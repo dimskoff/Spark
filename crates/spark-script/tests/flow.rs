@@ -13,7 +13,7 @@ fn run_script_at(path: &std::path::Path, max_frames: u32) {
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     let mut game = ScriptGame::new(path.to_path_buf()).hot_reload(false);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..max_frames {
         if world.quit_requested() || game.error().is_some() {

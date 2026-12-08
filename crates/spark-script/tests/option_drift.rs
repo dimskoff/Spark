@@ -108,7 +108,7 @@ fn every_documented_spec_key_reaches_a_typed_converter() {
 
     let mut game = ScriptGame::new(main).hot_reload(false);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..5 {
         if world.quit_requested() || game.error().is_some() {

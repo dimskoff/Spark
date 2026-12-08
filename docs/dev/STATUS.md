@@ -9,12 +9,14 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   reload and restart, timers, object events and separate 2D and 3D physics. The frame's phases are data
   (`crates/spark-core/src/phases.rs`): `frame_schedule` declares the order, `World::phases()` reports what ran, and a
   test holds the executed list equal to the declaration for a windowed, a headless, a `check` and a `test` frame
-  ([ADR 0014](adr/0014-world-phases.md)). `World` itself is still a public-field bag; the subsystems move behind
-  accessors one slice at a time.
+  ([ADR 0014](adr/0014-world-phases.md)). `World` is still mostly a public-field bag: the 3D physics state now sits
+  behind `World::physics()` / `physics_mut()` (`crates/spark-core/src/world.rs:79`), and every other subsystem moves
+  the same way, one slice at a time.
 - **Authoring.** Text scenes and prefabs, stable document IDs, the desktop editor, undo/redo,
-  recovery drafts, asset references and previews. File-based MCP can read and apply commands to
-  scenes with a revision check. When Spark writers conflict, the rejected editor edit can be
-  recovered without overwriting the newer file.
+  recovery drafts, asset references and previews: material, animation and particles now preview in
+  the editor without running the game. File-based MCP can read and apply commands to scenes with a
+  revision check. When Spark writers conflict, the rejected editor edit can be recovered without
+  overwriting the newer file.
 - **Game systems.** Rendering and shaders, glTF and FBX import, async asset loading and caches,
   navigation, animation, 2D drawing, Tiled maps, UI, audio, localization and persistent game data.
   An asset has one identity: a GUID the engine keeps in `spark.import_cache`, so renaming or moving the
@@ -34,11 +36,14 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   `transitions` (`when` conditions, `after`, `fade`), `triggers` and `events` (markers with a payload), saved and
   reloaded with the scene, edited by the inspector and the `animator.*` command paths, and undone exactly. A saved
   machine starts before any script runs, `obj:animate()` still starts one from Luau, and a marker reaches the
-  `animation_event` callback with its payload. Layered animation is code-only; the editor has no machine preview yet.
+  `animation_event` callback with its payload. Layered animation is code-only; the editor has no machine preview yet:
+  the animation preview scrubs a model's clips and the clip the node's saved animator starts with, but does not
+  evaluate its transitions or blend spaces.
 - **Sound.** A mid-session device loss is survivable: when the output device goes away (a headset unplugged, a driver
   reset, the default output switched) the engine detects it, reopens the new default device, re-sends the mixer the game
   configured (bus volumes, effects and pause state) and resumes each playing playlist on the track it was on, so a device
-  change is not a track skip; the silence is a bounded gap and the event carries a stable slug. `spark report --json`
+  change is not a track skip; the silence is a bounded gap and the event carries a stable slug. After 20 fast attempts the backend reports `gave-up` but keeps probing every 5 s, so a device that returns
+  later still brings the sound back. `spark report --json`
   exposes that mixer under its `audio` member (the device, its status, the buses and the live streams), and a host with no
   output device is the coded `unavailable`/`no-device` state, not a panic. The real-device matrix on each desktop
   platform is still open (AUDIO-01).
@@ -70,7 +75,8 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
 - **Agent workflow.** Templates ship version-matched docs, now split into 17 routed pages under `docs/api/`
   with `llms.txt` pointing at the right one. The CLI and MCP expose API lookup, checks, scenarios, inspection,
   screenshots, diagnosis, game export, and the newer `spark logs`, `spark schema` (the machine-readable component,
-  event and global contract), `spark state-diff` (what changed between two runs), `spark map` (the scene grouped by
+  event and global contract), `spark state-diff` (what changed between two runs, or `--restore` of a frame snapshot,
+  which prints the canonical state hash back), `spark map` (the scene grouped by
   role, one bounded JSON an agent plans against), `spark profile` (per-system CPU frame time) and `spark report` (one
   headless run as one JSON: the CPU phases, the frame times, the render and physics counters, the resources, the scene
   and the run identity, so one invocation answers what used to take profile, bench and inspect). `spark check` says why a
@@ -92,16 +98,20 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
 
 ## Verification
 
-No [desktop gate](RELEASING.md) receipt is committed. The gate writes its only receipt to
-`target/release-gate/report.json` inside the build tree and `target/` is not tracked, so the repository
-holds no gate evidence at any commit. The report in this checkout names `22d3a12`, the preserved `dev`
-tip from before the 1.0 line and not this branch: it records a completed pass with the locked release CLI
-and editor, the artifact environment without Rust on PATH, the installed editor, the exported and run
-packed game, the golden comparisons and the MSRV checks. The only quick receipt tied to the 1.0 line
-(`target/release-gate/verify-quick.json`, a working-tree run at `1ada2cd`, from before the format and
-Clippy fixes) records a failure in format, Clippy and the debug workspace tests. The board's B3 row for
-the 1.0 quick gate is still `ready` ([board](PLAN_1_0.md)) and hosted CI cannot start a runner because
-the account is billing-locked (`CI-BILLING` there). The desktop gate is unproven at HEAD.
+The full [desktop gate](RELEASING.md) passed on Windows 11 x64 at commit `dbee85f` (2026-12-08): 95 checks,
+94 passed and one documented skip (this host cannot create symlinks, so the distribution exclusions were
+asserted on a link-free tree and the limit is recorded in [AUDIT](AUDIT.md)). The run covered the locked
+release CLI and editor builds, the installer (fresh install, reinstall and refusal of a broken archive), the
+artifact environment without Rust on PATH, the pinned `luau-lsp` and `spark check --types`, both MSRV
+toolchains, the package checkout and recovery, the template catalog and every template scenario, the examples,
+all 11 golden images at the 0.001/0.001 tolerance, the required GPU renderer tests (32 reached an adapter
+against a baseline of 24), the recorded measurement budgets, the packed game compared against its golden
+exactly, the CLI and MCP end-to-end scripts, the release and debug workspace suites, format and Clippy.
+
+The receipt itself is not committed: the gate writes `target/…/report.json` and `target/` is not tracked, so
+the result is recorded here and in the commit message. Hosted CI still cannot start a runner (the account is
+billing-locked), and the Linux and macOS desktop runs, a separate clean Windows machine, manual input and audio
+acceptance remain open.
 
 Preview builds refuse `spark update` without downloading or running an installer; install release archives
 manually and check the published SHA-256 (it proves integrity, not the publisher). The automated desktop

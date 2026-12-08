@@ -51,7 +51,7 @@ impl Renderer {
         }
         // A new target: the depth the occlusion pyramid was built from belongs to another image (a resize or an
         // MSAA change). Drop it, so nothing is culled until a frame is recorded into this one.
-        self.forget_occlusion();
+        self.forget_occlusion_target();
         let make = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, sample_count: u32| {
             self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),

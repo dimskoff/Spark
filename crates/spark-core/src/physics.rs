@@ -308,7 +308,7 @@ impl Joint {
 /// the UI thread).
 pub trait PhysicsBackend: Send {
     /// Syncs bodies from the scene, simulates `dt` seconds, writes transforms/velocities back and
-    /// pushes collision events into `world.physics.events`.
+    /// queues collision events with [`Physics::push_event`].
     fn step(&mut self, world: &mut World, dt: f32);
     /// Brings bodies and colliders in line with the scene for queries, without simulating (nothing moves, no events, forces
     /// and impulses stay for the next step).
@@ -599,6 +599,16 @@ impl Physics {
             }
             self.recent.push_back((frame, e));
         }
+    }
+
+    /// Queues one collision for this frame. The backend pushes; the script host drains with [`Physics::take_events`].
+    pub fn push_event(&mut self, event: Collision) {
+        self.events.push(event);
+    }
+
+    /// Takes this frame's collisions, leaving the list empty.
+    pub fn take_events(&mut self) -> Vec<Collision> {
+        std::mem::take(&mut self.events)
     }
 
     pub fn set_backend(&mut self, backend: Box<dyn PhysicsBackend>) {

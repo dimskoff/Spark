@@ -4,8 +4,8 @@ use spark_physics::RapierBackend;
 
 fn setup() -> World {
     let mut world = World::new();
-    world.physics.set_backend(Box::new(RapierBackend::new()));
-    world.physics.gravity = Vec3::ZERO;
+    world.physics_mut().set_backend(Box::new(RapierBackend::new()));
+    world.physics_mut().gravity = Vec3::ZERO;
     world
 }
 
@@ -28,22 +28,22 @@ fn compound_queries_use_the_parts_and_return_the_body_once() {
     let id = add(&mut w, Vec3::ZERO, Body { shape, colliders: parts, layer: "assembly".into(), ..Body::fixed() });
     sync(&mut w).unwrap();
     let only = QueryOptions { layers: vec!["assembly".into()], ..QueryOptions::default() };
-    let hits = w.physics.raycast_all(Vec3::X * -10.0, Vec3::X, 20.0, &only);
+    let hits = w.physics().raycast_all(Vec3::X * -10.0, Vec3::X, 20.0, &only);
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].object, id);
     assert!((hits[0].distance - 7.5).abs() < 1e-3, "{hits:?}");
     let down = Vec3::NEG_Y;
-    assert!(w.physics.raycast_with(Vec3::Y * 5.0, down, 10.0, &only).is_none(), "the gap is empty");
-    assert_eq!(w.physics.overlap(Shape::Sphere { radius: 4.0 }, Vec3::ZERO, Quat::IDENTITY, &only), [id]);
-    let sweep = w.physics.sweep(shape, Vec3::new(2.0, 5.0, 0.0), Quat::IDENTITY, down, 10.0, &only).unwrap();
+    assert!(w.physics().raycast_with(Vec3::Y * 5.0, down, 10.0, &only).is_none(), "the gap is empty");
+    assert_eq!(w.physics().overlap(Shape::Sphere { radius: 4.0 }, Vec3::ZERO, Quat::IDENTITY, &only), [id]);
+    let sweep = w.physics().sweep(shape, Vec3::new(2.0, 5.0, 0.0), Quat::IDENTITY, down, 10.0, &only).unwrap();
     assert_eq!(sweep.object, id);
     assert!((sweep.distance - 4.5).abs() < 1e-3, "{sweep:?}");
     let ignored = QueryOptions { ignore: Some(id), ..only.clone() };
-    assert!(w.physics.raycast_with(Vec3::X * -10.0, Vec3::X, 20.0, &ignored).is_none());
+    assert!(w.physics().raycast_with(Vec3::X * -10.0, Vec3::X, 20.0, &ignored).is_none());
 
     w.scene[id].body.as_mut().unwrap().colliders.clear();
     sync(&mut w).unwrap();
-    let hit = w.physics.raycast_with(Vec3::Y * 5.0, down, 10.0, &only).unwrap();
+    let hit = w.physics().raycast_with(Vec3::Y * 5.0, down, 10.0, &only).unwrap();
     assert_eq!(hit.object, id);
     assert!((hit.distance - 4.75).abs() < 1e-3, "the old single shape takes over: {hit:?}");
 }
@@ -69,7 +69,7 @@ fn the_box_follows_a_rotating_mirrored_and_sheared_hierarchy() {
         let m = w.scene.world_matrix(id);
         let (face, normal) = (m.transform_point3(face), m.inverse().transpose().transform_vector3(normal).normalize());
         sync(&mut w).unwrap();
-        let hit = w.physics.raycast(face + normal * 5.0, -normal, 6.0, None).unwrap();
+        let hit = w.physics().raycast(face + normal * 5.0, -normal, 6.0, None).unwrap();
         assert_eq!(hit.object, id);
         assert!(hit.point.distance(face) < 1e-3 && hit.normal.distance(normal) < 1e-3, "{hit:?} != {face} {normal}");
     }
@@ -82,19 +82,19 @@ fn changing_a_compound_sensor_ends_its_single_contact() {
     let probe = add(&mut w, Vec3::ZERO, Body::fixed().with_shape(Shape::Sphere { radius: 0.3 }));
     let opts = QueryOptions { sensors: true, ignore: Some(probe), ..QueryOptions::default() };
     sync(&mut w).unwrap();
-    assert!(w.physics.raycast(Vec3::Y * 3.0, Vec3::NEG_Y, 2.6, Some(probe)).is_none());
-    assert_eq!(w.physics.raycast_with(Vec3::Y * 3.0, Vec3::NEG_Y, 2.6, &opts).unwrap().object, id);
+    assert!(w.physics().raycast(Vec3::Y * 3.0, Vec3::NEG_Y, 2.6, Some(probe)).is_none());
+    assert_eq!(w.physics().raycast_with(Vec3::Y * 3.0, Vec3::NEG_Y, 2.6, &opts).unwrap().object, id);
     let assert_event = |w: &World, started: bool| {
-        assert_eq!(w.physics.events.len(), 1, "{:?}", w.physics.events);
-        let event = w.physics.events[0];
+        assert_eq!(w.physics().events.len(), 1, "{:?}", w.physics().events);
+        let event = w.physics().events[0];
         assert!(event.started == started && event.sensor && [event.a, event.b].contains(&id) && [event.a, event.b].contains(&probe));
     };
     step(&mut w, 1.0 / 60.0).unwrap();
     assert_event(&w, true);
-    w.physics.events.clear();
+    w.physics_mut().events.clear();
     w.scene[id].body.as_mut().unwrap().colliders = vec![cube_at(-2.0), cube_at(2.0)];
     sync(&mut w).unwrap();
-    assert!(w.physics.raycast_with(Vec3::Y * 3.0, Vec3::NEG_Y, 4.0, &opts).is_none());
+    assert!(w.physics().raycast_with(Vec3::Y * 3.0, Vec3::NEG_Y, 4.0, &opts).is_none());
     step(&mut w, 1.0 / 60.0).unwrap();
     assert_event(&w, false);
 }
@@ -148,7 +148,7 @@ fn volume_mass_changes_with_geometry_and_joint_survives_a_shape_edit() {
     w.scene.set_parent(anchor, Some(parent)).unwrap();
     let pos = w.scene.world_position(id);
     let joint = Joint::at(&w, anchor, id, JointKind::Fixed, pos, Vec3::X).unwrap();
-    w.physics.add_joint(joint);
+    w.physics_mut().add_joint(joint);
     for _ in 0..12 {
         step(&mut w, dt).unwrap();
     }
@@ -174,7 +174,7 @@ fn anisotropic_curves_and_collapsed_parts_remain_queryable() {
     );
     w.scene[id].transform.scale = Vec3::new(3.0, 0.5, -1.0);
     sync(&mut w).unwrap();
-    let ray = |w: &World, x| w.physics.raycast(Vec3::new(x, 4.0, 0.0), Vec3::NEG_Y, 5.0, None);
+    let ray = |w: &World, x| w.physics().raycast(Vec3::new(x, 4.0, 0.0), Vec3::NEG_Y, 5.0, None);
     assert!((ray(&w, 0.0).unwrap().point.y - 0.5).abs() < 1e-3);
     assert!(ray(&w, 4.0).is_none(), "the sphere did not inflate to cover the gap");
     w.scene[id].transform.scale.y = 0.0;

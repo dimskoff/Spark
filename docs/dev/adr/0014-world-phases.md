@@ -1,6 +1,7 @@
 # 0014 World update phases
 
-Status: accepted, first slice. Date: 2026-12-08. Roadmap: W3-WORLD (`docs/dev/ROADMAP.md:75`).
+Status: accepted; the first slice (frame phases) and slice 2 (the 3D physics field) are done. Date: 2026-12-08.
+Roadmap: W3-WORLD (`docs/dev/ROADMAP.md:75`).
 
 ## Context
 
@@ -229,10 +230,70 @@ End state: `World` holds private fields and narrow accessors, no public field ba
 sweeps and per-frame drains in the table above are gone or documented where they remain (a per-frame event drain is
 still the right rule for events).
 
-**What stays public in this first slice:** all of it. The public field set of `World` as it stands
+**What stays public in this first slice:** all of it (slice 2 below makes `physics` crate-private and nothing
+else). The public field set of `World` as it stands
 (`world.rs:67-101`) does not change, no accessor is removed, and no Luau name changes. The private fields
 (`nodes`, `prefabs`, `script_failures`, `quit`, `restart`, `resets`,
 `level`) stay private.
+
+## Slice 2: the 3D physics field is private
+
+Plan item 5 below, landed as slice 2 of this wave. `World::physics` went from `pub physics: Physics`
+(`world.rs:76` before this change) to `pub(crate) physics: Physics` (`crates/spark-core/src/world.rs:79`), so
+outside `spark-core` the field does not exist and the only path is the accessor pair: `World::physics()`
+(`world.rs:132`) to read, `World::physics_mut()` (`:137`) to change. The pair carries a doctest
+(`world.rs:126-131`) that sets gravity through `physics_mut()` and reads it back through `physics()`, so removing
+either accessor breaks `cargo test --doc`. `physics2d` (`:80`) is untouched; it is
+plan item 6.
+
+The four settings stay public fields of `Physics` (`crates/spark-core/src/physics.rs:543-563`): `gravity`,
+`enabled`, `events` and `recent`. The event bag gained two owning methods next to the frame drain,
+`Physics::push_event` (`physics.rs:605`) and `Physics::take_events` (`:610`), because the two outside writers
+that used to reach into the list now name the operation: the backend's step
+(`crates/spark-physics/src/lib.rs:585`) and the script host's per-frame drain
+(`crates/spark-script/src/physics.rs:662`).
+
+The migration is mechanical and confined to the receiver. Every read became `world.physics().<call>` and every
+write `world.physics_mut().<call>`: `crates/spark-script` (3 source files and 15 test files) and
+`crates/spark-physics` (1 source file and 3 test files). That diff is 20 files, 104 insertions and 102 deletions,
+and every changed line is the same receiver token - two lines were rewrapped to stay inside the repository's
+`max_width = 140`, and one `&world.physics` initialiser lost its `&`. No assertion, literal, scenario string or
+test name changed. The suites of both crates pass unchanged: spark-physics `physics` (15 passed, the pre-existing
+release-only budget test ignored), `compound` (6), `planar` (6) and its unit tests (3); spark-script `ragdoll`,
+`scenes`, `physics2d` and the ten binding targets that install the backend, its `#[ignore]`d benchmark target
+staying ignored.
+
+Inside `spark-core` the field stays reachable, deliberately: a frame call such as
+`world.audio.update_occlusion(&world.scene, &world.physics)` (`crates/spark-core/src/audio.rs:950`) borrows three
+fields of one `World` at once, while an accessor method takes the whole `World`; expressing it needs a
+split-borrow shape or a temporary tuple, which belongs to the cleanup half of item 5, not to a rename. Those call
+sites move when `physics::step` is handed the ids destroyed since the last frame, which retires the two scene
+scans (`crates/spark-physics/src/lib.rs:230-234`, `:314-322`).
+
+### The compile error this buys
+
+Assigning gravity from outside `spark-core` is now a compile error. This is the expression
+`crates/spark-physics/tests/compound.rs:8` used before this slice and now writes as
+`world.physics_mut().gravity = Vec3::ZERO;`, compiled against the built crate with the repository toolchain
+(`rustc 1.99.1`):
+
+```text
+$ rustc --edition 2021 --extern spark_core=libspark_core-70d7e9d32f033f26.rlib -L dependency=target/debug/deps private_field.rs
+error[E0616]: field `physics` of struct `World` is private
+ --> private_field.rs:4:11
+  |
+4 |     world.physics.gravity = spark_core::Vec3::ZERO;
+  |           ^^^^^^^ private field
+
+error: aborting due to 1 previous error
+```
+
+The same file written with the accessors (`world.physics_mut().gravity = ...` plus a `world.physics().gravity`
+read) compiles, exit 0: the error is the privacy boundary, not a missing API.
+
+What remains of W3-WORLD is untouched by this slice: every other field in "What stays public in the first slice"
+stays public, plan items 1-4 and 6-10 stand as written, and the cleanup half of item 5 (destroyed ids instead of
+the scene scans) is not here.
 
 ## Consequences
 

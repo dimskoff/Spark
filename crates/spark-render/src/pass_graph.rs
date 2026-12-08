@@ -514,7 +514,8 @@ impl Renderer {
     /// Starts a frame's pass recording: reads the timings of the frame before and forgets the executed order.
     pub(crate) fn begin_frame_graph(&mut self) {
         self.last_pass_ms = if self.pass_timing { self.pass_clock.read(&self.device) } else { Vec::new() };
-        self.executed.clear();
+        // The times just read belong to the previous frame's passes: keep their names to pair them by name.
+        self.last_pass_names = std::mem::take(&mut self.executed);
     }
 
     /// Opens a pass's timestamp slot. `&self`: a pass body holds shared borrows of the renderer while it encodes.
@@ -570,7 +571,10 @@ impl Renderer {
         );
         let count = self.executed.len().min(MAX_PASS_TIMINGS);
         for (i, name) in self.executed.iter().take(count).enumerate() {
-            stats.passes[i] = PassTiming { name, gpu_ms: self.last_pass_ms.get(i).copied().unwrap_or(0.0) };
+            // A time is the previous frame's: it counts only when that frame ran the same pass at the same index.
+            let same = self.last_pass_names.get(i) == Some(name);
+            let gpu_ms = if same { self.last_pass_ms.get(i).copied().unwrap_or(0.0) } else { 0.0 };
+            stats.passes[i] = PassTiming { name, gpu_ms };
         }
         stats.pass_count = count as u8;
     }

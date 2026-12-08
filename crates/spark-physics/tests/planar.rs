@@ -44,7 +44,7 @@ fn solvers_step_independently_and_restart_keeps_backends_only() {
     assert!((w.scene[a].body2d.as_ref().unwrap().velocity.y - 3.0 * 9.81 * DT).abs() < 0.01);
     assert!(w.scene[b].transform.position.y < 0.0);
     assert_eq!(w.scene[a].transform.position.z, 9.0);
-    assert!(w.physics.events.is_empty() && w.physics2d.events.is_empty());
+    assert!(w.physics().events.is_empty() && w.physics2d.events.is_empty());
     let plane_y = w.scene[a].transform.position.y;
     let space_y = w.scene[b].transform.position.y;
     w.physics2d.enabled = false;
@@ -57,7 +57,7 @@ fn solvers_step_independently_and_restart_keeps_backends_only() {
     let j = Joint2d::at(&w, anchor, a, JointKind::Fixed, Vec2::ZERO, Vec2::X).unwrap();
     let j = w.physics2d.add_joint(j);
     w.reset();
-    assert!(w.physics.has_backend() && w.physics2d.has_backend());
+    assert!(w.physics().has_backend() && w.physics2d.has_backend());
     assert!(w.physics2d.enabled && w.physics2d.layers_collide("same", "same"));
     assert_eq!(w.physics2d.gravity, vec2(0.0, 9.81));
     assert!(w.physics2d.joint(j).is_none() && w.physics2d.recent.is_empty());
@@ -134,7 +134,7 @@ fn compound_contacts_have_one_start_and_one_end_and_filter_changes_take_effect()
     tick(&mut w, 4);
     assert_eq!(w.physics2d.events.len(), 2);
     assert!(!w.physics2d.events[1].started && w.physics2d.events[1].sensor);
-    assert!(w.physics.events.is_empty());
+    assert!(w.physics().events.is_empty());
 }
 
 #[test]

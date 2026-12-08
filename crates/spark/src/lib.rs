@@ -22,7 +22,9 @@
 
 mod accessibility;
 mod app;
+pub mod bench;
 mod devtools;
+pub mod input_script;
 
 pub use app::{App, HELP, RunArgs, THIRD_PARTY_LICENSES, with_sim_state};
 pub use spark_core::*;

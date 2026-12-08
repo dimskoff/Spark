@@ -1278,6 +1278,76 @@ impl std::ops::IndexMut<ObjectId> for Scene {
         self.get_mut(id).unwrap_or_else(|| panic!("object #{} does not exist (destroyed?)", id.index))
     }
 }
+/// The slot bookkeeping of a Scene that no game API exposes: every slot with its generation (so an old
+/// ObjectId stays invalid after the objects are replaced), the free list, and the ordering tables behind
+/// Scene::scripted and Scene::camera_nodes. See crate::snapshot.
+#[derive(Clone, Debug)]
+pub(crate) struct SceneSlots {
+    /// One entry per slot, in slot order: the generation it holds and its object (None = free).
+    pub(crate) slots: Vec<(u32, Option<Object>)>,
+    /// Free slots in the order the next Scene::add takes them.
+    pub(crate) free: Vec<u32>,
+    pub(crate) scripted: Vec<(u64, ObjectId)>,
+    pub(crate) script_seq: u64,
+    pub(crate) script_epoch: u64,
+    pub(crate) camera_nodes: Vec<ObjectId>,
+    pub(crate) root_seq: u64,
+}
+
+impl Scene {
+    /// The slot bookkeeping a snapshot carries. The objects are cloned; the scene's camera, sun and
+    /// environment are not part of it (the caller restores those).
+    pub(crate) fn take_slots(&self) -> SceneSlots {
+        SceneSlots {
+            slots: self.slots.iter().map(|s| (s.generation, s.object.clone())).collect(),
+            free: self.free.clone(),
+            scripted: self.scripted.clone(),
+            script_seq: self.script_seq,
+            script_epoch: self.script_epoch,
+            camera_nodes: self.camera_nodes.clone(),
+            root_seq: self.root_seq,
+        }
+    }
+
+    /// Installs slot bookkeeping from a snapshot: every object goes back to its original slot and generation, so
+    /// ObjectIds taken before the snapshot resolve again and ones taken after it do not. The caller is responsible
+    /// for a consistent SceneSlots (the snapshot validates its own); the object count follows the slots. The scene's
+    /// camera, sun, ambient, background, fog and sky are left alone.
+    pub(crate) fn put_slots(&mut self, state: SceneSlots) {
+        let count = state.slots.iter().filter(|(_, o)| o.is_some()).count();
+        self.slots = state.slots.into_iter().map(|(generation, object)| Slot { generation, object }).collect();
+        self.free = state.free;
+        self.count = count;
+        self.scripted = state.scripted;
+        self.script_seq = state.script_seq;
+        self.script_epoch = state.script_epoch;
+        self.camera_nodes = state.camera_nodes;
+        self.script_props_changed.clear();
+        self.root_seq = state.root_seq;
+    }
+
+    /// The per-object values Scene::dump_json derives from its world transform pass, indexed by ObjectId::index:
+    /// the world position, the world-space bounds, the effective visibility and in_view (None = the dump's null: no
+    /// bounds, or the object and its parents are not visible). crate::snapshot uses it so that the canonical state
+    /// text agrees with the dump byte for byte, including the interpolation the renderer sees.
+    pub(crate) fn state_rows(&self) -> Vec<(Vec3, Aabb, bool, Option<bool>)> {
+        let (mut mats, mut vis) = (Vec::new(), Vec::new());
+        self.compute_world_transforms(1.0, &mut mats, &mut vis);
+        let view_proj = self.camera.projection(16.0 / 9.0) * self.camera.view();
+        self.slots
+            .iter()
+            .enumerate()
+            .map(|(i, slot)| {
+                let Some(o) = slot.object.as_ref() else {
+                    return (Vec3::ZERO, Aabb::EMPTY, false, None);
+                };
+                let bounds = o.local_bounds.transform(&mats[i]);
+                let in_view = if bounds.is_empty() { None } else { Some(vis[i] && bounds_in_view(&view_proj, &bounds)) };
+                (mats[i].w_axis.truncate(), bounds, vis[i], in_view)
+            })
+            .collect()
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -3,11 +3,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use spark_core::branding::{SPARK_URL, Splash, splash_frame};
-use spark_core::{Game, ImageData, VERSION, World, run_frame, run_frame_fixed};
+use spark_core::{Game, ImageData, Snapshot, SnapshotRing, VERSION, World, run_frame, run_frame_fixed};
 use spark_render::Renderer;
 use spark_window::winit;
 
+use crate::bench::Bench;
 use crate::devtools::Devtools;
+use crate::input_script::{apply_input, parse_input_script};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -22,6 +24,9 @@ Spark Engine flags:
   --screenshot PATH     save the final frame as PNG (use with --frames)
   --dump-scene          print all objects (positions, rotations, bounds) at exit
   --dump-scene-json PATH  write the scene as JSON at exit (`-` = stdout)
+  --snapshot-ring N     keep the last N frames as snapshots (0 = default 8, at most 64) and report what the ring holds
+  --snapshot-out PATH   save the newest snapshot at exit (implies --snapshot-ring 1)
+  --restore PATH        start from a saved snapshot after start(), before the first frame (see `spark state-diff --restore`)
   --screenshot-every N  also save a PNG every N frames (PATH-00042.png next to --screenshot)
   --input FILE          scripted input for headless runs, one event per line:
                         `FRAME key|mouse_button DOWN|UP NAME`, `FRAME mouse X Y`, `FRAME wheel AMOUNT`, `FRAME text STRING`
@@ -59,6 +64,12 @@ pub struct RunArgs {
     pub dump_scene_json: Option<PathBuf>,
     pub screenshot_every: Option<u64>,
     pub input: Option<PathBuf>,
+    /// `--snapshot-ring N`: keep the last N frames of the run as snapshots (`spark_core::SnapshotRing`).
+    pub snapshot_ring: Option<usize>,
+    /// `--snapshot-out PATH`: save the newest snapshot of the ring at exit.
+    pub snapshot_out: Option<PathBuf>,
+    /// `--restore PATH`: start the game from a saved snapshot instead of frame 0.
+    pub restore: Option<PathBuf>,
     /// Headless: time every frame.
     pub bench: bool,
     pub timeout: Option<f32>,
@@ -115,6 +126,12 @@ impl RunArgs {
                     out.screenshot_every = Some(n.max(1));
                 }
                 "--input" => out.input = Some(PathBuf::from(value("--input")?)),
+                "--snapshot-ring" => {
+                    out.snapshot_ring =
+                        Some(value("--snapshot-ring")?.parse().map_err(|_| "--snapshot-ring: expected a whole number".to_string())?);
+                }
+                "--snapshot-out" => out.snapshot_out = Some(PathBuf::from(value("--snapshot-out")?)),
+                "--restore" => out.restore = Some(PathBuf::from(value("--restore")?)),
                 "--timeout" => {
                     let v = value("--timeout")?;
                     if v.eq_ignore_ascii_case("none") {
@@ -203,6 +220,9 @@ const FLAGS: &[&str] = &[
     "--dump-scene-json",
     "--screenshot-every",
     "--input",
+    "--snapshot-ring",
+    "--snapshot-out",
+    "--restore",
     "--timeout",
     "--max-fps",
     "--size",
@@ -795,71 +815,6 @@ fn shutdown<G: Game>(
     if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
-/// One scripted input event (`--input`).
-#[derive(Clone, Debug, PartialEq)]
-enum InputEvent {
-    Key(spark_core::Key, bool),
-    Button(spark_core::MouseButton, bool),
-    Move(f32, f32),
-    Wheel(f32),
-    Text(String),
-}
-
-/// Parses an `--input` script: `FRAME key down space`, `FRAME mouse 100 200`, `#` comments.
-fn parse_input_script(src: &str) -> Result<Vec<(u64, InputEvent)>, String> {
-    let mut out = Vec::new();
-    for (n, line) in src.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let err = |m: &str| format!("--input line {}: {m}: '{line}'", n + 1);
-        let mut parts = line.split_whitespace();
-        let frame: u64 = parts.next().and_then(|f| f.parse().ok()).ok_or_else(|| err("expected a frame number first"))?;
-        let kind = parts.next().ok_or_else(|| err("missing event"))?;
-        let rest: Vec<&str> = parts.collect();
-        let down = |s: Option<&&str>| match s.copied() {
-            Some("down") | Some("press") => Ok(true),
-            Some("up") | Some("release") => Ok(false),
-            _ => Err(err("expected down / up")),
-        };
-        let ev = match kind {
-            "key" => {
-                let name = rest.get(1).ok_or_else(|| err("missing key name"))?;
-                let key = spark_core::Key::from_name(name).ok_or_else(|| err("unknown key"))?;
-                InputEvent::Key(key, down(rest.first())?)
-            }
-            "mouse_button" | "button" => {
-                let name = rest.get(1).ok_or_else(|| err("missing button name"))?;
-                let b = spark_core::MouseButton::from_name(name).ok_or_else(|| err("unknown mouse button"))?;
-                InputEvent::Button(b, down(rest.first())?)
-            }
-            "mouse" | "move" => {
-                let x = rest.first().and_then(|v| v.parse().ok()).ok_or_else(|| err("expected X Y"))?;
-                let y = rest.get(1).and_then(|v| v.parse().ok()).ok_or_else(|| err("expected X Y"))?;
-                InputEvent::Move(x, y)
-            }
-            "wheel" => InputEvent::Wheel(rest.first().and_then(|v| v.parse().ok()).ok_or_else(|| err("expected an amount"))?),
-            "text" => InputEvent::Text(rest.join(" ")),
-            _ => return Err(err("unknown event (key, mouse_button, mouse, wheel, text)")),
-        };
-        out.push((frame, ev));
-    }
-    out.sort_by_key(|e| e.0);
-    Ok(out)
-}
-
-fn apply_input(world: &mut World, ev: &InputEvent) {
-    let i = &mut world.input;
-    match ev {
-        InputEvent::Key(k, d) => i.key_event(*k, *d),
-        InputEvent::Button(b, d) => i.mouse_button_event(*b, *d),
-        InputEvent::Move(x, y) => i.mouse_moved(spark_core::Vec2::new(*x, *y)),
-        InputEvent::Wheel(a) => i.wheel_event(*a),
-        InputEvent::Text(t) => i.text_event(t),
-    }
-}
-
 /// `shot.png` + 42 -> `shot-00042.png`.
 fn numbered(path: &std::path::Path, frame: u64) -> PathBuf {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "frame".into());
@@ -911,55 +866,6 @@ fn draw_debug_overlay(world: &mut World, gpu_name: &str, stats: spark_render::Fr
     }
 
     world.debug.clear_lines();
-}
-
-/// Frame times of a `--bench` run (milliseconds).
-#[derive(Default)]
-struct Bench {
-    update: Vec<f64>,
-    record: Vec<f64>,
-    gpu: Vec<f64>,
-}
-
-impl Bench {
-    fn add(&mut self, update: std::time::Duration, record: std::time::Duration, gpu: std::time::Duration) {
-        for (list, d) in [(&mut self.update, update), (&mut self.record, record), (&mut self.gpu, gpu)] {
-            list.push(d.as_secs_f64() * 1000.0);
-        }
-    }
-
-    /// The first frames (a tenth, at least five) load things and are not counted.
-    fn json(&self, gpu: &spark_render::GpuInfo, stats: spark_render::FrameStats, size: (u32, u32), objects: usize) -> String {
-        let skip = (self.update.len() / 10).max(5).min(self.update.len().saturating_sub(1));
-        let part = |list: &[f64]| {
-            let mut v = list.to_vec();
-            v.sort_by(f64::total_cmp);
-            let at = |q: f64| v.get(((v.len().saturating_sub(1)) as f64 * q).round() as usize).copied().unwrap_or(0.0);
-            format!(r#"{{"p50":{:.3},"p95":{:.3},"max":{:.3}}}"#, at(0.5), at(0.95), at(1.0))
-        };
-        let total: Vec<f64> = (0..self.update.len()).map(|i| self.update[i] + self.record[i] + self.gpu[i]).collect();
-        let name: String = gpu.to_string().chars().filter(|c| !matches!(c, '"' | '\\') && !c.is_control()).collect();
-        format!(
-            r#"{{"frames":{},"width":{},"height":{},"objects":{objects},"draw_calls":{},"instances":{},"occluded":{},"lights_dropped":{},"clusters":{},"triangles":{},"update_ms":{},"record_ms":{},"gpu_ms":{},"frame_ms":{},"all_frame_ms":{},"all_update_ms":{},"total_frames":{},"frames_over_60hz_budget":{},"gpu":"{name}"}}"#,
-            self.update.len() - skip,
-            size.0,
-            size.1,
-            stats.draw_calls,
-            stats.instances,
-            stats.occluded,
-            stats.lights_dropped,
-            stats.clusters,
-            stats.triangles,
-            part(&self.update[skip..]),
-            part(&self.record[skip..]),
-            part(&self.gpu[skip..]),
-            part(&total[skip..]),
-            part(&total),
-            part(&self.update),
-            total.len(),
-            total.iter().filter(|&&ms| ms > 1000.0 / 60.0).count(),
-        )
-    }
 }
 
 /// Ends the process when a `--timeout` run is stuck inside one call (a long `start()`, a frame that never returns),
@@ -1044,6 +950,18 @@ fn run_server<G: Game>(app: App, game: G) -> Result<(), String> {
     result
 }
 
+/// The game's `start()` and then `--restore PATH`: the saved state replaces the world before any frame runs, so
+/// `--frames N` continues from the snapshot's frame. A file that cannot be read or restored ends the run with a coded
+/// error, never a panic.
+fn start_game<G: Game>(game: &mut G, world: &mut World, args: &RunArgs) -> Result<(), String> {
+    game.start(world);
+    let Some(path) = &args.restore else { return Ok(()) };
+    let snapshot = Snapshot::load(path).map_err(|e| format!("--restore {}: {}", path.display(), e.message))?;
+    world.restore(&snapshot).map_err(|e| format!("--restore {}: {}", path.display(), e.message))?;
+    log::info!("restored {} at frame {} ({} objects)", path.display(), snapshot.frame(), snapshot.objects());
+    Ok(())
+}
+
 fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     let _watchdog = Watchdog::start(app.args.timeout);
     let started = Instant::now();
@@ -1060,8 +978,11 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     // counts game logic frames, so the splash never spends the budget (RT-02).
     let limit = app.args.frames.unwrap_or(1);
     let mut splash = (limit > 0 && app.args.splash && !app.args.no_splash).then(Splash::new);
-    if splash.is_none() {
-        game_mut.start(&mut world);
+    let mut reason = EndReason::Frames;
+    if splash.is_none()
+        && let Err(e) = start_game(game_mut, &mut world, &app.args)
+    {
+        reason = EndReason::Error(e);
     }
     let script = match &app.args.input {
         Some(p) => parse_input_script(&std::fs::read_to_string(p).map_err(|e| format!("--input {}: {e}", p.display()))?)?,
@@ -1071,8 +992,12 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     let mut bench = Bench::default();
     let shots_base = app.args.screenshot.clone().unwrap_or_else(|| PathBuf::from("frame.png"));
     let mut last = Instant::now();
-    let mut reason = EndReason::Frames;
-    while world.time.frame < limit {
+    // RND-TIMETRAVEL: `--snapshot-ring N` keeps the last N frames in memory; `--snapshot-out PATH` saves the newest
+    // at exit and, on its own, keeps just the final frame (a ring of 1).
+    let ring_capacity = app.args.snapshot_ring.or(app.args.snapshot_out.is_some().then_some(1));
+    let mut ring = ring_capacity.map(SnapshotRing::new);
+    // A snapshot that could not be restored ends the run before a frame.
+    while world.time.frame < limit && matches!(reason, EndReason::Frames) {
         if let Some(limit) = app.args.timeout
             && started.elapsed().as_secs_f32() > limit
         {
@@ -1086,7 +1011,10 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
                 continue;
             }
             splash = None;
-            game_mut.start(&mut world);
+            if let Err(e) = start_game(game_mut, &mut world, &app.args) {
+                reason = EndReason::Error(e);
+                break;
+            }
             last = Instant::now();
         }
         // Events for the frame about to run (frame numbers start at 1, like time.frame).
@@ -1134,6 +1062,9 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
             reason = EndReason::Error(format!("script error: {e}"));
             break;
         }
+        if let Some(ring) = ring.as_mut() {
+            let _ = ring.capture(&world);
+        }
         if world.quit_requested() {
             reason = EndReason::Quit;
             break;
@@ -1142,7 +1073,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     // The bench report needs the live renderer: build it before the shutdown drops the GPU device.
     let bench_output = app.args.bench.then(|| {
         let r = renderer.as_ref().expect("renderer");
-        let report = bench.json(r.info(), r.last_stats(), (w, h), world.scene.len());
+        let mut report = bench.json(r.info(), r.last_stats(), (w, h), world.scene.len());
         let (gpu_mesh_bytes, gpu_texture_bytes) = r.asset_memory_bytes();
         let resources = serde_json::json!({
             "mesh_bytes": world.assets.mesh_bytes(),
@@ -1153,8 +1084,33 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
                 .map(|(path, bytes)| serde_json::json!({"path": path, "bytes": bytes}))
                 .collect::<Vec<_>>(),
         });
-        format!("{},\"resources\":{resources}}}", report.trim_end_matches('}'))
+        report["resources"] = resources;
+        report.to_string()
     });
+    // What the ring holds goes to the log for a human; `--snapshot-out` writes its newest snapshot before the world
+    // is dropped (a file that cannot be written is a failed run, like any other output).
+    if let Some(ring) = &ring {
+        log::info!("snapshot ring: {}", ring.describe());
+        if let Some(path) = &app.args.snapshot_out {
+            let saved = match ring.latest() {
+                Some(snapshot) => snapshot
+                    .save(path)
+                    .map(|bytes| (snapshot.frame(), snapshot.objects(), bytes))
+                    .map_err(|e| format!("--snapshot-out {}: {}", path.display(), e.message)),
+                None => Err(format!("--snapshot-out {}: no frame ran, so the ring is empty", path.display())),
+            };
+            match saved {
+                Ok((frame, objects, bytes)) => {
+                    log::info!("snapshot saved: {} (frame {frame}, {objects} objects, {bytes} bytes)", path.display())
+                }
+                Err(e) => {
+                    if !matches!(reason, EndReason::Error(_)) {
+                        reason = EndReason::Error(e);
+                    }
+                }
+            }
+        }
+    }
     let frames = world.time.frame;
     let objects = world.scene.len();
     let cleanup = shutdown(game, &mut world, &mut renderer, &app.args, None, &reason, true);
@@ -1167,6 +1123,9 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
 
 fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
     let _watchdog = Watchdog::start(app.args.timeout);
+    if app.args.restore.is_some() || app.args.snapshot_ring.is_some() || app.args.snapshot_out.is_some() {
+        log::warn!("snapshots (--restore, --snapshot-ring, --snapshot-out) are for headless runs; ignored in a window");
+    }
     let splash = app.wants_splash().then(Splash::new);
     let event_loop =
         EventLoop::<accesskit_winit::Event>::with_user_event().build().map_err(|e| format!("cannot start the window system: {e}"))?;
@@ -1892,36 +1851,8 @@ mod input_script_tests {
     }
 
     #[test]
-    fn parses_events() {
-        let ev = parse_input_script(
-            "# test\n10 key down space\n5 mouse 100 200\n12 key up space\n20 mouse_button down left\n21 text hi there\n",
-        )
-        .unwrap();
-        assert_eq!(ev[0], (5, InputEvent::Move(100.0, 200.0)));
-        assert_eq!(ev[1], (10, InputEvent::Key(spark_core::Key::Space, true)));
-        assert_eq!(ev[4], (21, InputEvent::Text("hi there".into())));
-        assert!(parse_input_script("x key down space").is_err());
-        assert!(parse_input_script("1 key down nokey").is_err());
+    fn numbers_screenshot_frames() {
         assert_eq!(numbered(std::path::Path::new("out/shot.png"), 42), PathBuf::from("out/shot-00042.png"));
-    }
-
-    #[test]
-    fn bench_skips_the_first_frames_and_prints_json() {
-        let mut b = Bench::default();
-        for i in 0..20 {
-            let ms = std::time::Duration::from_millis(if i < 5 { 1000 } else { 2 });
-            b.add(ms, ms, ms);
-        }
-        let info = spark_render::GpuInfo { name: "a\"b".into(), backend: "x".into(), device_type: "y".into(), driver: "z".into() };
-        let stats =
-            spark_render::FrameStats { draw_calls: 3, instances: 41, occluded: 7, lights_dropped: 5, clusters: 12, ..Default::default() };
-        let json: serde_json::Value = serde_json::from_str(&b.json(&info, stats, (640, 360), 7)).unwrap();
-        assert_eq!((json["frames"].as_u64(), json["objects"].as_u64()), (Some(15), Some(7)));
-        assert_eq!((json["update_ms"]["max"].as_f64(), json["frame_ms"]["p50"].as_f64()), (Some(2.0), Some(6.0)));
-        // An agent reading the report sees what the frame drew and what occlusion culling removed from it.
-        assert_eq!((json["instances"].as_u64(), json["occluded"].as_u64()), (Some(41), Some(7)), "{json}");
-        // ... and how many lights the frame left out and how many clusters lit something.
-        assert_eq!((json["lights_dropped"].as_u64(), json["clusters"].as_u64()), (Some(5), Some(12)), "{json}");
     }
 
     #[test]

@@ -55,7 +55,7 @@ fn bench_round(props: &str, body: &str) -> Duration {
     std::fs::write(&path, &src).unwrap();
     let mut game = ScriptGame::new(path.clone()).hot_reload(false).timeout(None);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     run_frame(&mut game, &mut world, 1.0 / 60.0); // spawns
     run_frame(&mut game, &mut world, 1.0 / 60.0); // warm up

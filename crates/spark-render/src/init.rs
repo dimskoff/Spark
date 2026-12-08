@@ -600,6 +600,7 @@ impl Renderer {
             pass_clock,
             pass_timing: std::env::var_os("SPARK_PASS_TIMINGS").is_some(),
             last_pass_ms: Vec::new(),
+            last_pass_names: Vec::new(),
             presented: false,
         })
     }

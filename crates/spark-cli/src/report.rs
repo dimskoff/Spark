@@ -43,10 +43,12 @@
 //! never silence.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use engine::bench::{Bench, number, round3};
+use engine::input_script::{apply_input, parse_input_script};
 use engine::script::ScriptGame;
-use engine::{FrameStats, Game, GpuInfo, Renderer, World, run_frame_fixed};
+use engine::{FrameStats, Game, Renderer, World, run_frame_fixed};
 use serde_json::{Value, json};
 
 use crate::manifest::Manifest;
@@ -313,153 +315,6 @@ fn viewport(size: &str) -> Result<(u32, u32), String> {
         (Some(w), Some(h)) => Ok((w, h)),
         _ => Err(format!("--size: expected WIDTHxHEIGHT above 0, e.g. 1280x720, got '{size}'")),
     }
-}
-
-/// One scripted input event (`--input`).
-#[derive(Clone, Debug, PartialEq)]
-enum InputEvent {
-    Key(engine::Key, bool),
-    Button(engine::MouseButton, bool),
-    Move(f32, f32),
-    Wheel(f32),
-    Text(String),
-}
-
-/// Parses an `--input` script: `FRAME key|mouse_button DOWN|UP NAME`, `FRAME mouse X Y`,
-/// `FRAME wheel AMOUNT`, `FRAME text STRING`; `#` starts a comment. The frame is the logic frame the event belongs
-/// to (they count from 1, like `time.frame`), in the format the runner accepts.
-fn parse_input_script(src: &str) -> Result<Vec<(u64, InputEvent)>, String> {
-    let mut out: Vec<(u64, InputEvent)> = Vec::new();
-    for (n, line) in src.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let err = |m: &str| format!("--input line {}: {m}: '{line}'", n + 1);
-        let mut parts = line.split_whitespace();
-        let frame: u64 = parts.next().and_then(|f| f.parse().ok()).ok_or_else(|| err("expected a frame number first"))?;
-        let kind = parts.next().ok_or_else(|| err("missing event"))?.to_ascii_lowercase();
-        let rest: Vec<&str> = parts.collect();
-        let down = |s: Option<&&str>| match s.map(|s| s.to_ascii_lowercase()).as_deref() {
-            Some("down" | "press") => Ok(true),
-            Some("up" | "release") => Ok(false),
-            _ => Err(err("expected down / up")),
-        };
-        let event = match kind.as_str() {
-            "key" => {
-                let name = rest.get(1).ok_or_else(|| err("missing key name"))?;
-                let key = engine::Key::from_name(name).ok_or_else(|| err("unknown key"))?;
-                InputEvent::Key(key, down(rest.first())?)
-            }
-            "mouse_button" | "button" => {
-                let name = rest.get(1).ok_or_else(|| err("missing button name"))?;
-                let button = engine::MouseButton::from_name(name).ok_or_else(|| err("unknown mouse button"))?;
-                InputEvent::Button(button, down(rest.first())?)
-            }
-            "mouse" | "move" => {
-                let x = rest.first().and_then(|v| v.parse().ok()).ok_or_else(|| err("expected X Y"))?;
-                let y = rest.get(1).and_then(|v| v.parse().ok()).ok_or_else(|| err("expected X Y"))?;
-                InputEvent::Move(x, y)
-            }
-            "wheel" => InputEvent::Wheel(rest.first().and_then(|v| v.parse().ok()).ok_or_else(|| err("expected an amount"))?),
-            "text" => InputEvent::Text(rest.join(" ")),
-            _ => return Err(err("unknown event (key, mouse_button, mouse, wheel, text)")),
-        };
-        out.push((frame, event));
-    }
-    out.sort_by_key(|e| e.0);
-    Ok(out)
-}
-
-/// Sends one scripted event to the input of the frame about to run.
-fn apply_input(world: &mut World, event: &InputEvent) {
-    let input = &mut world.input;
-    match event {
-        InputEvent::Key(k, down) => input.key_event(*k, *down),
-        InputEvent::Button(b, down) => input.mouse_button_event(*b, *down),
-        InputEvent::Move(x, y) => input.mouse_moved(engine::Vec2::new(*x, *y)),
-        InputEvent::Wheel(amount) => input.wheel_event(*amount),
-        InputEvent::Text(text) => input.text_event(text),
-    }
-}
-
-/// Frame times of the run (milliseconds), filled the way `spark bench` fills its own.
-#[derive(Default)]
-struct Bench {
-    update: Vec<f64>,
-    record: Vec<f64>,
-    gpu: Vec<f64>,
-}
-
-impl Bench {
-    fn add(&mut self, update: Duration, record: Duration, gpu: Duration) {
-        for (list, d) in [(&mut self.update, update), (&mut self.record, record), (&mut self.gpu, gpu)] {
-            list.push(finite(d.as_secs_f64() * 1000.0));
-        }
-    }
-
-    /// The object `spark bench --json` prints under "bench", with the same numbers and the same accounting: the
-    /// first frames (a tenth, at least five) load things and are not counted in `update_ms` / `record_ms` /
-    /// `gpu_ms` / `frame_ms`, while `all_frame_ms` and `all_update_ms` cover every frame.
-    fn json(&self, gpu: &GpuInfo, stats: FrameStats, size: (u32, u32), objects: usize) -> Value {
-        let skip = (self.update.len() / 10).max(5).min(self.update.len().saturating_sub(1));
-        let mut total: Vec<f64> = Vec::with_capacity(self.update.len());
-        for ((update, record), gpu) in self.update.iter().zip(&self.record).zip(&self.gpu) {
-            total.push(finite(update + record + gpu));
-        }
-        // The GPU name is free text from the driver: the document must stay one line of clean JSON.
-        let name: String = gpu.to_string().chars().filter(|c| !matches!(c, '"' | '\\') && !c.is_control()).collect();
-        json!({
-            "frames": self.update.len() - skip,
-            "width": size.0,
-            "height": size.1,
-            "objects": objects,
-            "draw_calls": stats.draw_calls,
-            "instances": stats.instances,
-            "occluded": stats.occluded,
-            "lights_dropped": stats.lights_dropped,
-            "clusters": stats.clusters,
-            "triangles": stats.triangles,
-            "update_ms": measure(percentiles(&self.update[skip..])),
-            "record_ms": measure(percentiles(&self.record[skip..])),
-            "gpu_ms": measure(percentiles(&self.gpu[skip..])),
-            "frame_ms": measure(percentiles(&total[skip..])),
-            "all_frame_ms": measure(percentiles(&total)),
-            "all_update_ms": measure(percentiles(&self.update)),
-            "total_frames": total.len(),
-            "frames_over_60hz_budget": total.iter().filter(|&&ms| ms > 1000.0 / 60.0).count(),
-            "gpu": name,
-        })
-    }
-}
-
-/// p50 / p95 / max of `values`, exactly as `spark bench` computes them: the values are sorted,
-/// `at(q)` is `v[round((len-1)*q)]`, and every answer has 3 decimals. An empty list is 0 (never a NaN).
-fn percentiles(values: &[f64]) -> (f64, f64, f64) {
-    let mut sorted: Vec<f64> = values.iter().map(|&v| finite(v)).collect();
-    sorted.sort_by(f64::total_cmp);
-    let at = |q: f64| sorted.get(((sorted.len().saturating_sub(1)) as f64 * q).round() as usize).copied().unwrap_or(0.0);
-    (round3(at(0.5)), round3(at(0.95)), round3(at(1.0)))
-}
-
-/// One `{p50, p95, max}` member of the bench object.
-fn measure(q: (f64, f64, f64)) -> Value {
-    json!({ "p50": number(q.0), "p95": number(q.1), "max": number(q.2) })
-}
-
-/// A JSON number that cannot be NaN or infinity (which the format cannot represent).
-fn number(v: f64) -> Value {
-    serde_json::Number::from_f64(finite(v)).map_or(Value::Null, Value::Number)
-}
-
-/// `v` with NaN and the infinities replaced by 0.
-fn finite(v: f64) -> f64 {
-    if v.is_finite() { v } else { 0.0 }
-}
-
-/// `v` to 3 decimals, the precision `spark bench` prints its frame times with.
-fn round3(v: f64) -> f64 {
-    finite((finite(v) * 1000.0).round() / 1000.0)
 }
 
 /// The `resources` member of the bench object: what the run loaded, in RAM and on the GPU.
@@ -743,25 +598,6 @@ mod tests {
     }
 
     /// The frame-time statistics `spark bench` prints, on values whose answer can be checked by hand.
-    #[test]
-    fn report_percentiles_are_the_bench_numbers() {
-        // Empty and single: 0 (never NaN) and the value itself.
-        assert_eq!(percentiles(&[]), (0.0, 0.0, 0.0));
-        assert_eq!(percentiles(&[5.0]), (5.0, 5.0, 5.0));
-        // Unsorted input is sorted first; at(q) = v[round((len-1)*q)].
-        assert_eq!(percentiles(&[10.0, 1.0, 5.0]), (5.0, 10.0, 10.0));
-        let ten: Vec<f64> = (1..=10).map(f64::from).collect();
-        assert_eq!(percentiles(&ten), (6.0, 10.0, 10.0));
-        // 3 decimals, and a NaN or an infinity never reaches the document.
-        assert_eq!(percentiles(&[0.1234567]), (0.123, 0.123, 0.123));
-        assert_eq!(percentiles(&[f64::NAN, 2.0, 4.0]), (2.0, 4.0, 4.0));
-        assert_eq!(percentiles(&[f64::INFINITY, 1.0]), (1.0, 1.0, 1.0));
-        let (p50, p95, max) = percentiles(&[0.1, 0.2, 0.30000000000000004]);
-        assert!([p50, p95, max].iter().all(|v| v.is_finite()), "{p50} {p95} {max}");
-    }
-
-    /// The scene member of the report is the `spark inspect` document plus the render counters `with_render_stats`
-    /// appends in `app.rs`, and nothing else: the two documents must stay the same shape.
     #[test]
     fn the_scene_render_member_is_the_one_inspect_adds() {
         let stats = FrameStats { draw_calls: 3, instances: 41, occluded: 7, lights_dropped: 2, clusters: 9, ..Default::default() };

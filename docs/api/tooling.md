@@ -6,7 +6,36 @@ Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
+## Snapshots: save a frame, restore it (spark state-diff --restore)
+
+```
+spark path/to/game --headless --frames 120 --snapshot-ring 4 --snapshot-out frame-120.snap
+spark state-diff --restore frame-120.snap --game path/to/game [--expect sha256:...] [--json]
+spark state-diff --restore frame-120.snap [--json]
+```
+
+A snapshot is the simulation state of one frame: every object (name, node id, transform, bounds, tags, mesh and
+material handles, body, light, particles, animator), the camera and lighting of the scene, the physics settings and
+the clock. It is not the world's assets, the sound mixer, the GPU or the Luau VM: restoring rewinds the state a game
+reads through `spark inspect`, not the variables a script holds. `--snapshot-ring N` keeps the state of the last N
+frames (default 8) and evicts the oldest first; `--snapshot-out PATH` writes the newest one at exit, which is "the
+state at the last frame of this run". One snapshot of the 5000-instance reference scene is about 1.0 MiB and takes
+about 6 ms to restore. A snapshot from another engine version or a corrupt file is refused with `SPK-1404` /
+`SPK-1405`, never a crash.
+
+`spark state-diff --restore FILE` puts the snapshot back into a fresh headless run of the game (`--game DIR`, the
+current folder by default) and prints that run's canonical state hash - the same `state_hash` a `spark replay` file
+records. The run starts the game, restores before the first frame and prints (`--frames 0`), so the objects keep the
+assets that run loaded; the snapshot holds the simulation state and never the assets, which is why a restore always
+runs a game. `--expect HASH` turns it into a check: exit `0` when the restored hash matches, `1` when it differs, `2`
+for a bad file or flag.
+
+```json
+{"command":"state-diff","ok":true,"snapshot":{"path":"frame-120.snap","frame":120,"objects":5002,"bytes":1071596,"engine_version":"1.0.0"},"state_hash":"sha256:...","game":"path/to/game","exit_code":0}
+```
+
 ## The scene as a map (spark map)
+
 
 ```
 spark map path/to/game [--frames N] [--json]

@@ -189,7 +189,7 @@ fn registry_matches_the_running_engine() {
 
     let mut game = ScriptGame::new(main.clone()).hot_reload(false);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..5 {
         if world.quit_requested() || game.error().is_some() {

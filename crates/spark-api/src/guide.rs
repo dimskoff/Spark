@@ -378,6 +378,10 @@ pub const PAGES: &[Page] = &[
         title: "Diagnosis and scenario tests",
         summary: "Diagnosis codes, the scene map and headless scenario tests.",
         sections: &[
+            section(
+                "Snapshots: save a frame, restore it (spark state-diff --restore)",
+                "Save the simulation state of one frame, restore it and print the canonical state hash - the time-travel check.",
+            ),
             section("The scene as a map (spark map)", "The whole scene as one JSON, grouped by role, for an agent to plan against."),
             section("Diagnosis (spark diagnose)", "Stable `SPK-` codes that explain why an object is invisible, still or lost."),
             section("Scenario tests (spark test)", "Headless `tests/*.luau` scenarios that drive input and assert outcomes."),

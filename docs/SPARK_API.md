@@ -219,6 +219,12 @@ Keys, `input.text()` and `input.repeated(key)`, mouse, gamepad, `time` and frame
 
 [Read 2D drawing and pictures](api/drawing.md#pictures-and-inspection).
 
+## Snapshots: save a frame, restore it (spark state-diff --restore)
+
+Save the simulation state of one frame, restore it and print the canonical state hash - the time-travel check.
+
+[Read Diagnosis and scenario tests](api/tooling.md#snapshots-save-a-frame-restore-it-spark-state-diff-restore).
+
 ## The scene as a map (spark map)
 
 The whole scene as one JSON, grouped by role, for an agent to plan against.

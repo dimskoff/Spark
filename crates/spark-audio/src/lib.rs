@@ -20,8 +20,8 @@ mod device;
 mod hrtf;
 
 pub use device::{
-    CpalHost, DeviceHost, DeviceProbe, MAX_BACKOFF_MS, MAX_RECOVERY_ATTEMPTS, NoDevice, RECOVERY_BACKOFF_MS, SilentBackend, SilentControl,
-    SilentDevice, SilentSettings,
+    CpalHost, DeviceHost, DeviceProbe, GAVE_UP_PROBE_MS, MAX_BACKOFF_MS, MAX_RECOVERY_ATTEMPTS, NoDevice, RECOVERY_BACKOFF_MS,
+    SilentBackend, SilentControl, SilentDevice, SilentSettings,
 };
 
 use std::collections::HashMap;
@@ -270,7 +270,7 @@ impl<H: DeviceHost> KiraBackend<H> {
 
     /// One reopen attempt, when the episode has attempts left and the backoff is over.
     fn reopen(&mut self) {
-        if self.lost_at.is_none() || !device::attempts_left(self.attempts) {
+        if self.lost_at.is_none() {
             return;
         }
         if let Some(at) = self.retry_at
@@ -297,7 +297,11 @@ impl<H: DeviceHost> KiraBackend<H> {
                         no_device.detail
                     );
                 } else {
-                    self.retry_at = None;
+                    // The fast attempts are spent: report it once, then keep a slow probe going.
+                    self.retry_at = Some(Instant::now() + Duration::from_millis(device::GAVE_UP_PROBE_MS));
+                    if self.event == DeviceEvent::GaveUp {
+                        return;
+                    }
                     self.status = DeviceStatus::Unavailable;
                     self.event = DeviceEvent::GaveUp;
                     let gave_up = DeviceEvent::GaveUp.code();
@@ -739,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn a_device_that_never_comes_back_gives_up_without_panicking() {
+    fn a_device_that_stays_away_gives_up_then_is_found_by_the_slow_probe() {
         let (mut backend, control) = silent("test-speaker");
         backend.apply(Vec::new());
         control.lose();
@@ -755,12 +759,24 @@ mod tests {
         assert_eq!(report.recoveries, 0);
         assert!(!backend.is_device_ready());
 
-        // A backend that gave up makes no more attempts, even if a device appears.
-        control.restore("test-speaker");
-        let opens = control.opens();
+        // Given up is not dead: the slow probe is scheduled, makes no attempt before it is due, and still
+        // gives up quietly while nothing is there.
+        let probe = backend.retry_at.expect("a given-up backend keeps a slow probe");
+        assert!(probe > Instant::now() + Duration::from_millis(GAVE_UP_PROBE_MS / 2), "the probe is slow, not a busy retry");
         backend.retry_at = None;
         backend.apply(Vec::new());
-        assert_eq!(control.opens(), opens, "a given-up episode is over: no new attempt");
         assert_eq!(backend.report().expect("a silent backend reports").event, DeviceEvent::GaveUp);
+
+        // A device plugged back in later is picked up by the next probe.
+        control.restore("test-speaker");
+        let opens = control.opens();
+        backend.apply(Vec::new());
+        assert_eq!(control.opens(), opens, "no attempt before the probe is due");
+        backend.retry_at = None;
+        backend.apply(Vec::new());
+        assert_eq!(control.opens(), opens + 1, "the due probe opens the returning device");
+        let report = backend.report().expect("a silent backend reports");
+        assert_eq!((report.status, report.event), (DeviceStatus::Recovered, DeviceEvent::Reopened));
+        assert!(backend.is_device_ready());
     }
 }

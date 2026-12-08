@@ -204,7 +204,7 @@ pub(crate) fn place_body(w: &mut spark_core::World, id: ObjectId, body: Option<B
             return Err(rt(format!("{what}: remove the 2D body before adding a 3D body")));
         }
         spark_core::physics::check_new_layer(w, &b.layer).map_err(|e| rt(format!("{what}: {e}")))?;
-        w.physics.claim_layers(&[&b.layer]);
+        w.physics_mut().claim_layers(&[&b.layer]);
     }
     w.scene[id].body = body;
     Ok(())
@@ -277,18 +277,18 @@ struct PhysicsRef;
 
 impl UserData for PhysicsRef {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        f.add_field_method_get("gravity", |lua, _| with(lua, |w| Ok(vv(w.physics.gravity))));
+        f.add_field_method_get("gravity", |lua, _| with(lua, |w| Ok(vv(w.physics().gravity))));
         f.add_field_method_set("gravity", |lua, _, v: Value| {
             let g = to_vec3(&v, "physics.gravity")?;
             with(lua, |w| {
-                w.physics.gravity = g;
+                w.physics_mut().gravity = g;
                 Ok(())
             })
         });
-        f.add_field_method_get("enabled", |lua, _| with(lua, |w| Ok(w.physics.enabled)));
+        f.add_field_method_get("enabled", |lua, _| with(lua, |w| Ok(w.physics().enabled)));
         f.add_field_method_set("enabled", |lua, _, v: bool| {
             with(lua, |w| {
-                w.physics.enabled = v;
+                w.physics_mut().enabled = v;
                 Ok(())
             })
         });
@@ -298,11 +298,11 @@ impl UserData for PhysicsRef {
         m.add_function("layers_collide", |lua, (a, b, on): (String, String, Option<bool>)| {
             with(lua, |w| {
                 if let Some(on) = on {
-                    w.physics.check_new_layers(&[&a, &b]).map_err(|e| rt(format!("physics.layers_collide: {e}")))?;
-                    w.physics.claim_layers(&[&a, &b]);
-                    w.physics.set_layers_collide(&a, &b, on);
+                    w.physics().check_new_layers(&[&a, &b]).map_err(|e| rt(format!("physics.layers_collide: {e}")))?;
+                    w.physics_mut().claim_layers(&[&a, &b]);
+                    w.physics_mut().set_layers_collide(&a, &b, on);
                 }
-                Ok(w.physics.layers_collide(&a, &b))
+                Ok(w.physics().layers_collide(&a, &b))
             })
         });
         m.add_function("raycast_all", |lua, (origin, dir, max, opts): (Value, Value, ONum, Option<Table>)| {
@@ -313,7 +313,7 @@ impl UserData for PhysicsRef {
                 let o = to_point(w, &origin, "raycast_all origin")?;
                 let d = to_vec3(&dir, "raycast_all direction")?;
                 spark_core::physics::sync(w).map_err(|e| rt(format!("physics: {e}")))?;
-                Ok(w.physics.raycast_all(o, d, max, &opts))
+                Ok(w.physics().raycast_all(o, d, max, &opts))
             })?;
             hits.into_iter().map(|h| hit_table(lua, h)).collect::<LuaResult<Vec<_>>>()
         });
@@ -325,7 +325,7 @@ impl UserData for PhysicsRef {
                 check_layers(w, &opts, "overlap")?;
                 let at = to_point(w, &at, "overlap position")?;
                 spark_core::physics::sync(w).map_err(|e| rt(format!("physics: {e}")))?;
-                Ok(w.physics.overlap(shape, at, rotation, &opts).into_iter().map(Obj).collect::<Vec<_>>())
+                Ok(w.physics().overlap(shape, at, rotation, &opts).into_iter().map(Obj).collect::<Vec<_>>())
             })
         });
         m.add_function("sweep", |lua, (shape, from, dir, max, opts): (Value, Value, Value, ONum, Option<Table>)| {
@@ -338,7 +338,7 @@ impl UserData for PhysicsRef {
                 let from = to_point(w, &from, "sweep position")?;
                 let dir = to_vec3(&dir, "sweep direction")?;
                 spark_core::physics::sync(w).map_err(|e| rt(format!("physics: {e}")))?;
-                Ok(w.physics.sweep(shape, from, rotation, dir, max, &opts))
+                Ok(w.physics().sweep(shape, from, rotation, dir, max, &opts))
             })?;
             hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))
         });
@@ -561,7 +561,7 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
         }
         j.motor = drive;
         j.collide = collide;
-        Ok(LuaJoint(w.physics.add_joint(j)))
+        Ok(LuaJoint(w.physics_mut().add_joint(j)))
     })
 }
 
@@ -571,15 +571,15 @@ pub(crate) struct LuaJoint(u64);
 
 impl UserData for LuaJoint {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        f.add_field_method_get("alive", |lua, this| with(lua, |w| Ok(w.physics.joint(this.0).is_some())));
+        f.add_field_method_get("alive", |lua, this| with(lua, |w| Ok(w.physics().joint(this.0).is_some())));
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("remove", |lua, this, ()| with(lua, |w| Ok(w.physics.remove_joint(this.0))));
+        m.add_method("remove", |lua, this, ()| with(lua, |w| Ok(w.physics_mut().remove_joint(this.0))));
         m.add_method("set_motor", |lua, this, (speed, force): (Option<Num>, ONum)| {
             let force = force.0.map(|f| non_negative(f, "set_motor: force")).transpose()?;
             with(lua, |w| {
-                let j = w.physics.joint_mut(this.0).ok_or_else(|| rt("set_motor: the joint is gone"))?;
+                let j = w.physics_mut().joint_mut(this.0).ok_or_else(|| rt("set_motor: the joint is gone"))?;
                 if !matches!(j.kind, JointKind::Hinge { .. } | JointKind::Slider { .. }) {
                     return Err(rt("set_motor: only a hinge or a slider has a motor"));
                 }
@@ -614,7 +614,7 @@ fn raycast(lua: &Lua, (origin, dir, max, opts): (Value, Value, ONum, Option<Tabl
         let o = to_point(w, &origin, "raycast origin")?;
         let d = to_vec3(&dir, "raycast direction")?;
         spark_core::physics::sync(w).map_err(|e| rt(format!("physics: {e}")))?;
-        Ok(w.physics.raycast_with(o, d, max, &opts))
+        Ok(w.physics().raycast_with(o, d, max, &opts))
     })?;
     hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))
 }
@@ -659,7 +659,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 /// `obj:on("collision", fn(other, info))`, `"collision_end"`, and global `on("collision", fn(a, b, info))`.
 pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
     let (spatial, planar) = with(lua, |w| {
-        let a = if w.physics.has_backend() { std::mem::take(&mut w.physics.events) } else { Vec::new() };
+        let a = if w.physics().has_backend() { w.physics_mut().take_events() } else { Vec::new() };
         let b = if w.physics2d.has_backend() { std::mem::take(&mut w.physics2d.events) } else { Vec::new() };
         Ok((a, b))
     })?;

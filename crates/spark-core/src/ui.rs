@@ -180,6 +180,20 @@ impl std::error::Error for StyleError {}
 fn valid_style_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && !name.chars().any(char::is_control)
 }
+/// A widget kind as the `&'static str` the engine records (see [WidgetInfo]), for putting the widgets of a
+/// restored frame back (crate::snapshot). The engine's widget calls pass these six literals; anything else is
+/// `None`, and a snapshot cannot bring such a widget back.
+pub(crate) fn widget_kind(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "button" => "button",
+        "slider" => "slider",
+        "checkbox" => "checkbox",
+        "text_field" => "text_field",
+        "text_area" => "text_area",
+        "scroll" => "scroll",
+        _ => return None,
+    })
+}
 
 /// Named styles and their `extends` chains.
 ///
@@ -644,6 +658,12 @@ impl Ui {
     /// The named widgets of the last finished frame, in draw order.
     pub fn last_widgets(&self) -> &[WidgetInfo] {
         &self.widgets_prev
+    }
+    /// Installs the widgets a restored frame had recorded (see crate::snapshot): what that frame itself drew
+    /// (`drawn`) and what last_widgets reports about the frame before the snapshot (`last`).
+    pub(crate) fn restore_widgets(&mut self, drawn: Vec<WidgetInfo>, last: Vec<WidgetInfo>) {
+        self.widgets = drawn;
+        self.widgets_prev = last;
     }
 
     /// True when the cursor is over UI drawn this frame or the previous one: lets the game ignore

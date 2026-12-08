@@ -27,6 +27,7 @@ use spark_project::Project;
 use crate::app::AppAction;
 use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
 use crate::i18n::{self, Lang, t, tf};
+use crate::preview;
 use crate::process::{self, JobKind, Level, editor_line};
 use crate::scene::document::{DiskChange, NewNode, SceneDocument, is_scene_file};
 use crate::scene::hierarchy::HierarchyPanel;
@@ -143,6 +144,12 @@ pub enum Tab {
     Inspector,
     /// The scene document in 3D: select and transform nodes.
     SceneView,
+    /// The selected node's material on a sphere or a quad, lit by the scene's own sky and sun.
+    MaterialPreview,
+    /// The selected node's model clips (or its saved animator), scrubbed on a timeline.
+    AnimationPreview,
+    /// The selected node's emitter, simulated off the game loop.
+    ParticlePreview,
 }
 
 enum Dialog {
@@ -223,6 +230,10 @@ pub struct Workspace {
     hierarchy: HierarchyPanel,
     inspector: InspectorPanel,
     scene_view: SceneView,
+    /// The material, animation and particle previews: each one reads the open document and draws without a game.
+    material_preview: preview::material::MaterialPreview,
+    animation_preview: preview::anim::AnimationPreview,
+    particle_preview: preview::particles::ParticlePreview,
     /// Nodes whose object script failed in the running game (marked in the hierarchy).
     failed_nodes: std::collections::HashSet<engine::NodeId>,
     /// A scene panel had the focus last: Ctrl+S / Ctrl+Z / Delete belong to the scene, not to a code tab.
@@ -242,7 +253,11 @@ fn default_layout() -> DockState<Tab> {
     let tree = dock.main_surface_mut();
     let [center, left] = tree.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
     let [_hierarchy, _explorer] = tree.split_below(left, 0.5, vec![Tab::Explorer]);
-    let [center, _right] = tree.split_right(center, 0.76, vec![Tab::Inspector, Tab::Debug, Tab::Profiler, Tab::Scene]);
+    let [center, _right] = tree.split_right(
+        center,
+        0.76,
+        vec![Tab::Inspector, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview, Tab::Debug, Tab::Profiler, Tab::Scene],
+    );
     let [_center, _bottom] = tree.split_below(center, 0.72, vec![Tab::Console, Tab::Problems]);
     dock
 }
@@ -304,6 +319,9 @@ impl Workspace {
             hierarchy: HierarchyPanel::default(),
             inspector: InspectorPanel::default(),
             scene_view: SceneView::new(),
+            material_preview: preview::material::MaterialPreview::default(),
+            animation_preview: preview::anim::AnimationPreview::default(),
+            particle_preview: preview::particles::ParticlePreview::default(),
             failed_nodes: std::collections::HashSet::new(),
             scene_focus: false,
             live_behind: false,
@@ -470,6 +488,9 @@ impl Workspace {
         self.viewport.set_gpu(gpu);
         self.scene_view.set_gpu(gpu);
         self.assets.set_gpu(gpu);
+        self.material_preview.set_gpu(gpu);
+        self.animation_preview.set_gpu(gpu);
+        self.particle_preview.set_gpu(gpu);
         // The Profiler panel is the only reason the in-editor game pays for frame timing (a disabled profile reads no
         // clock). Do this before the panels draw: the game may advance in this very frame.
         self.sync_profiler();
@@ -850,6 +871,9 @@ impl Workspace {
                     (Tab::SceneView, t("tab.scene_view")),
                     (Tab::Hierarchy, t("tab.hierarchy")),
                     (Tab::Inspector, t("tab.inspector")),
+                    (Tab::MaterialPreview, t("tab.material_preview")),
+                    (Tab::AnimationPreview, t("tab.animation_preview")),
+                    (Tab::ParticlePreview, t("tab.particle_preview")),
                     (Tab::Explorer, t("tab.explorer")),
                     (Tab::Console, t("tab.console")),
                     (Tab::Problems, t("tab.problems")),
@@ -1039,6 +1063,9 @@ impl Workspace {
             hierarchy: &mut self.hierarchy,
             inspector: &mut self.inspector,
             scene_view: &mut self.scene_view,
+            material_preview: &mut self.material_preview,
+            animation_preview: &mut self.animation_preview,
+            particle_preview: &mut self.particle_preview,
             failed_nodes: &self.failed_nodes,
             scene_events: Vec::new(),
             clicked_scene: None,
@@ -1793,8 +1820,24 @@ impl Workspace {
                     let near = self.dock.find_tab(&Tab::Console).or_else(|| self.dock.find_tab(&Tab::Problems));
                     self.push_near(near, tab);
                 }
-                Tab::Debug | Tab::Profiler | Tab::Scene | Tab::Inspector => {
-                    let near = [Tab::Inspector, Tab::Debug, Tab::Profiler, Tab::Scene].iter().find_map(|t| self.dock.find_tab(t));
+                Tab::Debug
+                | Tab::Profiler
+                | Tab::Scene
+                | Tab::Inspector
+                | Tab::MaterialPreview
+                | Tab::AnimationPreview
+                | Tab::ParticlePreview => {
+                    let near = [
+                        Tab::Inspector,
+                        Tab::MaterialPreview,
+                        Tab::AnimationPreview,
+                        Tab::ParticlePreview,
+                        Tab::Debug,
+                        Tab::Profiler,
+                        Tab::Scene,
+                    ]
+                    .iter()
+                    .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
                 Tab::Hierarchy => {
@@ -1905,6 +1948,9 @@ struct Viewer<'a> {
     hierarchy: &'a mut HierarchyPanel,
     inspector: &'a mut InspectorPanel,
     scene_view: &'a mut SceneView,
+    material_preview: &'a mut preview::material::MaterialPreview,
+    animation_preview: &'a mut preview::anim::AnimationPreview,
+    particle_preview: &'a mut preview::particles::ParticlePreview,
     failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
     scene_events: Vec<SceneEvent>,
     /// A panel was clicked this frame: `Some(true)` = a scene panel, `Some(false)` = any other.
@@ -2026,6 +2072,9 @@ impl TabViewer for Viewer<'_> {
             Tab::Viewport => format!("{} {}", icon::VIEWPORT, t("tab.viewport")).into(),
             Tab::Hierarchy => format!("{} {}", icon::SCENE, t("tab.hierarchy")).into(),
             Tab::Inspector => format!("{} {}", icon::INFO, t("tab.inspector")).into(),
+            Tab::MaterialPreview => format!("{} {}", icon::SHADER, t("tab.material_preview")).into(),
+            Tab::AnimationPreview => format!("{} {}", icon::MODEL, t("tab.animation_preview")).into(),
+            Tab::ParticlePreview => format!("{} {}", icon::DOT, t("tab.particle_preview")).into(),
             Tab::SceneView => match self.scene.as_ref() {
                 Some(d) if d.is_dirty() => format!("{} {} {}", icon::SCENE, d.file_name(), icon::DOT).into(),
                 Some(d) => format!("{} {}", icon::SCENE, d.file_name()).into(),
@@ -2085,6 +2134,9 @@ impl TabViewer for Viewer<'_> {
                 Some(doc) => self.scene_view.ui(ui, doc, &mut self.scene_events),
                 None => no_scene(ui, self.root, self.actions),
             },
+            Tab::MaterialPreview => self.material_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::AnimationPreview => self.animation_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::ParticlePreview => self.particle_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
         }
     }
 
@@ -2725,6 +2777,9 @@ mod tests {
             Tab::Hierarchy,
             Tab::Inspector,
             Tab::SceneView,
+            Tab::MaterialPreview,
+            Tab::AnimationPreview,
+            Tab::ParticlePreview,
         ] {
             assert!(dock.find_tab(&tab).is_some(), "{tab:?}");
         }
@@ -2748,6 +2803,21 @@ mod tests {
 
         ws.handle(Action::ResetProfile, &mut settings, &mut toasts);
         assert!(ws.profiler.report().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The material, animation and particle previews are docked next to the inspector and open on demand.
+    #[test]
+    fn the_preview_panels_are_in_the_layout() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("preview-tabs");
+        for tab in [Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview] {
+            assert!(ws.dock.find_tab(&tab).is_some(), "{tab:?} is docked");
+            assert!(!tab_visible(&ws.dock, &tab), "{tab:?} sits behind the inspector by default");
+        }
+
+        ws.handle(Action::ShowTab(Tab::AnimationPreview), &mut settings, &mut toasts);
+        assert!(tab_visible(&ws.dock, &Tab::AnimationPreview), "the panel opens where it is docked");
+        assert!(!tab_visible(&ws.dock, &Tab::MaterialPreview), "the inspector and the other previews stay behind");
         let _ = std::fs::remove_dir_all(&root);
     }
 

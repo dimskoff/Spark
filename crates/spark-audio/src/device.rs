@@ -14,8 +14,13 @@ use kira::{AudioManager, AudioManagerSettings};
 
 use spark_core::audio::MAX_GAP_MS;
 
-/// Reopen attempts one loss episode gets before the backend gives up and stays unavailable.
+/// Fast reopen attempts one loss episode gets before the backend reports it gave up. After that it is
+/// `unavailable` but still probes once every [GAVE_UP_PROBE_MS], so a device that returns later (a headset
+/// plugged back in after a minute) is picked up instead of leaving the game silent for the rest of the session.
 pub const MAX_RECOVERY_ATTEMPTS: u32 = 20;
+
+/// Wait between two probes once the fast attempts are spent, in milliseconds.
+pub const GAVE_UP_PROBE_MS: u64 = 5_000;
 
 /// Wait before the next reopen attempt after a failed one, in milliseconds.
 ///

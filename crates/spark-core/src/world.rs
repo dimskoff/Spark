@@ -73,7 +73,10 @@ pub struct World {
     pub profile: crate::profile::FrameProfile,
     /// Resolution, texture sampling, custom shaders and post passes.
     pub render: RenderSettings,
-    pub physics: Physics,
+    /// 3D physics: gravity, the pause switch, this frame's collision events, joints and the backend.
+    /// Crate-private since ADR 0014 slice 2: outside `spark-core` the only path is [`World::physics`] and
+    /// [`World::physics_mut`].
+    pub(crate) physics: Physics,
     pub physics2d: Physics2d,
     pub audio: Audio,
     /// Immediate-mode 2D drawing, cleared every frame.
@@ -115,6 +118,24 @@ pub struct World {
 impl World {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The 3D physics state: gravity, `enabled`, this frame's collision events, joints and the backend.
+    /// Read-only; change it through [`World::physics_mut`]. Crate-private field since ADR 0014 slice 2.
+    ///
+    /// ```
+    /// # use spark_core::{Vec3, World};
+    /// let mut world = World::new();
+    /// world.physics_mut().gravity = Vec3::ZERO;
+    /// assert_eq!(world.physics().gravity, Vec3::ZERO);
+    /// ```
+    pub fn physics(&self) -> &Physics {
+        &self.physics
+    }
+
+    /// The 3D physics state, to change it: gravity, `enabled`, collision layers and the backend.
+    pub fn physics_mut(&mut self) -> &mut Physics {
+        &mut self.physics
     }
 
     /// Adds an object with a mesh and material. Returns its handle.

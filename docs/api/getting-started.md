@@ -28,7 +28,9 @@ spark --version
 Flags: `--headless`, `--frames N`, `--screenshot PATH`, `--dump-scene`, `--size WxH`, `--fixed-dt S`,
 `--no-vsync`, `--max-fps N`, `--mute`, `--seed N`, `--splash` / `--no-splash`, `--fullscreen`, `--windowed`, `--help`.
 Headless testing: `--dump-scene-json PATH|-` (scene as JSON), `--screenshot-every N` (`shot-00060.png`, ...),
-`--timeout S` (fail when the run takes longer), `--input FILE` (scripted input, one event per line):
+`--timeout S` (fail when the run takes longer), `--snapshot-ring N` (keep the state of the last N frames),
+`--snapshot-out PATH` (save the newest of them), `--restore PATH` (start from a saved snapshot), `--input FILE`
+(scripted input, one event per line):
 
 ```
 # frame  event
@@ -147,6 +149,8 @@ The CLI tools carry their own codes, so a command-line failure can be branched o
 | `SPK-1401` | `spark logs` | the folder has no `main.luau`, so there is no log to read (run the game or `spark check` first) |
 | `SPK-1402` | `spark state-diff` | an input file is missing, is not JSON, or is not an `inspect --json` report |
 | `SPK-1403` | `spark map` | the folder does not exist or has no `main.luau`; `spark new NAME` creates a game |
+| `SPK-1404` | `spark state-diff --restore` | the snapshot was taken by another engine version; re-take it with this build |
+| `SPK-1405` | `spark state-diff --restore` | the snapshot file is unreadable, truncated or not a snapshot |
 
 ### Device errors
 

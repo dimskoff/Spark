@@ -26,7 +26,9 @@ spark --version
 Flags: `--headless`, `--frames N`, `--screenshot PATH`, `--dump-scene`, `--size WxH`, `--fixed-dt S`,
 `--no-vsync`, `--max-fps N`, `--mute`, `--seed N`, `--splash` / `--no-splash`, `--fullscreen`, `--windowed`, `--help`.
 Headless testing: `--dump-scene-json PATH|-` (scene as JSON), `--screenshot-every N` (`shot-00060.png`, ...),
-`--timeout S` (fail when the run takes longer), `--input FILE` (scripted input, one event per line):
+`--timeout S` (fail when the run takes longer), `--snapshot-ring N` (keep the state of the last N frames),
+`--snapshot-out PATH` (save the newest of them), `--restore PATH` (start from a saved snapshot), `--input FILE`
+(scripted input, one event per line):
 
 ```
 # frame  event
@@ -145,6 +147,8 @@ The CLI tools carry their own codes, so a command-line failure can be branched o
 | `SPK-1401` | `spark logs` | the folder has no `main.luau`, so there is no log to read (run the game or `spark check` first) |
 | `SPK-1402` | `spark state-diff` | an input file is missing, is not JSON, or is not an `inspect --json` report |
 | `SPK-1403` | `spark map` | the folder does not exist or has no `main.luau`; `spark new NAME` creates a game |
+| `SPK-1404` | `spark state-diff --restore` | the snapshot was taken by another engine version; re-take it with this build |
+| `SPK-1405` | `spark state-diff --restore` | the snapshot file is unreadable, truncated or not a snapshot |
 
 ### Device errors
 
@@ -1481,7 +1485,36 @@ is absent unless asked for. `--frames 0 --screenshot` is a usage error: before a
 In the MCP server, `spark_inspect` with `screenshot: true` returns the scene and the PNG of one run, and a tool that
 runs a long headless job (check, screenshot, inspect) no longer delays the answers to other requests.
 
+## Snapshots: save a frame, restore it (spark state-diff --restore)
+
+```
+spark path/to/game --headless --frames 120 --snapshot-ring 4 --snapshot-out frame-120.snap
+spark state-diff --restore frame-120.snap --game path/to/game [--expect sha256:...] [--json]
+spark state-diff --restore frame-120.snap [--json]
+```
+
+A snapshot is the simulation state of one frame: every object (name, node id, transform, bounds, tags, mesh and
+material handles, body, light, particles, animator), the camera and lighting of the scene, the physics settings and
+the clock. It is not the world's assets, the sound mixer, the GPU or the Luau VM: restoring rewinds the state a game
+reads through `spark inspect`, not the variables a script holds. `--snapshot-ring N` keeps the state of the last N
+frames (default 8) and evicts the oldest first; `--snapshot-out PATH` writes the newest one at exit, which is "the
+state at the last frame of this run". One snapshot of the 5000-instance reference scene is about 1.0 MiB and takes
+about 6 ms to restore. A snapshot from another engine version or a corrupt file is refused with `SPK-1404` /
+`SPK-1405`, never a crash.
+
+`spark state-diff --restore FILE` puts the snapshot back into a fresh headless run of the game (`--game DIR`, the
+current folder by default) and prints that run's canonical state hash - the same `state_hash` a `spark replay` file
+records. The run starts the game, restores before the first frame and prints (`--frames 0`), so the objects keep the
+assets that run loaded; the snapshot holds the simulation state and never the assets, which is why a restore always
+runs a game. `--expect HASH` turns it into a check: exit `0` when the restored hash matches, `1` when it differs, `2`
+for a bad file or flag.
+
+```json
+{"command":"state-diff","ok":true,"snapshot":{"path":"frame-120.snap","frame":120,"objects":5002,"bytes":1071596,"engine_version":"1.0.0"},"state_hash":"sha256:...","game":"path/to/game","exit_code":0}
+```
+
 ## The scene as a map (spark map)
+
 
 ```
 spark map path/to/game [--frames N] [--json]

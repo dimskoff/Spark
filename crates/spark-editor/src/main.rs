@@ -29,6 +29,7 @@ mod logcap;
 mod os;
 mod process;
 
+mod preview;
 mod scene;
 mod settings;
 mod syntax;

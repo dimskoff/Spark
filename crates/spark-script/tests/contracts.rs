@@ -33,7 +33,7 @@ impl Harness {
         std::fs::write(dir.join("main.luau"), script).unwrap();
         let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false);
         let mut world = World::new();
-        world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+        world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
         game.start(&mut world);
         Self { dir, game, world }
     }

@@ -178,6 +178,9 @@ pub struct Renderer {
     /// Per-pass GPU timings are recorded (the debug flag, see [`Renderer::set_pass_timings`]).
     pub(crate) pass_timing: bool,
     /// GPU milliseconds of each pass of the previous submitted frame, aligned with `executed`.
+    /// The executed pass names of the frame `last_pass_ms` was measured on, so a time is never shown under another
+    /// pass's name when the pass list changes between frames.
+    pub(crate) last_pass_names: Vec<&'static str>,
     pub(crate) last_pass_ms: Vec<f32>,
     /// The last `render*` call presented a frame (see [`Renderer::presented`]).
     pub(crate) presented: bool,

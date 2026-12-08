@@ -14,7 +14,7 @@ fn run(files: &[(&str, &str)], frames: usize) -> Option<String> {
     }
     let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..frames {
         if game.error().is_some() {

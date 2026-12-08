@@ -100,7 +100,7 @@ fn run_with(name: &str, files: &[(&str, &str)], script: &str) -> (Game_, World, 
     std::fs::write(dir.join("main.luau"), script).unwrap();
     let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..30 {
         if world.quit_requested() || game.error().is_some() {

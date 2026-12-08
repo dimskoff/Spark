@@ -702,7 +702,13 @@ pub fn bench(mut args: Vec<String>) -> i32 {
         Ok(c) => c,
         Err(e) => return fail("bench", json, EXIT_USAGE, &e),
     };
-    let report: Option<Value> = c.stdout.lines().rev().find(|l| l.starts_with("{\"frames\"")).and_then(|l| serde_json::from_str(l).ok());
+    let report: Option<Value> = c
+        .stdout
+        .lines()
+        .rev()
+        .filter(|l| l.starts_with('{'))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v.get("frames_over_60hz_budget").is_some());
     let (0, Some(r)) = (c.code, report) else {
         return fail(
             "bench",

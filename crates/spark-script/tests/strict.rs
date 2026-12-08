@@ -14,7 +14,7 @@ fn run(source: &str) -> Option<String> {
     std::fs::write(&path, source).unwrap();
     let mut game = ScriptGame::new(path).hot_reload(false).timeout(Some(std::time::Duration::from_millis(300)));
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..4 {
         if game.error().is_some() {

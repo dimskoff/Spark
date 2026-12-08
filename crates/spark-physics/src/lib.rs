@@ -4,7 +4,7 @@
 //! simulates, and writes transforms / velocities back. Moving an object by hand teleports its body.
 //!
 //! ```ignore
-//! world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+//! world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
 //! ```
 #![forbid(unsafe_code)]
 
@@ -39,7 +39,7 @@ const DEFAULT_SOLVER_ITERATIONS: usize = 4;
 
 /// Installs both independent solvers in a fresh game world.
 pub fn install(world: &mut World) {
-    world.physics.set_backend(Box::new(RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(RapierBackend::new()));
     world.physics2d.set_backend(Box::new(RapierBackend2d::new()));
 }
 
@@ -201,7 +201,7 @@ impl RapierBackend {
     /// Bit of every layer and the layers it collides with. Recomputed every step: 32 entries.
     fn layer_filters(&mut self, world: &World) -> Result<Vec<u32>, String> {
         let mut filters = vec![u32::MAX; MAX_LAYERS];
-        for (a, b) in world.physics.ignored_layers() {
+        for (a, b) in world.physics().ignored_layers() {
             let (a, b) = (self.layer_bit(a)?, self.layer_bit(b)?);
             filters[a.trailing_zeros() as usize] &= !b;
             filters[b.trailing_zeros() as usize] &= !a;
@@ -228,15 +228,15 @@ impl RapierBackend {
     /// Adds, rebuilds and removes rapier joints so that they match the world's.
     fn sync_joints(&mut self, world: &mut World) {
         let gone: Vec<u64> =
-            world.physics.joints().filter(|(_, j)| !world.scene.contains(j.a) || !world.scene.contains(j.b)).map(|(id, _)| id).collect();
+            world.physics().joints().filter(|(_, j)| !world.scene.contains(j.a) || !world.scene.contains(j.b)).map(|(id, _)| id).collect();
         for id in gone {
-            world.physics.remove_joint(id);
+            world.physics_mut().remove_joint(id);
         }
         let stale: Vec<u64> = self
             .joints
             .iter()
             .filter(|(id, (_, made, a, b))| {
-                let same = world.physics.joint(**id).is_some_and(|j| j == made);
+                let same = world.physics().joint(**id).is_some_and(|j| j == made);
                 let body = |o: ObjectId| self.entries.get(&o).map(|e| e.body);
                 !same || body(made.a) != Some(*a) || body(made.b) != Some(*b)
             })
@@ -247,7 +247,7 @@ impl RapierBackend {
                 self.world.remove_impulse_joint(handle);
             }
         }
-        for (id, j) in world.physics.joints() {
+        for (id, j) in world.physics().joints() {
             if self.joints.contains_key(&id) {
                 continue;
             }
@@ -545,7 +545,7 @@ impl RapierBackend {
 
 impl PhysicsBackend for RapierBackend {
     fn step(&mut self, world: &mut World, dt: f32) {
-        self.world.gravity = rv(world.physics.gravity);
+        self.world.gravity = rv(world.physics().gravity);
         self.world.integration_parameters.dt = dt;
         // Rapier 0.36 runs one step as 'num_solver_iterations' substeps and solves the joints and the contacts
         // in each of them. A jointed assembly that lands then leaves the ground with about 0.6x its impact speed,
@@ -553,7 +553,7 @@ impl PhysicsBackend for RapierBackend {
         // default four, 4.3 m with three, 3.2 m with two). One substep makes the landing inelastic and the chain
         // settles; a world without joints keeps the default, so piles and stacks are solved as before.
         self.world.integration_parameters.num_solver_iterations =
-            if world.physics.joints().next().is_some() { 1 } else { DEFAULT_SOLVER_ITERATIONS };
+            if world.physics().joints().next().is_some() { 1 } else { DEFAULT_SOLVER_ITERATIONS };
         // (Relative speeds of impacts are the ones before the solver resolves them: `Entry::before`.)
         if let Err(e) = self.sync_bodies(world, true) {
             self.error = Some(e);
@@ -582,7 +582,7 @@ impl PhysicsBackend for RapierBackend {
                 _ if started => self.speed_between(h1, h2),
                 _ => 0.0,
             };
-            world.physics.events.push(Collision { a, b, started, sensor: event.sensor(), speed });
+            world.physics_mut().push_event(Collision { a, b, started, sensor: event.sensor(), speed });
         }
     }
 

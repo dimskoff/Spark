@@ -18,6 +18,7 @@
 //! | `SPK-13xx` | packages | `spark check` and `spark test` (package health and `spark.lock`) |
 //! | `SPK-14xx` | CLI tools | `spark logs` (`1401`), `spark state-diff` (`1402`) and `spark map` (`1403`) |
 //! | `SPK-15xx` | render device | `spark_render::init` (the GPU is refused at startup) and `spark_render::resources` (a frame over the instance binding) |
+//! | `SPK-1404`/`1405` | snapshot | `spark state-diff --restore` (a snapshot from another build, an unreadable file) |
 //! | `SPK-16xx` | assets | `spark assets --validate` and the `spark build` refusal (cache and guid health, registry kind) |
 //! | `SPK-<AREA>-<NAME>` | diagnose | `spark diagnose` findings (mnemonic, not numbered) |
 //!
@@ -50,6 +51,8 @@ pub enum Surface {
     StateDiff,
     /// Asset validation (`SPK-16xx`): `spark assets --validate` and the packer's refusal.
     Assets,
+    /// Snapshots and `state-diff --restore` (`SPK-14xx`).
+    Snapshot,
     /// `spark map` (`SPK-14xx`).
     Map,
     /// GPU bring-up and per-frame render limits (`SPK-15xx`).
@@ -70,6 +73,7 @@ impl Surface {
             Surface::Map => "map",
             Surface::Render => "render",
             Surface::Assets => "assets",
+            Surface::Snapshot => "snapshot",
         }
     }
 }
@@ -213,6 +217,16 @@ define_codes! {
         "Not a game folder (map)",
         "`spark map` was given a folder that does not exist, or one without `main.luau`.",
         "Pass the folder that contains `main.luau`, or create the game with `spark new NAME`.";
+
+    SnapshotFromAnotherBuild => "SPK-1404", Snapshot,
+        "Snapshot was taken by another engine version",
+        "The snapshot file records an engine version other than this build's, so restoring it could reinterpret serialized state that changed meaning.",
+        "Re-take the snapshot with this build, or restore it with the build that wrote it.";
+
+    SnapshotCorrupt => "SPK-1405", Snapshot,
+        "Snapshot file is unreadable",
+        "The file is not a Spark snapshot, was truncated, or fails its magic/version check, so there is no state to restore.",
+        "Point `state-diff --restore` at a snapshot this build wrote; `--snapshot-out` writes a fresh one.";
 
     DeviceRefused => "SPK-1501", Render,
         "GPU cannot run Spark",
