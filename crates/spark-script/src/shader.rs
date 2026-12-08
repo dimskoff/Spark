@@ -414,6 +414,14 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("dither", |lua, _| with(lua, |w| Ok(w.render.postfx.dither)));
+        f.add_field_method_set("dither", |lua, _, v: Value| {
+            let on = to_bool(&v, "graphics.dither")?;
+            with(lua, |w| {
+                w.render.postfx.dither = on;
+                Ok(())
+            })
+        });
         f.add_field_method_get("fxaa", |lua, _| with(lua, |w| Ok(w.render.postfx.fxaa)));
         f.add_field_method_set("fxaa", |lua, _, v: Value| {
             let on = to_bool(&v, "graphics.fxaa")?;

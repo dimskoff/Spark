@@ -784,7 +784,7 @@ fn record(args: &mut Vec<String>, json: bool) -> i32 {
     let fail = |code: i32, message: &str| -> i32 {
         if json {
             print_json(
-                &json!({ "command": "replay", "verb": "record", "ok": false, "exit_code": code, "code": crate::util::error_code(&message), "error": message }),
+                &json!({ "command": "replay", "verb": "record", "ok": false, "exit_code": code, "code": crate::util::error_code(message), "error": message }),
             );
         } else {
             eprintln!("spark replay record: {message}");

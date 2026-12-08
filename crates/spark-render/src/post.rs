@@ -110,7 +110,8 @@ pub(crate) struct Stage {
     /// When set, `texture1` of this stage is this image (the composite of a multi-stage effect).
     pub(crate) aux_view: Option<TexRef>,
     pub(crate) output: TexRef,
-    /// `pass_info.input_size.zw` = aux\[0..2\], `pass_info.output_size.zw` = aux\[2..4\].
+    /// `pass_info.input_size.zw` = aux\[0..2\], `pass_info.output_size.z` = aux\[2\]; `output_size.w` is 1 on the final
+    /// stage (aux\[3\] is reserved for that flag).
     pub(crate) aux: [f32; 4],
 }
 
@@ -372,6 +373,7 @@ impl Renderer {
         // an effect a debug toggle names (`set_pass_enabled`, keyed by its `fx:` prefix) leaves the chain here and
         // never reaches the pass graph.
         let mut passes = world.render.postfx.passes();
+        let dither = world.render.postfx.dither;
         let taa = ShaderRef::Fx(PostFxKind::Taa);
         for (kind, _) in passes.iter() {
             let prefix = fx_prefix(*kind);
@@ -478,7 +480,14 @@ impl Renderer {
                 };
                 let info = PassUniform {
                     input_size: [in_size.0 as f32, in_size.1 as f32, st.aux[0], st.aux[1]],
-                    output_size: [st.size.0 as f32, st.size.1 as f32, st.aux[2], st.aux[3]],
+                    // w = 1 marks the stage that first writes the window / screenshot: the template dithers only there.
+                    // A stage that reads the output back (an inserted copy) must not dither the image a second time.
+                    output_size: [
+                        st.size.0 as f32,
+                        st.size.1 as f32,
+                        st.aux[2],
+                        if dither && st.output == TexRef::Output && st.input != TexRef::Output { 1.0 } else { st.aux[3] },
+                    ],
                 };
                 self.queue.write_buffer(&self.pass_buffers[i], 0, bytemuck::bytes_of(&info));
                 let input = self.post_image(st.input, &scene_view);
@@ -821,6 +830,7 @@ mod tests {
             dof: Some(spark_core::render::DepthOfField::default()),
             color_grading: Some(spark_core::render::ColorGrading::default()),
             fxaa: true,
+            dither: true,
             taa: true,
             chromatic_aberration: Some(spark_core::render::ChromaticAberration::default()),
             film_grain: Some(spark_core::render::FilmGrain::default()),

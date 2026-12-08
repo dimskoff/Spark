@@ -5303,6 +5303,13 @@
         },
         {
           "Field": {
+            "name": "dither",
+            "ty": "boolean",
+            "doc": "dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)"
+          }
+        },
+        {
+          "Field": {
             "name": "taa",
             "ty": "boolean",
             "doc": "temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)"

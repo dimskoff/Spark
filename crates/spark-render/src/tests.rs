@@ -250,6 +250,7 @@ fn builtin_effects_render() {
         dof: Some(DepthOfField::default()),
         color_grading: Some(ColorGrading::default()),
         fxaa: true,
+        dither: true,
         taa: true,
         chromatic_aberration: Some(ChromaticAberration::default()),
         film_grain: Some(FilmGrain::default()),
@@ -1051,6 +1052,7 @@ fn all_postfx() -> spark_core::render::PostProcessing {
         dof: Some(DepthOfField::default()),
         color_grading: Some(ColorGrading::default()),
         fxaa: true,
+        dither: true,
         taa: true,
         chromatic_aberration: Some(ChromaticAberration::default()),
         film_grain: Some(FilmGrain::default()),
@@ -1136,6 +1138,9 @@ fn inserting_a_copy_pass_changes_the_executed_order() {
     r.set_pass_timings(true);
     let mut world = test_world();
     world.render.postfx.tonemap = Tonemap::Aces;
+    // Exactness of a copy is what this checks: the final dither would turn half-float rounding in the extra pool image
+    // into whole 8-bit steps on a few pixels, so it is off here (it has its own test below).
+    world.render.postfx.dither = false;
     let plain = r.screenshot(&world).expect("screenshot");
     let declared_before = r.graph.names();
 
@@ -1152,4 +1157,28 @@ fn inserting_a_copy_pass_changes_the_executed_order() {
     // A copy pass copies: the frame is the same picture, to the last channel.
     let error = mean_channel_error(&plain, &copied);
     assert!(error <= 1.0 / 255.0, "the inserted copy changed the picture: mean absolute channel error {error:.6}");
+}
+
+/// The final dither breaks a smooth gradient into noise one 8-bit step wide, and only when it is on.
+#[test]
+fn the_final_image_is_dithered_unless_turned_off() {
+    use spark_core::render::Tonemap;
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = test_world();
+    world.render.postfx.tonemap = Tonemap::Aces;
+    world.render.postfx.dither = false;
+    let exact = r.screenshot(&world).expect("screenshot");
+    world.render.postfx.dither = true;
+    let dithered = r.screenshot(&world).expect("screenshot");
+    let mut changed = 0;
+    for y in 0..64 {
+        for x in 0..64 {
+            let (a, b) = (exact.pixel(x, y), dithered.pixel(x, y));
+            let step = (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).abs()).max().unwrap_or(0);
+            assert!(step <= 1, "dither moves a channel by at most one step, got {step} at {x},{y}");
+            changed += usize::from(step > 0);
+        }
+    }
+    assert!(changed > 0, "the dither changed nothing");
 }

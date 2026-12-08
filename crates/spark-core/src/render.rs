@@ -334,7 +334,7 @@ impl Default for ChromaticAberration {
 /// All built-in post-processing effects. Effects run in this order:
 /// TAA → SSAO → Motion blur → DoF → Bloom → Color grading → Tonemap → FXAA →
 /// Chromatic aberration → Film grain → Vignette.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PostProcessing {
     pub tonemap: Tonemap,
     pub bloom: Option<Bloom>,
@@ -343,6 +343,9 @@ pub struct PostProcessing {
     pub dof: Option<DepthOfField>,
     pub color_grading: Option<ColorGrading>,
     pub fxaa: bool,
+    /// Dither the final 8-bit image by one display step so smooth gradients do not band. On by default; a pixel-art
+    /// game that wants exact palette colours turns it off.
+    pub dither: bool,
     /// Temporal antialiasing: jitters the scene by a sub-pixel offset each frame and blends it with a
     /// reprojected, neighbourhood-clamped history (velocity from the depth buffer). Steadier edges and
     /// thin lines over several frames; a camera cut starts over.
@@ -350,6 +353,26 @@ pub struct PostProcessing {
     pub chromatic_aberration: Option<ChromaticAberration>,
     pub film_grain: Option<FilmGrain>,
     pub vignette: Option<Vignette>,
+}
+
+impl Default for PostProcessing {
+    /// Every effect off, dithering on.
+    fn default() -> Self {
+        Self {
+            tonemap: Tonemap::default(),
+            bloom: None,
+            ssao: None,
+            motion_blur: None,
+            dof: None,
+            color_grading: None,
+            fxaa: false,
+            dither: true,
+            taa: false,
+            chromatic_aberration: None,
+            film_grain: None,
+            vignette: None,
+        }
+    }
 }
 
 /// Parameter values of one built-in effect: `struct Params` field name -> numbers.
@@ -465,6 +488,7 @@ mod postfx_tests {
             dof: Some(DepthOfField::default()),
             color_grading: Some(ColorGrading::default()),
             fxaa: true,
+            dither: true,
             taa: true,
             chromatic_aberration: Some(ChromaticAberration::default()),
             film_grain: Some(FilmGrain::default()),

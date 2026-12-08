@@ -918,6 +918,7 @@ graphics.bloom = nil                               -- off again
 | `color_grading` | `exposure` 1, `contrast` 1, `saturation` 1, `temperature` 0 (-1 warm .. 1 cool), `tint` 0 (-1 green .. 1 magenta), `lift` vec3(0) / `gamma` vec3(1) / `gain` vec3(1) (per channel, vec3 or `{r, g, b}`) |
 | `taa` | `true` / `false` - temporal antialiasing: mixes the last frames, calms thin lines and shader noise; with or without `msaa` |
 | `fxaa` | `true` / `false` - smooths edges MSAA misses (shader / alpha edges) |
+| `dither` | `true` (default) / `false` - one 8-bit step of noise on the final image so gradients do not band; turn off for exact pixel-art colours |
 | `chromatic_aberration` | `amount` 2 (pixels at the screen edge), `radial` true (false = horizontal split) |
 | `film_grain` | `strength` 0.05, `size` 2 (pixels) |
 | `vignette` | `strength` 0.5, `inner` 0.3, `outer` 0.85 (0 = center, 1 = screen edge), `color` black |

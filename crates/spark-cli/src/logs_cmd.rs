@@ -167,7 +167,7 @@ pub fn collect(dir: &Path, keep: usize) -> (Report, Vec<String>) {
 
 fn fail(json: bool, code: i32, msg: &str) -> i32 {
     if json {
-        print_json(&json!({ "files": [], "lines": [], "exit_code": code, "code": crate::util::error_code(&msg), "error": msg }));
+        print_json(&json!({ "files": [], "lines": [], "exit_code": code, "code": crate::util::error_code(msg), "error": msg }));
     } else {
         eprintln!("spark logs: {msg}");
     }
@@ -176,7 +176,7 @@ fn fail(json: bool, code: i32, msg: &str) -> i32 {
 
 fn usage(json: bool, msg: &str) -> i32 {
     if json {
-        print_json(&json!({ "files": [], "lines": [], "exit_code": EXIT_USAGE, "code": crate::util::error_code(&msg), "error": msg }));
+        print_json(&json!({ "files": [], "lines": [], "exit_code": EXIT_USAGE, "code": crate::util::error_code(msg), "error": msg }));
     } else {
         eprintln!("spark logs: {msg}\n{USAGE}");
     }

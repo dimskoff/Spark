@@ -1043,6 +1043,8 @@ declare graphics: {
     -- built-in post effects: nil / false = off, true = defaults, table = settings
     tonemap: "off" | "aces" | "reinhard" | "hejl",
     fxaa: boolean,
+    -- dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)
+    dither: boolean,
     -- temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
     taa: boolean,
     bloom: BloomSettings?,

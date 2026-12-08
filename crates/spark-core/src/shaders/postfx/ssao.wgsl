@@ -20,7 +20,7 @@ struct Params {
 
 // View-space position of the surface at uv (camera at origin, looking down -Z).
 fn view_pos_at(uv: vec2<f32>) -> vec3<f32> {
-    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0 - scene_depth(uv), 1.0);
+    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, raw_depth(uv), 1.0);
     let w = frame.inv_view_proj * ndc;
     return (frame.view * vec4<f32>(w.xyz / w.w, 1.0)).xyz;
 }
@@ -65,6 +65,10 @@ fn ssao_ao(p: PostInput) -> @location(0) vec4<f32> {
     let t = t0 * cos(angle) + b0 * sin(angle);
     let b = cross(n, t);
 
+    // Depth precision falls with distance: a fixed bias in meters lets a far flat floor occlude itself in stripes.
+    // Grow the bias with the view depth (0.5 % of it) so the reconstructed surface never shadows its own samples.
+    let bias = params.bias + abs(pos.z) * 0.005;
+
     let count = clamp(params.samples, 1u, 64u);
     var occlusion = 0.0;
     for (var i = 0u; i < count; i = i + 1u) {
@@ -86,31 +90,32 @@ fn ssao_ao(p: PostInput) -> @location(0) vec4<f32> {
         // Ignore occluders far outside the radius (e.g. a wall far in front of the pixel).
         let dist = abs(pos.z - scene_z);
         let range = 1.0 - smoothstep(0.0, radius, dist);
-        occlusion = occlusion + select(0.0, 1.0, scene_z >= sample_pos.z + params.bias) * range;
+        occlusion = occlusion + select(0.0, 1.0, scene_z >= sample_pos.z + bias) * range;
     }
     let ao_linear = clamp(1.0 - occlusion / f32(count) * params.strength, 0.0, 1.0);
     let ao = ao_linear * ao_linear;
     return vec4<f32>(ao, ao, ao, 1.0);
 }
 
-// Apply: input is the half-res AO image, texture1 is the full-res image so far. The four nearest
-// half-res samples are weighted by how close their linear depth is to the full-res pixel's depth,
-// so an AO value from the object behind does not bleed onto the foreground edge.
+// Apply: input is the half-res AO image, texture1 is the full-res image so far. A 4x4 neighbourhood of half-res AO
+// samples is averaged (this is the blur that turns the per-pixel kernel rotation into smooth occlusion), each weighted
+// by how close its depth is to the full-res pixel's *relative* to that depth: on a far floor neighbouring rows are
+// metres apart yet the same surface, and an absolute weight there picked one noisy row and drew stripes.
 fn post(p: PostInput) -> vec4<f32> {
     let src = textureSampleLevel(texture1, linear_sampler, p.uv, 0.0);
     let dims = vec2<f32>(textureDimensions(input_texture));
-    let center_depth = linear_depth(p.uv);
+    let center_depth = max(linear_depth(p.uv), 0.0001);
     let base = floor(p.uv * dims - vec2<f32>(0.5));
     var ao = 0.0;
     var wsum = 0.0;
-    for (var y = 0; y < 2; y = y + 1) {
-        for (var x = 0; x < 2; x = x + 1) {
+    for (var y = -1; y < 3; y = y + 1) {
+        for (var x = -1; x < 3; x = x + 1) {
             let texel = base + vec2<f32>(f32(x), f32(y));
             let uv = (texel + vec2<f32>(0.5)) / dims;
             let a = textureSampleLevel(input_texture, nearest_sampler, uv, 0.0).r;
             let d = linear_depth(uv);
-            // 1 / (1 + metres) is smooth, steep enough to reject a surface 0.1 m behind.
-            let w = 1.0 / (1.0 + abs(d - center_depth) * 8.0);
+            // A sample 3 % nearer or farther than the pixel weighs half: another surface, not this one.
+            let w = 1.0 / (1.0 + abs(d - center_depth) / center_depth * 33.0);
             ao = ao + a * w;
             wsum = wsum + w;
         }

@@ -172,6 +172,7 @@ graphics.shader: Shader?
 graphics.post: any
 graphics.tonemap: "off" | "aces" | "reinhard" | "hejl"
 graphics.fxaa: boolean
+graphics.dither: boolean
 graphics.taa: boolean
 graphics.bloom: BloomSettings?
 graphics.ssao: SsaoSettings?
@@ -185,6 +186,7 @@ graphics.vignette: VignetteSettings?
 
 - `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
+- `dither`: dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)
 - `taa`: temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
 
 ### `sun` (function)

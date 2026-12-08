@@ -82,7 +82,7 @@ fn surface_color(uv: vec2<f32>) -> vec4<f32> {
     return object.color * textureSample(base_texture, base_sampler, uv);
 }
 
-// How much sun reaches a point: 1 = lit, 0 = in shadow (3x3 PCF, fades out at the shadow distance).
+// How much sun reaches a point: 1 = lit, 0 = in shadow (contact-hardening PCSS, fades out at the shadow distance).
 fn sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     if (frame.shadow.x < 0.5) {
         return 1.0;
@@ -103,16 +103,64 @@ fn sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0 || c.z >= 1.0) {
         return 1.0;
     }
-    var sum = 0.0;
-    for (var y = -1; y <= 1; y = y + 1) {
-        for (var x = -1; x <= 1; x = x + 1) {
-            let o = vec2<f32>(f32(x), f32(y)) * frame.shadow.y;
-            sum = sum + textureSampleCompareLevel(spark_shadow_map, spark_shadow_sampler, uv + o, layer, c.z - 0.0003);
+    let fade = smoothstep(frame.shadow.w * 0.8, frame.shadow.w, distance(world_pos, frame.camera_pos.xyz));
+    return mix(sun_shadow_pcss(uv, c.z, layer, world_pos), 1.0, fade);
+}
+
+// 16-point Poisson disk on the unit circle, for the blocker search and the filter.
+const SPARK_POISSON = array<vec2<f32>, 16>(
+    vec2<f32>(-0.94201624, -0.39906216), vec2<f32>(0.94558609, -0.76890725),
+    vec2<f32>(-0.09418410, -0.92938870), vec2<f32>(0.34495938, 0.29387760),
+    vec2<f32>(-0.91588581, 0.45771432), vec2<f32>(-0.81544232, -0.87912464),
+    vec2<f32>(-0.38277543, 0.27676845), vec2<f32>(0.97484398, 0.75648379),
+    vec2<f32>(0.44323325, -0.97511554), vec2<f32>(0.53742981, -0.47373420),
+    vec2<f32>(-0.26496911, -0.41893023), vec2<f32>(0.79197514, 0.19090188),
+    vec2<f32>(-0.24188840, 0.99706507), vec2<f32>(-0.81409955, 0.91437590),
+    vec2<f32>(0.19984126, 0.78641367), vec2<f32>(0.14383161, -0.14100790),
+);
+
+// Per-point rotation of the disk, so 16 taps read as smooth noise (TAA resolves it) instead of 16 copies.
+fn spark_disk_rotation(world_pos: vec3<f32>) -> mat2x2<f32> {
+    let a = fract(sin(dot(world_pos, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453) * 6.2831853;
+    let cs = cos(a);
+    let sn = sin(a);
+    return mat2x2<f32>(vec2<f32>(cs, sn), vec2<f32>(-sn, cs));
+}
+
+// Contact-hardening sun shadow (PCSS): the penumbra grows with the distance between the receiver and the average
+// blocker in front of it, so a shadow is sharp where an object touches the ground and soft far from it.
+fn sun_shadow_pcss(uv: vec2<f32>, depth: f32, layer: u32, world_pos: vec3<f32>) -> f32 {
+    let texel = frame.shadow.y;
+    let size = vec2<f32>(textureDimensions(spark_shadow_map).xy);
+    let rot = spark_disk_rotation(world_pos);
+    let bias = 0.0003;
+    var blockers = 0.0;
+    var blocker_depth = 0.0;
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        let s = clamp(uv + rot * SPARK_POISSON[i] * (SPARK_PCSS_SEARCH * texel), vec2<f32>(0.0), vec2<f32>(1.0));
+        let px = clamp(vec2<i32>(s * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+        let d = textureLoad(spark_shadow_map, px, i32(layer), 0);
+        if (d < depth - bias) {
+            blockers = blockers + 1.0;
+            blocker_depth = blocker_depth + d;
         }
     }
-    let fade = smoothstep(frame.shadow.w * 0.8, frame.shadow.w, distance(world_pos, frame.camera_pos.xyz));
-    return mix(sum / 9.0, 1.0, fade);
+    if (blockers < 0.5) {
+        return 1.0;
+    }
+    let gap = depth - blocker_depth / blockers;
+    let radius = clamp(gap * SPARK_PCSS_SCALE, 1.0, SPARK_PCSS_SEARCH) * texel;
+    var sum = 0.0;
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        let o = rot * SPARK_POISSON[i] * radius;
+        sum = sum + textureSampleCompareLevel(spark_shadow_map, spark_shadow_sampler, uv + o, layer, depth - bias);
+    }
+    return sum / 16.0;
 }
+
+// Largest sun penumbra, in shadow-map texels, and how fast it grows with the receiver-to-blocker depth gap.
+const SPARK_PCSS_SEARCH: f32 = 8.0;
+const SPARK_PCSS_SCALE: f32 = 600.0;
 
 // How much of light `i` (an index into `lights`) reaches a point: 1 = lit, 0 = in shadow.
 // Lights without a shadow map (light.shadows = false, or beyond graphics.light_shadows) always return 1.
@@ -319,7 +367,10 @@ fn pbr_ambient(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, rough
     let r = reflect(-v, n);
     if (frame.sky.z > 0.0 && frame.ibl.x > 0.0) {
         let ab = ibl_brdf(n_dot_v, roughness);
-        let specular = f0 * ab.x + vec3<f32>(ab.y);
+        // Multiple scattering (Fdez-Aguera 2019): single-scatter GGX loses up to a third of the energy of a rough
+        // metal; adding it back keeps rough gold gold instead of grey.
+        let energy = vec3<f32>(1.0) + f0 * (1.0 / max(ab.x + ab.y, 1e-3) - 1.0);
+        let specular = (f0 * ab.x + vec3<f32>(ab.y)) * energy;
         let diffuse = ibl_diffuse(n) * (vec3<f32>(1.0) - specular) * (1.0 - metallic) * base;
         return (diffuse + ibl_specular(r, roughness) * specular) * frame.sky.z;
     }

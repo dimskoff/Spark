@@ -26,7 +26,7 @@ fn usage(command: &str, json: bool, text: &str, usage: &str) -> i32 {
 fn failed(command: &str, json: bool, text: &str) -> i32 {
     if json {
         print_json(
-            &json!({ "command": command, "ok": false, "exit_code": EXIT_FAILED, "code": crate::util::error_code(&text), "error": text }),
+            &json!({ "command": command, "ok": false, "exit_code": EXIT_FAILED, "code": crate::util::error_code(text), "error": text }),
         );
     }
     eprintln!("spark {command}: {text}");
