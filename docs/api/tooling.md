@@ -43,7 +43,7 @@ In the MCP server the same run is `spark_map` (`path`, `frames`).
 ## Diagnosis (spark diagnose)
 
 ```
-spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
+spark diagnose path/to/game [--object NAME] [--why] [--frames N] [--seed N] [--input FILE] [--size WxH] [--json]
 ```
 
 `spark diagnose` runs exactly the same headless state as `spark inspect` and explains why the scene is not doing
@@ -70,7 +70,47 @@ finding is an error and `0` otherwise; with `--json` the report is one object:
 {"command":"diagnose","ok":false,"exit_code":1,"objects":2,"frames":5,"run":{"seed":0,"frame":5,"viewport":[1280,720],"input":null},"issues":[{"code":"SPK-VIS-HIDDEN","severity":"error","object":"Ghost","id":0,"node_id":null,"problem":"visible = false","fix":"set visible = true, or remove the code or parent that hides it"}],"summary":{"error":1,"warn":0,"info":0}}
 ```
 
-In the MCP server the same check is `spark_diagnose` (`path`, `frames`, `seed`, `input`, `size`, `object`).
+`--why --object NAME` asks the narrower question the user actually has - why this one object did not move, animate,
+appear or run - over the same dump. It needs `--object` (alone it is a usage error, exit `2`) and takes the exact name
+there, or a single partial match, instead of the substring filter above. Each of the four systems answers once, in this
+order, `{"system": ..., "ok": true}` when it is not the cause, or one verdict with its code, its `severity` (`error`
+means the object cannot work, `warn` that it probably does not, `info` that the state explains a surprise), the dump
+field it read, the value found, the problem in one line and the next command to run:
+
+| system | code | meaning |
+|---|---|---|
+| physics | `SPK-PHYS-NO-BODY` | the object has a script but no body, so any velocity or impulse the script writes is ignored |
+| physics | `SPK-PHYS-NO-GRAVITY` | physics is off, gravity is `[0,0,0]`, or a dynamic body has `gravity_scale = 0` |
+| physics | `SPK-PHYS-BLOCKED` | a contact this frame holds it in place |
+| physics | `SPK-PHYS-SLEEPING` | a dynamic body rests against something and the solver skips it |
+| physics | `SPK-PHYS-NO-IMPULSE` | a dynamic body at rest, with no script and no contact, so nothing starts it |
+| animation | `SPK-ANIM-NO-INSTANCE` | an authored animator never became a model instance, so no clip plays |
+| animation | `SPK-ANIM-PAUSED` | the time scale is 0, so the animation clock does not advance |
+| animation | `SPK-ANIM-SPEED-ZERO` | the instance or the state plays at speed 0 |
+| animation | `SPK-ANIM-NO-CLIP` | the machine is in a state that names no clip |
+| render | `SPK-RENDER-ALPHA` | the material alpha is 0, so the mesh draws nothing visible |
+| render | `SPK-RENDER-CULLED` | `in_view` is false while it and its ancestors are visible: outside the camera, or hidden by something in front |
+| render | `SPK-RENDER-LOD` | the LOD list names a mesh that does not exist, so no level can draw it |
+| render | `SPK-DRAW-NOTHING` | a mesh with no bounds and no `in_view`: culling cannot place it and the draw is not guaranteed |
+| script | `SPK-SCRIPT-ERROR` | a recorded failure, with its own code and `file:line` |
+| script | `SPK-SCRIPT-REPLACED` | a failure recorded for an object that was replaced since |
+| script | `SPK-SCRIPT-NONE` | an object that simulates on its own (a body or an animator) carries no script, so nothing applies an impulse or plays a clip for it |
+| any | `SPK-DIAG-UNKNOWN-OBJECT` | `--object` names nothing in the dump, or more than one object matches it (never an empty answer, never a panic) |
+
+`cause` is the first of `physics`, `animation`, `render` and `script` with an error verdict, so fixing the systems in
+that order fixes the object; `null` means nothing is broken and `ok` is true. With `--json` the reply is one object:
+
+```json
+{"command":"diagnose","ok":false,"exit_code":1,"why":{"object":{"name":"Hero","id":7,"node_id":null,"frame":60},"ok":false,"cause":"physics","systems":[{"system":"physics","ok":false,"code":"SPK-PHYS-NO-GRAVITY","severity":"error","field":"physics.gravity","value":[0.0,0.0,0.0],"problem":"physics.gravity is zero on every axis, so nothing pulls the body down","next":"spark inspect . --json"},{"system":"animation","ok":true},{"system":"render","ok":true},{"system":"script","ok":true}],"summary":{"error":1,"warn":0,"info":0,"ok":3}},"frames":60,"run":{"viewport":[1280,720]}}
+```
+
+An unknown object is a clean coded error, with the same exit code `1`:
+
+```json
+{"command":"diagnose","ok":false,"exit_code":1,"code":"SPK-DIAG-UNKNOWN-OBJECT","error":"no object named 'ghost' in the scene dump"}
+```
+
+In the MCP server the same check is `spark_diagnose` (`path`, `frames`, `seed`, `input`, `size`, `why`, `object`).
 
 ## Scenario tests (spark test)
 

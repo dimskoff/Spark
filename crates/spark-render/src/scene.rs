@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use spark_core::material::BlendMode;
 use spark_core::{Mat4, ObjectId, ShaderKind, TextureFilter, Vec3, World};
 
+use crate::clusters::build_clusters;
 use crate::consts::*;
 use crate::culling::*;
 use crate::gpu_util::*;
@@ -156,6 +157,7 @@ impl Renderer {
                 &self.frame_layout,
                 &self.frame_buffer,
                 &self.lights_buffer,
+                &self.clusters_buffer,
                 shadow_view,
                 &self.shadow_sampler,
                 sky_view,
@@ -228,6 +230,10 @@ impl Renderer {
         if !lights.is_empty() {
             self.queue.write_buffer(&self.lights_buffer, 0, bytemuck::cast_slice(&lights));
         }
+        // The cluster grid of this frame: which lights each cell of the view can see (see `clusters.rs`). Its header
+        // carries the grid size, so it is uploaded every frame, empty scene included.
+        let grid = build_clusters(&lights, cam, &view, aspect);
+        self.queue.write_buffer(&self.clusters_buffer, 0, bytemuck::cast_slice(&grid.words[..grid.upload_words]));
         if !light_render.is_empty() {
             let stride = self.light_shadow_stride as usize;
             let mut views = vec![0u8; stride * SHADOW_FACES];
@@ -248,7 +254,16 @@ impl Renderer {
         // Candidates: everything visible in the camera or casting into the shadow map.
         let mut cands = std::mem::take(&mut self.candidates);
         cands.clear();
-        let mut stats = FrameStats { internal_size: internal, lights_dropped: lights_dropped as u32, ..Default::default() };
+        // The lights a cluster could not list join the ones the budget left out: both are lights that never reached a
+        // shader, and both are reported through the one honest counter.
+        let mut stats = FrameStats {
+            internal_size: internal,
+            lights_dropped: (lights_dropped + grid.dropped as usize) as u32,
+            clusters: grid.occupied,
+            cluster_lights: grid.index_entries,
+            cluster_max: grid.max_lights,
+            ..Default::default()
+        };
         let fallback = self.asset_shader(rs.shader, ShaderKind::Surface).unwrap_or(ShaderRef::Default);
         for (id, obj) in scene.iter() {
             if obj.mesh.is_none() {

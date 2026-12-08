@@ -12,7 +12,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use mlua::{Function, Lua, Table, Value};
-use spark_core::ui::{Flex, FlexAlign, FlexItem, FlexJustify};
+use spark_core::ui::{Flex, FlexAlign, FlexItem, FlexJustify, ResolvedStyle, StyleError, StyleSpec};
 use spark_core::{Rect, Vec2};
 
 use crate::convert::*;
@@ -46,6 +46,98 @@ fn widget_name(v: &Value) -> String {
 
 fn color_or(v: &Value, default: spark_core::Color, what: &str) -> LuaResult<spark_core::Color> {
     if v.is_nil() { Ok(default) } else { to_color(v, what) }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Named styles, style scopes and focus (W5-UI).
+//
+// A named style is a *partial* style: it sets the fields the game cares about and leaves the rest to
+// the style it extends. Resolution, lowest priority first:
+//   1. the `ui.theme` palette (UiStyle), the baseline every style falls back to;
+//   2. the named style chain, extends-root first and then the style itself, so a child wins;
+//   3. the style inherited from the parent view node: text colour and text size only;
+//   4. the node's own inline fields, or the scope pushed by `ui.with_style` / `ui.push_style`.
+// `pad` and `gap` are per-node layout values: they are never inherited from a parent node.
+// A bad name, an unknown name and an extends cycle are coded errors (`ui.style.bad_name`,
+// `ui.style.unknown_style`, `ui.style.cycle`); their message starts with the code, so a game or a
+// test can match it without parsing prose.
+// ---------------------------------------------------------------------------------------------------
+
+/// `#rrggbbaa`: the colour format styles are reported in, always eight lowercase digits.
+fn hex_color(color: spark_core::Color) -> String {
+    let [r, g, b, a] = color.to_rgba8();
+    format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+}
+
+/// A style-sheet error as a Lua error: its message already starts with the `ui.style.*` code.
+fn style_error(e: StyleError) -> mlua::Error {
+    rt(e.message)
+}
+
+/// Reads the fields of a named-style table; an unknown key is an error that lists every field it may set.
+fn style_spec(fields: &Table, what: &str) -> LuaResult<StyleSpec> {
+    let mut spec = StyleSpec::default();
+    for pair in fields.pairs::<String, Value>() {
+        let (key, value) = pair?;
+        // A nil value is "not set" (Lua often builds a table field by field), not an error.
+        if value.is_nil() {
+            continue;
+        }
+        let field = format!("{what}: {key}");
+        match key.as_str() {
+            "extends" => spec.extends = Some(to_str(&value, &field)?),
+            "background" => spec.background = Some(to_color(&value, &field)?),
+            "border" => spec.border = Some(to_color(&value, &field)?),
+            "text" => spec.text = Some(to_color(&value, &field)?),
+            "text_size" => spec.text_size = Some(positive(to_num(&value, &field)?, &field)?),
+            "pad" => spec.pad = Some(non_negative(to_num(&value, &field)?, &field)?),
+            "gap" => spec.gap = Some(non_negative(to_num(&value, &field)?, &field)?),
+            k => {
+                return Err(rt(format!("{what}: unknown field '{k}' (allowed: extends, background, border, text, text_size, pad, gap)")));
+            }
+        }
+    }
+    Ok(spec)
+}
+
+/// A fully resolved style as a Lua table: every field filled, colours as `#rrggbbaa`.
+fn resolved_table(lua: &Lua, style: &ResolvedStyle) -> LuaResult<Table> {
+    let t = lua.create_table()?;
+    t.set("name", style.name.as_str())?;
+    t.set("background", hex_color(style.background))?;
+    t.set("border", hex_color(style.border))?;
+    t.set("text", hex_color(style.text))?;
+    t.set("text_size", style.text_size)?;
+    t.set("pad", style.pad)?;
+    t.set("gap", style.gap)?;
+    Ok(t)
+}
+
+/// The fields a style chain sets, and only those: what a style adds on top of its parent.
+fn spec_table(lua: &Lua, spec: &StyleSpec) -> LuaResult<Table> {
+    let t = lua.create_table()?;
+    if let Some(extends) = &spec.extends {
+        t.set("extends", extends.as_str())?;
+    }
+    if let Some(color) = spec.background {
+        t.set("background", hex_color(color))?;
+    }
+    if let Some(color) = spec.border {
+        t.set("border", hex_color(color))?;
+    }
+    if let Some(color) = spec.text {
+        t.set("text", hex_color(color))?;
+    }
+    if let Some(size) = spec.text_size {
+        t.set("text_size", size)?;
+    }
+    if let Some(pad) = spec.pad {
+        t.set("pad", pad)?;
+    }
+    if let Some(gap) = spec.gap {
+        t.set("gap", gap)?;
+    }
+    Ok(t)
 }
 
 pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
@@ -87,6 +179,87 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // Named styles: the game defines them once and every widget or view node reaches for one by name.
+    ui.set(
+        "define_style",
+        lua.create_function(|lua, (name, fields): (String, Option<Table>)| {
+            let spec = match &fields {
+                Some(fields) => style_spec(fields, "ui.define_style")?,
+                None => StyleSpec::default(),
+            };
+            with(lua, |w| {
+                w.ui.styles.define(&name, spec).map_err(style_error)?;
+                Ok(())
+            })
+        })?,
+    )?;
+
+    ui.set(
+        "style",
+        lua.create_function(|lua, name: String| {
+            with(lua, |w| {
+                let style = w.ui.styles.resolve(&name, &w.ui.style).map_err(style_error)?;
+                resolved_table(lua, &style)
+            })
+        })?,
+    )?;
+
+    ui.set(
+        "style_fields",
+        lua.create_function(|lua, name: String| {
+            with(lua, |w| {
+                let spec = w.ui.styles.merge(&name, &StyleSpec::default()).map_err(style_error)?;
+                spec_table(lua, &spec)
+            })
+        })?,
+    )?;
+
+    ui.set(
+        "styles",
+        lua.create_function(|lua, ()| {
+            with(lua, |w| {
+                let out = lua.create_table()?;
+                for name in w.ui.styles.names() {
+                    out.push(name)?;
+                }
+                Ok(out)
+            })
+        })?,
+    )?;
+
+    ui.set(
+        "push_style",
+        lua.create_function(|lua, (name, fields): (Option<String>, Option<Table>)| {
+            let spec = match &fields {
+                Some(fields) => style_spec(fields, "ui.push_style")?,
+                None => StyleSpec::default(),
+            };
+            with(lua, |w| {
+                w.ui.push_style(name.as_deref(), &spec).map_err(style_error)?;
+                Ok(())
+            })
+        })?,
+    )?;
+
+    ui.set("pop_style", lua.create_function(|lua, ()| with(lua, |w| Ok(w.ui.pop_style())))?)?;
+
+    ui.set(
+        "with_style",
+        lua.create_function(|lua, (name, draw): (String, Function)| {
+            with(lua, |w| {
+                w.ui.push_style(Some(name.as_str()), &StyleSpec::default()).map_err(style_error)?;
+                Ok(())
+            })?;
+            // The pop runs whether or not the drawing failed: an error inside `draw` must not leave the scope pushed.
+            let drawn = draw.call::<()>(());
+            with(lua, |w| {
+                w.ui.pop_style();
+                Ok(())
+            })?;
+            drawn
+        })?,
+    )?;
+
     ui.set(
         "panel",
         lua.create_function(|lua, (Num(x), Num(y), Num(width), Num(height), bg, border): (Num, Num, Num, Num, Value, Value)| {
@@ -114,8 +287,11 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
         "label",
         lua.create_function(|lua, (Num(x), Num(y), text, ONum(size), color): (Num, Num, String, ONum, Value)| {
             with(lua, |w| {
-                let color = color_or(&color, w.ui.style.text, "ui.label color")?;
-                w.ui.label(&mut w.canvas, Vec2::new(x, y), &text, size.unwrap_or(16.0), color);
+                // The active named style (or the pushed scope) sets the text colour and size of a label;
+                // the arguments and the theme are the fallbacks.
+                let color = w.ui.text_color(color_or(&color, w.ui.style.text, "ui.label color")?);
+                let size = w.ui.text_size(size.unwrap_or(16.0));
+                w.ui.label(&mut w.canvas, Vec2::new(x, y), &text, size, color);
                 Ok(())
             })
         })?,
@@ -450,6 +626,32 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
             })
         })?,
     )?;
+
+    ui.set(
+        "initial_focus",
+        lua.create_function(|lua, on: Option<bool>| {
+            with(lua, |w| {
+                if let Some(on) = on {
+                    w.ui.initial_focus = on;
+                }
+                Ok(w.ui.initial_focus)
+            })
+        })?,
+    )?;
+
+    ui.set(
+        "focus_skip",
+        lua.create_function(|lua, (id, skip): (Value, Option<bool>)| {
+            let id = widget_id(&id, "ui.focus_skip")?;
+            with(lua, |w| {
+                w.ui.focus_skip(id, skip.unwrap_or(true));
+                Ok(())
+            })
+        })?,
+    )?;
+
+    // True when the focus went to a widget: with nothing focusable, or everything skipped, nothing gets it.
+    ui.set("focus_first", lua.create_function(|lua, ()| with(lua, |w| Ok(w.ui.focus_first())))?)?;
 
     ui.set("hovered", lua.create_function(|lua, ()| with(lua, |w| Ok(w.ui.hovered())))?)?;
 

@@ -105,16 +105,18 @@ Options of ui.flex. All sizes are virtual pixels, the same space as ui.split.
 ### `UiViewStyle` (type)
 
 ```luau
-type UiViewStyle = { pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number?, align: ("start" | "center" | "end" | "stretch")?, justify: ("start" | "center" | "end")?, wrap: boolean?, }
+type UiViewStyle = { name: string?, pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text: ColorLike?, text_size: number?, align: ("start" | "center" | "end" | "stretch")?, justify: ("start" | "center" | "end")?, wrap: boolean?, }
 ```
 
 Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. align/justify/wrap switch a row or column to flex layout (see ui.flex).
 
+- `name`: `string?` - A named style from ui.define_style: its fields fill in whatever this table leaves unset.
 - `pad`: `number?` - Space between the container's edge and its children, in virtual pixels. Default 0.
 - `gap`: `number?` - Space between the children of a row, column or grid, in virtual pixels. Default 0.
-- `background`: `ColorLike?`
+- `background`: `ColorLike?` - The text colour (`text`, or its old name `color`) and size: both inherit to child nodes unless they set their own.
 - `border`: `ColorLike?`
 - `color`: `ColorLike?`
+- `text`: `ColorLike?`
 - `text_size`: `number?`
 - `align`: `("start" | "center" | "end" | "stretch")?` - Cross-axis alignment of a row/column's children: start, center, end or stretch (default). Uses the ui.flex solver.
 - `justify`: `("start" | "center" | "end")?` - Main-axis distribution of a row/column's children: start (default), center or end. Uses the ui.flex solver.
@@ -123,15 +125,15 @@ Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. a
 ### `UiViewNode` (type)
 
 ```luau
-type UiViewNode = { kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area", id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?, grow: number?, shrink: number?, basis: (number | string)?, min_size: number?, max_size: number?, cross: number?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }
+type UiViewNode = { kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area", id: string?, children: { UiViewNode }?, style: (UiViewStyle | string)?, anchor: UiAnchor?, size: (number | string)?, grow: number?, shrink: number?, basis: (number | string)?, min_size: number?, max_size: number?, cross: number?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }
 ```
 
 One node of a retained view. A child of a row or column also takes the flex keys below; a slider's min/max stay its value range.
 
 - `kind`: `"row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area"`
-- `id`: `string?`
+- `id`: `string?` - A style name (a string) or inline fields, which may carry name = "a style" for the fields they leave unset.
 - `children`: `{ UiViewNode }?`
-- `style`: `UiViewStyle?`
+- `style`: `(UiViewStyle | string)?`
 - `anchor`: `UiAnchor?`
 - `size`: `(number | string)?`
 - `grow`: `number?` - Flex key of a child of a row/column: unitless weight of the free main-axis space (default 0). Any flex key switches the container to the ui.flex solver.

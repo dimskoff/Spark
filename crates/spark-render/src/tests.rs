@@ -432,6 +432,70 @@ fn sky_lights_the_scene() {
     assert!(metal[0] > 150, "metal reflects the sky: {metal:?}");
 }
 
+/// Clustered lighting: the frame's point lights light the surface they reach, a pixel away from every light stays dark,
+/// and a light whose centre sits exactly on a tile boundary of the view grid lights the pixels on BOTH sides of it -
+/// the "no pop while a light crosses a cluster boundary" case at pixel level. The frame's numbers say how much of the
+/// grid was used and that no cluster ever lists more than a fragment may walk.
+#[test]
+fn clustered_lights_light_the_scene_and_a_boundary_light_does_not_pop() {
+    use spark_core::Light;
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.scene.ambient = Color::BLACK;
+    world.scene.sun.intensity = 0.0;
+    // A wall on the XY plane at the origin, facing the camera 6 m back, with no sky and no ambient: every pixel below
+    // is that wall, black unless a point light reaches it. A 90 degree view from 6 m shows +-6 m of it, so world x is
+    // 6 * ndc.x and the 16 columns of the view grid are 4 pixels each: x = -3 (columns 3|4), x = 0 (7|8), x = +3 (11|12).
+    let wall = world.add_mesh(MeshData::quad(40.0, 40.0));
+    world.spawn(wall, Material::color(Color::WHITE));
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 6.0);
+    world.scene.camera.fov = 90.0;
+    world.scene.camera.look_at(Vec3::ZERO);
+    let lamp = |world: &mut World, at: Vec3, intensity: f32, range: f32| {
+        let id = world.spawn_empty();
+        let light = world.scene.get_mut(id).expect("spawned light");
+        light.transform.position = at;
+        light.light = Some(Light::point(Color::WHITE, intensity, range));
+    };
+    // Two metres before the wall, one group of lights on each vertical tile boundary of the view, the centre one
+    // (x = 0, the boundary between columns 7 and 8) exactly on it.
+    for x in [-3.0f32, 0.0, 3.0] {
+        for y in [-0.6f32, 0.0, 0.6] {
+            lamp(&mut world, Vec3::new(x, y, 2.0), 6.0, 4.0);
+        }
+    }
+    // Forty more lights 60 m behind the wall, each with a range of half a metre: their spheres touch nothing of the
+    // wall, so the clusters it is lit from must not pay for them, and they overflow their own far cluster, an overflow
+    // the frame has to count.
+    for i in 0..40 {
+        let t = i as f32 / 39.0;
+        lamp(&mut world, Vec3::new(-1.0 + 2.0 * t, -0.3 + 0.6 * t, -60.0), 1.0, 0.5);
+    }
+
+    let image = r.screenshot(&world).expect("screenshot");
+    let (left, right) = (image.pixel(16, 32), image.pixel(48, 32));
+    assert!(left[0] > 150 && right[0] > 150, "the groups on the left and the right boundary are lit: {left:?} {right:?}");
+    let dark = image.pixel(32, 2);
+    assert!(dark[0] < 20, "a pixel that no light reaches stays dark: {dark:?}");
+    // A fragment on either side of the boundary the centre light sits on: both are lit, so a light crossing a cluster
+    // boundary does not pop off one side of it.
+    let (left_side, right_side) = (image.pixel(30, 32), image.pixel(33, 32));
+    assert!(left_side[0] > 150, "the pixel left of the boundary is lit: {left_side:?}");
+    assert!(right_side[0] > 150, "the pixel right of the boundary is lit: {right_side:?}");
+
+    let stats = r.last_stats();
+    assert!(stats.clusters > 0, "the lights of the frame landed in some cluster of the grid: {stats:?}");
+    assert!(stats.cluster_lights >= stats.clusters, "every listed cluster holds at least one light: {stats:?}");
+    assert!(
+        stats.cluster_max <= 32,
+        "one cluster listed {} lights, more than a fragment may walk in this grid: {stats:?}",
+        stats.cluster_max
+    );
+    assert!(stats.lights_dropped > 0, "the lights past a cluster's share are counted as dropped, not silently cut: {stats:?}");
+}
+
 /// Image-based lighting comes from the scene sky: a PBR surface lit only by a white sky is bright,
 /// and the same surface under a red sky turns red. The prefiltered maps are rebuilt when the sky
 /// changes (so they are never a fixed built-in environment).

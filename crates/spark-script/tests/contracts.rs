@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use spark_core::{Game, Key, MouseButton, Vec2, World, run_frame};
+use spark_core::{Color, Game, Key, MouseButton, PadButton, Vec2, World, run_frame};
 use spark_script::ScriptGame;
 
 static N: AtomicUsize = AtomicUsize::new(0);
@@ -494,4 +494,224 @@ function render() ui.view("bar", 0, 0, 400, 40) end
     assert_eq!(widget_rect(&h, ":a"), (0.0, 0.0, 128.0, 40.0), "an unsized child takes one share");
     assert_eq!(widget_rect(&h, ":b"), (136.0, 0.0, 128.0, 40.0), "the second follows the gap");
     assert_eq!(widget_rect(&h, ":c"), (272.0, 0.0, 128.0, 40.0), "the third lands on the right edge");
+}
+
+/// The widget whose ui.view name ends with "suffix", as the last finished frame drew it: its rect and the exact
+/// style it was painted with (every field resolved over the theme, not just the ones the style names).
+fn widget_info(h: &Harness, suffix: &str) -> spark_core::ui::WidgetInfo {
+    let widgets = h.world.ui.last_widgets();
+    let found = widgets.iter().find(|w| w.name.ends_with(suffix));
+    let names: Vec<&str> = widgets.iter().map(|w| w.name.as_str()).collect();
+    found.cloned().unwrap_or_else(|| panic!("no widget ending in {suffix:?}: {names:?}"))
+}
+
+/// A "#rrggbbaa" colour as the engine parses it: Color::hex takes 0xrrggbb, so the alpha is a separate step.
+fn rgba(hex: u32) -> Color {
+    Color::hex((hex >> 8) & 0x00ff_ffff).with_alpha((hex & 0xff) as f32 / 255.0)
+}
+
+#[test]
+fn ui_view_named_styles_resolve_exact_colours_and_padding() {
+    let mut h = Harness::new(
+        "ui-named-styles",
+        &[],
+        r##"
+-- Two named styles: "primary" keeps the look of "menu" and changes only the background.
+function start()
+    ui.define_style("menu", { background = "#1a1c22ff", text = "#e8e8eeff", text_size = 20, pad = 10, gap = 4 })
+    ui.define_style("primary", { extends = "menu", background = "#2f6fddff" })
+    local names = ui.styles()
+    assert(#names == 2 and names[1] == "menu" and names[2] == "primary", "styles lists the names sorted: " .. table.concat(names, ","))
+
+    -- ui.style fills every field over the theme; ui.style_fields reports only what the chain sets.
+    local primary = ui.style("primary")
+    assert(primary.name == "primary", "the resolved style keeps its name: " .. tostring(primary.name))
+    assert(primary.background == "#2f6fddff", "primary overrides the background: " .. tostring(primary.background))
+    assert(primary.text == "#e8e8eeff", "primary inherits the text colour: " .. tostring(primary.text))
+    assert(primary.text_size == 20 and primary.pad == 10 and primary.gap == 4, "primary inherits the rest of menu")
+    local fields = ui.style_fields("primary")
+    assert(fields.background == "#2f6fddff" and fields.text == "#e8e8eeff" and fields.pad == 10,
+        "style_fields reports the chain that sets them")
+    assert(fields.border == nil, "style_fields reports only the fields the chain sets")
+
+    -- The column names "menu" (pad 10, gap 4); each button names the style it paints with.
+    ui.mount("menu", { kind = "column", style = "menu", children = {
+        { kind = "button", id = "a", style = "primary", size = 88, text = "A" },
+        { kind = "button", id = "b", style = "menu", size = 88, text = "B" },
+    } })
+end
+function render() ui.view("menu", 0, 0, 300, 200) end
+"##,
+    );
+    // last_widgets() is the frame that just ended, so the second frame carries the first one's widgets.
+    h.frame();
+    h.frame();
+    assert_eq!(h.error(), None);
+
+    let a = widget_info(&h, ":a");
+    let b = widget_info(&h, ":b");
+    // The column insets 300x200 by its own pad 10 and splits the 280x180 that leaves into two 88 px rows 4 px
+    // apart, at y = 10 and y = 10 + 88 + 4 = 102; each button then insets its row by its own resolved pad 10.
+    assert_eq!((a.rect.x, a.rect.y, a.rect.w, a.rect.h), (20.0, 20.0, 260.0, 68.0), "primary: 10 + 10 in, 280 - 20 wide");
+    assert_eq!((b.rect.x, b.rect.y, b.rect.w, b.rect.h), (20.0, 112.0, 260.0, 68.0), "the second row starts 88 + 4 lower");
+    assert_eq!(b.rect.y - a.rect.y, 92.0, "gap 4 between two 88 px rows");
+
+    assert_eq!(a.style.name, "primary", "the widget records the named style it was drawn in");
+    assert_eq!(a.style.background, rgba(0x2f6fddff), "primary's own background");
+    assert_eq!(a.style.text, rgba(0xe8e8eeff), "the text colour inherited along the extends chain");
+    assert_eq!(a.style.text_size, 20.0, "the text size inherited along the extends chain");
+    assert_eq!(a.style.pad, 10.0, "the pad of the style chain");
+    assert_eq!(a.style.gap, 4.0, "the gap of the style chain");
+
+    assert_eq!(b.style.name, "menu", "the widget records the named style it was drawn in");
+    assert_eq!(b.style.background, rgba(0x1a1c22ff), "menu's background");
+    assert_eq!(b.style.text, rgba(0xe8e8eeff), "menu's text colour");
+    assert_eq!(b.style.text_size, 20.0, "menu's text size");
+    assert_eq!(b.style.pad, 10.0, "menu's pad");
+    assert_eq!(b.style.gap, 4.0, "menu's gap");
+}
+
+#[test]
+fn ui_unknown_style_name_is_a_coded_error_naming_the_allowed_styles() {
+    let mut h = Harness::new(
+        "ui-unknown-style",
+        &[],
+        r##"
+local tag
+function start()
+    tag = spawn(Mesh.cube(), "red", { name = "" })
+    ui.define_style("menu", { background = "#1a1c22ff", pad = 10 })
+    ui.define_style("primary", { extends = "menu", background = "#2f6fddff" })
+
+    -- Asking for a style that does not exist is the coded error, and the message lists the allowed set.
+    local ok, err = pcall(function() ui.style("ghost") end)
+    assert(not ok, "an unknown style name is an error")
+    err = tostring(err)
+    assert(string.find(err, "ui.style.unknown_style", 1, true) ~= nil, "the error carries the code: " .. err)
+    assert(string.find(err, "ghost", 1, true) ~= nil, "the error names the style that was asked for: " .. err)
+    assert(string.find(err, '"menu"', 1, true) ~= nil, "the error lists menu: " .. err)
+    assert(string.find(err, '"primary"', 1, true) ~= nil, "the error lists primary: " .. err)
+
+    -- A view node that names it fails when the view is mounted, and the tree mounted before it stays.
+    ui.mount("menu", { kind = "column", style = "menu", children = {
+        { kind = "button", id = "ok", size = 30, text = "OK" },
+    } })
+    local mounted, mount_err = pcall(function()
+        ui.mount("menu", { kind = "column", children = {
+            { kind = "button", id = "bad", style = "ghost", text = "?" },
+        } })
+    end)
+    assert(not mounted, "mounting a node that names an unknown style is an error")
+    mount_err = tostring(mount_err)
+    assert(string.find(mount_err, "ui.style.unknown_style", 1, true) ~= nil, "the mount error carries the code: " .. mount_err)
+    assert(string.find(mount_err, '"primary"', 1, true) ~= nil, "the mount error lists the allowed styles: " .. mount_err)
+
+    -- A name that cannot be a style is its own code.
+    local named, name_err = pcall(function() ui.define_style("", {}) end)
+    assert(not named, "an empty style name is an error")
+    assert(string.find(tostring(name_err), "ui.style.bad_name", 1, true) ~= nil, "a bad name is coded: " .. tostring(name_err))
+    tag.name = "checked"
+end
+function render() ui.view("menu", 0, 0, 100, 100) end
+"##,
+    );
+    h.frame();
+    h.frame();
+    assert_eq!(h.error(), None);
+    assert_eq!(h.log(), "checked", "every check inside start() ran");
+    // The failed mount left the tree that was mounted before it: the menu column still insets 100 by its pad 10 and
+    // draws its 30 px button inside that.
+    assert_eq!(widget_rect(&h, ":ok"), (10.0, 10.0, 80.0, 30.0), "the tree mounted before the failure still draws");
+}
+
+/// The menu both navigation tests drive: three buttons in a column, navigation and initial focus on. The log
+/// object's name is the focus of every frame ("a", "b", "c", or "-" for none) followed by the buttons that were
+/// activated, so one script proves the pad and the arrow keys take the same path through the same frames.
+const NAV_MENU: &str = r##"
+local tag
+local focus_log = {}
+local activations = {}
+-- ui.view("menu", ...) names its widgets "string:menu:<id>", which is the id ui.focused() matches.
+local ids = { "string:menu:a", "string:menu:b", "string:menu:c" }
+local labels = { "a", "b", "c" }
+function start()
+    tag = spawn(Mesh.cube(), "red", { name = "log" })
+    assert(ui.navigation(true) == true, "navigation reports on")
+    assert(ui.initial_focus(true) == true, "initial_focus reports on")
+    ui.mount("menu", { kind = "column", style = { pad = 4, gap = 6 }, children = {
+        { kind = "button", id = "a", size = 40, text = "A" },
+        { kind = "button", id = "b", size = 40, text = "B" },
+        { kind = "button", id = "c", size = 40, text = "C" },
+    } })
+end
+function render()
+    for _, event in ui.view("menu", 0, 0, 200, 300) do
+        assert(event.kind == "click", "the menu only reports clicks")
+        activations[#activations + 1] = event.id
+    end
+    local focused = "-"
+    for i = 1, #ids do
+        if ui.focused(ids[i]) then focused = labels[i] end
+    end
+    focus_log[#focus_log + 1] = focused
+    tag.name = table.concat(focus_log, "") .. "|" .. table.concat(activations, ",")
+end
+"##;
+
+#[test]
+fn ui_gamepad_focus_walks_wraps_and_activates() {
+    let mut h = Harness::new("ui-pad-focus", &[], NAV_MENU);
+    h.world.input.pad_connected(1, "pad");
+    // The first frame draws the buttons, the second focuses the first of them.
+    h.frame();
+    h.frame();
+    // Three d-pad pushes, one per press frame with the release between them: a -> b -> c -> a (the wrap).
+    for _ in 0..3 {
+        h.world.input.pad_button_event(1, PadButton::Down, true);
+        h.frame();
+        h.world.input.pad_button_event(1, PadButton::Down, false);
+        h.frame();
+    }
+    // Pad A presses the focused button once; the release is not a second press.
+    h.world.input.pad_button_event(1, PadButton::A, true);
+    h.frame();
+    h.world.input.pad_button_event(1, PadButton::A, false);
+    h.frame();
+    assert_eq!(h.error(), None);
+    // One entry per frame: "-" then a, then the focus after each push with its release frame, then the two A frames.
+    assert_eq!(h.log(), "-abbccaaaa|a", "the d-pad walks a -> b -> c -> a and A presses a exactly once");
+}
+
+#[test]
+fn ui_keyboard_and_gamepad_focus_are_the_same_sequence() {
+    let mut keys = Harness::new("ui-focus-keys", &[], NAV_MENU);
+    let mut pad = Harness::new("ui-focus-pad", &[], NAV_MENU);
+    pad.world.input.pad_connected(1, "pad");
+    // The same menu and the same number of frames, one driven by the arrow keys and one by the d-pad.
+    keys.frame();
+    pad.frame();
+    keys.frame();
+    pad.frame();
+    for _ in 0..3 {
+        keys.world.input.key_event(Key::Down, true);
+        pad.world.input.pad_button_event(1, PadButton::Down, true);
+        keys.frame();
+        pad.frame();
+        keys.world.input.key_event(Key::Down, false);
+        pad.world.input.pad_button_event(1, PadButton::Down, false);
+        keys.frame();
+        pad.frame();
+    }
+    keys.world.input.key_event(Key::Enter, true);
+    pad.world.input.pad_button_event(1, PadButton::A, true);
+    keys.frame();
+    pad.frame();
+    keys.world.input.key_event(Key::Enter, false);
+    pad.world.input.pad_button_event(1, PadButton::A, false);
+    keys.frame();
+    pad.frame();
+    assert_eq!(keys.error(), None);
+    assert_eq!(pad.error(), None);
+    assert_eq!(keys.log(), "-abbccaaaa|a", "the arrow keys walk a -> b -> c -> a and Enter presses a once");
+    assert_eq!(pad.log(), keys.log(), "the d-pad and the arrow keys are byte for byte the same sequence");
 }

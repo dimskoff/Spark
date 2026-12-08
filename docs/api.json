@@ -1525,9 +1525,14 @@
     },
     {
       "name": "UiViewStyle",
-      "def": "{ pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number?, align: (\"start\" | \"center\" | \"end\" | \"stretch\")?, justify: (\"start\" | \"center\" | \"end\")?, wrap: boolean?, }",
+      "def": "{ name: string?, pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text: ColorLike?, text_size: number?, align: (\"start\" | \"center\" | \"end\" | \"stretch\")?, justify: (\"start\" | \"center\" | \"end\")?, wrap: boolean?, }",
       "doc": "Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. align/justify/wrap switch a row or column to flex layout (see ui.flex).",
       "fields": [
+        {
+          "name": "name",
+          "ty": "string?",
+          "doc": "A named style from ui.define_style: its fields fill in whatever this table leaves unset."
+        },
         {
           "name": "pad",
           "ty": "number?",
@@ -1541,7 +1546,7 @@
         {
           "name": "background",
           "ty": "ColorLike?",
-          "doc": ""
+          "doc": "The text colour (`text`, or its old name `color`) and size: both inherit to child nodes unless they set their own."
         },
         {
           "name": "border",
@@ -1550,6 +1555,11 @@
         },
         {
           "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "text",
           "ty": "ColorLike?",
           "doc": ""
         },
@@ -1582,7 +1592,7 @@
     },
     {
       "name": "UiViewNode",
-      "def": "{ kind: \"row\" | \"column\" | \"grid\" | \"overlay\" | \"scroll\" | \"panel\" | \"label\" | \"rich_text\" | \"button\" | \"checkbox\" | \"slider\" | \"text_field\" | \"text_area\", id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?, grow: number?, shrink: number?, basis: (number | string)?, min_size: number?, max_size: number?, cross: number?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }",
+      "def": "{ kind: \"row\" | \"column\" | \"grid\" | \"overlay\" | \"scroll\" | \"panel\" | \"label\" | \"rich_text\" | \"button\" | \"checkbox\" | \"slider\" | \"text_field\" | \"text_area\", id: string?, children: { UiViewNode }?, style: (UiViewStyle | string)?, anchor: UiAnchor?, size: (number | string)?, grow: number?, shrink: number?, basis: (number | string)?, min_size: number?, max_size: number?, cross: number?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }",
       "doc": "One node of a retained view. A child of a row or column also takes the flex keys below; a slider's min/max stay its value range.",
       "fields": [
         {
@@ -1593,7 +1603,7 @@
         {
           "name": "id",
           "ty": "string?",
-          "doc": ""
+          "doc": "A style name (a string) or inline fields, which may carry name = \"a style\" for the fields they leave unset."
         },
         {
           "name": "children",
@@ -1602,7 +1612,7 @@
         },
         {
           "name": "style",
-          "ty": "UiViewStyle?",
+          "ty": "(UiViewStyle | string)?",
           "doc": ""
         },
         {
@@ -6292,6 +6302,114 @@
         },
         {
           "Function": {
+            "name": "define_style",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "fields",
+                "ty": "{ extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "defines (or redefines) a named style; extends names a style whose fields it starts from"
+          }
+        },
+        {
+          "Function": {
+            "name": "style",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "{ name: string, background: string, border: string, text: string, text_size: number, pad: number, gap: number }",
+            "doc": "the named style resolved over the theme: every field filled in, colours as \"#rrggbbaa\""
+          }
+        },
+        {
+          "Function": {
+            "name": "style_fields",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "{ extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }",
+            "doc": "only the fields the style and the styles it extends actually set"
+          }
+        },
+        {
+          "Function": {
+            "name": "styles",
+            "generics": "",
+            "params": [],
+            "ret": "{ string }",
+            "doc": "every defined style name, sorted"
+          }
+        },
+        {
+          "Function": {
+            "name": "push_style",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string?",
+                "optional": true
+              },
+              {
+                "name": "fields",
+                "ty": "{ extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "pushes a named style and/or inline fields as the active style; an unknown name is an error"
+          }
+        },
+        {
+          "Function": {
+            "name": "pop_style",
+            "generics": "",
+            "params": [],
+            "ret": "boolean",
+            "doc": "pops the innermost pushed style; true when there was one"
+          }
+        },
+        {
+          "Function": {
+            "name": "with_style",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "draw",
+                "ty": "() -> ()",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "calls draw with the named style pushed, and pops it even when draw raises"
+          }
+        },
+        {
+          "Function": {
             "name": "mount",
             "generics": "",
             "params": [
@@ -7413,6 +7531,50 @@
             ],
             "ret": "boolean",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "initial_focus",
+            "generics": "",
+            "params": [
+              {
+                "name": "on",
+                "ty": "boolean?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": "starts the focus order at the first focusable widget that is not skipped (true), or leaves it free (false)"
+          }
+        },
+        {
+          "Function": {
+            "name": "focus_skip",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "WidgetId",
+                "optional": false
+              },
+              {
+                "name": "skip",
+                "ty": "boolean?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "keeps a widget out of the focus order (default true)"
+          }
+        },
+        {
+          "Function": {
+            "name": "focus_first",
+            "generics": "",
+            "params": [],
+            "ret": "boolean",
+            "doc": "moves the focus to the first focusable widget; false when there is none"
           }
         },
         {

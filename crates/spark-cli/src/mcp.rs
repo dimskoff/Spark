@@ -73,8 +73,8 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_diagnose",
-            "Explain why the scene is not doing what you expect: runs the game headless and returns stable SPK- codes for invisible, collapsed, detached, outside-frustum, hidden-by-parent and idle objects, each with the cause and a fix. Same run as spark_inspect, so seed/input/frames select the state.",
-            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0 }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "object": { "type": "string", "description": "only this object name (case-insensitive substring)" } }),
+            "Explain why the scene is not doing what you expect: runs the game headless and returns stable SPK- codes for invisible, collapsed, detached, outside-frustum, hidden-by-parent and idle objects, each with the cause and a fix. why=true answers for one object across physics, animation, render and script instead: each system is ok or one coded verdict that names the dump field it read, plus the cause and the next command to run. Same run as spark_inspect, so seed/input/frames select the state.",
+            json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0 }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "object": { "type": "string", "description": "an object name: with why the exact name to explain (or a single partial match); otherwise only names containing it (case-insensitive substring)" }, "why": { "type": "boolean", "description": "answer per system for the named object: physics, animation, render and script, each ok or one verdict with its code, field, value, problem and next command" } }),
             &["path"],
         ),
         tool(
@@ -429,7 +429,8 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             o
         }
         "spark_diagnose" => {
-            // Same headless run as inspect, analyzed: stable SPK- codes with a fix for each finding.
+            // Same headless run as inspect, analyzed: stable SPK- codes with a fix for each finding, or with
+            // why=true one object across the four systems, where object names it.
             let mut args = vec![s("diagnose"), path(true)?.unwrap_or_default(), s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
@@ -445,6 +446,9 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             }
             if let Some(sz) = str_arg(a, "size").filter(|z| z.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X')) {
                 args.extend([s("--size"), sz.to_string()]);
+            }
+            if a.get("why").and_then(Value::as_bool) == Some(true) {
+                args.push(s("--why"));
             }
             if let Some(name) = str_arg(a, "object").filter(|n| !n.is_empty() && !n.starts_with('-')) {
                 args.extend([s("--object"), name.to_string()]);
@@ -846,6 +850,8 @@ mod tests {
         assert!(has_property("spark_check", "seed"), "check reports its seed");
         assert!(has_property("spark_screenshot", "input"), "a screenshot can be driven by input");
         assert!(has_property("spark_logs", "tail"), "spark_logs takes the same --tail as the CLI");
+        assert!(has_property("spark_diagnose", "why"), "diagnose can answer per system for one object");
+        assert!(has_property("spark_diagnose", "object"), "diagnose can name the object to explain");
         for property in ["frames", "seed", "size", "input"] {
             assert!(has_property("spark_report", property), "spark_report takes the same --{property} as the CLI");
         }

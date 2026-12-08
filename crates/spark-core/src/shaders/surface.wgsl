@@ -21,6 +21,14 @@ var<private> object: Object;
 // Visible point / spot lights of this frame (a storage buffer): the first `frame.light_count.x` entries are valid,
 // closest first. Kept out of the frame uniform so moving one light does not re-upload the whole block.
 @group(0) @binding(6) var<storage, read> lights: array<Light>;
+
+// Clusters of the frame, built on the CPU each frame (crates/spark-render/src/clusters.rs): ONE array<u32>.
+// Words 0..7 are the header: [0..2] grid x, y, z, [3] words per range, [4] word the ranges start at,
+// [5] word the index page starts at, [6] lights laid out this frame, [7] reserved. After it one
+// (offset, count) pair per cluster, then the index page: at `offset` there are `count` consecutive GLOBAL
+// light indices (into `lights`). A cluster is (slice * grid_y + tile_y) * grid_x + tile_x. Reading these
+// lists is what lets a fragment stop testing every light of the frame.
+@group(0) @binding(10) var<storage, read> clusters: array<u32>;
 @group(2) @binding(0) var base_texture: texture_2d<f32>;
 @group(2) @binding(1) var base_sampler: sampler;
 // Material normal map (a flat 1x1 map when the material has none). See `surface_normal`.
@@ -150,6 +158,38 @@ fn light_shadow(i: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     return sum / 9.0;
 }
 
+// ─── Clusters (layout at binding 10, builder in crates/spark-render/src/clusters.rs) ───
+
+// Cluster a world point falls in: its screen tile from the projected position, its depth slice from the log
+// of the view depth. Both mappings must match the CPU builder exactly (a light is only listed in the clusters
+// it can touch), so a point behind the camera or outside the near / far range is clamped into an edge cluster
+// rather than landing on a NaN tile or a slice that does not exist.
+fn cluster_index(world_pos: vec3<f32>) -> u32 {
+    let gx = max(clusters[0], 1u);
+    let gy = max(clusters[1], 1u);
+    let gz = max(clusters[2], 1u);
+    let clip = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    // w <= 0 is behind the camera: dividing by a tiny w keeps the (clamped) tile finite instead of NaN
+    let ndc = clip.xy / max(clip.w, 1e-9);
+    let u = clamp(ndc.x * 0.5 + 0.5, 0.0, 0.9999999);
+    let v = clamp(0.5 - ndc.y * 0.5, 0.0, 0.9999999);
+    let lo = max(frame.camera.x, 0.001);
+    let hi = max(frame.camera.y, lo * 2.0);
+    let d = -(frame.view * vec4<f32>(world_pos, 1.0)).z;
+    let t = clamp(log(max(d, lo) / lo) / log(hi / lo), 0.0, 0.9999999);
+    let x = u32(u * f32(gx));
+    let y = u32(v * f32(gy));
+    let k = u32(t * f32(gz));
+    return (k * gy + y) * gx + x;
+}
+
+// (offset, count) of the light list of the cluster of that point: `offset` is an absolute word index into
+// `clusters`, `count` how many light indices follow it. A count of 0 means no local light reaches there.
+fn cluster_light_range(world_pos: vec3<f32>) -> vec2<u32> {
+    let at = clusters[4] + cluster_index(world_pos) * clusters[3];
+    return vec2<u32>(clusters[at], clusters[at + 1u]);
+}
+
 // Light arriving at a point: ambient + sun (with shadows) + point / spot lights (linear rgb).
 fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let n = normalize(normal);
@@ -158,7 +198,10 @@ fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     if (sun > 0.0) {
         light = light + frame.sun_color.rgb * sun * sun_shadow(world_pos, n);
     }
-    for (var i = 0u; i < frame.light_count.x; i = i + 1u) {
+    // Only the lights listed in this point's cluster: clusters.rs already culled every other one out of it.
+    let cluster = cluster_light_range(world_pos);
+    for (var k = 0u; k < cluster.y; k = k + 1u) {
+        let i = clusters[cluster.x + k];
         let li = lights[i];
         let to_light = li.position.xyz - world_pos;
         let dist = length(to_light);
@@ -297,7 +340,10 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
     if (dot(n, sun_l) > 0.0) {
         rgb = rgb + pbr_direct(n, v, sun_l, frame.sun_color.rgb * sun_shadow(world_pos, n), base, m, r);
     }
-    for (var i = 0u; i < frame.light_count.x; i = i + 1u) {
+    // Only the lights listed in this point's cluster: clusters.rs already culled every other one out of it.
+    let cluster = cluster_light_range(world_pos);
+    for (var k = 0u; k < cluster.y; k = k + 1u) {
+        let i = clusters[cluster.x + k];
         let li = lights[i];
         let to_light = li.position.xyz - world_pos;
         let dist = length(to_light);

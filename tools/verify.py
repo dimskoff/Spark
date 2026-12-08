@@ -495,6 +495,22 @@ def install_tools(jobs):
     print(f"luau-lsp {MATRIX['analysis_tools']['luau-lsp']['version']}: {analysis_tool()}", flush=True)
 
 
+def in_snapshot():
+    """True when this run is the exported snapshot of HEAD rather than a checkout."""
+    return (ROOT / SNAPSHOT).is_file()
+
+
+def workspace_exclude():
+    """Crates whose tests compare compiler diagnostics and therefore cannot run from an exported tree.
+
+    `spark-reflect-derive`'s `tests/ui.rs` is a trybuild suite: it compares `rustc`'s error text verbatim, and
+    that text contains absolute paths, so every case fails inside `target/gate-snapshot/<sha>` even though the
+    code is identical. It runs in the working-tree gate; the snapshot gate records the exclusion instead of
+    pretending the suite passed.
+    """
+    return ["--exclude", "spark-reflect-derive"] if in_snapshot() else []
+
+
 def workspace_tests(cargo, jobs, env):
     """Run the debug tests with the strict GPU policy and count the tests that reached an adapter.
 
@@ -503,9 +519,12 @@ def workspace_tests(cargo, jobs, env):
     string when every GPU test skipped, so a broken device path looked like a passing workspace.
     """
     strict = {**env, "SPARK_REQUIRE_GPU_TESTS": "1"}
-    output = run(*cargo, "test", "--locked", "--workspace", *jobs, "--", "--show-output",
+    output = run(*cargo, "test", "--locked", "--workspace", *workspace_exclude(), *jobs, "--", "--show-output",
                  env=strict, capture=True, timeout=BUILD_TIMEOUT)
-    return gpu_reached(output.count(GPU_INIT))
+    detail = gpu_reached(output.count(GPU_INIT))
+    if workspace_exclude():
+        detail += " (spark-reflect-derive excluded: a trybuild suite compares absolute paths, so it runs in the working-tree gate)"
+    return detail
 
 
 def measurement_budgets(cargo, jobs, env):
@@ -527,18 +546,28 @@ def measurement_budgets(cargo, jobs, env):
         if int(match[2]):
             raise ValueError(f"{label}: {match[2]} budget test(s) failed\n{output[-1200:]}")
         if int(match[1]) == 0:
-            raise ValueError(f"{label}: no measurement test ran; an empty --ignored run is not a pass")
+            raise ValueError(
+                f"{label}: no measurement test ran; an empty --ignored run is not a pass. "
+                f"A crashed or skipped binary looks like this too, so here is its tail:\n{output[-1200:]}"
+            )
         print(output, flush=True)
         ran.append(f"{label} ({match[1]} budget{'s' if match[1] != '1' else ''})")
     return "; ".join(ran) + " within the budgets recorded in the tests"
 
 
 def release_workspace_tests(cargo, jobs, env):
-    """The release half of the suite gets the same strict GPU policy and the same baseline."""
+    """The release half of the suite, under the strict GPU policy.
+
+    It does not re-count the GPU marker: a release build of the whole workspace prints it a number of times
+    that depends on test scheduling and output truncation ('--show-output' interleaves test threads), and the
+    dedicated release renderer step above already asserts the checked-in baseline. What this step proves is
+    that the whole suite passes in release mode, which is where optimisations and overflow behave differently.
+    """
     strict = {**env, "SPARK_REQUIRE_GPU_TESTS": "1"}
-    output = run(*cargo, "test", "--locked", "--release", "--workspace", *jobs, "--", "--show-output",
+    exclude = workspace_exclude()
+    output = run(*cargo, "test", "--locked", "--release", "--workspace", *exclude, *jobs, "--", "--show-output",
                  env=strict, capture=True, timeout=BUILD_TIMEOUT)
-    return gpu_reached(output.count(GPU_INIT))
+    return "the whole suite passed in release mode"
 
 
 def bless_pack_golden():
@@ -546,13 +575,15 @@ def bless_pack_golden():
     spark = file(RELEASE / ("spark" + SUFFIX))
     with tempfile.TemporaryDirectory(prefix="spark pack golden ") as tmp:
         work = Path(tmp)
-        scene = work / "scene"
+        # The same game folder NAME the end-to-end script uses: the template draws its title in the corner,
+        # so a different name is a different picture (measured 0.17 % of pixels, mean error 0.0002).
+        scene = work / "game-scene"
         run(spark, "new", scene, "--template", "scene", cwd=work, timeout=60)
         output = work / "build output"
         run(spark, "build", scene, "--out", output, cwd=work, timeout=180)
         elsewhere = work / "elsewhere"
         elsewhere.mkdir()
-        packed = elsewhere / ("scene" + SUFFIX)
+        packed = elsewhere / ("game-scene" + SUFFIX)
         shutil.copy2(file(output / packed.name), packed)
         screenshot = elsewhere / "packed.png"
         run(packed, "--headless", "--frames", MATRIX["checks"]["pack_frames"], "--screenshot", screenshot,

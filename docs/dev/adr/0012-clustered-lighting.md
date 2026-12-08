@@ -48,8 +48,8 @@ indexed by the global light index and does not change.
   The requirement stays a single boolean check with the numbers in the message, as 0011 established. `SPK-1501`
   stays the code: the refusal has the same cause (a device that cannot run the 3D pass), so no new registry entry is
   requested and `codes.rs` does not change.
-- The boundary test changes with it: 2 buffers fail, 3 buffers with the required binding pass, one byte short of the
-  binding fails, and the message names 3 and the cluster bytes next to what was granted.
+- The boundary test changes with it: 2 buffers fail, 3 buffers with the required binding pass, 3 buffers one byte
+  short of the binding fail, and the message names 3 and the cluster bytes next to what was granted.
 - The limited (WebGL2-baseline) profile already raises storage buffers to 4 when the adapter offers 4
   (`limits.rs:170-181`, `downlevel_keeps_storage_buffers_when_the_adapter_has_them`, `limits.rs:337`), so a GL adapter
   that has SSBOs still draws; a device that grants exactly two is now refused, which is the honest cost of a single
@@ -75,20 +75,29 @@ all of it:
 | Region | Words | Contents |
 |---|---|---|
 | header | 8 | grid x, y, z; words per cluster range; range base; index base; kept light count; reserved |
-| ranges | `2 * clusters` | (offset, count) into the index page, cluster-major |
-| index page | `CLUSTER_INDEX_WORDS` | global light indices of one cluster |
+| ranges | `2 * clusters` | (offset, count) into the index page, cluster-major, with offset fixed at `INDEX_BASE + c * 32` |
+| index page | `CLUSTER_COUNT * MAX_CLUSTER_LIGHTS` | global light indices of one cluster, a fixed stride of 32 per cluster |
 
-`CLUSTER_BUFFER_SIZE` is a budget constant in `uniforms.rs`, pinned by a test that asserts its value for a 1080p
-viewport and asserts it fits the desktop profile (`max_storage_buffer_binding_size`), the way
-`frame_block_and_lights_fit_their_bindings` pins the uniform (`uniforms.rs:130-140`). 16x16 pixel tiles, 24
-logarithmic depth slices and a fixed index page put it in the low megabytes for 1920x1080; the exact number belongs to
-the test, not to this ADR.
+The grid is a **fixed 16x9x24 view-space grid**: 16 x 9 screen tiles across the viewport and 24 logarithmic depth
+slices, so 3,456 clusters at every resolution. A fixed grid, not 16x16 pixel tiles scaled to the viewport, is what
+keeps the buffer a constant size and pins it by a test: the index page is a fixed stride of `MAX_CLUSTER_LIGHTS = 32`
+global light indices per cluster, so cluster `c`'s offset is `INDEX_BASE + c * 32` and its range stays
+`(offset, count)`. That is `HEADER_WORDS + 2 * CLUSTER_COUNT + CLUSTER_COUNT * MAX_CLUSTER_LIGHTS` words, 470,048
+bytes (459 KiB) whatever the viewport, and one cluster size for every viewport means one shading path to test.
 
-The builder runs on the CPU in `crates/spark-render/src/lighting.rs`, where `collect_lights` (`lighting.rs:23-67`)
-already produces the kept list, `SelectedLights.dropped` (`:11`) already counts what did not fit, and
-`FrameStats.lights_dropped` (`stats.rs:25`) already reports it. The grid upload reuses the light buffer path in
-`scene.rs:217`. A compute cull of the light grid is deferred to RND-GPU: it needs a fourth storage buffer and the
-compute limits the skinning pass already requires (`skinning.rs:205`).
+`CLUSTER_BUFFER_SIZE` is a budget constant in `crates/spark-render/src/clusters.rs`, which `check_storage` reads
+through `storage_requirement`; `uniforms::tests::cluster_buffer_fits_the_desktop_binding` pins its value and that it
+fits the desktop profile (`max_storage_buffer_binding_size`), the way `frame_block_and_lights_fit_their_bindings` pins
+the uniform (`uniforms.rs:130-140`).
+
+A cluster offered more than 32 candidates keeps the nearest 32 — the light list arrives closest-first — and every
+further candidate of that cluster is cut and counted in `lights_dropped`.
+
+The builder, `build_clusters`, runs on the CPU each frame over the kept list `collect_lights`
+(`lighting.rs:23-67`) already produces, and reuses the light buffer path in `scene.rs:217` for the upload. The overflow
+rule reuses `SelectedLights.dropped` (`:11`) and `FrameStats.lights_dropped` (`stats.rs:25`). A compute cull of the
+light grid is deferred to RND-GPU: it needs a fourth storage buffer and the compute limits the skinning pass already
+requires (`skinning.rs:205`).
 
 ### 4. Fragment cost iterates the index page
 
@@ -105,8 +114,8 @@ valid entries in the light buffer, used by the shadow debug paths and by any pas
   shading paths and their tests, and no shipping target needs it.
 - A frame whose cluster geometry does not fit the budget is not silently wrong: the builder keeps the nearest lights
   per cluster and counts the rest in the existing `lights_dropped`, the rule the light list already uses and tests
-  (`lights_over_the_budget_are_reported_as_dropped`, `lighting.rs:383`; `a_frame_under_the_budget_drops_nothing`,
-  `lighting.rs:395`). No new counter and no new code.
+  (`lights_over_the_budget_are_reported_as_dropped`, `lighting.rs:387`; `a_frame_under_the_budget_drops_nothing`,
+  `lighting.rs:399`). No new counter and no new code.
 
 ### 6. What the wave must prove
 
@@ -114,12 +123,15 @@ valid entries in the light buffer, used by the shadow debug paths and by any pas
   boundary test and asserts the message names 3 and the cluster bytes.
 - `uniforms::tests::cluster_buffer_fits_the_desktop_binding` pins `CLUSTER_BUFFER_SIZE` and its fit, beside the
   uniform test.
-- `lighting::tests` gains the grid arithmetic: a light reaches the clusters its range covers and no others, and a grid
-  over budget drops the far lights and reports them.
-- A pixel test in `crates/spark-render/src/tests.rs` extends `sky_lights_the_scene` (`tests.rs:412`): the same scene
-  rendered through clusters is within the golden tolerance of the forward loop
-  (`golden_tolerance = 0.001`, `tools/release-matrix.toml:54-61`). Adding a GPU test raises
-  `gpu_render_tests_min` (`tools/release-matrix.toml:68`), a tools change for qa-agent.
+- `clusters::tests` covers the grid: the grid arithmetic (a view-space point lands in the tile and depth slice its
+  projection and distance name), a light straddling a tile boundary listed in both clusters, 300 lights kept to their
+  neighbourhoods, and one cluster offered more than 32 candidates capped at 32 with the rest counted in
+  `lights_dropped`.
+- `crates/spark-render/src/tests.rs::clustered_lights_light_the_scene_and_a_boundary_light_does_not_pop` proves the
+  scene still renders when it is lit through clusters: a point light lights the wall its range reaches, a pixel no
+  light reaches stays dark, a light whose centre sits on a tile boundary lights the pixels on **both** sides of it, the
+  far cluster that overflows reports `lights_dropped`, and the frame's `cluster_max` never exceeds 32. Adding a GPU
+  test raises `gpu_render_tests_min` (`tools/release-matrix.toml:68`), a tools change for qa-agent.
 - W4-DEBUG light-complexity heatmap (already on the roadmap) is the proof that a fragment shades bounded lights, not
   256: it counts the lights each pixel evaluated.
 

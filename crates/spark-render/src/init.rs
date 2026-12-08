@@ -166,6 +166,7 @@ impl Renderer {
                     count: None,
                 },
                 texture_entry(9, fs),
+                cluster_entry(vf),
             ],
         );
         // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`.
@@ -217,6 +218,7 @@ impl Renderer {
 
         let frame_buffer = uniform_buffer(&device, "spark frame", frame_size);
         let lights_buffer = light_buffer(&device);
+        let clusters_buffer = cluster_buffer(&device);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("spark shadow sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -254,6 +256,7 @@ impl Renderer {
             &frame_layout,
             &frame_buffer,
             &lights_buffer,
+            &clusters_buffer,
             &shadow_dummy.view,
             &shadow_sampler,
             &sky_dummy.view,
@@ -497,6 +500,7 @@ impl Renderer {
             height: height.max(1),
             frame_buffer,
             lights_buffer,
+            clusters_buffer,
             frame_bind_group,
             object_layout,
             object_buffer,
@@ -695,9 +699,19 @@ pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, w
 /// fails if the literal and the registry ever disagree.
 pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 
-/// The storage-buffer requirement of the 3D pass, exactly: two storage buffers per shader stage (the instance
-/// records of every drawn object in group 1 and this frame's lights in group 0, binding 6) and a binding size of at
-/// least the larger of the 16 KiB light list and one 208-byte instance record.
+/// Storage buffers the 3D pass binds per shader stage: the instance records of every drawn object (group 1), this
+/// frame's lights (group 0, binding 6) and the clustered light grid (group 0, binding 10, see [`crate::clusters`]).
+pub(crate) const STORAGE_BUFFERS: u32 = 3;
+
+/// Bytes one storage binding must reach: the cluster block is the widest of the three and dominates both the 16 KiB
+/// light list and one 208-byte instance record.
+pub(crate) fn storage_requirement() -> u64 {
+    LIGHTS_BUFFER_SIZE.max(crate::clusters::CLUSTER_BUFFER_SIZE).max(size_of::<ObjectUniform>() as u64)
+}
+
+/// The storage-buffer requirement of the 3D pass, exactly: three storage buffers per shader stage (the instance
+/// records of every drawn object in group 1, this frame's lights in group 0 binding 6 and the cluster grid in group 0
+/// binding 10) and a binding size of at least the largest of them, the cluster block.
 ///
 /// Spark 1.0 targets desktop GPUs and has no web / WebGL2 target, so a device below this (the WebGL2 baseline grants
 /// 0 storage buffers) is refused with [`SPK_DEVICE_REFUSED`] and an actionable message instead of panicking in a
@@ -705,16 +719,16 @@ pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
     let buffers = limits.max_storage_buffers_per_shader_stage;
     let binding = limits.max_storage_buffer_binding_size;
-    let required = LIGHTS_BUFFER_SIZE.max(size_of::<ObjectUniform>() as u64);
-    if buffers >= 2 && binding >= required {
+    let required = storage_requirement();
+    if buffers >= STORAGE_BUFFERS && binding >= required {
         return Ok(());
     }
     Err(format!(
         "{SPK_DEVICE_REFUSED}: this GPU cannot run Spark. Spark 1.0 targets desktop GPUs and has no WebGL2 or web \
-         fallback: the 3D pass binds two storage buffers (the scene instance records and the light list), which this \
-         device does not grant.\n  \
+         fallback: the 3D pass binds three storage buffers (the scene instance records, the light list and the \
+         clustered light grid), which this device does not grant.\n  \
          granted:  {buffers} storage buffer(s) per shader stage, {binding} bytes per storage binding\n  \
-         required: 2 storage buffers per shader stage, at least {required} bytes per storage binding\n  \
+         required: {STORAGE_BUFFERS} storage buffers per shader stage, at least {required} bytes per storage binding\n  \
          fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark diagnose` \
          to see what this machine offers."
     ))
@@ -739,6 +753,7 @@ pub(crate) fn with_backend_env(mut desc: wgpu::InstanceDescriptor) -> wgpu::Inst
 #[cfg(test)]
 mod backend_tests {
     use super::*;
+    use crate::clusters::CLUSTER_BUFFER_SIZE;
     use crate::uniforms::LIGHTS_BUFFER_SIZE;
     use std::ffi::OsStr;
 
@@ -762,14 +777,17 @@ mod backend_tests {
         assert!(backends_from_value(Some(OsStr::new("bogus"))).is_empty());
     }
 
-    /// Exactly two storage buffers (group 1 instance records, group 0 binding 6 lights) and a binding that fits the
-    /// bigger of the two: the 16 KiB light list. The WebGL2 baseline grants 0 storage buffers; Spark 1.0 has no web
-    /// target, so that device is refused with SPK-1501 and the numbers, never drawn with a fallback path.
+    /// Exactly three storage buffers (group 1 instance records, group 0 binding 6 lights, group 0 binding 10 the
+    /// cluster block) and a binding that fits the widest of the three: the cluster block dominates the 16 KiB light
+    /// list. The WebGL2 baseline grants 0 storage buffers; Spark 1.0 has no web target, so that device is refused with
+    /// SPK-1501 and the numbers, never drawn with a fallback path.
     #[test]
-    fn storage_requirement_needs_two_buffers_and_the_light_list() {
-        let required = LIGHTS_BUFFER_SIZE.max(std::mem::size_of::<ObjectUniform>() as u64);
-        assert_eq!(required, 16 * 1024, "the light list is the bigger binding");
+    fn storage_requirement_needs_three_buffers_and_the_cluster_block() {
+        let required = storage_requirement();
+        assert_eq!(required, CLUSTER_BUFFER_SIZE, "the cluster block is the bigger binding");
         assert_eq!(std::mem::size_of::<ObjectUniform>(), 208);
+        const { assert!(CLUSTER_BUFFER_SIZE > LIGHTS_BUFFER_SIZE, "the cluster block dominates the light list") };
+        assert_eq!(STORAGE_BUFFERS, 3, "the gate promises three storage buffers");
 
         // The WebGL2 baseline is the concrete unsupported device: 0 storage buffers and a 0-byte storage binding.
         let webgl2 = wgpu::Limits::downlevel_webgl2_defaults();
@@ -778,20 +796,21 @@ mod backend_tests {
         assert!(refused.starts_with(SPK_DEVICE_REFUSED), "{refused}");
         assert!(refused.starts_with("SPK-1501"), "{refused}");
         assert!(refused.contains("Spark 1.0 targets desktop GPUs"), "{refused}");
+        assert!(refused.contains("three storage buffers"), "{refused}");
         assert!(refused.contains(&format!("at least {required} bytes")), "{refused}");
         assert!(refused.contains("spark diagnose"), "{refused}");
 
-        // Exact boundary: 2 buffers and "required" bytes pass; one less of either fails.
-        for (buffers, binding, ok) in [(1, required, false), (2, required - 1, false), (2, required, true)] {
+        // Exact boundary: 3 buffers and "required" bytes pass; one buffer fewer or one byte short fails.
+        for (buffers, binding, ok) in [(2, required, false), (3, required - 1, false), (3, required, true)] {
             let limits =
                 wgpu::Limits { max_storage_buffers_per_shader_stage: buffers, max_storage_buffer_binding_size: binding, ..webgl2.clone() };
             assert_eq!(check_storage(&limits).is_ok(), ok, "buffers={buffers}, binding={binding}");
         }
 
         // The message states what was granted next to what is required.
-        let limits = wgpu::Limits { max_storage_buffers_per_shader_stage: 1, max_storage_buffer_binding_size: required, ..webgl2.clone() };
-        let refused = check_storage(&limits).expect_err("one storage buffer is not enough");
-        assert!(refused.contains("granted:  1 storage buffer(s)"), "{refused}");
+        let limits = wgpu::Limits { max_storage_buffers_per_shader_stage: 2, max_storage_buffer_binding_size: required, ..webgl2.clone() };
+        let refused = check_storage(&limits).expect_err("two storage buffers are not enough");
+        assert!(refused.contains("granted:  2 storage buffer(s)"), "{refused}");
         assert!(refused.contains(&format!("{required} bytes per storage binding")), "{refused}");
     }
 }

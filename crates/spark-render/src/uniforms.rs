@@ -88,6 +88,38 @@ pub(crate) fn light_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayo
     }
 }
 
+/// Group-0 binding of the cluster grid storage buffer (`array<u32>` in `surface.wgsl`; the layout and the
+/// builder are in [`crate::clusters`]). Bindings 0 to 9 of group 0 were taken and all four bind groups of the mesh
+/// pipeline are bound, so the third storage buffer lives here instead of in a fifth group.
+pub(crate) const CLUSTER_BINDING: u32 = 10;
+
+/// Layout entry of the cluster grid (group 0, binding [`CLUSTER_BINDING`]).
+///
+/// The shader declares `array<u32>` with no length, so the buffer only has to hold one word.
+pub(crate) fn cluster_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: CLUSTER_BINDING,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: std::num::NonZeroU64::new(4),
+        },
+        count: None,
+    }
+}
+
+/// The cluster grid, [`crate::clusters::CLUSTER_BUFFER_SIZE`] bytes. Uploaded once per frame: its header carries the
+/// grid size, so an unwritten buffer would mean "no light anywhere" rather than "no clusters".
+pub(crate) fn cluster_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spark clusters"),
+        size: crate::clusters::CLUSTER_BUFFER_SIZE,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 /// The light storage buffer, [`LIGHTS_BUFFER_SIZE`] bytes. Upload the kept lights once per frame.
 pub(crate) fn light_buffer(device: &wgpu::Device) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
@@ -137,5 +169,20 @@ mod tests {
         assert_eq!(MAX_LIGHTS, 256);
         assert_eq!(LIGHTS_BUFFER_SIZE, 16 * 1024);
         assert_eq!(LIGHT_BINDING, 6);
+    }
+
+    #[test]
+    fn cluster_buffer_fits_the_desktop_binding() {
+        use crate::clusters::{CLUSTER_BUFFER_SIZE, CLUSTER_COUNT, MAX_CLUSTER_LIGHTS};
+        // The whole grid in one binding: the header, one (offset, count) range per cluster and a fixed page of 32
+        // global light indices per cluster.
+        assert_eq!(CLUSTER_COUNT, 3456);
+        assert_eq!(CLUSTER_BUFFER_SIZE, 470_048);
+        const { assert!(CLUSTER_BUFFER_SIZE > LIGHTS_BUFFER_SIZE, "the cluster block is the widest of the three") };
+        assert_eq!(CLUSTER_COUNT * MAX_CLUSTER_LIGHTS * std::mem::size_of::<u32>(), 442_368, "the index page is u32 words");
+        // It has to fit one storage binding of the desktop profile, which is what the device gate asks for.
+        let fits = wgpu::Limits::default().max_storage_buffer_binding_size;
+        assert!(CLUSTER_BUFFER_SIZE <= fits, "{CLUSTER_BUFFER_SIZE} bytes does not fit a {fits}-byte binding");
+        assert_eq!(CLUSTER_BINDING, 10, "group 0 bindings 0 to 9 are taken");
     }
 }

@@ -39,6 +39,9 @@ spark screenshot . --frames 120 --out shot.png
 - When an object is invisible, still or lost, run `spark diagnose . --json`. It explains the cause in stable
   `SPK-` codes (hidden, outside the camera, zero scale, orphaned parent, nothing to draw) and gives the fix.
   Add `--object name` to focus one object.
+- To ask why one object did not move, animate, appear or run, add `--why --object NAME`:
+  `spark diagnose . --why --object Hero --json` answers per system (physics, animation, render and script), each
+  one either `ok` or a coded verdict with the field it read, and `cause` names the first system that cannot work.
 - Run `spark map . --json` to read the whole scene before changing it: every object with its stable node id, parent,
   world position, visibility, components, attached script and prefab, grouped by role (`camera`, `light`, `body3d`,
   `body2d`, `script`, `prefab_root`, `prefab_member`, `mesh`, `group`), plus the script errors. `--frames N` picks the

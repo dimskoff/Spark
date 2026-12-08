@@ -19,6 +19,7 @@
 //! - `ibl`          - the scene sky prefiltered into irradiance / specular cubes and the BRDF LUT
 //! - `pass_graph`   - the frame's passes as data: order, resources, lifetimes and per-pass timings
 //! - `post`         - post chain and the final 2D "ui" layer
+//! - `clusters`     - clustered lighting: the view-space grid a frame's lights are binned into (ADR 0012)
 //! - `canvas`       - 2D canvas drawing
 //! - `shaders`      - game / built-in shader modules and pipelines
 //! - `capture`      - screenshots and frame readback
@@ -28,6 +29,7 @@
 mod assets;
 mod canvas;
 mod capture;
+mod clusters;
 mod consts;
 mod culling;
 mod gpu_util;

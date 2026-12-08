@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 use crate::util::*;
 
+mod why;
+
 fn game_dir(arg: Option<&String>) -> PathBuf {
     let p = PathBuf::from(arg.map(String::as_str).unwrap_or("."));
     if p.is_file() {
@@ -330,7 +332,7 @@ pub fn inspect(mut args: Vec<String>) -> i32 {
 }
 
 const DIAGNOSE_USAGE: &str =
-    "usage: spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]";
+    "usage: spark diagnose path/to/game [--object NAME] [--why] [--frames N] [--seed N] [--input FILE] [--size WxH] [--json]";
 
 fn vector(v: Option<&Value>) -> Option<[f64; 3]> {
     let a = v?.as_array()?;
@@ -539,6 +541,7 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
         return code;
     }
     let json = take_flag(&mut args, "--json");
+    let why = take_flag(&mut args, "--why");
     let parse = |args: &mut Vec<String>| -> Result<DiagnoseFlags, String> {
         let frames = match take_value(args, "--frames")? {
             Some(v) => v.parse::<u32>().map_err(|_| format!("--frames: expected a whole number, got '{v}'"))?,
@@ -555,6 +558,9 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
         Ok(v) => v,
         Err(e) => return fail("diagnose", json, EXIT_USAGE, &e),
     };
+    if why && only.is_none() {
+        return fail("diagnose", json, EXIT_USAGE, "--why explains one object: pass --object NAME");
+    }
     let dir = game_dir(args.first());
     let (code, scene, stderr) = match dump_scene(&dir, frames, &size, seed, input.as_deref(), None) {
         Ok(v) => v,
@@ -564,6 +570,9 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
         let code = if code == 0 { EXIT_FAILED } else { code };
         return fail("diagnose", json, code, &format!("the game did not produce a scene dump:\n{}", tail(&stderr, 20)));
     };
+    if why {
+        return explain_why(&scene, only.as_deref().unwrap_or_default(), &size, json);
+    }
     let report = diagnose_scene(&scene, only.as_deref());
     let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
     let errors = report.pointer("/summary/error").and_then(Value::as_u64).unwrap_or(0);
@@ -608,6 +617,63 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
     if errors == 0 { EXIT_OK } else { EXIT_FAILED }
 }
 
+/// `spark diagnose --why --object NAME`: why one object did not move, appear or fire, per system, from the dump the run
+/// produced. The codes come from the registry, so an agent can branch on them and a person can look up the fix.
+fn explain_why(scene: &Value, object: &str, size: &str, json: bool) -> i32 {
+    let report = match why::why(scene, object) {
+        Ok(report) => report,
+        Err(e) => {
+            if json {
+                print_json(&json!({
+                    "command": "diagnose",
+                    "ok": false,
+                    "exit_code": EXIT_FAILED,
+                    "code": e.code,
+                    "error": e.message,
+                }));
+            } else {
+                eprintln!("spark diagnose: {}: {}", e.code, e.message);
+            }
+            return EXIT_FAILED;
+        }
+    };
+    let ok = report["ok"].as_bool().unwrap_or(false);
+    let code = if ok { EXIT_OK } else { EXIT_FAILED };
+    if json {
+        print_json(&json!({
+            "command": "diagnose",
+            "ok": ok,
+            "exit_code": code,
+            "why": report,
+            "frames": scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(0),
+            "run": { "viewport": viewport(size) },
+        }));
+        return code;
+    }
+    let named = report.pointer("/object/name").and_then(Value::as_str).unwrap_or(object);
+    match report["cause"].as_str() {
+        Some(cause) => println!("spark diagnose --why {named}: {cause} is the cause"),
+        None => println!("spark diagnose --why {named}: nothing broken in any of the four systems"),
+    }
+    for system in report["systems"].as_array().into_iter().flatten() {
+        let name = system["system"].as_str().unwrap_or("");
+        if system["ok"].as_bool() == Some(true) {
+            println!("  {name:<9} ok");
+            continue;
+        }
+        let value = system["value"].to_string();
+        println!(
+            "  {name:<9} {} ({}) {} = {}",
+            system["code"].as_str().unwrap_or(""),
+            system["severity"].as_str().unwrap_or(""),
+            system["field"].as_str().unwrap_or(""),
+            tail(&value, 1),
+        );
+        println!("            {}", system["problem"].as_str().unwrap_or(""));
+        println!("            next: {}", system["next"].as_str().unwrap_or(""));
+    }
+    code
+}
 const BENCH_USAGE: &str = "usage: spark bench path/to/game [--frames N] [--size WxH] [--json]";
 
 /// `spark bench`: runs the game headless, draws every frame and reports how long frames take.
@@ -652,6 +718,8 @@ pub fn bench(mut args: Vec<String>) -> i32 {
             "spark bench: {} frames at {size}, {} objects, {} instances drawn ({} occluded), {} draw calls, {} triangles",
             r["frames"], r["objects"], r["instances"], r["occluded"], r["draw_calls"], r["triangles"]
         );
+        // The lights the frame left out and the clusters it filled: the same numbers the JSON document carries.
+        println!("  lights: {} dropped, {} clusters of the view grid lit something", r["lights_dropped"], r["clusters"]);
         println!("{}", r["gpu"].as_str().unwrap_or_default());
         for (label, key) in [("update", "update_ms"), ("record", "record_ms"), ("gpu", "gpu_ms"), ("frame", "frame_ms")] {
             println!(
@@ -940,6 +1008,178 @@ mod tests {
         assert!(got.contains(&"SPK-CAM-FOV".to_string()), "{got:?}");
     }
 
+    /// One `sim.objects[]` entry: what the runner adds next to the scene dump for `--why`.
+    fn sim(id: i64, alpha: f64, gravity_scale: Option<f64>, animator: Value) -> Value {
+        json!({
+            "id": id,
+            "material_alpha": alpha,
+            "gravity_scale": gravity_scale.map_or(Value::Null, |g| json!(g)),
+            "authored_animator": !animator.is_null(),
+            "lod": [],
+            "animator": animator,
+            "script": Value::Null,
+            "script_failures": [],
+        })
+    }
+
+    /// A whole dump: one camera, the objects, and the members `spark inspect` adds.
+    fn why_dump(objects: Vec<Value>, sims: Vec<Value>, physics_enabled: bool, time_scale: f64) -> Value {
+        json!({
+            "camera": { "position": [0.0, 0.0, 0.0], "forward": [0.0, 0.0, -1.0], "fov": 60.0, "ortho": Value::Null },
+            "objects": objects,
+            "time": { "frame": 60, "elapsed": 1.0, "scale": time_scale, "fps": 60.0, "fixed_dt": 0.0166 },
+            "physics": { "enabled": physics_enabled, "gravity": [0.0, -9.8, 0.0], "bodies": 1, "recent_collisions": [] },
+            "physics2d": { "enabled": true, "gravity": [0.0, -9.8], "bodies": 0, "recent_collisions": [] },
+            "render": { "instances": 1, "occluded": 0 },
+            "sim": { "objects": sims, "script_failures": [] },
+        })
+    }
+
+    /// The report entry of one system.
+    fn system<'a>(report: &'a Value, name: &str) -> &'a Value {
+        report["systems"].as_array().unwrap().iter().find(|s| s["system"] == name).unwrap_or_else(|| panic!("no {name} system in {report}"))
+    }
+
+    /// `(system, code)` of every verdict at error severity: what may name a cause.
+    fn errors(report: &Value) -> Vec<(String, String)> {
+        report["systems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["severity"] == "error")
+            .map(|s| (s["system"].as_str().unwrap_or("").to_string(), s["code"].as_str().unwrap_or("").to_string()))
+            .collect()
+    }
+
+    /// A crate that can move but is not simulated: `physics.enabled` is false.
+    #[test]
+    fn why_blames_physics_when_the_body_is_never_simulated() {
+        let mut crate_obj = obj(1, "n1", "Crate", Some(5), true, Some(true));
+        crate_obj["body"] = json!({ "kind": "dynamic", "velocity": [0.0, 0.0, 0.0] });
+        let dump = why_dump(vec![crate_obj], vec![sim(1, 1.0, Some(1.0), Value::Null)], false, 1.0);
+        let report = why::why(&dump, "Crate").expect("Crate is in the dump");
+        assert_eq!(report["cause"], "physics", "{report}");
+        assert_eq!(errors(&report), vec![("physics".to_string(), "SPK-PHYS-NO-GRAVITY".to_string())], "{report}");
+        let verdict = system(&report, "physics");
+        assert!(!verdict["field"].as_str().unwrap_or("").is_empty(), "a verdict names the field it read: {verdict}");
+        assert!(!verdict["next"].as_str().unwrap_or("").is_empty(), "a verdict names the next command: {verdict}");
+        assert_eq!(system(&report, "render")["ok"], true, "a drawable mesh in view is not a render problem");
+    }
+
+    /// A model instance under a paused clock: animation cannot advance.
+    #[test]
+    fn why_blames_animation_when_the_game_is_paused() {
+        let walker = obj(1, "n1", "Walker", Some(9), true, Some(true));
+        let animator =
+            json!({ "instantiated": true, "speed": 1.0, "clip": "run", "state": "run", "state_speed": 1.0, "state_clip": "run" });
+        let dump = why_dump(vec![walker], vec![sim(1, 1.0, None, animator)], true, 0.0);
+        let report = why::why(&dump, "walker").expect("the filter is case insensitive");
+        assert_eq!(report["cause"], "animation", "{report}");
+        assert_eq!(errors(&report), vec![("animation".to_string(), "SPK-ANIM-PAUSED".to_string())], "{report}");
+        assert_eq!(system(&report, "physics")["ok"], true, "nothing physical was planted");
+    }
+
+    /// An object that would draw, with a fully transparent material: render cannot show it.
+    #[test]
+    fn why_blames_render_when_the_material_is_transparent() {
+        let ghost = obj(1, "n1", "Ghost", Some(5), true, Some(true));
+        let dump = why_dump(vec![ghost], vec![sim(1, 0.0, None, Value::Null)], true, 1.0);
+        let report = why::why(&dump, "Ghost").expect("Ghost is in the dump");
+        assert_eq!(report["cause"], "render", "{report}");
+        assert_eq!(errors(&report), vec![("render".to_string(), "SPK-RENDER-ALPHA".to_string())], "{report}");
+        assert_eq!(system(&report, "animation")["ok"], true, "a plain mesh is not an animation problem");
+    }
+
+    /// A script that raised: the answer carries its code, its file:line and the command that reruns it.
+    #[test]
+    fn why_blames_script_and_keeps_the_code_line_and_next_command() {
+        let mut lamp = obj(1, "n1", "Lamp", Some(5), true, Some(true));
+        lamp["script"] = json!("scripts/lamp.luau");
+        let mut entry = sim(1, 1.0, None, Value::Null);
+        entry["script"] = json!("scripts/lamp.luau");
+        entry["script_failures"] = json!([{
+            "code": "SPK-1000",
+            "message": "scripts/lamp.luau:12: attempt to index a nil value (global 'bulb')"
+        }]);
+        let dump = why_dump(vec![lamp], vec![entry], true, 1.0);
+        let report = why::why(&dump, "Lamp").expect("Lamp is in the dump");
+        assert_eq!(report["cause"], "script", "{report}");
+        assert_eq!(errors(&report), vec![("script".to_string(), "SPK-SCRIPT-ERROR".to_string())], "{report}");
+        let verdict = system(&report, "script");
+        let problem = verdict["problem"].as_str().unwrap_or("");
+        assert!(problem.contains("scripts/lamp.luau:12"), "the verdict keeps the file:line: {problem}");
+        assert!(verdict["next"].as_str().unwrap_or("").contains("spark check"), "the next command reruns the script: {verdict}");
+    }
+
+    /// The control: every system works, so nothing is blamed and the report says ok.
+    #[test]
+    fn why_says_ok_when_the_object_works() {
+        let mut player = obj(1, "n1", "Player", Some(5), true, Some(true));
+        player["body"] = json!({ "kind": "dynamic", "velocity": [0.0, 3.0, 0.0] });
+        player["script"] = json!("scripts/player.luau");
+        let mut entry = sim(1, 1.0, Some(1.0), Value::Null);
+        entry["script"] = json!("scripts/player.luau");
+        let dump = why_dump(vec![player], vec![entry], true, 1.0);
+        let report = why::why(&dump, "Player").expect("Player is in the dump");
+        assert_eq!(report["ok"], true, "{report}");
+        assert_eq!(report["cause"], Value::Null, "{report}");
+        for name in ["physics", "animation", "render", "script"] {
+            assert_eq!(system(&report, name)["ok"], true, "{name} must stay silent: {report}");
+        }
+        assert_eq!(report["summary"]["ok"], 4);
+    }
+
+    /// An unknown (or ambiguous) name is a coded error, never a panic and never an empty report.
+    #[test]
+    fn why_rejects_an_unknown_object_with_a_code() {
+        let dump = why_dump(vec![obj(1, "n1", "Crate", Some(5), true, Some(true))], vec![sim(1, 1.0, None, Value::Null)], true, 1.0);
+        for name in ["ghost", ""] {
+            let e = why::why(&dump, name).expect_err("an unknown object must not answer");
+            assert_eq!(e.code, "SPK-DIAG-UNKNOWN-OBJECT");
+            assert!(!e.message.is_empty());
+        }
+        let two = why_dump(
+            vec![obj(1, "n1", "Pipe.A", Some(5), true, Some(true)), obj(2, "n2", "Pipe.B", Some(5), true, Some(true))],
+            vec![sim(1, 1.0, None, Value::Null), sim(2, 1.0, None, Value::Null)],
+            true,
+            1.0,
+        );
+        assert_eq!(why::why(&two, "pipe").expect_err("an ambiguous name is an error").code, "SPK-DIAG-UNKNOWN-OBJECT");
+        assert_eq!(why::why(&two, "Pipe.A").expect("an exact name wins")["object"]["id"], 1);
+        assert_eq!(why::why(&json!({}), "Crate").expect_err("a dump with no objects is an error").code, "SPK-DIAG-UNKNOWN-OBJECT");
+    }
+
+    /// Every code the four systems emit is in the SPK registry, and the report is bounded and stable.
+    #[test]
+    fn why_codes_are_registered_and_the_report_is_bounded() {
+        let mut seen = 0;
+        for src in [include_str!("visual/why.rs"), include_str!("visual/why/phys_anim.rs"), include_str!("visual/why/render_script.rs")] {
+            for literal in src.split('"').filter(|s| s.starts_with("SPK-")) {
+                seen += 1;
+                assert!(spark_api::codes::lookup(literal).is_some(), "{literal} is not in the SPK registry");
+            }
+        }
+        assert!(seen >= 15, "the four systems carry at least 15 codes, found {seen}");
+
+        let mut obj = obj(1, "n1", "Lamp", Some(5), true, Some(true));
+        obj["script"] = json!("scripts/lamp.luau");
+        let mut entry = sim(1, 1.0, None, Value::Null);
+        entry["script"] = json!("scripts/lamp.luau");
+        entry["script_failures"] = json!([{ "code": "SPK-1000", "message": "x".repeat(1000) }]);
+        let dump = why_dump(vec![obj], vec![entry], true, 1.0);
+        let report = why::why(&dump, "Lamp").expect("Lamp is in the dump");
+        assert_eq!(report, why::why(&dump, "Lamp").expect("stable"), "the same dump gives the same answer");
+        let printed = report.to_string();
+        assert!(printed.len() < 4096, "a report is bounded, got {} bytes", printed.len());
+        assert_eq!(report["systems"].as_array().unwrap().len(), 4);
+        for s in report["systems"].as_array().unwrap().iter().filter(|s| s["ok"] == false) {
+            let keys: Vec<&str> = s.as_object().unwrap().keys().map(String::as_str).collect();
+            assert_eq!(keys, ["code", "field", "next", "ok", "problem", "severity", "system", "value"], "stable keys: {s}");
+            if let Some(v) = s["value"].as_str() {
+                assert!(v.chars().count() <= 243, "every string is capped: {s}");
+            }
+        }
+    }
     #[test]
     fn compare_images() {
         let a = RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));

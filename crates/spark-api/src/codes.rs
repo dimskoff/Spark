@@ -212,13 +212,33 @@ define_codes! {
 
     DeviceRefused => "SPK-1501", Render,
         "GPU cannot run Spark",
-        "The device grants fewer than 2 storage buffers per shader stage or less than 16 KiB per storage binding; the 3D pass binds the scene instance records and the light list, and Spark 1.0 has no WebGL2 or web fallback.",
+        "The device grants fewer than 3 storage buffers per fragment shader stage, or a storage binding smaller than the widest of the three the 3D pass binds (instance records, the light list and the clustered light grid: at least 470048 bytes today). Spark 1.0 is desktop-only, with no WebGL2 or web fallback.",
         "Update the GPU driver, run on a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark diagnose` to see what this machine offers.";
 
     InstanceBudget => "SPK-1502", Render,
         "Frame exceeds the instance binding",
         "One frame needs more instance records (color, shadow cascade and light-cube passes share one buffer) than the single instance storage binding holds, so binding it would be a validation error that draws nothing reliable.",
         "Reduce the visible objects or the shadow casters (fewer shadow cascades or light shadows, a shorter shadow distance), then draw again; the message carries the granted and needed numbers.";
+
+    AnimNoClip => "SPK-ANIM-NO-CLIP", Diagnose,
+        "Animation machine has no clip",
+        "The animation instance is in a state whose clip the model does not have, so the skeleton keeps its bind pose (or no clip is playing at all).",
+        "Name a clip the model owns in the animator state, or load the model that has it.";
+
+    AnimNoInstance => "SPK-ANIM-NO-INSTANCE", Diagnose,
+        "Object is not an animation instance",
+        "The object carries an authored `animator` component that never became a spawned model instance, so no clip, machine or IK runs on it.",
+        "Spawn the model through `models.spawn` (a plain mesh or a model child never becomes an instance).";
+
+    AnimPaused => "SPK-ANIM-PAUSED", Diagnose,
+        "Animations cannot advance",
+        "The game's time scale is 0, so no clip, machine transition or IK solve advances even though the animator is playing.",
+        "Resume the clock (`time.set_paused(false)`) or stop setting the time scale to 0.";
+
+    AnimSpeedZero => "SPK-ANIM-SPEED-ZERO", Diagnose,
+        "Animation speed is zero",
+        "The animator or the machine state it is in has speed 0, so its clip holds one pose.",
+        "Set the animation speed above 0 (`obj:play` with speed > 0).";
 
     CameraFov => "SPK-CAM-FOV", Diagnose,
         "Camera field of view is unusable",
@@ -229,6 +249,11 @@ define_codes! {
         "Outside the camera view",
         "The object is visible and drawable but outside the camera frustum.",
         "Move it in front of the camera, or aim the camera at it (`spark inspect . --json` shows both transforms).";
+
+    DiagUnknownObject => "SPK-DIAG-UNKNOWN-OBJECT", Diagnose,
+        "Diagnose asked about an unknown or ambiguous object",
+        "`spark diagnose --why --object` named nothing the scene dump contains, or a partial name that matches more than one object, so no answer is correct.",
+        "Run `spark inspect . --json` and pass one exact object name.";
 
     DuplicateNode => "SPK-DOC-DUP-NODE", Diagnose,
         "Duplicate persistent node id",
@@ -250,10 +275,65 @@ define_codes! {
         "A mesh has no bounds, so `in_view` is unknown and frustum culling cannot work.",
         "Re-import the mesh, or use a primitive (`Mesh.cube`, `Mesh.sphere`, ...) that has bounds.";
 
+    PhysBlocked => "SPK-PHYS-BLOCKED", Diagnose,
+        "Body is held by a collider",
+        "A contact recorded this frame holds the body against another collider at almost no speed, so it does not move.",
+        "Move it clear of the collider, make the contact a sensor, or apply an impulse to break the contact.";
+
     PhysicsIdle => "SPK-PHYS-IDLE", Diagnose,
         "Dynamic body never moves",
         "A dynamic body starts with zero velocity and has no script, so it only moves when something hits it.",
         "Add a script that applies force or impulse, or set an initial velocity, if it should move on its own.";
+
+    PhysNoBody => "SPK-PHYS-NO-BODY", Diagnose,
+        "Object has no physics body",
+        "The object has a script but no 3D or 2D body, so any velocity or impulse the script writes is ignored.",
+        "Add a body component (`body = { kind = \"dynamic\" }`).";
+
+    PhysNoGravity => "SPK-PHYS-NO-GRAVITY", Diagnose,
+        "Gravity has no effect on the body",
+        "Physics is disabled for the body's world, that world's gravity is zero on every axis, or the body's gravity_scale is 0, so nothing pulls it down or speeds it up.",
+        "Enable physics, set a gravity vector, or set the body's gravity_scale to 1.";
+
+    PhysNoImpulse => "SPK-PHYS-NO-IMPULSE", Diagnose,
+        "No impulse reached the body",
+        "A dynamic body is at rest with no script and no contact ever recorded for it, so nothing gave it a velocity this run.",
+        "Add a script that applies an impulse or force, or set an initial velocity on the body.";
+
+    PhysSleeping => "SPK-PHYS-SLEEPING", Diagnose,
+        "Body is asleep at rest",
+        "A dynamic body is at rest against a collider it touched on an earlier frame, so the solver skips it until something wakes it.",
+        "Apply an impulse or set a velocity when it should move; a resting body never starts on its own.";
+
+    RenderAlpha => "SPK-RENDER-ALPHA", Diagnose,
+        "Material is fully transparent",
+        "The material color's alpha is 0, so the object draws nothing even when it is in view and every other field is right.",
+        "Set the material color alpha above 0 (`obj.material.color = Color.new(r, g, b, 1)`).";
+
+    RenderCulled => "SPK-RENDER-CULLED", Diagnose,
+        "Culled by the frustum or by occlusion",
+        "The mesh is visible and every ancestor is visible, but it was outside the camera frustum or hidden behind geometry this frame.",
+        "Move it in front of the camera or into open view, or check what occludes it (`spark inspect . --json` shows in_view and the occlusion count).";
+
+    RenderLod => "SPK-RENDER-LOD", Diagnose,
+        "Level of detail collapsed to nothing",
+        "The LOD level chosen at this distance (or the base mesh when no level is reached) has no geometry, so nothing draws.",
+        "Fix the object's LOD distances and meshes, or drop the LOD list.";
+
+    ScriptError => "SPK-SCRIPT-ERROR", Diagnose,
+        "Object script failed",
+        "An object script raised a runtime error, so its callbacks stopped; the finding carries the error code and the file:line of the first traceback frame.",
+        "Fix the reported line and rerun `spark check .`.";
+
+    ScriptNone => "SPK-SCRIPT-NONE", Diagnose,
+        "Object has no script",
+        "Something that simulates on its own (a body, an animator) has no script attached, so nothing of its own applies impulses or plays animation.",
+        "Attach a script to the object, or drive it from another object's code.";
+
+    ScriptReplaced => "SPK-SCRIPT-REPLACED", Diagnose,
+        "Object was replaced",
+        "A script failure was recorded for this node id or name before the object was replaced (scene load or hot reload), so it explains an earlier object, not the script attached now.",
+        "Re-acquire the object after the reload; `spark inspect . --json` lists the objects that exist now.";
 
     NonFiniteTransform => "SPK-TRS-NONFINITE", Diagnose,
         "Non-finite transform",

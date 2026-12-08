@@ -18,6 +18,22 @@ local function caption(node, fallback)
     return node.text or fallback or ""
 end
 
+-- The part of a node's inline style table a pushed style scope understands. `text` is the documented name of the
+-- colour and `color` the old one. pad and gap ride along as the node's own layout values (they are never inherited);
+-- align, justify and wrap are only read by the view layer, which picks the flex solver.
+local function scope_spec(fields)
+    local text = fields.text
+    if text == nil then text = fields.color end
+    local spec = {
+        background = fields.background, border = fields.border, text = text,
+        text_size = fields.text_size, pad = fields.pad, gap = fields.gap,
+    }
+    for _, value in spec do
+        if value ~= nil then return spec end
+    end
+    return nil
+end
+
 -- Transactional mount: validation and copying happen before the old tree is replaced.
 function ui.mount(id, root)
     local nodes, count = {}, 0
@@ -26,7 +42,27 @@ function ui.mount(id, root)
         count += 1
         assert(depth <= 32 and count <= 4096, "ui.mount: tree exceeds 32 levels or 4096 nodes")
         local node = table.clone(spec)
-        if spec.style then node.style = table.clone(spec.style) end
+        local style = spec.style
+        if style ~= nil then
+            assert(type(style) == "string" or type(style) == "table", "ui.mount: style is a named style (a string) or a table of fields")
+            local named_style = type(style) == "table"
+            if named_style then node.style = table.clone(style) else node.style = style end
+            local name = style
+            if named_style then name = style.name end
+            assert(name == nil or type(name) == "string", "ui.mount: a style name must be a string")
+            if name ~= nil then
+                -- Resolving the name here turns an unknown one into the coded ui.style.unknown_style error at mount
+                -- time, naming the styles that do exist, before the old tree is replaced.
+                ui.style(name)
+                node.style_name = name
+            end
+            if named_style then
+                node.inline = node.style
+                node.style_spec = scope_spec(node.style)
+            end
+            -- Only a name or an inline field opens a style scope; an align/justify/wrap table stays view-only.
+            node.scope = node.style_name ~= nil or node.style_spec ~= nil
+        end
         if spec.anchor then node.anchor = table.clone(spec.anchor) end
         if spec.columns then node.columns = table.clone(spec.columns) end
         if spec.rows then node.rows = table.clone(spec.rows) end
@@ -85,8 +121,8 @@ local function share(size)
 end
 
 -- Flex layout is opt-in: only a container or a child that names a flex key leaves the ui.split path.
-local function flexes(style, children)
-    if style.align ~= nil or style.justify ~= nil or style.wrap ~= nil then return true end
+local function flexes(fields, children)
+    if fields.align ~= nil or fields.justify ~= nil or fields.wrap ~= nil then return true end
     for _, child in children do
         if child.grow ~= nil or child.shrink ~= nil or child.basis ~= nil
             or child.min_size ~= nil or child.max_size ~= nil or child.cross ~= nil then
@@ -118,6 +154,7 @@ function ui.anchor(x, y, w, h, left, top, right, bottom, offsets)
 end
 
 function ui.rich_text(x, y, spans, size)
+    -- The spans advance by measured width, so the size handed to ui.measure is also the size handed to ui.label.
     size = size or 16
     local width = 0
     for _, span in spans do
@@ -134,22 +171,50 @@ function ui.view(id, x, y, width, height)
     local tree = views[prefix]
     assert(tree, "ui.view: mount the view first")
     local events = {}
-    local function render(node, rect, inherited)
-        if rect.w <= 0 or rect.h <= 0 then return end
+    -- A style sheet cannot change while one tree is drawn, so a name resolves once per frame. Only the fields the
+    -- chain sets come from ui.style_fields: a node hands down what its style really says, not the theme default.
+    local named_cache = {}
+    local function named_of(name)
+        local style = named_cache[name]
+        if style == nil then
+            local resolved, fields = ui.style(name), ui.style_fields(name)
+            style = {
+                pad = resolved.pad, gap = resolved.gap, text_size = fields.text_size,
+                background = fields.background, border = fields.border,
+            }
+            named_cache[name] = style
+        end
+        return style
+    end
+    local draw, render
+
+    draw = function(node, rect, inherited_size)
         local kind = node.kind
-        local own = node.style or {}
-        local style = node.style or inherited
-        local pad = own.pad or 0
+        local fields = node.inline or {}
+        local style_name = node.style_name
+        local named = if style_name then named_of(style_name) else nil
+        -- pad and gap are this node's own layout values: its inline table, else its named style, else zero. They are
+        -- never inherited from a parent node.
+        local pad = fields.pad or (named and named.pad) or 0
+        local gap = fields.gap or (named and named.gap) or 0
         local x, y, w, h = rect.x + pad, rect.y + pad, rect.w - pad * 2, rect.h - pad * 2
-        local gap = own.gap or 0
+        -- The text size this node resolves to, which is what its children inherit; read back here for the width of
+        -- rich_text spans, since a label leaves its size to the widget and the active style.
+        local text_size = fields.text_size or (named and named.text_size) or inherited_size
         local name = if node.id then prefix .. ":" .. node.id else ""
-        if own.background or kind == "panel" then
-            ui.panel(rect.x, rect.y, rect.w, rect.h, own.background, own.border)
+        local background = fields.background
+        if background == nil and named then background = named.background end
+        local border = fields.border
+        if border == nil and named then border = named.border end
+        -- A panel always paints; anything else paints only when it or its named style has a background.
+        if background ~= nil or kind == "panel" then
+            ui.panel(rect.x, rect.y, rect.w, rect.h, background, border)
         end
         if kind == "label" then
-            ui.label(x, y, node.value or caption(node), style.text_size, style.color)
+            -- nil size and colour: the widget resolves the active style, so both inherit from the parent node.
+            ui.label(x, y, node.value or caption(node))
         elseif kind == "rich_text" then
-            ui.rich_text(x, y, node.spans or {}, style.text_size)
+            ui.rich_text(x, y, node.spans or {}, text_size)
         elseif kind == "button" then
             if ui.button(name, x, y, w, h, caption(node)) then
                 table.insert(events, { id = node.id, kind = "click", value = true })
@@ -176,7 +241,7 @@ function ui.view(id, x, y, width, height)
             ui.scroll(name, x, y, w, h, height, function(top)
                 for _, child in node.children do
                     local size = child.size or 36
-                    render(child, { x = x, y = top, w = w, h = size }, style)
+                    render(child, { x = x, y = top, w = w, h = size }, text_size)
                     top += size + gap
                 end
             end)
@@ -186,11 +251,11 @@ function ui.view(id, x, y, width, height)
             local grid = ui.grid(x, y, w, h, columns, rows, gap, gap)
             for i, child in node.children do
                 local row = grid[math.floor((i - 1) / #columns) + 1]
-                if row then render(child, row[(i - 1) % #columns + 1], style) end
+                if row then render(child, row[(i - 1) % #columns + 1], text_size) end
             end
         elseif kind == "row" or kind == "column" then
             local cells
-            if #node.children > 0 and flexes(own, node.children) then
+            if #node.children > 0 and flexes(fields, node.children) then
                 local items = {}
                 for i, child in node.children do items[i] = item(child) end
                 -- Flex solves the whole rect; it applies pad and gap itself, so the tree keeps one meaning for both.
@@ -198,9 +263,9 @@ function ui.view(id, x, y, width, height)
                     direction = kind,
                     gap = gap,
                     padding = pad,
-                    align = own.align or "stretch",
-                    justify = own.justify or "start",
-                    wrap = own.wrap or false,
+                    align = fields.align or "stretch",
+                    justify = fields.justify or "start",
+                    wrap = fields.wrap or false,
                     items = items,
                 })
             else
@@ -208,16 +273,28 @@ function ui.view(id, x, y, width, height)
                 for i, child in node.children do sizes[i] = child.size or "*" end
                 cells = ui.split(x, y, w, h, kind, sizes, gap)
             end
-            for i, child in node.children do render(child, cells[i], style) end
+            for i, child in node.children do render(child, cells[i], text_size) end
         else
             for _, child in node.children do
                 local a = child.anchor or {}
                 local area = ui.anchor(x, y, w, h, a.x0 or 0, a.y0 or 0, a.x1 or 1, a.y1 or 1, a)
-                render(child, area, style)
+                render(child, area, text_size)
             end
         end
         if node.label and name ~= "" then ui.describe(name, node.label) end
     end
-    render(tree.root, { x = x, y = y, w = width, h = height }, {})
+
+    -- The node's style scope brackets the node and its whole subtree: text colour and text size inherit through it,
+    -- pad and gap do not. pop runs even when the draw raises, so an error can never unbalance the scope stack.
+    render = function(node, rect, inherited_size)
+        if rect.w <= 0 or rect.h <= 0 then return end
+        if not node.scope then return draw(node, rect, inherited_size) end
+        ui.push_style(node.style_name, node.style_spec)
+        local ok, err = pcall(draw, node, rect, inherited_size)
+        ui.pop_style()
+        if not ok then error(err, 0) end
+    end
+
+    render(tree.root, { x = x, y = y, w = width, h = height }, nil)
     return events
 end

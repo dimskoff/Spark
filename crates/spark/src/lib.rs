@@ -24,7 +24,7 @@ mod accessibility;
 mod app;
 mod devtools;
 
-pub use app::{App, HELP, RunArgs, THIRD_PARTY_LICENSES};
+pub use app::{App, HELP, RunArgs, THIRD_PARTY_LICENSES, with_sim_state};
 pub use spark_core::*;
 pub use spark_render::{FrameStats, GpuInfo, Renderer};
 

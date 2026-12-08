@@ -150,7 +150,7 @@ same text is the error the game prints, the error the editor shows in place of t
 
 | Code | Meaning |
 | --- | --- |
-| `SPK-1501` | this GPU cannot run Spark: it grants fewer than 2 storage buffers per shader stage or less than 16 KiB per storage binding. Spark 1.0 is desktop-only, with no WebGL2 or web fallback. Fix: update the driver, run on a desktop GPU (DirectX 12 or Vulkan), or `spark diagnose` to see what this machine offers |
+| `SPK-1501` | this GPU cannot run Spark: it grants fewer than 3 storage buffers per fragment shader stage, or a storage binding smaller than the widest of the three the 3D pass binds (instance records, the light list and the clustered light grid; at least 470048 bytes today). Spark 1.0 is desktop-only, with no WebGL2 or web fallback. Fix: update the driver, run on a desktop GPU (DirectX 12 or Vulkan), or `spark diagnose` to see what this machine offers |
 | `SPK-1502` | one frame needs more instance records than the single instance storage binding holds (color, shadow cascade and light-cube passes share one buffer). Fix: fewer visible objects or shadow casters (fewer cascades or light shadows, a shorter shadow distance) |
 
 ## Conventions
@@ -1228,6 +1228,35 @@ end
 - `ui.hovered()` -> true when the mouse is over UI drawn this or the previous frame
 - Widgets never change `draw.layer` or the draw transform. Only the left mouse button interacts.
 
+### Named styles
+
+A node's `style` is a style name or a table of fields, and `ui.define_style` names a set of fields once so a node or a
+whole `ui.with_style` block uses them instead of repeating them. `extends` starts from another named style.
+
+```lua
+ui.define_style("menu", { background = "#1e2430", text = "#e6edf2", text_size = 18, pad = 10, gap = 6 })
+ui.define_style("primary", { extends = "menu", background = "#2f6fdb", text = "#ffffff" })
+ui.mount("menu", { kind = "column", style = "menu", children = {
+    { kind = "label", text = "Options" },
+    { kind = "button", id = "go", style = { name = "primary", pad = 6 }, text = "Go" },
+} })
+```
+
+A field resolves lowest first: (1) the theme from `ui.theme`, (2) the named style chain, `extends` root first and the
+style itself last, (3) what the parent node hands down - text colour and text size only, (4) the node's own inline
+fields or the scope `ui.push_style` / `ui.with_style` opened. `pad` and `gap` are per-node layout values and are never
+inherited. `ui.style(name)` returns the resolved fields (colours as `"#rrggbbaa"`), `ui.style_fields(name)` only the ones
+the chain sets, `ui.styles()` the sorted names. An unknown name is the coded error `ui.style.unknown_style` naming the
+styles that do exist; `ui.mount` raises it while the tree is mounted, so a typo never draws.
+
+### Focus order
+
+With `ui.navigation(true)` the focus starts at the first focusable widget in drawing order that `ui.focus_skip(id)` did
+not skip; `ui.initial_focus(false)` turns that automatic start off and `ui.focus_first()` jumps to it. A direction key
+picks the nearest widget ahead along that axis, counting sideways distance three times, and ties by drawing order; with
+nothing ahead it wraps to the farthest widget behind, nearest sideways first. Tab and Shift + Tab walk drawing order and
+wrap. The d-pad and a left-stick push are the same steps as the arrow keys, and the stick moves once per push.
+
 ## UI layout (ui.flex)
 
 `ui.flex(x, y, w, h, options)` returns one `{ x, y, w, h }` per item in `options.items`, in order: the flex layout of
@@ -1473,7 +1502,7 @@ In the MCP server the same run is `spark_map` (`path`, `frames`).
 ## Diagnosis (spark diagnose)
 
 ```
-spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
+spark diagnose path/to/game [--object NAME] [--why] [--frames N] [--seed N] [--input FILE] [--size WxH] [--json]
 ```
 
 `spark diagnose` runs exactly the same headless state as `spark inspect` and explains why the scene is not doing
@@ -1500,7 +1529,47 @@ finding is an error and `0` otherwise; with `--json` the report is one object:
 {"command":"diagnose","ok":false,"exit_code":1,"objects":2,"frames":5,"run":{"seed":0,"frame":5,"viewport":[1280,720],"input":null},"issues":[{"code":"SPK-VIS-HIDDEN","severity":"error","object":"Ghost","id":0,"node_id":null,"problem":"visible = false","fix":"set visible = true, or remove the code or parent that hides it"}],"summary":{"error":1,"warn":0,"info":0}}
 ```
 
-In the MCP server the same check is `spark_diagnose` (`path`, `frames`, `seed`, `input`, `size`, `object`).
+`--why --object NAME` asks the narrower question the user actually has - why this one object did not move, animate,
+appear or run - over the same dump. It needs `--object` (alone it is a usage error, exit `2`) and takes the exact name
+there, or a single partial match, instead of the substring filter above. Each of the four systems answers once, in this
+order, `{"system": ..., "ok": true}` when it is not the cause, or one verdict with its code, its `severity` (`error`
+means the object cannot work, `warn` that it probably does not, `info` that the state explains a surprise), the dump
+field it read, the value found, the problem in one line and the next command to run:
+
+| system | code | meaning |
+|---|---|---|
+| physics | `SPK-PHYS-NO-BODY` | the object has a script but no body, so any velocity or impulse the script writes is ignored |
+| physics | `SPK-PHYS-NO-GRAVITY` | physics is off, gravity is `[0,0,0]`, or a dynamic body has `gravity_scale = 0` |
+| physics | `SPK-PHYS-BLOCKED` | a contact this frame holds it in place |
+| physics | `SPK-PHYS-SLEEPING` | a dynamic body rests against something and the solver skips it |
+| physics | `SPK-PHYS-NO-IMPULSE` | a dynamic body at rest, with no script and no contact, so nothing starts it |
+| animation | `SPK-ANIM-NO-INSTANCE` | an authored animator never became a model instance, so no clip plays |
+| animation | `SPK-ANIM-PAUSED` | the time scale is 0, so the animation clock does not advance |
+| animation | `SPK-ANIM-SPEED-ZERO` | the instance or the state plays at speed 0 |
+| animation | `SPK-ANIM-NO-CLIP` | the machine is in a state that names no clip |
+| render | `SPK-RENDER-ALPHA` | the material alpha is 0, so the mesh draws nothing visible |
+| render | `SPK-RENDER-CULLED` | `in_view` is false while it and its ancestors are visible: outside the camera, or hidden by something in front |
+| render | `SPK-RENDER-LOD` | the LOD list names a mesh that does not exist, so no level can draw it |
+| render | `SPK-DRAW-NOTHING` | a mesh with no bounds and no `in_view`: culling cannot place it and the draw is not guaranteed |
+| script | `SPK-SCRIPT-ERROR` | a recorded failure, with its own code and `file:line` |
+| script | `SPK-SCRIPT-REPLACED` | a failure recorded for an object that was replaced since |
+| script | `SPK-SCRIPT-NONE` | an object that simulates on its own (a body or an animator) carries no script, so nothing applies an impulse or plays a clip for it |
+| any | `SPK-DIAG-UNKNOWN-OBJECT` | `--object` names nothing in the dump, or more than one object matches it (never an empty answer, never a panic) |
+
+`cause` is the first of `physics`, `animation`, `render` and `script` with an error verdict, so fixing the systems in
+that order fixes the object; `null` means nothing is broken and `ok` is true. With `--json` the reply is one object:
+
+```json
+{"command":"diagnose","ok":false,"exit_code":1,"why":{"object":{"name":"Hero","id":7,"node_id":null,"frame":60},"ok":false,"cause":"physics","systems":[{"system":"physics","ok":false,"code":"SPK-PHYS-NO-GRAVITY","severity":"error","field":"physics.gravity","value":[0.0,0.0,0.0],"problem":"physics.gravity is zero on every axis, so nothing pulls the body down","next":"spark inspect . --json"},{"system":"animation","ok":true},{"system":"render","ok":true},{"system":"script","ok":true}],"summary":{"error":1,"warn":0,"info":0,"ok":3}},"frames":60,"run":{"viewport":[1280,720]}}
+```
+
+An unknown object is a clean coded error, with the same exit code `1`:
+
+```json
+{"command":"diagnose","ok":false,"exit_code":1,"code":"SPK-DIAG-UNKNOWN-OBJECT","error":"no object named 'ghost' in the scene dump"}
+```
+
+In the MCP server the same check is `spark_diagnose` (`path`, `frames`, `seed`, `input`, `size`, `why`, `object`).
 
 ## Scenario tests (spark test)
 

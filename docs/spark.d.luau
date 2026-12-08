@@ -1186,11 +1186,14 @@ export type UiFlexOptions = {
 
 -- Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. align/justify/wrap switch a row or column to flex layout (see ui.flex).
 export type UiViewStyle = {
+    -- A named style from ui.define_style: its fields fill in whatever this table leaves unset.
+    name: string?,
     -- Space between the container's edge and its children, in virtual pixels. Default 0.
     pad: number?,
     -- Space between the children of a row, column or grid, in virtual pixels. Default 0.
     gap: number?,
-    background: ColorLike?, border: ColorLike?, color: ColorLike?, text_size: number?,
+    -- The text colour (`text`, or its old name `color`) and size: both inherit to child nodes unless they set their own.
+    background: ColorLike?, border: ColorLike?, color: ColorLike?, text: ColorLike?, text_size: number?,
     -- Cross-axis alignment of a row/column's children: start, center, end or stretch (default). Uses the ui.flex solver.
     align: ("start" | "center" | "end" | "stretch")?,
     -- Main-axis distribution of a row/column's children: start (default), center or end. Uses the ui.flex solver.
@@ -1202,7 +1205,8 @@ export type UiViewValue = string | number | boolean
 -- One node of a retained view. A child of a row or column also takes the flex keys below; a slider's min/max stay its value range.
 export type UiViewNode = {
     kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area",
-    id: string?, children: { UiViewNode }?, style: UiViewStyle?, anchor: UiAnchor?, size: (number | string)?,
+    -- A style name (a string) or inline fields, which may carry name = "a style" for the fields they leave unset.
+    id: string?, children: { UiViewNode }?, style: (UiViewStyle | string)?, anchor: UiAnchor?, size: (number | string)?,
     -- Flex key of a child of a row/column: unitless weight of the free main-axis space (default 0). Any flex key switches the container to the ui.flex solver.
     grow: number?,
     -- Flex key: unitless weight of the overflow the child gives up when space is short (default 1).
@@ -1228,6 +1232,20 @@ export type UiTheme = {
 declare ui: {
     -- sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
     theme: (options: UiTheme?) -> (),
+    -- defines (or redefines) a named style; extends names a style whose fields it starts from
+    define_style: (name: string, fields: { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }) -> (),
+    -- the named style resolved over the theme: every field filled in, colours as "#rrggbbaa"
+    style: (name: string) -> { name: string, background: string, border: string, text: string, text_size: number, pad: number, gap: number },
+    -- only the fields the style and the styles it extends actually set
+    style_fields: (name: string) -> { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? },
+    -- every defined style name, sorted
+    styles: () -> { string },
+    -- pushes a named style and/or inline fields as the active style; an unknown name is an error
+    push_style: (name: string?, fields: { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }?) -> (),
+    -- pops the innermost pushed style; true when there was one
+    pop_style: () -> boolean,
+    -- calls draw with the named style pushed, and pops it even when draw raises
+    with_style: (name: string, draw: () -> ()) -> (),
     -- mounts a copy of the widget tree and owns its control values across frames
     mount: (id: WidgetId, root: UiViewNode) -> (),
     unmount: (id: WidgetId) -> (),
@@ -1276,6 +1294,12 @@ declare ui: {
     navigation: (on: boolean?) -> boolean,
     focus: (id: WidgetId?) -> (),
     focused: (id: WidgetId?) -> boolean,
+    -- starts the focus order at the first focusable widget that is not skipped (true), or leaves it free (false)
+    initial_focus: (on: boolean?) -> boolean,
+    -- keeps a widget out of the focus order (default true)
+    focus_skip: (id: WidgetId, skip: boolean?) -> (),
+    -- moves the focus to the first focusable widget; false when there is none
+    focus_first: () -> boolean,
     hovered: () -> boolean,
 }
 

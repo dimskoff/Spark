@@ -46,6 +46,35 @@ end
 - `ui.hovered()` -> true when the mouse is over UI drawn this or the previous frame
 - Widgets never change `draw.layer` or the draw transform. Only the left mouse button interacts.
 
+### Named styles
+
+A node's `style` is a style name or a table of fields, and `ui.define_style` names a set of fields once so a node or a
+whole `ui.with_style` block uses them instead of repeating them. `extends` starts from another named style.
+
+```lua
+ui.define_style("menu", { background = "#1e2430", text = "#e6edf2", text_size = 18, pad = 10, gap = 6 })
+ui.define_style("primary", { extends = "menu", background = "#2f6fdb", text = "#ffffff" })
+ui.mount("menu", { kind = "column", style = "menu", children = {
+    { kind = "label", text = "Options" },
+    { kind = "button", id = "go", style = { name = "primary", pad = 6 }, text = "Go" },
+} })
+```
+
+A field resolves lowest first: (1) the theme from `ui.theme`, (2) the named style chain, `extends` root first and the
+style itself last, (3) what the parent node hands down - text colour and text size only, (4) the node's own inline
+fields or the scope `ui.push_style` / `ui.with_style` opened. `pad` and `gap` are per-node layout values and are never
+inherited. `ui.style(name)` returns the resolved fields (colours as `"#rrggbbaa"`), `ui.style_fields(name)` only the ones
+the chain sets, `ui.styles()` the sorted names. An unknown name is the coded error `ui.style.unknown_style` naming the
+styles that do exist; `ui.mount` raises it while the tree is mounted, so a typo never draws.
+
+### Focus order
+
+With `ui.navigation(true)` the focus starts at the first focusable widget in drawing order that `ui.focus_skip(id)` did
+not skip; `ui.initial_focus(false)` turns that automatic start off and `ui.focus_first()` jumps to it. A direction key
+picks the nearest widget ahead along that axis, counting sideways distance three times, and ties by drawing order; with
+nothing ahead it wraps to the farthest widget behind, nearest sideways first. Tab and Shift + Tab walk drawing order and
+wrap. The d-pad and a left-stick push are the same steps as the arrow keys, and the stick moves once per push.
+
 ## Application widgets, text editing and jobs
 
 `ui.tabs`, `ui.dropdown`, `ui.modal`, `ui.confirm`, `ui.list` (virtual: only the visible rows are drawn), `ui.table` and `ui.tree` are
@@ -108,6 +137,13 @@ Signatures, field names, defaults and units for the items on this page. The full
 
 ```luau
 ui.theme(options: UiTheme?)
+ui.define_style(name: string, fields: { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? })
+ui.style(name: string) -> { name: string, background: string, border: string, text: string, text_size: number, pad: number, gap: number }
+ui.style_fields(name: string) -> { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }
+ui.styles() -> { string }
+ui.push_style(name: string?, fields: { extends: string?, background: ColorLike?, border: ColorLike?, text: ColorLike?, text_size: number?, pad: number?, gap: number? }?)
+ui.pop_style() -> boolean
+ui.with_style(name: string, draw: () -> ())
 ui.mount(id: WidgetId, root: UiViewNode)
 ui.unmount(id: WidgetId)
 ui.view(id: WidgetId, x: number, y: number, w: number, h: number) -> { UiViewEvent }
@@ -139,10 +175,20 @@ ui.tree(id: WidgetId, x: number, y: number, w: number, row_height: number, nodes
 ui.navigation(on: boolean?) -> boolean
 ui.focus(id: WidgetId?)
 ui.focused(id: WidgetId?) -> boolean
+ui.initial_focus(on: boolean?) -> boolean
+ui.focus_skip(id: WidgetId, skip: boolean?)
+ui.focus_first() -> boolean
 ui.hovered() -> boolean
 ```
 
 - `theme`: sets widget colors and label size; omitted fields use defaults, no argument restores the default theme
+- `define_style`: defines (or redefines) a named style; extends names a style whose fields it starts from
+- `style`: the named style resolved over the theme: every field filled in, colours as "#rrggbbaa"
+- `style_fields`: only the fields the style and the styles it extends actually set
+- `styles`: every defined style name, sorted
+- `push_style`: pushes a named style and/or inline fields as the active style; an unknown name is an error
+- `pop_style`: pops the innermost pushed style; true when there was one
+- `with_style`: calls draw with the named style pushed, and pops it even when draw raises
 - `mount`: mounts a copy of the widget tree and owns its control values across frames
 - `view`: draws a mounted tree and returns control events in drawing order
 - `describe`: assigns a screen reader label to a widget just drawn this frame
@@ -160,6 +206,9 @@ ui.hovered() -> boolean
 - `table`: a table with a header and a virtual list of rows; columns width is pixels or "*" / "2*"; cell(row, column, x, y, w, h) draws a cell; returns how many rows it drew
 - `tree`: nodes { label, id?, children? } one row each; "+" / "-" open nodes; returns the path of the node clicked this frame ("/Root/Child") and the height used
 - `navigation`: arrows, Tab and gamepad move the focus; Enter / A presses the focused widget
+- `initial_focus`: starts the focus order at the first focusable widget that is not skipped (true), or leaves it free (false)
+- `focus_skip`: keeps a widget out of the focus order (default true)
+- `focus_first`: moves the focus to the first focusable widget; false when there is none
 
 ### `jobs` (table)
 

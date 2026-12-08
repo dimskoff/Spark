@@ -27,8 +27,18 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   reloaded with the scene, edited by the inspector and the `animator.*` command paths, and undone exactly. A saved
   machine starts before any script runs, `obj:animate()` still starts one from Luau, and a marker reaches the
   `animation_event` callback with its payload. Layered animation is code-only; the editor has no machine preview yet.
+- **UI menus.** Widgets and retained-view nodes take named styles: `ui.define_style` names `background`, `border`, `text`,
+  `text_size`, `pad` and `gap`, `extends` chains styles, and a node uses one by name. A field resolves lowest first: the
+  `ui.theme` palette, the `extends` chain (root first), the text colour and size a parent node hands down, then the node's own
+  fields; `pad` and `gap` stay per node. An unknown name is the coded error `ui.style.unknown_style`, raised while a tree is
+  mounted and naming the styles that do exist. Focus navigation is deterministic and the same on every device: the first
+  focusable widget takes the initial focus, a direction picks the nearest widget that way and wraps to the farthest one behind,
+  `ui.focus_skip` passes over a widget, and the arrow keys, the d-pad and a left-stick push take the same steps. Rows, columns
+  and grids lay out through the flex solver. What is missing: focus history, and a stick repeat rate other than one step per push.
 - **Rendering.** Instanced storage draws (5000 objects of one mesh = 1 draw call, measured p50 3.65 ms at
-  1080p), up to 256 point/spot lights in a storage buffer with an honest `lights_dropped` counter, GPU skinning
+  1080p), up to 256 point/spot lights in a storage buffer, shaded through a clustered 16x9x24 view-space grid built
+  into one storage buffer at group 0 binding 10 instead of a per-pixel 256-light loop, with an honest `lights_dropped`
+  counter and a three-storage-buffer device gate (a device that grants two is refused with `SPK-1501`), GPU skinning
   with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Cascaded sun shadows,
   PBR/IBL and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
   (`crates/spark-render/src/pass_graph.rs`) declares each pass and the images it reads and writes, so adding,
@@ -50,7 +60,8 @@ The [roadmap](ROADMAP.md) defines release scope. The [audit](AUDIT.md) tracks kn
   headless run as one JSON: the CPU phases, the frame times, the render and physics counters, the resources, the scene
   and the run identity, so one invocation answers what used to take profile, bench and inspect). `spark check` says why a
   run stopped, and MCP serializes writers per game folder. `spark diagnose` explains why an object is
-  invisible, still or detached with stable `SPK-` codes and a fix. Static typing requires
+  invisible, still or detached with stable `SPK-` codes and a fix, and `--why --object NAME` answers for one object
+  across physics, animation, render and script, naming the `cause` and the next command. Static typing requires
   luau-lsp when requested, reports the analyzer that ran and ships pinned definitions. The generated spawn, body,
   collider and light spec tables are checked against the script parsers, so every documented key must reach a typed
   converter. The [agent benchmark](AGENT_BENCHMARK.md) ran its first four tasks: 50% on the first attempt, 100% after

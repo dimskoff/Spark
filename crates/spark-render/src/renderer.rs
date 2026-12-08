@@ -31,6 +31,9 @@ pub struct Renderer {
     pub(crate) frame_buffer: wgpu::Buffer,
     /// Per-frame light list for shaders (group 0, binding 6), 64 B per entry.
     pub(crate) lights_buffer: wgpu::Buffer,
+    /// The frame's clustered light grid (group 0, binding 10), an `array<u32>` see [`crate::clusters`]. Uploaded
+    /// every frame: its header carries the grid size, so it is never left as an unwritten buffer.
+    pub(crate) clusters_buffer: wgpu::Buffer,
     pub(crate) frame_bind_group: wgpu::BindGroup,
     pub(crate) object_layout: wgpu::BindGroupLayout,
     pub(crate) object_buffer: wgpu::Buffer,

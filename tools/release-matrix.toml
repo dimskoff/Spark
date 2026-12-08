@@ -38,16 +38,19 @@ asset = "luau-lsp-macos.zip"
 sha256 = "7d3936e8dec6dc77547abd061d2e950da392562a5f94858b880f23dba50d84cd"
 
 [templates]
-3d = "smoke"
-2d = "smoke"
+# The scenario name is the file the template ships: tests/template_smoke.luau (tests/duel.luau for multiplayer).
+# It was renamed from tests/smoke.luau and this table kept the old name, so every template scenario failed the
+# full gate with "required file missing" even though the template was fine.
+3d = "template_smoke"
+2d = "template_smoke"
 empty = ""
-scene = "smoke"
-platformer = "smoke"
-topdown = "smoke"
-puzzle = "smoke"
-fps = "smoke"
+scene = "template_smoke"
+platformer = "template_smoke"
+topdown = "template_smoke"
+puzzle = "template_smoke"
+fps = "template_smoke"
 multiplayer = "duel"
-app = "smoke"
+app = "template_smoke"
 
 [checks]
 check_frames = 90
@@ -66,7 +69,7 @@ pack_golden = "e2e/golden/packed-scene.png"
 # tree on 2026-12-08 with the renderer suite passing and 0 ignored. A test that skips is not counted,
 # so losing one fails the gate. Raise this when a GPU test is added; never lower it to turn a red run
 # green.
-gpu_render_tests_min = 23
+gpu_render_tests_min = 24
 
 # The ignored measurement tests, run by the gate with --ignored. Each case records its own budget
 # (measured value, machine and headroom) next to the measurement.

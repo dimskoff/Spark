@@ -52,7 +52,7 @@ carries the short form of it as `instructions`.
 
 - [spark_screenshot](#spark_screenshot) - a PNG of a headless frame.
 - [spark_inspect](#spark_inspect) - the state of one frame, optionally with its picture.
-- [spark_diagnose](#spark_diagnose) - why an object is invisible, collapsed, detached or idle.
+- [spark_diagnose](#spark_diagnose) - why an object is invisible, collapsed, detached or idle, or why one object did not move, animate or run.
 - [spark_map](#spark_map) - the whole scene grouped by role.
 - [spark_profile](#spark_profile) - per-system CPU time.
 - [spark_bench](#spark_bench) - frame times.
@@ -189,6 +189,12 @@ Explain why the scene is not doing what you expect: the same headless run as `sp
 `{command, ok, exit_code, objects, frames, run, issues:[{code, severity, object, id, node_id, problem, fix}],
 summary:{error, warn, info}}`; exit 1 with findings is a normal result.
 
+With `why` true the answer is about the object `object` names instead of a list of findings: one verdict per system,
+physics, animation, render and script, each `{"system": ..., "ok": true}` or
+`{system, ok: false, code, severity, field, value, problem, next}`. `cause` is the first system in that order with an
+error verdict, `null` when the object is fine (then `ok` is true), and `summary` counts the verdicts. A name the run
+does not contain is `SPK-DIAG-UNKNOWN-OBJECT`, not an empty answer.
+
 | Argument | Type | Required | What it means |
 |---|---|---|---|
 | `path` | string | yes | Game folder (the one with `main.luau`). |
@@ -196,12 +202,19 @@ summary:{error, warn, info}}`; exit 1 with findings is a normal result.
 | `seed` | integer | no | `math.random` seed, minimum 0, default 0. |
 | `input` | string | no | Scripted input file, one event per line; rejected when it starts with `-`. |
 | `size` | string | no | `WIDTHxHEIGHT`, default `1280x720`. |
-| `object` | string | no | Only this object name (case-insensitive substring); rejected when empty or starting with `-`. |
+| `why` | boolean | no | Answer per system for one object (`--why`) instead of listing findings. |
+| `object` | string | no | An object name: with `why`, the exact name to explain (or a single partial match); otherwise only names containing it (case-insensitive substring). Rejected when empty or starting with `-`. |
 
 Example call:
 
 ```json
-{"name":"spark_diagnose","arguments":{"path":"mygame","frames":60,"object":"Ghost"}}
+{"name":"spark_diagnose","arguments":{"path":"mygame","frames":60,"why":true,"object":"Hero"}}
+```
+
+Reply (the `why` shape, `cause` and `systems` trimmed to one verdict):
+
+```json
+{"command":"diagnose","ok":false,"exit_code":1,"why":{"object":{"name":"Hero","id":7,"node_id":null,"frame":60},"ok":false,"cause":"physics","systems":[{"system":"physics","ok":false,"code":"SPK-PHYS-NO-GRAVITY","severity":"error","field":"physics.gravity","value":[0.0,0.0,0.0],"problem":"physics.gravity is zero on every axis, so nothing pulls the body down","next":"spark inspect . --json"},{"system":"animation","ok":true},{"system":"render","ok":true},{"system":"script","ok":true}],"summary":{"error":1,"warn":0,"info":0,"ok":3}},"frames":60,"run":{"viewport":[1280,720]}}
 ```
 
 ## spark_map

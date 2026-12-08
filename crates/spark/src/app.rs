@@ -576,7 +576,7 @@ fn finish(world: &World, renderer: &mut Renderer, args: &RunArgs, always_render:
         println!("{}", world.scene.dump());
     }
     if let Some(path) = &args.dump_scene_json {
-        let json = with_render_stats(world.inspect_json(), renderer.last_stats());
+        let json = with_render_stats(with_sim_state(world.inspect_json(), world), renderer.last_stats());
         if path.as_os_str() == "-" {
             println!("{json}");
         } else if let Err(e) = std::fs::write(path, json) {
@@ -587,7 +587,9 @@ fn finish(world: &World, renderer: &mut Renderer, args: &RunArgs, always_render:
 }
 
 /// The scene dump plus the last frame's render numbers: an agent reading `spark inspect --json` sees how many
-/// instance records the frame drew (`instances`) and how many objects occlusion culling removed (`occluded`).
+/// instance records the frame drew (`instances`), how many objects occlusion culling removed (`occluded`), how many
+/// visible lights never reached a shader (`lights_dropped`: the light budget and a full cluster) and how many
+/// clusters of the view grid lit something (`clusters`).
 /// With per-pass timings on (`SPARK_PASS_TIMINGS=1` or `Renderer::set_pass_timings(true)`) it also sees the order the
 /// frame's passes ran in (`passes`), each with the GPU time it took. Timings off: the key is absent and the frame is as before.
 fn with_render_stats(scene: String, stats: spark_render::FrameStats) -> String {
@@ -596,7 +598,10 @@ fn with_render_stats(scene: String, stats: spark_render::FrameStats) -> String {
         return json;
     }
     json.pop(); // the closing brace: the render member follows
-    json.push_str(&format!(",\"render\":{{\"instances\":{},\"occluded\":{}", stats.instances, stats.occluded));
+    json.push_str(&format!(
+        ",\"render\":{{\"instances\":{},\"occluded\":{},\"lights_dropped\":{},\"clusters\":{}",
+        stats.instances, stats.occluded, stats.lights_dropped, stats.clusters
+    ));
     // Only the passes that actually ran this frame; a count past the buffer's length cannot slice past its end.
     let shown = (stats.pass_count as usize).min(stats.passes.len());
     if shown > 0 {
@@ -612,6 +617,145 @@ fn with_render_stats(scene: String, stats: spark_render::FrameStats) -> String {
 
 /// A pass's GPU time as a JSON number, to the microsecond: a finite value always prints as valid JSON, and an adapter
 /// without timestamp support reports 0.0 rather than the NaN that would make the whole dump unparseable.
+/// Most objects the `sim` member describes. A dump is for reading, not streaming: a scene with more keeps the first
+/// ones (the scene dump itself still lists them all).
+const MAX_SIM_OBJECTS: usize = 4096;
+/// Most LOD entries and script failures the `sim` member keeps per object.
+const MAX_SIM_ITEMS: usize = 8;
+/// Longest message the `sim` member keeps, in characters.
+const MAX_SIM_TEXT: usize = 400;
+
+/// Escape a string for the hand-written JSON of [`with_sim_state`].
+fn sim_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A finite number as JSON; `null` for NaN or infinity, so the dump always parses.
+fn sim_num(n: f32) -> String {
+    if n.is_finite() { format!("{n:.4}") } else { "null".into() }
+}
+
+/// `s` cut to [`MAX_SIM_TEXT`] characters.
+fn sim_text(s: &str) -> String {
+    if s.chars().count() <= MAX_SIM_TEXT { s.to_string() } else { s.chars().take(MAX_SIM_TEXT).collect::<String>() + "..." }
+}
+
+/// The simulation state `spark diagnose --why` reads next to the scene, one member per object: the material alpha, the
+/// body's gravity scale, the LOD list, whether an authored `animator` became a model instance and what it plays, and
+/// the script failures recorded for it - plus every failure the script host recorded, by node id.
+///
+/// Bounded in both directions ([`MAX_SIM_OBJECTS`], [`MAX_SIM_ITEMS`], [`MAX_SIM_TEXT`]) so an agent reading the dump
+/// never has to page through a whole scene to answer one question.
+/// Adds the sim member (material alpha, gravity scale, LOD list, the animator and the script failures) to a
+/// scene dump. Public so every in-process dump, the app's and spark report's, carries the same members.
+pub fn with_sim_state(scene: String, world: &World) -> String {
+    use std::fmt::Write;
+    let mut out = scene.trim_end().to_string();
+    if !out.ends_with('}') {
+        return out;
+    }
+    out.pop(); // the closing brace: `sim` follows
+    let failures = world.script_failures();
+    let mut text = String::new();
+    out.push_str(",\"sim\":{\"objects\":[");
+    for (n, (id, o)) in world.scene.objects().enumerate() {
+        if n >= MAX_SIM_OBJECTS {
+            break;
+        }
+        if n > 0 {
+            out.push(',');
+        }
+        text.clear();
+        let gravity_scale = match (o.body.as_ref(), o.body2d.as_ref()) {
+            (Some(b), _) => sim_num(b.gravity_scale),
+            (_, Some(b)) => sim_num(b.gravity_scale),
+            _ => "null".into(),
+        };
+        let _ = write!(
+            text,
+            "{{\"id\":{},\"material_alpha\":{},\"gravity_scale\":{},\"authored_animator\":{}",
+            id.index(),
+            sim_num(o.material.color.a),
+            gravity_scale,
+            o.animator.is_some()
+        );
+        text.push_str(",\"lod\":[");
+        for (i, (distance, mesh)) in o.lod.iter().take(MAX_SIM_ITEMS).enumerate() {
+            let empty = if world.assets.mesh_bounds(*mesh).is_empty() { "true" } else { "false" };
+            let _ = write!(
+                text,
+                "{}{{\"distance\":{},\"mesh\":{},\"empty\":{}}}",
+                if i > 0 { "," } else { "" },
+                sim_num(*distance),
+                mesh.0,
+                empty
+            );
+        }
+        text.push_str("],\"animator\":");
+        match world.animator.instance(id) {
+            None => text.push_str("null"),
+            Some(instance) => {
+                let state = instance.machine().and_then(|m| m.states.get(m.current));
+                let clip = spark_core::animation::current(world, id);
+                let quoted = |v: Option<&str>| v.map_or("null".to_string(), |s| format!("\"{}\"", sim_escape(s)));
+                let _ = write!(
+                    text,
+                    "{{\"instantiated\":true,\"speed\":{},\"clip\":{},\"state\":{},\"state_speed\":{},\"state_clip\":{}}}",
+                    sim_num(instance.speed),
+                    quoted(clip.as_deref()),
+                    quoted(state.map(|s| s.name.as_str())),
+                    state.map_or("null".to_string(), |s| sim_num(s.speed)),
+                    quoted(clip.as_deref()),
+                );
+            }
+        }
+        text.push_str(",\"script\":");
+        match o.script() {
+            None => text.push_str("null"),
+            Some(s) => {
+                let _ = write!(text, "\"{}\"", sim_escape(&s.path));
+            }
+        }
+        text.push_str(",\"script_failures\":[");
+        let node = o.node_id();
+        let mine = failures.iter().filter(|f| f.node_id.as_ref() == node || (f.node_id.is_none() && f.object == o.name));
+        for (i, f) in mine.take(MAX_SIM_ITEMS).enumerate() {
+            let _ = write!(
+                text,
+                "{}{{\"code\":\"{}\",\"message\":\"{}\"}}",
+                if i > 0 { "," } else { "" },
+                sim_escape(&f.code),
+                sim_escape(&sim_text(&f.message))
+            );
+        }
+        text.push_str("]}");
+        out.push_str(&text);
+    }
+    out.push_str("],\"script_failures\":[");
+    for (i, f) in failures.iter().take(MAX_SIM_OBJECTS).enumerate() {
+        let _ = write!(
+            out,
+            "{}{{\"node_id\":{},\"object\":\"{}\",\"code\":\"{}\",\"message\":\"{}\"}}",
+            if i > 0 { "," } else { "" },
+            f.node_id.as_ref().map_or("null".to_string(), |n| format!("\"{}\"", sim_escape(n.as_ref()))),
+            sim_escape(&f.object),
+            sim_escape(&f.code),
+            sim_escape(&sim_text(&f.message)),
+        );
+    }
+    out.push_str("]}}");
+    out
+}
+
 fn pass_ms(ms: f32) -> f64 {
     if ms.is_finite() { (f64::from(ms) * 1000.0).round() / 1000.0 } else { 0.0 }
 }
@@ -796,13 +940,15 @@ impl Bench {
         let total: Vec<f64> = (0..self.update.len()).map(|i| self.update[i] + self.record[i] + self.gpu[i]).collect();
         let name: String = gpu.to_string().chars().filter(|c| !matches!(c, '"' | '\\') && !c.is_control()).collect();
         format!(
-            r#"{{"frames":{},"width":{},"height":{},"objects":{objects},"draw_calls":{},"instances":{},"occluded":{},"triangles":{},"update_ms":{},"record_ms":{},"gpu_ms":{},"frame_ms":{},"all_frame_ms":{},"all_update_ms":{},"total_frames":{},"frames_over_60hz_budget":{},"gpu":"{name}"}}"#,
+            r#"{{"frames":{},"width":{},"height":{},"objects":{objects},"draw_calls":{},"instances":{},"occluded":{},"lights_dropped":{},"clusters":{},"triangles":{},"update_ms":{},"record_ms":{},"gpu_ms":{},"frame_ms":{},"all_frame_ms":{},"all_update_ms":{},"total_frames":{},"frames_over_60hz_budget":{},"gpu":"{name}"}}"#,
             self.update.len() - skip,
             size.0,
             size.1,
             stats.draw_calls,
             stats.instances,
             stats.occluded,
+            stats.lights_dropped,
+            stats.clusters,
             stats.triangles,
             part(&self.update[skip..]),
             part(&self.record[skip..]),
@@ -1687,6 +1833,31 @@ mod input_script_tests {
         assert!(HELP.contains("--seed"));
     }
 
+    /// `spark diagnose --why` reads what the scene dump cannot answer: the material alpha, the LOD list, the body's
+    /// gravity scale, the animator state of an instance and the script failures recorded for the object.
+    #[test]
+    fn the_dump_carries_what_why_reads_for_each_object() {
+        let mut w = World::new();
+        let id = w.spawn_empty();
+        w.scene[id].name = "Ghost".into();
+        w.scene[id].material.color.a = 0.0;
+        w.scene[id].lod.push((12.0, spark_core::assets::MeshId(7)));
+        w.report_script_failure(spark_core::ScriptFailure {
+            node_id: None,
+            object: "Ghost".into(),
+            code: "SPK-1000".into(),
+            message: "scripts/ghost.luau:12: attempt to index nil".into(),
+        });
+        let json: serde_json::Value = serde_json::from_str(&with_sim_state(w.inspect_json(), &w)).expect("valid JSON");
+        let sim = &json["sim"]["objects"][0];
+        assert_eq!(sim["material_alpha"], 0.0, "{sim}");
+        assert_eq!(sim["authored_animator"], false, "{sim}");
+        assert_eq!(sim["lod"][0]["distance"], 12.0, "{sim}");
+        assert!(sim["animator"].is_null(), "no model was spawned: {sim}");
+        assert_eq!(sim["script_failures"][0]["code"], "SPK-1000", "{sim}");
+        assert_eq!(json["sim"]["script_failures"][0]["message"], "scripts/ghost.luau:12: attempt to index nil");
+        assert_eq!(with_sim_state("not json".into(), &w), "not json", "a dump that is not JSON is passed through");
+    }
     #[test]
     fn devtools_flag_accepts_only_loopback() {
         let args = |a: &str| RunArgs::parse(["game".to_string(), "--devtools".to_string(), a.to_string()]);
@@ -1742,22 +1913,27 @@ mod input_script_tests {
             b.add(ms, ms, ms);
         }
         let info = spark_render::GpuInfo { name: "a\"b".into(), backend: "x".into(), device_type: "y".into(), driver: "z".into() };
-        let stats = spark_render::FrameStats { draw_calls: 3, instances: 41, occluded: 7, ..Default::default() };
+        let stats =
+            spark_render::FrameStats { draw_calls: 3, instances: 41, occluded: 7, lights_dropped: 5, clusters: 12, ..Default::default() };
         let json: serde_json::Value = serde_json::from_str(&b.json(&info, stats, (640, 360), 7)).unwrap();
         assert_eq!((json["frames"].as_u64(), json["objects"].as_u64()), (Some(15), Some(7)));
         assert_eq!((json["update_ms"]["max"].as_f64(), json["frame_ms"]["p50"].as_f64()), (Some(2.0), Some(6.0)));
         // An agent reading the report sees what the frame drew and what occlusion culling removed from it.
         assert_eq!((json["instances"].as_u64(), json["occluded"].as_u64()), (Some(41), Some(7)), "{json}");
+        // ... and how many lights the frame left out and how many clusters lit something.
+        assert_eq!((json["lights_dropped"].as_u64(), json["clusters"].as_u64()), (Some(5), Some(12)), "{json}");
     }
 
     #[test]
     fn the_scene_dump_appends_the_render_numbers() {
         let dump = with_render_stats(
             r#"{"objects":[],"time":{"frame":3}}"#.to_string(),
-            spark_render::FrameStats { instances: 12, occluded: 3, ..Default::default() },
+            spark_render::FrameStats { instances: 12, occluded: 3, lights_dropped: 4, clusters: 17, ..Default::default() },
         );
         let json: serde_json::Value = serde_json::from_str(&dump).unwrap();
         assert_eq!((json["render"]["instances"].as_u64(), json["render"]["occluded"].as_u64()), (Some(12), Some(3)), "{dump}");
+        // The lights the frame did not light with, and the clusters it did: an agent sees both without the editor.
+        assert_eq!((json["render"]["lights_dropped"].as_u64(), json["render"]["clusters"].as_u64()), (Some(4), Some(17)), "{dump}");
         assert_eq!(json["time"]["frame"].as_u64(), Some(3), "the rest of the dump is untouched: {dump}");
         // Per-pass timings off: the frame is as before, so the render member carries no pass list.
         assert!(json["render"].get("passes").is_none(), "no passes while the timings are off: {dump}");
@@ -1778,6 +1954,8 @@ mod input_script_tests {
         // Exactly the passes that ran, in the order they ran, each with its GPU time; a name is escaped like any JSON string.
         assert_eq!(order, vec![("shadow", Some(0.5)), ("color\"x", Some(1.25)), ("bloom", Some(0.0))], "{dump}");
         assert_eq!(json["render"]["instances"].as_u64(), Some(12), "the frame's numbers still precede it: {dump}");
+        assert_eq!(json["render"]["lights_dropped"].as_u64(), Some(0), "the light counters precede the pass list too: {dump}");
+        assert_eq!(json["render"]["clusters"].as_u64(), Some(0), "the cluster count precedes the pass list too: {dump}");
 
         // A frame with timings on but no pass recorded adds no empty list, and the dump stays valid JSON.
         let dump = with_render_stats(r#"{"objects":[]}"#.to_string(), spark_render::FrameStats::default());

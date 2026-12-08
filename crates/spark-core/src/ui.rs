@@ -91,6 +91,250 @@ impl Default for UiStyle {
     }
 }
 
+/// Text height a label draws with when nothing sets one (virtual pixels).
+pub const LABEL_TEXT_SIZE: f32 = 16.0;
+
+/// The style name does not exist.
+pub const UNKNOWN_STYLE: &str = "ui.style.unknown_style";
+/// The style name is empty, longer than 64 bytes or has control characters.
+pub const BAD_STYLE_NAME: &str = "ui.style.bad_name";
+/// Two styles extend each other, so the chain has no root.
+pub const STYLE_CYCLE: &str = "ui.style.cycle";
+
+/// The fields a named style sets. `None` inherits, so a style states only what it changes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StyleSpec {
+    /// A style this one extends: its fields apply first, the fields below win over it.
+    pub extends: Option<String>,
+    pub background: Option<Color>,
+    pub border: Option<Color>,
+    /// Colour of the text of this node and of its children.
+    pub text: Option<Color>,
+    /// Height of a line of text, in virtual pixels.
+    pub text_size: Option<f32>,
+    /// Space between a container's edge and its children, in virtual pixels.
+    pub pad: Option<f32>,
+    /// Space between the children of a container, in virtual pixels.
+    pub gap: Option<f32>,
+}
+
+impl StyleSpec {
+    /// What a child node inherits from a parent's style: the text colour and its size. Padding, spacing and
+    /// the background belong to the node itself, so a label in a padded menu does not add the padding again.
+    pub fn inherited(&self) -> Self {
+        Self { text: self.text, text_size: self.text_size, ..Self::default() }
+    }
+}
+
+/// A named style with every field filled in: what a widget or a view node draws with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedStyle {
+    pub name: String,
+    pub background: Color,
+    pub border: Color,
+    pub text: Color,
+    pub text_size: f32,
+    pub pad: f32,
+    pub gap: f32,
+}
+
+/// The exact values a widget was drawn with, recorded in `WidgetInfo` so a tool or a test can read them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WidgetStyle {
+    /// Named style in force (`""` = the look of `ui.theme`).
+    pub name: String,
+    pub background: Color,
+    pub border: Color,
+    pub text: Color,
+    pub text_size: f32,
+    pub pad: f32,
+    pub gap: f32,
+}
+
+/// A coded style error: `code` is the stable string a game can match on (also the start of `message`),
+/// and `message` names the styles that do exist, so a typo lists what it could have been.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl StyleError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+}
+
+impl std::fmt::Display for StyleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for StyleError {}
+
+fn valid_style_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && !name.chars().any(char::is_control)
+}
+
+/// Named styles and their `extends` chains.
+///
+/// The resolution order, lowest priority first:
+/// 1. the built-in [`UiStyle`] palette (what `ui.theme` sets) is the value of every field;
+/// 2. the style's `extends` chain, root first and the style itself last;
+/// 3. the text colour and text size inherited from a parent view node;
+/// 4. the node's own inline fields, or the scope pushed by `ui.with_style`.
+///
+/// Padding and spacing are per-node layout values: they are never inherited from a parent node.
+#[derive(Clone, Debug, Default)]
+pub struct StyleSheet {
+    styles: std::collections::BTreeMap<String, StyleSpec>,
+}
+
+impl StyleSheet {
+    /// Defines or redefines a style. `extends` may name a style defined later: the chain is checked when
+    /// the style is resolved, where the error can list every style that exists.
+    pub fn define(&mut self, name: &str, spec: StyleSpec) -> Result<(), StyleError> {
+        if !valid_style_name(name) {
+            return Err(StyleError::new(
+                BAD_STYLE_NAME,
+                format!("{BAD_STYLE_NAME}: '{name}' is not a style name (1 to 64 bytes, no control characters)"),
+            ));
+        }
+        self.styles.insert(name.to_owned(), spec);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, name: &str) -> bool {
+        self.styles.remove(name).is_some()
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.styles.contains_key(name)
+    }
+
+    pub fn spec(&self, name: &str) -> Option<&StyleSpec> {
+        self.styles.get(name)
+    }
+
+    /// The defined names, sorted.
+    pub fn names(&self) -> Vec<String> {
+        self.styles.keys().cloned().collect()
+    }
+
+    /// The names a game may use, quoted and sorted: the `allowed` part of an error message.
+    pub fn allowed(&self) -> String {
+        if self.styles.is_empty() {
+            return "none yet".to_owned();
+        }
+        let quote = '"';
+        self.styles.keys().map(|name| format!("{quote}{name}{quote}")).collect::<Vec<_>>().join(", ")
+    }
+
+    fn unknown(&self, looked_up: &str, asked_by: Option<&str>) -> StyleError {
+        let message = match asked_by {
+            Some(asked_by) => format!(
+                "{UNKNOWN_STYLE}: the style '{asked_by}' extends '{looked_up}', which is not defined (allowed: {}; define one with ui.define_style)",
+                self.allowed()
+            ),
+            None => format!("{UNKNOWN_STYLE}: unknown style '{looked_up}' (allowed: {}; define one with ui.define_style)", self.allowed()),
+        };
+        StyleError::new(UNKNOWN_STYLE, message)
+    }
+
+    /// The style's fields merged along its `extends` chain, with `inherited` filling every field the
+    /// chain leaves unset. This is the one function that defines the documented resolution order.
+    pub fn merge(&self, name: &str, inherited: &StyleSpec) -> Result<StyleSpec, StyleError> {
+        if !self.has(name) {
+            return Err(self.unknown(name, None));
+        }
+        let mut chain: Vec<&str> = Vec::new();
+        let mut current = name;
+        loop {
+            if chain.contains(&current) {
+                let mut cycle: Vec<&str> = chain.clone();
+                cycle.push(current);
+                return Err(StyleError::new(
+                    STYLE_CYCLE,
+                    format!("{STYLE_CYCLE}: the style '{name}' extends itself ({}; allowed: {})", cycle.join(" -> "), self.allowed()),
+                ));
+            }
+            let Some(spec) = self.spec(current) else {
+                return Err(self.unknown(current, chain.last().copied()));
+            };
+            chain.push(current);
+            match spec.extends.as_deref() {
+                Some(parent) => current = parent,
+                None => break,
+            }
+        }
+        let mut out = inherited.clone();
+        for style in chain.iter().rev() {
+            let Some(spec) = self.spec(style) else {
+                return Err(self.unknown(style, None));
+            };
+            if spec.background.is_some() {
+                out.background = spec.background;
+            }
+            if spec.border.is_some() {
+                out.border = spec.border;
+            }
+            if spec.text.is_some() {
+                out.text = spec.text;
+            }
+            if spec.text_size.is_some() {
+                out.text_size = spec.text_size;
+            }
+            if spec.pad.is_some() {
+                out.pad = spec.pad;
+            }
+            if spec.gap.is_some() {
+                out.gap = spec.gap;
+            }
+        }
+        // The merged fields are the effective style; `extends` still names the style this one started from, so
+        // "ui.style_fields(name).extends" answers "what does this style extend", not the whole chain.
+        out.extends = self.spec(name).and_then(|spec| spec.extends.clone());
+        Ok(out)
+    }
+
+    /// The style with every field filled in over `theme`: what `ui.style(name)` returns.
+    pub fn resolve(&self, name: &str, theme: &UiStyle) -> Result<ResolvedStyle, StyleError> {
+        let spec = self.merge(name, &StyleSpec::default())?;
+        Ok(ResolvedStyle {
+            name: name.to_owned(),
+            background: spec.background.unwrap_or(theme.widget),
+            border: spec.border.unwrap_or(theme.border),
+            text: spec.text.unwrap_or(theme.text),
+            text_size: spec.text_size.unwrap_or(LABEL_TEXT_SIZE),
+            pad: spec.pad.unwrap_or(0.0),
+            gap: spec.gap.unwrap_or(0.0),
+        })
+    }
+}
+
+/// One entry of the style scope stack: the merged fields and the name they came from.
+#[derive(Clone, Debug, Default)]
+struct ActiveStyle {
+    name: String,
+    spec: StyleSpec,
+}
+
+/// Every value a widget paints with, after the active style was applied over the theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PaintStyle {
+    background: Color,
+    hover: Color,
+    pressed: Color,
+    border: Color,
+    text: Color,
+    text_size: f32,
+}
+
 /// An interactive widget as the game drew it: what an agent or a test needs to find and press it by name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WidgetInfo {
@@ -105,6 +349,8 @@ pub struct WidgetInfo {
     pub text: String,
     pub accessible_label: Option<String>,
     pub range: Option<(f32, f32, f32)>,
+    /// The named style in force and the exact values it resolved to for this widget.
+    pub style: WidgetStyle,
 }
 
 /// Immediate-mode UI state, kept across frames in [`crate::World::ui`].
@@ -116,6 +362,12 @@ pub struct Ui {
     pub active: Option<u64>,
     /// Widget colors.
     pub style: UiStyle,
+    /// Named styles the game defined with `ui.define_style` and the scopes they are drawn in.
+    pub styles: StyleSheet,
+    /// Style scopes pushed by `ui.push_style` / `ui.with_style`, innermost last.
+    style_stack: Vec<ActiveStyle>,
+    /// Widgets that are drawn but stay out of the focus order (`ui.focus_skip`).
+    focus_skipped: std::collections::HashSet<u64>,
     /// Mouse position in virtual pixels.
     pub mouse_pos: Vec2,
     /// Left mouse button held.
@@ -127,7 +379,12 @@ pub struct Ui {
     /// Widget that gets the keyboard: the text field being edited, or the one picked with arrows / d-pad.
     pub focus: Option<u64>,
     /// Arrows, Tab and the d-pad / left stick move the focus between widgets; Enter or pad A presses the focused one.
+    /// The focus order is documented on [`Ui::move_focus`]: the first focusable drawn takes the initial focus,
+    /// a direction picks the nearest widget that way, and with nothing that way the focus wraps around.
     pub navigation: bool,
+    /// While navigation is on and nothing is focused, the first focusable widget drawn takes the focus
+    /// (`ui.initial_focus`). Off by default, so keys stay the game's until it asks for focus navigation.
+    pub initial_focus: bool,
     /// What the keyboard and pads did this frame.
     keys: Keys,
     /// Focusable widgets drawn this frame, in order, and those of the previous frame.
@@ -272,11 +529,18 @@ impl Ui {
             // The focused widget is gone.
             self.focus = None;
         }
+        if self.focus.is_some_and(|f| self.focus_skipped.contains(&f)) {
+            // The focused widget was taken out of the focus order.
+            self.focus = None;
+        }
         if self.mouse_pressed {
             // A click elsewhere takes the focus away; the widget under the cursor takes it when it is drawn.
             self.focus = None;
         }
         if self.navigation {
+            if self.initial_focus && self.focus.is_none() && !self.mouse_pressed {
+                self.focus = self.first_focusable();
+            }
             self.move_focus();
         }
         self.hot = None;
@@ -309,6 +573,7 @@ impl Ui {
                     text: text.to_owned(),
                     accessible_label: None,
                     range: None,
+                    style: self.widget_style(self.paint()),
                 });
             }
         }
@@ -387,16 +652,57 @@ impl Ui {
         self.over || self.over_prev
     }
 
-    /// Picks the next focused widget from the arrows / d-pad / Tab.
+    /// The first focusable widget of the last frame that is not skipped, in draw order.
+    fn first_focusable(&self) -> Option<u64> {
+        self.focusable_prev.iter().find(|(id, _)| !self.focus_skipped.contains(id)).map(|(id, _)| *id)
+    }
+
+    /// Keeps a widget out of the focus order (`ui.focus_skip`), or puts it back. It is still drawn, still
+    /// hovers and still clicks; only navigation and [`Ui::focus_first`] pass over it.
+    pub fn focus_skip(&mut self, id: u64, skip: bool) {
+        if skip {
+            self.focus_skipped.insert(id);
+            if self.focus == Some(id) {
+                self.focus = None;
+            }
+        } else {
+            self.focus_skipped.remove(&id);
+        }
+    }
+
+    /// Moves the focus to the first focusable widget of the last frame; false when there was none.
+    pub fn focus_first(&mut self) -> bool {
+        let Some(id) = self.first_focusable() else {
+            return false;
+        };
+        self.focus = Some(id);
+        self.focus_moved = true;
+        self.caret = usize::MAX;
+        true
+    }
+
+    /// Picks the focused widget from the arrows / d-pad / Tab.
+    ///
+    /// The order is fixed and documented, so a menu behaves the same on every machine:
+    /// * with nothing focused, the first focusable widget in draw order takes it;
+    /// * Tab walks draw order and wraps around, Shift + Tab walks backwards and wraps;
+    /// * an arrow or d-pad direction picks the nearest widget that way, counting the sideways distance three
+    ///   times (score = distance ahead + 3 * distance sideways), ties going to the earlier widget drawn;
+    /// * when nothing lies that way the focus wraps: it goes to the farthest widget behind, the nearest one
+    ///   sideways first, so one key cycles a column or a row;
+    /// * skipped widgets ([`Ui::focus_skip`]) are passed over by every one of these steps.
+    ///
+    /// Keyboard, d-pad and a left-stick push all arrive here as the same key flags, so the same steps give the
+    /// same sequence whichever device the player uses.
     fn move_focus(&mut self) {
         let k = &self.keys;
-        let list = &self.focusable_prev;
         // Left / right belong to the text field, arrows with Shift to a slider.
         let side = if self.focus.is_some() && self.editing == self.focus { 0.0 } else { f32::from(k.right) - f32::from(k.left) };
         let vertical =
             if self.focus.is_some() && self.focus == self.editing && self.editing_area { 0.0 } else { f32::from(k.down) - f32::from(k.up) };
         let dir = if k.shift { Vec2::ZERO } else { Vec2::new(side, vertical) };
         let composing = self.focus.is_some() && self.focus == self.editing && !k.preedit.is_empty();
+        let list: Vec<(u64, Rect)> = self.focusable_prev.iter().copied().filter(|(id, _)| !self.focus_skipped.contains(id)).collect();
         if list.is_empty() || composing || (dir == Vec2::ZERO && !k.tab) {
             return;
         }
@@ -406,14 +712,27 @@ impl Ui {
             Some(i) if k.tab => Some(if k.shift { (i + list.len() - 1) % list.len() } else { (i + 1) % list.len() }),
             Some(i) => {
                 let from = list[i].1.center();
-                let score = |r: &Rect| {
-                    let to = r.center() - from;
+                // (score, index) of the nearest widget ahead; (-back, sideways, index) of the farthest one
+                // behind, which is the wrap-around step. Sorting keeps both deterministic.
+                let mut ahead: Vec<(f32, usize)> = Vec::new();
+                let mut behind: Vec<(f32, f32, usize)> = Vec::new();
+                for (j, (_, rect)) in list.iter().enumerate() {
+                    if j == i {
+                        continue;
+                    }
+                    let to = rect.center() - from;
                     let along = to.dot(dir);
-                    // Sideways distance counts more, so rows and columns are followed.
-                    (along > 0.5).then(|| along + to.perp_dot(dir).abs() * 3.0)
-                };
-                let scored = list.iter().enumerate().filter_map(|(j, (_, r))| score(r).map(|s| (j, s)));
-                scored.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(j, _)| j)
+                    let sideways = to.perp_dot(dir).abs();
+                    if along > 0.5 {
+                        ahead.push((along + sideways * 3.0, j));
+                    } else if along < -0.5 {
+                        // along is negative behind us, so sorting it ascending puts the farthest behind first.
+                        behind.push((along, sideways, j));
+                    }
+                }
+                ahead.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                behind.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+                ahead.first().map(|(_, j)| *j).or_else(|| behind.first().map(|(_, _, j)| *j))
             }
         };
         if let Some(j) = next {
@@ -469,6 +788,113 @@ impl Ui {
         }
     }
 
+    // ---- named styles -------------------------------------------------------------------------
+
+    /// The built-in look of the current `ui.theme` palette, before any named style applies.
+    pub fn theme_style(&self) -> ResolvedStyle {
+        ResolvedStyle {
+            name: String::new(),
+            background: self.style.widget,
+            border: self.style.border,
+            text: self.style.text,
+            text_size: LABEL_TEXT_SIZE,
+            pad: 0.0,
+            gap: 0.0,
+        }
+    }
+
+    /// Applies a named style and/or explicit fields to every widget drawn until [`Ui::pop_style`].
+    /// The fields are resolved by the documented order: the parent scope's text colour and size, then the
+    /// named style's `extends` chain, then the explicit fields of `spec`.
+    pub fn push_style(&mut self, name: Option<&str>, spec: &StyleSpec) -> Result<(), StyleError> {
+        let inherited = self.active_style().inherited();
+        let mut merged = match name {
+            Some(name) => self.styles.merge(name, &inherited)?,
+            None => inherited,
+        };
+        if spec.background.is_some() {
+            merged.background = spec.background;
+        }
+        if spec.border.is_some() {
+            merged.border = spec.border;
+        }
+        if spec.text.is_some() {
+            merged.text = spec.text;
+        }
+        if spec.text_size.is_some() {
+            merged.text_size = spec.text_size;
+        }
+        if spec.pad.is_some() {
+            merged.pad = spec.pad;
+        }
+        if spec.gap.is_some() {
+            merged.gap = spec.gap;
+        }
+        let name = match name {
+            Some(name) => name.to_owned(),
+            None => self.active_style_name().to_owned(),
+        };
+        self.style_stack.push(ActiveStyle { name, spec: merged });
+        Ok(())
+    }
+
+    /// Ends the innermost style scope; false when there was none.
+    pub fn pop_style(&mut self) -> bool {
+        self.style_stack.pop().is_some()
+    }
+
+    /// The fields of the innermost style scope (all `None` when none is pushed).
+    pub fn active_style(&self) -> &StyleSpec {
+        static EMPTY: StyleSpec =
+            StyleSpec { extends: None, background: None, border: None, text: None, text_size: None, pad: None, gap: None };
+        self.style_stack.last().map_or(&EMPTY, |active| &active.spec)
+    }
+
+    /// The named style of the innermost scope, or `""` for the built-in look.
+    pub fn active_style_name(&self) -> &str {
+        self.style_stack.last().map_or("", |active| active.name.as_str())
+    }
+
+    /// The text height the active style sets, or `fallback` when it sets none.
+    pub fn text_size(&self, fallback: f32) -> f32 {
+        self.active_style().text_size.unwrap_or(fallback)
+    }
+
+    /// The text colour the active style sets, or `fallback` when it sets none.
+    pub fn text_color(&self, fallback: Color) -> Color {
+        self.active_style().text.unwrap_or(fallback)
+    }
+
+    /// What widgets drawn now paint with: the active style over the theme.
+    fn paint(&self) -> PaintStyle {
+        let active = self.active_style();
+        let theme = &self.style;
+        PaintStyle {
+            background: active.background.unwrap_or(theme.widget),
+            // A named background keeps the hover and pressed shades in its own palette instead of jumping back
+            // to the theme's grey.
+            hover: active.background.map_or(theme.widget_hover, |color| color.lerp(Color::WHITE, 0.12)),
+            pressed: active.background.map_or(theme.widget_pressed, |color| color.lerp(Color::BLACK, 0.12)),
+            border: active.border.unwrap_or(theme.border),
+            text: active.text.unwrap_or(theme.text),
+            text_size: active.text_size.unwrap_or(theme.button_text_size),
+        }
+    }
+
+    /// The values a widget is recorded with in [`WidgetInfo::style`].
+    fn widget_style(&self, paint: PaintStyle) -> WidgetStyle {
+        let active = self.active_style();
+        WidgetStyle {
+            name: self.active_style_name().to_owned(),
+            background: paint.background,
+            border: paint.border,
+            text: paint.text,
+            text_size: paint.text_size,
+            pad: active.pad.unwrap_or(0.0),
+            gap: active.gap.unwrap_or(0.0),
+        }
+    }
+
     // ---- widgets ------------------------------------------------------------------------------
 
     /// Filled rectangle with an optional border `(thickness, color)`. Returns true when hovered.
@@ -487,17 +913,17 @@ impl Ui {
         let hovered = self.hover(Some(id), rect);
         let (_, accepted) = self.focusable(canvas, id, rect);
         let clicked = self.click(id, hovered) || accepted;
-        let s = &self.style;
+        let paint = self.paint();
         let color = if self.active == Some(id) {
-            s.widget_pressed
+            paint.pressed
         } else if hovered {
-            s.widget_hover
+            paint.hover
         } else {
-            s.widget
+            paint.background
         };
         let text_params =
-            TextParams { size: s.button_text_size.min(rect.h * 0.6).max(1.0), color: s.text, align: Align::CENTER, ..Default::default() };
-        let border = s.border;
+            TextParams { size: paint.text_size.min(rect.h * 0.6).max(1.0), color: paint.text, align: Align::CENTER, ..Default::default() };
+        let border = paint.border;
         on_ui_layer(canvas, |c| {
             c.rect(rect.pos(), rect.size(), color, Align::TOP_LEFT);
             c.rect_line(rect.pos(), rect.size(), 1.0, border, Align::TOP_LEFT);
@@ -566,11 +992,12 @@ impl Ui {
             self.active = None;
         }
 
+        let paint = self.paint();
         let s = &self.style;
         let t = if hi > lo { (shown - min) / (max - min) } else { 0.0 };
         let fill_w = rect.w * t.clamp(0.0, 1.0);
         let fill = if dragging || hovered { s.fill_hover } else { s.fill };
-        let (track, border, knob) = (s.track, s.border, s.text);
+        let (track, border, knob) = (s.track, paint.border, paint.text);
         on_ui_layer(canvas, |c| {
             c.rect(rect.pos(), rect.size(), track, Align::TOP_LEFT);
             c.rect(rect.pos(), Vec2::new(fill_w, rect.h), fill, Align::TOP_LEFT);
@@ -586,8 +1013,8 @@ impl Ui {
         let (_, accepted) = self.focusable(canvas, id, rect);
         let toggled = self.click(id, hovered) || accepted;
         let shown = checked != toggled;
-        let s = &self.style;
-        let (bg, border, check) = (if hovered { s.widget_hover } else { s.widget }, s.border, s.check);
+        let paint = self.paint();
+        let (bg, border, check) = (if hovered { paint.hover } else { paint.background }, paint.border, self.style.check);
         on_ui_layer(canvas, |c| {
             c.rect(rect.pos(), rect.size(), bg, Align::TOP_LEFT);
             c.rect_line(rect.pos(), rect.size(), 1.0, border, Align::TOP_LEFT);
@@ -619,7 +1046,7 @@ impl Ui {
         let (focused, _) = self.focusable(canvas, id, rect);
         let size = if multi { 18.0 } else { (rect.h * 0.5).clamp(8.0, 28.0) };
         let align = if multi { Align::TOP_LEFT } else { Align { x: 0.0, y: 0.5 } };
-        let params = TextParams { size, color: self.style.text, align, ..Default::default() };
+        let params = TextParams { size, color: self.text_color(self.style.text), align, ..Default::default() };
         let line_height = canvas.measure_text("M", &params).y.max(1.0);
         let pad = size * 0.4;
         let mut out = TextEdit::default();
@@ -1483,7 +1910,9 @@ mod tests {
         input.mouse_moved(Vec2::new(900.0, 900.0));
         ui.begin(&at, &input);
         draw(&mut ui);
-        for (key, want) in [(Key::Down, 1), (Key::Right, 2), (Key::Right, 2), (Key::Left, 1), (Key::Down, 3), (Key::Up, 1), (Key::Tab, 2)] {
+        // A direction with nothing ahead wraps to the farthest widget behind: Right on the right-hand
+        // button comes back to the left-hand one, and Left from there returns to it again.
+        for (key, want) in [(Key::Down, 1), (Key::Right, 2), (Key::Right, 1), (Key::Left, 2), (Key::Down, 3), (Key::Up, 1), (Key::Tab, 2)] {
             key_frame(&mut ui, &at, &mut input, &[key], "");
             draw(&mut ui);
             assert_eq!(ui.focus, Some(want), "{key:?}");
@@ -1881,5 +2310,198 @@ mod tests {
         ui.progress(&mut c, Rect::new(0.0, 0.0, 200.0, 20.0), 0.5, Color::GREEN);
         ui.label(&mut c, Vec2::ZERO, "Hello", 24.0, Color::WHITE);
         assert_eq!((ui.hot, ui.active), (None, None));
+    }
+
+    /// Exact numbers, not key presence: a style's chain fills what it does not set, an unknown name is a coded
+    /// error that lists the styles that do exist, and a chain that never reaches a root is reported.
+    #[test]
+    fn named_styles_resolve_exact_values_and_name_the_allowed_set() {
+        let mut sheet = StyleSheet::default();
+        let menu = StyleSpec {
+            background: Some(Color::hex(0x1a1c22)),
+            text: Some(Color::hex(0xe8e8ee)),
+            text_size: Some(20.0),
+            pad: Some(10.0),
+            gap: Some(4.0),
+            ..StyleSpec::default()
+        };
+        sheet.define("menu", menu).expect("a valid name");
+        let primary =
+            StyleSpec { extends: Some("menu".into()), background: Some(Color::hex(0x2f6fdd)), pad: Some(6.0), ..StyleSpec::default() };
+        sheet.define("primary", primary).expect("a valid name");
+        let theme = UiStyle::default();
+        let resolved = sheet.resolve("primary", &theme).expect("primary");
+        // The chain fills text, text size and the gap; primary overrides the background and the padding.
+        assert_eq!(resolved.background, Color::hex(0x2f6fdd));
+        assert_eq!(resolved.text, Color::hex(0xe8e8ee));
+        assert_eq!((resolved.text_size, resolved.pad, resolved.gap), (20.0, 6.0, 4.0));
+        // What no style sets comes from the theme.
+        let menu_only = sheet.resolve("menu", &theme).expect("menu");
+        assert_eq!((menu_only.border, menu_only.text_size), (theme.border, 20.0));
+        // The merged fields still name the style they came from, so ui.style_fields can report the chain edge.
+        let merged = sheet.merge("primary", &StyleSpec::default()).expect("primary");
+        assert_eq!(merged.extends.as_deref(), Some("menu"));
+        assert_eq!(sheet.merge("menu", &StyleSpec::default()).expect("menu").extends, None);
+        // A typo is a coded error that names the styles that do exist.
+        let err = sheet.resolve("ghost", &theme).expect_err("an unknown style");
+        assert_eq!(err.code(), UNKNOWN_STYLE);
+        assert!(err.message.starts_with(UNKNOWN_STYLE), "{}", err.message);
+        assert!(err.message.contains("menu") && err.message.contains("primary"), "the error names the allowed styles: {}", err.message);
+        // An extends target that does not exist is named with the style that asked for it.
+        sheet.define("card", StyleSpec { extends: Some("nope".into()), ..StyleSpec::default() }).expect("a valid name");
+        let err = sheet.resolve("card", &theme).expect_err("a missing parent");
+        assert!(err.message.contains("card") && err.message.contains("nope"), "{}", err.message);
+        // A chain that never reaches a root is reported instead of looped on.
+        sheet.define("a", StyleSpec { extends: Some("b".into()), ..StyleSpec::default() }).expect("a valid name");
+        sheet.define("b", StyleSpec { extends: Some("a".into()), ..StyleSpec::default() }).expect("a valid name");
+        let err = sheet.resolve("a", &theme).expect_err("a cycle");
+        assert_eq!(err.code(), STYLE_CYCLE);
+        assert!(err.message.contains("a -> b -> a"), "{}", err.message);
+        // A name that cannot be a style name has its own code.
+        assert_eq!(sheet.define("", StyleSpec::default()).expect_err("empty").code(), BAD_STYLE_NAME);
+        assert_eq!(sheet.define("a\u{7}b", StyleSpec::default()).expect_err("control").code(), BAD_STYLE_NAME);
+    }
+
+    /// A style scope changes what the widgets drawn inside it paint with, and children inherit only the text
+    /// colour and its size: the background and the padding stay on the node that set them.
+    #[test]
+    fn style_scopes_apply_to_widgets_and_inherit_text_only() {
+        let c = canvas();
+        let (mut ui, input) = (Ui::new(), Input::default());
+        ui.styles
+            .define(
+                "menu",
+                StyleSpec {
+                    background: Some(Color::hex(0x1a1c22)),
+                    text: Some(Color::hex(0xe8e8ee)),
+                    text_size: Some(20.0),
+                    pad: Some(10.0),
+                    gap: Some(4.0),
+                    ..StyleSpec::default()
+                },
+            )
+            .expect("a valid name");
+        ui.styles
+            .define(
+                "primary",
+                StyleSpec { extends: Some("menu".into()), background: Some(Color::hex(0x2f6fdd)), pad: Some(6.0), ..StyleSpec::default() },
+            )
+            .expect("a valid name");
+        ui.begin(&c, &input);
+        ui.push_style(Some("menu"), &StyleSpec::default()).expect("menu");
+        assert_eq!(ui.active_style_name(), "menu");
+        assert_eq!((ui.text_size(16.0), ui.text_color(Color::BLACK)), (20.0, Color::hex(0xe8e8ee)));
+        ui.note_widget(1, "menu".into(), "button", Rect::new(10.0, 10.0, 100.0, 30.0), "Menu");
+        ui.push_style(Some("primary"), &StyleSpec::default()).expect("primary");
+        ui.note_widget(2, "play".into(), "button", Rect::new(10.0, 50.0, 100.0, 30.0), "Play");
+        ui.push_style(None, &StyleSpec { text: Some(Color::hex(0x35cc55)), ..StyleSpec::default() }).expect("inline");
+        ui.note_widget(3, "inline".into(), "button", Rect::new(10.0, 90.0, 100.0, 30.0), "Inline");
+        let widgets = ui.visible_widgets().to_vec();
+        assert_eq!(widgets.len(), 3);
+        // The menu scope: its own exact background, text colour, size, padding and spacing.
+        assert_eq!(widgets[0].style.name, "menu");
+        assert_eq!(widgets[0].style.background, Color::hex(0x1a1c22));
+        assert_eq!(widgets[0].style.text, Color::hex(0xe8e8ee));
+        assert_eq!((widgets[0].style.text_size, widgets[0].style.pad, widgets[0].style.gap), (20.0, 10.0, 4.0));
+        // The child: its own background and padding, the parent's text colour and size.
+        assert_eq!(widgets[1].style.name, "primary");
+        assert_eq!(widgets[1].style.background, Color::hex(0x2f6fdd));
+        assert_eq!(widgets[1].style.text, Color::hex(0xe8e8ee));
+        assert_eq!((widgets[1].style.text_size, widgets[1].style.pad, widgets[1].style.gap), (20.0, 6.0, 4.0));
+        // An inline-only scope changes the text colour and inherits no background or padding.
+        assert_eq!(widgets[2].style.name, "primary");
+        assert_eq!(widgets[2].style.text, Color::hex(0x35cc55));
+        assert_eq!(widgets[2].style.background, UiStyle::default().widget, "the background is not inherited");
+        assert_eq!((widgets[2].style.pad, widgets[2].style.gap), (0.0, 0.0), "the padding is not inherited");
+        assert!(ui.pop_style() && ui.pop_style() && ui.pop_style());
+        assert!(!ui.pop_style(), "nothing left to pop");
+        assert_eq!(ui.active_style_name(), "");
+        // Hover and pressed shades follow a named background instead of the theme greys.
+        ui.push_style(Some("menu"), &StyleSpec::default()).expect("menu");
+        let paint = ui.paint();
+        assert_eq!(paint.hover, Color::hex(0x1a1c22).lerp(Color::WHITE, 0.12));
+        assert_eq!(paint.pressed, Color::hex(0x1a1c22).lerp(Color::BLACK, 0.12));
+    }
+
+    /// The menus of the engine: the first button takes the initial focus, one direction walks the buttons,
+    /// skipped ones are passed over, the ends wrap, and Enter or pad A presses exactly one button.
+    #[test]
+    fn keyboard_and_gamepad_walk_the_same_focus_sequence() {
+        /// Four buttons in a column; returns which of them were pressed this frame.
+        fn menu(ui: &mut Ui, c: &mut Canvas) -> [bool; 4] {
+            let mut hit = [false; 4];
+            for (i, pressed) in hit.iter_mut().enumerate() {
+                *pressed = ui.button(c, i as u64 + 1, Rect::new(0.0, i as f32 * 40.0, 200.0, 30.0), "b");
+            }
+            hit
+        }
+        /// The focus after each frame, and how many buttons were pressed, for one device.
+        fn walk(pad: bool) -> (Vec<Option<u64>>, usize) {
+            let mut c = canvas();
+            let at = canvas();
+            let (mut ui, mut input) = (Ui { navigation: true, initial_focus: true, ..Ui::new() }, Input::default());
+            if pad {
+                input.pad_connected(1, "pad");
+            } else {
+                input.mouse_moved(Vec2::new(1800.0, 1000.0));
+            }
+            ui.focus_skip(3, true); // the third button is drawn but out of the focus order
+            let (mut focus, mut presses) = (Vec::new(), 0);
+            // Frame 1 draws the menu; the next frame with no input lets the initial focus land on the first
+            // button; every later frame moves the focus with one step of the device.
+            ui.begin(&at, &input);
+            menu(&mut ui, &mut c);
+            ui.end();
+            input.end_frame();
+            ui.begin(&at, &input);
+            menu(&mut ui, &mut c);
+            focus.push(ui.focus);
+            for step in 0..5 {
+                if step == 4 {
+                    ui.focus_skip(3, false); // back into the ring for the last step
+                }
+                let (down, accept) = (true, step == 3);
+                ui.end();
+                input.end_frame();
+                if pad {
+                    input.pad_button_event(1, PadButton::Down, down);
+                    if accept {
+                        input.pad_button_event(1, PadButton::A, true);
+                    }
+                } else {
+                    if down {
+                        input.key_event(Key::Down, true);
+                    }
+                    if accept {
+                        input.key_event(Key::Enter, true);
+                    }
+                }
+                ui.begin(&at, &input);
+                let hit = menu(&mut ui, &mut c);
+                presses += hit.iter().filter(|pressed| **pressed).count();
+                focus.push(ui.focus);
+                if pad {
+                    input.pad_button_event(1, PadButton::Down, false);
+                    if accept {
+                        input.pad_button_event(1, PadButton::A, false);
+                    }
+                } else {
+                    if down {
+                        input.key_event(Key::Down, false);
+                    }
+                    if accept {
+                        input.key_event(Key::Enter, false);
+                    }
+                }
+            }
+            (focus, presses)
+        }
+        let (keyboard, key_presses) = walk(false);
+        let (gamepad, pad_presses) = walk(true);
+        // Documented order: initial focus on the first button, Down walks 1 -> 2 -> 4 (3 is skipped) -> 1
+        // (wrap), then the press moves to 2 and activates it, and with 3 back in the ring Down reaches 3.
+        assert_eq!(keyboard, [Some(1), Some(2), Some(4), Some(1), Some(2), Some(3)], "arrows: {keyboard:?}");
+        assert_eq!(keyboard, gamepad, "the d-pad takes exactly the same steps");
+        assert_eq!((key_presses, pad_presses), (1, 1), "Enter and pad A each activated one button");
     }
 }
