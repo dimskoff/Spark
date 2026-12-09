@@ -34,6 +34,7 @@ read the entries below for your old version and the new one, fix the code, then 
   ground, traced on screen where the shadow map is too coarse.
 - `graphics.fog_falloff` and `graphics.fog_height`: height fog, thinning out above a height (misty valleys).
 - `Material:with_sheen(amount, roughness)`: fabric sheen (velvet, cotton, felt), a soft glow at grazing angles.
+- `spark api show Object` (any class or table) lists its members with their signatures, not only the class name.
 - `spark screenshot --debug-view NAME` (and the game runner's `--debug-view`): a debug view without editing the game.
 - `Material:with_clearcoat(amount, roughness)`: a clear lacquer layer over PBR materials (car paint, varnish).
 - `graphics.debug_view`: `"albedo"`, `"normals"`, `"roughness"`, `"metallic"`, `"lighting"` or `"reflections"` instead

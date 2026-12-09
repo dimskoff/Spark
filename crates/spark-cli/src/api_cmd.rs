@@ -62,11 +62,19 @@ pub fn run(mut args: Vec<String>) -> i32 {
                 }
                 return EXIT_FAILED;
             }
+            // A class or a table: its members too, so `show Object` answers what an object has in one call.
+            let members = members(&api, name);
             if json {
-                print_json(&json!({ "command": "api show", "ok": true, "items": hits }));
+                print_json(&json!({ "command": "api show", "ok": true, "items": hits, "members": members }));
             } else {
                 for h in hits {
                     println!("{}\n    {}", h.signature, h.doc);
+                }
+                if !members.is_empty() {
+                    println!("members ({}; `spark api show {name}.<member>` for one in full):", members.len());
+                    for m in &members {
+                        println!("  {}", m.signature);
+                    }
                 }
             }
             EXIT_OK
@@ -114,6 +122,27 @@ fn api_names(api: &spark_api::Api) -> Vec<String> {
     names
 }
 
+/// The fields and methods of class `name`, or the members of table `name` (case-insensitive), with their signatures.
+fn members(api: &spark_api::Api, name: &str) -> Vec<spark_api::Hit> {
+    let owner = api
+        .classes
+        .iter()
+        .map(|c| c.name.as_str())
+        .chain(api.namespaces.iter().map(|n| n.name.as_str()))
+        .find(|owner| owner.eq_ignore_ascii_case(name));
+    let Some(owner) = owner else { return Vec::new() };
+    let prefix = format!("{owner}.");
+    let mut out: Vec<spark_api::Hit> = Vec::new();
+    for full in api_names(api).into_iter().filter(|n| n.starts_with(&prefix)) {
+        if let Some(hit) = spark_api::search(api, &full, 20).into_iter().find(|h| h.name == full)
+            && !out.iter().any(|h| h.name == hit.name)
+        {
+            out.push(hit);
+        }
+    }
+    out
+}
+
 /// Did-you-mean for an API name: the closest full name first (`Mesh.cubee` -> `Mesh.cube`), then search hits. The
 /// substring search alone misses a typo whose words match nothing, so it cannot be the only suggestion.
 fn suggestions(api: &spark_api::Api, name: &str, limit: usize) -> Vec<String> {
@@ -142,6 +171,16 @@ mod tests {
         assert_eq!(suggestions(&api, "Mesh.cubee", 5).first().map(String::as_str), Some("Mesh.cube"));
         assert!(suggestions(&api, "decals.ad", 5).iter().any(|n| n == "decals.add"), "the search hits still count");
         assert_eq!(suggestions(&api, "qqqqqqqq", 5), Vec::<String>::new());
+    }
+
+    #[test]
+    fn showing_a_class_lists_its_members() {
+        let api = spark_api::api();
+        let names: Vec<String> = members(&api, "Object").into_iter().map(|h| h.name).collect();
+        assert!(names.iter().any(|n| n == "Object.exists"), "{names:?}");
+        assert!(names.iter().any(|n| n == "Object.position"), "{names:?}");
+        assert!(members(&api, "input").iter().any(|h| h.name == "input.action_pressed"), "tables list their members");
+        assert!(members(&api, "Object.exists").is_empty(), "a member has no members");
     }
 
     #[test]
