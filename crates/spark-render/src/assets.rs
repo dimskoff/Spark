@@ -247,6 +247,22 @@ impl Renderer {
 
     /// Textures that were freed: their GPU copy goes, with everything that holds on to it.
     fn replace_textures(&mut self, assets: &Assets) {
+        // A replaced or freed cubemap (a re-baked atmosphere sky) is uploaded again into its own slot: the old GPU
+        // cube is dropped instead of piling up.
+        for i in 0..self.cubemaps.len() {
+            let id = CubemapId(i as u32);
+            let uid = assets.cubemap_uid(id);
+            if self.cubemap_uids.get(i) == Some(&uid) {
+                continue;
+            }
+            let Some(faces) = assets.cubemap(id) else { continue };
+            if faces.iter().any(|f| f.validate().is_err()) {
+                continue;
+            }
+            self.uploads += 1;
+            self.cubemaps[i] = upload_cube(&self.device, &self.queue, &self.mip_gen, faces);
+            self.cubemap_uids[i] = uid;
+        }
         for i in 0..self.textures.len() {
             let id = TextureId(i as u32);
             let uid = assets.texture_uid(id);

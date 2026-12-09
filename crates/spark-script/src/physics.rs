@@ -571,7 +571,10 @@ pub(crate) struct LuaJoint(u64);
 
 impl UserData for LuaJoint {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        f.add_field_method_get("alive", |lua, this| with(lua, |w| Ok(w.physics().joint(this.0).is_some())));
+        // A joint goes away with either object: dead as soon as one is destroyed, not only after the next physics step.
+        f.add_field_method_get("alive", |lua, this| {
+            with(lua, |w| Ok(w.physics().joint(this.0).is_some_and(|j| w.scene.contains(j.a) && w.scene.contains(j.b))))
+        });
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {

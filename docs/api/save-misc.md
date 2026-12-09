@@ -16,7 +16,9 @@ Headless runs keep it in memory only. Changes are written once at the end of the
 
 - `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
   numbers (also with gaps) and come back as what they were; NaN and infinity are errors
-- `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`
+- `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`.
+  `save.clear()` removes the game's keys but keeps `save.version()`: the data is still in the current format, so
+  `save.migrate` does not run its steps again.
 
 ```lua
 local best = save.get("best_time", 0)

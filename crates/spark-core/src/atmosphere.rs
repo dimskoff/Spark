@@ -167,20 +167,23 @@ fn face_direction(face: usize, u: f32, v: f32) -> Vec3 {
 /// The six faces (+X, -X, +Y, -Y, +Z, -Z) of the sky for a sun whose light travels along `sun_direction` (the scene
 /// sun's `direction`, pointing away from the sun), as sRGB images ready for `Assets::add_cubemap`.
 pub fn sky_faces(sun_direction: Vec3, atmosphere: &Atmosphere, size: u32) -> [ImageData; 6] {
+    std::array::from_fn(|face| sky_face(face, sun_direction, atmosphere, size))
+}
+
+/// One face (0..6 = +X, -X, +Y, -Y, +Z, -Z) of [`sky_faces`], so a re-bake can be spread over frames.
+pub fn sky_face(face: usize, sun_direction: Vec3, atmosphere: &Atmosphere, size: u32) -> ImageData {
     let size = size.clamp(4, 512);
     let to_sun = if sun_direction.length_squared() > 1e-12 { -sun_direction.normalize() } else { Vec3::Y };
-    std::array::from_fn(|face| {
-        let mut pixels = Vec::with_capacity((size * size * 4) as usize);
-        for y in 0..size {
-            for x in 0..size {
-                let dir = face_direction(face, (x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
-                let c = sky_radiance(dir, to_sun, atmosphere);
-                let srgb = crate::color::Color::rgb(c.x.clamp(0.0, 1.0), c.y.clamp(0.0, 1.0), c.z.clamp(0.0, 1.0));
-                pixels.extend_from_slice(&linear_to_srgb8(srgb));
-            }
+    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let dir = face_direction(face, (x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
+            let c = sky_radiance(dir, to_sun, atmosphere);
+            let srgb = crate::color::Color::rgb(c.x.clamp(0.0, 1.0), c.y.clamp(0.0, 1.0), c.z.clamp(0.0, 1.0));
+            pixels.extend_from_slice(&linear_to_srgb8(srgb));
         }
-        ImageData::new(size, size, pixels)
-    })
+    }
+    ImageData::new(size, size, pixels)
 }
 
 fn linear_to_srgb8(c: crate::color::Color) -> [u8; 4] {
@@ -218,20 +221,36 @@ mod tests {
 }
 
 /// The atmosphere sky of a world (`sky { atmosphere = true }`), re-baked when the sun turns (time of day).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct LiveSky {
     pub atmosphere: Atmosphere,
     /// Re-bake when the sun moves; `false` keeps the sky as it was baked.
     pub follow_sun: bool,
     /// The sun direction the current cube was baked for.
     pub baked_for: Vec3,
-    /// The cube it was baked into (owned: freed when it is replaced).
+    /// The cube it is baked into; re-bakes replace its faces in place.
     pub cube: crate::CubemapId,
+    /// Game time (s) of the last bake.
+    pub baked_at: f64,
+    /// A re-bake in progress: the sun it is for and the faces done so far (one more each frame).
+    pending: Option<(Vec3, Vec<ImageData>)>,
 }
 
-/// The sun must turn this far (cosine of about half a degree) before the sky is baked again: a slow day cycle re-bakes
-/// about once a second of game time at a 3-minute day, not every frame.
+impl LiveSky {
+    pub fn new(atmosphere: Atmosphere, follow_sun: bool, baked_for: Vec3, cube: crate::CubemapId, baked_at: f64) -> Self {
+        Self { atmosphere, follow_sun, baked_for, cube, baked_at, pending: None }
+    }
+}
+
+/// Face size of a re-bake while the sun moves: a quarter of the pixels of the first bake, so one face costs about a
+/// millisecond; the sky is a smooth gradient that the cube filter hides at this size.
+pub const LIVE_FACE_SIZE: u32 = 32;
+
+/// The sun must turn this far (cosine of about half a degree) before the sky is baked again.
 const REBAKE_COS: f32 = 0.999_96;
+/// And at most this often (s of game time): a bake costs milliseconds on the CPU plus a new image-based lighting
+/// prefilter on the GPU, and a sky that changes four times a second already looks continuous.
+const REBAKE_SECONDS: f64 = 0.25;
 
 /// Bakes the atmosphere for the current sun into a new pinned cube.
 pub fn bake(world: &mut crate::World, atmosphere: &Atmosphere) -> Result<crate::CubemapId, String> {
@@ -244,32 +263,35 @@ pub fn bake(world: &mut crate::World, atmosphere: &Atmosphere) -> Result<crate::
 /// Once a frame: re-bakes the live sky when the sun has turned, and points the scene sky at the new cube. A sky the
 /// game replaced (another cube, or none) ends the live sky.
 pub fn update(world: &mut crate::World) {
-    let Some(live) = world.live_sky else { return };
+    let Some(mut live) = world.live_sky.take() else { return };
     let showing = world.scene.sky.as_ref().is_some_and(|s| s.cubemap == Some(live.cube));
     if !showing {
-        world.live_sky = None;
         world.assets.unpin_cubemap(live.cube);
         world.assets.free_cubemap(live.cube);
         return;
     }
-    let sun = world.scene.sun.direction.try_normalize().unwrap_or(Vec3::NEG_Y);
-    if !live.follow_sun || sun.dot(live.baked_for.try_normalize().unwrap_or(Vec3::NEG_Y)) >= REBAKE_COS {
+    // A re-bake in progress gets one more face this frame; the cube changes once all six are done.
+    if let Some((sun, mut faces)) = live.pending.take() {
+        faces.push(sky_face(faces.len(), sun, &live.atmosphere, LIVE_FACE_SIZE));
+        if faces.len() < 6 {
+            live.pending = Some((sun, faces));
+        } else if let Ok(faces) = <[ImageData; 6]>::try_from(faces)
+            && let Err(e) = world.assets.replace_cubemap(live.cube, faces)
+        {
+            log::warn!("sky: cannot re-bake the atmosphere for the new sun ({e}); keeping the old sky");
+        }
+        world.live_sky = Some(live);
         return;
     }
-    match bake(world, &live.atmosphere) {
-        Ok(cube) => {
-            if let Some(sky) = world.scene.sky.as_mut() {
-                sky.cubemap = Some(cube);
-            }
-            world.assets.unpin_cubemap(live.cube);
-            world.assets.free_cubemap(live.cube);
-            world.live_sky = Some(LiveSky { baked_for: sun, cube, ..live });
-        }
-        Err(e) => {
-            log::warn!("sky: cannot re-bake the atmosphere for the new sun ({e}); keeping the old sky");
-            world.live_sky = Some(LiveSky { baked_for: sun, ..live });
-        }
+    let sun = world.scene.sun.direction.try_normalize().unwrap_or(Vec3::NEG_Y);
+    let now = world.time.elapsed;
+    let turned = sun.dot(live.baked_for.try_normalize().unwrap_or(Vec3::NEG_Y)) < REBAKE_COS;
+    if live.follow_sun && turned && now - live.baked_at >= REBAKE_SECONDS {
+        live.pending = Some((world.scene.sun.direction, vec![sky_face(0, world.scene.sun.direction, &live.atmosphere, LIVE_FACE_SIZE)]));
+        live.baked_for = sun;
+        live.baked_at = now;
     }
+    world.live_sky = Some(live);
 }
 
 #[cfg(test)]
@@ -283,34 +305,52 @@ mod live_tests {
         let atmosphere = Atmosphere::default();
         let cube = bake(&mut w, &atmosphere).unwrap();
         w.scene.sky = Some(Sky { cubemap: Some(cube), ..Sky::default() });
-        w.live_sky = Some(LiveSky { atmosphere, follow_sun, baked_for: w.scene.sun.direction, cube });
+        w.live_sky = Some(LiveSky::new(atmosphere, follow_sun, w.scene.sun.direction, cube, 0.0));
         w
     }
 
     #[test]
-    fn a_turning_sun_re_bakes_the_sky_and_frees_the_old_cube() {
+    fn a_turning_sun_re_bakes_the_same_cube_at_most_four_times_a_second() {
         let mut w = world_with_live_sky(true);
-        let first = w.live_sky.unwrap().cube;
+        let cube = w.live_sky.as_ref().unwrap().cube;
+        let cubes = w.assets.cubemap_count();
+        let uid = w.assets.cubemap_uid(cube);
+        w.time.elapsed = 1.0;
         update(&mut w);
-        assert_eq!(w.live_sky.unwrap().cube, first, "a still sun bakes nothing");
-        w.scene.sun.direction = Vec3::new(0.8, -0.2, 0.3);
+        assert_eq!(w.assets.cubemap_uid(cube), uid, "a still sun bakes nothing");
+        // The sun turns every frame (60 fps for one second): four bakes, not sixty.
+        let mut bakes = 0;
+        let mut last = uid;
+        for frame in 0..60 {
+            let a = frame as f32 * 0.02;
+            w.scene.sun.direction = Vec3::new(a.sin(), -0.6, a.cos());
+            w.time.elapsed = 1.0 + frame as f64 / 60.0;
+            update(&mut w);
+            if w.assets.cubemap_uid(cube) != last {
+                bakes += 1;
+                last = w.assets.cubemap_uid(cube);
+            }
+        }
+        assert!((3..=5).contains(&bakes), "{bakes} bakes in one second");
+        assert_eq!(w.assets.cubemap_count(), cubes, "re-bakes reuse the cube instead of adding new ones");
+        assert_eq!(w.scene.sky.unwrap().cubemap, Some(cube));
+        assert_eq!(w.live_sky.as_ref().unwrap().cube, cube);
+        // Spread over frames: no single frame bakes more than one face.
         let t = std::time::Instant::now();
         update(&mut w);
-        let second = w.live_sky.unwrap().cube;
-        assert_ne!(second, first);
-        assert_eq!(w.scene.sky.unwrap().cubemap, Some(second), "the scene shows the new sky");
-        assert_eq!(w.assets.cubemap(first).unwrap()[0].width, 1, "the old cube's pixels are freed");
-        // A bake is a frame-time cost when the sun moves; keep it well under a frame in a debug build's ballpark.
-        assert!(t.elapsed().as_secs_f32() < 2.0, "{:?}", t.elapsed());
+        assert!(t.elapsed().as_secs_f32() < 0.05, "one frame of a re-bake took {:?}", t.elapsed());
     }
 
     #[test]
     fn a_fixed_sky_or_a_replaced_sky_stops_following() {
         let mut w = world_with_live_sky(false);
-        let cube = w.live_sky.unwrap().cube;
+        let uid = w.assets.cubemap_uid(w.live_sky.as_ref().unwrap().cube);
         w.scene.sun.direction = Vec3::new(0.8, -0.2, 0.3);
-        update(&mut w);
-        assert_eq!(w.live_sky.unwrap().cube, cube, "follow_sun = false keeps the bake");
+        w.time.elapsed = 10.0;
+        for _ in 0..10 {
+            update(&mut w);
+        }
+        assert_eq!(w.assets.cubemap_uid(w.live_sky.as_ref().unwrap().cube), uid, "follow_sun = false keeps the bake");
         w.scene.sky = Some(Sky::default());
         update(&mut w);
         assert!(w.live_sky.is_none(), "the game set another sky");

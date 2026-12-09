@@ -22,8 +22,10 @@ rig:stop()                             -- the camera stays where it is
 ```
 
 `follow` sits at `target + offset` and looks at the target (ahead by `look_ahead` seconds of its velocity). `orbit`
-circles it at `distance`, `yaw` and `pitch` (degrees; limits clamp them). Both damp with `1 - exp(-dt / tau)`, so a
-rig behaves the same at any frame rate. `collision` raycasts from the target and pulls the camera short of a wall;
+circles it at `distance`, `yaw` and `pitch` (degrees; limits clamp them). `follow` damps with `1 - exp(-dt / tau)`
+(`damping`, `look_damping`), so it behaves the same at any frame rate; `orbit` has no damping: it turns with its target
+every frame. `collision` raycasts from the target against physics bodies and pulls the camera short of a wall (a mesh
+without a `body` does not block it; give walls `body = "static"`);
 `transition` eases from the camera that was showing over the given seconds with smoothstep; `shake` adds a
 trauma-based offset whose noise is seeded per rig (`seed`), so the same seed and inputs give the same camera.
 A new `camera.rig` replaces the old rig and makes its handle stale. The rig runs after `late_update`, so it follows
@@ -56,7 +58,7 @@ type CameraRigSpec = { mode: ("follow" | "orbit")?, target: Object?, offset: vec
 
 Options of `camera.rig` and `rig:set`. Omitted keys keep the current value (and the defaults below on a new rig).
 
-- `mode`: `("follow" | "orbit")?` - "follow" (default) keeps the camera at target + offset; "orbit" circles the target. Required on `camera.rig`.
+- `mode`: `("follow" | "orbit")?` - "follow" (default) keeps the camera at target + offset; "orbit" circles the target.
 - `target`: `Object?` - Object to follow. Required on the first call; `rig:set` keeps it when omitted.
 - `offset`: `vector?` - Follow: world offset from the target. Default vec3(0, 0, 0).
 - `damping`: `number?` - Follow: position smoothing time constant in seconds; 0 = instant. Default 0.15.

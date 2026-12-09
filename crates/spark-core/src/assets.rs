@@ -928,6 +928,28 @@ impl Assets {
     /// Adds a cubemap from six square faces of the same size, in [`CUBE_FACES`] order
     /// (+X, -X, +Y, -Y, +Z, -Z; +Y is up, -Z is forward like the Spark camera).
     pub fn add_cubemap(&mut self, faces: [ImageData; 6]) -> Result<CubemapId, String> {
+        Self::check_cube_faces(&faces)?;
+        self.cubemaps.push(faces);
+        let uid = self.uid();
+        self.cubemap_uids.push(uid);
+        Ok(CubemapId(self.cubemaps.len() as u32 - 1))
+    }
+
+    /// Replaces the faces of an existing cubemap in place (a re-baked sky): same id, new content. The renderer
+    /// re-uploads it into the same slot, so replacing every second does not grow GPU memory.
+    pub fn replace_cubemap(&mut self, id: CubemapId, faces: [ImageData; 6]) -> Result<(), String> {
+        Self::check_cube_faces(&faces)?;
+        let i = id.0 as usize;
+        if i >= self.cubemaps.len() {
+            return Err(format!("cubemap {} does not exist", id.0));
+        }
+        self.cubemaps[i] = faces;
+        self.cubemap_uids[i] = self.uid();
+        self.texture_edits += 1;
+        Ok(())
+    }
+
+    fn check_cube_faces(faces: &[ImageData; 6]) -> Result<(), String> {
         let size = faces[0].width;
         if size == 0 {
             return Err("cubemap faces are empty".into());
@@ -938,10 +960,7 @@ impl Assets {
                 return Err(format!("cubemap face {name} is {}x{}; all faces must be {size}x{size}", f.width, f.height));
             }
         }
-        self.cubemaps.push(faces);
-        let uid = self.uid();
-        self.cubemap_uids.push(uid);
-        Ok(CubemapId(self.cubemaps.len() as u32 - 1))
+        Ok(())
     }
 
     /// Loads a cubemap once from a horizontal strip image (6 square faces side by side, in

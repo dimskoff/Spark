@@ -1267,7 +1267,7 @@
         {
           "name": "mode",
           "ty": "(\"follow\" | \"orbit\")?",
-          "doc": "\"follow\" (default) keeps the camera at target + offset; \"orbit\" circles the target. Required on `camera.rig`."
+          "doc": "\"follow\" (default) keeps the camera at target + offset; \"orbit\" circles the target."
         },
         {
           "name": "target",

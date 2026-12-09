@@ -47,7 +47,20 @@ struct Spec {
 impl Spec {
     /// Which follow/orbit keys the table set (to reject a key that belongs to the other mode).
     fn follow_keys(&self) -> bool {
-        self.offset.is_some() || self.damping.is_some() || self.look_damping.is_some() || self.look_ahead.is_some()
+        !self.follow_key_names().is_empty()
+    }
+
+    /// The follow-only keys the table set, by name, for an error that names exactly what was passed.
+    fn follow_key_names(&self) -> Vec<&'static str> {
+        [
+            ("offset", self.offset.is_some()),
+            ("damping", self.damping.is_some()),
+            ("look_damping", self.look_damping.is_some()),
+            ("look_ahead", self.look_ahead.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, set)| set.then_some(name))
+        .collect()
     }
 
     fn orbit_keys(&self) -> bool {
@@ -137,7 +150,10 @@ fn build(w: &World, base: Option<CameraRig>, spec: &Spec, what: &str) -> LuaResu
         )));
     }
     if mode == "orbit" && spec.follow_keys() {
-        return Err(rt(format!("{what}: offset, damping, look_damping and look_ahead are follow options; set mode = \"follow\"")));
+        let keys = spec.follow_key_names().join(", ");
+        return Err(rt(format!(
+            "{what}: {keys} only apply to mode = \"follow\"; an orbit rig has no damping and turns with its target every              frame (orbit options: distance, yaw, pitch, min_pitch, max_pitch, min_distance, max_distance, collision)"
+        )));
     }
     let target = spec
         .target

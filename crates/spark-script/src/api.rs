@@ -1000,7 +1000,8 @@ fn to_sky(w: &mut World, v: &Value) -> LuaResult<Option<spark_core::Sky>> {
             w.assets.unpin_cubemap(old.cube);
             w.assets.free_cubemap(old.cube);
         }
-        w.live_sky = Some(spark_core::atmosphere::LiveSky { atmosphere: air, follow_sun, baked_for: w.scene.sun.direction, cube });
+        let baked_at = w.time.elapsed;
+        w.live_sky = Some(spark_core::atmosphere::LiveSky::new(air, follow_sun, w.scene.sun.direction, cube, baked_at));
         sky.cubemap = Some(cube);
         sky.blend = 1.0;
     }

@@ -12,7 +12,7 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 marks, road markings. The decal is lit, shadowed and reflected like the surface it lies on.
 
 ```lua
-local hit = physics.raycast(origin, dir, 100)
+local hit = raycast(origin, dir, 100)
 if hit then
     decals.add({ texture = "assets/hole.png", position = hit.point, normal = hit.normal, size = 0.15,
                  rotation = math.random(0, 359) })
@@ -20,7 +20,8 @@ end
 decals.add({ texture = "assets/arrow.png", position = vec3(0, 0, 5), size = vec3(1.2, 2, 0.3) })   -- on the road
 ```
 
-The box is `size` (width, height, depth along `normal`; one number = a square half as deep). Surfaces facing away from
+The box is `size` (width, height, depth along `normal`; one number = a square half as deep). It must contain the
+surface: put `position` on it (a raycast hit point is exactly right) and give the box some depth, or nothing shows. Surfaces facing away from
 `normal` fade out, so a decal at a corner does not smear along the other wall. At most `decals.max` (128) exist; adding
 one more removes the oldest. At most 16 different images are shown at once (each is resized to 256x256); extra images
 draw as plain `color`. Decals are not part of the scene file and are cleared on restart. `d:remove()`, `decals.clear()`,

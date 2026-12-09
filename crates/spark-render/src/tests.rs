@@ -1182,3 +1182,24 @@ fn the_final_image_is_dithered_unless_turned_off() {
     }
     assert!(changed > 0, "the dither changed nothing");
 }
+
+/// A debug view shows the raw value: roughness 0.2 reads 51/255 even with ACES tonemapping on.
+#[test]
+fn debug_views_show_raw_values_through_the_post_chain() {
+    use spark_core::render::{DebugView, Tonemap};
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    let cube = world.add_mesh(MeshData::cube(2.0));
+    world.spawn(cube, Material::pbr(Color::WHITE, 0.6, 0.2));
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    world.render.postfx.tonemap = Tonemap::Aces;
+    world.render.debug_view = DebugView::Roughness;
+    let rough = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!((rough[0] as i32 - 51).abs() <= 2, "roughness 0.2 should read 51, got {rough:?}");
+    world.render.debug_view = DebugView::Metallic;
+    let metal = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!((metal[0] as i32 - 153).abs() <= 2, "metallic 0.6 should read 153, got {metal:?}");
+}

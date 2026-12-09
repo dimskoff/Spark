@@ -626,13 +626,21 @@ fn apply_decals(world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>) -> vec3<f32
     return rgb;
 }
 
+// The linear value whose sRGB encoding is `v`: a data value shown on an sRGB target reads back unchanged.
+fn spark_debug_data(v: vec3<f32>) -> vec3<f32> {
+    let c = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
 // `graphics.debug_view` (DebugView in spark-core render.rs): one input of the lighting instead of the lit color.
+// Data views write the value so that the sRGB screen shows it as is (roughness 0.2 reads 51/255); post effects are off
+// while a debug view is on (see post.rs).
 fn debug_view(view: u32, world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>, metal: f32, rough: f32) -> vec3<f32> {
     switch view {
         case 1u: { return base; }
-        case 2u: { return n * 0.5 + vec3<f32>(0.5); }
-        case 3u: { return vec3<f32>(rough); }
-        case 4u: { return vec3<f32>(metal); }
+        case 2u: { return spark_debug_data(n * 0.5 + vec3<f32>(0.5)); }
+        case 3u: { return spark_debug_data(vec3<f32>(rough)); }
+        case 4u: { return spark_debug_data(vec3<f32>(metal)); }
         case 5u: {
             if (object.info.w > 0.5) {
                 return pbr_lighting(world_pos, n, vec3<f32>(1.0), 0.0, 1.0);

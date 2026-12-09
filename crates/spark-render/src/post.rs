@@ -372,8 +372,10 @@ impl Renderer {
         // Built-in post effects (run before user passes, at scene resolution). The list comes from the settings, so
         // an effect a debug toggle names (`set_pass_enabled`, keyed by its `fx:` prefix) leaves the chain here and
         // never reaches the pass graph.
-        let mut passes = world.render.postfx.passes();
-        let dither = world.render.postfx.dither;
+        // A debug view shows raw values: no tonemapping, grading, bloom or dither between the shader and the screen.
+        let debug_view = world.render.debug_view != spark_core::render::DebugView::Off;
+        let mut passes = if debug_view { Vec::new() } else { world.render.postfx.passes() };
+        let dither = world.render.postfx.dither && !debug_view;
         let taa = ShaderRef::Fx(PostFxKind::Taa);
         for (kind, _) in passes.iter() {
             let prefix = fx_prefix(*kind);

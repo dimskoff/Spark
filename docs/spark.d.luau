@@ -918,7 +918,7 @@ end
 
 -- Options of `camera.rig` and `rig:set`. Omitted keys keep the current value (and the defaults below on a new rig).
 export type CameraRigSpec = {
-    -- "follow" (default) keeps the camera at target + offset; "orbit" circles the target. Required on `camera.rig`.
+    -- "follow" (default) keeps the camera at target + offset; "orbit" circles the target.
     mode: ("follow" | "orbit")?,
     -- Object to follow. Required on the first call; `rig:set` keeps it when omitted.
     target: Object?,

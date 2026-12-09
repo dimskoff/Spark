@@ -494,9 +494,11 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
     r.ok = r.diffs.is_empty() && r.missing.is_empty();
     r
 }
-/// Failed checks: no traceback (the location says it all). Game errors: only the game's own frames.
+/// Failed checks: no traceback (the location says it all). Game errors: only the game's own frames. The engine's
+/// traceback is the last one in the message: a test that puts an earlier error (with its traceback) into its own
+/// message keeps all of that text.
 fn short_trace(msg: &str, failed_check: bool) -> String {
-    let Some((head, trace)) = msg.split_once("stack traceback:") else { return msg.trim().to_string() };
+    let Some((head, trace)) = msg.rsplit_once("stack traceback:") else { return msg.trim().to_string() };
     let head = head.trim();
     if failed_check {
         return head.to_string();
@@ -604,6 +606,22 @@ fn to_json(results: &[TestResult]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failure_message_that_quotes_a_traceback_keeps_its_text() {
+        let quoted = "runtime error: boom
+stack traceback:
+	[C]: in ? | while spawning the fifth crate";
+        let msg = format!(
+            "{quoted}
+stack traceback:
+	[C]: in function 'error'
+	tests/trim.luau:2: in main chunk"
+        );
+        let short = super::short_trace(&msg, true);
+        assert!(short.ends_with("while spawning the fifth crate"), "{short}");
+        assert!(!short.contains("tests/trim.luau:2: in main chunk"), "the engine's own traceback is dropped: {short}");
+    }
+
     use super::*;
 
     fn game(files: &[(&str, &str)]) -> PathBuf {
