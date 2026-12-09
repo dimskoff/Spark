@@ -266,6 +266,8 @@ const OBJ_METHODS: &[&str] = &[
     "has_tag",
     "add_tag",
     "remove_tag",
+    "destructible",
+    "shatter",
 ];
 
 /// Every name that can follow `obj.`: the fields of the component registry that live flat on the object (`lua` names
@@ -386,6 +388,7 @@ impl UserData for Obj {
         crate::flow::add_object_methods(m);
         crate::physics::add_object_methods(m);
         crate::physics2d::add_object_methods(m);
+        crate::destruction::add_object_methods(m);
         crate::model::add_object_methods(m);
         crate::particles::add_object_methods(m);
         m.add_method("exists", |lua, this, ()| with(lua, |w| Ok(w.scene.contains(this.0))));

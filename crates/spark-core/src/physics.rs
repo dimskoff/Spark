@@ -1140,9 +1140,13 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
     }
     advance_ragdoll_recovery(world, dt);
     if !world.physics.enabled {
+        crate::destruction::step(world, dt);
         return Ok(());
     }
-    let Some(mut backend) = world.physics.backend.take() else { return Ok(()) };
+    let Some(mut backend) = world.physics.backend.take() else {
+        crate::destruction::step(world, dt);
+        return Ok(());
+    };
     backend.step(world, dt);
     let error = backend.take_error();
     world.physics.backend = Some(backend);
@@ -1153,6 +1157,8 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
         animation::skin(world, root);
     }
     update_ragdoll_settled(world);
+    // Contact breaks and debris expiry read the collisions of this step, before scripts see them.
+    crate::destruction::step(world, dt);
     error.map_or(Ok(()), Err)
 }
 

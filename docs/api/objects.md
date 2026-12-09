@@ -226,6 +226,8 @@ object:impulse(v: vector)
 object:force(v: vector)
 object:torque(v: vector)
 object:move(delta: vector, opts: { up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?) -> (vector, boolean)
+object:destructible(spec: DestructibleSpec?)
+object:shatter(point: (vector | Object | number)?, force: number?) -> boolean
 object:add_body2d(spec: (BodyType | true | Body2dSpec)?)
 object:remove_body2d()
 object:impulse2d(v: vector)
@@ -279,6 +281,8 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `animation_events`: Events are delivered to obj:on("animation_event", fn) after animation advances, as fn(name: string, clip: string, time: number, payload: { [string]: number | string | boolean | vector }). A marker may carry values in its payload: the listener gets them by name, and an empty table when the marker carries none.
 - `add_body`: physics
 - `move`: Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior.
+- `destructible`: Pre-fractures the object from its current local bounds; the chunks are a deterministic Voronoi split.
+- `shatter`: Breaks the object when `force` is above its strength and returns whether it broke now. `point` is the world-space hit point (default: the object's position), or pass the force alone as `obj:shatter(force)`. Delivered to `obj:on("broken", fn)` as a table `{ point = vector, force = number }`.
 - `torque2d`: Angular impulse about Z.
 - `move2d`: Moves a solid kinematic XY body and returns the actual world delta and grounded state. Call in fixed_update.
 

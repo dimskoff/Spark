@@ -22,6 +22,7 @@ mod cloth;
 mod convert;
 mod debug_api;
 mod decal;
+mod destruction;
 mod discord;
 mod draw;
 pub mod error_screen;
@@ -832,6 +833,7 @@ impl Game for ScriptGame {
                 object_scripts::sync(lua)?;
             }
             physics::dispatch_collisions(lua)?;
+            destruction::dispatch(lua)?;
             call_global(lua, "fixed_update", dt)?;
             if objects {
                 object_scripts::run_stage(lua, object_scripts::Stage::Fixed, dt)?;
@@ -849,6 +851,7 @@ impl Game for ScriptGame {
             }
             loading::pump(lua)?;
             physics::dispatch_collisions(lua)?;
+            destruction::dispatch(lua)?;
             call_global(lua, "update", dt)?;
             if objects {
                 object_scripts::run_stage(lua, object_scripts::Stage::Update, dt)?;

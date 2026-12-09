@@ -314,6 +314,27 @@ export type SpawnProps = {
 }
 -- @generated components end
 
+-- Options of `obj:destructible`: how many chunks an object breaks into, how hard a hit must be, how long debris stays.
+-- The fracture is built now from the current local bounds; the same seed always gives the same chunks.
+export type DestructibleSpec = {
+    -- How many convex chunks the object breaks into.
+    -- Default 12.
+    pieces: number?,
+    -- Impact force that breaks it. A contact uses the reduced mass times its impact speed; the hit breaks it only when
+    -- the force is strictly above this.
+    -- Default 100.
+    strength: number?,
+    -- Seed of the fracture pattern: the same seed gives the same chunks.
+    -- Default 1.
+    seed: number?,
+    -- Seconds until the debris is removed (0 keeps it).
+    -- Default 10.
+    debris_life: number?,
+    -- Multiplier of the speed chunks fly away from the hit point.
+    -- Default 1.
+    impulse_scale: number?,
+}
+
 -- `{distance, mesh}`: from `distance` meters away the object draws `mesh`.
 export type LodLevel = { number | Mesh }
 
@@ -909,6 +930,13 @@ declare extern type Object with
     function torque(self, v: vector): ()
     -- Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior.
     function move(self, delta: vector, opts: { up: vector?, step_height: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, include_dynamic: boolean?, slide: boolean? }?): (vector, boolean)
+
+    -- Pre-fractures the object from its current local bounds; the chunks are a deterministic Voronoi split.
+    function destructible(self, spec: DestructibleSpec?): ()
+    -- Breaks the object when `force` is above its strength and returns whether it broke now. `point` is the world-space
+    -- hit point (default: the object's position), or pass the force alone as `obj:shatter(force)`. Delivered to
+    -- `obj:on("broken", fn)` as a table `{ point = vector, force = number }`.
+    function shatter(self, point: (vector | Object | number)?, force: number?): boolean
 
     -- Reads the XY body type or nil. Assign a spec to replace it, false/nil to remove it.
     body2d: (BodyType | boolean | Body2dSpec)?

@@ -96,6 +96,14 @@ read the entries below for your old version and the new one, fix the code, then 
   velocity of the last two animation poses; the returned Ragdoll has `drive(strength)` (0 limp, 1 full torque) to power
   the bones back up, `recover(seconds)` to blend back to the animation and resume its clips, and `settled`.
 
+### Destruction
+
+- `obj:destructible({ strength, pieces, debris_life })` pre-fractures a box-like object into convex chunks, and
+  `obj:shatter(point?, force)` breaks it into dynamic bodies that keep the original velocity plus an outward push from
+  `point`; the object fires `broken` (globally `on("broken", fn(object, info))`, per object
+  `obj:on("broken", fn(info))`). A collision stronger than `strength` breaks it too, `debris_life` seconds removes the
+  chunks and `0` keeps them. See `examples/destruction-demo`.
+
 ### AI tooling
 
 - `spark map path/to/game [--frames N] [--json]` reads the scene as an agent plans against it: every object with its

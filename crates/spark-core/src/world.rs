@@ -3,6 +3,7 @@ use crate::assets::{Assets, MeshId};
 use crate::audio::Audio;
 use crate::branding::Branding;
 use crate::canvas::Canvas;
+use crate::destruction::Destruction;
 use crate::input::Input;
 use crate::material::Material;
 use crate::mesh::MeshData;
@@ -96,6 +97,8 @@ pub struct World {
     pub camera_rigs: crate::camera_rig::CameraRigs,
     /// Images projected onto surfaces (see [`crate::decal`]).
     pub decals: crate::decal::Decals,
+    /// Destructible objects, their debris and pending `broken` events (see [`crate::destruction`]).
+    pub destruction: Destruction,
     /// The atmosphere sky that follows the sun, if `sky { atmosphere = true }` made one (see [`crate::atmosphere`]).
     pub live_sky: Option<crate::atmosphere::LiveSky>,
     /// Walkable grid and walking objects (see [`crate::nav`]).
@@ -378,6 +381,7 @@ impl World {
         crate::particles::clear(self);
         self.camera_rigs.clear();
         self.decals.clear();
+        self.destruction.clear();
         self.live_sky = None;
         self.nav.clear();
         self.render = RenderSettings::default();

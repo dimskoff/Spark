@@ -276,6 +276,16 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "destruction",
+        title: "Destruction",
+        summary: "Pre-fractured objects that break into physical debris when a hit is strong enough.",
+        sections: &[section(
+            "Destruction",
+            "`obj:destructible` fractures an object into chunks; `obj:shatter` and hard contacts break it into debris.",
+        )],
+        items: &["type:DestructibleSpec"],
+    },
+    Page {
         id: "vehicles",
         title: "Vehicles",
         summary: "Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.",

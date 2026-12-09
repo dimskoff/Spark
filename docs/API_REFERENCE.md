@@ -176,6 +176,12 @@ spark-api`. `spark api show <name>` prints one item.
 - `NavArea` (type)
 - `NavLink` (type)
 
+## Destruction
+
+[Destruction](api/destruction.md) - Pre-fractured objects that break into physical debris when a hit is strong enough.
+
+- `DestructibleSpec` (type) - Options of `obj:destructible`: how many chunks an object breaks into, how hard a hit must be, how long debris stays.
+
 ## Vehicles
 
 [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.

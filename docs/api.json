@@ -508,6 +508,38 @@
       ]
     },
     {
+      "name": "DestructibleSpec",
+      "def": "{ pieces: number?, strength: number?, seed: number?, debris_life: number?, impulse_scale: number?, }",
+      "doc": "Options of `obj:destructible`: how many chunks an object breaks into, how hard a hit must be, how long debris stays.\nThe fracture is built now from the current local bounds; the same seed always gives the same chunks.",
+      "fields": [
+        {
+          "name": "pieces",
+          "ty": "number?",
+          "doc": "How many convex chunks the object breaks into.\nDefault 12."
+        },
+        {
+          "name": "strength",
+          "ty": "number?",
+          "doc": "Impact force that breaks it. A contact uses the reduced mass times its impact speed; the hit breaks it only when\nthe force is strictly above this.\nDefault 100."
+        },
+        {
+          "name": "seed",
+          "ty": "number?",
+          "doc": "Seed of the fracture pattern: the same seed gives the same chunks.\nDefault 1."
+        },
+        {
+          "name": "debris_life",
+          "ty": "number?",
+          "doc": "Seconds until the debris is removed (0 keeps it).\nDefault 10."
+        },
+        {
+          "name": "impulse_scale",
+          "ty": "number?",
+          "doc": "Multiplier of the speed chunks fly away from the hit point.\nDefault 1."
+        }
+      ]
+    },
+    {
       "name": "LodLevel",
       "def": "{ number | Mesh }",
       "doc": "`{distance, mesh}`: from `distance` meters away the object draws `mesh`."
@@ -4743,6 +4775,37 @@
           ],
           "ret": "(vector, boolean)",
           "doc": "Distances are world units, slopes are radians; step_height = 0 or snap = 0 disables that behavior."
+        },
+        {
+          "name": "destructible",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "DestructibleSpec?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Pre-fractures the object from its current local bounds; the chunks are a deterministic Voronoi split."
+        },
+        {
+          "name": "shatter",
+          "generics": "",
+          "params": [
+            {
+              "name": "point",
+              "ty": "(vector | Object | number)?",
+              "optional": true
+            },
+            {
+              "name": "force",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "boolean",
+          "doc": "Breaks the object when `force` is above its strength and returns whether it broke now. `point` is the world-space\nhit point (default: the object's position), or pass the force alone as `obj:shatter(force)`. Delivered to\n`obj:on(\"broken\", fn)` as a table `{ point = vector, force = number }`."
         },
         {
           "name": "add_body2d",
