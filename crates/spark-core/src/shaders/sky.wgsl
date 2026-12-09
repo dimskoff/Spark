@@ -76,8 +76,13 @@ fn ambient_reflection(r: vec3<f32>, roughness: f32) -> vec3<f32> {
 
 // Steps along one reflection ray; the jitter per pixel turns the banding of a coarse step into noise TAA resolves.
 const SPARK_SSR_STEPS: u32 = 32u;
+// Each march step is this much longer than the one before (see `ssr_trace`).
+const SPARK_SSR_GROWTH: f32 = 1.12;
 // Rougher surfaces than this reflect only the prefiltered sky: a screen trace would be a blurry lie.
 const SPARK_SSR_MAX_ROUGHNESS: f32 = 0.4;
+
+// Hits closer than this many pixels to where the ray left are the surface itself, not a reflection.
+const SPARK_SSR_SELF_PIXELS: f32 = 6.0;
 
 // View distance of a reversed-Z depth value, with the camera's near and far planes.
 fn spark_ssr_linear(raw: f32) -> f32 {
@@ -95,13 +100,20 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
     }
     let size = vec2<f32>(textureDimensions(spark_ssr_depth));
     let max_distance = frame.ibl.z;
-    let step = max_distance / f32(SPARK_SSR_STEPS);
+    // Steps grow geometrically: short near the surface, where a reflection of the ground under a sphere or of a wall
+    // next to a box is centimetres away and an even step would jump past it, long towards `max_distance`. The first
+    // step is chosen so the steps add up to `max_distance`.
+    var step = max_distance * (SPARK_SSR_GROWTH - 1.0) / (pow(SPARK_SSR_GROWTH, f32(SPARK_SSR_STEPS)) - 1.0);
     // Start off the surface so the ray does not hit the pixel it leaves from.
     let p = world_pos + n * (0.02 + 0.002 * distance(world_pos, frame.camera_pos.xyz));
     // Per-pixel jitter that changes every frame, so TAA averages the step banding away instead of freezing it as noise.
     let jitter = spark_hash_world(p, u32(frame.time.w));
-    var t = step * (0.15 + jitter);
+    var t = step * (0.5 + jitter);
     var prev_t = 0.0;
+    // Where the ray starts on last frame's screen: a "hit" a few pixels from there is the surface finding itself
+    // (a curved surface marched at a grazing angle), which shows as speckle of the surface's own colour.
+    let start_clip = frame.prev_view_proj * vec4<f32>(world_pos, 1.0);
+    let start_px = vec2<f32>(start_clip.x / start_clip.w * 0.5 + 0.5, 0.5 - start_clip.y / start_clip.w * 0.5) * size;
     for (var i = 0u; i < SPARK_SSR_STEPS; i = i + 1u) {
         let q = p + r * t;
         let clip = frame.prev_view_proj * vec4<f32>(q, 1.0);
@@ -118,8 +130,12 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
         // Reversed depth: a smaller value is farther. The ray is behind the stored surface once it is farther.
         if (scene_raw > 0.0 && ndc.z < scene_raw) {
             let gap = spark_ssr_linear(ndc.z) - spark_ssr_linear(scene_raw);
-            // A thin surface stops the ray; a gap thicker than this is the ray passing behind an object.
-            if (gap < step * 1.5 + 0.1) {
+            // A thin surface stops the ray; a gap thicker than this is the ray passing behind an object. The
+            // acceptance fades over a band instead of a hard cut: on curved and grazing surfaces neighbouring
+            // pixels sit on both sides of a hard threshold, and the hit / sky contrast is speckle TAA cannot settle.
+            let thickness = step * 1.5 + 0.1;
+            if (gap < thickness * 3.0 && distance(uv * size, start_px) > SPARK_SSR_SELF_PIXELS) {
+                let accept = 1.0 - smoothstep(thickness, thickness * 3.0, gap);
                 // Refine between the last point in front and this one: a hit at step precision smears the reflection.
                 var lo = prev_t;
                 var hi = t;
@@ -143,11 +159,12 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
                 let screen_fade = smoothstep(0.0, 0.1, edge);
                 let distance_fade = 1.0 - smoothstep(0.6, 1.0, t / max_distance);
                 let rough_fade = 1.0 - smoothstep(SPARK_SSR_MAX_ROUGHNESS * 0.3, SPARK_SSR_MAX_ROUGHNESS, roughness);
-                return vec4<f32>(color, strength * screen_fade * distance_fade * rough_fade);
+                return vec4<f32>(color, strength * screen_fade * distance_fade * rough_fade * accept);
             }
         }
         prev_t = t;
-        t = t + step;
+        step = step * SPARK_SSR_GROWTH;
+        t = t + step * (0.5 + jitter);
     }
     return vec4<f32>(0.0);
 }
