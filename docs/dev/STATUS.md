@@ -114,7 +114,7 @@ macOS have no recorded run. Run `python tools/verify.py --quick` while iterating
 | AUDIO-01 | Device loss is simulated, never heard on real hardware | Manual device matrix on each OS |
 | SYMLINK-01 | On an unprivileged Windows host the packer's symlink test asserts a link-free tree | Gate run with `SPARK_REQUIRE_SYMLINKS=1` on a privileged host |
 | GOLD-01 | `physics-rigs`, `cutscene`, `desktop-task-board`, `strategy-navmesh` have no golden image | Goldens committed and in `tools/release-matrix.toml` |
-| GIT-01 | On the dev Windows host every process cargo builds gets `0xC0000022` when msys `sh` starts (git local clone), so `git_packages_are_pinned_by_the_lock` fails there; PowerShell and Python spawn the same git fine | The test passes on a clean Windows host or in CI |
+| GIT-01 | On the dev Windows host a process cargo builds intermittently gets `0xC0000022` when msys `sh` starts (git local clone), so `git_packages_are_pinned_by_the_lock` sometimes fails there (the quick gate passed at bdaab80); PowerShell and Python spawn the same git fine | The test passes on a clean Windows host or in CI |
 | AGENT-01 | Agent benchmark: 14/20 first attempt at `292a154`, one model on one machine | Re-run at every release, see [AGENT_BENCHMARK](AGENT_BENCHMARK.md) |
 
 ## Hard limits
