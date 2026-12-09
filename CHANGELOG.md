@@ -32,6 +32,7 @@ read the entries below for your old version and the new one, fix the code, then 
   `follow_sun = false` keeps the first bake. Calling `sky` again is no longer needed.
 - `graphics.contact_shadows` (0..1) and `graphics.contact_shadow_length`: small sun shadows where objects touch the
   ground, traced on screen where the shadow map is too coarse.
+- `graphics.volumetric_light` also scatters point and spot lights: halos round lamps and searchlight cones in fog.
 - `graphics.fog_falloff` and `graphics.fog_height`: height fog, thinning out above a height (misty valleys).
 - `Material:with_sheen(amount, roughness)`: fabric sheen (velvet, cotton, felt), a soft glow at grazing angles.
 - `spark diagnose` is quieter and consistent: an object with particles, an animator, a cloth or a vehicle is not

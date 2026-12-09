@@ -30,7 +30,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 |---|---|
 | R-DEBUG | Done: albedo, normals, roughness, metallic, lighting, SSR (`graphics.debug_view`, `spark screenshot --debug-view`). Left: wireframe, overdraw, light complexity |
 | R-GI | Screen-space GI done (`graphics.ssgi`). Left: probe volumes baked from the scene for off-screen bounce |
-| R-VOLUME | Sun shafts and height fog done. Left: spot and point lights in the fog |
+| R-VOLUME | Sun shafts, height fog and point/spot lights in the fog done. Left: light shadows inside the fog |
 | R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Left: contact shadows for point lights |
 | R-MATERIAL | Clear coat (imported from glTF KHR_materials_clearcoat) and sheen done. Left: transmission, subsurface; KHR_materials_* glTF extensions mapped to them |
 | R-AA | Temporal upscaling with sharpening; MSAA path kept for low-end |

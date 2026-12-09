@@ -952,6 +952,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   sun's shadows, so light shafts appear between trees and through windows. Needs `fog(...)` and sun shadows; 0.3 is a light
   haze, 1 strong god rays. Shafts only appear where geometry shadows the sun inside the fog (columns, trees, windows);
   an open scene gets an even glow, and above about 0.5 it washes out. Turn on `graphics.taa` to smooth the march.
+  Point and spot lights scatter in the same fog: halos round street lamps and the cone of a searchlight, against the
+  ground and the sky (the 64 nearest lights, no light shadows in the air).
 - `graphics.ssr` (0..1, default 0 = off): screen-space reflections on glossy surfaces (roughness below 0.4). Reflects what was
   on screen the previous frame and falls back to the sky where the ray leaves the screen. `graphics.ssr_distance` (meters,
   default 30) is how far a ray marches. Pair with `graphics.taa` to smooth the march.

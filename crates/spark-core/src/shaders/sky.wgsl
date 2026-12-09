@@ -220,3 +220,54 @@ fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, to_sun: vec3<f32>) -> f32 
     }
     return 1.0;
 }
+
+// ─── Lamps in the fog ───
+
+// Visible point / spot lights of this frame (a storage buffer): the first `frame.light_count.x` entries are valid,
+// closest first. Kept out of the frame uniform so moving one light does not re-upload the whole block.
+@group(0) @binding(6) var<storage, read> lights: array<Light>;
+
+// Closest a view ray may pass a lamp (m) in the scattering integral: nearer, the 1/h term of a point light blows up.
+const SPARK_FOG_LIGHT_MIN_DISTANCE: f32 = 0.15;
+// Isotropic phase function, 1 / (4 pi): the share of scattered light that goes towards the camera.
+const SPARK_FOG_PHASE: f32 = 0.0795775;
+// Lamps a pixel scatters at most (the closest ones; the buffer is sorted by distance): bounds the cost per pixel.
+const SPARK_FOG_LIGHTS: u32 = 64u;
+
+// Light of point and spot lamps scattered by the fog towards the camera along `ray` (camera -> end point): halos round
+// street lamps, the cone of a searchlight in the mist. The inverse-square in-scattering of a point light along a
+// straight ray has a closed form (an arctangent), so a lamp costs a few instructions and no march. No light shadows.
+fn fog_lights(ray: vec3<f32>) -> vec3<f32> {
+    let ray_length = length(ray);
+    let count = min(frame.light_count.x, SPARK_FOG_LIGHTS);
+    if (ray_length < 1e-3 || count == 0u || frame.fog.z < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let origin = frame.camera_pos.xyz;
+    let dir = ray / ray_length;
+    // The fog's density per metre: the same near / far ramp that colours distant surfaces.
+    let density = 1.0 / max(frame.fog.y - frame.fog.x, 1.0);
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let li = lights[i];
+        let range = li.position.w;
+        let t0 = dot(li.position.xyz - origin, dir);
+        let miss = distance(li.position.xyz, origin + dir * t0);
+        if (miss >= range) {
+            continue;
+        }
+        let h = max(miss, SPARK_FOG_LIGHT_MIN_DISTANCE);
+        // Integral of 1 / (h^2 + (t - t0)^2) for t from the camera to the end of the ray.
+        let integral = (atan((ray_length - t0) / h) - atan(-t0 / h)) / h;
+        let x = miss / range;
+        let window = (1.0 - x * x) * (1.0 - x * x);
+        var cone = 1.0;
+        if (li.color.w > 0.5) {
+            let along = origin + dir * clamp(t0, 0.0, ray_length);
+            let to_air = normalize(along - li.position.xyz + vec3<f32>(1e-5));
+            cone = smoothstep(li.direction.w, li.params.x, dot(to_air, li.direction.xyz));
+        }
+        sum = sum + li.color.rgb * (integral * window * cone);
+    }
+    return sum * density * SPARK_FOG_PHASE;
+}

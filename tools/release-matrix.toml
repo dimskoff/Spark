@@ -96,6 +96,7 @@ test = "bind_bench"
 "showcase/day-cycle" = { golden = "day-cycle" }
 "showcase/decals" = { golden = "decals" }
 "showcase/fabrics" = { golden = "fabrics" }
+"showcase/foggy-street" = { golden = "foggy-street" }
 "showcase/god-rays" = { golden = "god-rays" }
 "showcase/night-lights" = { golden = "night-lights" }
 "showcase/pbr-gallery" = { golden = "pbr-gallery" }

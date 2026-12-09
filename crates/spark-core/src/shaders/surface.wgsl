@@ -19,9 +19,8 @@ var<private> object: Object;
 @group(0) @binding(2) var spark_shadow_sampler: sampler_comparison;
 // Shadow cubes of point / spot lights with `shadows = true`, six layers per light (see `light_shadow`).
 @group(0) @binding(5) var spark_light_shadow_map: texture_depth_2d_array;
-// Visible point / spot lights of this frame (a storage buffer): the first `frame.light_count.x` entries are valid,
-// closest first. Kept out of the frame uniform so moving one light does not re-upload the whole block.
-@group(0) @binding(6) var<storage, read> lights: array<Light>;
+// Visible point / spot lights of this frame: `lights` (group 0 binding 6) is declared in sky.wgsl, which the sky pass
+// shares, so the fog's lamp halos reach the sky too.
 
 // Clusters of the frame, built on the CPU each frame (crates/spark-render/src/clusters.rs): ONE array<u32>.
 // Words 0..7 are the header: [0..2] grid x, y, z, [3] words per range, [4] word the ranges start at,
@@ -528,6 +527,9 @@ fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     var fogged = mix(rgb, frame.fog_color.rgb, amount);
     if (frame.fog.w > 0.0 && frame.shadow.x > 0.5) {
         fogged = fogged + volumetric_sun(world_pos) * frame.fog.w;
+    }
+    if (frame.fog.w > 0.0) {
+        fogged = fogged + fog_lights(world_pos - frame.camera_pos.xyz) * frame.fog.w;
     }
     return fogged;
 }
