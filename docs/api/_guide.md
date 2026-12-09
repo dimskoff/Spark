@@ -1092,7 +1092,8 @@ default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has t
   the older positional `{ -1, 1 }` still parses and any other key is an error;
   `motor = { speed, force = 100 }`), `rope` (`length`), `spring` (`length`, `stiffness` 50, `damping` 2). `anchor` (world point
   or object) defaults to `b`; `rope` / `spring` connect the centers and default to the present distance. `collide = true` lets the
-  two still touch. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)`, `j:remove()`, `j.alive`. A joint goes
+  two still touch. `multibody = true` solves the pair as one articulation, so a chain stays together under load; `softness` (0..1,
+  0 rigid) makes the constraint springy. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
   away with either object; `j.alive` is false once one is destroyed. Joints are made by code, not saved in scenes.
 - Ragdolls: `physics.ragdoll(model, opts?)` turns a skinned model's bones into bodies joined by cone joints and freezes
   its clips. `model` must be a skinned model file, not a code-made mesh. `opts` also takes `limits = { spine = { swing = 0.4, twist = 0.2 } }` (radians; bones you do not name use
@@ -1282,6 +1283,44 @@ local cloth_handle = cloth.attach(flag, {
   new cloth. `particles` is a copy: write positions with `pin` / `reset`, not by assigning into the list.
 - A scene file authors a cloth as `[node.cloth]` (see SCENE_FORMAT.md): it gets its mesh on the first step and
   settles from its rest pose. `cloth.of(obj)` returns the handle of the cloth an object already has.
+
+## Ropes and articulations
+
+`physics.rope(a, b, opts?)` builds a physical rope between two objects or world points: a chain of capsule segments
+joined by ball joints and drawn as one smooth tube. Winches, hanging cables, chains and grappling lines are the same
+call with different numbers.
+
+```luau
+local hook = spawn(Mesh.cube(), { position = vec3(0, 6, 0), body = "static" })
+local crate = spawn(Mesh.cube(), { position = vec3(0, 2, 0), body = { mass = 20 } })
+local rope = physics.rope(hook, crate, { segments = 16, length = 4 })
+print(rope.length, rope.tension)   -- 4, the force in the chain
+rope.length = 3                    -- winch: the crate comes up
+-- rope:cut()                      -- drop the crate; the rope hangs from the hook
+```
+
+- `a` and `b` are objects with bodies or world points (a point becomes a hidden fixed anchor). An object end is tied
+  at its surface facing the other end, so a rope on a crate starts at the crate, not its centre; `anchor_a` /
+  `anchor_b` give a local point instead. The rope spans the distance between the two tie points. `length` defaults to
+  that distance; a shorter rope is taut and pulls `b`, a longer one sags into a deterministic V. `segments` is 2..128
+  (default 16), `radius` 0.03 m, `density` 0.25 kg/m, `friction` 0.5, `bounciness` 0, `stiffness` 0..1 (default 1,
+  rigid); unknown keys are errors.
+- The capsule bodies are engine-owned transient objects: `spawn` never returns them, they carry no scripts and are not
+  saved. Ropes are made by code only. They live on `layer` (default `"rope"`, which does not collide with itself).
+- `length` is writable: reeling it in moves the chain and the load up (a winch), paying it out leaves the load to
+  fall. Only a dynamic `b` can be winched in; a fixed far end refuses it. `tension` is the force the chain
+  transmitted in the last fixed step in newtons (0 for slack rope). `alive` is false once the rope is gone.
+- `rope:cut(index?)` severs the joint at `index` (0..=`segments`) and destroys everything past it; the default index is
+  the load joint, so `b` drops and the rope hangs from `a`. `index = 0` removes the whole rope, as does
+  `rope:remove()` (it returns false when the handle is already gone). A cut rope cannot be winched.
+- The joints are articulated: rapier solves the whole chain as one multibody, so a long rope carries a heavy load
+  without stretching like a spring. Links of one articulation do not collide with each other, but the rope still hits
+  the rest of the world. When a pair cannot be articulated (a body already hangs off another chain), that joint falls
+  back to a classic impulse joint with the same shape. `physics.joint(..., { multibody = true })` opts a single joint
+  into an articulation, and `softness` (0 rigid .. 1 springy) softens any joint; the rope's `stiffness` is its
+  opposite (1 rigid, 0 springy) and maps to it.
+- The rope is deterministic: anchors, length and fixed steps alone decide its shape; nothing reads a clock or a random
+  source. The tube is rebuilt from the simulated centres every fixed step, so the drawing matches the physics.
 
 ## 2D physics (physics2d)
 

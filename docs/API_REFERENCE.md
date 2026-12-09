@@ -161,7 +161,6 @@ spark-api`. `spark api show <name>` prints one item.
 - `nav` (table) - Walkable places of the level (made from its physics bodies), paths and walking objects.
 - `raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?) -> Hit?` - global function
 - `pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?) -> Hit?` - global function
-- `Joint` (class)
 - `BodyType` (type)
 - `ColliderPart` (type)
 - `BodySpec` (type)
@@ -170,7 +169,6 @@ spark-api`. `spark api show <name>` prints one item.
 - `QueryOptions` (type) - What a physics query looks at: `layers` = only these, `sensors` = sensors too.
 - `ShapeQueryOptions` (type)
 - `QueryShape` (type) - A sphere radius, a box size or a shape with its keys.
-- `JointOptions` (type)
 - `RagdollOptions` (type)
 - `Ragdoll` (class) - A dynamic body per skin joint and a cone joint between each bone and its parent bone.
 - `NavMode` (type)
@@ -202,6 +200,15 @@ spark-api`. `spark api show <name>` prints one item.
 - `PerceptionSight` (type)
 - `PerceptionHearing` (type)
 - `SeparationSpec` (type)
+
+## Ropes and articulated joints
+
+[Ropes and articulated joints](api/ropes-articulations.md) - `physics.rope` winches and cables, and the `multibody` / `softness` joint options.
+
+- `RopeOptions` (type) - How `physics.rope` builds a rope.
+- `Rope` (class) - A chain of capsule bodies joined by ball joints, drawn as one smooth tube.
+- `JointOptions` (type)
+- `Joint` (class)
 
 ## Vehicles
 

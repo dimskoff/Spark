@@ -259,7 +259,6 @@ pub const PAGES: &[Page] = &[
             "table:nav",
             "fn:raycast",
             "fn:pick",
-            "class:Joint",
             "type:BodyType",
             "type:ColliderPart",
             "type:BodySpec",
@@ -268,7 +267,6 @@ pub const PAGES: &[Page] = &[
             "type:QueryOptions",
             "type:ShapeQueryOptions",
             "type:QueryShape",
-            "type:JointOptions",
             "type:RagdollOptions",
             "class:Ragdoll",
             "type:NavMode",
@@ -314,6 +312,16 @@ pub const PAGES: &[Page] = &[
             "type:PerceptionHearing",
             "type:SeparationSpec",
         ],
+    },
+    Page {
+        id: "ropes-articulations",
+        title: "Ropes and articulated joints",
+        summary: "`physics.rope` winches and cables, and the `multibody` / `softness` joint options.",
+        sections: &[section(
+            "Ropes and articulations",
+            "A physical rope of capsule segments (`physics.rope`), and joints solved as one articulation.",
+        )],
+        items: &["type:RopeOptions", "class:Rope", "type:JointOptions", "class:Joint"],
     },
     Page {
         id: "vehicles",

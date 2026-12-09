@@ -346,6 +346,7 @@ impl UserData for PhysicsRef {
             hit.map_or(Ok(Value::Nil), |h| hit_table(lua, h).map(Value::Table))
         });
         m.add_function("joint", joint);
+        m.add_function("rope", crate::rope::rope);
         m.add_function("ragdoll", ragdoll);
         m.add_function("character", crate::character::character);
     }
@@ -528,6 +529,7 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
     let mut kind = "fixed".to_string();
     let (mut anchor, mut axis, mut limits, mut drive) = (None, Vec3::Y, None, None);
     let (mut length, mut stiffness, mut damping, mut collide) = (None, 50.0, 2.0, false);
+    let (mut multibody, mut softness) = (false, None);
     let mut given: Vec<String> = Vec::new();
     for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
         let (k, v) = pair?;
@@ -543,9 +545,11 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
             "stiffness" => stiffness = non_negative(to_num(&v, &w)?, &w)?,
             "damping" => damping = non_negative(to_num(&v, &w)?, &w)?,
             "collide" => collide = to_bool(&v, &w)?,
+            "multibody" => multibody = to_bool(&v, &w)?,
+            "softness" => softness = Some(in_range(to_num(&v, &w)?, 0.0, 1.0, &w, "")?),
             _ => {
                 return Err(rt(format!(
-                    "joint: unknown option '{k}' (allowed: type, anchor, axis, limits, motor, length, stiffness, damping, collide)"
+                    "joint: unknown option '{k}' (allowed: type, anchor, axis, limits, motor, length, stiffness, damping, collide, multibody, softness)"
                 )));
             }
         }
@@ -585,6 +589,8 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
         }
         j.motor = drive;
         j.collide = collide;
+        j.multibody = multibody;
+        j.softness = softness;
         Ok(LuaJoint(w.physics_mut().add_joint(j)))
     })
 }

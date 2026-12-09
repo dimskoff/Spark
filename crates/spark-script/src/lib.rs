@@ -43,6 +43,7 @@ mod physics;
 mod physics2d;
 mod reflect_bind;
 mod replicate;
+mod rope;
 mod runtime;
 mod save;
 mod scene_api;

@@ -107,6 +107,15 @@ read the entries below for your old version and the new one, fix the code, then 
   `shin`, `head`, ...), overridable with `limits = { [bone] = { swing, twist } }` in radians. Bodies start with the
   velocity of the last two animation poses; the returned Ragdoll has `drive(strength)` (0 limp, 1 full torque) to power
   the bones back up, `recover(seconds)` to blend back to the animation and resume its clips, and `settled`.
+- `physics.rope(a, b, opts?)`: a physical rope of 2..128 capsule segments joined by ball joints and drawn as one smooth
+  tube between two objects or world points. It replaces the visual "rope" joint for cables, winches and chains: the
+  segments collide, a shorter `length` pulls the load and a longer one sags. `stiffness` (0 springy .. 1 rigid,
+  default 1) softens the chain, and `anchor_a` / `anchor_b` choose the tie point; by default an object end is tied at
+  the surface facing the other end, so the rope does not start inside its load. The handle has `length` (write it to
+  winch), `tension` in newtons, `alive`, `cut(index?)` and `remove()`. The rope's joints are articulated
+  (`multibody`), so a long chain carries a heavy load without stretching, and links of one articulation do not
+  collide with each other; `physics.joint(..., { multibody = true })` does the same for one joint, and `softness`
+  (0 rigid .. 1 springy) softens any joint.
 
 ### Destruction
 

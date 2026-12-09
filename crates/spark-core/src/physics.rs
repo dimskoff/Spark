@@ -360,6 +360,11 @@ pub struct Joint {
     pub motor: Option<JointMotor>,
     /// The two bodies still collide with each other.
     pub collide: bool,
+    /// Solves the joint as one articulation with its neighbours: a long chain stays together under load.
+    /// `a` is the parent link; the backend falls back to an impulse joint when rapier cannot articulate them.
+    pub multibody: bool,
+    /// Constraint softness, 0 = rigid and 1 = soft. `None` keeps rapier's rigid default (1e6 Hz).
+    pub softness: Option<f32>,
 }
 
 impl Joint {
@@ -381,7 +386,7 @@ impl Joint {
         if a == b {
             return Err("joint: an object cannot be joined to itself".into());
         }
-        Ok(Self { a, b, kind, frame_a: frame(a)?, frame_b: frame(b)?, motor: None, collide: false })
+        Ok(Self { a, b, kind, frame_a: frame(a)?, frame_b: frame(b)?, motor: None, collide: false, multibody: false, softness: None })
     }
 }
 
@@ -867,6 +872,9 @@ pub struct Physics {
     layers: Vec<String>,
     /// Ragdolls by model root. Their meshes are skinned again after every step unless they already recovered.
     ragdolls: BTreeMap<ObjectId, RagdollState>,
+    /// Ropes by handle: chains of capsule bodies drawn as one tube (`crate::rope`).
+    pub(crate) ropes: BTreeMap<u64, crate::rope::Rope>,
+    pub(crate) next_rope: u64,
     backend: Option<Box<dyn PhysicsBackend>>,
     /// The [`crate::scene::Scene::revision`] the backend was last synced at, while nothing in here changed since:
     /// [`sync`] skips the work when it still matches, so a script's hundred raycasts in one frame sync once.
@@ -885,6 +893,8 @@ impl Default for Physics {
             ignored: BTreeSet::new(),
             layers: vec!["default".into()],
             ragdolls: BTreeMap::new(),
+            ropes: BTreeMap::new(),
+            next_rope: 0,
             backend: None,
             synced_at: None,
         }
@@ -981,6 +991,27 @@ impl Physics {
 
     pub fn joints(&self) -> impl Iterator<Item = (u64, &Joint)> {
         self.joints.iter().map(|(id, j)| (*id, j))
+    }
+
+    /// Stores a rope built by [`crate::rope::spawn`].
+    pub(crate) fn add_rope(&mut self, rope: crate::rope::Rope) -> u64 {
+        self.next_rope += 1;
+        self.ropes.insert(self.next_rope, rope);
+        self.next_rope
+    }
+
+    /// A live rope by handle (see `Rope::length`, `Rope::tension`).
+    pub fn rope(&self, id: u64) -> Option<&crate::rope::Rope> {
+        self.ropes.get(&id)
+    }
+
+    pub fn rope_mut(&mut self, id: u64) -> Option<&mut crate::rope::Rope> {
+        self.ropes.get_mut(&id)
+    }
+
+    /// The live ropes by handle.
+    pub fn ropes(&self) -> impl Iterator<Item = (u64, &crate::rope::Rope)> {
+        self.ropes.iter().map(|(id, rope)| (*id, rope))
     }
 
     /// Every collision layer this world has handed out, in bit order (`"default"` first). Independent of live bodies:
@@ -1095,6 +1126,7 @@ impl Physics {
         self.ignored.clear();
         self.layers = vec!["default".into()];
         self.ragdolls.clear();
+        self.ropes.clear();
         if let Some(b) = self.backend.as_mut() {
             b.clear();
         }

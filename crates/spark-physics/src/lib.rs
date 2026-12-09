@@ -23,8 +23,9 @@ use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterCo
 use rapier3d::prelude as rp;
 use rapier3d::prelude::{
     ActiveCollisionTypes, ActiveEvents, ChannelEventCollector, ColliderBuilder, ColliderHandle, CollisionEvent, GenericJoint,
-    GenericJointBuilder, Group, ImpulseJointHandle, InteractionGroups, InteractionTestMode, JointAxesMask, JointAxis, PhysicsWorld,
-    QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RopeJointBuilder, SharedShape, SpringJointBuilder,
+    GenericJointBuilder, Group, ImpulseJointHandle, InteractionGroups, InteractionTestMode, JointAxesMask, JointAxis, MultibodyJointHandle,
+    PhysicsWorld, QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RopeJointBuilder, SharedShape, SpringCoefficients,
+    SpringJointBuilder,
 };
 use spark_core::physics::{BallLimits, BallMotor, MAX_LAYERS};
 use spark_core::{
@@ -37,6 +38,13 @@ const EPS: f32 = 1e-4;
 
 /// Rapier's own default substep count for a step, kept for worlds that have no joints.
 const DEFAULT_SOLVER_ITERATIONS: usize = 4;
+
+/// Natural frequency of a joint at `softness = 0`: rapier's own rigid default.
+const RIGID_JOINT_HZ: f32 = 1.0e6;
+/// Natural frequency at `softness = 1`: a visibly springy joint (a rope segment spacing of ~5 cm).
+const SOFT_JOINT_HZ: f32 = 6.0;
+/// A joint spring is critically damped; rapier's joints use the same ratio.
+const JOINT_DAMPING_RATIO: f32 = 1.0;
 
 /// Installs both independent solvers in a fresh game world.
 pub fn install(world: &mut World) {
@@ -165,9 +173,35 @@ pub struct RapierBackend {
     /// Bit of every layer name seen so far.
     layers: Vec<String>,
     /// The joints in rapier, with the description and the bodies they were made of.
-    joints: BTreeMap<u64, (ImpulseJointHandle, Joint, RigidBodyHandle, RigidBodyHandle)>,
+    joints: BTreeMap<u64, MadeJoint>,
     /// The last step / sync failure (a layer beyond the budget), waiting for [`PhysicsBackend::take_error`].
     error: Option<String>,
+}
+
+/// The rapier handle of one joint: an articulation or a classic impulse joint.
+#[derive(Clone, Copy)]
+enum JointHandle {
+    Impulse(ImpulseJointHandle),
+    Multibody(MultibodyJointHandle),
+}
+
+impl JointHandle {
+    fn remove(self, world: &mut PhysicsWorld) {
+        match self {
+            Self::Impulse(handle) => {
+                world.remove_impulse_joint(handle);
+            }
+            Self::Multibody(handle) => world.remove_multibody_joint(handle),
+        }
+    }
+}
+
+/// A joint as rapier has it, with the description and bodies it was built from.
+struct MadeJoint {
+    handle: JointHandle,
+    made: Joint,
+    a: RigidBodyHandle,
+    b: RigidBodyHandle,
 }
 
 impl Default for RapierBackend {
@@ -236,16 +270,18 @@ impl RapierBackend {
         let stale: Vec<u64> = self
             .joints
             .iter()
-            .filter(|(id, (_, made, a, b))| {
-                let same = world.physics().joint(**id).is_some_and(|j| j == made);
+            .filter(|(id, made)| {
+                let same = world.physics().joint(**id).is_some_and(|j| j == &made.made);
                 let body = |o: ObjectId| self.entries.get(&o).map(|e| e.body);
-                !same || body(made.a) != Some(*a) || body(made.b) != Some(*b)
+                !same || body(made.made.a) != Some(made.a) || body(made.made.b) != Some(made.b)
             })
             .map(|(id, _)| *id)
             .collect();
-        for id in stale {
-            if let Some((handle, ..)) = self.joints.remove(&id) {
-                self.world.remove_impulse_joint(handle);
+        // A rope is one articulation: remove its joints leaf first, so every removal shortens the chain instead of
+        // splitting a subtree into its own multibody.
+        for id in stale.into_iter().rev() {
+            if let Some(made) = self.joints.remove(&id) {
+                made.handle.remove(&mut self.world);
             }
         }
         for (id, j) in world.physics().joints() {
@@ -254,16 +290,53 @@ impl RapierBackend {
             }
             // Bodies that do not exist (yet): the joint waits.
             let (Some(a), Some(b)) = (self.entries.get(&j.a).map(|e| e.body), self.entries.get(&j.b).map(|e| e.body)) else { continue };
-            let handle = self.world.insert_impulse_joint(a, b, rapier_joint(j));
+            let mut generic = rapier_joint(j);
+            if let Some(softness) = j.softness {
+                generic.softness = joint_softness(softness);
+            }
+            // An articulation needs the second body to be the root of its own chain: true for a fresh rope segment,
+            // false for a body that already hangs off another chain (or a load that does). Then keep an impulse joint.
+            let handle = if j.multibody {
+                match self.world.insert_multibody_joint(a, b, generic) {
+                    Some(handle) => {
+                        // One articulation is one rigid assembly: its links must not push each other. Ropes rely on
+                        // this (a capsule tied to a crate starts on the crate's surface and must not tunnel into it),
+                        // and rapier otherwise lets distant links of the same chain collide.
+                        if let Some((multibody, _)) = self.world.multibody_joints.get_mut(handle) {
+                            multibody.set_self_contacts_enabled(false);
+                        }
+                        JointHandle::Multibody(handle)
+                    }
+                    None => JointHandle::Impulse(self.world.insert_impulse_joint(a, b, generic)),
+                }
+            } else {
+                JointHandle::Impulse(self.world.insert_impulse_joint(a, b, generic))
+            };
             self.world.wake_up(a, true);
             self.world.wake_up(b, true);
-            self.joints.insert(id, (handle, *j, a, b));
+            self.joints.insert(id, MadeJoint { handle, made: *j, a, b });
         }
     }
 
     fn remove(&mut self, id: ObjectId) {
         if let Some(e) = self.entries.remove(&id) {
             self.world.remove_body(e.body);
+        }
+    }
+
+    /// Drops every rapier joint that ends at one of `objects`, leaf first. Rapier tears an articulation down itself
+    /// when a body in it goes, walking the chain; removing the joints here keeps that walk short and ordered.
+    fn drop_joints_of(&mut self, objects: &[ObjectId]) {
+        let ids: Vec<u64> = self
+            .joints
+            .iter()
+            .filter(|(_, made)| objects.contains(&made.made.a) || objects.contains(&made.made.b))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids.into_iter().rev() {
+            if let Some(made) = self.joints.remove(&id) {
+                made.handle.remove(&mut self.world);
+            }
         }
     }
 
@@ -317,6 +390,8 @@ impl RapierBackend {
         if self.entries.len() != ids.len() || self.entries.keys().zip(&ids).any(|(a, b)| a != b) {
             let alive: BTreeSet<ObjectId> = ids.iter().copied().collect();
             let dead: Vec<ObjectId> = self.entries.keys().filter(|id| !alive.contains(id)).copied().collect();
+            // A joint to a dead body goes first: removing the body would make rapier dismantle the articulation.
+            self.drop_joints_of(&dead);
             for id in dead {
                 self.remove(id);
             }
@@ -360,6 +435,7 @@ impl RapierBackend {
             };
             let recreate = self.entries.get(&id).is_none_or(|e| e.kind != body.kind);
             if recreate {
+                self.drop_joints_of(&[id]);
                 self.remove(id);
                 self.create(world, id, o, body, pos, rot, key);
             } else {
@@ -397,7 +473,7 @@ impl RapierBackend {
                     e.config = config;
                 }
                 let moved = pos.distance(sv(rb.translation())) > EPS || turned(rot, sq(*rb.rotation()));
-                if body.kind == BodyKind::Dynamic && pos.distance(sv(rb.translation())) > EPS {
+                if body.kind == BodyKind::Dynamic && pos.distance(sv(rb.translation())) > EPS && !o.is_transient() {
                     let frame = world.time.frame;
                     if !e.warned_teleport && e.last_teleport_frame.is_some_and(|last| frame > last && frame - last == 1) {
                         log::warn!(
@@ -776,6 +852,13 @@ fn query_shape(shape: Shape) -> SharedShape {
         Shape::Cylinder { radius, height } => SharedShape::cylinder(height * 0.5, radius),
         Shape::Auto => SharedShape::ball(0.5),
     }
+}
+
+/// Spring coefficients of a joint: softness `0` is rapier's rigid default, `1` is a soft spring, interpolated in log
+/// space so the middle of the range is a practical stiffness too.
+fn joint_softness(softness: f32) -> SpringCoefficients<f32> {
+    let s = if softness.is_finite() { softness.clamp(0.0, 1.0) } else { 0.0 };
+    SpringCoefficients::new(RIGID_JOINT_HZ.powf(1.0 - s) * SOFT_JOINT_HZ.powf(s), JOINT_DAMPING_RATIO)
 }
 
 fn rapier_joint(j: &Joint) -> GenericJoint {

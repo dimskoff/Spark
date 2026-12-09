@@ -58,7 +58,8 @@ default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has t
   the older positional `{ -1, 1 }` still parses and any other key is an error;
   `motor = { speed, force = 100 }`), `rope` (`length`), `spring` (`length`, `stiffness` 50, `damping` 2). `anchor` (world point
   or object) defaults to `b`; `rope` / `spring` connect the centers and default to the present distance. `collide = true` lets the
-  two still touch. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)`, `j:remove()`, `j.alive`. A joint goes
+  two still touch. `multibody = true` solves the pair as one articulation, so a chain stays together under load; `softness` (0..1,
+  0 rigid) makes the constraint springy. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
   away with either object; `j.alive` is false once one is destroyed. Joints are made by code, not saved in scenes.
 - Ragdolls: `physics.ragdoll(model, opts?)` turns a skinned model's bones into bodies joined by cone joints and freezes
   its clips. `model` must be a skinned model file, not a code-made mesh. `opts` also takes `limits = { spine = { swing = 0.4, twist = 0.2 } }` (radians; bones you do not name use
@@ -147,6 +148,7 @@ physics.raycast_all(origin: vector | Object, dir: vector, max: number?, opts: Qu
 physics.overlap(shape: QueryShape, position: vector | Object, opts: ShapeQueryOptions?) -> { Object }
 physics.sweep(shape: QueryShape, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions?) -> Hit?
 physics.joint(a: Object, b: Object, opts: JointOptions?) -> Joint
+physics.rope(a: vector | Object, b: vector | Object, opts: RopeOptions?) -> Rope
 physics.ragdoll(model: Object, opts: RagdollOptions?) -> Ragdoll
 physics.character(obj: Object, opts: CharacterOptions?) -> Character
 ```
@@ -182,14 +184,6 @@ raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?) -> Hit?
 
 ```luau
 pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?) -> Hit?
-```
-
-### `Joint` (class)
-
-```luau
-joint.alive: boolean
-joint:remove() -> boolean
-joint:set_motor(speed: number?, force: number?)
 ```
 
 ### `BodyType` (type)
@@ -286,22 +280,6 @@ type QueryShape = number | vector | { shape: string, size: vector?, radius: numb
 ```
 
 A sphere radius, a box size or a shape with its keys.
-
-### `JointOptions` (type)
-
-```luau
-type JointOptions = { type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, }
-```
-
-- `type`: `("fixed" | "hinge" | "slider" | "ball" | "rope" | "spring")?`
-- `anchor`: `(vector | Object)?`
-- `axis`: `vector?`
-- `limits`: `{ number }?`
-- `motor`: `{ speed: number, force: number? }?`
-- `length`: `number?`
-- `stiffness`: `number?`
-- `damping`: `number?`
-- `collide`: `boolean?`
 
 ### `RagdollOptions` (type)
 

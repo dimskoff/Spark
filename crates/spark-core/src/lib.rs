@@ -52,6 +52,7 @@ pub mod profile;
 mod reflect;
 pub mod registry;
 pub mod render;
+pub mod rope;
 pub mod scene;
 pub mod schedule;
 pub mod sha256;
@@ -103,6 +104,7 @@ pub use physics2d::{Body2d, CharacterConfig2d, CharacterMove2d, ColliderPart2d, 
 pub use pick::PickHit;
 pub use profile::{FrameProfile, FrameReport, Phase, SystemTiming};
 pub use render::{PassSize, PostPass, RenderSettings, TextureFilter};
+pub use rope::{Rope, RopeEnd, RopeOptions};
 pub use scene::{Fog, Light, LightKind, Object, ObjectId, Scene, ScriptComponent, Sky, Sun, Transform};
 pub use schedule::{Scheduler, TimerId};
 pub use shader::{Param, ParamType, ShaderData, ShaderId, ShaderKind};

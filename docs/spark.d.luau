@@ -357,6 +357,10 @@ export type JointOptions = {
     stiffness: number?,
     damping: number?,
     collide: boolean?,
+    -- Solve the pair as one articulation with its neighbours, so a long chain stays together under load. Default false.
+    multibody: boolean?,
+    -- Constraint softness: 0 = rigid, 1 = springy. Default 0.
+    softness: number?,
 }
 export type JointOptions2d = {
     type: ("fixed" | "hinge" | "slider" | "rope" | "spring")?,
@@ -368,6 +372,29 @@ export type JointOptions2d = {
     stiffness: number?,
     damping: number?,
     collide: boolean?,
+}
+-- How `physics.rope` builds a rope.
+export type RopeOptions = {
+    -- Capsule segments from 2 to 128. Default 16.
+    segments: number?,
+    -- Capsule radius in metres. Default 0.03 m.
+    radius: number?,
+    -- Total rest length in metres between the tie points; default their distance (taut).
+    length: number?,
+    -- Collision layer of the segments; it never collides with itself. Default "rope".
+    layer: string?,
+    -- Surface friction of the capsules. Default 0.5.
+    friction: number?,
+    -- 0 = no bounce, 1 = perfectly elastic. Default 0.
+    bounciness: number?,
+    -- Mass per metre in kg. Default 0.25 kg/m.
+    density: number?,
+    -- 0 = a springy cable, 1 = a rigid chain. Default 1.
+    stiffness: number?,
+    -- Local point on the first object where the rope is tied; default the surface facing the other end.
+    anchor_a: vector?,
+    -- Local point on the second object where the rope is tied; default the surface facing the other end.
+    anchor_b: vector?,
 }
 export type RagdollOptions = {
     layer: string?,
@@ -631,6 +658,19 @@ declare extern type Joint with
     alive: boolean
     function remove(self): boolean
     function set_motor(self, speed: number?, force: number?): ()
+end
+
+-- A chain of capsule bodies joined by ball joints, drawn as one smooth tube.
+declare extern type Rope with
+    -- Rest length in metres; write it to winch the rope in or let it out.
+    length: number
+    -- Force the chain transmitted in the last fixed step, in newtons.
+    tension: number
+    alive: boolean
+    -- Severs the joint at `index` (0..=segments); everything past it falls. Default: the load joint.
+    function cut(self, index: number?): ()
+    -- Destroys the whole rope; false when the handle is already gone.
+    function remove(self): boolean
 end
 
 -- A dynamic body per skin joint and a cone joint between each bone and its parent bone.
@@ -1444,6 +1484,7 @@ declare physics: {
     overlap: (shape: QueryShape, position: vector | Object, opts: ShapeQueryOptions?) -> { Object },
     sweep: (shape: QueryShape, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions?) -> Hit?,
     joint: (a: Object, b: Object, opts: JointOptions?) -> Joint,
+    rope: (a: vector | Object, b: vector | Object, opts: RopeOptions?) -> Rope,
     ragdoll: (model: Object, opts: RagdollOptions?) -> Ragdoll,
     character: (obj: Object, opts: CharacterOptions?) -> Character,
 }

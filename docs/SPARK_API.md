@@ -23,6 +23,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Destruction](api/destruction.md) - Pre-fractured objects that break into physical debris when a hit is strong enough.
 - [Character controller](api/character.md) - Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.
 - [Game AI](api/ai.md) - Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
+- [Ropes and articulated joints](api/ropes-articulations.md) - `physics.rope` winches and cables, and the `multibody` / `softness` joint options.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
@@ -210,6 +211,12 @@ rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fi
 `cloth.attach` replaces an object's mesh with a simulated grid and returns its handle.
 
 [Read Cloth](api/cloth.md#cloth).
+
+## Ropes and articulations
+
+A physical rope of capsule segments (`physics.rope`), and joints solved as one articulation.
+
+[Read Ropes and articulated joints](api/ropes-articulations.md#ropes-and-articulations).
 
 ## 2D physics (physics2d)
 

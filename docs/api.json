@@ -676,7 +676,7 @@
     },
     {
       "name": "JointOptions",
-      "def": "{ type: (\"fixed\" | \"hinge\" | \"slider\" | \"ball\" | \"rope\" | \"spring\")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, }",
+      "def": "{ type: (\"fixed\" | \"hinge\" | \"slider\" | \"ball\" | \"rope\" | \"spring\")?, anchor: (vector | Object)?, axis: vector?, limits: { number }?, motor: { speed: number, force: number? }?, length: number?, stiffness: number?, damping: number?, collide: boolean?, multibody: boolean?, softness: number?, }",
       "doc": "",
       "fields": [
         {
@@ -723,6 +723,16 @@
           "name": "collide",
           "ty": "boolean?",
           "doc": ""
+        },
+        {
+          "name": "multibody",
+          "ty": "boolean?",
+          "doc": "Solve the pair as one articulation with its neighbours, so a long chain stays together under load. Default false."
+        },
+        {
+          "name": "softness",
+          "ty": "number?",
+          "doc": "Constraint softness: 0 = rigid, 1 = springy. Default 0."
         }
       ]
     },
@@ -775,6 +785,63 @@
           "name": "collide",
           "ty": "boolean?",
           "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "RopeOptions",
+      "def": "{ segments: number?, radius: number?, length: number?, layer: string?, friction: number?, bounciness: number?, density: number?, stiffness: number?, anchor_a: vector?, anchor_b: vector?, }",
+      "doc": "How `physics.rope` builds a rope.",
+      "fields": [
+        {
+          "name": "segments",
+          "ty": "number?",
+          "doc": "Capsule segments from 2 to 128. Default 16."
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": "Capsule radius in metres. Default 0.03 m."
+        },
+        {
+          "name": "length",
+          "ty": "number?",
+          "doc": "Total rest length in metres between the tie points; default their distance (taut)."
+        },
+        {
+          "name": "layer",
+          "ty": "string?",
+          "doc": "Collision layer of the segments; it never collides with itself. Default \"rope\"."
+        },
+        {
+          "name": "friction",
+          "ty": "number?",
+          "doc": "Surface friction of the capsules. Default 0.5."
+        },
+        {
+          "name": "bounciness",
+          "ty": "number?",
+          "doc": "0 = no bounce, 1 = perfectly elastic. Default 0."
+        },
+        {
+          "name": "density",
+          "ty": "number?",
+          "doc": "Mass per metre in kg. Default 0.25 kg/m."
+        },
+        {
+          "name": "stiffness",
+          "ty": "number?",
+          "doc": "0 = a springy cable, 1 = a rigid chain. Default 1."
+        },
+        {
+          "name": "anchor_a",
+          "ty": "vector?",
+          "doc": "Local point on the first object where the rope is tied; default the surface facing the other end."
+        },
+        {
+          "name": "anchor_b",
+          "ty": "vector?",
+          "doc": "Local point on the second object where the rope is tied; default the surface facing the other end."
         }
       ]
     },
@@ -3616,6 +3683,49 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "Rope",
+      "fields": [
+        {
+          "name": "length",
+          "ty": "number",
+          "doc": "Rest length in metres; write it to winch the rope in or let it out."
+        },
+        {
+          "name": "tension",
+          "ty": "number",
+          "doc": "Force the chain transmitted in the last fixed step, in newtons."
+        },
+        {
+          "name": "alive",
+          "ty": "boolean",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "cut",
+          "generics": "",
+          "params": [
+            {
+              "name": "index",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Severs the joint at `index` (0..=segments); everything past it falls. Default: the load joint."
+        },
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "Destroys the whole rope; false when the handle is already gone."
+        }
+      ],
+      "doc": "A chain of capsule bodies joined by ball joints, drawn as one smooth tube."
     },
     {
       "name": "Ragdoll",
@@ -6865,6 +6975,31 @@
               }
             ],
             "ret": "Joint",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "rope",
+            "generics": "",
+            "params": [
+              {
+                "name": "a",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "b",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "RopeOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Rope",
             "doc": ""
           }
         },
