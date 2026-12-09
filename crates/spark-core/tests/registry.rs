@@ -24,7 +24,7 @@ fn full_object() -> Object {
     let mut o = Object::empty();
     o.mesh = Some(MeshId(7));
     o.lod = vec![(20.0, MeshId(8))];
-    for name in ["body", "light", "camera", "particles", "animator", "vehicle"] {
+    for name in ["body", "light", "camera", "particles", "animator", "vehicle", "cloth"] {
         (registry().component(name).unwrap().add)(&mut o, None).unwrap();
     }
     let script = ScriptComponent { path: "src/s.luau".into(), props: vec![("speed".into(), Value::Int(2))] }.to_value();
@@ -58,7 +58,10 @@ fn sample(info: &FieldInfo, ty: &FieldType) -> Option<Value> {
 #[test]
 fn the_registry_lists_the_components() {
     let names: Vec<&str> = registry().components.iter().map(|c| c.name).collect();
-    assert_eq!(names, ["transform", "mesh", "material", "body", "body2d", "vehicle", "light", "camera", "particles", "animator", "script"]);
+    assert_eq!(
+        names,
+        ["transform", "mesh", "material", "body", "body2d", "vehicle", "cloth", "light", "camera", "particles", "animator", "script"]
+    );
     let required: Vec<&str> = registry().components.iter().filter(|c| c.required).map(|c| c.name).collect();
     assert_eq!(required, ["transform", "material"]);
     let types: Vec<&str> = registry().components.iter().map(|c| c.info().name).collect();
@@ -71,6 +74,7 @@ fn the_registry_lists_the_components() {
             "Body",
             "Body2d",
             "Vehicle",
+            "Cloth",
             "Light",
             "CameraNode",
             "ParticleSpec",
@@ -359,7 +363,21 @@ fn the_whole_object_is_a_map_of_the_present_parts() {
     let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         keys,
-        ["name", "visible", "transform", "mesh", "material", "body", "vehicle", "light", "camera", "particles", "animator", "script"]
+        [
+            "name",
+            "visible",
+            "transform",
+            "mesh",
+            "material",
+            "body",
+            "vehicle",
+            "cloth",
+            "light",
+            "camera",
+            "particles",
+            "animator",
+            "script"
+        ]
     );
     let bare = Object::empty();
     let Ok(Value::Map(pairs)) = bare.get_prop("") else { panic!() };
