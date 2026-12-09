@@ -504,7 +504,7 @@ object itself (`find("Cam").position = ...`) moves `camera` at the end of `updat
 objects the first **active** one (in the order they were created / loaded) is used; `active = false` hands over to the next.
 A scene with no camera object behaves exactly as before. There is no `obj.fov`: scripts use the `camera` global.
 
-### Camera rigs
+## Camera rigs
 
 `camera.rig(opts)` makes an authorable rig that drives the camera until it is stopped:
 

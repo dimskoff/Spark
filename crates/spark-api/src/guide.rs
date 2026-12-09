@@ -111,11 +111,16 @@ pub const PAGES: &[Page] = &[
             "fn:dump_scene",
             "class:Object",
             "class:Camera",
-            "class:CameraRig",
             "value:camera",
-            "type:CameraRigSpec",
             "type:SpawnProps",
         ],
+    },
+    Page {
+        id: "camera-rigs",
+        title: "Camera rigs",
+        summary: "Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.",
+        sections: &[section("Camera rigs", "`camera.rig` follows or orbits an object, frame-rate independent and seeded.")],
+        items: &["class:CameraRig", "type:CameraRigSpec"],
     },
     Page {
         id: "object-scripts",

@@ -10,6 +10,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Getting started](api/getting-started.md) - Create, run, check and build a game; conventions; script callbacks; a complete example.
 - [Game structure, time and events](api/game-structure.md) - The game folder and modules; timers, tasks and waits; events; vectors and math.
 - [Objects and the camera](api/objects.md) - Spawning, grouping, transforms, tags, finding objects and the camera.
+- [Camera rigs](api/camera-rigs.md) - Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.
 - [Object scripts and type checking](api/object-scripts.md) - Per-object scripts with props and callbacks; static type checking with luau-lsp.
 - [Meshes, materials, camera and lights](api/rendering.md) - Meshes, textures, materials, colors, the camera, lights and graphics settings.
 - [Render settings, post effects and shaders](api/render-settings.md) - Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
@@ -92,6 +93,12 @@ Free labels on objects, saved in scenes and prefabs and queryable with `find_all
 The `camera` global and scene objects with a camera component stay in step.
 
 [Read Objects and the camera](api/objects.md#the-camera-and-camera-objects).
+
+## Camera rigs
+
+`camera.rig` follows or orbits an object, frame-rate independent and seeded.
+
+[Read Camera rigs](api/camera-rigs.md#camera-rigs).
 
 ## Object scripts
 
