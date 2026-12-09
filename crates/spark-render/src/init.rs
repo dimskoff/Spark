@@ -182,6 +182,8 @@ impl Renderer {
                     },
                     count: None,
                 },
+                // Screen-space GI of the previous frame, gathered and blurred at half resolution (see `ssgi.rs`).
+                texture_entry(crate::ssgi::GI_BINDING, fs),
             ],
         );
         // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`.
@@ -268,6 +270,7 @@ impl Renderer {
         let ibl = crate::ibl::Ibl::new(&device, &queue, ibl_format);
         let ssr = crate::ssr::Ssr::new(&device, scene_format);
         let decals = crate::decals::Decals::new(&device);
+        let ssgi = crate::ssgi::Ssgi::new(&device);
         let frame_bind_group = frame_bind_group(
             &device,
             &frame_layout,
@@ -284,6 +287,7 @@ impl Renderer {
             &ibl.lut,
             ssr.views(),
             (&decals.buffer, &decals.view),
+            ssgi.view(),
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark sky"),
@@ -535,6 +539,7 @@ impl Renderer {
             ibl,
             ssr,
             decals,
+            ssgi,
             mip_gen,
             skinning: None,
             cubemaps: Vec::new(),

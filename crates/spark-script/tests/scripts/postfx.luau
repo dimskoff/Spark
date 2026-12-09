@@ -39,6 +39,9 @@ function start()
     assert(decals.count() == 0)
     graphics.ssr = 3
     assert(graphics.ssr == 1)
+    graphics.ssgi = -1
+    graphics.ssgi_distance = 0
+    assert(graphics.ssgi == 0 and math.abs(graphics.ssgi_distance - 0.1) < 1e-6, "ssgi values are clamped")
     local coat = Material.pbr("red"):with_clearcoat(2)
     assert(coat.clearcoat == 1 and math.abs(coat.clearcoat_roughness - 0.05) < 1e-6)
 

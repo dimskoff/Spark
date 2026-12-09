@@ -5741,6 +5741,20 @@
         },
         {
           "Field": {
+            "name": "ssgi",
+            "ty": "number",
+            "doc": "screen-space global illumination: light bounced off nearby surfaces on screen, colour bleeding (0 = off, 1 = full)"
+          }
+        },
+        {
+          "Field": {
+            "name": "ssgi_distance",
+            "ty": "number",
+            "doc": "how far (meters) a bounce ray looks for a surface (default 3)"
+          }
+        },
+        {
+          "Field": {
             "name": "debug_view",
             "ty": "string",
             "doc": "shows one input of the lighting instead of the lit image: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\""

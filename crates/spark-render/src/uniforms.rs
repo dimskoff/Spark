@@ -40,8 +40,11 @@ pub(crate) struct FrameUniform {
     pub(crate) shadow_splits: [f32; 4],
     pub(crate) shadow_offsets: [f32; 4],
     pub(crate) shadow_count: [u32; 4],
-    /// x = prefiltered specular mip count (0 = no image-based lighting maps), y/z/w reserved.
+    /// x = prefiltered specular mip count (0 = no image-based lighting maps), y = SSR strength, z = SSR distance,
+    /// w = debug view.
     pub(crate) ibl: [f32; 4],
+    /// x = screen-space GI strength (0 until a frame is in the history), y = its ray length (m), z/w reserved.
+    pub(crate) gi: [f32; 4],
 }
 
 /// Cascades of the sun shadow map. Must match `shadow_cascades` in `common.wgsl`.

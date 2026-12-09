@@ -151,3 +151,29 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
     }
     return vec4<f32>(0.0);
 }
+
+// ─── Screen-space global illumination (crates/spark-render/src/ssgi.rs) ───
+
+// Last frame's bounce light at half resolution: rgb = light of the surfaces the bounce rays hit, a = share that hit.
+@group(0) @binding(15) var spark_gi: texture_2d<f32>;
+
+// Light arriving at `world_pos` from nearby surfaces on screen, read where this point was last frame: rgb = bounce light,
+// a = share of bounce rays that hit times the strength (0 = off). The caller swaps that share of the sky's diffuse light
+// for it, which also darkens creases the sky cannot reach.
+fn ssgi_gather(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let strength = frame.gi.x;
+    if (strength <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let clip = frame.prev_view_proj * vec4<f32>(world_pos, 1.0);
+    if (clip.w <= 1e-4) {
+        return vec4<f32>(0.0);
+    }
+    let ndc = clip.xy / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    let gi = textureSampleLevel(spark_gi, spark_sky_sampler, uv, 0.0);
+    return vec4<f32>(gi.rgb, gi.a * strength);
+}

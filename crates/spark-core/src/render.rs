@@ -90,6 +90,11 @@ pub struct RenderSettings {
     pub ssr: f32,
     /// How far, in metres, a reflection ray is traced before it falls back to the sky.
     pub ssr_distance: f32,
+    /// Screen-space global illumination, 0..1 (0 = off): light bounced off nearby surfaces that are on screen (colour
+    /// bleeding, darker creases), gathered from the previous frame like [`Self::ssr`].
+    pub ssgi: f32,
+    /// How far, in metres, a bounce ray looks for a surface.
+    pub ssgi_distance: f32,
     /// Shows one input of the lighting instead of the lit image (see [`DebugView`]).
     pub debug_view: DebugView,
 }
@@ -163,6 +168,8 @@ impl Default for RenderSettings {
             volumetric_light: 0.0,
             ssr: 0.0,
             ssr_distance: 30.0,
+            ssgi: 0.0,
+            ssgi_distance: 3.0,
             debug_view: DebugView::Off,
         }
     }

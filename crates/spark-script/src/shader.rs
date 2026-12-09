@@ -313,6 +313,20 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("ssgi", |lua, _| with(lua, |w| Ok(w.render.ssgi)));
+        f.add_field_method_set("ssgi", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.ssgi = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("ssgi_distance", |lua, _| with(lua, |w| Ok(w.render.ssgi_distance)));
+        f.add_field_method_set("ssgi_distance", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.ssgi_distance = v.clamp(0.1, 100.0);
+                Ok(())
+            })
+        });
         f.add_field_method_get("ssr_distance", |lua, _| with(lua, |w| Ok(w.render.ssr_distance)));
         f.add_field_method_set("ssr_distance", |lua, _, Num(v): Num| {
             with(lua, |w| {

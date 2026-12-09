@@ -388,6 +388,13 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
     let r = clamp(roughness, 0.045, 1.0); // a perfect mirror has no highlight for point lights
     let m = clamp(metallic, 0.0, 1.0);
     var rgb = pbr_ambient(n, v, base, m, r);
+    // Screen-space GI: where bounce rays hit nearby surfaces, their light replaces that share of the sky's diffuse light.
+    let gi = ssgi_gather(world_pos, n);
+    if (gi.a > 0.0) {
+        let f0 = mix(vec3<f32>(0.04), base, m);
+        let sky_diffuse = select(ambient_light(n), ibl_diffuse(n) * frame.sky.z, frame.sky.z > 0.0 && frame.ibl.x > 0.0);
+        rgb = rgb + (gi.rgb - sky_diffuse) * (vec3<f32>(1.0) - f0) * (1.0 - m) * base * gi.a;
+    }
     // Screen-space reflection: what is on screen replaces the sky in the reflected light, where the trace hits.
     let ssr = ssr_trace(world_pos, n, reflect(-v, n), r);
     if (ssr.a > 0.0) {

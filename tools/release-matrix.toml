@@ -90,6 +90,7 @@ test = "bind_bench"
 "06-save" = { golden = "06-save" }
 "07-timers-tweens" = { golden = "07-timers-tweens" }
 "08-scenes" = { golden = "08-scenes" }
+"showcase/bounce-light" = { golden = "bounce-light" }
 "showcase/car-paint" = { golden = "car-paint" }
 "showcase/decals" = { golden = "decals" }
 "showcase/god-rays" = { golden = "god-rays" }

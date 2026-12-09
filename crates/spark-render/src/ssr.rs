@@ -84,6 +84,11 @@ impl Ssr {
         }
     }
 
+    /// The history's views, generation and size, for passes that read it (`ssgi.rs`); `None` before a frame is in it.
+    pub(crate) fn history(&self) -> Option<(&wgpu::TextureView, &wgpu::TextureView, u64, (u32, u32))> {
+        self.history.as_ref().filter(|h| h.filled).map(|h| (&h.color_view, &h.depth_view, self.generation, h.size))
+    }
+
     /// Whether this frame's surfaces can march: a history with a copied frame in it.
     pub(crate) fn ready(&self) -> bool {
         self.history.as_ref().is_some_and(|h| h.filled)

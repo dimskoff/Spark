@@ -1174,6 +1174,10 @@ declare graphics: {
     ssr: number,
     -- how far (meters) a reflection ray marches before giving up (default 30)
     ssr_distance: number,
+    -- screen-space global illumination: light bounced off nearby surfaces on screen, colour bleeding (0 = off, 1 = full)
+    ssgi: number,
+    -- how far (meters) a bounce ray looks for a surface (default 3)
+    ssgi_distance: number,
     -- shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections"
     debug_view: string,
     scene_width: number,

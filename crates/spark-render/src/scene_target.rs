@@ -108,7 +108,11 @@ impl Renderer {
     /// depth: with MSAA it is resolved here, and only when one of them will run. Culling phase 2 (`occlusion.rs`)
     /// reduces that same single-sample depth, so it is resolved whenever occlusion culling is on as well.
     pub(crate) fn resolve_depth(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World, samples: u32) {
-        let wanted = !world.render.post.is_empty() || world.render.postfx.is_active() || self.occlusion_enabled() || world.render.ssr > 0.0;
+        let wanted = !world.render.post.is_empty()
+            || world.render.postfx.is_active()
+            || self.occlusion_enabled()
+            || world.render.ssr > 0.0
+            || world.render.ssgi > 0.0;
         if samples > 1 && wanted {
             if !self.depth_resolve_pipelines.contains_key(&samples) {
                 let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

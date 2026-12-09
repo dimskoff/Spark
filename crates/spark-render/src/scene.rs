@@ -47,7 +47,7 @@ impl Renderer {
         let samples = self.supported_samples(rs.msaa.max(1));
         self.ensure_scene_target(rs.internal_size(self.width, self.height), samples);
         let internal = self.scene_target.as_ref().expect("scene target").size; // ensure_scene_target() was called
-        self.ssr.sync(&self.device, rs.ssr > 0.0, internal, self.scene_format);
+        self.ssr.sync(&self.device, rs.ssr > 0.0 || rs.ssgi > 0.0, internal, self.scene_format);
         // Culling phase 2: the previous frame's depth, reduced and read back, becomes the pyramid `occluded` tests
         // against below. A failed readback only costs this frame's occlusion, never the frame.
         if let Err(err) = self.occlusion_begin() {
@@ -69,10 +69,12 @@ impl Renderer {
             // The depth in hand was rendered for another level's camera: nothing is culled until one is recorded.
             self.forget_occlusion();
             self.ssr.forget();
+            self.ssgi.forget();
         } else if cut {
             self.forget_history();
             self.forget_occlusion();
             self.ssr.forget();
+            self.ssgi.forget();
         }
         self.last_camera = Some((cam.position, forward));
         // Temporal antialiasing: a sub-pixel shift that changes every frame (Halton points).
@@ -151,7 +153,7 @@ impl Renderer {
             sky_cube,
             self.light_shadow.as_ref().map(|m| m.size * 64 + m.layers.len() as u32),
             self.ibl.generation,
-            self.ssr.generation,
+            (self.ssr.generation << 32) | (self.ssgi.generation & 0xffff_ffff),
         );
         if key != self.frame_group_key || std::mem::take(&mut self.frame_group_stale) {
             let shadow_view = self.shadow.as_ref().map_or(&self.shadow_dummy.view, |m| &m.view);
@@ -173,6 +175,7 @@ impl Renderer {
                 &self.ibl.lut,
                 self.ssr.views(),
                 (&self.decals.buffer, &self.decals.view),
+                self.ssgi.view(),
             );
             self.frame_group_key = key;
         }
@@ -236,6 +239,7 @@ impl Renderer {
                 rs.ssr_distance.max(0.1),
                 rs.debug_view.index() as f32,
             ],
+            gi: [if self.ssgi.ready() { rs.ssgi.clamp(0.0, 1.0) } else { 0.0 }, rs.ssgi_distance.max(0.1), 0.0, 0.0],
         };
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         // The light list is its own storage buffer (group 0, binding 6): upload it once, after the shadow slots
@@ -550,7 +554,8 @@ impl Renderer {
             depth_wanted: !world.render.post.is_empty()
                 || world.render.postfx.is_active()
                 || self.occlusion_enabled()
-                || world.render.ssr > 0.0,
+                || world.render.ssr > 0.0
+                || world.render.ssgi > 0.0,
             taa: rs.postfx.taa,
             occlusion: self.occlusion_enabled(),
         });
@@ -587,6 +592,22 @@ impl Renderer {
         // The resolved image and depth of this frame become the next frame's reflection history.
         if let Some(target) = self.scene_target.as_ref() {
             self.ssr.record(encoder, &target._color, &target._depth, target.size);
+        }
+        // ... and its bounce light, gathered from that history at half resolution.
+        let rs = &world.render;
+        match self.ssr.history().filter(|_| rs.ssgi > 0.0) {
+            Some(history) => self.ssgi.record(
+                &self.device,
+                &self.queue,
+                encoder,
+                history,
+                view_proj,
+                cam.position,
+                (cam.near.max(0.0001), cam.far),
+                rs.ssgi_distance,
+                world.time.frame,
+            ),
+            None => self.ssgi.off(),
         }
         Ok(stats)
     }

@@ -931,6 +931,11 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.ssr` (0..1, default 0 = off): screen-space reflections on glossy surfaces (roughness below 0.4). Reflects what was
   on screen the previous frame and falls back to the sky where the ray leaves the screen. `graphics.ssr_distance` (meters,
   default 30) is how far a ray marches. Pair with `graphics.taa` to smooth the march.
+- `graphics.ssgi` (0..1, default 0 = off): screen-space global illumination. A few bounce rays per pixel find nearby
+  surfaces in the previous frame and their light replaces that share of the sky's diffuse light: a red wall tints the
+  floor next to it, creases the sky cannot reach get darker. `graphics.ssgi_distance` (meters, default 3) is how far a
+  bounce ray looks. Gathered at half resolution and blurred along depth edges, one frame behind the image (like
+  `graphics.ssr`). Only what is on screen bounces.
 - `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,

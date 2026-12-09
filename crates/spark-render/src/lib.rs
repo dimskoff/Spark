@@ -48,6 +48,7 @@ mod scene;
 mod scene_target;
 mod shaders;
 mod skinning;
+mod ssgi;
 mod ssr;
 mod stats;
 mod uniforms;
