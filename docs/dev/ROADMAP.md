@@ -29,16 +29,14 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 
 | ID | Work |
 |---|---|
-| R-DEBUG | Debug views: wireframe, normals, overdraw, light complexity, culling, from Luau, CLI and editor |
-| R-SSR | Screen-space reflections, blended with IBL by roughness |
-| R-GI | Diffuse global illumination: screen-space GI first, then probe volumes baked from the scene |
-| R-VOLUME | Volumetric fog and light shafts from the sun and spot lights |
-| R-SHADOW | Soft shadows (PCSS) for all shadow casters, contact shadows, point-light cube shadows |
-| R-DECAL | Deferred decals and a decal component |
-| R-MATERIAL | Clear coat, sheen, transmission, subsurface and emissive bloom in the material model; glTF extensions mapped to them |
+| R-DEBUG | Done: albedo, normals, roughness, metallic, lighting, SSR (`graphics.debug_view`). Left: wireframe, overdraw, light complexity, a CLI flag |
+| R-GI | Screen-space GI done (`graphics.ssgi`). Left: probe volumes baked from the scene for off-screen bounce |
+| R-VOLUME | Sun shafts done (`graphics.volumetric_light`). Left: spot and point lights in the fog, height fog |
+| R-SHADOW | PCSS sun and Poisson point-light shadows done. Left: contact shadows |
+| R-MATERIAL | Clear coat done. Left: sheen, transmission, subsurface; KHR_materials_* glTF extensions mapped to them |
 | R-AA | Temporal upscaling with sharpening; MSAA path kept for low-end |
 | R-GPU | GPU-driven culling and indirect draws (cluster builder + cull pass); meshlets after it |
-| R-SKY | Physical sky and atmosphere tied to the sun, with time of day |
+| R-SKY | Physical atmosphere tied to the sun done (`sky({ atmosphere = true })`). Left: re-bake as the sun moves (time of day), clouds |
 
 ## 3. Animation and physics
 
@@ -50,11 +48,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | A-MOTION | Root-motion driven locomotion with blend spaces and motion warping |
 | A-TIMELINE | Timeline for cut-scenes: tracks for animation, camera, audio and events |
 | P-JOINTS | Multibody joint solver so chains and ragdolls are stable; ragdoll ↔ animation blending |
-| P-VEHICLE | Vehicle controller (raycast wheels) |
 | P-CLOTH | Cloth and soft ropes |
-| G-INPUT | Input actions with remapping, dead zones and multiple devices |
-| G-CAMERA | Camera rigs: follow, orbit, shake, transitions, collision |
-| G-SAVE | Versioned save migration with atomic writes |
 
 ## 4. Platforms
 
