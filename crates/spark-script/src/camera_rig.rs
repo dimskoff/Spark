@@ -110,7 +110,11 @@ fn parse(t: &Table, what: &str) -> LuaResult<Spec> {
             "shake_decay" => spec.shake_decay = Some(non_negative(to_num(&value, &at)?, &at)?),
             "shake_frequency" => spec.shake_frequency = Some(positive(to_num(&value, &at)?, &at)?),
             "seed" => {
-                let seed = in_range(to_num(&value, &at)?, 0.0, u32::MAX as f32, &at, "")?;
+                // Read as f64: an f32 cannot hold every u32, and two different seeds must not collapse into one.
+                let seed = to_num64(&value, &at)?;
+                if !(0.0..=f64::from(u32::MAX)).contains(&seed) || seed.fract() != 0.0 {
+                    return Err(rt(format!("{at}: expected a whole number from 0 to {}", u32::MAX)));
+                }
                 spec.seed = Some(seed as u64);
             }
             _ => return Err(rt(format!("{what}: unknown key '{key}' (allowed: {KEYS})"))),
