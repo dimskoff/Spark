@@ -1813,7 +1813,8 @@ field it read, the value found, the problem in one line and the next command to 
 | animation | `SPK-ANIM-SPEED-ZERO` | the instance or the state plays at speed 0 |
 | animation | `SPK-ANIM-NO-CLIP` | the machine is in a state that names no clip |
 | render | `SPK-RENDER-ALPHA` | the material alpha is 0, so the mesh draws nothing visible |
-| render | `SPK-RENDER-CULLED` | `in_view` is false while it and its ancestors are visible: outside the camera, or hidden by something in front |
+| render | `SPK-CAM-OUTSIDE` | `in_view` is false while it and its ancestors are visible and nothing occludes it: it is outside the camera (the same code plain `spark diagnose` gives) |
+| render | `SPK-RENDER-CULLED` | `in_view` is false and occlusion culling removed objects this frame: something in front of it hides it |
 | render | `SPK-RENDER-LOD` | the LOD list names a mesh that does not exist, so no level can draw it |
 | render | `SPK-DRAW-NOTHING` | a mesh with no bounds and no `in_view`: culling cannot place it and the draw is not guaranteed |
 | script | `SPK-SCRIPT-ERROR` | a recorded failure, with its own code and `file:line` |

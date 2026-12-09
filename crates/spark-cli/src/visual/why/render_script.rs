@@ -100,16 +100,19 @@ pub fn render(dump: &Value, object: &Value) -> Option<Issue> {
         ));
     }
     if visible && shown_by_parents && object.get("in_view").and_then(Value::as_bool) == Some(false) {
+        // One verdict per condition, the same code plain `spark diagnose` gives: outside the frustum is SPK-CAM-OUTSIDE;
+        // SPK-RENDER-CULLED is only the occlusion case, which plain diagnose cannot see.
         let occluded = number(dump, "render.occluded").unwrap_or(0.0);
-        let problem = if occluded > 0.0 {
-            format!(
+        let issue = if occluded > 0.0 {
+            let problem = format!(
                 "the object is visible and drawable but out of view: occlusion culling removed {occluded:.0} \
                  objects this frame, so something in front of it hides it"
-            )
+            );
+            Issue::new("SPK-RENDER-CULLED", Severity::Warn, "in_view", json!(false), problem, "spark inspect . --json")
         } else {
-            "the object is visible and drawable but outside the camera frustum, so it is not drawn".to_string()
+            let problem = "the object is visible and drawable but outside the camera frustum, so it is not drawn".to_string();
+            Issue::new("SPK-CAM-OUTSIDE", Severity::Warn, "in_view", json!(false), problem, "spark inspect . --json")
         };
-        let issue = Issue::new("SPK-RENDER-CULLED", Severity::Warn, "in_view", json!(false), problem, "spark inspect . --json");
         return Some(issue);
     }
     // An LOD list whose level at this distance has nothing in it: the object draws nothing at this range. The level

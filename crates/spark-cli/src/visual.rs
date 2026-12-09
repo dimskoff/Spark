@@ -553,6 +553,7 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
             "fix": "fix the script: `spark check` prints the file and line",
         }));
     }
+    let mut off_camera: Vec<Value> = Vec::new();
     for o in objects {
         let name = o.get("name").and_then(Value::as_str).unwrap_or("");
         if let Some(want) = &only
@@ -564,6 +565,8 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
         let mesh = o.get("mesh").and_then(Value::as_u64);
         let light = o.get("light").and_then(Value::as_bool).unwrap_or(false);
         let script = o.get("script").and_then(Value::as_str);
+        // Particles, an animator, a cloth or a vehicle are content too: an emitter on an empty group draws.
+        let components = o.get("components").and_then(Value::as_array).map_or(0, Vec::len);
         let parent = o.get("parent").and_then(Value::as_i64);
         let id = o.get("id").and_then(Value::as_i64);
         let pos = vector(o.get("position"));
@@ -621,14 +624,14 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
                 "re-import the mesh or use a primitive (Mesh.cube, Mesh.sphere) that has bounds".into(),
             ));
         }
-        if visible && mesh.is_none() && !light && script.is_none() {
+        if visible && mesh.is_none() && !light && script.is_none() && components == 0 {
             let has_children = objects.iter().any(|c| c.get("parent").and_then(Value::as_i64) == id);
             if !has_children {
                 issues.push(note(
                     "SPK-DRAW-NOTHING",
                     "warn",
                     o,
-                    "nothing to draw: no mesh, no light, no script and no children".into(),
+                    "nothing to draw: no mesh, no light, no script, no particles or other component and no children".into(),
                     "give it a mesh or light, attach a script, or delete the object".into(),
                 ));
             }
@@ -644,6 +647,10 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
                     "the object is visible, but one of its parents is hidden".into(),
                     "set the parent visible = true".into(),
                 ));
+            } else if name.is_empty() && script.is_none() {
+                // Unnamed level geometry off camera is normal (walls behind the player): one summary note below, not a
+                // warning per wall telling the agent to move the level.
+                off_camera.push(o.get("id").cloned().unwrap_or(Value::Null));
             } else {
                 let cam = vector(scene.pointer("/camera/position"));
                 let distance = match (cam, world) {
@@ -674,6 +681,22 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
                 ));
             }
         }
+    }
+    if !off_camera.is_empty() {
+        let count = off_camera.len();
+        issues.push(json!({
+            "code": "SPK-CAM-OUTSIDE",
+            "severity": "info",
+            "object": "",
+            "id": Value::Null,
+            "node_id": Value::Null,
+            "ids": off_camera,
+            "problem": format!(
+                "{} unnamed objects are outside the camera view (normal for level geometry behind or beside the camera; ids in `ids`)",
+                count
+            ),
+            "fix": "nothing to do unless one of them should be visible: name it, or aim the camera at it",
+        }));
     }
     let rank = |sev: Option<&str>| match sev {
         Some("error") => 0,
@@ -768,12 +791,13 @@ pub fn diagnose(mut args: Vec<String>) -> i32 {
                 Some("warn") => "warn",
                 _ => "note",
             };
-            println!(
-                "[{mark}] {} ({}): {}",
-                issue["object"].as_str().unwrap_or(""),
-                issue["code"].as_str().unwrap_or(""),
-                issue["problem"].as_str().unwrap_or("")
-            );
+            // The id names an unnamed object, so the line is actionable even without a name.
+            let who = match (issue["object"].as_str().unwrap_or(""), issue["id"].as_i64()) {
+                ("", Some(id)) => format!("#{id}"),
+                (name, Some(id)) => format!("{name} #{id}"),
+                (name, None) => name.to_string(),
+            };
+            println!("[{mark}] {who} ({}): {}", issue["code"].as_str().unwrap_or(""), issue["problem"].as_str().unwrap_or(""));
             println!("       fix: {}", issue["fix"].as_str().unwrap_or(""));
         }
         if errors == 0 {
@@ -1164,6 +1188,39 @@ mod tests {
         assert!(got.contains(&"SPK-VIS-PARENT-HIDDEN".to_string()), "{got:?}");
         assert!(got.contains(&"SPK-MESH-NO-BOUNDS".to_string()), "{got:?}");
         assert!(!got.contains(&"SPK-CAM-OUTSIDE".to_string()), "a hidden parent is the cause, not geometry");
+    }
+
+    #[test]
+    fn an_emitter_on_an_empty_group_is_not_nothing_to_draw() {
+        let mut fire = obj(1, "n1", "Fire", None, true, None);
+        fire["components"] = json!(["particles"]);
+        let empty = obj(2, "n2", "Empty", None, true, None);
+        let report = diagnose_scene(&scene(vec![fire, empty]), None);
+        let nothing: Vec<&str> = report["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["code"] == "SPK-DRAW-NOTHING")
+            .map(|i| i["object"].as_str().unwrap())
+            .collect();
+        assert_eq!(nothing, ["Empty"], "the particle emitter draws; only the truly empty group is flagged");
+    }
+
+    #[test]
+    fn unnamed_level_geometry_off_camera_is_one_note_not_a_warning_each() {
+        let mut objects = vec![obj(1, "n1", "Door", Some(1), true, Some(false))];
+        for id in 2..=6 {
+            objects.push(obj(id, &format!("n{id}"), "", Some(1), true, Some(false)));
+        }
+        let report = diagnose_scene(&scene(objects), None);
+        let outside: Vec<&Value> = report["issues"].as_array().unwrap().iter().filter(|i| i["code"] == "SPK-CAM-OUTSIDE").collect();
+        assert_eq!(outside.len(), 2, "the named door warns, the five unnamed walls are one note: {outside:?}");
+        let door = outside.iter().find(|i| i["object"] == "Door").expect("the named object keeps its own entry");
+        assert_eq!(door["severity"], "warn");
+        let walls = outside.iter().find(|i| i["object"] == "").expect("one summary for the unnamed ones");
+        assert_eq!(walls["severity"], "info");
+        assert_eq!(walls["ids"].as_array().map(Vec::len), Some(5));
+        assert_eq!(report["summary"]["warn"], 1);
     }
 
     #[test]

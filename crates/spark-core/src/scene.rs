@@ -1175,9 +1175,22 @@ impl Scene {
             let in_view = if b.is_empty() { "null".to_string() } else { (vis[i] && bounds_in_view(&view_proj, &b)).to_string() };
             let tags = o.tags.iter().map(|t| format!("\"{}\"", esc(t))).collect::<Vec<_>>().join(",");
             let script = o.script.as_ref().map_or("null".into(), |s| format!("\"{}\"", esc(&s.path)));
+            // The components that draw or act besides mesh, light and script, so a diagnosis does not call an emitter or
+            // a cloth "nothing to draw".
+            let components = [
+                ("particles", o.emitter.is_some()),
+                ("animator", o.animator.is_some()),
+                ("cloth", o.cloth.is_some()),
+                ("vehicle", o.vehicle.is_some()),
+            ]
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(name, _)| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(",");
             let _ = write!(
                 out,
-                "{}{{\"id\":{},\"node_id\":{},\"name\":\"{}\",\"parent\":{},\"mesh\":{},\"position\":{},\"world_position\":{},\"rotation_deg\":{},\"scale\":{},\"visible\":{},\"bounds\":{},\"body\":{},\"body2d\":{},\"light\":{},\"in_view\":{},\"tags\":[{}],\"script\":{}}}",
+                "{}{{\"id\":{},\"node_id\":{},\"name\":\"{}\",\"parent\":{},\"mesh\":{},\"position\":{},\"world_position\":{},\"rotation_deg\":{},\"scale\":{},\"visible\":{},\"bounds\":{},\"body\":{},\"body2d\":{},\"light\":{},\"in_view\":{},\"tags\":[{}],\"script\":{},\"components\":[{}]}}",
                 if n > 0 { "," } else { "" },
                 id.index(),
                 o.node_id.as_ref().map_or("null".into(), |n| format!("\"{n}\"")),
@@ -1199,7 +1212,8 @@ impl Scene {
                 o.light.is_some(),
                 in_view,
                 tags,
-                script
+                script,
+                components
             );
         }
         out.push_str("]}");
