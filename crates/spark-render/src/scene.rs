@@ -245,6 +245,7 @@ impl Renderer {
                 if self.ssr.ready() { rs.contact_shadows.clamp(0.0, 1.0) } else { 0.0 },
                 rs.contact_shadow_length.max(0.01),
             ],
+            fog_height: [rs.fog_falloff.max(0.0), rs.fog_height, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         // The light list is its own storage buffer (group 0, binding 6): upload it once, after the shadow slots

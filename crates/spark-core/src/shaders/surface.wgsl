@@ -474,12 +474,28 @@ fn clearcoat_layer(base_rgb: vec3<f32>, coat_direct: vec3<f32>, world_pos: vec3<
     return base_rgb * (1.0 - fc) + coat_env + coat_direct;
 }
 
+// Height fog: the average fog density along the view ray when the density falls off exponentially above
+// `frame.fog_height.y` (1 at or below it). Integrated exactly, so a ray that climbs a hill thins out smoothly.
+fn height_fog(world_pos: vec3<f32>) -> f32 {
+    let falloff = frame.fog_height.x;
+    if (falloff <= 0.0) {
+        return 1.0;
+    }
+    let y0 = max(frame.camera_pos.y - frame.fog_height.y, 0.0);
+    let y1 = max(world_pos.y - frame.fog_height.y, 0.0);
+    let dy = y1 - y0;
+    if (abs(dy) < 1e-3) {
+        return exp(-falloff * y0);
+    }
+    return clamp((exp(-falloff * y0) - exp(-falloff * y1)) / (falloff * dy), 0.0, 1.0);
+}
+
 fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     if (frame.fog.z < 0.5) {
         return rgb;
     }
     let d = distance(world_pos, frame.camera_pos.xyz);
-    let amount = clamp((d - frame.fog.x) / max(frame.fog.y - frame.fog.x, 0.001), 0.0, 1.0);
+    let amount = clamp((d - frame.fog.x) / max(frame.fog.y - frame.fog.x, 0.001), 0.0, 1.0) * height_fog(world_pos);
     var fogged = mix(rgb, frame.fog_color.rgb, amount);
     if (frame.fog.w > 0.0 && frame.shadow.x > 0.5) {
         fogged = fogged + volumetric_sun(world_pos) * frame.fog.w;

@@ -46,6 +46,9 @@ pub(crate) struct FrameUniform {
     /// x = screen-space GI strength (0 until a frame is in the history), y = its ray length (m), z = contact shadow
     /// strength (0 = off), w = contact shadow length (m).
     pub(crate) gi: [f32; 4],
+    /// x = height fog falloff per metre (0 = the fog is the same at every height), y = height (m) where it is at full
+    /// strength, z/w reserved.
+    pub(crate) fog_height: [f32; 4],
 }
 
 /// Cascades of the sun shadow map. Must match `shadow_cascades` in `common.wgsl`.

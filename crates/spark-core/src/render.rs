@@ -100,6 +100,11 @@ pub struct RenderSettings {
     pub contact_shadows: f32,
     /// How far, in metres, a contact shadow ray looks for an occluder towards the sun.
     pub contact_shadow_length: f32,
+    /// Height fog: how fast the fog thins out above [`Self::fog_height`], per metre (0 = the same fog at every height;
+    /// 0.1 thins it to a third 10 m up). Low valleys stay misty, hilltops clear.
+    pub fog_falloff: f32,
+    /// The height (m) below which the fog has its full `fog(...)` strength.
+    pub fog_height: f32,
     /// Shows one input of the lighting instead of the lit image (see [`DebugView`]).
     pub debug_view: DebugView,
 }
@@ -177,6 +182,8 @@ impl Default for RenderSettings {
             ssgi_distance: 3.0,
             contact_shadows: 0.0,
             contact_shadow_length: 0.4,
+            fog_falloff: 0.0,
+            fog_height: 0.0,
             debug_view: DebugView::Off,
         }
     }

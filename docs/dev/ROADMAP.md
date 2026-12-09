@@ -31,7 +31,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 |---|---|
 | R-DEBUG | Done: albedo, normals, roughness, metallic, lighting, SSR (`graphics.debug_view`). Left: wireframe, overdraw, light complexity, a CLI flag |
 | R-GI | Screen-space GI done (`graphics.ssgi`). Left: probe volumes baked from the scene for off-screen bounce |
-| R-VOLUME | Sun shafts done (`graphics.volumetric_light`). Left: spot and point lights in the fog, height fog |
+| R-VOLUME | Sun shafts and height fog done. Left: spot and point lights in the fog |
 | R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Left: contact shadows for point lights |
 | R-MATERIAL | Clear coat done, imported from glTF KHR_materials_clearcoat. Left: sheen, transmission, subsurface; KHR_materials_* glTF extensions mapped to them |
 | R-AA | Temporal upscaling with sharpening; MSAA path kept for low-end |

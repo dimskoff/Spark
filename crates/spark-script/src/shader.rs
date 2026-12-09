@@ -341,6 +341,20 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("fog_falloff", |lua, _| with(lua, |w| Ok(w.render.fog_falloff)));
+        f.add_field_method_set("fog_falloff", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.fog_falloff = v.clamp(0.0, 10.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("fog_height", |lua, _| with(lua, |w| Ok(w.render.fog_height)));
+        f.add_field_method_set("fog_height", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.fog_height = v;
+                Ok(())
+            })
+        });
         f.add_field_method_get("ssr_distance", |lua, _| with(lua, |w| Ok(w.render.ssr_distance)));
         f.add_field_method_set("ssr_distance", |lua, _, Num(v): Num| {
             with(lua, |w| {

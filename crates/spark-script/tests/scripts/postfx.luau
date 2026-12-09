@@ -39,6 +39,8 @@ function start()
     assert(decals.count() == 0)
     graphics.ssr = 3
     assert(graphics.ssr == 1)
+    graphics.fog_falloff = -3
+    assert(graphics.fog_falloff == 0, "a negative falloff is no height fog")
     graphics.contact_shadows = 2
     assert(graphics.contact_shadows == 1, "contact shadows are clamped")
     graphics.ssgi = -1

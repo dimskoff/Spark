@@ -5774,6 +5774,20 @@
         },
         {
           "Field": {
+            "name": "fog_falloff",
+            "ty": "number",
+            "doc": "height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)"
+          }
+        },
+        {
+          "Field": {
+            "name": "fog_height",
+            "ty": "number",
+            "doc": "the height (meters) below which the fog has its full strength (default 0)"
+          }
+        },
+        {
+          "Field": {
             "name": "debug_view",
             "ty": "string",
             "doc": "shows one input of the lighting instead of the lit image: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\""

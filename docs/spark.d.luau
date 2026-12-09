@@ -1183,6 +1183,10 @@ declare graphics: {
     contact_shadows: number,
     -- how far (meters) a contact shadow ray looks towards the sun (default 0.4)
     contact_shadow_length: number,
+    -- height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
+    fog_falloff: number,
+    -- the height (meters) below which the fog has its full strength (default 0)
+    fog_height: number,
     -- shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections"
     debug_view: string,
     scene_width: number,

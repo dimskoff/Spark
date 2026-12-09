@@ -50,6 +50,9 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.contact_shadows` (0..1, default 0 = off): small sun shadows where objects touch the ground and each other,
   which the shadow map is too coarse to show (feet, legs of furniture, grass on a rock). Traced on screen through the
   previous frame's depth; `graphics.contact_shadow_length` (meters, default 0.4) is how far a ray looks.
+- `graphics.fog_falloff` (default 0) and `graphics.fog_height` (meters, default 0): height fog. Above `fog_height` the
+  `fog(...)` thins out by this much per meter (0.1 leaves a third 10 m up), integrated along the view ray: valleys stay
+  misty while hilltops and the sky over them stay clear. Volumetric light follows the fog it is in.
 - `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
