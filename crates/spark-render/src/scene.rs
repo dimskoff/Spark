@@ -570,7 +570,10 @@ impl Renderer {
 
         // The 2D canvas vertices are uploaded once per frame here: the "scene" layer pass draws them inside the 3D
         // phase, and with temporal antialiasing that layer is drawn by the post chain instead (see `draw_scene_canvas`).
-        self.prepare_canvas(&world.canvas);
+        // Its counters are reported apart from the 3D pass, so a 2D game never looks like it drew nothing.
+        let canvas = self.prepare_canvas(&world.canvas);
+        stats.canvas_draw_calls = canvas.draw_calls;
+        stats.canvas_quads = canvas.quads;
 
         // Execute the declared 3D passes in order: the graph, not this function, says what the frame encodes.
         let count = self.graph.len();

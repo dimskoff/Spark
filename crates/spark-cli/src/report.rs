@@ -21,12 +21,13 @@
 //!              "buses_omitted": 0, "active_streams": 0, "cache_entries": 0},
 //!   "profile": {"frames": 60, "mean_ms": 0.9, "systems": [{"name", "calls", "mean_ms", "last_ms", "share"}, ...]},
 //!   "bench":  {"frames", "width", "height", "objects", "draw_calls", "instances", "occluded", "lights_dropped",
-//!              "cluster_overflow", "clusters", "triangles", "update_ms", "record_ms", "gpu_ms", "frame_ms",
-//!              "all_frame_ms", "all_update_ms", "total_frames", "frames_over_60hz_budget", "gpu", "resources": {...}},
+//!              "cluster_overflow", "clusters", "triangles", "canvas_draw_calls", "canvas_quads", "update_ms",
+//!              "record_ms", "gpu_ms", "frame_ms", "all_frame_ms", "all_update_ms", "total_frames",
+//!              "frames_over_60hz_budget", "gpu", "resources": {...}},
 //!   "scene":  {... what `spark inspect --json` prints under "scene" ...},
 //!   "render": {"draw_calls", "culled", "occluded", "instances", "lights_dropped", "cluster_overflow", "clusters",
-//!              "cluster_lights", "cluster_max", "triangles", "post_passes", "internal_size", "pass_count",
-//!              "passes": [{"name", "gpu_ms"}, ...]},
+//!              "cluster_lights", "cluster_max", "triangles", "canvas_draw_calls", "canvas_quads", "post_passes",
+//!              "internal_size", "pass_count", "passes": [{"name", "gpu_ms"}, ...]},
 //!   "error":  null | {"code": "SPK-1000", "file": "main.luau", "line": 3, "message": "..."}
 //! }
 //! ```
@@ -333,12 +334,20 @@ fn resources(world: &World, gpu: (u64, u64)) -> Value {
 /// What `spark inspect --json` prints under "scene", plus the member `with_render_stats` adds in `app.rs`: how many
 /// instance records the last frame drew, how many objects occlusion culling removed, how many lights were drawn
 /// nowhere (`lights_dropped`), how many light-cluster pairs a full cluster cut (`cluster_overflow`) and how many
-/// clusters lit something (`clusters`), and — only when per-pass timings are on — the passes of that frame with their
-/// GPU time. The keys and their shape are the ones the engine's own dump writes; when that dump grows a member, the
-/// drift test in `tests/report.rs` fails until it is mirrored here, which is the point of comparing against the real
-/// command instead of a written list.
+/// clusters lit something (`clusters`), the 2D canvas counters (`canvas_draw_calls`, `canvas_quads`), and — only when
+/// per-pass timings are on — the passes of that frame with their GPU time. The keys and their shape are the ones the
+/// engine's own dump writes; when that dump grows a member, the drift test in `tests/report.rs` fails until it is
+/// mirrored here, which is the point of comparing against the real command instead of a written list.
 fn scene_value(scene: &str, stats: FrameStats) -> Value {
-    let mut render = json!({"instances": stats.instances, "occluded": stats.occluded, "lights_dropped": stats.lights_dropped, "cluster_overflow": stats.cluster_overflow, "clusters": stats.clusters});
+    let mut render = json!({
+        "instances": stats.instances,
+        "occluded": stats.occluded,
+        "lights_dropped": stats.lights_dropped,
+        "cluster_overflow": stats.cluster_overflow,
+        "clusters": stats.clusters,
+        "canvas_draw_calls": stats.canvas_draw_calls,
+        "canvas_quads": stats.canvas_quads,
+    });
     // The key is absent when the timings are off, exactly like `spark inspect`; a count past the buffer's length
     // cannot slice past its end.
     if !passes(stats).is_empty() {
@@ -380,6 +389,8 @@ fn render_value(stats: FrameStats) -> Value {
         "cluster_lights": stats.cluster_lights,
         "cluster_max": stats.cluster_max,
         "triangles": stats.triangles,
+        "canvas_draw_calls": stats.canvas_draw_calls,
+        "canvas_quads": stats.canvas_quads,
         "post_passes": stats.post_passes,
         "internal_size": [stats.internal_size.0, stats.internal_size.1],
         "pass_count": (stats.pass_count as usize).min(stats.passes.len()),
@@ -497,6 +508,10 @@ fn print_human(report: &Report) {
         render["internal_size"][0],
         render["internal_size"][1]
     );
+    println!(
+        "  2D canvas: {} draw calls, {} quads (3D: instances and triangles above)",
+        render["canvas_draw_calls"], render["canvas_quads"]
+    );
 
     let load = &doc["bench"]["resources"];
     let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
@@ -609,12 +624,15 @@ mod tests {
             lights_dropped: 2,
             cluster_overflow: 4,
             clusters: 9,
+            canvas_draw_calls: 2,
+            canvas_quads: 9,
             ..Default::default()
         };
         let scene = scene_value("{\"objects\":[],\"time\":{\"frame\":2}}", stats);
         assert_eq!(
             scene["render"],
-            json!({"instances": 41, "occluded": 7, "lights_dropped": 2, "cluster_overflow": 4, "clusters": 9}),
+            json!({"instances": 41, "occluded": 7, "lights_dropped": 2, "cluster_overflow": 4, "clusters": 9,
+                   "canvas_draw_calls": 2, "canvas_quads": 9}),
             "{scene}"
         );
         assert_eq!(scene["time"]["frame"], 2, "the rest of the inspect document is kept as it is");
@@ -631,11 +649,21 @@ mod tests {
         assert_eq!(render["pass_count"], 2, "the flat render numbers say how many passes were timed");
         assert_eq!(render["passes"][1]["gpu_ms"], 0.0, "a NaN time prints as 0.0, never as invalid JSON");
         // The cluster counters sit beside the light budget they overflow, and a scene without lights reports 0.
-        let counted =
-            FrameStats { lights_dropped: 2, cluster_overflow: 5, clusters: 9, cluster_lights: 11, cluster_max: 3, ..Default::default() };
+        let counted = FrameStats {
+            lights_dropped: 2,
+            cluster_overflow: 5,
+            clusters: 9,
+            cluster_lights: 11,
+            cluster_max: 3,
+            canvas_draw_calls: 2,
+            canvas_quads: 9,
+            ..Default::default()
+        };
         let flat = render_value(counted);
         let numbers = ["lights_dropped", "cluster_overflow", "clusters", "cluster_lights", "cluster_max"].map(|k| flat[k].as_u64());
         assert_eq!(numbers, [Some(2), Some(5), Some(9), Some(11), Some(3)], "{flat}");
+        let canvas = ["canvas_draw_calls", "canvas_quads"].map(|k| flat[k].as_u64());
+        assert_eq!(canvas, [Some(2), Some(9)], "the 2D counters sit beside the 3D ones: {flat}");
         assert_eq!(scene_value("not json", stats), Value::Null, "an unparseable dump is null, never a broken document");
     }
 

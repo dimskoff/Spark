@@ -37,6 +37,7 @@
 - [Assets, scenes and localization](docs/api/assets.md): Asset ids, scenes and prefabs, localization and loading.
 - [Saving, window and platform](docs/api/save-misc.md): Saving, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](docs/api/tooling.md): Diagnosis codes, the scene map and headless scenario tests.
+- [Benchmarks and render counters](docs/api/bench-report.md): Frame times, resources and what the 3D pass and the 2D canvas drew.
 
 ## For AI agents
 

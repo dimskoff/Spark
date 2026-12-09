@@ -416,6 +416,16 @@ pub const PAGES: &[Page] = &[
         ],
         items: &["table:test", "type:TestWidget"],
     },
+    Page {
+        id: "bench-report",
+        title: "Benchmarks and render counters",
+        summary: "Frame times, resources and what the 3D pass and the 2D canvas drew.",
+        sections: &[section(
+            "Benchmarks and render counters (spark bench, spark report)",
+            "`spark bench` frame times and `spark report`'s render counters, including the separate 2D canvas counts.",
+        )],
+        items: &[],
+    },
 ];
 
 /// Every page, in the order the router and the index list them.

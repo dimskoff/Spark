@@ -288,3 +288,7 @@ spark-api`. `spark api show <name>` prints one item.
 - `test` (table) - Exists only in files under tests/ run by `spark test`.
 - `TestWidget` (type)
 
+## Benchmarks and render counters
+
+[Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.
+

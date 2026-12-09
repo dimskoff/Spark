@@ -161,6 +161,27 @@ fn headless_render_draws_scene() {
     assert!(!r.is_device_lost());
 }
 
+/// 2D drawing is reported apart from the 3D pass: four rects and a text block count as two canvas batches (shape and
+/// glyph texture) and nine quads, while the 3D counters stay 0 because the scene has no mesh.
+#[test]
+fn canvas_draws_are_counted_apart_from_the_3d_pass() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.canvas.set_output_size(64, 64);
+    world.canvas.virtual_height = 64.0;
+    world.canvas.begin_frame((64, 64));
+    for i in 0..4 {
+        world.canvas.rect(Vec2::new(8.0 + i as f32 * 12.0, 8.0), Vec2::splat(8.0), Color::WHITE, Align::TOP_LEFT);
+    }
+    world.canvas.text("HELLO", Vec2::new(32.0, 32.0), &TextParams { size: 16.0, align: Align::CENTER, ..Default::default() });
+    r.screenshot(&world).expect("screenshot");
+    let stats = r.last_stats();
+    assert_eq!((stats.draw_calls, stats.instances, stats.triangles), (0, 0, 0), "no 3D object: {stats:?}");
+    assert_eq!(stats.canvas_draw_calls, 2, "rects share one batch, text is the glyph batch: {stats:?}");
+    assert_eq!(stats.canvas_quads, 9, "four rects and five glyphs: {stats:?}");
+}
+
 /// A material at 20% alpha is faint, not gone (the opaque cutout of 0.3 must not apply to blended materials).
 #[test]
 fn faint_alpha_material_is_still_drawn() {

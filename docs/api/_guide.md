@@ -1664,6 +1664,32 @@ is absent unless asked for. `--frames 0 --screenshot` is a usage error: before a
 In the MCP server, `spark_inspect` with `screenshot: true` returns the scene and the PNG of one run, and a tool that
 runs a long headless job (check, screenshot, inspect) no longer delays the answers to other requests.
 
+## Benchmarks and render counters (spark bench, spark report)
+
+```
+spark bench path/to/game [--frames N] [--size WxH] [--json]     # draw every frame, report frame times
+spark report path/to/game [--frames N] [--size WxH] [--json]    # one run: profile, bench, render and scene
+```
+
+`spark bench` runs the game headless, draws every frame and reports `update_ms`, `record_ms`, `gpu_ms` and `frame_ms`
+(`p50`, `p95`, `max`), `all_frame_ms`, `frames_over_60hz_budget`, the loaded resources and the render counters of the
+last frame. `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
+
+The 3D pass and the 2D canvas are counted separately, so neither kind of game looks empty:
+
+| field | what it counts |
+|---|---|
+| `draw_calls` | 3D color-pass batches (one per shader, material and blend run) |
+| `instances` | objects the 3D color pass drew; `occluded` and `culled` are the ones culling removed |
+| `triangles` | triangles the 3D color pass submitted |
+| `canvas_draw_calls` | 2D canvas batches, both layers: one per run of vertices that share a texture and filter |
+| `canvas_quads` | 2D canvas quads, both layers, six vertices each: a shape, a sprite and one glyph are one; a circle's fan counts one per six vertices |
+
+A game that draws only `draw.rect`, `draw.circle`, `draw.sprite` or `draw.text` reports 0 for `draw_calls`,
+`instances` and `triangles` (it has no 3D objects) and its real work in `canvas_draw_calls` / `canvas_quads`. The
+same fields appear under `scene.render` from `spark inspect --json` and in the MCP tools `spark_bench`,
+`spark_report` and `spark_inspect`.
+
 ## Snapshots: save a frame, restore it (spark state-diff --restore)
 
 ```

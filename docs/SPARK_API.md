@@ -30,6 +30,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Assets, scenes and localization](api/assets.md) - Asset ids, scenes and prefabs, localization and loading.
 - [Saving, window and platform](api/save-misc.md) - Saving, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
+- [Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.
 
 ## Running
 
@@ -246,6 +247,12 @@ Keys, `input.text()` and `input.repeated(key)`, mouse, gamepad, `time` and frame
 `spark screenshot` and `spark inspect`: render a frame and read the game state.
 
 [Read 2D drawing and pictures](api/drawing.md#pictures-and-inspection).
+
+## Benchmarks and render counters (spark bench, spark report)
+
+`spark bench` frame times and `spark report`'s render counters, including the separate 2D canvas counts.
+
+[Read Benchmarks and render counters](api/bench-report.md#benchmarks-and-render-counters-spark-bench-spark-report).
 
 ## Snapshots: save a frame, restore it (spark state-diff --restore)
 

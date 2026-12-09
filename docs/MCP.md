@@ -169,9 +169,11 @@ Example call:
 
 Read the game state after N frames without a window (`frames: 0` is the startup snapshot): every object with its
 position, bounds, `in_view`, tags, script and body, the run's time, seed and viewport, the named UI widgets, recent
-collisions and the resource counts. Returns `{command, ok, requested_frames, frames, object_count, run:{seed, frame,
-viewport, input}, scene:{camera, objects, time, ...}}`; `screenshot: true` adds the PNG of the same run and a
-`screenshot:{path, width, height}` field.
+collisions, the resource counts and the render counters under `scene.render`. Returns `{command, ok,
+requested_frames, frames, object_count, run:{seed, frame, viewport, input}, scene:{camera, objects, time, render,
+...}}`; `screenshot: true` adds the PNG of the same run and a `screenshot:{path, width, height}` field.
+`scene.render.draw_calls`, `instances` and `triangles` describe the 3D pass; `canvas_draw_calls` and `canvas_quads`
+count the 2D canvas (shapes, sprites, text) separately, so a 2D-only game still reports what it drew.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|
@@ -262,7 +264,8 @@ Example call:
 ## spark_bench
 
 Run the game headless, draw every frame and report frame times. Returns `{command, ok, bench:{frames, total_frames,
-objects, instances, occluded, draw_calls, lights_dropped, cluster_overflow, clusters, triangles, gpu, update_ms,
+objects, instances, occluded, draw_calls, lights_dropped, cluster_overflow, clusters, triangles, canvas_draw_calls,
+canvas_quads, gpu, update_ms,
 record_ms, gpu_ms, frame_ms, all_frame_ms, frames_over_60hz_budget}}`, where each `*_ms` object holds `p50`, `p95`
 and `max` and `gpu` is the adapter the run used. `instances` is what the color pass drew and `occluded` what
 occlusion culling removed, so a culling fix shows up here; `lights_dropped` is the number of visible lights that were
@@ -271,6 +274,9 @@ not drawn anywhere (at most the scene's light count, 0 = every visible light rea
 per pair, so it can exceed the light count); `clusters` is how many grid clusters listed a light. `all_frame_ms`
 covers every frame the run drew and `frames_over_60hz_budget` counts the frames slower than 16.7 ms. Read
 `update_ms` for scripts, physics and animation, `record_ms` for preparing a frame and `gpu_ms` for the GPU itself.
+`draw_calls`, `instances` and `triangles` describe the 3D pass; `canvas_draw_calls` (batches) and `canvas_quads` (six
+vertices each: a shape, a sprite or one glyph) count the 2D canvas separately, so a game that draws only shapes,
+sprites and text still reports its work instead of zeros.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|
@@ -293,6 +299,8 @@ and physics counters, the resource counts and the inspected scene, all describin
 profile:{frames, mean_ms, systems}, bench:{...}, scene:{...}, render:{...}, error}`; a game that fails answers
 `ok:false` with a coded `error` (an `SPK-` code), which is a normal result. Per-pass GPU timings stay off by default
 (`pass_count: 0`, empty `passes`); start the server with `SPARK_PASS_TIMINGS=1` in its environment to fill them in.
+`bench` and `render` carry the 3D pass counters (`draw_calls`, `instances`, `triangles`) and the 2D canvas ones
+(`canvas_draw_calls`, `canvas_quads`), so the same document describes a 2D and a 3D game truthfully.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|

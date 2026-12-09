@@ -58,7 +58,16 @@ pub struct FrameStats {
     /// Largest number of lights one cluster listed: the per-fragment upper bound the color pass can walk. It never
     /// exceeds `MAX_CLUSTER_LIGHTS`.
     pub cluster_max: u32,
+    /// Triangles the 3D color pass submitted. The 2D canvas is not part of this count: see `canvas_quads`.
     pub triangles: u64,
+    /// 2D canvas batches drawn this frame, both the "scene" and "ui" layers: one draw per run of vertices that share a
+    /// texture and filter. `draw_calls`, `instances` and `triangles` describe the 3D pass only, so a game that draws
+    /// nothing but sprites, shapes and text reports 0 there and its work here.
+    pub canvas_draw_calls: u32,
+    /// 2D canvas quads drawn this frame, both layers, counted as six vertices each: a shape, a sprite and one glyph are
+    /// one quad; a circle's triangle fan contributes one per six vertices too. A 2D game with no 3D objects still moves
+    /// this and `canvas_draw_calls`, while `instances` and `triangles` stay 0.
+    pub canvas_quads: u32,
     pub internal_size: (u32, u32),
     /// Post passes run (0 = plain upscale).
     pub post_passes: u32,

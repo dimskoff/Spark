@@ -67,7 +67,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_inspect",
-            "Read the game state after N frames without a window (0 = startup snapshot): every object (position, bounds, in_view, tags, script, body), time, seed and viewport, the named UI widgets, physics (recent collisions) and resource counts. screenshot=true captures the same frame and returns the PNG with the state.",
+            "Read the game state after N frames without a window (0 = startup snapshot): every object (position, bounds, in_view, tags, script, body), time, seed and viewport, the named UI widgets, physics (recent collisions), resource counts and the render counters in scene.render. draw_calls, instances and triangles are the 3D pass; canvas_draw_calls and canvas_quads count the 2D canvas (shapes, sprites, text) separately, so a 2D-only game still shows its work. screenshot=true captures the same frame and returns the PNG with the state.",
             json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 0 }, "seed": { "type": "integer", "minimum": 0, "description": "math.random seed, default 0" }, "input": { "type": "string", "description": "scripted input file (one event per line)" }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" }, "screenshot": { "type": "boolean", "description": "also return the picture of the same run" } }),
             &["path"],
         ),
@@ -79,7 +79,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_bench",
-            "Run the game headless, draw every frame and report frame times (p50 / p95 / max).",
+            "Run the game headless, draw every frame and report frame times (p50 / p95 / max) and render counters. draw_calls, instances and triangles are the 3D pass; canvas_draw_calls and canvas_quads count the 2D canvas separately, so a game drawing only shapes, sprites and text still reports what it drew.",
             json!({ "path": path_prop(), "frames": { "type": "integer", "minimum": 1 }, "size": { "type": "string", "description": "WIDTHxHEIGHT, default 1280x720" } }),
             &["path"],
         ),
@@ -91,7 +91,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_report",
-            "One headless run that replaces spark_profile + spark_bench + spark_inspect: per-system CPU time, frame times (p50/p95/max), render counters (draw_calls, culled, occluded, instances, triangles, lights_dropped, cluster_overflow), physics counters, resource counts and bytes, the scene and the run identity (seed, viewport, frames, engine version) in one JSON. Prefer it over the three calls when you need the numbers of one run.",
+            "One headless run that replaces spark_profile + spark_bench + spark_inspect: per-system CPU time, frame times (p50/p95/max), render counters (draw_calls, culled, occluded, instances, triangles, lights_dropped, cluster_overflow for the 3D pass; canvas_draw_calls and canvas_quads for the 2D canvas), physics counters, resource counts and bytes, the scene and the run identity (seed, viewport, frames, engine version) in one JSON. Prefer it over the three calls when you need the numbers of one run.",
             json!({
                 "path": path_prop(),
                 "frames": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "frames to run (default 60)" },

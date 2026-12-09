@@ -627,7 +627,9 @@ fn finish(world: &World, renderer: &mut Renderer, args: &RunArgs, always_render:
 /// The scene dump plus the last frame's render numbers: an agent reading `spark inspect --json` sees how many
 /// instance records the frame drew (`instances`), how many objects occlusion culling removed (`occluded`), how many
 /// visible lights were drawn nowhere (`lights_dropped`) and how many light-cluster pairs a full cluster cut
-/// (`cluster_overflow`), plus how many clusters of the view grid lit something (`clusters`).
+/// (`cluster_overflow`), plus how many clusters of the view grid lit something (`clusters`). `canvas_draw_calls` and
+/// `canvas_quads` count the 2D canvas separately, so a game that draws shapes, sprites and text shows its work even
+/// with no 3D objects.
 /// With per-pass timings on (`SPARK_PASS_TIMINGS=1` or `Renderer::set_pass_timings(true)`) it also sees the order the
 /// frame's passes ran in (`passes`), each with the GPU time it took. Timings off: the key is absent and the frame is as before.
 fn with_render_stats(scene: String, stats: spark_render::FrameStats) -> String {
@@ -637,8 +639,8 @@ fn with_render_stats(scene: String, stats: spark_render::FrameStats) -> String {
     }
     json.pop(); // the closing brace: the render member follows
     json.push_str(&format!(
-        ",\"render\":{{\"instances\":{},\"occluded\":{},\"lights_dropped\":{},\"cluster_overflow\":{},\"clusters\":{}",
-        stats.instances, stats.occluded, stats.lights_dropped, stats.cluster_overflow, stats.clusters
+        ",\"render\":{{\"instances\":{},\"occluded\":{},\"lights_dropped\":{},\"cluster_overflow\":{},\"clusters\":{},         \"canvas_draw_calls\":{},\"canvas_quads\":{}",
+        stats.instances, stats.occluded, stats.lights_dropped, stats.cluster_overflow, stats.clusters, stats.canvas_draw_calls, stats.canvas_quads
     ));
     // Only the passes that actually ran this frame; a count past the buffer's length cannot slice past its end.
     let shown = (stats.pass_count as usize).min(stats.passes.len());
@@ -1888,6 +1890,8 @@ mod input_script_tests {
                 lights_dropped: 4,
                 cluster_overflow: 6,
                 clusters: 17,
+                canvas_draw_calls: 2,
+                canvas_quads: 9,
                 ..Default::default()
             },
         );
@@ -1897,6 +1901,8 @@ mod input_script_tests {
         // to an agent without the editor.
         assert_eq!((json["render"]["lights_dropped"].as_u64(), json["render"]["clusters"].as_u64()), (Some(4), Some(17)), "{dump}");
         assert_eq!(json["render"]["cluster_overflow"].as_u64(), Some(6), "{dump}");
+        // The 2D canvas counters are separate from the 3D pass, so a 2D-only game never looks like it drew nothing.
+        assert_eq!((json["render"]["canvas_draw_calls"].as_u64(), json["render"]["canvas_quads"].as_u64()), (Some(2), Some(9)), "{dump}");
         assert_eq!(json["time"]["frame"].as_u64(), Some(3), "the rest of the dump is untouched: {dump}");
         // Per-pass timings off: the frame is as before, so the render member carries no pass list.
         assert!(json["render"].get("passes").is_none(), "no passes while the timings are off: {dump}");

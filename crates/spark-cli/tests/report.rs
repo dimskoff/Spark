@@ -67,6 +67,22 @@ fn write_game(dir: &Path) {
     std::fs::write(dir.join("game.toml"), "title = \"Report\"\nspark = \"1.0\"\n").expect("write game.toml");
 }
 
+/// A 2D game with no 3D object at all: only `draw.rect` and `draw.text` every frame.
+fn write_draw_game(dir: &Path) {
+    std::fs::create_dir_all(dir).expect("create the game folder");
+    std::fs::write(
+        dir.join("main.luau"),
+        "function start() end\n\
+         function update(dt) end\n\
+         function render()\n\
+         \x20   draw.rect(0, 0, screen.width, screen.height, \"#123456\")\n\
+         \x20   draw.text(\"HELLO\", screen.width / 2, screen.height / 2, { size = 32, align = \"center\" })\n\
+         end\n",
+    )
+    .expect("write main.luau");
+    std::fs::write(dir.join("game.toml"), "title = \"Draw\"\nspark = \"1.0\"\n").expect("write game.toml");
+}
+
 /// A game that fails in `start()`: `nil` has no field `x`, so nothing renders and the run stops.
 fn write_broken_game(dir: &Path) {
     std::fs::create_dir_all(dir).expect("create the game folder");
@@ -326,5 +342,46 @@ fn a_broken_game_reports_a_coded_error() {
     let errors = checked["errors"].as_array().unwrap_or_else(|| panic!("check lists its errors:\n{stdout}"));
     assert_eq!(errors.len(), 1, "the probe game has exactly one error:\n{stdout}");
     assert_eq!(error["code"], errors[0]["code"], "report and check must agree on the code:\n{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A 2D-only game reports what its canvas drew in `spark bench`, `spark inspect` and `spark report`, while the 3D pass
+/// counters stay 0: the same run must never look like a game that rendered nothing.
+#[test]
+fn a_2d_game_reports_its_canvas_draws() {
+    let dir = temp_dir();
+    write_draw_game(&dir);
+    let _gpu = gpu_guard();
+    if !gpu(&dir) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let (code, stdout, stderr) = spark(&dir, &["bench", ".", "--frames", "5", "--size", "160x120", "--json"]);
+    assert_eq!(code, 0, "bench failed:\n{stdout}\n{stderr}");
+    let bench = document(&stdout, "spark bench --json");
+    assert_eq!(
+        (bench["bench"]["draw_calls"].as_u64(), bench["bench"]["triangles"].as_u64()),
+        (Some(0), Some(0)),
+        "a 2D-only game has no 3D draws:\n{stdout}"
+    );
+    assert!(bench["bench"]["canvas_draw_calls"].as_u64().unwrap_or(0) > 0, "the canvas batches are counted:\n{stdout}");
+    assert!(bench["bench"]["canvas_quads"].as_u64().unwrap_or(0) > 0, "the canvas quads are counted:\n{stdout}");
+
+    let (code, stdout, stderr) = spark(&dir, &["inspect", ".", "--frames", "5", "--size", "160x120", "--json"]);
+    assert_eq!(code, 0, "inspect failed:\n{stdout}\n{stderr}");
+    let inspect = document(&stdout, "spark inspect --json");
+    assert!(
+        inspect["scene"]["render"]["canvas_draw_calls"].as_u64().unwrap_or(0) > 0,
+        "scene.render carries the canvas batches:\n{stdout}"
+    );
+    assert!(inspect["scene"]["render"]["canvas_quads"].as_u64().unwrap_or(0) > 0, "scene.render carries the quads:\n{stdout}");
+
+    let (code, stdout, stderr) = spark(&dir, &["report", ".", "--frames", "5", "--size", "160x120", "--json"]);
+    assert_eq!(code, 0, "report failed:\n{stdout}\n{stderr}");
+    let report = document(&stdout, "spark report --json");
+    for member in ["bench", "render"] {
+        assert!(report[member]["canvas_draw_calls"].as_u64().unwrap_or(0) > 0, "report.{member} carries the canvas batches:\n{stdout}");
+        assert!(report[member]["canvas_quads"].as_u64().unwrap_or(0) > 0, "report.{member} carries the quads:\n{stdout}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

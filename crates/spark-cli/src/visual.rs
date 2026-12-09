@@ -892,6 +892,7 @@ pub fn bench(mut args: Vec<String>) -> i32 {
             "spark bench: {} frames at {size}, {} objects, {} instances drawn ({} occluded), {} draw calls, {} triangles",
             r["frames"], r["objects"], r["instances"], r["occluded"], r["draw_calls"], r["triangles"]
         );
+        println!("  2D canvas: {} draw calls, {} quads (the counters above are the 3D pass)", r["canvas_draw_calls"], r["canvas_quads"]);
         // The lights the frame left out, the pairs a full cluster cut and the clusters it filled: the same numbers the
         // JSON document carries.
         println!(

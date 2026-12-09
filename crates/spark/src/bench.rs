@@ -40,6 +40,8 @@ impl Bench {
             "cluster_overflow": stats.cluster_overflow,
             "clusters": stats.clusters,
             "triangles": stats.triangles,
+            "canvas_draw_calls": stats.canvas_draw_calls,
+            "canvas_quads": stats.canvas_quads,
             "update_ms": measure(&self.update[skip..]),
             "record_ms": measure(&self.record[skip..]),
             "gpu_ms": measure(&self.gpu[skip..]),
@@ -101,6 +103,8 @@ mod tests {
             lights_dropped: 5,
             cluster_overflow: 8,
             clusters: 12,
+            canvas_draw_calls: 2,
+            canvas_quads: 9,
             ..Default::default()
         };
         let json: Value = serde_json::from_str(&b.json(&info, stats, (640, 360), 7).to_string()).unwrap();
@@ -112,6 +116,7 @@ mod tests {
             (Some(5), Some(8), Some(12)),
             "{json}"
         );
+        assert_eq!((json["canvas_draw_calls"].as_u64(), json["canvas_quads"].as_u64()), (Some(2), Some(9)), "{json}");
         assert!(json["gpu"].as_str().unwrap().contains("a\"b"), "a quote in the driver name is escaped, not dropped");
     }
 

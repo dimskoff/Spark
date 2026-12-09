@@ -7,13 +7,30 @@ use crate::consts::*;
 use crate::gpu_util::*;
 use crate::renderer::*;
 
+/// Vertices in one 2D quad: two triangles. `canvas_quads` in [`FrameStats`](crate::FrameStats) is the canvas vertex
+/// count divided by this, so text glyphs, sprites, rects and a circle fan all report a number of the same unit.
+const CANVAS_VERTICES_PER_QUAD: usize = 6;
+
+/// What the 2D canvas draws this frame, for [`FrameStats`](crate::FrameStats)' `canvas_*` fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CanvasDrawStats {
+    pub draw_calls: u32,
+    pub quads: u32,
+}
+
 impl Renderer {
-    pub(crate) fn prepare_canvas(&mut self, canvas: &Canvas) {
+    /// Uploads the frame's canvas vertices and returns what the two layers will draw. Both layers are always drawn when
+    /// they hold vertices: "scene" inside the 3D image, "ui" over the final post image.
+    pub(crate) fn prepare_canvas(&mut self, canvas: &Canvas) -> CanvasDrawStats {
         let scene = canvas.layer_data(Layer::Scene);
         let ui = canvas.layer_data(Layer::Ui);
+        let stats = CanvasDrawStats {
+            draw_calls: (scene.batches.len() + ui.batches.len()) as u32,
+            quads: ((scene.vertices.len() + ui.vertices.len()) / CANVAS_VERTICES_PER_QUAD) as u32,
+        };
         self.canvas_ui_base = scene.vertices.len() as u32;
         if canvas.is_empty() {
-            return;
+            return stats;
         }
         let size = canvas.size();
         let uniform: [f32; 4] = [2.0 / size.x, -2.0 / size.y, -1.0, 1.0];
@@ -64,6 +81,7 @@ impl Renderer {
             }
             self.glyph_version = fonts.version();
         }
+        stats
     }
 
     /// Draws 2D batches into an open pass. `base` = offset of the layer in `canvas_vertices`.
