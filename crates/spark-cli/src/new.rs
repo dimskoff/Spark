@@ -55,7 +55,8 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 fn create(args: &[String]) -> Result<PathBuf, String> {
-    const USAGE: &str = "usage: spark new path/to/game [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]";
+    const USAGE: &str =
+        "usage: spark new path/to/game [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app|racing|thirdperson]";
     let mut kind = Template::default();
     let mut path = None;
     let mut it = args.iter();
@@ -159,6 +160,8 @@ mod tests {
             ("fps", "game.toml"),
             ("multiplayer", "tests/duel.luau"),
             ("app", "game.toml"),
+            ("racing", "game.toml"),
+            ("thirdperson", "game.toml"),
         ] {
             let dir = std::env::temp_dir().join(format!("spark-new-{flag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);

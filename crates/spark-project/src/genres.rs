@@ -101,6 +101,14 @@ pub(crate) fn app() -> Files {
     vec![("main.luau", APP), ("tests/template_smoke.luau", APP_TEST)]
 }
 
+pub(crate) fn racing() -> Files {
+    vec![("main.luau", RACING), ("tests/template_smoke.luau", RACING_TEST)]
+}
+
+pub(crate) fn thirdperson() -> Files {
+    vec![("main.luau", THIRDPERSON), ("tests/template_smoke.luau", THIRDPERSON_TEST)]
+}
+
 const PLATFORMER: &str = r##########"-- {TITLE}: a platformer with Tiled terrain and Spark's XY solver.
 -- Controls: A/D or arrows - run, Space/W/Up - jump. Collect every coin.
 -- Run:   spark .          (saving any file reloads the game instantly)
@@ -709,4 +717,315 @@ test.click_widget("task1")
 test.frames(2)
 test.expect(tasks[1].done, "the checkbox should mark the task done")
 test.expect_text("0 open of 1")
+"##########;
+
+const RACING: &str = r##########"-- {TITLE}: a lap race with a raycast-wheel car, a follow camera and a saved best lap.
+-- Controls: W/up - throttle, S/down - brake, A/D or left/right - steer, Space - handbrake, R - reset the car.
+-- Run:   spark .          (saving any file reloads the game instantly)
+
+local START = vec3(30, 0.8, 8)
+local FOLLOW_DISTANCE, FOLLOW_HEIGHT = 7.5, 3
+local BEST_LAP_KEY = "best_lap"
+
+-- Globals so that tests/*.luau can read them.
+car, car_vehicle = nil, nil
+lap_time, best_lap = 0, 0
+checkpoints_passed, next_checkpoint = 0, 1
+
+local rig
+
+-- The four gates, in lap order: east straight, north straight, west straight, south straight.
+local CHECKPOINTS = {
+    { position = vec3(30, 1.5, -4), size = vec3(8, 3, 1.2) },
+    { position = vec3(15, 1.5, -20), size = vec3(1.2, 3, 8) },
+    { position = vec3(-30, 1.5, 0), size = vec3(8, 3, 1.2) },
+    { position = vec3(0, 1.5, 20), size = vec3(1.2, 3, 8) },
+}
+
+local function barrier(name, size, position)
+    spawn(Mesh.box(size.x, size.y, size.z), "#59606e", { name = name, position = position, body = "static" })
+end
+
+-- A static sensor across the road with two posts and a beam you can see and drive through.
+local function gate(name, position, size)
+    local doorway = group({ name = name, position = position, body = {
+        type = "static", shape = "box", size = size, sensor = true, layer = "checkpoint",
+    } })
+    local across_x = size.x >= size.z
+    local offset = if across_x then vec3(size.x * 0.5, 0, 0) else vec3(0, 0, size.z * 0.5)
+    local post = vec3(0.25, size.y, 0.25)
+    spawn(Mesh.box(post.x, post.y, post.z), "#f2c14e", { parent = doorway, position = vec3(-offset.x, 0, -offset.z) })
+    spawn(Mesh.box(post.x, post.y, post.z), "#f2c14e", { parent = doorway, position = offset })
+    local beam = if across_x then vec3(size.x, 0.25, 0.25) else vec3(0.25, 0.25, size.z)
+    spawn(Mesh.box(beam.x, beam.y, beam.z), "#f2c14e", { parent = doorway, position = vec3(0, size.y * 0.5 - 0.125, 0) })
+    return doorway
+end
+
+function start()
+    input.bind({
+        throttle = { "w", "up", "pad:left_y+" },
+        brake = { "s", "down", "pad:left_y-" },
+        left = { "a", "left", "pad:left_x-" },
+        right = { "d", "right", "pad:left_x+" },
+        handbrake = { "space", "pad:b" },
+    })
+
+    sun(vec3(-0.5, -1, -0.3))
+    sky({ atmosphere = true, turbidity = 2.4, lighting = 1 })
+    ambient("#39465c")
+    graphics.taa = true
+    graphics.ssr = 0.65
+    graphics.ssr_distance = 40
+    graphics.contact_shadows = 0.7
+    graphics.contact_shadow_length = 0.35
+    graphics.shadow_cascades = 3
+    graphics.shadow_distance = 90
+    graphics.tonemap = "aces"
+    graphics.bloom = { strength = 0.35 }
+    graphics.vignette = true
+    camera.fov = 65
+    camera.far = 400
+
+    -- A grass field under the asphalt ring (the road boxes sit 1 cm above it).
+    spawn(Mesh.box(200, 1, 200), "#3c5a3a", { name = "Grass", position = vec3(0, -0.51, 0), body = "static" })
+
+    -- Wet-looking asphalt: low roughness + clearcoat gives the sky and barriers a reflected sheen with SSR.
+    local asphalt = Material.pbr("#24272e", 0.05, 0.16):with_clearcoat(0.55, 0.08)
+    spawn(Mesh.box(68, 0.2, 8), asphalt, { name = "Road north", position = vec3(0, -0.1, -20), body = "static" })
+    spawn(Mesh.box(68, 0.2, 8), asphalt, { name = "Road south", position = vec3(0, -0.1, 20), body = "static" })
+    spawn(Mesh.box(8, 0.2, 32), asphalt, { name = "Road west", position = vec3(-30, -0.1, 0), body = "static" })
+    spawn(Mesh.box(8, 0.2, 32), asphalt, { name = "Road east", position = vec3(30, -0.1, 0), body = "static" })
+
+    barrier("Barrier north", vec3(70, 1.2, 1), vec3(0, 0.6, -24.5))
+    barrier("Barrier south", vec3(70, 1.2, 1), vec3(0, 0.6, 24.5))
+    barrier("Barrier west", vec3(1, 1.2, 48), vec3(-34.5, 0.6, 0))
+    barrier("Barrier east", vec3(1, 1.2, 48), vec3(34.5, 0.6, 0))
+    barrier("Inner barrier north", vec3(54, 1.2, 1), vec3(0, 0.6, -15.5))
+    barrier("Inner barrier south", vec3(54, 1.2, 1), vec3(0, 0.6, 15.5))
+    barrier("Inner barrier west", vec3(1, 1.2, 30), vec3(-25.5, 0.6, 0))
+    barrier("Inner barrier east", vec3(1, 1.2, 30), vec3(25.5, 0.6, 0))
+
+    -- Painted start/finish line: a decal is lit and reflected like the road it lies on.
+    decals.add({ position = vec3(30, 0.02, 8), normal = vec3(0, 1, 0), size = vec3(7.6, 0.8, 0.05), color = "#e8e8e8" })
+
+    for index, spec in CHECKPOINTS do
+        local doorway = gate("Checkpoint " .. index, spec.position, spec.size)
+        doorway:on("collision", function(other, info)
+            if other == car and info.sensor and index == next_checkpoint then
+                next_checkpoint += 1
+                checkpoints_passed += 1
+            end
+        end)
+    end
+
+    local finish = gate("Finish line", vec3(30, 1.5, 8), vec3(8, 3, 1.2))
+    finish:on("collision", function(other, info)
+        if other ~= car or not info.sensor or next_checkpoint <= #CHECKPOINTS then return end
+        if best_lap == 0 or lap_time < best_lap then
+            best_lap = lap_time
+            save.set(BEST_LAP_KEY, best_lap)
+        end
+        lap_time, checkpoints_passed, next_checkpoint = 0, 0, 1
+    end)
+
+    local paint = Material.pbr("#d84a3a", 0.55, 0.32):with_clearcoat(1, 0.06)
+    car = spawn(Mesh.box(1.8, 0.5, 4), paint, { name = "Car", position = START, body = {
+        type = "dynamic", mass = 1200, ccd = true,
+    } })
+    car_vehicle = vehicle.attach(car, {
+        wheels = {
+            { position = vec3(-0.8, 0, -1.4), steer = true, drive = true },
+            { position = vec3(0.8, 0, -1.4), steer = true, drive = true },
+            { position = vec3(-0.8, 0, 1.4), brake = true },
+            { position = vec3(0.8, 0, 1.4), brake = true },
+        },
+        engine_force = 11000,
+        brake_force = 14000,
+        max_steer = math.rad(32),
+        grip = 1.1,
+    })
+    for _, mount in { vec3(-0.9, -0.05, -1.4), vec3(0.9, -0.05, -1.4), vec3(-0.9, -0.05, 1.4), vec3(0.9, -0.05, 1.4) } do
+        spawn(Mesh.cylinder(0.35, 0.25), "#1b1d22", {
+            parent = car, position = mount, rotation = vec3(0, 0, math.pi * 0.5),
+        })
+    end
+
+    best_lap = save.get(BEST_LAP_KEY, 0)
+    lap_time, checkpoints_passed, next_checkpoint = 0, 0, 1
+    rig = camera.rig({
+        mode = "follow", target = car, offset = vec3(0, FOLLOW_HEIGHT, FOLLOW_DISTANCE),
+        damping = 0.18, look_damping = 0.06, look_ahead = 0.12, collision = true, collision_radius = 0.3,
+    })
+end
+
+function fixed_update(dt)
+    if not car or not car:exists() then return end
+    car_vehicle.throttle = input.strength("throttle") - input.strength("brake")
+    car_vehicle.steer = input.axis("left", "right")
+    car_vehicle.handbrake = input.action("handbrake")
+    lap_time += dt
+
+    if input.pressed("r") then
+        car.position, car.rotation = START, vec3(0, 0, 0)
+        car.velocity, car.angular_velocity = vec3(0, 0, 0), vec3(0, 0, 0)
+        lap_time, checkpoints_passed, next_checkpoint = 0, 0, 1
+    end
+end
+
+function late_update(dt)
+    if not car or not car:exists() then return end
+    -- Keep the follow camera behind the car: the rig smooths the offset, so turns feel damped, not snapped.
+    local forward = car:forward()
+    local back = vec3(-forward.x, 0, -forward.z)
+    if length(back) > 0.01 then back = normalize(back) end
+    rig:set({ offset = back * FOLLOW_DISTANCE + vec3(0, FOLLOW_HEIGHT, 0) })
+end
+
+function render()
+    local speed = if car_vehicle then math.abs(car_vehicle.speed) * 3.6 else 0
+    draw.text(string.format("Lap  %5.2f s", lap_time), 20, 18, { size = 30, shadow = true })
+    local best = if best_lap > 0 then string.format("Best %5.2f s", best_lap) else "Best   --"
+    draw.text(best, 20, 54, { size = 22, color = "#ffd34d", shadow = true })
+    draw.text(string.format("Checkpoints %d/%d", math.min(checkpoints_passed, #CHECKPOINTS), #CHECKPOINTS), 20, 84, {
+        size = 18, color = "#ffffffcc",
+    })
+    draw.text(string.format("%3.0f km/h", speed), 20, 110, { size = 20, color = "#ffffffaa" })
+    draw.text("W/up throttle   S/down brake   A/D steer   Space handbrake   R reset", 20, 138, {
+        size = 16, color = "#ffffff88",
+    })
+end
+"##########;
+
+const RACING_TEST: &str = r##########"-- Scenario test: the lap HUD, then throttle the car through checkpoint 1. Run: spark test .
+test.step("the HUD shows the lap timer")
+test.wait_text("Lap")
+test.wait_text("Checkpoints 0/4")
+
+test.step("throttle drives the car through checkpoint 1")
+test.wait(0.3)
+test.press("w")
+test.wait_until(function() return checkpoints_passed >= 1 end, 8, "cross checkpoint 1")
+test.release("w")
+test.expect(car.position.z < -1, "the car passed the first gate, z = " .. car.position.z)
+test.expect(car_vehicle.speed > 0.5, "the car is moving forward, speed = " .. car_vehicle.speed)
+"##########;
+
+const THIRDPERSON: &str = r##########"-- {TITLE}: a third-person character with an orbit camera, jumping and a small level.
+-- Controls: WASD / left stick - move (relative to the camera), Space / A / pad A - jump,
+--           hold right mouse or the right stick - orbit the camera.
+-- Run:   spark .          (saving any file reloads the game instantly)
+
+local START = vec3(0, 0.9, 4)
+local SPEED, JUMP, GRAVITY = 5.5, 7.5, 20
+local LOOK_SENSITIVITY, PAD_LOOK_SPEED = 0.22, 110
+local ORBIT_DISTANCE = 6
+
+-- Globals so that tests/*.luau can read them.
+hero, grounded = nil, false
+vy = 0
+yaw, pitch = 0, 22
+
+local rig
+
+local function prop(name, size, position, color, rotation)
+    spawn(Mesh.box(size.x, size.y, size.z), color, {
+        name = name, position = position, rotation = rotation or vec3(0, 0, 0), body = "static",
+    })
+end
+
+function start()
+    input.bind({
+        left = { "a", "left", "pad:left_x-" },
+        right = { "d", "right", "pad:left_x+" },
+        forward = { "w", "up", "pad:left_y+" },
+        back = { "s", "down", "pad:left_y-" },
+        jump = { "space", "pad:a" },
+    })
+
+    sun(vec3(-0.5, -1, -0.3))
+    sky({ atmosphere = true, turbidity = 2.2, lighting = 1 })
+    ambient("#4a5068")
+    graphics.taa = true
+    graphics.ssao = true
+    graphics.contact_shadows = 0.7
+    graphics.shadow_cascades = 3
+    graphics.shadow_distance = 80
+    graphics.tonemap = "aces"
+    graphics.bloom = { strength = 0.25 }
+    graphics.vignette = true
+    camera.fov = 60
+    camera.far = 300
+
+    prop("Ground", vec3(40, 1, 40), vec3(0, -0.5, 0), "#5a8f4e")
+    prop("Crate", vec3(2.4, 1, 2.4), vec3(0, 0.5, -3), "#c8873a")
+    prop("Crate tall", vec3(1.6, 2, 1.6), vec3(4, 1, -8), "#a86b2e")
+    prop("Crate wide", vec3(3, 0.7, 2), vec3(-5, 0.35, -7), "#b87838")
+    prop("Platform", vec3(7, 1.4, 6), vec3(-9, 0.7, -13), "#6f7b8c")
+    prop("Ramp", vec3(3, 0.35, 6), vec3(8, 0.75, -13), "#6f7b8c", vec3(math.rad(-18), 0, 0))
+    prop("Pillar", vec3(0.8, 5, 0.8), vec3(11, 2.5, 3), "#8b93a3")
+    prop("Pillar", vec3(0.8, 5, 0.8), vec3(-11, 2.5, 3), "#8b93a3")
+
+    hero = group({ name = "Hero", position = START, body = {
+        type = "kinematic", shape = "capsule", radius = 0.35, height = 1.8,
+    } })
+    spawn(Mesh.cylinder(0.35, 1.8), "#e04848", { parent = hero })
+    spawn(Mesh.sphere(0.3), "#f0c9a0", { parent = hero, position = vec3(0, 0.8, 0) })
+
+    grounded, vy = false, 0
+    rig = camera.rig({
+        mode = "orbit", target = hero, distance = ORBIT_DISTANCE, yaw = yaw, pitch = pitch,
+        min_pitch = -10, max_pitch = 65, collision = true, collision_radius = 0.3,
+    })
+end
+
+function fixed_update(dt)
+    if not hero or not hero:exists() then return end
+    local wish = input.vector("left", "right", "back", "forward")
+    local angle = math.rad(yaw)
+    local forward = vec3(-math.sin(angle), 0, -math.cos(angle))
+    local right = vec3(math.cos(angle), 0, -math.sin(angle))
+    local move = right * wish.x + forward * wish.y
+    if length(move) > 1 then move = normalize(move) end
+
+    vy = if grounded then (if input.action_pressed("jump") then JUMP else -1) else vy - GRAVITY * dt
+    local _, landed = hero:move((move * SPEED + vec3(0, vy, 0)) * dt)
+    grounded = landed
+    if grounded and vy < 0 then vy = 0 end
+    if length(move) > 0.05 then hero:look_at(hero.position + move) end
+    if hero.y < -10 then
+        hero.position, vy = START, 0
+    end
+end
+
+function update(dt)
+    local mx, my = input.mouse_delta()
+    local rx, ry = input.pad_axis("right_x"), input.pad_axis("right_y")
+    if input.mouse_down("right") or math.abs(rx) + math.abs(ry) > 0.05 then
+        yaw -= mx * LOOK_SENSITIVITY + rx * PAD_LOOK_SPEED * dt
+        pitch = math.clamp(pitch + my * LOOK_SENSITIVITY + ry * PAD_LOOK_SPEED * dt, -10, 65)
+        rig:set({ yaw = yaw, pitch = pitch })
+    end
+end
+
+function render()
+    draw.text("Third person", 20, 18, { size = 28, shadow = true })
+    draw.text("WASD / left stick - move   Space - jump   right mouse / right stick - orbit", 20, 54, {
+        size = 16, color = "#ffffffaa",
+    })
+end
+"##########;
+
+const THIRDPERSON_TEST: &str = r##########"-- Scenario test: walk to the crate and jump onto it. Run: spark test .
+test.step("the character lands on the ground")
+test.wait_until(function() return grounded end, 2, "land on the ground")
+
+test.step("moving forward reaches the crate")
+test.press("w")
+test.wait_until(function() return hero.z < 0.2 end, 3, "approach the crate")
+
+test.step("jump onto the crate")
+test.tap("space")
+test.wait_until(function() return grounded and hero.y > 1.6 end, 3, "land on the crate")
+test.release("w")
+test.expect(hero.y > 1.7, "the character stands on the crate, y = " .. hero.y)
 "##########;

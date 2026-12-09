@@ -285,11 +285,16 @@ pub enum Template {
     Multiplayer,
     /// A desktop application: ui.* widgets, a scrolling list and saved data.
     App,
+    /// A lap race: a raycast-wheel car, checkpoints, a follow camera and a saved best lap.
+    Racing,
+    /// A third-person character: an orbit camera with collision, jumping and a small level.
+    ThirdPerson,
 }
 
 impl Template {
     /// The values of spark new --template.
-    pub const NAMES: &[&str] = &["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app"];
+    pub const NAMES: &[&str] =
+        &["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app", "racing", "thirdperson"];
 
     /// A template name of `spark new --template` (see [`Template::NAMES`]).
     pub fn parse(name: &str) -> Result<Self, String> {
@@ -304,6 +309,8 @@ impl Template {
             "fps" => Ok(Self::Fps),
             "multiplayer" => Ok(Self::Multiplayer),
             "app" => Ok(Self::App),
+            "racing" => Ok(Self::Racing),
+            "thirdperson" => Ok(Self::ThirdPerson),
             other => Err(format!("unknown template '{other}' (use {})", Self::NAMES.join(", "))),
         }
     }
@@ -494,6 +501,8 @@ pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<()
                 Template::Puzzle => crate::genres::puzzle(),
                 Template::Fps => crate::genres::fps(),
                 Template::Multiplayer => crate::genres::multiplayer(),
+                Template::Racing => crate::genres::racing(),
+                Template::ThirdPerson => crate::genres::thirdperson(),
                 _ => crate::genres::app(),
             };
             let mut v: Vec<(&str, String)> = genre_files.into_iter().map(|(p, text)| (p, text.replace("{TITLE}", &t))).collect();

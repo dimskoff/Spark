@@ -8,7 +8,7 @@ Repo-only: this file is not shipped into games. Do not edit the generated pages;
 
 ```
 spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
-                              #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app
+                              #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton) | scene | platformer | topdown | puzzle | fps | multiplayer | app | racing | thirdperson
 spark docs path/to/game       # refreshes the game's bundled documentation and creates missing instructions
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text

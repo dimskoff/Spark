@@ -101,7 +101,7 @@ How an agent is expected to find the API, and what each tool actually accepts:
 - Multiplayer in a test: the marker comment `-- players: N` on the first lines of the test file, then `test.player`,
   `test.players` and `test.sync(name)`. There is no CLI flag for it.
   A built player accepts the same flags as `spark run`, including `--frames`, `--headless` and `--dump-scene-json`.
-- Genre templates: `3d 2d empty scene platformer topdown puzzle fps multiplayer app`.
+- Genre templates: `3d 2d empty scene platformer topdown puzzle fps multiplayer app racing thirdperson`.
 
 ## Known limits that shape the results
 

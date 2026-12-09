@@ -94,7 +94,7 @@ Create a new game folder with `main.luau`, `src/`, `assets/`, `game.toml`, `AGEN
 | Argument | Type | Required | What it means |
 |---|---|---|---|
 | `path` | string | yes | Game folder to create (the one that will hold `main.luau`); rejected when empty or starting with `-`. |
-| `template` | string | no | One of `3d`, `2d`, `empty`, `scene`, `platformer`, `topdown`, `puzzle`, `fps`, `multiplayer`, `app`; omitted means the CLI default (`3d`). |
+| `template` | string | no | One of `3d`, `2d`, `empty`, `scene`, `platformer`, `topdown`, `puzzle`, `fps`, `multiplayer`, `app`, `racing`, `thirdperson`; omitted means the CLI default (`3d`). |
 
 Example call:
 

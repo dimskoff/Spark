@@ -44,7 +44,7 @@ fn base_tools() -> Vec<Value> {
         tool(
             "spark_new",
             "Create a new game folder (main.luau, src/, assets/, game.toml, AGENTS.md, docs/).",
-            json!({ "path": path_prop(), "template": { "type": "string", "enum": ["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app"] } }),
+            json!({ "path": path_prop(), "template": { "type": "string", "enum": ["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app", "racing", "thirdperson"] } }),
             &["path"],
         ),
         tool(

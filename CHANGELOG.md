@@ -6,6 +6,13 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+### Templates
+
+- `spark new --template racing` and `--template thirdperson`: a lap race with a raycast-wheel car, checkpoint sensors,
+  a follow camera and a best lap saved with `save.set`, and a third-person character with an orbit camera (with
+  collision), jumping and a small level. Both ship render defaults (atmosphere sky, TAA, SSR on the wet-looking road,
+  contact shadows) and a scenario test.
+
 ### Rendering
 
 - `graphics.ssr` (0..1) and `graphics.ssr_distance`: screen-space reflections on glossy surfaces, traced through the
