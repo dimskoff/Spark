@@ -3801,6 +3801,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rg"
+version = "1.0.0"
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"

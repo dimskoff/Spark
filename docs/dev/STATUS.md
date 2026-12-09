@@ -60,7 +60,8 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   into one storage buffer at group 0 binding 10 instead of a per-pixel 256-light loop, with an honest `lights_dropped`
   counter and a three-storage-buffer device gate (a device that grants two is refused with `SPK-1501`), GPU skinning
   with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Cascaded sun shadows,
-  PBR/IBL and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
+  PBR/IBL (with clear coat), screen-space reflections from the previous frame (`graphics.ssr`), volumetric sun
+  shafts, PCSS soft shadows, `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits) and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
   (`crates/spark-render/src/pass_graph.rs`) declares each pass and the images it reads and writes, so adding,
   reordering or disabling a **post** pass is a data change (`Renderer::set_pass_enabled` reaches post effects; a new 3D
   pass still needs a `PassKind` variant and an executor arm in `scene.rs`). With `SPARK_PASS_TIMINGS=1` a debug build
@@ -113,6 +114,7 @@ macOS have no recorded run. Run `python tools/verify.py --quick` while iterating
 | AUDIO-01 | Device loss is simulated, never heard on real hardware | Manual device matrix on each OS |
 | SYMLINK-01 | On an unprivileged Windows host the packer's symlink test asserts a link-free tree | Gate run with `SPARK_REQUIRE_SYMLINKS=1` on a privileged host |
 | GOLD-01 | `physics-rigs`, `cutscene`, `desktop-task-board`, `strategy-navmesh` have no golden image | Goldens committed and in `tools/release-matrix.toml` |
+| GIT-01 | On the dev Windows host every process cargo builds gets `0xC0000022` when msys `sh` starts (git local clone), so `git_packages_are_pinned_by_the_lock` fails there; PowerShell and Python spawn the same git fine | The test passes on a clean Windows host or in CI |
 | AGENT-01 | Agent benchmark: 14/20 first attempt at `292a154`, one model on one machine | Re-run at every release, see [AGENT_BENCHMARK](AGENT_BENCHMARK.md) |
 
 ## Hard limits
