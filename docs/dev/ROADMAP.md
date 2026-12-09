@@ -20,7 +20,6 @@ the quality and speed of a mainstream engine.
 | ID | Work |
 |---|---|
 | W3-WORLD | Subsystems with `ObjectId` tables (2D physics, animation, particles, navigation, audio) behind accessors, cleaned by one list of destroyed ids per frame instead of scene scans ([ADR 0014](adr/0014-world-phases.md)) |
-| W2-CODES | Every CLI and MCP error carries a structured `code` field next to its message |
 | AGENT-DX | One entry point for an agent (AGENTS.md → AI_GUIDE.md); `spark new` games carry everything an agent needs and nothing of the engine repo |
 
 ## 2. Rendering quality
@@ -43,12 +42,12 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | ID | Work |
 |---|---|
 | A-LAYERS | Layered animation with bone masks and additive layers, authorable in the scene |
-| A-IK | Full-body IK (two-bone, look-at, foot placement on uneven ground) as animator nodes |
+| A-IK | Two-bone and look-at IK done; foot placement on uneven ground in progress. Left: full-body IK as animator nodes |
 | A-RETARGET | Retargeting between humanoid skeletons |
 | A-MOTION | Root-motion driven locomotion with blend spaces and motion warping |
 | A-TIMELINE | Timeline for cut-scenes: tracks for animation, camera, audio and events |
-| P-JOINTS | Multibody joint solver so chains and ragdolls are stable; ragdoll ↔ animation blending |
-| P-CLOTH | Cloth and soft ropes |
+| P-JOINTS | Ragdolls with cone/twist limits, powered drive and recovery to animation done. Left: a multibody solver for long chains |
+| P-CLOTH | Verlet cloth (`cloth.attach`) done. Left: soft ropes, cloth on skinned characters |
 
 ## 4. Platforms
 
@@ -65,7 +64,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 |---|---|
 | E-PACKAGES | Package registry index (git-backed), `spark add NAME`, versioned dependencies |
 | E-ASSETS | Starter asset library: characters, props, materials, sounds, usable from templates |
-| E-TEMPLATES | More complete genre templates, each with scenario tests |
+| E-TEMPLATES | racing and thirdperson added (12 templates, each with a scenario test). Left: rpg, rts, card game |
 | E-WORLD | Scene streaming in 32 m cells with a background loader; seeded level generation with a completability check |
 
 ## 6. Editor (the engine side only)
@@ -75,7 +74,7 @@ command layer (undoable), a reflective component, and a headless preview or repo
 
 | ID | Work |
 |---|---|
-| ED-HOOKS | Profiler and console data, nested prefab overrides, asset browser and import settings as engine APIs |
+| ED-HOOKS | Vehicles are scene components with undoable commands. Left: profiler and console data, nested prefab overrides, asset browser and import settings as engine APIs; cloth and decals as components |
 
 ## External blockers
 
