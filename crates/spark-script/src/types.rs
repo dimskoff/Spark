@@ -571,6 +571,8 @@ impl UserData for LuaMaterial {
         f.add_field_method_get("alpha_cutoff", |_, this| Ok(this.0.alpha_cutoff));
         f.add_field_method_get("clearcoat", |_, this| Ok(this.0.clearcoat));
         f.add_field_method_get("clearcoat_roughness", |_, this| Ok(this.0.clearcoat_roughness));
+        f.add_field_method_get("sheen", |_, this| Ok(this.0.sheen));
+        f.add_field_method_get("sheen_roughness", |_, this| Ok(this.0.sheen_roughness));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("tiling", |_, this, (Num(x), ONum(y)): (Num, ONum)| Ok(LuaMaterial(this.0.with_tiling(x, y.unwrap_or(x)))));
@@ -597,6 +599,9 @@ impl UserData for LuaMaterial {
         m.add_method("with_emissive_map", |lua, this, v: Value| {
             let t = with(lua, |w| to_normal_map(w, &v, "with_emissive_map"))?;
             Ok(LuaMaterial(this.0.with_emissive_map(t)))
+        });
+        m.add_method("with_sheen", |_, this, (Num(amount), ONum(rough)): (Num, ONum)| {
+            Ok(LuaMaterial(this.0.with_sheen(amount, rough.unwrap_or(0.5))))
         });
         m.add_method("with_clearcoat", |_, this, (Num(amount), ONum(rough)): (Num, ONum)| {
             Ok(LuaMaterial(this.0.with_clearcoat(amount, rough.unwrap_or(0.05))))

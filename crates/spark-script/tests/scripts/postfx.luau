@@ -47,6 +47,8 @@ function start()
     graphics.ssgi_distance = 0
     assert(graphics.ssgi == 0 and math.abs(graphics.ssgi_distance - 0.1) < 1e-6, "ssgi values are clamped")
     local coat = Material.pbr("red"):with_clearcoat(2)
+    local cloth = Material.pbr("blue"):with_sheen(3)
+    assert(cloth.sheen == 1 and math.abs(cloth.sheen_roughness - 0.5) < 1e-6 and cloth.pbr)
     assert(coat.clearcoat == 1 and math.abs(coat.clearcoat_roughness - 0.05) < 1e-6)
 
     graphics.bloom = true

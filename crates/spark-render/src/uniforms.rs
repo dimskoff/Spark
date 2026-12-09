@@ -151,7 +151,7 @@ pub(crate) struct ObjectUniform {
     pub(crate) pbr: [f32; 4],
     /// rgb (linear), alpha cutoff
     pub(crate) emissive: [f32; 4],
-    /// clear coat amount, clear coat roughness, unused, unused
+    /// clear coat amount, clear coat roughness, sheen amount, sheen roughness
     pub(crate) coat: [f32; 4],
 }
 

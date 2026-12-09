@@ -109,6 +109,19 @@ pub struct Material {
     #[serde(default = "default_clearcoat_roughness")]
     #[reflect(range = 0.0..=1.0, clamp, step = 0.01, no_lua)]
     pub clearcoat_roughness: f32,
+    /// Soft retro-reflective sheen of fabrics (velvet, cotton, felt, dusty surfaces): a glow at grazing angles tinted by
+    /// the base color. 0 = none, 1 = full. Used when `pbr` is on.
+    #[serde(default)]
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01, no_lua)]
+    pub sheen: f32,
+    /// How spread the sheen is (0.3 = satin, 1 = velvet).
+    #[serde(default = "default_sheen_roughness")]
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01, no_lua)]
+    pub sheen_roughness: f32,
+}
+
+fn default_sheen_roughness() -> f32 {
+    0.5
 }
 
 fn default_clearcoat_roughness() -> f32 {
@@ -141,6 +154,8 @@ impl Default for Material {
             alpha_cutoff: 0.3,
             clearcoat: 0.0,
             clearcoat_roughness: default_clearcoat_roughness(),
+            sheen: 0.0,
+            sheen_roughness: default_sheen_roughness(),
         }
     }
 }
@@ -235,6 +250,14 @@ impl Material {
     }
 
     /// Adds a clear coat layer (`amount` and its `roughness`, both clamped to 0..1) and turns PBR shading on.
+    /// Adds fabric sheen (`amount` and its `roughness`, both clamped to 0..1) and turns PBR shading on.
+    pub fn with_sheen(mut self, amount: f32, roughness: f32) -> Self {
+        self.sheen = amount.clamp(0.0, 1.0);
+        self.sheen_roughness = roughness.clamp(0.0, 1.0);
+        self.pbr = true;
+        self
+    }
+
     pub fn with_clearcoat(mut self, amount: f32, roughness: f32) -> Self {
         self.clearcoat = amount.clamp(0.0, 1.0);
         self.clearcoat_roughness = roughness.clamp(0.0, 1.0);

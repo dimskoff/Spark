@@ -7,7 +7,7 @@ struct Object {
     info: vec4<f32>,   // tiling x, tiling y, unlit (0 / 1), pbr (0 / 1)
     pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), maps: bits 1 = orm, 2 = emissive, 4 = two-channel (BC5) normal map
     emissive: vec4<f32>, // rgb, linear; a = alpha below which pixels are cut out
-    coat: vec4<f32>,     // clear coat amount (0 = none), clear coat roughness
+    coat: vec4<f32>,     // clear coat amount (0 = none), clear coat roughness, sheen amount (0 = none), sheen roughness
 };
 
 // Per-object instance data of every drawn object (instanced draws). `object` = the one being drawn.
@@ -410,7 +410,7 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
     if (dot(n, sun_l) > 0.0) {
         let radiance = frame.sun_color.rgb * sun_shadow(world_pos, n) * contact_shadow(world_pos, n, sun_l);
         rgb = rgb + pbr_direct(n, v, sun_l, radiance, base, m, r);
-        coat_direct = clearcoat_direct(n, v, sun_l, radiance);
+        coat_direct = clearcoat_direct(n, v, sun_l, radiance) + sheen_direct(n, v, sun_l, radiance, base);
     }
     // Only the lights listed in this point's cluster: clusters.rs already culled every other one out of it.
     let cluster = cluster_light_range(world_pos);
@@ -435,9 +435,38 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         }
         let radiance = li.color.rgb * att * light_shadow(i, world_pos, n);
         rgb = rgb + pbr_direct(n, v, ldir, radiance, base, m, r);
-        coat_direct = coat_direct + clearcoat_direct(n, v, ldir, radiance);
+        coat_direct = coat_direct + clearcoat_direct(n, v, ldir, radiance) + sheen_direct(n, v, ldir, radiance, base);
     }
-    return clearcoat_layer(rgb, coat_direct, world_pos, n, v);
+    return clearcoat_layer(rgb + sheen_ambient(n, v, base), coat_direct, world_pos, n, v);
+}
+
+// Fabric sheen for one light: the "Charlie" distribution (Estevez & Kulla 2017) with Neubelt's visibility, tinted by
+// the base color. It peaks where light grazes the fibres, the soft rim of velvet and cloth.
+fn sheen_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let amount = object.coat.z;
+    let n_dot_l = max(dot(n, l), 0.0);
+    if (amount <= 0.0 || n_dot_l <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let alpha = max(object.coat.w * object.coat.w, 0.01);
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let h = normalize(v + l);
+    let sin2 = max(1.0 - pow(max(dot(n, h), 0.0), 2.0), 0.0);
+    let inv = 1.0 / alpha;
+    let d = (2.0 + inv) * pow(sin2, inv * 0.5) / (2.0 * PI);
+    let vis = 1.0 / (4.0 * (n_dot_l + n_dot_v - n_dot_l * n_dot_v));
+    return base * amount * d * vis * PI * radiance * n_dot_l;
+}
+
+// Sheen of the ambient light: grazing views of fabric catch more of the sky (a cheap fit of the sheen albedo).
+fn sheen_ambient(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let amount = object.coat.z;
+    if (amount <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+    let sky = select(ambient_light(n), ibl_diffuse(n) * frame.sky.z, frame.sky.z > 0.0 && frame.ibl.x > 0.0);
+    return sky * base * amount * rim * mix(0.4, 0.8, object.coat.w);
 }
 
 // Specular highlight of the clear coat layer (an IOR 1.5 dielectric, f0 = 0.04) for one light.

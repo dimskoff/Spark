@@ -17,6 +17,7 @@ read the entries below for your old version and the new one, fix the code, then 
 - `graphics.contact_shadows` (0..1) and `graphics.contact_shadow_length`: small sun shadows where objects touch the
   ground, traced on screen where the shadow map is too coarse.
 - `graphics.fog_falloff` and `graphics.fog_height`: height fog, thinning out above a height (misty valleys).
+- `Material:with_sheen(amount, roughness)`: fabric sheen (velvet, cotton, felt), a soft glow at grazing angles.
 - `Material:with_clearcoat(amount, roughness)`: a clear lacquer layer over PBR materials (car paint, varnish).
 - `graphics.debug_view`: `"albedo"`, `"normals"`, `"roughness"`, `"metallic"`, `"lighting"` or `"reflections"` instead
   of the lit image.

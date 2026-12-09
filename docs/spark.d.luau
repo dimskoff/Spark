@@ -456,6 +456,8 @@ declare extern type Material with
     alpha_cutoff: number
     clearcoat: number
     clearcoat_roughness: number
+    sheen: number
+    sheen_roughness: number
     function with_metallic(self, metallic: number): Material
     function with_roughness(self, roughness: number): Material
     function with_emissive(self, color: ColorLike): Material
@@ -465,6 +467,8 @@ declare extern type Material with
     function with_alpha_cutoff(self, cutoff: number): Material
     -- clear lacquer over the surface (car paint, varnish): amount 0..1, roughness of the coat (default 0.05); turns PBR on
     function with_clearcoat(self, amount: number, roughness: number?): Material
+    -- soft glow of fabric at grazing angles (velvet, cotton, felt), tinted by the color: amount 0..1, roughness (default 0.5); turns PBR on
+    function with_sheen(self, amount: number, roughness: number?): Material
     function with_shader(self, shader: Shader?): Material
     function with_data(self, a: number, b: number?, c: number?, d: number?): Material
 end

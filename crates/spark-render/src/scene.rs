@@ -366,7 +366,7 @@ impl Renderer {
                         flag(orm_map.is_some()) + 2.0 * flag(emissive_map.is_some()) + 4.0 * flag(normal_two_channel),
                     ],
                     emissive: [emissive[0], emissive[1], emissive[2], cutoff],
-                    coat: [m.clearcoat, m.clearcoat_roughness, 0.0, 0.0],
+                    coat: [m.clearcoat, m.clearcoat_roughness, m.sheen, m.sheen_roughness],
                 },
                 shader: self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback),
                 variant,
