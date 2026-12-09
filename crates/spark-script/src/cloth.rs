@@ -233,6 +233,8 @@ fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaCloth> {
         cloth.mesh = Some(mesh);
         w.set_mesh(id, mesh);
         let o = w.scene.get_mut(id).ok_or_else(dead)?;
+        // Cloth is seen from both sides; the surface shader lights each side from its own normal.
+        o.material.double_sided = true;
         o.cloth = Some(cloth);
         Ok(LuaCloth { id })
     })

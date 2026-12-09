@@ -487,7 +487,7 @@ mod tests {
             fn vertex(v: VertexInput) -> Fragment { var f = default_vertex(v); f.custom = vec4<f32>(params.amount); return f; }\n\
             fn fragment(f: Fragment) -> vec4<f32> { let c = default_fragment(f); return vec4<f32>(c.rgb * params.tint * f.custom.x, c.a); }\n";
         let mut s = ShaderData::compile("fx.wgsl", code).unwrap();
-        assert!(s.source.contains("var f = vertex(v);") && s.source.contains("return fragment(f);"));
+        assert!(s.source.contains("var f = vertex(v);") && s.source.contains("return fragment(spark_facing(f, front));"));
         assert_eq!(s.params.len(), 3);
         assert_eq!(s.find_param("tint").unwrap().offset, 16);
         assert_eq!(s.values.len(), 32);

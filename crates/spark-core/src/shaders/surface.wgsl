@@ -709,10 +709,19 @@ fn spark_vs(v: VertexInput, @builtin(instance_index) spark_ii: u32) -> Fragment 
     return f;
 }
 
+// The back face of a double-sided surface (leaves, flags, cloth) is lit from its own side: its normal is flipped.
+fn spark_facing(f: Fragment, front: bool) -> Fragment {
+    var g = f;
+    if (!front) {
+        g.normal = -g.normal;
+    }
+    return g;
+}
+
 @fragment
-fn spark_fs(f: Fragment) -> @location(0) vec4<f32> {
+fn spark_fs(f: Fragment, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     object = spark_objects[f.spark_instance];
-    return SPARK_FRAGMENT(f);
+    return SPARK_FRAGMENT(spark_facing(f, front));
 }
 
 // Depth of the surface as if the vertex shader had not moved it on screen (PS1 snapping, wobble):
@@ -751,10 +760,10 @@ struct SparkStableOut {
 };
 
 @fragment
-fn spark_fs_stable(f: Fragment) -> SparkStableOut {
+fn spark_fs_stable(f: Fragment, @builtin(front_facing) front: bool) -> SparkStableOut {
     object = spark_objects[f.spark_instance];
     var o: SparkStableOut;
     o.depth = spark_plane_depth(f);
-    o.color = SPARK_FRAGMENT(f);
+    o.color = SPARK_FRAGMENT(spark_facing(f, front));
     return o;
 }
