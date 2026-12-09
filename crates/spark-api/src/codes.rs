@@ -200,6 +200,11 @@ define_codes! {
         "A string in a script, scene, prefab or manifest names an asset file that does not exist.",
         "Point it at the real file or use the suggested path; `spark assets --update` refreshes the registry after a rename.";
 
+    Manifest => "SPK-1104", Check,
+        "game.toml is invalid",
+        "`game.toml` is not valid TOML, or a key has the wrong type or is unknown; nothing else is checked until it loads.",
+        "Fix the reported line (the message lists the allowed keys for an unknown one); `spark new` shows a valid game.toml.";
+
     SceneLoad => "SPK-1200", SceneLoad,
         "Scene or prefab cannot load",
         "A `.scene` or `.prefab` fails to parse, instantiate or resolve a nested prefab, model or script, even when the game does not use it.",

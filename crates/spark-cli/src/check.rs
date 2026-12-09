@@ -344,8 +344,10 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     };
     let main = dir.join(main.file_name().unwrap_or_default());
     let mut asset_memory_limit = None;
-    match Manifest::load(&dir) {
-        Err(e) => report.errors.push(problem("game.toml", None, &e)),
+    let manifest = Manifest::load(&dir);
+    let manifest_loaded = manifest.is_ok();
+    match manifest {
+        Err(e) => report.errors.push(manifest_problem(&e)),
         Ok(m) => {
             asset_memory_limit = m.asset_memory_limit_kib.map(|kib| kib * 1024);
             // Agents read the report, not the runner's stderr: surface API-compatibility hints here.
@@ -390,7 +392,10 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     check_assets(&dir, &mut report);
     check_references(&dir, &mut report);
     check_scenes(&dir, &mut report);
-    check_packages(&package_access, &mut report);
+    // A game.toml that does not load has already been reported: the packages it declares cannot be read either.
+    if manifest_loaded {
+        check_packages(&package_access, &mut report);
+    }
     if !report.ok() {
         // Running would only repeat the static errors.
         return report;
@@ -697,6 +702,14 @@ pub fn parse_lsp_output(text: &str) -> Vec<Problem> {
         out.push(Problem { file, line: Some(number), code: "SPK-1101", message: message.to_string(), node: None });
     }
     out
+}
+
+/// A `game.toml` that does not load: SPK-1104 at the line the parser names, without the absolute path in front.
+fn manifest_problem(message: &str) -> Problem {
+    let message = message.trim();
+    let message = message.split_once("game.toml: ").map_or(message, |(_, rest)| rest);
+    let line = message.strip_prefix("line ").and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+    Problem { file: "game.toml".into(), line, code: "SPK-1104", message: message.into(), node: None }
 }
 
 fn problem(file: &str, line: Option<u32>, message: &str) -> Problem {
@@ -1058,6 +1071,17 @@ mod tests {
     }
 
     /// A package that is declared but missing, or edited after it was locked, is SPK-1300; `spark install` fixes both.
+    #[test]
+    fn a_broken_game_toml_is_one_coded_error_at_its_line() {
+        let dir = game(&[("main.luau", "function start() end\n"), ("game.toml", "title = \"x\"\nspark = \"1.0\"\nwidth = = 3\n")]);
+        let r = check(&dir, 3);
+        let manifest: Vec<_> = r.errors.iter().filter(|e| e.file == "game.toml").collect();
+        assert_eq!(manifest.len(), 1, "one defect, one error: {:?}", r.errors);
+        assert_eq!((manifest[0].code, manifest[0].line), ("SPK-1104", Some(3)), "{:?}", manifest[0]);
+        assert!(manifest[0].message.starts_with("line 3"), "no absolute path in front: {}", manifest[0].message);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn packages_are_checked_against_the_lock() {
         let dir = game(&[

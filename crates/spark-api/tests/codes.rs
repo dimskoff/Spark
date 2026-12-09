@@ -195,6 +195,7 @@ const EXPECTED: &[&str] = &[
     "SPK-1101",
     "SPK-1102",
     "SPK-1103",
+    "SPK-1104",
     "SPK-1200",
     "SPK-1300",
     "SPK-1400",
