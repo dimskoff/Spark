@@ -123,6 +123,9 @@ pub struct ScriptGame {
     last_check: Instant,
     error: Option<String>,
     strict: bool,
+    /// An object script's failure also exits in strict mode (default). Off for diagnostic runs: one broken object is
+    /// isolated and the run still produces its scene dump, screenshot or numbers, listing the failure.
+    strict_objects: bool,
     hot_reload: bool,
     /// `net.host` / `net.join` work (off in the editor's frozen preview, see [`ScriptGame::network`]).
     network: bool,
@@ -192,6 +195,7 @@ impl ScriptGame {
             last_check: Instant::now(),
             error: None,
             strict: false,
+            strict_objects: true,
             hot_reload: true,
             network: true,
             lab: None,
@@ -283,6 +287,13 @@ impl ScriptGame {
     /// Exit the process with code 1 on the first script error (for headless / CI / AI runs).
     pub fn strict(mut self, on: bool) -> Self {
         self.strict = on;
+        self
+    }
+
+    /// Whether, in strict mode, an object script's error exits too (default true). A diagnostic run turns it off: the
+    /// main script's error still ends the run, but a broken object is isolated and reported.
+    pub fn strict_objects(mut self, on: bool) -> Self {
+        self.strict_objects = on;
         self
     }
 
@@ -444,7 +455,11 @@ impl ScriptGame {
             Ok(mlua::VmState::Continue)
         });
         lua.set_app_data(Shared(self.shared.clone()));
-        self.objects = Rc::new(RefCell::new(object_scripts::ObjectScripts::new(self.deadline.clone(), self.timeout, self.strict)));
+        self.objects = Rc::new(RefCell::new(object_scripts::ObjectScripts::new(
+            self.deadline.clone(),
+            self.timeout,
+            self.strict && self.strict_objects,
+        )));
         lua.set_app_data(self.objects.clone());
         lua.set_app_data::<SharedRuntime>(Rc::default());
         lua.set_app_data(save::SavePath(self.save_path.clone()));

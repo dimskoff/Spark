@@ -320,9 +320,13 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
     // Crash reports (`spark-crash.log`) and packed games' `error.log` go to <user data>/SparkGames/<game>/logs.
     engine::paths::set_game_name(&game_name);
     let seed = app.args().effective_seed();
+    // Headless runs exit on the main script's first error. A diagnostic run (scene dump, screenshot, bench) keeps going
+    // past a broken object script, so it still reports the scene and lists the failure.
+    let diagnostic = headless && app.args().diagnostic_output();
     app.run(
         ScriptGame::new(path)
             .strict(headless)
+            .strict_objects(!diagnostic)
             .hot_reload(!headless && !packed)
             .save_path(save)
             .application_services(!headless, manifest.http_hosts)

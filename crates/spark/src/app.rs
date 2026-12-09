@@ -111,6 +111,12 @@ impl RunArgs {
         self.seed.or(self.headless.then_some(0))
     }
 
+    /// Whether this run asks for diagnostic output (a scene dump, a screenshot or bench numbers): a broken object script
+    /// must not cut that output short, so it is isolated instead of ending the run (the main script still ends it).
+    pub fn diagnostic_output(&self) -> bool {
+        self.dump_scene_json.is_some() || self.screenshot.is_some() || self.bench
+    }
+
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Self, String> {
         let mut out = Self::default();
         let mut it = args.into_iter();

@@ -36,6 +36,31 @@ pub fn render(dump: &Value, object: &Value) -> Option<Issue> {
     // A light or an empty node has nothing to draw: that is the `visible` field's business, not render's.
     field(object, "mesh")?;
     let entry = sim(dump, object);
+    // Hidden and collapsed objects draw nothing, whatever the camera and culling say. Both are the cause before
+    // alpha, bounds or the frustum: without them the agent fixes the wrong field.
+    if object.get("visible").and_then(Value::as_bool) == Some(false) {
+        return Some(Issue::new(
+            "SPK-VIS-HIDDEN",
+            Severity::Error,
+            "visible",
+            json!(false),
+            "the object is hidden (visible = false), so nothing of it is drawn",
+            "spark inspect . --json",
+        ));
+    }
+    let collapsed = field(object, "scale")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 3 && a.iter().any(|s| s.as_f64().is_some_and(|s| s.abs() < 1e-6)));
+    if let Some(scale) = collapsed {
+        return Some(Issue::new(
+            "SPK-TRS-ZERO-SCALE",
+            Severity::Error,
+            "scale",
+            json!(scale),
+            "a scale component is 0, so the object collapses to a point and nothing draws",
+            "spark inspect . --json",
+        ));
+    }
     // A fully transparent material draws nothing, even when the object is in view and every other field is right.
     if let Some(alpha) = entry.and_then(|s| number(s, "material_alpha"))
         && alpha.abs() < 1e-6
@@ -61,10 +86,19 @@ pub fn render(dump: &Value, object: &Value) -> Option<Issue> {
             "spark inspect . --json",
         ));
     }
-    // Visible, drawable and not in view. A hidden ancestor is `spark diagnose`'s SPK-VIS-PARENT-HIDDEN and a hidden
-    // object is the `visible` field's verdict, so render stays silent for both.
+    // Visible, drawable and not in view. A hidden ancestor is SPK-VIS-PARENT-HIDDEN; a hidden object was reported above.
     let visible = object.get("visible").and_then(Value::as_bool) != Some(false);
     let shown_by_parents = ancestry(dump, object).into_iter().skip(1).all(|a| a.get("visible").and_then(Value::as_bool) != Some(false));
+    if visible && !shown_by_parents {
+        return Some(Issue::new(
+            "SPK-VIS-PARENT-HIDDEN",
+            Severity::Error,
+            "visible",
+            json!(false),
+            "the object is visible, but one of its parents is hidden, so nothing of it is drawn",
+            "spark inspect . --json",
+        ));
+    }
     if visible && shown_by_parents && object.get("in_view").and_then(Value::as_bool) == Some(false) {
         let occluded = number(dump, "render.occluded").unwrap_or(0.0);
         let problem = if occluded > 0.0 {

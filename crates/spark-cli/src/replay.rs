@@ -219,9 +219,9 @@ pub fn parse_input_script(src: &str) -> Result<Vec<InputEvent>, String> {
         let frame: u64 = parts.next().and_then(|f| f.parse().ok()).ok_or_else(|| err("expected a frame number first"))?;
         let kind = parts.next().ok_or_else(|| err("missing event"))?;
         let rest: Vec<&str> = parts.collect();
-        let down = |s: Option<&&str>| match s.copied() {
-            Some("down") | Some("press") => Ok(true),
-            Some("up") | Some("release") => Ok(false),
+        let down = |s: Option<&&str>| match s.map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("down" | "press") => Ok(true),
+            Some("up" | "release") => Ok(false),
             _ => Err(err("expected down / up")),
         };
         let event = match kind {
@@ -1248,6 +1248,17 @@ mod tests {
         assert_eq!(again, events, "the file carries the events, byte for byte");
         assert!(parse_input_script("x key down space").is_err(), "a bad frame is an error");
         assert!(parse_input_script("1 key down").is_err(), "a missing key name is an error");
+    }
+
+    /// The help says `DOWN|UP`: the parser accepts either case (and `PRESS|RELEASE`), so the two agree.
+    #[test]
+    fn input_actions_are_case_insensitive() {
+        let events = parse_input_script("5 key DOWN right\n6 key Up right\n7 button PRESS left\n8 button release left\n")
+            .expect("uppercase and press/release parse");
+        assert_eq!(events[0].event, Event::Key { name: "right".into(), down: true });
+        assert_eq!(events[1].event, Event::Key { name: "right".into(), down: false });
+        assert_eq!(events[2].event, Event::Button { name: "left".into(), down: true });
+        assert_eq!(events[3].event, Event::Button { name: "left".into(), down: false });
     }
 
     fn sample() -> Replay {

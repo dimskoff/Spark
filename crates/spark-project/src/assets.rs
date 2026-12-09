@@ -439,6 +439,10 @@ fn literal_context(prefix: &str, suffix: &str, luau: bool) -> LiteralContext {
 }
 
 /// String literals with their 1-based line (`"..."` and `'...'`; no multi-line strings, escapes skipped).
+///
+/// In Luau, a run of literal operands joined by `..` is one string: `"assets/" .. "hero.png"` names
+/// `assets/hero.png`, not two pieces. A chain with any non-literal operand (`"assets/" .. name`) cannot be folded,
+/// so its literal pieces are skipped rather than reported as broken assets on their own.
 fn literals(text: &str, comment: &str) -> Vec<(u32, String, LiteralContext)> {
     // A file the game writes (`scene.save("saved/a.scene")`) does not exist yet: not a reference.
     let writes = |line: &str| line.contains(".save(") || line.contains("write(") || line.contains("snapshot(");
@@ -448,6 +452,8 @@ fn literals(text: &str, comment: &str) -> Vec<(u32, String, LiteralContext)> {
             continue;
         }
         let c: Vec<char> = line.chars().collect();
+        // (opening quote, after the closing quote, value): where each literal is, to fold `a .. b`.
+        let mut found: Vec<(usize, usize, String)> = Vec::new();
         let mut i = 0;
         while i < c.len() {
             if !comment.is_empty() && c[i] == comment.chars().next().unwrap_or('\0') && (comment.len() == 1 || c.get(i + 1) == Some(&'-')) {
@@ -465,17 +471,57 @@ fn literals(text: &str, comment: &str) -> Vec<(u32, String, LiteralContext)> {
                     j += 1;
                 }
                 if j < c.len() {
-                    let context = if s.contains(char::is_whitespace) {
-                        literal_context(&c[..i].iter().collect::<String>(), &c[j + 1..].iter().collect::<String>(), comment == "--")
-                    } else {
-                        LiteralContext::Unknown
-                    };
-                    out.push((n as u32 + 1, s, context));
+                    found.push((i, j + 1, s));
                 }
                 i = j + 1;
             } else {
                 i += 1;
             }
+        }
+        // Only Luau concatenates strings with `..`; a scene has no such operator.
+        if comment != "--" {
+            for (start, end, s) in found {
+                let context = if s.contains(char::is_whitespace) {
+                    literal_context(&c[..start].iter().collect::<String>(), &c[end..].iter().collect::<String>(), false)
+                } else {
+                    LiteralContext::Unknown
+                };
+                out.push((n as u32 + 1, s, context));
+            }
+            continue;
+        }
+        let mut k = 0;
+        while k < found.len() {
+            let mut last = k;
+            let mut joined = found[k].2.clone();
+            while last + 1 < found.len() {
+                let between: String = c[found[last].1..found[last + 1].0].iter().collect();
+                if between.trim() != ".." {
+                    break;
+                }
+                joined.push_str(&found[last + 1].2);
+                last += 1;
+            }
+            let left: String = c[..found[k].0].iter().collect();
+            let right: String = c[found[last].1..].iter().collect();
+            // Parentheses around an operand belong to the chain: `'a/' .. ('b/' .. 'c.png')` is one expression. Only a
+            // `..` outside them means a non-literal operand, which cannot be folded.
+            let mut before = left.trim_end().to_string();
+            while before.ends_with('(') {
+                before.pop();
+                before = before.trim_end().to_string();
+            }
+            let mut after = right.trim_start().to_string();
+            while after.starts_with(')') {
+                after = after[1..].trim_start().to_string();
+            }
+            let dynamic = before.ends_with("..") || after.starts_with("..");
+            k = last + 1;
+            if dynamic {
+                continue;
+            }
+            let context = if joined.contains(char::is_whitespace) { literal_context(&left, &right, true) } else { LiteralContext::Unknown };
+            out.push((n as u32 + 1, joined, context));
         }
     }
     out
@@ -1185,6 +1231,28 @@ mod tests {
         assert!(!refs.iter().any(|r| r.text == "loaded from scenes/arena.scene"));
         for path in ["Missing Assets/my image.png", "Missing Image.png"] {
             assert!(refs.iter().any(|r| r.text == path && r.resolved.is_none()), "{path}: {refs:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A path split by `..` is one asset, and a path that also concatenates a variable is not a path at all.
+    #[test]
+    fn a_concatenated_asset_path_is_folded_and_a_dynamic_one_is_skipped() {
+        let dir = game(&[
+            ("assets/textures/tex.png", b"tex"),
+            (
+                "main.luau",
+                b"function start()\n    local folded = Material.texture('assets/textures/' .. 'tex.png')\n    local dynamic = 'assets/textures/' .. name .. '.png'\n    local nested = Material.texture('assets/' .. ('textures/' .. 'tex.png'))\nend\n",
+            ),
+        ]);
+        let refs = references(&dir, &scan(&dir).unwrap()).unwrap();
+        assert!(
+            refs.iter().any(|r| r.text == "assets/textures/tex.png" && r.resolved.as_deref() == Some("assets/textures/tex.png")),
+            "the folded path resolves: {refs:?}"
+        );
+        assert!(!refs.iter().any(|r| r.line == 4), "a parenthesized piece of a chain is not a path on its own: {refs:?}");
+        for piece in ["assets/textures/", "tex.png", ".png", "assets/", "textures/", "textures/tex.png"] {
+            assert!(!refs.iter().any(|r| r.text == piece), "a piece of a dynamic path is not a reference ({piece}): {refs:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -90,6 +90,11 @@ read the entries below for your old version and the new one, fix the code, then 
 - Every `spark mcp` tool error now carries a registered `SPK-` code next to its message, in the text JSON and in
   `structuredContent`: `SPK-1700` bad arguments, `SPK-1701` a missing game folder or scene file, `SPK-1702` a runtime
   failure (the child could not start or printed nothing, a timeout, or a command the attached game rejected).
+- `spark inspect`, `diagnose`, `screenshot` and `bench` report a failed start as the structured `SPK-` error `spark
+  check` gives (`SPK-1100` with file and line, or `SPK-1403` for a missing `main.luau`), never as a raw log or the CLI
+  help. An object script that fails no longer aborts these runs: `inspect` keeps the scene and lists the failure in
+  `errors` (`code`, `message`, `object`, `node`), and `diagnose` names it. `--input` accepts `DOWN|UP` and `PRESS|RELEASE`
+  in any case, `spark api show Mesh.cubee` suggests `Mesh.cube`, and `spark api search` exits 1 when nothing matches.
 
 ### Networking
 
