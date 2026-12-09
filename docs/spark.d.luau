@@ -1804,6 +1804,52 @@ export type NavMode = "grid" | "mesh"
 export type NavArea = { name: string, min: vector, max: vector, cost: number? }
 export type NavLink = { from: vector, to: vector, bidirectional: boolean?, cost: number? }
 
+-- One node of a behavior tree. A node is a table whose first entry names it:
+-- `{ "selector", child1, child2, ... }`, `{ "sequence", ... }`, `{ "parallel", ... }`; a decorator has one child:
+-- `{ "inverter", child }`, `{ "succeeder", child }`, `{ "repeat", n, child }`, `{ "cooldown", seconds, child }`,
+-- `{ "wait", seconds, child? }`; a leaf is `{ "condition", fn }` or `{ "action", fn }` (a bare function is an action).
+-- Actions return "running", "success" or "failure"; conditions return true/false (or the same strings).
+export type BehaviorNode = any
+
+export type PerceptionSight = {
+    -- how far the agent sees (m)
+    -- Default 20.
+    range: number?,
+    -- horizontal field of view, degrees (360 = all around)
+    -- Default 90.
+    fov_deg: number?,
+    -- physics layers a line of sight is tested against, as in raycast (nil = all layers)
+    layers: (string | { string })?,
+    -- seconds a last-known position stays in memory after the target disappears
+    -- Default 6.
+    memory: number?,
+    -- objects `visible()` checks; without a list it uses every object tagged `tag`
+    targets: { Object }?,
+    -- tag `visible()` looks for when `targets` is absent
+    -- Default "perceivable".
+    tag: string?,
+}
+
+export type PerceptionHearing = {
+    -- how far a noise of loudness 1 carries (m); louder noises carry proportionally farther
+    -- Default 10.
+    range: number?,
+    -- seconds a heard position stays in `heard()`
+    -- Default 6.
+    memory: number?,
+}
+
+export type PerceptionSpec = { sight: PerceptionSight?, hearing: PerceptionHearing? }
+
+export type SeparationSpec = {
+    -- groups push each other apart inside this distance (m)
+    -- Default 1.2.
+    radius: number?,
+    -- how hard the push is (0 = none)
+    -- Default 1.
+    strength: number?,
+}
+
 export type DecalSpec = {
     -- the point on the surface (required)
     position: vector,
@@ -1861,6 +1907,50 @@ declare nav: {
     arrived: (object: Object) -> boolean,
     walking: (object: Object) -> boolean,
 }
+
+-- Behavior trees, perception and steering for game agents.
+declare ai: {
+    -- Builds a tree from a BehaviorNode; invalid nodes are errors. Tick it every frame with the agent it controls.
+    tree: (root: BehaviorNode) -> BehaviorTree,
+    -- Senses for one object. `sight` tests range, cone and a raycast; `hearing` receives `ai.noise`.
+    perceive: (object: Object, spec: PerceptionSpec) -> Perception,
+    -- Makes a noise heard by every perceiver in range; loudness scales that range. Returns how many heard it.
+    noise: (position: vector, loudness: number?) -> number,
+    -- Follows a nav route with arrival slowing; false when there is no route.
+    move_to: (object: Object, point: vector | Object, speed: number?) -> boolean,
+    -- Runs from a point (or object) to a walkable place away from it; false when there is no route.
+    flee: (object: Object, from: vector | Object, speed: number?, distance: number?) -> boolean,
+    -- Walks a cycle of points (or objects), advancing on arrival. Returns the current goal; pass the same list each call.
+    patrol: (object: Object, points: { vector | Object }, speed: number?) -> vector?,
+    -- Pushes close objects apart: kinematic bodies use move, dynamic bodies get an impulse, plain objects shift position.
+    separate: (objects: { Object }, opts: SeparationSpec?) -> (),
+}
+
+-- A behavior tree with its own per-agent state and blackboard. Actions get `(agent, blackboard, dt)`.
+declare extern type BehaviorTree with
+    -- One step for `agent`; the tree keeps its running nodes, wait timers and blackboard per agent.
+    function tick(self, agent: Object, dt: number?): ("success" | "failure" | "running")
+    -- The agent's blackboard table, created on first use; the actions share it.
+    function blackboard(self, agent: Object): { [string]: any }
+    -- Drops the agent's tree state and blackboard (or every agent's when omitted).
+    function reset(self, agent: Object?): ()
+end
+
+-- Perception for one object: what it sees now and what it remembers.
+declare extern type Perception with
+    sight: PerceptionSight?
+    hearing: PerceptionHearing?
+    -- Range, cone and an unobstructed raycast to the target; a sighting refreshes its last-known position.
+    function sees(self, target: Object): boolean
+    -- The targets seen now (from `sight.targets` or the `sight.tag` search).
+    function visible(self): { Object }
+    -- Where the target was last seen, or nil once `sight.memory` seconds have passed.
+    function last_known(self, target: Object): vector?
+    -- Noise positions heard recently, with their loudness.
+    function heard(self): { { position: vector, loudness: number } }
+    -- Forgets one target, or every sighting and noise when called without one.
+    function forget(self, target: Object?): ()
+end
 
 -- Texts of the game in several languages.
 declare locale: {

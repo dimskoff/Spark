@@ -1348,6 +1348,69 @@ surface traversal. Re-bake if the static level changes. The previous mesh remain
 - `nav.polygons(first?, count?)` gives polygon vertices and area labels for debug overlays; `nav.route(obj)`
   gives the corners still ahead. See the enemies recipe for agents that follow a moving target.
 
+## AI (behavior trees, perception, steering)
+
+Enemies and any other agents: a behavior tree picks what to do, perception says what the agent knows, and steering
+moves it on the navigation surface. Everything is deterministic: trees advance by the `dt` you pass, and perception
+uses `time.elapsed`, never the wall clock.
+
+```lua
+local guard = spawn(Mesh.cube(), "#c84a4a", { position = vec3(-5, 0.9, 0), body = { type = "kinematic", shape = "capsule", radius = 0.3, height = 1.8 } })
+local player = spawn(Mesh.cube(0.5), "blue", { position = vec3(-5, 0.5, 6) })
+local eyes = ai.perceive(guard, { sight = { range = 15, fov_deg = 120, targets = { player }, memory = 2 } })
+local PATROL = { vec3(-5, 0, -3), vec3(-5, 0, 3) }
+local brain = ai.tree({ "selector",
+    { "sequence",
+        { "condition", function(agent) return eyes:sees(player) end },
+        { "action", function(agent) ai.move_to(agent, player, 4) return "running" end },
+    },
+    { "sequence",
+        { "condition", function(agent, board) return eyes:last_known(player) ~= nil end },
+        { "action", function(agent, board)
+              local at = eyes:last_known(player)
+              if at == nil or not ai.move_to(agent, at, 3) then return "failure" end
+              return "running"
+          end },
+    },
+    { "action", function(agent) ai.patrol(agent, PATROL, 2) return "running" end },
+})
+function update(dt) brain:tick(guard, dt) end
+```
+
+Behavior trees (`ai.tree(node) -> BehaviorTree`):
+
+- A node is a table whose first entry names its type. Composites: `{ "selector", ... }` tries children until one runs
+  or succeeds, `{ "sequence", ... }` runs them in order until one fails, `{ "parallel", ... }` ticks every child and
+  succeeds when all have. Decorators take one child: `{ "inverter", child }`, `{ "succeeder", child }` (never fails),
+  `{ "repeat", n, child }` (n passes, one per tick; 0 = forever), `{ "cooldown", seconds, child }` (returns failure
+  while cooling down; the cooldown starts when the child finishes), `{ "wait", seconds, child? }` (running until the
+  time passes, then ticks the child; without one it succeeds).
+- Leaves: `{ "condition", fn }` returns true/false, `{ "action", fn }` returns `"running"`, `"success"` or
+  `"failure"`. A bare function is an action. Actions receive `(agent, board, dt)`.
+- `tree:tick(agent, dt)` returns the root status and keeps the running branch, wait/cooldown timers and a blackboard
+  per agent; `tree:blackboard(agent)` returns that table, `tree:reset(agent?)` drops the state. Pass the agent the tree
+  controls; a tree can be shared by a whole group.
+
+Perception (`ai.perceive(obj, { sight = ..., hearing = ... })`):
+
+- `sight = { range = 20, fov_deg = 90, layers = "level", memory = 6, targets = { obj }, tag = "perceivable" }`.
+  `per:sees(target)` checks distance, the cone around `obj:forward()` and a `raycast` line of sight (the first hit
+  must be the target). A sighting stores its position; `per:last_known(target)` returns it until `memory` seconds
+  pass, then nil. `per:visible()` lists what is seen now: `targets`, or every object with `tag`.
+- `hearing = { range = 10, memory = 6 }`: `ai.noise(position, loudness = 1)` reaches perceivers within
+  `range * loudness` and returns how many heard it; `per:heard()` lists those positions (with loudness) until they
+  decay. `per:forget(target?)` clears memory.
+
+Steering (on top of `nav`):
+
+- `ai.move_to(obj, point_or_object, speed = 3)` follows a nav route and slows down over the last 2 m; it re-plans when
+  the goal moves or the route ends. Returns false when there is no route (the object stays put).
+- `ai.flee(obj, from, speed = 3, distance = 8)` picks the nearest walkable point away from `from` and moves there.
+- `ai.patrol(obj, points, speed = 3)` walks a cycle of vectors or objects, advancing when it arrives; returns the
+  current goal (or nil when no point is reachable). Pass the same list every frame.
+- `ai.separate(objects, { radius = 1.2, strength = 1 })` keeps a group apart: kinematic bodies use `obj:move`, dynamic
+  bodies get an impulse, plain objects shift `position`. `nav` also separates its own walkers.
+
 ## Sound
 
 kira. Paths are relative to the game folder. wav, ogg, mp3, flac.

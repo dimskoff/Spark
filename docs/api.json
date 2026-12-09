@@ -2384,6 +2384,99 @@
       ]
     },
     {
+      "name": "BehaviorNode",
+      "def": "any",
+      "doc": "One node of a behavior tree. A node is a table whose first entry names it:\n`{ \"selector\", child1, child2, ... }`, `{ \"sequence\", ... }`, `{ \"parallel\", ... }`; a decorator has one child:\n`{ \"inverter\", child }`, `{ \"succeeder\", child }`, `{ \"repeat\", n, child }`, `{ \"cooldown\", seconds, child }`,\n`{ \"wait\", seconds, child? }`; a leaf is `{ \"condition\", fn }` or `{ \"action\", fn }` (a bare function is an action).\nActions return \"running\", \"success\" or \"failure\"; conditions return true/false (or the same strings)."
+    },
+    {
+      "name": "PerceptionSight",
+      "def": "{ range: number?, fov_deg: number?, layers: (string | { string })?, memory: number?, targets: { Object }?, tag: string?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "range",
+          "ty": "number?",
+          "doc": "how far the agent sees (m)\nDefault 20."
+        },
+        {
+          "name": "fov_deg",
+          "ty": "number?",
+          "doc": "horizontal field of view, degrees (360 = all around)\nDefault 90."
+        },
+        {
+          "name": "layers",
+          "ty": "(string | { string })?",
+          "doc": "physics layers a line of sight is tested against, as in raycast (nil = all layers)"
+        },
+        {
+          "name": "memory",
+          "ty": "number?",
+          "doc": "seconds a last-known position stays in memory after the target disappears\nDefault 6."
+        },
+        {
+          "name": "targets",
+          "ty": "{ Object }?",
+          "doc": "objects `visible()` checks; without a list it uses every object tagged `tag`"
+        },
+        {
+          "name": "tag",
+          "ty": "string?",
+          "doc": "tag `visible()` looks for when `targets` is absent\nDefault \"perceivable\"."
+        }
+      ]
+    },
+    {
+      "name": "PerceptionHearing",
+      "def": "{ range: number?, memory: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "range",
+          "ty": "number?",
+          "doc": "how far a noise of loudness 1 carries (m); louder noises carry proportionally farther\nDefault 10."
+        },
+        {
+          "name": "memory",
+          "ty": "number?",
+          "doc": "seconds a heard position stays in `heard()`\nDefault 6."
+        }
+      ]
+    },
+    {
+      "name": "PerceptionSpec",
+      "def": "{ sight: PerceptionSight?, hearing: PerceptionHearing? }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "sight",
+          "ty": "PerceptionSight?",
+          "doc": ""
+        },
+        {
+          "name": "hearing",
+          "ty": "PerceptionHearing?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "SeparationSpec",
+      "def": "{ radius: number?, strength: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": "groups push each other apart inside this distance (m)\nDefault 1.2."
+        },
+        {
+          "name": "strength",
+          "ty": "number?",
+          "doc": "how hard the push is (0 = none)\nDefault 1."
+        }
+      ]
+    },
+    {
       "name": "DecalSpec",
       "def": "{ position: vector, texture: (Texture | string)?, normal: vector?, size: (vector | number)?, rotation: number?, color: ColorLike?, }",
       "doc": "",
@@ -5406,6 +5499,128 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "BehaviorTree",
+      "fields": [],
+      "methods": [
+        {
+          "name": "tick",
+          "generics": "",
+          "params": [
+            {
+              "name": "agent",
+              "ty": "Object",
+              "optional": false
+            },
+            {
+              "name": "dt",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "(\"success\" | \"failure\" | \"running\")",
+          "doc": "One step for `agent`; the tree keeps its running nodes, wait timers and blackboard per agent."
+        },
+        {
+          "name": "blackboard",
+          "generics": "",
+          "params": [
+            {
+              "name": "agent",
+              "ty": "Object",
+              "optional": false
+            }
+          ],
+          "ret": "{ [string]: any }",
+          "doc": "The agent's blackboard table, created on first use; the actions share it."
+        },
+        {
+          "name": "reset",
+          "generics": "",
+          "params": [
+            {
+              "name": "agent",
+              "ty": "Object?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Drops the agent's tree state and blackboard (or every agent's when omitted)."
+        }
+      ],
+      "doc": "A behavior tree with its own per-agent state and blackboard. Actions get `(agent, blackboard, dt)`."
+    },
+    {
+      "name": "Perception",
+      "fields": [
+        {
+          "name": "sight",
+          "ty": "PerceptionSight?",
+          "doc": ""
+        },
+        {
+          "name": "hearing",
+          "ty": "PerceptionHearing?",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "sees",
+          "generics": "",
+          "params": [
+            {
+              "name": "target",
+              "ty": "Object",
+              "optional": false
+            }
+          ],
+          "ret": "boolean",
+          "doc": "Range, cone and an unobstructed raycast to the target; a sighting refreshes its last-known position."
+        },
+        {
+          "name": "visible",
+          "generics": "",
+          "params": [],
+          "ret": "{ Object }",
+          "doc": "The targets seen now (from `sight.targets` or the `sight.tag` search)."
+        },
+        {
+          "name": "last_known",
+          "generics": "",
+          "params": [
+            {
+              "name": "target",
+              "ty": "Object",
+              "optional": false
+            }
+          ],
+          "ret": "vector?",
+          "doc": "Where the target was last seen, or nil once `sight.memory` seconds have passed."
+        },
+        {
+          "name": "heard",
+          "generics": "",
+          "params": [],
+          "ret": "{ { position: vector, loudness: number } }",
+          "doc": "Noise positions heard recently, with their loudness."
+        },
+        {
+          "name": "forget",
+          "generics": "",
+          "params": [
+            {
+              "name": "target",
+              "ty": "Object?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Forgets one target, or every sighting and noise when called without one."
+        }
+      ],
+      "doc": "Perception for one object: what it sees now and what it remembers."
     }
   ],
   "namespaces": [
@@ -10308,6 +10523,167 @@
         }
       ],
       "doc": "Walkable places of the level (made from its physics bodies), paths and walking objects."
+    },
+    {
+      "name": "ai",
+      "members": [
+        {
+          "Function": {
+            "name": "tree",
+            "generics": "",
+            "params": [
+              {
+                "name": "root",
+                "ty": "BehaviorNode",
+                "optional": false
+              }
+            ],
+            "ret": "BehaviorTree",
+            "doc": "Builds a tree from a BehaviorNode; invalid nodes are errors. Tick it every frame with the agent it controls."
+          }
+        },
+        {
+          "Function": {
+            "name": "perceive",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "PerceptionSpec",
+                "optional": false
+              }
+            ],
+            "ret": "Perception",
+            "doc": "Senses for one object. `sight` tests range, cone and a raycast; `hearing` receives `ai.noise`."
+          }
+        },
+        {
+          "Function": {
+            "name": "noise",
+            "generics": "",
+            "params": [
+              {
+                "name": "position",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "loudness",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": "Makes a noise heard by every perceiver in range; loudness scales that range. Returns how many heard it."
+          }
+        },
+        {
+          "Function": {
+            "name": "move_to",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "point",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "speed",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": "Follows a nav route with arrival slowing; false when there is no route."
+          }
+        },
+        {
+          "Function": {
+            "name": "flee",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "from",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "speed",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "distance",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": "Runs from a point (or object) to a walkable place away from it; false when there is no route."
+          }
+        },
+        {
+          "Function": {
+            "name": "patrol",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "points",
+                "ty": "{ vector | Object }",
+                "optional": false
+              },
+              {
+                "name": "speed",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "vector?",
+            "doc": "Walks a cycle of points (or objects), advancing on arrival. Returns the current goal; pass the same list each call."
+          }
+        },
+        {
+          "Function": {
+            "name": "separate",
+            "generics": "",
+            "params": [
+              {
+                "name": "objects",
+                "ty": "{ Object }",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "SeparationSpec?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Pushes close objects apart: kinematic bodies use move, dynamic bodies get an impulse, plain objects shift position."
+          }
+        }
+      ],
+      "doc": "Behavior trees, perception and steering for game agents."
     },
     {
       "name": "locale",

@@ -14,6 +14,7 @@
 //! The game reloads automatically when any of its files is saved.
 #![forbid(unsafe_code)]
 
+mod ai;
 mod api;
 mod application;
 mod audio;

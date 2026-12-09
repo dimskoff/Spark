@@ -22,6 +22,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [3D physics and navigation](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.
 - [Destruction](api/destruction.md) - Pre-fractured objects that break into physical debris when a hit is strong enough.
 - [Character controller](api/character.md) - Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.
+- [Game AI](api/ai.md) - Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
@@ -221,6 +222,12 @@ The independent XY solver: Y-down gravity, bodies, joints, queries and layers.
 Bake a navigation mesh, find paths and move agents with `nav.go`.
 
 [Read 3D physics and navigation](api/physics-3d.md#navigation-nav).
+
+## AI (behavior trees, perception, steering)
+
+Behavior trees with a per-agent blackboard, sight/hearing perception with memory, and nav steering helpers.
+
+[Read Game AI](api/ai.md#ai-behavior-trees-perception-steering).
 
 ## Sound
 

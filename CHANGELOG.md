@@ -109,6 +109,13 @@ read the entries below for your old version and the new one, fix the code, then 
   `obj:on("broken", fn(info))`). A collision stronger than `strength` breaks it too, `debris_life` seconds removes the
   chunks and `0` keeps them. See `examples/destruction-demo`.
 
+### Game AI
+
+- `ai` behavior trees (`ai.tree`, selector/sequence/parallel/inverter/succeeder/repeat/cooldown/wait, actions returning
+  `"running"` / `"success"` / `"failure"`, a blackboard per agent), perception (`ai.perceive` with a sight cone and
+  raycast line of sight, hearing through `ai.noise`, decaying last-known positions) and steering helpers on top of `nav`
+  (`ai.move_to`, `ai.flee`, `ai.patrol`, `ai.separate`). See the `ai` docs page and `examples/stealth-demo`.
+
 ### AI tooling
 
 - `spark map path/to/game [--frames N] [--json]` reads the scene as an agent plans against it: every object with its

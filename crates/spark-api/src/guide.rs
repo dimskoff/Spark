@@ -296,6 +296,25 @@ pub const PAGES: &[Page] = &[
         items: &["class:Character", "type:CharacterOptions"],
     },
     Page {
+        id: "ai",
+        title: "Game AI",
+        summary: "Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.",
+        sections: &[section(
+            "AI (behavior trees, perception, steering)",
+            "Behavior trees with a per-agent blackboard, sight/hearing perception with memory, and nav steering helpers.",
+        )],
+        items: &[
+            "table:ai",
+            "class:BehaviorTree",
+            "class:Perception",
+            "type:BehaviorNode",
+            "type:PerceptionSpec",
+            "type:PerceptionSight",
+            "type:PerceptionHearing",
+            "type:SeparationSpec",
+        ],
+    },
+    Page {
         id: "vehicles",
         title: "Vehicles",
         summary: "Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.",

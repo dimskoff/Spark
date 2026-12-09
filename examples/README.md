@@ -14,6 +14,7 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `07-timers-tweens` | `every`, tasks, tweens |
 | `08-scenes` | `.scene` level, `.prefab` instances, `scene.load` / `scene.save` |
 | `strategy-navmesh` | a group of units using navigation around a wall |
+| `stealth-demo` | a guard behavior tree: patrol, sight, chase, search the last known position |
 | `cutscene` | camera movement, an opening door and a timed event |
 | `vehicle-demo` | a raycast-wheel car with WASD driving over ramps |
 | `character-demo` | a character controller: stairs, a moving platform, pushing, crouching under a tunnel |

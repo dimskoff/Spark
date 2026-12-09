@@ -189,6 +189,19 @@ spark-api`. `spark api show <name>` prints one item.
 - `Character` (class) - A stateful character controller on a kinematic capsule: gravity, steps, slopes, moving platforms, jump timing
 - `CharacterOptions` (type)
 
+## Game AI
+
+[Game AI](api/ai.md) - Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
+
+- `ai` (table) - Behavior trees, perception and steering for game agents.
+- `BehaviorTree` (class) - A behavior tree with its own per-agent state and blackboard. Actions get `(agent, blackboard, dt)`.
+- `Perception` (class) - Perception for one object: what it sees now and what it remembers.
+- `BehaviorNode` (type) - One node of a behavior tree. A node is a table whose first entry names it:
+- `PerceptionSpec` (type)
+- `PerceptionSight` (type)
+- `PerceptionHearing` (type)
+- `SeparationSpec` (type)
+
 ## Vehicles
 
 [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.
