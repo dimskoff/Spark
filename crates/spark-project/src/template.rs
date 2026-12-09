@@ -185,6 +185,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("docs/api/animation.md", include_str!("../../../docs/api/animation.md")),
     ("docs/api/physics-3d.md", include_str!("../../../docs/api/physics-3d.md")),
     ("docs/api/physics-2d.md", include_str!("../../../docs/api/physics-2d.md")),
+    ("docs/api/vehicles.md", include_str!("../../../docs/api/vehicles.md")),
     ("docs/api/drawing.md", include_str!("../../../docs/api/drawing.md")),
     ("docs/api/ui.md", include_str!("../../../docs/api/ui.md")),
     ("docs/api/ui-layout.md", include_str!("../../../docs/api/ui-layout.md")),

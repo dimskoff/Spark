@@ -71,6 +71,9 @@ fn instance(class: &str) -> Option<&'static str> {
         "Listener" => "on(\"drift_check\", function() end)",
         "Object" => "spawn(Mesh.cube(), \"red\")",
         "Camera" => "camera",
+        "Vehicle" => {
+            "(function() local o = spawn(Mesh.cube()) o:add_body() return vehicle.attach(o, { wheels = { { position = vec3(0.8, 0, -1.4) } } }) end)()"
+        }
         _ => return None,
     })
 }

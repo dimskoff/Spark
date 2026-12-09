@@ -1372,6 +1372,112 @@
       ]
     },
     {
+      "name": "WheelSpec",
+      "def": "{ position: vector, radius: number?, suspension_rest: number?, stiffness: number?, damping: number?, steer: boolean?, drive: boolean?, brake: boolean?, }",
+      "doc": "One wheel of a raycast car: where it is mounted, how it is sprung and what it does.",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector",
+          "doc": "Mount point in the body's local space in metres. Required."
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": "Wheel radius in metres. Default 0.35."
+        },
+        {
+          "name": "suspension_rest",
+          "ty": "number?",
+          "doc": "Suspension length at rest in metres. Default 0.3."
+        },
+        {
+          "name": "stiffness",
+          "ty": "number?",
+          "doc": "Spring stiffness in N/m. Default 25000."
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": "Damper strength in N*s/m. Default 3000."
+        },
+        {
+          "name": "steer",
+          "ty": "boolean?",
+          "doc": "This wheel turns with `steer`. Default false."
+        },
+        {
+          "name": "drive",
+          "ty": "boolean?",
+          "doc": "This wheel gets engine force from `throttle`. Default false."
+        },
+        {
+          "name": "brake",
+          "ty": "boolean?",
+          "doc": "This wheel brakes with `brake` (and with `handbrake`). Default false."
+        }
+      ]
+    },
+    {
+      "name": "WheelState",
+      "def": "{ contact: boolean, compression: number, position: vector, spin: number, }",
+      "doc": "What one wheel found in the last fixed step (read through `Vehicle.wheels`).",
+      "fields": [
+        {
+          "name": "contact",
+          "ty": "boolean",
+          "doc": "The suspension ray hit something."
+        },
+        {
+          "name": "compression",
+          "ty": "number",
+          "doc": "Compression 0..1 (0 = fully extended, 1 = bottomed out)."
+        },
+        {
+          "name": "position",
+          "ty": "vector",
+          "doc": "World-space contact point in metres (the mount point while airborne)."
+        },
+        {
+          "name": "spin",
+          "ty": "number",
+          "doc": "Visual spin angle in radians, accumulated while the wheel rolls."
+        }
+      ]
+    },
+    {
+      "name": "VehicleSpec",
+      "def": "{ wheels: { WheelSpec }, engine_force: number?, brake_force: number?, max_steer: number?, grip: number?, }",
+      "doc": "Options of `vehicle.attach`. Omitted keys use the defaults below.",
+      "fields": [
+        {
+          "name": "wheels",
+          "ty": "{ WheelSpec }",
+          "doc": "The wheels, at least one; each needs a `position`. Their order is the order of `Vehicle.wheels`."
+        },
+        {
+          "name": "engine_force",
+          "ty": "number?",
+          "doc": "Engine force in N, split between the drive wheels. Default 8000."
+        },
+        {
+          "name": "brake_force",
+          "ty": "number?",
+          "doc": "Brake force in N, split between the braked wheels. Default 12000."
+        },
+        {
+          "name": "max_steer",
+          "ty": "number?",
+          "doc": "Largest steering angle in radians. Default 0.5236 (30 degrees)."
+        },
+        {
+          "name": "grip",
+          "ty": "number?",
+          "doc": "Lateral grip coefficient: the sideways force never exceeds grip * load. Default 1."
+        }
+      ]
+    },
+    {
       "name": "SceneLoadOptions",
       "def": "{ replace: boolean? }",
       "doc": "Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn(\"prefabs/door.prefab\", props)` makes\nan instance of a prefab: the second argument is the props table.",
@@ -4694,6 +4800,51 @@
       "doc": "A camera rig returned by `camera.rig`. It updates once per frame after `late_update`, then writes the scene camera."
     },
     {
+      "name": "Vehicle",
+      "fields": [
+        {
+          "name": "throttle",
+          "ty": "number",
+          "doc": "-1 reverse .. 1 forward; clamped on write."
+        },
+        {
+          "name": "steer",
+          "ty": "number",
+          "doc": "-1 left .. 1 right; clamped on write."
+        },
+        {
+          "name": "brake",
+          "ty": "number",
+          "doc": "0 no brake .. 1 full brake; clamped on write."
+        },
+        {
+          "name": "handbrake",
+          "ty": "boolean",
+          "doc": "Full brake on every wheel; throttle is ignored while true."
+        },
+        {
+          "name": "speed",
+          "ty": "number",
+          "doc": "Forward speed in m/s from the simulated body (negative when reversing). Read-only."
+        },
+        {
+          "name": "wheels",
+          "ty": "{ WheelState }",
+          "doc": "Per-wheel state of the last fixed step, in attach order. Read-only."
+        }
+      ],
+      "methods": [
+        {
+          "name": "detach",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Removes the vehicle from its object; a later read or write through this handle is a stale-handle error."
+        }
+      ],
+      "doc": "A vehicle returned by `vehicle.attach`. Set the input fields; the physics step applies the forces and fills the\nread-only state. Inputs are clamped on write; `detach` makes this handle raise a stale-handle error."
+    },
+    {
       "name": "Decal",
       "fields": [
         {
@@ -6079,6 +6230,32 @@
         }
       ],
       "doc": "Independent XY solver with +Y down by default. Returned vectors have Z = 0."
+    },
+    {
+      "name": "vehicle",
+      "members": [
+        {
+          "Function": {
+            "name": "attach",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "VehicleSpec",
+                "optional": false
+              }
+            ],
+            "ret": "Vehicle",
+            "doc": "Puts a vehicle on `obj` (a dynamic body) and returns its handle. Unknown keys are errors."
+          }
+        }
+      ],
+      "doc": "Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,\nengine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`."
     },
     {
       "name": "sound",

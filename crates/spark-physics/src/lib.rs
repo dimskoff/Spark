@@ -11,6 +11,7 @@
 mod collider_debug;
 mod compound;
 mod planar;
+mod vehicle;
 
 pub use collider_debug::ColliderDebug;
 pub use planar::RapierBackend2d;
@@ -28,7 +29,7 @@ use rapier3d::prelude::{
 use spark_core::physics::MAX_LAYERS;
 use spark_core::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
-    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, World, layer_name,
+    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, Vehicle, World, layer_name,
 };
 
 /// Teleport / velocity-change detection tolerance.
@@ -541,6 +542,22 @@ impl RapierBackend {
         };
         (vel(a) - vel(b)).length()
     }
+
+    /// One fixed step of every vehicle: forces are applied before rapier integrates, state is written back to the scene.
+    fn drive_vehicles(&mut self, world: &mut World, dt: f32) {
+        // Collect first: the raycasts need `&self.world` while the result is written to the scene.
+        let cars: Vec<(ObjectId, RigidBodyHandle, Vehicle)> = self
+            .entries
+            .iter()
+            .filter_map(|(&id, entry)| world.scene.get(id).and_then(|o| o.vehicle.clone()).map(|v| (id, entry.body, v)))
+            .collect();
+        for (id, body, mut vehicle) in cars {
+            vehicle::drive(&mut self.world, body, &mut vehicle, dt);
+            if let Some(object) = world.scene.get_mut(id) {
+                object.vehicle = Some(vehicle);
+            }
+        }
+    }
 }
 
 impl PhysicsBackend for RapierBackend {
@@ -560,6 +577,8 @@ impl PhysicsBackend for RapierBackend {
             return;
         }
         self.sync_joints(world);
+
+        self.drive_vehicles(world, dt);
 
         let (collision_send, collision_recv) = mpsc::channel();
         let (force_send, _force_recv) = mpsc::channel();

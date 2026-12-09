@@ -966,6 +966,71 @@ declare extern type CameraRig with
     function stop(self): ()
 end
 
+-- One wheel of a raycast car: where it is mounted, how it is sprung and what it does.
+export type WheelSpec = {
+    -- Mount point in the body's local space in metres. Required.
+    position: vector,
+    -- Wheel radius in metres. Default 0.35.
+    radius: number?,
+    -- Suspension length at rest in metres. Default 0.3.
+    suspension_rest: number?,
+    -- Spring stiffness in N/m. Default 25000.
+    stiffness: number?,
+    -- Damper strength in N*s/m. Default 3000.
+    damping: number?,
+    -- This wheel turns with `steer`. Default false.
+    steer: boolean?,
+    -- This wheel gets engine force from `throttle`. Default false.
+    drive: boolean?,
+    -- This wheel brakes with `brake` (and with `handbrake`). Default false.
+    brake: boolean?,
+}
+
+-- What one wheel found in the last fixed step (read through `Vehicle.wheels`).
+export type WheelState = {
+    -- The suspension ray hit something.
+    contact: boolean,
+    -- Compression 0..1 (0 = fully extended, 1 = bottomed out).
+    compression: number,
+    -- World-space contact point in metres (the mount point while airborne).
+    position: vector,
+    -- Visual spin angle in radians, accumulated while the wheel rolls.
+    spin: number,
+}
+
+-- Options of `vehicle.attach`. Omitted keys use the defaults below.
+export type VehicleSpec = {
+    -- The wheels, at least one; each needs a `position`. Their order is the order of `Vehicle.wheels`.
+    wheels: { WheelSpec },
+    -- Engine force in N, split between the drive wheels. Default 8000.
+    engine_force: number?,
+    -- Brake force in N, split between the braked wheels. Default 12000.
+    brake_force: number?,
+    -- Largest steering angle in radians. Default 0.5236 (30 degrees).
+    max_steer: number?,
+    -- Lateral grip coefficient: the sideways force never exceeds grip * load. Default 1.
+    grip: number?,
+}
+
+-- A vehicle returned by `vehicle.attach`. Set the input fields; the physics step applies the forces and fills the
+-- read-only state. Inputs are clamped on write; `detach` makes this handle raise a stale-handle error.
+declare extern type Vehicle with
+    -- -1 reverse .. 1 forward; clamped on write.
+    throttle: number
+    -- -1 left .. 1 right; clamped on write.
+    steer: number
+    -- 0 no brake .. 1 full brake; clamped on write.
+    brake: number
+    -- Full brake on every wheel; throttle is ignored while true.
+    handbrake: boolean
+    -- Forward speed in m/s from the simulated body (negative when reversing). Read-only.
+    speed: number
+    -- Per-wheel state of the last fixed step, in attach order. Read-only.
+    wheels: { WheelState }
+    -- Removes the vehicle from its object; a later read or write through this handle is a stale-handle error.
+    function detach(self): ()
+end
+
 -- ===================================================================== math
 
 declare function vec3(x: number?, y: number?, z: number?): vector
@@ -1179,6 +1244,13 @@ declare physics2d: {
     overlap: (shape: QueryShape2d, position: vector | Object, opts: ShapeQueryOptions2d?) -> { Object },
     sweep: (shape: QueryShape2d, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions2d?) -> Hit?,
     joint: (a: Object, b: Object, opts: JointOptions2d?) -> Joint2d,
+}
+
+-- Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,
+-- engine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`.
+declare vehicle: {
+    -- Puts a vehicle on `obj` (a dynamic body) and returns its handle. Unknown keys are errors.
+    attach: (obj: Object, spec: VehicleSpec) -> Vehicle,
 }
 
 -- ===================================================================== sound

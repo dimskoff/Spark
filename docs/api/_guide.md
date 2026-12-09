@@ -1073,6 +1073,40 @@ local arch = group({ body = { type = "static", colliders = {
   body object once, not the individual parts. Reassign the body spec to change the list.
 - Compound bodies work with `obj:move`, joints and [scene files](SCENE_FORMAT.md#compound-bodies).
 
+## Vehicles
+
+A raycast-wheel car is a component on an object with a dynamic body: describe the wheels, say which ones steer,
+drive and brake, then set the input fields. `vehicle.attach` builds it in one call and returns the handle.
+
+```luau
+local car = spawn(Mesh.box(1.8, 0.5, 4), { position = vec3(0, 1, 0) })
+car:add_body({ type = "dynamic", mass = 1200, colliders = { ... } })
+local v = vehicle.attach(car, {
+    wheels = {
+        { position = vec3(-0.8, 0, -1.4), steer = true, drive = true }, -- front left
+        { position = vec3(0.8, 0, -1.4), steer = true, drive = true },  -- front right
+        { position = vec3(-0.8, 0, 1.4), brake = true },                -- rear left
+        { position = vec3(0.8, 0, 1.4), brake = true },                 -- rear right
+    },
+})
+v.throttle = 1
+v.steer = -1
+```
+
+- Every fixed step casts one ray from each wheel's local `position` down the body's -Y, `suspension_rest + radius` long,
+  and ignores the car's own collider. A hit applies a spring-damper force along its normal at the contact point, so the
+  car rests at `suspension_rest - weight / (4 * stiffness)`.
+- `drive` wheels get `throttle * engine_force` along the wheel forward; `brake` wheels (and every wheel while
+  `handbrake` is on) get `brake * brake_force` against the wheel's forward speed. `steer` wheels turn by
+  `steer * max_steer`. Forces are split between the wheels of each kind.
+- Sideways slip is cancelled in one step but never by more than `grip * suspension load`, so a low `grip` slides like
+  ice. The car's own body needs real colliders: the wheels only look for ground, they do not collide for it.
+- Inputs `throttle` (-1..1), `steer` (-1..1), `brake` (0..1) and `handbrake` are clamped on write. Read `speed` (m/s
+  along the body's local -Z, negative when reversing) and `wheels`: one `{ contact, compression, position, spin }` per
+  wheel, in attach order. `v:detach()` removes the vehicle; the handle then raises a stale-handle error.
+- Defaults: `radius` 0.35 m, `suspension_rest` 0.3 m, `stiffness` 25000 N/m, `damping` 3000 N·s/m, `engine_force` 8000 N,
+  `brake_force` 12000 N, `max_steer` 30 degrees, `grip` 1. Attaching to an object without a dynamic body is an error.
+
 ## 2D physics (physics2d)
 
 An independent XY solver uses the same fixed ticks as 3D. Positive Y points down by default, matching Canvas.

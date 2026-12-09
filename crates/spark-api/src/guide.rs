@@ -270,6 +270,13 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "vehicles",
+        title: "Vehicles",
+        summary: "Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.",
+        sections: &[section("Vehicles", "`vehicle.attach` puts a raycast-wheel car on a dynamic body and reads its wheel state.")],
+        items: &["table:vehicle", "class:Vehicle", "type:VehicleSpec", "type:WheelSpec", "type:WheelState"],
+    },
+    Page {
         id: "physics-2d",
         title: "2D physics",
         summary: "The XY solver: Y-down gravity, bodies, joints and queries.",

@@ -14,6 +14,7 @@ use crate::node_id::NodeId;
 use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
+use crate::vehicle::Vehicle;
 
 /// Handle to an object in a [`Scene`]. Stays valid until the object is destroyed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -170,6 +171,8 @@ pub struct Object {
     pub body: Option<Body>,
     /// Planar body. Use either this or `body`, not both.
     pub body2d: Option<Body2d>,
+    /// Raycast-wheel vehicle on this object's dynamic body (`None` = none). The physics step reads it, scripts drive it.
+    pub vehicle: Option<Vehicle>,
     /// Light emitted from the object's position (spot lights shine along -Z).
     pub light: Option<Light>,
     /// Particle emitter (`None` = none): the `particles` component, simulated by [`crate::particles`].
@@ -224,6 +227,7 @@ impl Object {
             visible: true,
             body: None,
             body2d: None,
+            vehicle: None,
             light: None,
             emitter: None,
             animator: None,

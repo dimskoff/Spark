@@ -43,6 +43,11 @@ fn physics_contract() {
 }
 
 #[test]
+fn vehicle_contract() {
+    run_script("vehicle.luau", 1000);
+}
+
+#[test]
 fn compound_colliders_and_character_contract() {
     run_script("compound.luau", 10);
 }

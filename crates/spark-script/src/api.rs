@@ -921,6 +921,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::flow::install(lua, &g)?;
     crate::physics::install(lua, &g)?;
     crate::physics2d::install(lua, &g)?;
+    crate::vehicle::install(lua, &g)?;
     crate::audio::install(lua, &g)?;
     crate::draw::install(lua, &g)?;
     crate::light::install(lua, &g)?;

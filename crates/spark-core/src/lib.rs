@@ -58,6 +58,7 @@ pub mod text;
 pub mod texture_import;
 pub mod time;
 pub mod ui;
+pub mod vehicle;
 pub mod vfs;
 pub mod world;
 
@@ -103,6 +104,7 @@ pub use snapshot::{Snapshot, SnapshotError, SnapshotRing};
 pub use text::{FontId, Fonts};
 pub use time::Time;
 pub use ui::{Rect, Ui, UiStyle};
+pub use vehicle::{Vehicle, VehicleInput, VehicleTuning, Wheel, WheelState};
 pub use world::{Level, ScriptFailure, ServeSettings, WindowSettings, World};
 
 /// Engine version.

@@ -49,6 +49,7 @@ mod timeline;
 mod tween;
 mod types;
 mod ui_api;
+mod vehicle;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
