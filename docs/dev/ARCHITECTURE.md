@@ -54,6 +54,7 @@ The frame's phases are data ([ADR 0014](adr/0014-world-phases.md)): `phases::fra
 | `fixed_simulation` | `nav` walkers, 3D and 2D physics, per fixed step |
 | `deferred_commands` | the script host flushes deferred callbacks after `update` |
 | `animation` | model animation (state machine, root motion, blending, IK, CPU skinning) |
+| `camera_rig` | the active camera rig moves the camera; an atmosphere sky that follows the sun re-bakes one face per frame |
 | `particles` | emitters advance, after the render camera is re-synced |
 | `audio` | queued audio commands reach the backend |
 | `replication` | the host dispatches network messages once, before the frame's gameplay |
@@ -62,6 +63,18 @@ The frame's phases are data ([ADR 0014](adr/0014-world-phases.md)): `phases::fra
 | `cleanup` | the previous frame's physics event queues are retired; input and UI state close |
 
 The declared order is the executed one. The frame opens with `render_preparation` and `cleanup` (a fixed step must not see the previous frame's collisions), runs `fixed_steps` groups of `input`, `object_scripts`, `fixed_simulation`, has `ui` open before the variable `update`, and closes with `cleanup` then `audio`. `time.advance` runs before the first phase; the renderer draws the world after the last one, from the state these phases leave (`render_submit` stays a separate profile system).
+
+### Rendering across frames
+
+The renderer is forward (no G-buffer). Effects that need what is around a pixel read the **previous frame**: after the
+3D passes the resolved color and depth are copied into a history (`crates/spark-render/src/ssr.rs`), and the next
+frame's surfaces reproject through `frame.prev_view_proj`. Screen-space reflections and contact shadows march that
+history in the surface shader; screen-space GI is gathered from it at half resolution and blurred in its own passes
+(`ssgi.rs`), and surfaces read the result. The history exists only while one of these is on, and a camera cut or a new
+scene forgets it. Decals are a fixed uniform buffer plus a texture array (`decals.rs`), so adding one never rebuilds
+the frame bind group. Image-based lighting is prefiltered on the CPU (`ibl.rs`) whenever the sky changes; a sky that
+keeps changing gets a smaller cube until it is still. Engine noise uses the PCG hash in `common.wgsl`, never
+`fract(sin(x) * k)`, which bands at pixel coordinates and frame numbers in the thousands.
 
 ### Cross-system contracts (current behavior and requirements)
 
