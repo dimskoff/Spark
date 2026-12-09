@@ -1204,6 +1204,7 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.material = o.material;
     d.body = o.body;
     d.body2d = o.body2d;
+    d.vehicle = o.vehicle;
     d.light = o.light;
     d.camera = o.camera;
     d.emitter = o.emitter;

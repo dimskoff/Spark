@@ -174,7 +174,7 @@ spark-api`. `spark api show <name>` prints one item.
 [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.
 
 - `vehicle` (table) - Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,
-- `Vehicle` (class) - A vehicle returned by `vehicle.attach`. Set the input fields; the physics step applies the forces and fills the
+- `Vehicle` (class) - A vehicle returned by `vehicle.attach` or `vehicle.of`. Set the input fields; the physics step applies the forces and
 - `VehicleSpec` (type) - Options of `vehicle.attach`. Omitted keys use the defaults below.
 - `WheelSpec` (type) - One wheel of a raycast car: where it is mounted, how it is sprung and what it does.
 - `WheelState` (type) - What one wheel found in the last fixed step (read through `Vehicle.wheels`).

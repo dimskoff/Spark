@@ -1103,7 +1103,9 @@ local arch = group({ body = { type = "static", colliders = {
 ## Vehicles
 
 A raycast-wheel car is a component on an object with a dynamic body: describe the wheels, say which ones steer,
-drive and brake, then set the input fields. `vehicle.attach` builds it in one call and returns the handle.
+drive and brake, then set the input fields. `vehicle.attach` builds it in one call and returns the handle. A level can
+also author it as a `[node.vehicle]` table (see [scene files](SCENE_FORMAT.md#vehicles)); then `vehicle.of(car)` returns
+the handle for the car the file made.
 
 ```luau
 local car = spawn(Mesh.box(1.8, 0.5, 4), { position = vec3(0, 1, 0) })
@@ -1131,6 +1133,9 @@ v.steer = -1
 - Inputs `throttle` (-1..1), `steer` (-1..1), `brake` (0..1) and `handbrake` are clamped on write. Read `speed` (m/s
   along the body's local -Z, negative when reversing) and `wheels`: one `{ contact, compression, position, spin }` per
   wheel, in attach order. `v:detach()` removes the vehicle; the handle then raises a stale-handle error.
+- `vehicle.of(obj)` returns the handle of the vehicle `obj` already has (an authored component, or one from
+  `vehicle.attach`) and is an error when it has none. Inputs and per-wheel state are runtime state: a scene file saves
+  the wheels and the tuning, never the driving.
 - Defaults: `radius` 0.35 m, `suspension_rest` 0.3 m, `stiffness` 25000 N/m, `damping` 3000 N·s/m, `engine_force` 8000 N,
   `brake_force` 12000 N, `max_steer` 30 degrees, `grip` 1. Attaching to an object without a dynamic body is an error.
 

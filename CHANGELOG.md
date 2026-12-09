@@ -47,6 +47,14 @@ read the entries below for your old version and the new one, fix the code, then 
   bindings as a plain table for `save.set`; `input.load_bindings(t)` validates it (an unknown binding is an error that
   names the action and the text) and replaces every action.
 
+### Vehicles
+
+- A vehicle can be authored in a scene as `[node.vehicle]`: `wheels = [{ position = ..., steer = ... }]` plus
+  `engine_force`, `brake_force`, `max_steer` and `grip`. The inspector and commands add, edit and remove it like any
+  other component; the driver inputs and per-wheel state are never saved.
+- `vehicle.of(obj)` returns the handle of the vehicle an object already carries, so a script can drive a car a level
+  authored without `vehicle.attach`.
+
 ### Camera
 
 - `camera.rig(opts)` makes an authorable, deterministic camera rig: `follow` (offset, frame-rate-independent position

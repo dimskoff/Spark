@@ -144,6 +144,22 @@ fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaVehicle> {
     })
 }
 
+/// `vehicle.of(obj)`: the vehicle an object already has (a scene file's `[node.vehicle]`, or one `vehicle.attach`
+/// made), or an error naming the object when it has none.
+fn of(lua: &Lua, obj: Value) -> LuaResult<LuaVehicle> {
+    let id = object(&obj, "vehicle.of")?;
+    with(lua, |w| {
+        let o = w.scene.get(id).ok_or_else(dead)?;
+        if o.vehicle.is_none() {
+            let name = if o.name.is_empty() { "object" } else { o.name.as_str() };
+            return Err(rt(format!(
+                "vehicle.of: '{name}' has no vehicle; add one with vehicle.attach(obj, {{ ... }}) or a [node.vehicle] table"
+            )));
+        }
+        Ok(LuaVehicle { id })
+    })
+}
+
 /// Reads a field of a live vehicle.
 fn read<R>(lua: &Lua, id: ObjectId, f: impl FnOnce(&Vehicle) -> R) -> LuaResult<R> {
     with(lua, |w| {
@@ -230,6 +246,7 @@ impl UserData for LuaVehicle {
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let vehicle = lua.create_table()?;
     vehicle.set("attach", lua.create_function(attach)?)?;
+    vehicle.set("of", lua.create_function(of)?)?;
     g.set("vehicle", vehicle)?;
     Ok(())
 }
@@ -238,6 +255,16 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn of_is_registered() {
+        let lua = Lua::new();
+        let g = lua.globals();
+        install(&lua, &g).unwrap();
+        let vehicle: Table = g.get("vehicle").unwrap();
+        assert_eq!(vehicle.raw_get::<Value>("attach").unwrap().type_name(), "function");
+        assert_eq!(vehicle.raw_get::<Value>("of").unwrap().type_name(), "function");
+    }
 
     #[test]
     fn the_wheel_keys_are_the_documented_set() {

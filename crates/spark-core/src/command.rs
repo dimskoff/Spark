@@ -44,6 +44,7 @@ use crate::physics::Body;
 use crate::physics2d::Body2d;
 use crate::registry::{body_exclusive, registry};
 use crate::scene::{Light, Object, ObjectId, ScriptComponent, Transform};
+use crate::vehicle::Vehicle;
 use crate::world::World;
 
 /// An edit of the world. See the module docs.
@@ -210,6 +211,8 @@ pub struct NodeDoc {
     pub material: Material,
     pub body: Option<Body>,
     pub body2d: Option<Body2d>,
+    /// The raycast-wheel vehicle of the object (wheels and tuning; inputs and wheel state are runtime).
+    pub vehicle: Option<Vehicle>,
     pub light: Option<Light>,
     /// The particle emitter of the object.
     pub emitter: Option<crate::particles::ParticleSpec>,
@@ -234,6 +237,7 @@ impl Default for NodeDoc {
             material: Material::default(),
             body: None,
             body2d: None,
+            vehicle: None,
             light: None,
             emitter: None,
             animator: None,
@@ -291,6 +295,7 @@ pub enum ComponentState {
     Material(Material),
     Body(Option<Body>),
     Body2d(Option<Body2d>),
+    Vehicle(Option<Vehicle>),
     Light(Option<Light>),
     Particles(Option<crate::particles::ParticleSpec>),
     Animator(Option<AnimMachine>),
@@ -309,6 +314,7 @@ impl ComponentState {
             ComponentState::Material(_) => "material",
             ComponentState::Body(_) => "body",
             ComponentState::Body2d(_) => "body2d",
+            ComponentState::Vehicle(_) => "vehicle",
             ComponentState::Light(_) => "light",
             ComponentState::Particles(_) => "particles",
             ComponentState::Animator(_) => "animator",
@@ -325,6 +331,7 @@ impl ComponentState {
             self,
             ComponentState::Body(None)
                 | ComponentState::Body2d(None)
+                | ComponentState::Vehicle(None)
                 | ComponentState::Light(None)
                 | ComponentState::Particles(None)
                 | ComponentState::Animator(None)
@@ -522,6 +529,7 @@ impl World {
             body_exclusive(o.body.is_some(), "a 3D body").and_then(|()| b.validate_shapes()).map_err(|e| e.at("body2d"))?;
             o.body2d = Some(b.clone());
         }
+        o.vehicle = n.vehicle.clone();
         o.light = n.light;
         o.emitter = n.emitter;
         o.animator = n.animator.clone();
@@ -584,6 +592,7 @@ impl World {
                 material: ob.material,
                 body: ob.body.clone(),
                 body2d: ob.body2d.clone(),
+                vehicle: ob.vehicle.clone(),
                 light: ob.light,
                 emitter: ob.emitter,
                 animator: ob.animator.clone(),
@@ -785,6 +794,7 @@ impl World {
             "material" => ComponentState::Material(o.material),
             "body" => ComponentState::Body(o.body.clone()),
             "body2d" => ComponentState::Body2d(o.body2d.clone()),
+            "vehicle" => ComponentState::Vehicle(o.vehicle.clone()),
             "light" => ComponentState::Light(o.light),
             "particles" => ComponentState::Particles(o.emitter),
             "animator" => ComponentState::Animator(o.animator.clone()),
@@ -811,6 +821,7 @@ impl World {
                 }
                 self.scene[oid].body2d = b;
             }
+            ComponentState::Vehicle(v) => self.scene[oid].vehicle = v,
             ComponentState::Light(l) => self.scene[oid].light = l,
             ComponentState::Particles(p) => self.scene[oid].emitter = p,
             ComponentState::Animator(a) => self.scene[oid].animator = a,

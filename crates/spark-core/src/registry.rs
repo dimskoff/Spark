@@ -1,8 +1,8 @@
 //! The component registry over [`Object`] (ADR 0004, ADR 0005).
 //!
 //! An object is a node (name, visibility, hierarchy) plus a closed set of components: `transform`, `mesh`,
-//! `material`, `body`, `body2d`, `light`, `camera`, `particles`, `animator` and `script` (`script.props` is a free-form
-//! map; `tags` is a plain list: see [`FieldDecision::Free`]).
+//! `material`, `body`, `body2d`, `vehicle`, `light`, `camera`, `particles`, `animator` and `script` (`script.props` is a
+//! free-form map; `tags` is a plain list: see [`FieldDecision::Free`]).
 //! [`registry()`] lists them with their field
 //! metadata ([`TypeInfo`]) and four accessors each, so that scripts, the inspector, scene files and commands all read
 //! and write an object the same way, with the same validation:
@@ -37,6 +37,7 @@ use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
 use crate::scene::{Light, Object, ScriptComponent, Transform};
+use crate::vehicle::Vehicle;
 
 /// Which Luau object the `lua` names of a component's fields belong to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +100,7 @@ pub fn registry() -> &'static Registry {
             component::<Material>(),
             component::<Body>(),
             component::<Body2d>(),
+            component::<Vehicle>(),
             component::<Light>(),
             component::<CameraNode>(),
             component::<ParticleSpec>(),
@@ -265,7 +267,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("node_id", FieldDecision::Runtime),
     ("body", FieldDecision::Component("body")),
     ("body2d", FieldDecision::Component("body2d")),
-    ("vehicle", FieldDecision::Runtime),
+    ("vehicle", FieldDecision::Component("vehicle")),
     ("cloth", FieldDecision::Runtime),
     ("light", FieldDecision::Component("light")),
     ("script", FieldDecision::Component("script")),
@@ -499,6 +501,27 @@ impl Component for Body2d {
     fn validate(&self, o: &Object) -> Result<(), ReflectError> {
         body_exclusive(o.body.is_some(), "a 3D body")?;
         self.validate_shapes()
+    }
+}
+
+impl Component for Vehicle {
+    const NAME: &'static str = "vehicle";
+    const REQUIRED: bool = false;
+    // Scripts reach it with `vehicle.of(obj)`, which returns a handle with the input fields and the wheel state.
+    const LUA: LuaScope = LuaScope::Handle("vehicle");
+    fn load(o: &Object) -> Option<Self> {
+        o.vehicle.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.vehicle = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.vehicle.take().is_some()
+    }
+    // A vehicle needs a dynamic body, but a scene reader validates every component against `Object::empty()`: the
+    // cross-component rule lives where a car is actually attached (`vehicle.attach`), not here.
+    fn create() -> Option<Self> {
+        Some(Self::default())
     }
 }
 

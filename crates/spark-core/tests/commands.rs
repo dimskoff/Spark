@@ -9,6 +9,7 @@ use spark_core::{
     animation,
     doc::{FileKind, FileNode, SceneFile, capture, instantiate},
     particles::{EmitShape, ParticleSpec},
+    vehicle::{Vehicle, VehicleTuning, Wheel},
 };
 use spark_reflect::{Reflect, ReflectEnum, Value};
 
@@ -23,7 +24,7 @@ fn dump(w: &World) -> String {
         let o = &w.scene[oid];
         let _ = writeln!(
             out,
-            "{}{} {:?} vis={} {:?} {:?} body={:?} body2d={:?} light={:?} emitter={:?} animator={:?} script={:?} mesh={:?}/{:?} lod={:?} bounds={:?}",
+            "{}{} {:?} vis={} {:?} {:?} body={:?} body2d={:?} vehicle={:?} light={:?} emitter={:?} animator={:?} script={:?} mesh={:?}/{:?} lod={:?} bounds={:?}",
             "  ".repeat(depth),
             o.node_id().map_or("-".to_string(), |n| n.to_string()),
             o.name,
@@ -32,6 +33,7 @@ fn dump(w: &World) -> String {
             o.material,
             o.body,
             o.body2d,
+            o.vehicle,
             o.light,
             o.emitter,
             o.animator,
@@ -371,6 +373,67 @@ fn particle_emitter_commands_roundtrip() {
     // Removing the component stops the simulation without touching the object.
     w.apply(&rm(&c)).unwrap();
     assert_eq!(w.scene[oid].emitter, None);
+    w.apply(&add(&c, None)).unwrap();
+}
+
+/// A two-wheel car with one steering/drive wheel: the shape a level saves and a command edits.
+fn car() -> Vehicle {
+    Vehicle::new(
+        vec![
+            Wheel { position: Vec3::new(-0.8, 0.0, -1.4), steer: true, drive: true, ..Wheel::default() },
+            Wheel { position: Vec3::new(0.8, 0.0, 1.4), brake: true, ..Wheel::default() },
+        ],
+        VehicleTuning { engine_force: 9000.0, ..VehicleTuning::default() },
+    )
+}
+
+/// A vehicle is a component like a body or an emitter: added, edited field by field, replaced whole, removed and
+/// restored, with an inverse that puts back exactly what was there. Its inputs are runtime state: a field write keeps
+/// them, so editing a car through the inspector does not stop it.
+#[test]
+fn vehicle_commands_roundtrip() {
+    let mut w = fixture();
+    let (_, a, _, c) = ids(&w);
+    let add = |n: &NodeId, v: Option<Value>| Command::AddComponent { node: n.clone(), component: "vehicle".into(), value: v };
+    let rm = |n: &NodeId| Command::RemoveComponent { node: n.clone(), component: "vehicle".into() };
+    let oid = w.find_node(&c).unwrap();
+    // An object starts without one, and a path into the absent component is an error like every other component's.
+    assert_eq!(w.scene[oid].vehicle, None);
+    assert!(w.apply(&set_n(&c, "vehicle.engine_force", Value::Float(1.0))).is_err());
+    roundtrip(&mut w, &add(&c, Some(car().to_value())));
+    w.apply(&add(&c, Some(car().to_value()))).unwrap();
+    assert_eq!(w.scene[oid].vehicle, Some(car()));
+    // The registry reads the wheels and the tuning, and writes one field at a time.
+    assert_eq!(w.scene[oid].get_prop("vehicle.engine_force"), Ok(Value::Float(9000.0)));
+    assert_eq!(w.scene[oid].get_prop("vehicle.wheels").map(|v| matches!(v, Value::List(l) if l.len() == 2)), Ok(true));
+    roundtrip(&mut w, &set_n(&c, "vehicle.engine_force", Value::Float(10000.0)));
+    roundtrip(&mut w, &set_n(&c, "vehicle.brake_force", Value::Float(14000.0)));
+    roundtrip(&mut w, &set_n(&c, "vehicle.max_steer", Value::Float(0.6)));
+    roundtrip(&mut w, &set_n(&c, "vehicle.grip", Value::Float(0.7)));
+    // A write keeps the driver inputs and resizes the per-wheel state to the wheel list.
+    w.scene[oid].vehicle.as_mut().unwrap().input.throttle = 0.5;
+    w.scene[oid].vehicle.as_mut().unwrap().input.steer = -0.25;
+    w.apply(&set_n(&c, "vehicle.grip", Value::Float(0.4))).unwrap();
+    let driving = w.scene[oid].vehicle.as_ref().unwrap();
+    assert_eq!((driving.input.throttle, driving.input.steer), (0.5, -0.25), "an inspector edit keeps the driving inputs");
+    assert_eq!(driving.state.len(), 2);
+    assert_eq!(driving.tuning.grip, 0.4);
+    // Values are validated like any other component: a bad value changes nothing.
+    let before = dump(&w);
+    let bad = Value::List(vec![Value::Map(vec![("positin".into(), Value::Vec3([0.0; 3]))])]);
+    assert!(w.apply(&set_n(&c, "vehicle.wheels", bad)).is_err());
+    assert!(w.apply(&set_n(&c, "vehicle.max_steer", Value::Str("wide".into()))).is_err(), "the steering angle is a number");
+    assert_eq!(before, dump(&w));
+    // The clamps the registry states: a negative force goes to 0.
+    w.apply(&set_n(&c, "vehicle.brake_force", Value::Float(-5.0))).unwrap();
+    assert_eq!(w.scene[oid].vehicle.as_ref().unwrap().tuning.brake_force, 0.0);
+    // Replacing the whole component is undone exactly, removing it too; a Restore sent by hand the same way.
+    roundtrip(&mut w, &add(&a, Some(car().to_value())));
+    w.apply(&add(&a, Some(car().to_value()))).unwrap();
+    roundtrip(&mut w, &rm(&a));
+    roundtrip(&mut w, &Command::Restore { node: c.clone(), state: ComponentState::Vehicle(Some(car())) });
+    w.apply(&rm(&c)).unwrap();
+    assert_eq!(w.scene[oid].vehicle, None);
     w.apply(&add(&c, None)).unwrap();
 }
 

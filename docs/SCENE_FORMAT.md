@@ -68,7 +68,7 @@ does not break anything that points at it.
 ## Components
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
-`[node.light]`, `[node.camera]`, `[node.particles]`, `[node.animator]` and `[node.script]`. A missing
+`[node.vehicle]`, `[node.light]`, `[node.camera]`, `[node.particles]`, `[node.animator]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
 
@@ -120,6 +120,30 @@ kind = "static"
 layer = "terrain"
 shape = { type = "box", size = [160, 24] }
 ```
+
+### Vehicles
+
+`[node.vehicle]` is a raycast-wheel car on a node with a dynamic body; the physics step reads it every fixed tick.
+
+```toml
+[node.vehicle]
+wheels = [
+    { position = [-0.8, 0, -1.4], steer = true, drive = true },
+    { position = [0.8, 0, -1.4], steer = true, drive = true },
+    { position = [-0.8, 0, 1.4], brake = true },
+    { position = [0.8, 0, 1.4], brake = true },
+]
+engine_force = 9000.0
+brake_force = 13000.0
+max_steer = 35.0
+grip = 0.9
+```
+
+- `wheels`: one entry per wheel with its local mount `position`; each also has `radius`, `suspension_rest`, `stiffness`,
+  `damping` and the flags `steer`, `drive`, `brake`. Their order is the order of the wheel state.
+- `engine_force` (N), `brake_force` (N), `max_steer` (degrees, like every angle in a file) and `grip` tune the car.
+- The driver inputs and the per-wheel contact state are runtime state: they are never written and cannot be set here.
+  A script drives a loaded car through `vehicle.of(obj)`; see [Vehicles](api/vehicles.md).
 
 ### Meshes
 
@@ -237,8 +261,8 @@ name = "Knob"
 
 - One blank line before every table, one final newline, TOML 1.0 constructs only.
 - Node keys in the order `id`, `parent`, `name`, `visible` (only when `false`), `prefab`, `tags`; then the component
-  tables in the order `transform`, `mesh`, `material`, `body`, `light`, `camera`, `particles`, `animator`, `script`,
-  `overrides`.
+  tables in the order `transform`, `mesh`, `material`, `body`, `body2d`, `vehicle`, `light`, `camera`, `particles`,
+  `animator`, `script`, `overrides`.
 - Fields in the order the API documents them; fields equal to their default are left out; a present optional component with
   only defaults is written as an empty table (`[node.body]`); runtime-only fields (velocity) are never written.
 - Numbers use the shortest text that reads back as the same value. A float scalar always has a decimal point (`12.0`),

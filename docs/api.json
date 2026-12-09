@@ -4974,7 +4974,7 @@
           "doc": "Removes the vehicle from its object; a later read or write through this handle is a stale-handle error."
         }
       ],
-      "doc": "A vehicle returned by `vehicle.attach`. Set the input fields; the physics step applies the forces and fills the\nread-only state. Inputs are clamped on write; `detach` makes this handle raise a stale-handle error."
+      "doc": "A vehicle returned by `vehicle.attach` or `vehicle.of`. Set the input fields; the physics step applies the forces and\nfills the read-only state. Inputs are clamped on write; `detach` makes this handle raise a stale-handle error."
     },
     {
       "name": "Cloth",
@@ -6486,6 +6486,21 @@
             ],
             "ret": "Vehicle",
             "doc": "Puts a vehicle on `obj` (a dynamic body) and returns its handle. Unknown keys are errors."
+          }
+        },
+        {
+          "Function": {
+            "name": "of",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "Vehicle",
+            "doc": "The vehicle `obj` already has (from a scene's `[node.vehicle]` or `vehicle.attach`); an error when it has none."
           }
         }
       ],
@@ -12661,7 +12676,7 @@
       },
       {
         "name": "vehicle",
-        "doc": "The reflected form of [`Vehicle`]: the wheels and the tuning, flattened into one table. The driver inputs and the\nper-wheel state are runtime state (the physics step writes them), so they are not reflected and never saved.\n\nA scene file writes `[node.vehicle] wheels = [{ position = ..., steering = ... }] engine_force = ...`; the registry,\nthe inspector, the commands and the Luau API read this metadata.",
+        "doc": "The reflected form of [`Vehicle`]: the wheels and the tuning, flattened into one table. The driver inputs and the\nper-wheel state are runtime state (the physics step writes them), so they are not reflected and never saved.\n\nA scene file writes `[node.vehicle] wheels = [{ position = ..., steer = ... }] engine_force = ...`; the registry,\nthe inspector, the commands and the Luau API read this metadata.",
         "required": false,
         "lua_scope": "handle:vehicle",
         "fields": [

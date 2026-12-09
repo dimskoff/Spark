@@ -1025,8 +1025,8 @@ export type VehicleSpec = {
     grip: number?,
 }
 
--- A vehicle returned by `vehicle.attach`. Set the input fields; the physics step applies the forces and fills the
--- read-only state. Inputs are clamped on write; `detach` makes this handle raise a stale-handle error.
+-- A vehicle returned by `vehicle.attach` or `vehicle.of`. Set the input fields; the physics step applies the forces and
+-- fills the read-only state. Inputs are clamped on write; `detach` makes this handle raise a stale-handle error.
 declare extern type Vehicle with
     -- -1 reverse .. 1 forward; clamped on write.
     throttle: number
@@ -1319,6 +1319,8 @@ declare physics2d: {
 declare vehicle: {
     -- Puts a vehicle on `obj` (a dynamic body) and returns its handle. Unknown keys are errors.
     attach: (obj: Object, spec: VehicleSpec) -> Vehicle,
+    -- The vehicle `obj` already has (from a scene's `[node.vehicle]` or `vehicle.attach`); an error when it has none.
+    of: (obj: Object) -> Vehicle,
 }
 
 -- Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains and banners.
