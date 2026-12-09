@@ -24,7 +24,7 @@ fn dump(w: &World) -> String {
         let o = &w.scene[oid];
         let _ = writeln!(
             out,
-            "{}{} {:?} vis={} {:?} {:?} body={:?} body2d={:?} vehicle={:?} light={:?} emitter={:?} animator={:?} script={:?} mesh={:?}/{:?} lod={:?} bounds={:?}",
+            "{}{} {:?} vis={} {:?} {:?} body={:?} body2d={:?} vehicle={:?} cloth={:?} light={:?} emitter={:?} animator={:?} script={:?} mesh={:?}/{:?} lod={:?} bounds={:?}",
             "  ".repeat(depth),
             o.node_id().map_or("-".to_string(), |n| n.to_string()),
             o.name,
@@ -34,6 +34,7 @@ fn dump(w: &World) -> String {
             o.body,
             o.body2d,
             o.vehicle,
+            o.cloth.as_ref().map(spark_core::cloth::ClothMeta::from),
             o.light,
             o.emitter,
             o.animator,
@@ -435,6 +436,44 @@ fn vehicle_commands_roundtrip() {
     w.apply(&rm(&c)).unwrap();
     assert_eq!(w.scene[oid].vehicle, None);
     w.apply(&add(&c, None)).unwrap();
+}
+
+#[test]
+fn cloth_commands_roundtrip() {
+    use spark_core::cloth::{Cloth, ClothMeta, ClothPin};
+    let mut w = fixture();
+    let (_, a, _, c) = ids(&w);
+    let curtain = || -> Cloth { ClothMeta { columns: 6, rows: 4, pins: vec![ClothPin { col: 0, row: 0 }], ..ClothMeta::default() }.into() };
+    let add = |n: &NodeId, v: Option<Value>| Command::AddComponent { node: n.clone(), component: "cloth".into(), value: v };
+    let rm = |n: &NodeId| Command::RemoveComponent { node: n.clone(), component: "cloth".into() };
+    let oid = w.find_node(&c).unwrap();
+    assert!(w.scene[oid].cloth.is_none());
+    assert!(w.apply(&set_n(&c, "cloth.width", Value::Float(1.0))).is_err(), "a path into an absent cloth is an error");
+    roundtrip(&mut w, &add(&c, Some(curtain().to_value())));
+    w.apply(&add(&c, Some(curtain().to_value()))).unwrap();
+    assert_eq!(w.scene[oid].cloth, Some(curtain()));
+    // The registry reads the grid, the pins and the forces, and writes one field at a time.
+    assert_eq!(w.scene[oid].get_prop("cloth.columns"), Ok(Value::Int(6)));
+    roundtrip(&mut w, &set_n(&c, "cloth.stiffness", Value::Float(0.5)));
+    roundtrip(&mut w, &set_n(&c, "cloth.rows", Value::Int(9)));
+    roundtrip(&mut w, &set_n(&c, "cloth.wind", Value::Vec3([2.0, 0.0, 0.0])));
+    // The clamps the registry states: a stiffness above 1 is 1, a grid below 2 is 2.
+    w.apply(&set_n(&c, "cloth.stiffness", Value::Float(5.0))).unwrap();
+    w.apply(&set_n(&c, "cloth.columns", Value::Int(1))).unwrap();
+    let edited = ClothMeta::from(w.scene[oid].cloth.as_ref().unwrap());
+    assert_eq!((edited.stiffness, edited.columns), (1.0, 2));
+    // A bad value changes nothing.
+    let before = dump(&w);
+    assert!(w.apply(&set_n(&c, "cloth.width", Value::Str("wide".into()))).is_err());
+    assert_eq!(before, dump(&w));
+    roundtrip(&mut w, &add(&a, Some(curtain().to_value())));
+    w.apply(&add(&a, Some(curtain().to_value()))).unwrap();
+    roundtrip(&mut w, &rm(&a));
+    roundtrip(&mut w, &Command::Restore { node: c.clone(), state: ComponentState::Cloth(Some(curtain())) });
+    w.apply(&rm(&c)).unwrap();
+    assert!(w.scene[oid].cloth.is_none());
+    w.apply(&add(&c, None)).unwrap();
+    assert!(w.scene[oid].cloth.is_some(), "adding without a value makes the default cloth");
 }
 
 #[test]

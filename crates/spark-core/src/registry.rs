@@ -1,7 +1,7 @@
 //! The component registry over [`Object`] (ADR 0004, ADR 0005).
 //!
 //! An object is a node (name, visibility, hierarchy) plus a closed set of components: `transform`, `mesh`,
-//! `material`, `body`, `body2d`, `vehicle`, `light`, `camera`, `particles`, `animator` and `script` (`script.props` is a
+//! `material`, `body`, `body2d`, `vehicle`, `cloth`, `light`, `camera`, `particles`, `animator` and `script` (`script.props` is a
 //! free-form map; `tags` is a plain list: see [`FieldDecision::Free`]).
 //! [`registry()`] lists them with their field
 //! metadata ([`TypeInfo`]) and four accessors each, so that scripts, the inspector, scene files and commands all read
@@ -31,6 +31,7 @@ use spark_reflect::{FieldFlags, FieldInfo, FieldType, Reflect, ReflectError, Typ
 use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
 use crate::camera::CameraNode;
+use crate::cloth::{Cloth, ClothMeta};
 use crate::material::Material;
 use crate::mesh::Aabb;
 use crate::particles::ParticleSpec;
@@ -101,6 +102,7 @@ pub fn registry() -> &'static Registry {
             component::<Body>(),
             component::<Body2d>(),
             component::<Vehicle>(),
+            component::<Cloth>(),
             component::<Light>(),
             component::<CameraNode>(),
             component::<ParticleSpec>(),
@@ -268,7 +270,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("body", FieldDecision::Component("body")),
     ("body2d", FieldDecision::Component("body2d")),
     ("vehicle", FieldDecision::Component("vehicle")),
-    ("cloth", FieldDecision::Runtime),
+    ("cloth", FieldDecision::Component("cloth")),
     ("light", FieldDecision::Component("light")),
     ("script", FieldDecision::Component("script")),
     ("camera", FieldDecision::Component("camera")),
@@ -522,6 +524,25 @@ impl Component for Vehicle {
     // cross-component rule lives where a car is actually attached (`vehicle.attach`), not here.
     fn create() -> Option<Self> {
         Some(Self::default())
+    }
+}
+
+impl Component for Cloth {
+    const NAME: &'static str = "cloth";
+    const REQUIRED: bool = false;
+    // Scripts reach it with `cloth.of(obj)`, which returns the live handle (wind, gust, pins, colliders).
+    const LUA: LuaScope = LuaScope::Handle("cloth");
+    fn load(o: &Object) -> Option<Self> {
+        o.cloth.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.cloth = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.cloth.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(ClothMeta::default().into())
     }
 }
 

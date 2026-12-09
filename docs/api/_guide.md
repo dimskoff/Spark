@@ -1188,6 +1188,8 @@ local cloth_handle = cloth.attach(flag, {
   raises a stale-handle error.
 - The solver is deterministic: the same spec, positions and fixed steps give the same particle positions, and a
   non-finite wind or particle resets the cloth instead of poisoning later frames. Unknown spec keys are errors.
+- A scene file authors a cloth as `[node.cloth]` (see SCENE_FORMAT.md): it gets its mesh on the first step and
+  settles from its rest pose. `cloth.of(obj)` returns the handle of the cloth an object already has.
 
 ## 2D physics (physics2d)
 

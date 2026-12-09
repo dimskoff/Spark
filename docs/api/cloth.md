@@ -38,6 +38,8 @@ local cloth_handle = cloth.attach(flag, {
   raises a stale-handle error.
 - The solver is deterministic: the same spec, positions and fixed steps give the same particle positions, and a
   non-finite wind or particle resets the cloth instead of poisoning later frames. Unknown spec keys are errors.
+- A scene file authors a cloth as `[node.cloth]` (see SCENE_FORMAT.md): it gets its mesh on the first step and
+  settles from its rest pose. `cloth.of(obj)` returns the handle of the cloth an object already has.
 
 ## API reference
 
@@ -50,9 +52,11 @@ Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains an
 
 ```luau
 cloth.attach(obj: Object, spec: ClothSpec) -> Cloth
+cloth.of(obj: Object) -> Cloth
 ```
 
 - `attach`: Replaces `obj`'s mesh with a simulated cloth and returns its handle. Unknown keys are errors.
+- `of`: The handle of the cloth an object already has: authored as [node.cloth] or attached earlier. Errors if it has none.
 
 ### `Cloth` (class)
 

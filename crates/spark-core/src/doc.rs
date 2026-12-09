@@ -754,6 +754,12 @@ fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
         node.components.clear();
         for c in registry().components {
             if c.name == "mesh" {
+                // A cloth draws into a mesh it makes itself: that mesh is rebuilt from `[node.cloth]` when the scene
+                // loads, so it is not part of the document (and has no recipe to write).
+                let cloth_mesh = obj.cloth.as_ref().is_some_and(|cloth| cloth.mesh.is_some() && cloth.mesh == obj.mesh);
+                if cloth_mesh {
+                    continue;
+                }
                 if let Some(ms) = world.mesh_state(&obj) {
                     let lod: Vec<(f32, MeshSource)> = ms.lod.iter().map(|(d, m)| (*d, m.source.clone())).collect();
                     node.components.push(("mesh".into(), mesh_to_value(&ms.mesh.source, &lod)));
@@ -1205,6 +1211,7 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.body = o.body;
     d.body2d = o.body2d;
     d.vehicle = o.vehicle;
+    d.cloth = o.cloth;
     d.light = o.light;
     d.camera = o.camera;
     d.emitter = o.emitter;

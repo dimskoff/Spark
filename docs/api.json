@@ -6605,6 +6605,21 @@
             "ret": "Cloth",
             "doc": "Replaces `obj`'s mesh with a simulated cloth and returns its handle. Unknown keys are errors."
           }
+        },
+        {
+          "Function": {
+            "name": "of",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "Cloth",
+            "doc": "The handle of the cloth an object already has: authored as [node.cloth] or attached earlier. Errors if it has none."
+          }
         }
       ],
       "doc": "Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains and banners."
@@ -12824,6 +12839,160 @@
               "clamp": true
             },
             "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "cloth",
+        "doc": "The reflected form of [`Cloth`]: what a scene file, the inspector and the commands see. Colliders (they name other\nobjects) and the simulated particles are runtime state, set from a script.",
+        "required": false,
+        "lua_scope": "handle:cloth",
+        "fields": [
+          {
+            "name": "width",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Grid width in metres.",
+            "default": 2.0,
+            "range": {
+              "min": 0.01,
+              "max": 1000.0,
+              "clamp": true
+            },
+            "step": 0.1,
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "height",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Grid height in metres.",
+            "default": 1.2,
+            "range": {
+              "min": 0.01,
+              "max": 1000.0,
+              "clamp": true
+            },
+            "step": 0.1,
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "columns",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Particles across the width.",
+            "default": 20,
+            "range": {
+              "min": 2.0,
+              "max": 128.0,
+              "clamp": true
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "rows",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Particles down the height.",
+            "default": 12,
+            "range": {
+              "min": 2.0,
+              "max": 128.0,
+              "clamp": true
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "pins",
+            "kind": "list",
+            "luau_type": "{ ClothPin }",
+            "doc": "Pinned particles (they follow the object): e.g. the whole top row of a curtain.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "stiffness",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Constraint stiffness, 0..1.",
+            "default": 0.9,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "damping",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Share of the velocity lost per fixed step, 0..1.",
+            "default": 0.02,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "wind",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "World-space wind velocity in m/s.",
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "gust",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Strength of the deterministic gusts added to the wind.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "gravity_scale",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Multiplier of scene gravity.",
+            "default": 1.0,
+            "step": 0.1,
             "read_only": false,
             "hidden": false,
             "transient": false

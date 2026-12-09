@@ -1358,6 +1358,8 @@ declare vehicle: {
 declare cloth: {
     -- Replaces `obj`'s mesh with a simulated cloth and returns its handle. Unknown keys are errors.
     attach: (obj: Object, spec: ClothSpec) -> Cloth,
+    -- The handle of the cloth an object already has: authored as [node.cloth] or attached earlier. Errors if it has none.
+    of: (obj: Object) -> Cloth,
 }
 
 -- ===================================================================== sound

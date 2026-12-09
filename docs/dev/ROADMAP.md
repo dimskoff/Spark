@@ -74,7 +74,7 @@ command layer (undoable), a reflective component, and a headless preview or repo
 
 | ID | Work |
 |---|---|
-| ED-HOOKS | Vehicles are scene components with undoable commands. Left: profiler and console data, nested prefab overrides, asset browser and import settings as engine APIs; cloth and decals as components |
+| ED-HOOKS | Vehicles and cloth are scene components with undoable commands. Left: profiler and console data, nested prefab overrides, asset browser and import settings as engine APIs; decals as components |
 
 ## External blockers
 

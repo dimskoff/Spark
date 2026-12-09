@@ -68,7 +68,7 @@ does not break anything that points at it.
 ## Components
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
-`[node.vehicle]`, `[node.light]`, `[node.camera]`, `[node.particles]`, `[node.animator]` and `[node.script]`. A missing
+`[node.vehicle]`, `[node.cloth]`, `[node.light]`, `[node.camera]`, `[node.particles]`, `[node.animator]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
 
@@ -143,6 +143,29 @@ grip = 0.9
   `damping` and the flags `steer`, `drive`, `brake`. Their order is the order of the wheel state.
 - `engine_force` (N), `brake_force` (N), `max_steer` (degrees, like every angle in a file) and `grip` tune the car.
 - The driver inputs and the per-wheel contact state are runtime state: they are never written and cannot be set here.
+
+### Cloth
+
+`[node.cloth]` is a deterministic Verlet cloth; it replaces the node's mesh with its grid when the world first runs.
+
+```toml
+[node.cloth]
+width = 2.5
+height = 1.5
+columns = 10
+rows = 8
+pins = [{ col = 0, row = 0 }, { col = 9, row = 0 }]
+stiffness = 0.8
+damping = 0.05
+wind = [1.0, 0.0, 0.5]
+gust = 0.2
+gravity_scale = 0.9
+```
+
+- The grid is `width x height` metres of `columns x rows` particles (2..128 each) in the node's local XY plane.
+- `pins` lists the particles that follow the node (row 0 is the top). Omitted keys keep their defaults.
+- Colliders (they name objects) and the simulated particles are runtime state: a script sets colliders through
+  `cloth.of(obj)`, and the particles are never written.
   A script drives a loaded car through `vehicle.of(obj)`; see [Vehicles](api/vehicles.md).
 
 ### Meshes

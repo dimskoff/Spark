@@ -338,7 +338,8 @@ impl Renderer {
                 BlendMode::Alpha => VARIANT_ALPHA,
                 BlendMode::Additive => VARIANT_ADDITIVE,
                 _ => 0,
-            } | if m.double_sided { VARIANT_DOUBLE_SIDED } else { 0 };
+                // Cloth is seen from both sides whatever its material says: a flag has no inside.
+            } | if m.double_sided || obj.cloth.is_some() { VARIANT_DOUBLE_SIDED } else { 0 };
             let normal_map = m.normal_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
             let normal_two_channel = self.normal_map_is_two_channel(&world.assets, normal_map);
             let orm_map = m.orm_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());

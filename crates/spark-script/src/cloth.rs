@@ -178,6 +178,20 @@ fn object_radius(w: &World, id: ObjectId, at: &str) -> LuaResult<f32> {
 }
 
 /// `cloth.attach(obj, { ... })`: replaces the object's mesh with a simulated cloth and returns its handle.
+/// `cloth.of(obj)`: the handle of the cloth an object already has (authored in a scene, added by a command, or
+/// attached earlier).
+fn of(lua: &Lua, obj: Value) -> LuaResult<LuaCloth> {
+    let id = object(&obj, "cloth.of")?;
+    with(lua, |w| {
+        let o = w.scene.get(id).ok_or_else(dead)?;
+        if o.cloth.is_none() {
+            let name = if o.name.is_empty() { "object" } else { o.name.as_str() };
+            return Err(rt(format!("cloth.of: '{name}' has no cloth; add one with cloth.attach(obj, {{ ... }}) or a [node.cloth] table")));
+        }
+        Ok(LuaCloth { id })
+    })
+}
+
 fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaCloth> {
     let id = object(&obj, "cloth.attach")?;
     let spec = parse(&opts, "cloth.attach")?;
@@ -233,8 +247,7 @@ fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaCloth> {
         cloth.mesh = Some(mesh);
         w.set_mesh(id, mesh);
         let o = w.scene.get_mut(id).ok_or_else(dead)?;
-        // Cloth is seen from both sides; the surface shader lights each side from its own normal.
-        o.material.double_sided = true;
+        // The renderer draws any cloth from both sides; the surface shader lights each side from its own normal.
         o.cloth = Some(cloth);
         Ok(LuaCloth { id })
     })
@@ -335,6 +348,7 @@ impl UserData for LuaCloth {
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let cloth = lua.create_table()?;
     cloth.set("attach", lua.create_function(attach)?)?;
+    cloth.set("of", lua.create_function(of)?)?;
     g.set("cloth", cloth)?;
     Ok(())
 }

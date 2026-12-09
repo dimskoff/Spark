@@ -8,8 +8,14 @@
 //! No wall clock and no random source: the gust noise is an integer hash of `(seed, particle, time)`, the constraint
 //! order is fixed, so the same inputs produce the same cloth. A particle that goes non-finite resets the cloth to its
 //! rest pose instead of poisoning every later frame.
+//!
+//! A cloth is authored like a vehicle: a scene file writes `[node.cloth]`, the inspector and the commands edit it through
+//! the registry, and `cloth.of(obj)` returns the one an object already has. Its reflected form is [`ClothMeta`]: the
+//! grid, the pins and the forces. Colliders, the mesh and the simulated particles are runtime state and never reach a
+//! file; an authored cloth gets its mesh on its first step and settles from its rest pose at the object.
 
 use glam::{Mat4, Vec3};
+use spark_reflect::{Reflect, ReflectError, TypeInfo, Value};
 
 use crate::assets::MeshId;
 use crate::mesh::{MeshData, Vertex};
@@ -523,6 +529,13 @@ pub(crate) fn update(world: &mut World, dt: f32) {
         let inverse = object.inverse();
         let spheres = resolve_spheres(&cloth.colliders, &world.scene);
         cloth.step(dt, &object, gravity, &spheres);
+        // An authored cloth (from a scene file or a command) has no mesh yet: it gets its own. The renderer draws any
+        // cloth from both sides, so its material is left as authored.
+        if cloth.mesh.is_none() {
+            let mesh = world.assets.add_mesh(cloth.build_mesh());
+            cloth.mesh = Some(mesh);
+            world.set_mesh(id, mesh);
+        }
         if let Some(mesh) = cloth.mesh {
             let vertices = cloth.mesh_vertices(&inverse);
             world.assets.update_mesh_vertices(mesh, vertices);
@@ -552,6 +565,132 @@ fn resolve_spheres(colliders: &[ClothCollider], scene: &Scene) -> Vec<ClothSpher
         }
     }
     spheres
+}
+
+/// One pinned particle of an authored cloth: its column and row in the grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+pub struct ClothPin {
+    pub col: u32,
+    pub row: u32,
+}
+
+/// The reflected form of [`Cloth`]: what a scene file, the inspector and the commands see. Colliders (they name other
+/// objects) and the simulated particles are runtime state, set from a script.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct ClothMeta {
+    /// Grid width in metres.
+    #[reflect(range = 0.01..=1000.0, clamp, unit = "m", step = 0.1)]
+    pub width: f32,
+    /// Grid height in metres.
+    #[reflect(range = 0.01..=1000.0, clamp, unit = "m", step = 0.1)]
+    pub height: f32,
+    /// Particles across the width.
+    #[reflect(range = 2..=128, clamp)]
+    pub columns: u32,
+    /// Particles down the height.
+    #[reflect(range = 2..=128, clamp)]
+    pub rows: u32,
+    /// Pinned particles (they follow the object): e.g. the whole top row of a curtain.
+    pub pins: Vec<ClothPin>,
+    /// Constraint stiffness, 0..1.
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01)]
+    pub stiffness: f32,
+    /// Share of the velocity lost per fixed step, 0..1.
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01)]
+    pub damping: f32,
+    /// World-space wind velocity in m/s.
+    pub wind: Vec3,
+    /// Strength of the deterministic gusts added to the wind.
+    #[reflect(range = 0.0..=f32::MAX, clamp, step = 0.05)]
+    pub gust: f32,
+    /// Multiplier of scene gravity.
+    #[reflect(step = 0.1)]
+    pub gravity_scale: f32,
+}
+
+impl Default for ClothMeta {
+    fn default() -> Self {
+        Self::from(&Cloth::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_COLUMNS, DEFAULT_ROWS))
+    }
+}
+
+impl From<&Cloth> for ClothMeta {
+    fn from(c: &Cloth) -> Self {
+        let pins = (0..c.rows)
+            .flat_map(|row| (0..c.columns).map(move |col| (col, row)))
+            .filter(|&(col, row)| c.is_pinned(col, row))
+            .map(|(col, row)| ClothPin { col, row })
+            .collect();
+        Self {
+            width: c.width,
+            height: c.height,
+            columns: c.columns,
+            rows: c.rows,
+            pins,
+            stiffness: c.stiffness,
+            damping: c.damping,
+            wind: c.wind,
+            gust: c.gust,
+            gravity_scale: c.gravity_scale,
+        }
+    }
+}
+
+impl From<ClothMeta> for Cloth {
+    /// The authored part of a cloth. It has no mesh and no particles yet: its first step places it at its object.
+    fn from(m: ClothMeta) -> Self {
+        let mut c = Cloth::new(m.width, m.height, m.columns, m.rows);
+        c.stiffness = m.stiffness;
+        c.damping = m.damping;
+        c.wind = m.wind;
+        c.gust = m.gust;
+        c.gravity_scale = m.gravity_scale;
+        for pin in m.pins {
+            c.set_pin(pin.col, pin.row, true);
+        }
+        c.particles.clear();
+        c
+    }
+}
+
+impl PartialEq for Cloth {
+    /// Two cloths are equal when they are authored the same; where the simulation has moved them is runtime state.
+    fn eq(&self, other: &Self) -> bool {
+        ClothMeta::from(self) == ClothMeta::from(other) && self.mesh == other.mesh && self.colliders == other.colliders
+    }
+}
+
+impl Reflect for Cloth {
+    /// The metadata of [`ClothMeta`], under the name `Cloth`.
+    fn type_info() -> &'static TypeInfo {
+        static INFO: std::sync::OnceLock<TypeInfo> = std::sync::OnceLock::new();
+        INFO.get_or_init(|| {
+            let meta = ClothMeta::type_info();
+            TypeInfo { name: "Cloth", doc: meta.doc, fields: meta.fields }
+        })
+    }
+    fn to_value(&self) -> Value {
+        ClothMeta::from(self).to_value()
+    }
+    fn from_value(v: &Value) -> Result<Self, ReflectError> {
+        Ok(ClothMeta::from_value(v)?.into())
+    }
+    fn get(&self, path: &str) -> Result<Value, ReflectError> {
+        ClothMeta::from(self).get(path)
+    }
+    fn set(&mut self, path: &str, v: Value) -> Result<(), ReflectError> {
+        let mut m = ClothMeta::from(&*self);
+        m.set(path, v)?;
+        // An edit rebuilds the grid from the new settings; the mesh and the colliders are kept, and the next step
+        // places the rebuilt cloth at its object (a new grid size gets a new mesh there).
+        let (mesh, colliders) = (self.mesh, std::mem::take(&mut self.colliders));
+        let resized = m.columns != self.columns || m.rows != self.rows;
+        let mut next = Self::from(m);
+        next.mesh = if resized { None } else { mesh };
+        next.colliders = colliders;
+        *self = next;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -35,6 +35,7 @@ use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value, did_you_mean, spl
 use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
 use crate::camera::CameraNode;
+use crate::cloth::Cloth;
 use crate::doc::{Environment, MAX_DEPTH, asset_path};
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh::Aabb;
@@ -213,6 +214,8 @@ pub struct NodeDoc {
     pub body2d: Option<Body2d>,
     /// The raycast-wheel vehicle of the object (wheels and tuning; inputs and wheel state are runtime).
     pub vehicle: Option<Vehicle>,
+    /// The cloth of the object (grid, pins and forces; the simulated particles are runtime).
+    pub cloth: Option<Cloth>,
     pub light: Option<Light>,
     /// The particle emitter of the object.
     pub emitter: Option<crate::particles::ParticleSpec>,
@@ -238,6 +241,7 @@ impl Default for NodeDoc {
             body: None,
             body2d: None,
             vehicle: None,
+            cloth: None,
             light: None,
             emitter: None,
             animator: None,
@@ -296,6 +300,7 @@ pub enum ComponentState {
     Body(Option<Body>),
     Body2d(Option<Body2d>),
     Vehicle(Option<Vehicle>),
+    Cloth(Option<Cloth>),
     Light(Option<Light>),
     Particles(Option<crate::particles::ParticleSpec>),
     Animator(Option<AnimMachine>),
@@ -315,6 +320,7 @@ impl ComponentState {
             ComponentState::Body(_) => "body",
             ComponentState::Body2d(_) => "body2d",
             ComponentState::Vehicle(_) => "vehicle",
+            ComponentState::Cloth(_) => "cloth",
             ComponentState::Light(_) => "light",
             ComponentState::Particles(_) => "particles",
             ComponentState::Animator(_) => "animator",
@@ -332,6 +338,7 @@ impl ComponentState {
             ComponentState::Body(None)
                 | ComponentState::Body2d(None)
                 | ComponentState::Vehicle(None)
+                | ComponentState::Cloth(None)
                 | ComponentState::Light(None)
                 | ComponentState::Particles(None)
                 | ComponentState::Animator(None)
@@ -530,6 +537,7 @@ impl World {
             o.body2d = Some(b.clone());
         }
         o.vehicle = n.vehicle.clone();
+        o.cloth = n.cloth.clone();
         o.light = n.light;
         o.emitter = n.emitter;
         o.animator = n.animator.clone();
@@ -593,6 +601,7 @@ impl World {
                 body: ob.body.clone(),
                 body2d: ob.body2d.clone(),
                 vehicle: ob.vehicle.clone(),
+                cloth: ob.cloth.clone(),
                 light: ob.light,
                 emitter: ob.emitter,
                 animator: ob.animator.clone(),
@@ -795,6 +804,7 @@ impl World {
             "body" => ComponentState::Body(o.body.clone()),
             "body2d" => ComponentState::Body2d(o.body2d.clone()),
             "vehicle" => ComponentState::Vehicle(o.vehicle.clone()),
+            "cloth" => ComponentState::Cloth(o.cloth.clone()),
             "light" => ComponentState::Light(o.light),
             "particles" => ComponentState::Particles(o.emitter),
             "animator" => ComponentState::Animator(o.animator.clone()),
@@ -822,6 +832,7 @@ impl World {
                 self.scene[oid].body2d = b;
             }
             ComponentState::Vehicle(v) => self.scene[oid].vehicle = v,
+            ComponentState::Cloth(c) => self.scene[oid].cloth = c,
             ComponentState::Light(l) => self.scene[oid].light = l,
             ComponentState::Particles(p) => self.scene[oid].emitter = p,
             ComponentState::Animator(a) => self.scene[oid].animator = a,

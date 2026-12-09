@@ -121,6 +121,8 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Simulation
 
+- Cloth is a scene component: `[node.cloth]` saves its grid, pins and forces, the editor and undoable commands edit
+  it, and `cloth.of(obj)` returns the handle of an authored cloth.
 - `obj:foot_ik({ left, right, pelvis, max_step, foot_height, weight, layers })`: feet planted on uneven ground
   every frame after the clips, tilted to the slope, with the pelvis lowered so both legs reach.
 
