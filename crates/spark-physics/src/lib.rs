@@ -734,8 +734,27 @@ impl PhysicsBackend for RapierBackend {
             slide: options.slide,
             ..Default::default()
         };
-        let m = controller.move_shape(dt.max(1e-4), &queries, collider.shape(), &at, rv(desired), |_| {});
+        // A crouching character sweeps a shorter capsule than the body's collider.
+        let custom = match (options.radius, options.height) {
+            (Some(radius), Some(height)) => Some(SharedShape::capsule_y((height * 0.5 - radius).max(0.0), radius)),
+            _ => None,
+        };
+        let shape: &dyn rapier3d::parry::shape::Shape = match &custom {
+            Some(shape) => &**shape,
+            None => collider.shape(),
+        };
+        // Rapier's platform carry comes from the kinematic body's velocity of the previous step, which can be stale
+        // on the frame a platform starts moving. A controller that adds the platform shift to `desired` itself turns
+        // it off; a zero step leaves the tangent carry at zero.
+        let friction_dt = if options.platform_carry { dt } else { 0.0 };
+        let m = controller.move_shape(friction_dt, &queries, shape, &at, rv(desired), |_| {});
         Some(CharacterMove { translation: sv(m.translation), grounded: m.grounded })
+    }
+
+    fn body_mass(&self, id: ObjectId) -> Option<f32> {
+        let e = self.entries.get(&id)?;
+        let body = self.world.bodies.get(e.body)?;
+        Some(body.mass())
     }
 }
 

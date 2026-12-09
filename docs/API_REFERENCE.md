@@ -182,6 +182,13 @@ spark-api`. `spark api show <name>` prints one item.
 
 - `DestructibleSpec` (type) - Options of `obj:destructible`: how many chunks an object breaks into, how hard a hit must be, how long debris stays.
 
+## Character controller
+
+[Character controller](api/character.md) - Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.
+
+- `Character` (class) - A stateful character controller on a kinematic capsule: gravity, steps, slopes, moving platforms, jump timing
+- `CharacterOptions` (type)
+
 ## Vehicles
 
 [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.

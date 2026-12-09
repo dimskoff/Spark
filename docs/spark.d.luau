@@ -379,6 +379,48 @@ export type RagdollOptions = {
     -- Bones not named use defaults chosen by their name (spine, upper_arm, thigh, shin, head, ...).
     limits: { [string]: { swing: number?, twist: number? } }?,
 }
+export type CharacterOptions = {
+    -- Capsule radius in meters. Default: the radius of the object's capsule collider.
+    radius: number?,
+    -- Standing capsule height in meters. Default: the height of the object's capsule collider.
+    height: number?,
+    -- Capsule height while crouching. Default: 0.55 * height.
+    crouch_height: number?,
+    -- Tallest step the character climbs, in meters. Default: 0.45.
+    max_step: number?,
+    -- Width of the ledge a step may land on, in meters. Default: 0.2.
+    step_width: number?,
+    -- How far down the character snaps to the ground, in meters. Default: 0.3.
+    snap: number?,
+    -- Steepest walkable slope in radians. Default: 50 degrees.
+    max_slope: number?,
+    -- Slope in radians where the character starts sliding down. Default: 45 degrees.
+    slide_slope: number?,
+    -- Top horizontal speed in m/s. Default: 6.
+    speed: number?,
+    -- How fast the horizontal velocity approaches the input on the ground, 1/s. Default: 60.
+    acceleration: number?,
+    -- The same in the air, 1/s. Default: 12.
+    air_acceleration: number?,
+    -- Fraction (0..1) of `air_acceleration` that air input may use. Default: 0.35.
+    air_control: number?,
+    -- Upward speed of a jump in m/s. Default: 6.
+    jump_speed: number?,
+    -- Multiplier of world gravity. Default: 1.
+    gravity_scale: number?,
+    -- Largest downward speed in m/s. Default: 40.
+    terminal_velocity: number?,
+    -- How long after leaving the ground a jump still works, in seconds. Default: 0.12.
+    coyote_time: number?,
+    -- How long before landing a jump press is remembered, in seconds. Default: 0.12.
+    jump_buffer: number?,
+    -- Dynamic bodies at or below this mass are pushed, kg. Default: 80.
+    push_mass: number?,
+    -- Force applied to a pushed body, in newtons. Default: 120.
+    push_force: number?,
+    -- Up axis of the character. Default: (0, 1, 0).
+    up: vector?,
+}
 export type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
 export type TweenOptions = {
     ease: Ease?,
@@ -591,6 +633,32 @@ declare extern type Ragdoll with
     function drive(self, strength: number): ()
     -- Removes the bodies and blends back to the animation pose over `seconds`; the clips resume afterwards.
     function recover(self, seconds: number): ()
+end
+
+-- A stateful character controller on a kinematic capsule: gravity, steps, slopes, moving platforms, jump timing
+-- (coyote time and buffering), air control and crouching.
+declare extern type Character with
+    object: Object
+    -- Standing on something after the last move.
+    grounded: boolean
+    -- Normal of the ground (world up while airborne).
+    ground_normal: vector
+    -- World velocity in m/s.
+    velocity: vector
+    -- The kinematic or dynamic body the character stands on (moves and turns with it).
+    on_platform: Object?
+    crouching: boolean
+    -- Capsule height currently used, in meters (the standing or crouching height).
+    height: number
+    -- Moves with `direction` (length 0..1, 1 = full speed) for `dt` seconds. Returns the actual world movement
+    -- and whether the character is grounded afterwards. Call once per fixed_update with the fixed step.
+    function move(self, direction: vector, dt: number): (vector, boolean)
+    -- Remembers a jump for `jump_buffer` seconds; it fires on the next grounded (or coyote-time) move.
+    function jump(self): ()
+    -- Crouches (default) or stands up. Returns whether the state was reached: standing up is refused under a ceiling.
+    function crouch(self, on: boolean?): boolean
+    -- Replaces the velocity (a teleport, an external impulse); the terminal velocity still caps the fall.
+    function set_velocity(self, v: vector): ()
 end
 
 declare extern type Joint2d with
@@ -1358,6 +1426,7 @@ declare physics: {
     sweep: (shape: QueryShape, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions?) -> Hit?,
     joint: (a: Object, b: Object, opts: JointOptions?) -> Joint,
     ragdoll: (model: Object, opts: RagdollOptions?) -> Ragdoll,
+    character: (obj: Object, opts: CharacterOptions?) -> Character,
 }
 declare function raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?): Hit?
 declare function pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?): Hit?

@@ -21,6 +21,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Animation machines in a scene](api/animation-machine.md) - A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
 - [3D physics and navigation](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.
 - [Destruction](api/destruction.md) - Pre-fractured objects that break into physical debris when a hit is strong enough.
+- [Character controller](api/character.md) - Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
@@ -190,6 +191,12 @@ rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fi
 `obj:destructible` fractures an object into chunks; `obj:shatter` and hard contacts break it into debris.
 
 [Read Destruction](api/destruction.md#destruction).
+
+## Character controller
+
+`physics.character` adds gravity, coyote time, jump buffering, air control, platform carry and crouching to `obj:move`.
+
+[Read Character controller](api/character.md#character-controller).
 
 ## Vehicles
 

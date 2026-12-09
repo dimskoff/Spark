@@ -91,6 +91,11 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Physics
 
+- `physics.character(obj, opts)` returns a stateful `Character` handle: it keeps velocity, ground state, coyote time,
+  jump buffering, air control, gravity scale and terminal velocity, climbs steps up to `max_step`, snaps down, slides on
+  slopes steeper than `slide_slope`, rides kinematic and dynamic platforms (translation and turn), pushes dynamic bodies
+  up to `push_mass` with `push_force`, and crouches with a shorter capsule that refuses to stand under a ceiling.
+  `obj:move` keeps its stateless behaviour.
 - `physics.ragdoll` now makes cone-and-twist joints with limits chosen by bone name (`spine`, `upper_arm`, `thigh`,
   `shin`, `head`, ...), overridable with `limits = { [bone] = { swing, twist } }` in radians. Bodies start with the
   velocity of the last two animation poses; the returned Ragdoll has `drive(strength)` (0 limp, 1 full torque) to power

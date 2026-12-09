@@ -1039,10 +1039,9 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
 ```
 
 **Mass.** Without `mass`, a body weighs its collider volume × density 1 (1 kg/m³): a 1 m cube is 1 kg, a sphere of
-radius 0.5 m is about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is therefore light: a small fast body mostly
-bounces off a bigger one. A ball needs several times the mass of what it should move - `mass = 8` on a 0.5 m-radius
-ball shoves a 1 m box (1 kg) convincingly, while the default 0.5 kg barely moves it. Set `mass` explicitly whenever a
-collision has to transfer momentum.
+radius 0.5 m is about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is therefore light. A ball needs several times
+the mass of what it should move - `mass = 8` on a 0.5 m-radius ball shoves a 1 m box (1 kg) convincingly, while the
+default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has to transfer momentum.
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
   `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
@@ -1156,6 +1155,42 @@ end
 - Event: `obj:on("broken", fn(info))` with `info.point` (world space) and `info.force`, or global
   `on("broken", fn(object, info))`. A break made by `obj:shatter` is delivered at once; a contact break is delivered at
   the start of the next `fixed_update` / `update`.
+
+## Character controller
+
+`physics.character(obj, opts)` puts a stateful controller on an object with a kinematic capsule body and returns a
+`Character` handle. It keeps the movement state that `obj:move` leaves to your script: velocity, ground state, coyote
+time, jump buffer and the platform the character rides. Call `move` once per `fixed_update` with the same fixed `dt`.
+
+```lua
+local hero = group({ name = "Hero", position = vec3(0, 0.9, 4), body = {
+    type = "kinematic", shape = "capsule", radius = 0.35, height = 1.8,
+} })
+local walker = physics.character(hero, { speed = 6, jump_speed = 6.5, max_step = 0.45 })
+
+function fixed_update(dt)
+    local wish = input.vector("left", "right", "back", "forward")
+    if input.action_pressed("jump") then walker:jump() end
+    if input.down("ctrl") then walker:crouch(true) else walker:crouch(false) end
+    walker:move(wish, dt)
+    if walker.grounded then hero:look_at(hero.position + wish) end
+end
+```
+
+- `move(direction, dt)` treats `direction` as the wish (length 0..1, 1 = full `speed`), applies gravity and air
+  control, jumps when a press is buffered, and returns the actual world movement and `grounded`.
+- Stairs up to `max_step` are climbed; the controller snaps down up to `snap`; slopes up to `max_slope` are walkable and
+  the character slides down anything steeper than `slide_slope`.
+- Standing on a kinematic or dynamic body carries the character with it, including its turn. The character pushes
+  dynamic bodies at or below `push_mass` with `push_force`; a heavier body blocks it.
+- `jump()` remembers the press for `jump_buffer` seconds and still works for `coyote_time` after walking off a ledge.
+  `gravity_scale` and `terminal_velocity` tune the fall; `air_control` (0..1) is the share of `air_acceleration` used in
+  the air.
+- `crouch(on)` shrinks the capsule to `crouch_height` and keeps the feet on the floor. Standing up needs headroom:
+  `crouch(false)` returns `false` under a ceiling and the character stays crouched.
+- Fields: `object`, `grounded`, `ground_normal`, `velocity` (m/s), `on_platform` (or nil), `crouching`, `height`.
+  `set_velocity(v)` replaces the velocity for a teleport or an external impulse. The object needs one capsule body (not
+  a compound one); defaults come from the collider when `radius` / `height` are omitted.
 
 ## Vehicles
 

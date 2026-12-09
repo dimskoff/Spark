@@ -17,10 +17,9 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
 ```
 
 **Mass.** Without `mass`, a body weighs its collider volume × density 1 (1 kg/m³): a 1 m cube is 1 kg, a sphere of
-radius 0.5 m is about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is therefore light: a small fast body mostly
-bounces off a bigger one. A ball needs several times the mass of what it should move - `mass = 8` on a 0.5 m-radius
-ball shoves a 1 m box (1 kg) convincingly, while the default 0.5 kg barely moves it. Set `mass` explicitly whenever a
-collision has to transfer momentum.
+radius 0.5 m is about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is therefore light. A ball needs several times
+the mass of what it should move - `mass = 8` on a 0.5 m-radius ball shoves a 1 m box (1 kg) convincingly, while the
+default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has to transfer momentum.
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
   `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
@@ -149,6 +148,7 @@ physics.overlap(shape: QueryShape, position: vector | Object, opts: ShapeQueryOp
 physics.sweep(shape: QueryShape, position: vector | Object, dir: vector, max: number?, opts: ShapeQueryOptions?) -> Hit?
 physics.joint(a: Object, b: Object, opts: JointOptions?) -> Joint
 physics.ragdoll(model: Object, opts: RagdollOptions?) -> Ragdoll
+physics.character(obj: Object, opts: CharacterOptions?) -> Character
 ```
 
 ### `nav` (table)

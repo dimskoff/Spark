@@ -18,6 +18,7 @@ mod api;
 mod application;
 mod audio;
 mod camera_rig;
+mod character;
 mod cloth;
 mod convert;
 mod debug_api;

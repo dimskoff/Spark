@@ -347,6 +347,7 @@ impl UserData for PhysicsRef {
         });
         m.add_function("joint", joint);
         m.add_function("ragdoll", ragdoll);
+        m.add_function("character", crate::character::character);
     }
 }
 

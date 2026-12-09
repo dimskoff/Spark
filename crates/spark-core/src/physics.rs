@@ -437,6 +437,10 @@ pub trait PhysicsBackend: Send {
     ) -> Option<CharacterMove> {
         self.move_character(id, position, rotation, desired, dt)
     }
+    /// Mass of a simulated body in kg (`None` when it is unknown or has no body).
+    fn body_mass(&self, _id: ObjectId) -> Option<f32> {
+        None
+    }
 }
 
 /// Character-controller dimensions are in world units; slopes are radians.
@@ -450,6 +454,14 @@ pub struct CharacterConfig {
     pub slide_slope: f32,
     pub include_dynamic: bool,
     pub slide: bool,
+    /// Sweep a capsule of this radius instead of the body's collider (a crouching character).
+    pub radius: Option<f32>,
+    /// Sweep a capsule of this height instead of the body's collider.
+    pub height: Option<f32>,
+    /// Let the controller carry the sweep along a moving kinematic platform (rapier reads the body's
+    /// previous-step velocity). A caller that adds the platform shift to `desired` itself sets this to
+    /// `false` to avoid carrying twice.
+    pub platform_carry: bool,
 }
 
 impl Default for CharacterConfig {
@@ -463,6 +475,9 @@ impl Default for CharacterConfig {
             slide_slope: 40f32.to_radians(),
             include_dynamic: false,
             slide: true,
+            radius: None,
+            height: None,
+            platform_carry: true,
         }
     }
 }
@@ -1048,10 +1063,17 @@ impl Physics {
             || !options.slide_slope.is_finite()
             || !(0.0..=std::f32::consts::FRAC_PI_2).contains(&options.max_slope)
             || !(0.0..=std::f32::consts::FRAC_PI_2).contains(&options.slide_slope)
+            || options.radius.is_some_and(|r| !r.is_finite() || r <= 0.0)
+            || options.height.is_some_and(|h| !h.is_finite() || h <= 0.0)
         {
             return None;
         }
         self.backend.as_ref()?.move_character_configured(id, position, rotation, desired, dt, options)
+    }
+
+    /// Mass of a simulated body in kg; `None` without a backend or for an object with no body.
+    pub fn body_mass(&self, id: ObjectId) -> Option<f32> {
+        self.backend.as_ref()?.body_mass(id)
     }
 
     /// Drops every simulated body, joint and layer rule (keeps gravity and `enabled`).

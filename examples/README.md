@@ -16,6 +16,7 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `strategy-navmesh` | a group of units using navigation around a wall |
 | `cutscene` | camera movement, an opening door and a timed event |
 | `vehicle-demo` | a raycast-wheel car with WASD driving over ramps |
+| `character-demo` | a character controller: stairs, a moving platform, pushing, crouching under a tunnel |
 | `cloth-demo` | a Verlet flag on a pole and a curtain draped over a sphere |
 | `destruction-demo` | a pre-fractured brick wall that breaks into debris when shot |
 | `desktop-task-board` | desktop reference app with a responsive layout, 5,000 virtual rows, Russian and English, text editing and saved tasks |

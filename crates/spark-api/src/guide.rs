@@ -286,6 +286,16 @@ pub const PAGES: &[Page] = &[
         items: &["type:DestructibleSpec"],
     },
     Page {
+        id: "character",
+        title: "Character controller",
+        summary: "Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.",
+        sections: &[section(
+            "Character controller",
+            "`physics.character` adds gravity, coyote time, jump buffering, air control, platform carry and crouching to `obj:move`.",
+        )],
+        items: &["class:Character", "type:CharacterOptions"],
+    },
+    Page {
         id: "vehicles",
         title: "Vehicles",
         summary: "Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.",
