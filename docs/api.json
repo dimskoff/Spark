@@ -748,7 +748,7 @@
     },
     {
       "name": "RagdollOptions",
-      "def": "{ layer: string?, friction: number?, bounciness: number?, radius: number?, collide: boolean?, }",
+      "def": "{ layer: string?, friction: number?, bounciness: number?, radius: number?, collide: boolean?, limits: { [string]: { swing: number?, twist: number? } }?, }",
       "doc": "",
       "fields": [
         {
@@ -775,28 +775,11 @@
           "name": "collide",
           "ty": "boolean?",
           "doc": ""
-        }
-      ]
-    },
-    {
-      "name": "Ragdoll",
-      "def": "{ root: Object, bodies: { Object }, joints: { Joint }, }",
-      "doc": "A dynamic body per skin joint and a ball joint between each bone and its parent bone.",
-      "fields": [
-        {
-          "name": "root",
-          "ty": "Object",
-          "doc": ""
         },
         {
-          "name": "bodies",
-          "ty": "{ Object }",
-          "doc": ""
-        },
-        {
-          "name": "joints",
-          "ty": "{ Joint }",
-          "doc": ""
+          "name": "limits",
+          "ty": "{ [string]: { swing: number?, twist: number? } }?",
+          "doc": "Per-bone cone limits in radians: swing away from the parent and twist around the bone.\nBones not named use defaults chosen by their name (spine, upper_arm, thigh, shin, head, ...)."
         }
       ]
     },
@@ -3284,6 +3267,60 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "Ragdoll",
+      "fields": [
+        {
+          "name": "root",
+          "ty": "Object",
+          "doc": ""
+        },
+        {
+          "name": "bodies",
+          "ty": "{ Object }",
+          "doc": ""
+        },
+        {
+          "name": "joints",
+          "ty": "{ Joint }",
+          "doc": ""
+        },
+        {
+          "name": "settled",
+          "ty": "boolean",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "drive",
+          "generics": "",
+          "params": [
+            {
+              "name": "strength",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "0 = limp, 1 = full torque; powers the bones so a fallen character can get up."
+        },
+        {
+          "name": "recover",
+          "generics": "",
+          "params": [
+            {
+              "name": "seconds",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Removes the bodies and blends back to the animation pose over `seconds`; the clips resume afterwards."
+        }
+      ],
+      "doc": "A dynamic body per skin joint and a cone joint between each bone and its parent bone."
     },
     {
       "name": "Joint2d",
@@ -12619,6 +12656,85 @@
             "read_only": false,
             "hidden": true,
             "transient": true
+          }
+        ]
+      },
+      {
+        "name": "vehicle",
+        "doc": "The reflected form of [`Vehicle`]: the wheels and the tuning, flattened into one table. The driver inputs and the\nper-wheel state are runtime state (the physics step writes them), so they are not reflected and never saved.\n\nA scene file writes `[node.vehicle] wheels = [{ position = ..., steering = ... }] engine_force = ...`; the registry,\nthe inspector, the commands and the Luau API read this metadata.",
+        "required": false,
+        "lua_scope": "handle:vehicle",
+        "fields": [
+          {
+            "name": "wheels",
+            "kind": "list",
+            "luau_type": "{ Wheel }",
+            "doc": "The wheels, in the order their state is reported. Each needs a local mount point.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "engine_force",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Engine force in N, split between the drive wheels.",
+            "default": 8000.0,
+            "range": {
+              "min": 0.0,
+              "clamp": true
+            },
+            "step": 100.0,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "brake_force",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Brake force in N, split between the braked wheels.",
+            "default": 12000.0,
+            "range": {
+              "min": 0.0,
+              "clamp": true
+            },
+            "step": 100.0,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "max_steer",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Largest steering angle in radians.",
+            "default": 0.5235988,
+            "range": {
+              "min": 0.0,
+              "max": 1.5707964,
+              "clamp": true
+            },
+            "unit": "rad",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "grip",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Lateral-friction coefficient; the sideways force never exceeds `grip * load`.",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
           }
         ]
       },

@@ -544,6 +544,15 @@ fn joint_data(j: &Joint2d) -> GenericJoint {
         JointKind::Fixed => frames(JointAxesMask::LOCKED_FIXED_AXES).build(),
         JointKind::Hinge { limits } => motor(JointAxesMask::LOCKED_REVOLUTE_AXES, JointAxis::AngX, limits),
         JointKind::Ball => motor(JointAxesMask::LOCKED_REVOLUTE_AXES, JointAxis::AngX, None),
+        // In 2D only the twist around the bone axis exists; swing would leave the plane.
+        JointKind::Cone { limits, motor } => {
+            let twist = limits.twist.clamp(0.0, std::f32::consts::PI);
+            let mut b = frames(JointAxesMask::LOCKED_REVOLUTE_AXES).limits(JointAxis::AngX, [-twist, twist]);
+            if let Some(m) = motor {
+                b = b.motor_position(JointAxis::AngX, 0.0, m.stiffness, m.damping).motor_max_force(JointAxis::AngX, m.max_force);
+            }
+            b.build()
+        }
         JointKind::Slider { limits } => motor(JointAxesMask::LOCKED_PRISMATIC_AXES, JointAxis::LinX, limits),
         JointKind::Rope { length } => RopeJointBuilder::new(length)
             .local_anchor1(rv(j.frame_a.0))

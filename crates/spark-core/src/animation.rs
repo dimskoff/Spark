@@ -127,6 +127,10 @@ pub struct Instance {
     markers: BTreeMap<usize, Vec<ClipMarker>>,
     /// The `animator` component the machine was built from: a changed component restarts the machine.
     authored: Option<AnimMachine>,
+    /// Local transforms of every node before the latest pose. Ragdolls start with the velocity these imply.
+    previous_pose: BTreeMap<usize, (Vec3, Quat, Vec3)>,
+    /// Seconds between [`Instance::previous_pose`] and the pose in the scene (0 = they do not describe motion).
+    pose_dt: f32,
 }
 
 /// A named event at a time in a clip (seconds from its start), with the values it carries.
@@ -357,7 +361,7 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
         world.animator.instances.insert(root, inst);
         if !model.clips.is_empty() || !model.nodes.iter().all(|node| node.morph_weights.iter().all(|weight| *weight == 0.0)) {
             // Show the first frame of the first clip (usually a rest / idle pose) without playing it.
-            skin_and_pose(world, root, true);
+            skin_and_pose(world, root, true, 0.0);
         }
     }
     Some(root)
@@ -629,7 +633,7 @@ pub fn seek(world: &mut World, root: ObjectId, time: f32) -> Result<(), String> 
         track.time = time.min(model.clips[track.clip].duration);
         track.played = if model.clips[track.clip].duration > 0.0 { track.time / model.clips[track.clip].duration } else { 0.0 };
     }
-    skin_and_pose(world, root, false);
+    skin_and_pose(world, root, false, 0.0);
     Ok(())
 }
 
@@ -637,7 +641,65 @@ pub fn seek(world: &mut World, root: ObjectId, time: f32) -> Result<(), String> 
 /// advancing a clip. Physics uses this after it moved the bones of a ragdoll.
 pub(crate) fn skin(world: &mut World, root: ObjectId) {
     attach(world, root);
-    skin_and_pose(world, root, false);
+    skin_and_pose(world, root, false, 0.0);
+}
+
+/// World-space linear and angular velocity of every node, from the pose before the latest update to the pose in the
+/// scene (the last two animation poses). Empty when no update has posed the instance yet. Physics seeds ragdoll bodies
+/// with this, so a character thrown across the level keeps the speed it was animated with.
+pub(crate) fn bone_velocities(world: &World, root: ObjectId) -> BTreeMap<usize, (Vec3, Vec3)> {
+    let Some(inst) = world.animator.instances.get(&root) else { return BTreeMap::new() };
+    let Some(model) = world.assets.model(inst.model) else { return BTreeMap::new() };
+    let dt = inst.pose_dt;
+    if !(dt.is_finite() && dt > 0.0) || inst.previous_pose.is_empty() {
+        return BTreeMap::new();
+    }
+    // Rebuild the world matrices of the previous pose. Nodes arrive in any order, so fill parents first.
+    let mut previous: Vec<Option<Mat4>> = vec![None; model.nodes.len()];
+    let mut remaining = model.nodes.len();
+    while remaining > 0 {
+        let mut ready = 0;
+        for (i, node) in model.nodes.iter().enumerate() {
+            if previous[i].is_some() {
+                continue;
+            }
+            let base = match node.parent {
+                Some(parent) if previous.get(parent).is_some_and(Option::is_some) => previous[parent].unwrap_or(Mat4::IDENTITY),
+                Some(_) => continue,
+                None => inst
+                    .nodes
+                    .get(i)
+                    .and_then(|&id| world.scene.get(id))
+                    .and_then(|o| o.parent)
+                    .map_or(Mat4::IDENTITY, |p| world.scene.world_matrix(p)),
+            };
+            let local = inst.previous_pose.get(&i).copied().or_else(|| {
+                let id = *inst.nodes.get(i)?;
+                let o = world.scene.get(id)?;
+                Some((o.transform.position, o.transform.rotation, o.transform.scale))
+            });
+            let Some((translation, rotation, scale)) = local else { continue };
+            previous[i] = Some(base * Mat4::from_scale_rotation_translation(scale, rotation, translation));
+            ready += 1;
+        }
+        if ready == 0 {
+            break;
+        }
+        remaining -= ready;
+    }
+    let mut out = BTreeMap::new();
+    for (i, &id) in inst.nodes.iter().enumerate() {
+        let Some(prev) = previous.get(i).copied().flatten() else { continue };
+        if world.scene.get(id).is_none() {
+            continue;
+        }
+        let (_, rotation, position) = world.scene.world_parts(id);
+        let (_, prev_rotation, prev_position) = prev.to_scale_rotation_translation();
+        let linear = (position - prev_position) / dt;
+        let angular = (rotation * prev_rotation.inverse()).to_scaled_axis() / dt;
+        out.insert(i, (linear, angular));
+    }
+    out
 }
 
 /// Advances all instances, poses their node objects and deforms skinned meshes.
@@ -756,7 +818,7 @@ pub fn update(world: &mut World, dt: f32) {
             }
         }
         if active {
-            skin_and_pose(world, root, false);
+            skin_and_pose(world, root, false, dt);
         }
     }
     let remaining = 4096usize.saturating_sub(world.animator.events.len());
@@ -816,9 +878,19 @@ fn collect_markers(
     }
 }
 
-fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
+fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f32) {
     let Some(inst) = world.animator.instances.get(&root) else { return };
     let Some(model) = world.assets.model(inst.model) else { return };
+
+    // The scene still holds the previous pose: keep it, so a ragdoll spawned before the next update can start with
+    // the velocity the animation was carrying (see `bone_velocities`).
+    let previous = (dt > 0.0).then(|| {
+        inst.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &id)| world.scene.get(id).map(|o| (i, (o.transform.position, o.transform.rotation, o.transform.scale))))
+            .collect::<BTreeMap<_, _>>()
+    });
 
     // 1. Pose: blend tracks over the bind pose for every animated node.
     let mut tracks: Vec<(usize, f32, f32)> = inst.tracks.iter().map(|t| (t.clip, t.time, t.weight)).collect();
@@ -962,6 +1034,12 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool) {
     for k in &ik {
         apply_ik(world, &nodes, k);
     }
+    if let Some(previous) = previous
+        && let Some(inst) = world.animator.instances.get_mut(&root)
+    {
+        inst.previous_pose = previous;
+        inst.pose_dt = dt;
+    }
 
     // 2. Skinning on the CPU or prepare a validated GPU skinning job.
     let Some(model) = world.assets.model(model_id) else { return };
@@ -1088,6 +1166,8 @@ impl Instance {
             motion: Vec3::ZERO,
             markers: BTreeMap::new(),
             authored: None,
+            previous_pose: BTreeMap::new(),
+            pose_dt: 0.0,
         }
     }
 

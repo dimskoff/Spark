@@ -164,7 +164,7 @@ spark-api`. `spark api show <name>` prints one item.
 - `QueryShape` (type) - A sphere radius, a box size or a shape with its keys.
 - `JointOptions` (type)
 - `RagdollOptions` (type)
-- `Ragdoll` (type) - A dynamic body per skin joint and a ball joint between each bone and its parent bone.
+- `Ragdoll` (class) - A dynamic body per skin joint and a cone joint between each bone and its parent bone.
 - `NavMode` (type)
 - `NavArea` (type)
 - `NavLink` (type)

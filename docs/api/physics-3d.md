@@ -61,6 +61,12 @@ collision has to transfer momentum.
   or object) defaults to `b`; `rope` / `spring` connect the centers and default to the present distance. `collide = true` lets the
   two still touch. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
   away with either object; joints are made by code, they are not saved in scenes.
+- Ragdolls: `physics.ragdoll(model, opts?)` turns a skinned model's bones into bodies joined by cone joints and freezes
+  its clips. `opts` also takes `limits = { spine = { swing = 0.4, twist = 0.2 } }` (radians; bones you do not name use
+  defaults chosen by their name). Bodies start with the velocity of the last two animation poses. The returned Ragdoll
+  has `root`, `bodies`, `joints` and `settled`. `rag:drive(strength)` powers every joint back to its rest orientation
+  (`0` limp, `1` full torque), so a fallen character can push itself up. `rag:recover(seconds)` removes the bodies and
+  blends the bones back to the animation pose, then the clips resume. Both calls error once recovery started.
 - `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
   of every visible mesh object - no bodies needed. Use it for "what am I looking at" (interaction,
   mouse picking): `pick(camera.position, camera:forward(), 2.5)`. `ignore` skips an object and all its
@@ -300,7 +306,7 @@ type JointOptions = { type: ("fixed" | "hinge" | "slider" | "ball" | "rope" | "s
 ### `RagdollOptions` (type)
 
 ```luau
-type RagdollOptions = { layer: string?, friction: number?, bounciness: number?, radius: number?, collide: boolean?, }
+type RagdollOptions = { layer: string?, friction: number?, bounciness: number?, radius: number?, collide: boolean?, limits: { [string]: { swing: number?, twist: number? } }?, }
 ```
 
 - `layer`: `string?`
@@ -308,18 +314,23 @@ type RagdollOptions = { layer: string?, friction: number?, bounciness: number?, 
 - `bounciness`: `number?`
 - `radius`: `number?`
 - `collide`: `boolean?`
+- `limits`: `{ [string]: { swing: number?, twist: number? } }?` - Per-bone cone limits in radians: swing away from the parent and twist around the bone. Bones not named use defaults chosen by their name (spine, upper_arm, thigh, shin, head, ...).
 
-### `Ragdoll` (type)
+### `Ragdoll` (class)
+
+A dynamic body per skin joint and a cone joint between each bone and its parent bone.
 
 ```luau
-type Ragdoll = { root: Object, bodies: { Object }, joints: { Joint }, }
+ragdoll.root: Object
+ragdoll.bodies: { Object }
+ragdoll.joints: { Joint }
+ragdoll.settled: boolean
+ragdoll:drive(strength: number)
+ragdoll:recover(seconds: number)
 ```
 
-A dynamic body per skin joint and a ball joint between each bone and its parent bone.
-
-- `root`: `Object`
-- `bodies`: `{ Object }`
-- `joints`: `{ Joint }`
+- `drive`: 0 = limp, 1 = full torque; powers the bones so a fallen character can get up.
+- `recover`: Removes the bodies and blends back to the animation pose over `seconds`; the clips resume afterwards.
 
 ### `NavMode` (type)
 

@@ -2,8 +2,9 @@
 
 mod common;
 
-use spark_core::animation;
-use spark_core::{Body, BodyKind, Game, Material, MeshData, Vec3, World, run_frame};
+use spark_core::animation::{self, AnimParams};
+use spark_core::physics::{BallLimits, default_limits};
+use spark_core::{Body, BodyKind, Game, JointKind, Material, MeshData, Vec3, World, run_frame};
 use spark_physics::RapierBackend;
 use spark_script::ScriptGame;
 
@@ -76,6 +77,192 @@ fn a_ragdolls_bones_fall_and_stay_joined() {
         assert!(p.is_finite(), "a simulated bone stays finite: {p}");
     }
     assert!(world.assets.mesh_edits() > edits, "the skinned mesh deforms with the simulated bones");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ragdoll_joints_use_the_bone_defaults_and_options_override_them() {
+    let (mut world, dir) = rig_world("limits");
+    let model = world.assets.load_model("rig.glb").unwrap();
+    let root = animation::spawn_model(&mut world, model, None).unwrap();
+    let ragdoll = spark_core::physics::spawn_ragdoll(&mut world, root, &Default::default()).unwrap();
+    for &id in &ragdoll.joints {
+        let joint = world.physics().joint(id).unwrap();
+        let bone = world.scene[joint.b].name.clone();
+        let JointKind::Cone { limits, motor } = joint.kind else { panic!("a ragdoll joint is a cone: {bone}") };
+        assert_eq!(limits, default_limits(&bone), "default limits of '{bone}'");
+        assert!(motor.is_none(), "a fresh ragdoll is limp");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A body part is recognized in the usual naming styles.
+    assert_eq!(default_limits("mixamorig:LeftUpLeg"), default_limits("thigh.L"));
+    assert_eq!(default_limits("Bip01 Head"), default_limits("head"));
+    assert_eq!(default_limits("upper_arm.R"), default_limits("arm.R"));
+
+    let (mut world, dir) = rig_world("limits-override");
+    let model = world.assets.load_model("rig.glb").unwrap();
+    let root = animation::spawn_model(&mut world, model, None).unwrap();
+    let mut options = spark_core::physics::RagdollOptions::default();
+    options.limits.insert("spine".into(), BallLimits { swing: 0.11, twist: 0.22 });
+    // A misspelled bone is an error, not silently ignored.
+    let mut typo = options.clone();
+    typo.limits.insert("spone".into(), BallLimits { swing: 0.1, twist: 0.1 });
+    let error = spark_core::physics::spawn_ragdoll(&mut world, root, &typo).unwrap_err();
+    assert!(error.contains("no bone named 'spone'"), "{error}");
+    let ragdoll = spark_core::physics::spawn_ragdoll(&mut world, root, &options).unwrap();
+    let spine = ragdoll
+        .joints
+        .iter()
+        .map(|&id| *world.physics().joint(id).unwrap())
+        .find(|joint| world.scene[joint.b].name == "spine")
+        .expect("spine is a bone");
+    assert_eq!(spine.kind, JointKind::Cone { limits: BallLimits { swing: 0.11, twist: 0.22 }, motor: None });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ragdoll_bodies_start_with_the_velocity_of_the_animation() {
+    let (mut world, dir) = rig_world("velocity");
+    let model = world.assets.load_model("rig.glb").unwrap();
+    let root = animation::spawn_model(&mut world, model, None).unwrap();
+    world.scene[root].transform.position = Vec3::new(0.0, 6.0, 0.0);
+    animation::play(&mut world, root, "reach", AnimParams { looping: true, speed: 1.0, fade: 0.0, restart: true }).unwrap();
+    for _ in 0..3 {
+        animation::update(&mut world, 1.0 / 60.0);
+    }
+    let ragdoll = spark_core::physics::spawn_ragdoll(&mut world, root, &Default::default()).unwrap();
+    let fastest = ragdoll
+        .bodies
+        .iter()
+        .filter_map(|&id| world.scene[id].body.as_ref())
+        .map(|body| body.angular_velocity.length().max(body.velocity.length()))
+        .fold(0.0f32, f32::max);
+    assert!(fastest > 0.3, "the animated hand keeps moving after the ragdoll starts: {fastest}");
+    let hand = world.scene.objects().find(|(_, o)| o.name == "hand.R").map(|(id, _)| id).expect("hand.R exists");
+    let speed = world.scene[hand].body.as_ref().unwrap().velocity.length();
+    assert!(speed > 0.2, "the reaching hand carries linear velocity: {speed}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn driving_powers_every_joint_and_recovery_returns_to_the_animation() {
+    let (mut world, dir) = rig_world("recover");
+    let model = world.assets.load_model("rig.glb").unwrap();
+    let root = animation::spawn_model(&mut world, model, None).unwrap();
+    world.scene[root].transform.position = Vec3::new(0.0, 6.0, 0.0);
+    animation::play(&mut world, root, "idle", AnimParams { looping: true, speed: 1.0, fade: 0.0, restart: true }).unwrap();
+    animation::update(&mut world, 1.0 / 60.0);
+    let ragdoll = spark_core::physics::spawn_ragdoll(&mut world, root, &Default::default()).unwrap();
+    let targets: Vec<Vec3> = ragdoll.bodies.iter().map(|&id| world.scene.world_position(id)).collect();
+    let head = world.scene.objects().find(|(_, o)| o.name == "head").map(|(id, _)| id).unwrap();
+
+    for _ in 0..60 {
+        run_frame(&mut Nothing, &mut world, 1.0 / 60.0);
+    }
+    assert!(world.scene.world_position(head).y < targets[3].y - 1.0, "the ragdoll fell before recovery");
+    assert!(!ragdoll.settled(&world), "a falling ragdoll is not settled");
+
+    ragdoll.drive(&mut world, 1.0).unwrap();
+    for &id in &ragdoll.joints {
+        let JointKind::Cone { motor: Some(motor), .. } = world.physics().joint(id).unwrap().kind else {
+            panic!("drive powers a joint");
+        };
+        assert!(motor.stiffness > 0.0 && motor.damping > 0.0 && motor.max_force > 0.0);
+    }
+    assert!(ragdoll.drive(&mut world, 1.5).is_err(), "drive strength stays within 0 to 1");
+    ragdoll.drive(&mut world, 0.0).unwrap();
+    for &id in &ragdoll.joints {
+        assert!(matches!(world.physics().joint(id).unwrap().kind, JointKind::Cone { motor: None, .. }));
+    }
+
+    ragdoll.recover(&mut world, 0.5).unwrap();
+    assert!(ragdoll.settled(&world), "recovery counts as settled at once");
+    for &id in &ragdoll.bodies {
+        assert!(world.scene[id].body.is_none(), "recovery removes the ragdoll bodies");
+    }
+    assert!(ragdoll.recover(&mut world, 0.5).is_err(), "recovery cannot start twice");
+    for _ in 0..40 {
+        run_frame(&mut Nothing, &mut world, 1.0 / 60.0);
+    }
+    assert!(ragdoll.settled(&world));
+    for (i, &id) in ragdoll.bodies.iter().enumerate() {
+        let back = world.scene.world_position(id);
+        assert!(back.distance(targets[i]) < 0.02, "bone {i} returns to its animation pose: {:?} vs {:?}", targets[i], back);
+    }
+    assert_eq!(world.animator.instance(root).unwrap().speed, 1.0, "the clips play again");
+    let time = animation::time(&world, root);
+    for _ in 0..5 {
+        run_frame(&mut Nothing, &mut world, 1.0 / 60.0);
+    }
+    assert!(animation::time(&world, root) > time, "the animation advances after recovery");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_luau_ragdoll_can_be_driven_and_recovered() {
+    let dir = std::env::temp_dir().join(format!("spark-ragdoll-luau-drive-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    common::write_test_rig(&dir.join("assets/rig.glb"));
+    let script = dir.join("ragdoll.luau");
+    std::fs::write(
+        &script,
+        r#"
+        local root, rag
+        function start()
+            spawn(Mesh.plane(30), "gray", { body = "static" })
+            root = spawn("assets/rig.glb", { position = vec3(0, 6, 0) })
+            root:play("walk")
+            rag = physics.ragdoll(root, {
+                radius = 0.1,
+                limits = { spine = { swing = 0.2, twist = 0.1 }, head = { swing = 0.35 } },
+            })
+            assert(rag.root == root and #rag.bodies == 5 and #rag.joints == 4)
+            assert(rag.settled == false)
+            rag:drive(1)
+            local ok, err = pcall(function() rag:drive(2) end)
+            assert(not ok and string.find(tostring(err), "0 to 1", 1, true), tostring(err))
+            rag:drive(0)
+
+            local bad = pcall(function()
+                physics.ragdoll(root, { limits = { spine = { bend = 1 } } })
+            end)
+            assert(not bad, "an unknown limit key is an error")
+            local missing = pcall(function()
+                physics.ragdoll(root, { limits = { wings = { swing = 1 } } })
+            end)
+            assert(not missing, "an unknown bone is an error")
+
+            wait(1.2)
+            rag:recover(0.4)
+            assert(rag.settled)
+            wait(0.8)
+            assert(rag.settled)
+            local head = root:find("head")
+            assert(head:world_position().y > 5, "the head is back at the animation pose: " .. head:world_position().y)
+            local ok2 = pcall(function() rag:recover(0.4) end)
+            assert(not ok2, "recovery cannot start twice")
+            wait(0.2)
+            quit()
+        end
+        "#,
+    )
+    .unwrap();
+
+    let mut game = ScriptGame::new(script.clone()).hot_reload(false);
+    let mut world = World::new();
+    world.physics_mut().set_backend(Box::new(RapierBackend::new()));
+    game.start(&mut world);
+    for _ in 0..360 {
+        if world.quit_requested() || game.error().is_some() {
+            break;
+        }
+        run_frame(&mut game, &mut world, 1.0 / 60.0);
+    }
+    if let Some(error) = game.error() {
+        panic!("ragdoll drive/recover failed:\n{error}");
+    }
+    assert!(world.quit_requested(), "the drive/recover script did not finish");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

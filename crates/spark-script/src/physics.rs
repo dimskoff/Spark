@@ -1,6 +1,9 @@
 //! Physics for scripts: bodies on objects, raycasts, gravity, collision events.
 
+use std::collections::BTreeMap;
+
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
+use spark_core::physics::BallLimits;
 use spark_core::{Body, BodyKind, ColliderPart, Joint, JointKind, JointMotor, ObjectId, Quat, QueryOptions, RayHit, Shape, Vec3};
 
 use crate::convert::*;
@@ -461,8 +464,39 @@ pub(crate) fn motor(v: &Value, what: &str) -> LuaResult<JointMotor> {
     Ok(JointMotor { speed: to_num(&t.get::<Value>("speed")?, what)?, force })
 }
 
-/// `physics.ragdoll(model, { layer, friction, bounciness, radius, collide })`.
-fn ragdoll(lua: &Lua, (model, opts): (Value, Option<Table>)) -> LuaResult<Table> {
+/// `limits = { [bone] = { swing, twist } }`: radians, starting from the default for that bone name.
+fn ragdoll_limits(v: &Value, what: &str) -> LuaResult<BTreeMap<String, BallLimits>> {
+    let Value::Table(by_bone) = v else { return Err(rt(format!("{what}: expected a table of bone = {{ swing, twist }}"))) };
+    let mut out = BTreeMap::new();
+    for pair in by_bone.pairs::<String, Value>() {
+        let (bone, spec) = pair?;
+        let Value::Table(spec) = spec else { return Err(rt(format!("{what}.{bone}: expected {{ swing = ..., twist = ... }}"))) };
+        let mut limits = spark_core::physics::default_limits(&bone);
+        for pair in spec.pairs::<String, Value>() {
+            let (key, value) = pair?;
+            let field = format!("{what}.{bone}.{key}");
+            let angle = |value: &Value| -> LuaResult<f32> {
+                let angle = to_num(value, &field)?;
+                if !angle.is_finite() || !(0.0..=std::f32::consts::PI).contains(&angle) {
+                    return Err(rt(format!("{field}: an angle must be between 0 and pi radians")));
+                }
+                Ok(angle)
+            };
+            match key.as_str() {
+                "swing" => limits.swing = angle(&value)?,
+                "twist" => limits.twist = angle(&value)?,
+                other => {
+                    return Err(rt(format!("{what}.{bone}: unknown key '{other}' (allowed: swing, twist)")));
+                }
+            }
+        }
+        out.insert(bone, limits);
+    }
+    Ok(out)
+}
+
+/// `physics.ragdoll(model, { layer, friction, bounciness, radius, collide, limits })`.
+fn ragdoll(lua: &Lua, (model, opts): (Value, Option<Table>)) -> LuaResult<LuaRagdoll> {
     let model = crate::types::to_parent(&model, "ragdoll: model")?.ok_or_else(|| rt("ragdoll: expected a model spawned from a file"))?;
     let mut options = spark_core::physics::RagdollOptions::default();
     for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
@@ -474,25 +508,14 @@ fn ragdoll(lua: &Lua, (model, opts): (Value, Option<Table>)) -> LuaResult<Table>
             "bounciness" => options.bounciness = non_negative(to_num(&v, &w)?, &w)?,
             "radius" => options.radius = positive(to_num(&v, &w)?, &w)?,
             "collide" => options.collide = to_bool(&v, &w)?,
+            "limits" => options.limits = ragdoll_limits(&v, &w)?,
             _ => {
-                return Err(rt(format!("ragdoll: unknown option '{k}' (allowed: layer, friction, bounciness, radius, collide)")));
+                return Err(rt(format!("ragdoll: unknown option '{k}' (allowed: layer, friction, bounciness, radius, collide, limits)")));
             }
         }
     }
     let made = with(lua, |w| spark_core::physics::spawn_ragdoll(w, model, &options).map_err(rt))?;
-    let out = lua.create_table()?;
-    out.set("root", Obj(made.root))?;
-    let bodies = lua.create_table()?;
-    for (i, body) in made.bodies.into_iter().enumerate() {
-        bodies.set(i + 1, Obj(body))?;
-    }
-    out.set("bodies", bodies)?;
-    let joints = lua.create_table()?;
-    for (i, joint) in made.joints.into_iter().enumerate() {
-        joints.set(i + 1, lua.create_userdata(LuaJoint(joint))?)?;
-    }
-    out.set("joints", joints)?;
-    Ok(out)
+    Ok(LuaRagdoll(made))
 }
 
 /// `physics.joint(a, b, { type = "hinge", ... })`.
@@ -593,6 +616,38 @@ impl UserData for LuaJoint {
     }
 }
 
+/// The ragdoll returned by `physics.ragdoll`: its bodies and joints, plus drive / recovery.
+#[derive(Clone)]
+pub(crate) struct LuaRagdoll(spark_core::physics::Ragdoll);
+
+impl UserData for LuaRagdoll {
+    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        f.add_field_method_get("root", |_lua, this| Ok(Obj(this.0.root)));
+        f.add_field_method_get("bodies", |lua, this| {
+            let table = lua.create_table()?;
+            for (i, &body) in this.0.bodies.iter().enumerate() {
+                table.set(i + 1, Obj(body))?;
+            }
+            Ok(table)
+        });
+        f.add_field_method_get("joints", |lua, this| {
+            let table = lua.create_table()?;
+            for (i, &joint) in this.0.joints.iter().enumerate() {
+                table.set(i + 1, lua.create_userdata(LuaJoint(joint))?)?;
+            }
+            Ok(table)
+        });
+        f.add_field_method_get("settled", |lua, this| with(lua, |w| Ok(this.0.settled(w))));
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // 0 = limp, 1 = full torque: power the bones so a fallen character can push itself up.
+        m.add_method("drive", |lua, this, strength: Num| with(lua, |w| this.0.drive(w, strength.0).map_err(rt)));
+        // Remove the bodies and blend back to the animation pose over `seconds`.
+        m.add_method("recover", |lua, this, seconds: Num| with(lua, |w| this.0.recover(w, seconds.0).map_err(rt)));
+    }
+}
+
 /// `max` of a query: 1000 when missing, otherwise a finite number of 0 or more.
 pub(crate) fn max_distance(max: ONum, what: &str) -> LuaResult<f32> {
     max.0.map_or(Ok(1000.0), |m| non_negative(m, &format!("{what}: max")))
@@ -604,6 +659,7 @@ fn kind_name(k: &JointKind) -> &'static str {
         JointKind::Hinge { .. } => "hinge",
         JointKind::Slider { .. } => "slider",
         JointKind::Ball => "ball",
+        JointKind::Cone { .. } => "cone",
         JointKind::Rope { .. } => "rope",
         JointKind::Spring { .. } => "spring",
     }

@@ -105,4 +105,5 @@ test = "bind_bench"
 cutscene = { scenario = "sequence" }
 desktop-task-board = { scenario = "board" }
 physics-rigs = {}
+ragdoll-demo = {}
 strategy-navmesh = { scenario = "route" }

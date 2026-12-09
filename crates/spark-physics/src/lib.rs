@@ -26,7 +26,7 @@ use rapier3d::prelude::{
     GenericJointBuilder, Group, ImpulseJointHandle, InteractionGroups, InteractionTestMode, JointAxesMask, JointAxis, PhysicsWorld,
     QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RopeJointBuilder, SharedShape, SpringJointBuilder,
 };
-use spark_core::physics::MAX_LAYERS;
+use spark_core::physics::{BallLimits, BallMotor, MAX_LAYERS};
 use spark_core::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
     QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, Vehicle, World, layer_name,
@@ -778,9 +778,25 @@ fn rapier_joint(j: &Joint) -> GenericJoint {
         }
         b.build()
     };
+    // A ball with a cone + twist limit, and optionally a position motor on every angular axis.
+    let cone = |limits: BallLimits, motor: Option<BallMotor>| {
+        let swing = limits.swing.clamp(0.0, std::f32::consts::PI);
+        let twist = limits.twist.clamp(0.0, std::f32::consts::PI);
+        let mut b = frames(JointAxesMask::LOCKED_SPHERICAL_AXES)
+            .limits(JointAxis::AngX, [-twist, twist])
+            .limits(JointAxis::AngY, [-swing, swing])
+            .limits(JointAxis::AngZ, [-swing, swing]);
+        if let Some(m) = motor {
+            for axis in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ] {
+                b = b.motor_position(axis, 0.0, m.stiffness, m.damping).motor_max_force(axis, m.max_force);
+            }
+        }
+        b.build()
+    };
     match j.kind {
         JointKind::Fixed => frames(JointAxesMask::LOCKED_FIXED_AXES).build(),
         JointKind::Ball => frames(JointAxesMask::LOCKED_SPHERICAL_AXES).build(),
+        JointKind::Cone { limits, motor } => cone(limits, motor),
         JointKind::Hinge { limits } => free(JointAxesMask::LOCKED_REVOLUTE_AXES, JointAxis::AngX, limits),
         JointKind::Slider { limits } => free(JointAxesMask::LOCKED_PRISMATIC_AXES, JointAxis::LinX, limits),
         JointKind::Rope { length } => RopeJointBuilder::new(length)

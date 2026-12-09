@@ -55,6 +55,13 @@ read the entries below for your old version and the new one, fix the code, then 
   trauma 0..1 that decays per second and uses noise seeded per rig. `rig:set(opts)`, `rig:shake(trauma)` and
   `rig:stop()`; the rig updates once per frame after `late_update` and writes the scene camera.
 
+### Physics
+
+- `physics.ragdoll` now makes cone-and-twist joints with limits chosen by bone name (`spine`, `upper_arm`, `thigh`,
+  `shin`, `head`, ...), overridable with `limits = { [bone] = { swing, twist } }` in radians. Bodies start with the
+  velocity of the last two animation poses; the returned Ragdoll has `drive(strength)` (0 limp, 1 full torque) to power
+  the bones back up, `recover(seconds)` to blend back to the animation and resume its clips, and `settled`.
+
 ### AI tooling
 
 - `spark map path/to/game [--frames N] [--json]` reads the scene as an agent plans against it: every object with its

@@ -253,10 +253,92 @@ pub enum JointKind {
     Slider { limits: Option<[f32; 2]> },
     /// Turns freely around the anchor (chains, ragdolls).
     Ball,
+    /// A ball with a cone-and-twist limit, and optionally a position motor that drives the bone back to rest
+    /// (ragdoll limbs).
+    Cone { limits: BallLimits, motor: Option<BallMotor> },
     /// The anchors are never further apart than this.
     Rope { length: f32 },
     /// Pulls the anchors to a distance.
     Spring { length: f32, stiffness: f32, damping: f32 },
+}
+
+/// How far a [`JointKind::Cone`] lets its bone move, in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BallLimits {
+    /// Maximum swing away from the parent's direction (the cone half-angle).
+    pub swing: f32,
+    /// Maximum twist around the bone's own axis (the free X axis of the joint frame).
+    pub twist: f32,
+}
+
+/// Drives a [`JointKind::Cone`] back to its rest orientation (powered ragdoll / getting up).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BallMotor {
+    /// Spring stiffness in N m per radian.
+    pub stiffness: f32,
+    /// Damping in N m per radian per second.
+    pub damping: f32,
+    /// Strongest torque the motor may use, in N m.
+    pub max_force: f32,
+}
+
+/// Cone limits of a bone whose name does not match a body part: a generic limb.
+const LIMB_LIMITS: BallLimits = BallLimits { swing: 0.8, twist: 0.5 };
+/// Hips and root: the body's mass hangs from here, so it barely swings.
+const HIPS_LIMITS: BallLimits = BallLimits { swing: 0.35, twist: 0.3 };
+/// Spine, chest and torso: a slight bend, almost no twisting.
+const SPINE_LIMITS: BallLimits = BallLimits { swing: 0.35, twist: 0.25 };
+/// Neck: enough to look around but not enough to fold the head into the chest.
+const NECK_LIMITS: BallLimits = BallLimits { swing: 0.5, twist: 0.4 };
+/// Head: turns freely on the neck.
+const HEAD_LIMITS: BallLimits = BallLimits { swing: 0.7, twist: 0.6 };
+/// Shoulder and clavicle: the socket turns less than the arm below it.
+const SHOULDER_LIMITS: BallLimits = BallLimits { swing: 0.6, twist: 0.4 };
+/// Upper arm: a real shoulder reaches almost straight up and rotates freely.
+const ARM_LIMITS: BallLimits = BallLimits { swing: 1.6, twist: 0.9 };
+/// Forearm: mostly one hinge, limited twist at the elbow.
+const FOREARM_LIMITS: BallLimits = BallLimits { swing: 1.4, twist: 0.5 };
+/// Hand and wrist: nearly a ball, so it does not jam into the forearm.
+const HAND_LIMITS: BallLimits = BallLimits { swing: 0.9, twist: 0.7 };
+/// Thigh: a wide hip cone for walking and sitting.
+const THIGH_LIMITS: BallLimits = BallLimits { swing: 1.4, twist: 0.8 };
+/// Shin and knee: bends far, but barely rotates around its own axis.
+const SHIN_LIMITS: BallLimits = BallLimits { swing: 1.2, twist: 0.3 };
+/// Foot and ankle: enough to land flat, no full rotation.
+const FOOT_LIMITS: BallLimits = BallLimits { swing: 0.7, twist: 0.4 };
+
+/// Limits a ragdoll bone gets when the options do not name it. Names follow the usual rig conventions (`spine`,
+/// `upper_arm.L`, `mixamorig:LeftUpLeg`, `Bip01 Head`): lower case, punctuation removed, body part matched.
+pub fn default_limits(bone: &str) -> BallLimits {
+    let name: String = bone.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(|c| c.to_lowercase()).collect();
+    if name.contains("head") {
+        HEAD_LIMITS
+    } else if name.contains("neck") {
+        NECK_LIMITS
+    } else if name.contains("clavicle") || name.contains("shoulder") {
+        SHOULDER_LIMITS
+    } else if name.contains("forearm") || name.contains("lowerarm") || name.contains("elbow") {
+        FOREARM_LIMITS
+    } else if name.contains("hand") || name.contains("wrist") {
+        HAND_LIMITS
+    } else if name.contains("upperarm") || name.contains("arm") {
+        ARM_LIMITS
+    } else if name.contains("thigh") || name.contains("upperleg") || name.contains("upleg") {
+        THIGH_LIMITS
+    } else if name.contains("shin") || name.contains("lowerleg") || name.contains("calf") || name.contains("knee") {
+        SHIN_LIMITS
+    } else if name.contains("leg") {
+        // Mixamo names the shin "LeftLeg"; a bare "leg" is closer to a knee than to a hip.
+        SHIN_LIMITS
+    } else if name.contains("foot") || name.contains("ankle") {
+        FOOT_LIMITS
+    } else if name.contains("spine") || name.contains("chest") || name.contains("torso") {
+        SPINE_LIMITS
+    } else if name.contains("hip") || name.contains("pelvis") || name.contains("root") {
+        HIPS_LIMITS
+    } else {
+        LIMB_LIMITS
+    }
 }
 
 /// Drives the free axis of a hinge (rad/s) or slider (m/s).
@@ -407,16 +489,19 @@ pub struct RagdollOptions {
     pub radius: f32,
     /// Joined bones still collide with each other.
     pub collide: bool,
+    /// Per-bone overrides of the cone limits, keyed by bone name. A bone that is not named uses
+    /// [`default_limits`] for its name.
+    pub limits: BTreeMap<String, BallLimits>,
 }
 
 impl Default for RagdollOptions {
     fn default() -> Self {
-        Self { layer: String::new(), friction: 0.6, bounciness: 0.0, radius: 0.08, collide: false }
+        Self { layer: String::new(), friction: 0.6, bounciness: 0.0, radius: 0.08, collide: false, limits: BTreeMap::new() }
     }
 }
 
-/// What [`spawn_ragdoll`] made: a dynamic body per skin joint and a ball joint between each bone and
-/// its parent bone.
+/// What [`spawn_ragdoll`] made: a dynamic body per skin joint and a cone joint between each bone and its
+/// parent bone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ragdoll {
     /// The model root the bodies belong to (not a body itself).
@@ -427,8 +512,60 @@ pub struct Ragdoll {
     pub joints: Vec<u64>,
 }
 
-/// Turns the bones of a skinned model into dynamic bodies held by ball joints. The model's clips are
-/// stopped so physics owns the bones; a bone that already has a body is an error.
+impl Ragdoll {
+    /// Powers the joints with `strength` (0 = limp, 1 = full torque), so a fallen character can push itself up.
+    pub fn drive(&self, world: &mut World, strength: f32) -> Result<(), String> {
+        drive_ragdoll(world, self.root, strength)
+    }
+
+    /// Removes the ragdoll bodies and blends the bones back to the animation pose over `seconds`; the model's clips
+    /// resume afterwards. A second call before the first finishes is an error.
+    pub fn recover(&self, world: &mut World, seconds: f32) -> Result<(), String> {
+        recover_ragdoll(world, self.root, seconds)
+    }
+
+    /// Every live bone is nearly at rest (always true while recovering or after recovery).
+    pub fn settled(&self, world: &World) -> bool {
+        ragdoll_settled(world, self.root)
+    }
+}
+
+/// A ragdoll the world is simulating or is blending back to its animation.
+#[derive(Clone, Debug)]
+pub(crate) struct RagdollState {
+    bodies: Vec<ObjectId>,
+    joints: Vec<u64>,
+    /// Local transforms the animation had when physics took over; recovery blends back to these.
+    targets: Vec<(Vec3, Quat, Vec3)>,
+    /// Instance speed to restore when recovery ends.
+    speed: f32,
+    /// How strongly the joints are driven (0 = limp).
+    drive: f32,
+    /// Seconds since recovery started, or `None` while physics still owns the bones.
+    recovery: Option<f32>,
+    /// Length of the recovery blend in seconds (0 = snap at once).
+    recovery_time: f32,
+    /// Local transforms when recovery started (the ragdoll's pose).
+    from: Vec<(Vec3, Quat, Vec3)>,
+    /// All live bones are below the resting thresholds (kept between the slow velocity checks).
+    settled: bool,
+    /// The bones already returned to the animation and it plays again.
+    recovered: bool,
+}
+
+/// A bone slower than this reads as at rest for [`Ragdoll::settled`] (m/s).
+const SETTLED_LINEAR_SPEED: f32 = 0.15;
+/// A bone spinning slower than this reads as at rest for [`Ragdoll::settled`] (rad/s).
+const SETTLED_ANGULAR_SPEED: f32 = 0.3;
+/// Joint stiffness at `drive(1)`: strong enough to lift a humanoid limb against gravity.
+const DRIVE_STIFFNESS: f32 = 1200.0;
+/// Joint damping at `drive(1)`: stops a driven limb from swinging past its rest pose.
+const DRIVE_DAMPING: f32 = 80.0;
+/// Torque cap at `drive(1)`; limits how violently the bones snap back.
+const DRIVE_MAX_FORCE: f32 = 3000.0;
+
+/// Turns the bones of a skinned model into dynamic bodies held by cone joints. The model's clips freeze so physics
+/// owns the bones; a bone that already has a body is an error.
 pub fn spawn_ragdoll(world: &mut World, model: ObjectId, options: &RagdollOptions) -> Result<Ragdoll, String> {
     if !options.friction.is_finite() || options.friction < 0.0 {
         return Err("ragdoll: friction must be finite and at least 0".into());
@@ -475,11 +612,20 @@ pub fn spawn_ragdoll(world: &mut World, model: ObjectId, options: &RagdollOption
     // Check and claim in one step: the bodies created below must stay inside the 32-name budget.
     world.physics.claim_layer(&options.layer).map_err(|e| format!("ragdoll: {e}"))?;
 
-    // Physics owns the bones from here on: stop every clip and freeze the instance so the next update
-    // cannot write a pose over the simulated transforms.
-    animation::stop(world, model, 0.0);
-    animation::set_speed(world, model, 0.0);
-    animation::update(world, 0.0);
+    let bone_names: Vec<String> = objects.iter().filter_map(|&id| world.scene.get(id).map(|o| o.name.clone())).collect();
+    for bone in options.limits.keys() {
+        if !bone_names.iter().any(|name| name == bone) {
+            return Err(format!("ragdoll: no bone named '{bone}' (bones: {})", bone_names.join(", ")));
+        }
+    }
+    // Velocity of the pose the animation is carrying right now, before physics takes the bones over.
+    let velocities = animation::bone_velocities(world, model);
+    let speed = world.animator.instance(model).map(|i| i.speed).unwrap_or(1.0);
+    let mut targets = Vec::with_capacity(objects.len());
+    for &id in &objects {
+        let o = world.scene.get(id).ok_or("ragdoll: a bone was destroyed")?;
+        targets.push((o.transform.position, o.transform.rotation, o.transform.scale));
+    }
     let (mut world_pos, mut world_rot, mut world_scale) = (Vec::new(), Vec::new(), Vec::new());
     for &id in &objects {
         let (scale, rot, pos) = world.scene.world_parts(id);
@@ -487,6 +633,9 @@ pub fn spawn_ragdoll(world: &mut World, model: ObjectId, options: &RagdollOption
         world_rot.push(rot);
         world_pos.push(pos);
     }
+    // Physics owns the bones from here on: freeze the instance so the next update cannot write a pose over the
+    // simulated transforms. The tracks stay so recovery can resume them.
+    animation::set_speed(world, model, 0.0);
     let index_of: BTreeMap<usize, usize> = bones.iter().enumerate().map(|(i, &node)| (node, i)).collect();
     let mut bodies = Vec::with_capacity(bones.len());
     for (i, &node) in bones.iter().enumerate() {
@@ -518,6 +667,10 @@ pub fn spawn_ragdoll(world: &mut World, model: ObjectId, options: &RagdollOption
         // Ragdolls should settle instead of twitching until the heat death of the level.
         body.linear_damping = 0.05;
         body.angular_damping = 0.5;
+        if let Some((linear, angular)) = velocities.get(&node) {
+            body.velocity = *linear;
+            body.angular_velocity = *angular;
+        }
         world.scene[id].body = Some(body);
         bodies.push(id);
     }
@@ -525,15 +678,155 @@ pub fn spawn_ragdoll(world: &mut World, model: ObjectId, options: &RagdollOption
     for (i, &node) in bones.iter().enumerate() {
         for &child in &data.nodes[node].children {
             let Some(&j) = index_of.get(&child).filter(|_| bone_set.contains(&child)) else { continue };
-            let mut joint = Joint::at(world, objects[i], objects[j], JointKind::Ball, world_pos[j], Vec3::Y)?;
+            // The joint's free X axis follows the bone, so AngX is twist and AngY/AngZ are swing.
+            let axis = (world_pos[j] - world_pos[i]).normalize_or(Vec3::Y);
+            let bone = world.scene.get(objects[j]).map(|o| o.name.clone()).unwrap_or_default();
+            let limits = options.limits.get(&bone).copied().unwrap_or_else(|| default_limits(&bone));
+            let kind = JointKind::Cone { limits, motor: None };
+            let mut joint = Joint::at(world, objects[i], objects[j], kind, world_pos[j], axis)?;
             joint.collide = options.collide;
             joints.push(world.physics.add_joint(joint));
         }
     }
-    if !world.physics.ragdolls.contains(&model) {
-        world.physics.ragdolls.push(model);
-    }
+    world.physics.ragdolls.insert(
+        model,
+        RagdollState {
+            bodies: bodies.clone(),
+            joints: joints.clone(),
+            targets,
+            speed,
+            drive: 0.0,
+            recovery: None,
+            recovery_time: 0.0,
+            from: Vec::new(),
+            settled: false,
+            recovered: false,
+        },
+    );
     Ok(Ragdoll { root: model, bodies, joints })
+}
+
+/// Sets the drive of an existing ragdoll: 0 lets it fall limp, 1 powers every joint back to its rest orientation.
+pub fn drive_ragdoll(world: &mut World, root: ObjectId, strength: f32) -> Result<(), String> {
+    if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
+        return Err("ragdoll: drive strength must be a finite number from 0 to 1".into());
+    }
+    let Some(state) = world.physics.ragdolls.get(&root) else { return Err("ragdoll: no ragdoll on this model root".into()) };
+    if state.recovery.is_some() || state.recovered {
+        return Err("ragdoll: it is already recovering to its animation".into());
+    }
+    if (state.drive - strength).abs() <= f32::EPSILON {
+        return Ok(());
+    }
+    let joints = state.joints.clone();
+    let motor = (strength > 0.0).then_some(BallMotor {
+        stiffness: strength * DRIVE_STIFFNESS,
+        damping: strength * DRIVE_DAMPING,
+        max_force: strength * DRIVE_MAX_FORCE,
+    });
+    for id in joints {
+        if let Some(joint) = world.physics.joint_mut(id)
+            && let JointKind::Cone { motor: slot, .. } = &mut joint.kind
+        {
+            *slot = motor;
+        }
+    }
+    if let Some(state) = world.physics.ragdolls.get_mut(&root) {
+        state.drive = strength;
+    }
+    Ok(())
+}
+
+/// Removes the ragdoll bodies now and blends the bones back to the animation pose over `seconds`; the clips resume at
+/// the end. `seconds` = 0 snaps at the next step.
+pub fn recover_ragdoll(world: &mut World, root: ObjectId, seconds: f32) -> Result<(), String> {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err("ragdoll: recovery time must be a finite number of seconds, 0 or more".into());
+    }
+    let Some(state) = world.physics.ragdolls.get(&root) else { return Err("ragdoll: no ragdoll on this model root".into()) };
+    if state.recovery.is_some() || state.recovered {
+        return Err("ragdoll: it is already recovering to its animation".into());
+    }
+    let (bodies, joints) = (state.bodies.clone(), state.joints.clone());
+    let mut from = Vec::with_capacity(bodies.len());
+    for &id in &bodies {
+        let Some(o) = world.scene.get(id) else { return Err("ragdoll: a bone was destroyed".into()) };
+        from.push((o.transform.position, o.transform.rotation, o.transform.scale));
+        if let Some(o) = world.scene.get_mut(id) {
+            o.body = None;
+        }
+    }
+    for id in joints {
+        world.physics.remove_joint(id);
+    }
+    if let Some(state) = world.physics.ragdolls.get_mut(&root) {
+        state.from = from;
+        state.recovery = Some(0.0);
+        state.recovery_time = seconds;
+        state.settled = true;
+    }
+    Ok(())
+}
+
+/// Every live bone of the ragdoll is nearly at rest (also true while it recovers and after it did).
+pub fn ragdoll_settled(world: &World, root: ObjectId) -> bool {
+    world.physics.ragdolls.get(&root).is_none_or(|state| state.settled || state.recovered || state.recovery.is_some())
+}
+
+/// Standard smoothstep: starts and ends with no velocity, so the blend into the animation does not jerk.
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Blends recovering ragdolls towards their animation pose before the solver runs, and finishes a recovery.
+fn advance_ragdoll_recovery(world: &mut World, dt: f32) {
+    let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+    let roots: Vec<ObjectId> = world.physics.ragdolls.keys().copied().collect();
+    for root in roots {
+        let Some(state) = world.physics.ragdolls.get(&root) else { continue };
+        let (Some(elapsed), false) = (state.recovery, state.recovered) else { continue };
+        let (bodies, from, targets) = (state.bodies.clone(), state.from.clone(), state.targets.clone());
+        let (duration, speed) = (state.recovery_time, state.speed);
+        let time = elapsed + dt;
+        let done = duration <= 0.0 || time >= duration || bodies.is_empty();
+        let k = smoothstep(if duration > 0.0 { time / duration } else { 1.0 });
+        for (i, &id) in bodies.iter().enumerate() {
+            let Some(&(to_t, to_r, to_s)) = targets.get(i) else { continue };
+            let (from_t, from_r, from_s) = from.get(i).copied().unwrap_or((to_t, to_r, to_s));
+            let Some(o) = world.scene.get_mut(id) else { continue };
+            o.transform.position = from_t.lerp(to_t, k);
+            o.transform.rotation = from_r.slerp(to_r, k).normalize();
+            o.transform.scale = from_s.lerp(to_s, k);
+        }
+        if done {
+            if let Some(state) = world.physics.ragdolls.get_mut(&root) {
+                state.recovery = Some(time);
+                state.recovered = true;
+                state.settled = true;
+            }
+            animation::set_speed(world, root, speed);
+            animation::skin(world, root);
+        } else if let Some(state) = world.physics.ragdolls.get_mut(&root) {
+            state.recovery = Some(time);
+        }
+    }
+}
+
+/// Recomputes [`Ragdoll::settled`] from the velocities the last step wrote.
+fn update_ragdoll_settled(world: &mut World) {
+    for state in world.physics.ragdolls.values_mut() {
+        if state.recovered || state.recovery.is_some() {
+            state.settled = true;
+            continue;
+        }
+        state.settled = state.bodies.iter().all(|&id| {
+            world.scene.get(id).and_then(|o| o.body.as_ref()).is_none_or(|body| {
+                body.velocity.length_squared() <= SETTLED_LINEAR_SPEED * SETTLED_LINEAR_SPEED
+                    && body.angular_velocity.length_squared() <= SETTLED_ANGULAR_SPEED * SETTLED_ANGULAR_SPEED
+            })
+        });
+    }
 }
 
 /// How many past collisions [`Physics::recent`] keeps.
@@ -557,8 +850,8 @@ pub struct Physics {
     /// Every collision layer name this world has handed out, in bit order (`"default"` first). It never shrinks
     /// while the world lives: destroying the last body of a layer keeps its bit taken until [`Physics::clear`].
     layers: Vec<String>,
-    /// Roots of models whose bones are simulated; their meshes are skinned again after every step.
-    ragdolls: Vec<ObjectId>,
+    /// Ragdolls by model root. Their meshes are skinned again after every step unless they already recovered.
+    ragdolls: BTreeMap<ObjectId, RagdollState>,
     backend: Option<Box<dyn PhysicsBackend>>,
 }
 
@@ -573,7 +866,7 @@ impl Default for Physics {
             next_joint: 0,
             ignored: BTreeSet::new(),
             layers: vec!["default".into()],
-            ragdolls: Vec::new(),
+            ragdolls: BTreeMap::new(),
             backend: None,
         }
     }
@@ -838,6 +1131,14 @@ pub fn sync(world: &mut World) -> Result<(), String> {
 
 /// Runs one physics step of `dt` seconds (no-op without a backend or when disabled).
 pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
+    // A recovering ragdoll leaves the solver: its bodies are gone and the bones head back to the animation pose. That
+    // still runs while physics is paused, so `recover` always finishes.
+    for root in world.physics.ragdolls.keys().copied().collect::<Vec<_>>() {
+        if !world.scene.contains(root) {
+            world.physics.ragdolls.remove(&root);
+        }
+    }
+    advance_ragdoll_recovery(world, dt);
     if !world.physics.enabled {
         return Ok(());
     }
@@ -845,12 +1146,13 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
     backend.step(world, dt);
     let error = backend.take_error();
     world.physics.backend = Some(backend);
-    // The step moved the bones of a ragdoll; deform its meshes from those transforms.
-    world.physics.ragdolls.retain(|root| world.scene.contains(*root));
-    let roots = world.physics.ragdolls.clone();
+    // The step moved the bones of a ragdoll; deform its meshes from those transforms. A recovered one is posed by
+    // the animation again, so it is skipped.
+    let roots: Vec<ObjectId> = world.physics.ragdolls.iter().filter(|(_, state)| !state.recovered).map(|(root, _)| *root).collect();
     for root in roots {
         animation::skin(world, root);
     }
+    update_ragdoll_settled(world);
     error.map_or(Ok(()), Err)
 }
 

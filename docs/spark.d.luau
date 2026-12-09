@@ -354,12 +354,9 @@ export type RagdollOptions = {
     bounciness: number?,
     radius: number?,
     collide: boolean?,
-}
--- A dynamic body per skin joint and a ball joint between each bone and its parent bone.
-export type Ragdoll = {
-    root: Object,
-    bodies: { Object },
-    joints: { Joint },
+    -- Per-bone cone limits in radians: swing away from the parent and twist around the bone.
+    -- Bones not named use defaults chosen by their name (spine, upper_arm, thigh, shin, head, ...).
+    limits: { [string]: { swing: number?, twist: number? } }?,
 }
 export type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
 export type TweenOptions = {
@@ -561,6 +558,18 @@ declare extern type Joint with
     alive: boolean
     function remove(self): boolean
     function set_motor(self, speed: number?, force: number?): ()
+end
+
+-- A dynamic body per skin joint and a cone joint between each bone and its parent bone.
+declare extern type Ragdoll with
+    root: Object
+    bodies: { Object }
+    joints: { Joint }
+    settled: boolean
+    -- 0 = limp, 1 = full torque; powers the bones so a fallen character can get up.
+    function drive(self, strength: number): ()
+    -- Removes the bodies and blends back to the animation pose over `seconds`; the clips resume afterwards.
+    function recover(self, seconds: number): ()
 end
 
 declare extern type Joint2d with
