@@ -295,6 +295,10 @@ spark-api`. `spark api show <name>` prints one item.
 - `test` (table) - Exists only in files under tests/ run by `spark test`.
 - `TestWidget` (type)
 
+## Lint (spark lint)
+
+[Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
+
 ## Benchmarks and render counters
 
 [Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.

@@ -63,7 +63,7 @@ used `kind` there instead and are migrated to `type` when loaded. In a Luau 3D b
 | | Contract |
 |---|---|
 | Units and space | Meters, seconds and radians; velocities in m/s, gravity in m/s². The simulation steps at a fixed 1/60 s in `fixed_update`. Rays, impulses, forces and `move` deltas are in world space. Default gravity is `(0, -9.81, 0)`. |
-| Lifetime | A body belongs to its object. A joint goes away with either object and is never saved in a scene. Queries synchronize colliders first, so they see bodies created or destroyed this frame. |
+| Lifetime | A body belongs to its object. A joint goes away with either object (its `alive` is false as soon as one is destroyed) and is never saved in a scene. Queries synchronize colliders first, so they see bodies created or destroyed this frame. |
 | Defaults | `body` is absent until given. A body is dynamic, its shape is fitted to the mesh (`auto`). Without `mass` it weighs its collider volume at density 1: a 1 m cube is 1 kg, so set `mass` when a collision has to move something heavy. Keys left out keep the engine default. |
 | Errors | Unknown body types, shapes, layers and option keys are errors (an unknown layer lists the known ones). `velocity` on a kinematic body and `impulse`/`force` without a body are errors. |
 

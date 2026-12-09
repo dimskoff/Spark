@@ -13,7 +13,7 @@
 //! | Range | Surface | Emitted by |
 //! |---|---|---|
 //! | `SPK-10xx` | runtime script | `spark_script::names::classify`, surfaced by `spark check`, `spark test` and object scripts |
-//! | `SPK-11xx` | static analysis | `spark check` (syntax, `--types`, asset references and unknown API names) |
+//! | `SPK-11xx` | static analysis | `spark check` (syntax, `--types`, asset references and unknown API names) and `spark lint` |
 //! | `SPK-12xx` | scene load | `spark check` while loading every `.scene` / `.prefab` |
 //! | `SPK-13xx` | packages | `spark check` and `spark test` (package health and `spark.lock`) |
 //! | `SPK-14xx` | CLI tools | any command that cannot run (`1400`), `spark logs` (`1401`), `spark state-diff` (`1402`) and `spark map` (`1403`) |
@@ -204,6 +204,46 @@ define_codes! {
         "game.toml is invalid",
         "`game.toml` is not valid TOML, or a key has the wrong type or is unknown; nothing else is checked until it loads.",
         "Fix the reported line (the message lists the allowed keys for an unknown one); `spark new` shows a valid game.toml.";
+
+    KeyAction => "SPK-1105", Check,
+        "Action passed to a key function",
+        "`input.pressed`, `input.down`, `input.released` or `input.repeated` gets an action name bound with `input.bind`; those functions take a raw key, so the call is always false.",
+        "Use `input.action_pressed`, `input.action`, `input.action_released` or `input.strength` for a bound action, or pass the real key.";
+
+    UseAfterDestroy => "SPK-1106", Check,
+        "Object used after destroy",
+        "A handle is used after `destroy()` without an `exists()` guard, usually in a later line or the next frame.",
+        "Guard the use with `obj:exists()`, or clear/reassign the handle after `destroy()`; a destroyed object cannot come back.";
+
+    LintManifestSpark => "SPK-1107", Check,
+        "game.toml has no engine version",
+        "`game.toml` has no `spark = \"...\"` line, so a run with a different engine version cannot warn about API changes.",
+        "Add `spark = \"<version this game was written for>\"`; `spark new` writes it, and `spark docs .` keeps the API docs in step.";
+
+    NoisyWithoutTaa => "SPK-1108", Check,
+        "SSGI or volumetric light without TAA",
+        "`graphics.ssgi` or `graphics.volumetric_light` is on while `graphics.taa` is off, so the rays are visible as noise.",
+        "Set `graphics.taa = true`; it smooths the rays, and the effect is subtle at low values.";
+
+    DecalNoDepth => "SPK-1109", Check,
+        "Decal box without depth",
+        "`decals.add` gets a `size` whose depth is 0, so the box contains no surface and nothing is drawn.",
+        "Give depth above 0: `size = vec3(width, height, depth)` (or pass one number).";
+
+    OrbitDamping => "SPK-1110", Check,
+        "Damping on an orbit rig",
+        "`camera.rig({ mode = \"orbit\" })` also sets `damping`, `look_damping` or `look_ahead`; an orbit rig turns with its target every frame, so the option is rejected.",
+        "Smooth the orbit target yourself, or use `mode = \"follow\"` with `damping`.";
+
+    PhysicsNoBody => "SPK-1111", Check,
+        "Joint or vehicle without a body",
+        "`physics.joint`, `physics2d.joint`, `vehicle.attach` or `vehicle.of` uses an object spawned without a `body`, so it takes part in no simulation.",
+        "Pass `body = \"static\"` or a dynamic BodySpec to `spawn`, or call `obj:add_body(...)` before the joint or vehicle.";
+
+    AssetCase => "SPK-1112", Check,
+        "Asset path with the wrong letter case",
+        "A script, scene, prefab or `game.toml` names an asset whose path differs from the file on disk only in letter case.",
+        "Write the path exactly as the file is named; on a case-sensitive filesystem the current path is missing.";
 
     SceneLoad => "SPK-1200", SceneLoad,
         "Scene or prefab cannot load",

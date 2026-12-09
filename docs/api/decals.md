@@ -23,7 +23,8 @@ decals.add({ texture = "assets/arrow.png", position = vec3(0, 0, 5), size = vec3
 The box is `size` (width, height, depth along `normal`; one number = a square half as deep). It must contain the
 surface: put `position` on it (a raycast hit point is exactly right) and give the box some depth, or nothing shows. Surfaces facing away from
 `normal` fade out, so a decal at a corner does not smear along the other wall. At most `decals.max` (128) exist; adding
-one more removes the oldest. At most 16 different images are shown at once (each is resized to 256x256); extra images
+one more removes the oldest. `decals.max` is read-only: assigning to it is `SPK-1007`, and 128 is the fixed limit - there
+is no supported way to raise it. At most 16 different images are shown at once (each is resized to 256x256); extra images
 draw as plain `color`. Decals are not part of the scene file and are cleared on restart. `d:remove()`, `decals.clear()`,
 `decals.count()`; `d.alive` is false once it is gone. Custom surface shaders and blended materials do not get decals.
 
@@ -43,6 +44,8 @@ decals.clear()
 decals.count() -> number
 decals.max: number
 ```
+
+- `max`: read only: the fixed limit of live decals (128); assigning to it is SPK-1007
 
 ### `Decal` (class)
 

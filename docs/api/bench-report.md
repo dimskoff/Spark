@@ -15,7 +15,9 @@ spark report path/to/game [--frames N] [--size WxH] [--json]    # one run: profi
 
 `spark bench` runs the game headless, draws every frame and reports `update_ms`, `record_ms`, `gpu_ms` and `frame_ms`
 (`p50`, `p95`, `max`), `all_frame_ms`, `frames_over_60hz_budget`, the loaded resources and the render counters of the
-last frame. `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
+last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shaders and textures load then);
+`all_frame_ms` covers every frame, so its `max` is usually the higher of the two and is not the steady-state cost.
+`spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
 
 The 3D pass and the 2D canvas are counted separately, so neither kind of game looks empty:
 

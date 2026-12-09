@@ -3392,7 +3392,7 @@
         {
           "name": "alive",
           "ty": "boolean",
-          "doc": ""
+          "doc": "false as soon as either object is destroyed, without waiting for the next step"
         }
       ],
       "methods": [
@@ -9828,7 +9828,7 @@
           "Field": {
             "name": "max",
             "ty": "number",
-            "doc": ""
+            "doc": "read only: the fixed limit of live decals (128); assigning to it is SPK-1007"
           }
         }
       ],

@@ -423,6 +423,16 @@ pub const PAGES: &[Page] = &[
         items: &["table:test", "type:TestWidget"],
     },
     Page {
+        id: "lint",
+        title: "Lint (spark lint)",
+        summary: "Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.",
+        sections: &[section(
+            "Lint (spark lint)",
+            "The warning-only static scan and its stable `SPK-11xx` codes, run by `spark lint` and printed by `spark check`.",
+        )],
+        items: &[],
+    },
+    Page {
         id: "bench-report",
         title: "Benchmarks and render counters",
         summary: "Frame times, resources and what the 3D pass and the 2D canvas drew.",

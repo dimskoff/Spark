@@ -6,6 +6,15 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+### Tooling
+
+- `spark lint path/to/game [--json]`: a warning-only static scan for traps that compile and start but do nothing - an
+  action name passed to a key function (`SPK-1105`), a handle used after `destroy()` (`SPK-1106`), `game.toml` without
+  `spark =` (`SPK-1107`), SSGI or volumetric light without TAA (`SPK-1108`), a decal without depth (`SPK-1109`), an
+  orbit rig with damping (`SPK-1110`), a joint or vehicle on a bodyless object (`SPK-1111`) and an asset path with the
+  wrong letter case (`SPK-1112`). Findings never fail the command; `spark check` prints them as notes, and the MCP
+  server exposes the same scan as `spark_lint`.
+
 ### Templates
 
 - `spark new --template racing` and `--template thirdperson`: a lap race with a raycast-wheel car, checkpoint sensors,

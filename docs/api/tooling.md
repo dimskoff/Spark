@@ -128,7 +128,9 @@ field it read, the value found, the problem in one line and the next command to 
 | any | `SPK-DIAG-UNKNOWN-OBJECT` | `--object` names nothing in the dump, or more than one object matches it (never an empty answer, never a panic) |
 
 `cause` is the first of `physics`, `animation`, `render` and `script` with an error verdict, so fixing the systems in
-that order fixes the object; `null` means nothing is broken and `ok` is true. With `--json` the reply is one object:
+that order fixes the object; `null` means nothing is broken and `ok` is true. The render system answers for something
+that can draw: an empty node or a particle-only emitter is deliberately `ok` there, while plain `spark diagnose` still
+reports `SPK-DRAW-NOTHING` for it. With `--json` the reply is one object:
 
 ```json
 {"command":"diagnose","ok":false,"exit_code":1,"why":{"object":{"name":"Hero","id":7,"node_id":null,"frame":60},"ok":false,"cause":"physics","systems":[{"system":"physics","ok":false,"code":"SPK-PHYS-NO-GRAVITY","severity":"error","field":"physics.gravity","value":[0.0,0.0,0.0],"problem":"physics.gravity is zero on every axis, so nothing pulls the body down","next":"spark inspect . --json"},{"system":"animation","ok":true},{"system":"render","ok":true},{"system":"script","ok":true}],"summary":{"error":1,"warn":0,"info":0,"ok":3}},"frames":60,"run":{"viewport":[1280,720]}}

@@ -355,7 +355,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
                 report.notes.push(format!("game.toml: {w}"));
             } else if m.spark.is_none() && dir.join("game.toml").is_file() {
                 report.notes.push(format!(
-                    "game.toml has no `spark = \"{}\"`: add it so a different engine version can warn about API changes",
+                    "SPK-1107: game.toml has no `spark = \"{}\"`: add it so a different engine version can warn about API changes",
                     spark_project::template::engine_minor()
                 ));
             }
@@ -392,6 +392,7 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     check_assets(&dir, &mut report);
     check_references(&dir, &mut report);
     check_scenes(&dir, &mut report);
+    lint_notes(&dir, &mut report);
     // A game.toml that does not load has already been reported: the packages it declares cannot be read either.
     if manifest_loaded {
         check_packages(&package_access, &mut report);
@@ -561,6 +562,20 @@ fn check_scenes(dir: &Path, report: &mut Report) {
                 report.errors.push(p);
             }
         }
+    }
+}
+
+/// Warnings of `spark lint`, as notes. The missing `spark =` line is already a note above, so it is skipped here.
+fn lint_notes(dir: &Path, report: &mut Report) {
+    for finding in crate::lint::check(dir).findings {
+        if finding.code == crate::lint::MANIFEST_SPARK {
+            continue;
+        }
+        let at = match finding.line {
+            Some(line) => format!("{}:{line}", finding.file),
+            None => finding.file,
+        };
+        report.notes.push(format!("lint: {at}: {} {} (fix: {})", finding.code, finding.message, finding.fix));
     }
 }
 
@@ -1166,6 +1181,18 @@ mod tests {
         assert!(r2.notes.iter().any(|n| n.contains("no `spark =")), "{:?}", r2.notes);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn lint_findings_are_notes_and_the_missing_spark_line_is_said_once() {
+        let dir = game(&[("main.luau", "function start()\n  graphics.ssgi = 1\nend\n"), ("game.toml", "title = \"X\"\n")]);
+        let r = check(&dir, 2);
+        assert!(r.ok(), "{:?}", r.errors);
+        let lint: Vec<&String> = r.notes.iter().filter(|n| n.starts_with("lint: ")).collect();
+        assert_eq!(lint.len(), 1, "{lint:?}");
+        assert!(lint[0].contains("main.luau:2: SPK-1108"), "{lint:?}");
+        assert_eq!(r.notes.iter().filter(|n| n.contains("SPK-1107")).count(), 1, "{:?}", r.notes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

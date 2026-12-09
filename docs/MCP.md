@@ -42,7 +42,7 @@ carries the short form of it as `instructions`.
 
 ### Tools at a glance
 
-29 tools: 23 in `base_tools()` of `crates/spark-cli/src/mcp.rs` and 6 scene and live-game tools from `tools()` of
+30 tools: 24 in `base_tools()` of `crates/spark-cli/src/mcp.rs` and 6 scene and live-game tools from `tools()` of
 `crates/spark-cli/src/mcp_scene.rs`.
 
 **Create and run**
@@ -52,6 +52,7 @@ carries the short form of it as `instructions`.
 **Check and test**
 
 - [spark_check](#spark_check) - compile and run headless, report errors.
+- [spark_lint](#spark_lint) - static warnings for AI traps, without running the game.
 - [spark_test](#spark_test) - scenario tests in `tests/*.luau`.
 
 **See the game**
@@ -126,6 +127,25 @@ Example call:
 
 ```json
 {"name":"spark_check","arguments":{"path":"mygame","frames":60}}
+```
+
+## spark_lint
+
+Static warnings for traps that an agent falls into, without running the game: an action name passed to a key
+function, an object used after `destroy()`, `game.toml` without `spark =`, SSGI or volumetric light without TAA, a
+decal without depth, an orbit rig with damping, a joint or vehicle on an object without a body, and an asset path
+with the wrong case. Returns `{ok:true, warnings, files, findings:[{code,file,line,message,fix}]}` with a stable
+`SPK-11xx` code per finding. Warnings never fail: the call is `ok:true` even when it lists some. `spark_check`
+prints the same findings as notes.
+
+| Argument | Type | Required | What it means |
+|---|---|---|---|
+| `path` | string | yes | Game folder (the one with `main.luau`). |
+
+Example call:
+
+```json
+{"name":"spark_lint","arguments":{"path":"mygame"}}
 ```
 
 ## spark_test

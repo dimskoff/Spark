@@ -32,6 +32,7 @@ mod editor;
 #[allow(unsafe_code)] // the only unsafe code of this crate: Win32 resource calls (see icon.rs)
 mod icon;
 mod import_cmd;
+mod lint;
 mod logs_cmd;
 mod map_cmd;
 mod mcp;
@@ -80,6 +81,8 @@ const USAGE: &str = "Usage:
                            [--json]       machine-readable report: {ok, errors:[{file,line,message}], frames, seed, objects, files, notes}
                            [--replay FILE] run the frames and seed of a replay file (no scripted input in check)
                            [--types]      also type-check with luau-lsp + docs/spark.d.luau (when luau-lsp is installed)
+  spark lint path/to/game [--json]        static warnings for AI traps (an action passed to a key function, a handle used
+                           after destroy, SSGI without TAA, a decal without depth, a joint on a bodyless object, ...)
   spark test path/to/game [NAME...]       run scenario tests (tests/*.luau) headless; snapshots in tests/snapshots/
                           [--update]      accept changed snapshots   [--json]   [--max-time SECONDS]
   spark api search <words>|show <name>|list   look the Luau API up [--json]
@@ -161,6 +164,7 @@ fn main() {
         Some("new") => std::process::exit(new::run(&raw[1..])),
         Some("docs") => std::process::exit(new::run_docs(&raw[1..])),
         Some("check") => std::process::exit(check::run(&raw[1..])),
+        Some("lint") => std::process::exit(lint::run(&rest)),
         Some("profile") => std::process::exit(profile::run(&raw[1..])),
         Some("report") => std::process::exit(report::run(&raw[1..])),
         Some("map") => std::process::exit(map_cmd::run(&rest)),

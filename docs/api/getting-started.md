@@ -15,6 +15,7 @@ spark docs path/to/game       # refreshes the game's bundled documentation and c
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
+spark lint path/to/game       # static warnings for traps that compile but do nothing (see "Lint"; --json, never fails)
 spark api search WORD         # find API names and signatures; a search with no hit exits 1 (`--json`: ok false)
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")

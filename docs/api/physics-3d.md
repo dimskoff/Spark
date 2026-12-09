@@ -54,22 +54,22 @@ collision has to transfer momentum.
   `physics.layers_collide("player", "debris", false)`; without the third argument it returns whether they collide.
 - Queries synchronize colliders with the scene so they see new and destroyed bodies immediately. Existing kinematic
   bodies reach their target transforms during the physics step.
-- Joints: `physics.joint(a, b, { type, anchor, axis, ... })` connects two objects with bodies, where they are now:
+- Joints: `physics.joint(a, b, { type, anchor, axis, ... })` connects two objects with bodies:
   `fixed` (default), `ball`, `hinge` / `slider` (`axis` in world space, default up; `limits = { min, max }` in radians / meters,
   the older positional `{ -1, 1 }` still parses and any other key is an error;
   `motor = { speed, force = 100 }`), `rope` (`length`), `spring` (`length`, `stiffness` 50, `damping` 2). `anchor` (world point
   or object) defaults to `b`; `rope` / `spring` connect the centers and default to the present distance. `collide = true` lets the
-  two still touch. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
-  away with either object; joints are made by code, they are not saved in scenes.
+  two still touch. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)`, `j:remove()`, `j.alive`. A joint goes
+  away with either object; `j.alive` is false once one is destroyed. Joints are made by code, not saved in scenes.
 - Ragdolls: `physics.ragdoll(model, opts?)` turns a skinned model's bones into bodies joined by cone joints and freezes
-  its clips. `opts` also takes `limits = { spine = { swing = 0.4, twist = 0.2 } }` (radians; bones you do not name use
-  defaults chosen by their name). Bodies start with the velocity of the last two animation poses. The returned Ragdoll
-  has `root`, `bodies`, `joints` and `settled`. `rag:drive(strength)` powers every joint back to its rest orientation
-  (`0` limp, `1` full torque): the doll stiffens toward the pose but does not stand up by itself. `rag:recover(seconds)` removes the bodies and
-  blends the bones back to the animation pose, then the clips resume. Both calls error once recovery started.
+  its clips. `model` must be a skinned model file, not a code-made mesh. `opts` also takes `limits = { spine = { swing = 0.4, twist = 0.2 } }` (radians; bones you do not name use
+  defaults chosen by their name). Bodies start with the last two poses' velocity. The returned Ragdoll
+  has `root`, `bodies`, `joints` and `settled`. `rag:drive(strength)` powers the joints back to rest (`0` limp, `1` full):
+  the doll stiffens toward the pose but does not stand up by itself. `rag:recover(seconds)` removes the bodies and
+  blends the bones back to the animation pose, then the clips resume. Both error once recovery starts.
 - `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
-  of every visible mesh object - no bodies needed. Use it for "what am I looking at" (interaction,
-  mouse picking): `pick(camera.position, camera:forward(), 2.5)`. `ignore` skips an object and all its
+  of every visible mesh object - no bodies needed. Use it for interaction and mouse picking:
+  `pick(camera.position, camera:forward(), 2.5)`. `ignore` skips an object and all its
   children. `hit.object` is the exact mesh hit - walk `obj.parent` up to find your interactive root.
 - `physics.gravity` (vector, read/write), `physics.enabled` (pause simulation)
 - Errors on unknown body types, shapes or keys, and on `impulse`/`velocity` for objects without a body.

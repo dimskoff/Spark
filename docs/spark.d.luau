@@ -573,6 +573,7 @@ declare extern type Ragdoll with
 end
 
 declare extern type Joint2d with
+    -- false as soon as either object is destroyed, without waiting for the next step
     alive: boolean
     function remove(self): boolean
     function set_motor(self, speed: number?, force: number?): ()
@@ -1727,6 +1728,7 @@ declare decals: {
     add: (opts: DecalSpec) -> Decal,
     clear: () -> (),
     count: () -> number,
+    -- read only: the fixed limit of live decals (128); assigning to it is SPK-1007
     max: number,
 }
 

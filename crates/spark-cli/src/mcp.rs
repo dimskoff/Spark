@@ -54,6 +54,12 @@ fn base_tools() -> Vec<Value> {
             &["path"],
         ),
         tool(
+            "spark_lint",
+            "Static warnings for the traps an agent falls into, without running the game: an action name passed to a key function, an object used after destroy(), game.toml without `spark =`, SSGI or volumetric light without TAA, a decal without depth, an orbit rig with damping, a joint or vehicle on an object without a body, an asset path with the wrong case. Returns {ok:true, warnings, files, findings:[{code,file,line,message,fix}]}; warnings never fail.",
+            json!({ "path": path_prop() }),
+            &["path"],
+        ),
+        tool(
             "spark_test",
             "Run scenario tests (tests/*.luau) headless. Returns per-test pass/fail with file:line and the failing step.",
             json!({ "path": path_prop(), "filter": { "type": "string", "description": "only tests whose path contains this" }, "update": { "type": "boolean", "description": "accept changed snapshots (only for intended changes)" } }),
@@ -484,6 +490,10 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             if a.get("types").and_then(Value::as_bool) == Some(true) {
                 args.push(s("--types"));
             }
+            from_child(&args)
+        }
+        "spark_lint" => {
+            let args = vec![s("lint"), game_arg(a)?, s("--json")];
             from_child(&args)
         }
         "spark_test" => {
@@ -953,6 +963,7 @@ mod tests {
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(
             names.contains(&"spark_check")
+                && names.contains(&"spark_lint")
                 && names.contains(&"spark_screenshot")
                 && names.contains(&"scene_apply")
                 && names.contains(&"spark_diff")

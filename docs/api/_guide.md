@@ -13,6 +13,7 @@ spark docs path/to/game       # refreshes the game's bundled documentation and c
 spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
 spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
 spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
+spark lint path/to/game       # static warnings for traps that compile but do nothing (see "Lint"; --json, never fails)
 spark api search WORD         # find API names and signatures; a search with no hit exits 1 (`--json`: ok false)
 spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
 spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
@@ -555,7 +556,8 @@ decals.add({ texture = "assets/arrow.png", position = vec3(0, 0, 5), size = vec3
 The box is `size` (width, height, depth along `normal`; one number = a square half as deep). It must contain the
 surface: put `position` on it (a raycast hit point is exactly right) and give the box some depth, or nothing shows. Surfaces facing away from
 `normal` fade out, so a decal at a corner does not smear along the other wall. At most `decals.max` (128) exist; adding
-one more removes the oldest. At most 16 different images are shown at once (each is resized to 256x256); extra images
+one more removes the oldest. `decals.max` is read-only: assigning to it is `SPK-1007`, and 128 is the fixed limit - there
+is no supported way to raise it. At most 16 different images are shown at once (each is resized to 256x256); extra images
 draw as plain `color`. Decals are not part of the scene file and are cleared on restart. `d:remove()`, `decals.clear()`,
 `decals.count()`; `d.alive` is false once it is gone. Custom surface shaders and blended materials do not get decals.
 
@@ -1074,22 +1076,22 @@ collision has to transfer momentum.
   `physics.layers_collide("player", "debris", false)`; without the third argument it returns whether they collide.
 - Queries synchronize colliders with the scene so they see new and destroyed bodies immediately. Existing kinematic
   bodies reach their target transforms during the physics step.
-- Joints: `physics.joint(a, b, { type, anchor, axis, ... })` connects two objects with bodies, where they are now:
+- Joints: `physics.joint(a, b, { type, anchor, axis, ... })` connects two objects with bodies:
   `fixed` (default), `ball`, `hinge` / `slider` (`axis` in world space, default up; `limits = { min, max }` in radians / meters,
   the older positional `{ -1, 1 }` still parses and any other key is an error;
   `motor = { speed, force = 100 }`), `rope` (`length`), `spring` (`length`, `stiffness` 50, `damping` 2). `anchor` (world point
   or object) defaults to `b`; `rope` / `spring` connect the centers and default to the present distance. `collide = true` lets the
-  two still touch. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
-  away with either object; joints are made by code, they are not saved in scenes.
+  two still touch. An option of another type is an error (`limits` on a ball, `length` on a hinge). Returns a Joint: `j:set_motor(speed, force?)`, `j:remove()`, `j.alive`. A joint goes
+  away with either object; `j.alive` is false once one is destroyed. Joints are made by code, not saved in scenes.
 - Ragdolls: `physics.ragdoll(model, opts?)` turns a skinned model's bones into bodies joined by cone joints and freezes
-  its clips. `opts` also takes `limits = { spine = { swing = 0.4, twist = 0.2 } }` (radians; bones you do not name use
-  defaults chosen by their name). Bodies start with the velocity of the last two animation poses. The returned Ragdoll
-  has `root`, `bodies`, `joints` and `settled`. `rag:drive(strength)` powers every joint back to its rest orientation
-  (`0` limp, `1` full torque): the doll stiffens toward the pose but does not stand up by itself. `rag:recover(seconds)` removes the bodies and
-  blends the bones back to the animation pose, then the clips resume. Both calls error once recovery started.
+  its clips. `model` must be a skinned model file, not a code-made mesh. `opts` also takes `limits = { spine = { swing = 0.4, twist = 0.2 } }` (radians; bones you do not name use
+  defaults chosen by their name). Bodies start with the last two poses' velocity. The returned Ragdoll
+  has `root`, `bodies`, `joints` and `settled`. `rag:drive(strength)` powers the joints back to rest (`0` limp, `1` full):
+  the doll stiffens toward the pose but does not stand up by itself. `rag:recover(seconds)` removes the bodies and
+  blends the bones back to the animation pose, then the clips resume. Both error once recovery starts.
 - `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
-  of every visible mesh object - no bodies needed. Use it for "what am I looking at" (interaction,
-  mouse picking): `pick(camera.position, camera:forward(), 2.5)`. `ignore` skips an object and all its
+  of every visible mesh object - no bodies needed. Use it for interaction and mouse picking:
+  `pick(camera.position, camera:forward(), 2.5)`. `ignore` skips an object and all its
   children. `hit.object` is the exact mesh hit - walk `obj.parent` up to find your interactive root.
 - `physics.gravity` (vector, read/write), `physics.enabled` (pause simulation)
 - Errors on unknown body types, shapes or keys, and on `impulse`/`velocity` for objects without a body.
@@ -1691,7 +1693,9 @@ spark report path/to/game [--frames N] [--size WxH] [--json]    # one run: profi
 
 `spark bench` runs the game headless, draws every frame and reports `update_ms`, `record_ms`, `gpu_ms` and `frame_ms`
 (`p50`, `p95`, `max`), `all_frame_ms`, `frames_over_60hz_budget`, the loaded resources and the render counters of the
-last frame. `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
+last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shaders and textures load then);
+`all_frame_ms` covers every frame, so its `max` is usually the higher of the two and is not the steady-state cost.
+`spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
 
 The 3D pass and the 2D canvas are counted separately, so neither kind of game looks empty:
 
@@ -1830,7 +1834,9 @@ field it read, the value found, the problem in one line and the next command to 
 | any | `SPK-DIAG-UNKNOWN-OBJECT` | `--object` names nothing in the dump, or more than one object matches it (never an empty answer, never a panic) |
 
 `cause` is the first of `physics`, `animation`, `render` and `script` with an error verdict, so fixing the systems in
-that order fixes the object; `null` means nothing is broken and `ok` is true. With `--json` the reply is one object:
+that order fixes the object; `null` means nothing is broken and `ok` is true. The render system answers for something
+that can draw: an empty node or a particle-only emitter is deliberately `ok` there, while plain `spark diagnose` still
+reports `SPK-DRAW-NOTHING` for it. With `--json` the reply is one object:
 
 ```json
 {"command":"diagnose","ok":false,"exit_code":1,"why":{"object":{"name":"Hero","id":7,"node_id":null,"frame":60},"ok":false,"cause":"physics","systems":[{"system":"physics","ok":false,"code":"SPK-PHYS-NO-GRAVITY","severity":"error","field":"physics.gravity","value":[0.0,0.0,0.0],"problem":"physics.gravity is zero on every axis, so nothing pulls the body down","next":"spark inspect . --json"},{"system":"animation","ok":true},{"system":"render","ok":true},{"system":"script","ok":true}],"summary":{"error":1,"warn":0,"info":0,"ok":3}},"frames":60,"run":{"viewport":[1280,720]}}
@@ -1922,6 +1928,40 @@ file; later runs print what changed, e.g. `~ obj "guard_2": pos (0.00, 0.00, 4.0
 
 Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:line: message` and `at step: ...`;
 `--json`: `{"ok":false,"passed":1,"failed":1,"tests":[{"test":"tests/b.luau","ok":false,"error":{"file","line","message"},"step":"...","diffs":[{"snapshot","changes":[...]}]}]}`.
+
+## Lint (spark lint)
+
+```
+spark lint path/to/game [--json]
+```
+
+`spark lint` reads the game without running it and reports the traps an agent falls into: code that compiles and starts
+but does nothing, or does less than it looks like. Every finding has a stable `SPK-11xx` code, the file and line, what is
+wrong, and a one-line `fix`:
+
+```json
+{"command":"lint","ok":true,"warnings":1,"files":3,"findings":[{"code":"SPK-1105","file":"src/controls.luau","line":12,"message":"input.pressed(\"jump\"): 'jump' is a bound action, not a key, so this is always false","fix":"use `input.action_pressed(\"jump\")` (actions: input.action, action_pressed, action_released, strength)"}]}
+```
+
+Findings are warnings: the exit code is `0` and `ok` stays `true` even when the list is not empty. `spark check` runs
+the same scan and prints each finding as a note (`lint: file:line: CODE message (fix: ...)`), so the usual loop needs no
+extra command.
+
+| code | what it finds | the fix |
+|---|---|---|
+| `SPK-1105` | an action name bound with `input.bind` is passed to `input.pressed`, `input.down`, `input.released` or `input.repeated`, which take a raw key | use `input.action_pressed`, `input.action`, `input.action_released` or `input.strength` |
+| `SPK-1106` | a handle is used after `destroy()` without an `exists()` guard | guard with `obj:exists()`, or clear the handle |
+| `SPK-1107` | `game.toml` has no `spark = "..."` line | add the engine version the game was written for |
+| `SPK-1108` | `graphics.ssgi` or `graphics.volumetric_light` is on while `graphics.taa` is off | set `graphics.taa = true` |
+| `SPK-1109` | a `decals.add` box has depth 0, so it contains no surface | give `size` a depth above 0 |
+| `SPK-1110` | an orbit rig (`mode = "orbit"`) sets `damping`, `look_damping` or `look_ahead` | smooth the target yourself, or use `mode = "follow"` |
+| `SPK-1111` | a joint or vehicle is attached to an object spawned without a `body` | pass `body = "static"` or a dynamic BodySpec to `spawn`, or call `obj:add_body` first |
+| `SPK-1112` | an asset path differs from the file on disk only in letter case | write the path exactly as the file is named |
+
+The scan is deliberately conservative. An action name built at run time, a handle passed to another function, a path
+from save data and a `spawn` whose props come from a variable are left alone: a finding names real code, so a clean
+report is not proof that every rule holds. Asset case is checked in `.luau`, `.scene`, `.prefab` and `game.toml` strings
+that look like a relative path with an asset extension. The MCP server offers the same scan as `spark_lint`.
 
 ## Application widgets, text editing and jobs
 

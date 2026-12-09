@@ -6,6 +6,18 @@ Work from the game folder, where `main.luau` lives. For a new game, run
 `spark new mygame --template scene`. Choose `2d` for a 2D game or run `spark --help` for the template list. [Scene format](SCENE_FORMAT.md) covers authored levels.
 Keep gameplay in Luau modules under `src/`. Put art, sound and models under `assets/`.
 
+## Pick your task
+
+| Goal | Start with | Run |
+|---|---|---|
+| Make a new game | `spark new NAME --template 3d` (or `2d`, `platformer`, `fps`, ...) | `spark check NAME --json` |
+| Find why an object is invisible, still or lost | [Diagnosis](api/tooling.md#diagnosis-spark-diagnose) | `spark diagnose . --why --object NAME --json` |
+| Add physics, joints or a character | [3D physics](api/physics-3d.md), [2D physics](api/physics-2d.md) | `spark check . --json`, then a `tests/` scenario |
+| Add a vehicle, cloth or ragdoll | [Vehicles](api/vehicles.md), [Cloth](api/cloth.md), [3D physics](api/physics-3d.md) | `spark check . --json` and a screenshot |
+| Make it look better | [Render settings](api/render-settings.md), [Rendering](api/rendering.md) | `spark screenshot . --frames 120 --out shot.png` |
+| Measure performance | [Benchmarks and render counters](api/bench-report.md) | `spark report . --json` |
+| Ship the game | [Getting started](api/getting-started.md) | `spark build .` |
+
 ## Change one mechanic and check it
 
 ```sh
@@ -20,6 +32,9 @@ spark screenshot . --frames 120 --out shot.png
   separate startup errors from gameplay ones, then run enough frames for the mechanic.
 - `--types` adds luau-lsp and the JSON `types` object names the tool and version that ran. A missing
   analyzer is an error; install the pinned version with `python tools/verify.py --install-tools`.
+- `spark lint . --json` lists static traps before a run: an action name passed to a key function, a handle used
+  after `destroy()`, SSGI without TAA, a decal without depth, a joint on a bodyless object, a wrong-case asset
+  path. Warnings never fail; `spark check` prints the same findings as notes.
 - Put one scenario per mechanic in `tests/*.luau`. Drive the input and assert the game outcome.
   To run one scenario, append a name filter, as in `spark test . jump`.
 - A new project ships `tests/template_smoke.luau`, which tests the starter game. When you replace `main.luau`,
@@ -30,7 +45,8 @@ spark screenshot . --frames 120 --out shot.png
   the same seed, input and frame. `--seed N` makes a run with randomness repeatable.
 - When the frame times, the render counters and the scene have to describe the same run, ask for one:
   `spark report . --json` returns the per-system CPU profile, the bench numbers and the inspected scene of those
-  frames together (MCP: `spark_report`), instead of three commands that each run the game again.
+  frames together (MCP: `spark_report`), instead of three commands that each run the game again. In `spark bench`,
+  `frame_ms` leaves out the warm-up frames while `all_frame_ms` includes them, so their `max` values can differ.
 - To reproduce one run exactly, record it: `spark replay record . --out replay.json --frames 40 --seed 7 --input
   inputs/jump.txt` writes the seed, viewport, frame count, fixed step, game path and every input event in frame order,
   plus the state and image hash the run produced. `spark replay verify replay.json` replays it and compares both hashes
@@ -42,6 +58,8 @@ spark screenshot . --frames 120 --out shot.png
 - To ask why one object did not move, animate, appear or run, add `--why --object NAME`:
   `spark diagnose . --why --object Hero --json` answers per system (physics, animation, render and script), each
   one either `ok` or a coded verdict with the field it read, and `cause` names the first system that cannot work.
+  The render system answers for something that can draw: an empty node or a particle-only emitter is deliberately
+  `ok` there, while plain `spark diagnose` still warns with `SPK-DRAW-NOTHING`.
 - Run `spark map . --json` to read the whole scene before changing it: every object with its stable node id, parent,
   world position, visibility, components, attached script and prefab, grouped by role (`camera`, `light`, `body3d`,
   `body2d`, `script`, `prefab_root`, `prefab_member`, `mesh`, `group`), plus the script errors. `--frames N` picks the
@@ -72,7 +90,7 @@ Use game-relative paths and finite numbers. Look up names and option keys before
 
 ## Use MCP
 
-Use `spark_check`, `spark_test`, `spark_inspect`, `spark_diagnose` and `spark_screenshot` for the same workflow.
+Use `spark_check`, `spark_lint`, `spark_test`, `spark_inspect`, `spark_diagnose` and `spark_screenshot` for the same workflow.
 A tool result with `ok:false` or `status:"failed"` is a real answer: read its errors and fix the game. `isError`
 is reserved for bad arguments, a broken environment or a timeout, where the call itself did not run.
 Every `--json` error carries a `code` field (`SPK-1400` when a command could not run at all), and every `isError`
@@ -81,5 +99,5 @@ failure); look a code up with `spark schema` or `spark_guide`.
 With `spark_guide`, request `{"topic":"pages"}` to list every topic page under `docs/api/`, then
 `{"topic":"page","page":"physics-3d"}` to read one. `{"topic":"contents"}` plus `{"topic":"guide","section":"Physics"}`
 reads a section of the guide router, and `{"topic":"recipes"}` gives runnable examples. `docs/MCP.md` catalogues all
-29 tools with their arguments.
+30 tools with their arguments.
 Use scenario tests to drive input and reach the state you want to test.

@@ -31,6 +31,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Assets, scenes and localization](api/assets.md) - Asset ids, scenes and prefabs, localization and loading.
 - [Saving, window and platform](api/save-misc.md) - Saving, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
+- [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
 - [Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.
 
 ## Running
@@ -284,6 +285,12 @@ Stable `SPK-` codes that explain why an object is invisible, still or lost.
 Headless `tests/*.luau` scenarios that drive input and assert outcomes.
 
 [Read Diagnosis and scenario tests](api/tooling.md#scenario-tests-spark-test).
+
+## Lint (spark lint)
+
+The warning-only static scan and its stable `SPK-11xx` codes, run by `spark lint` and printed by `spark check`.
+
+[Read Lint (spark lint)](api/lint.md#lint-spark-lint).
 
 ## Application widgets, text editing and jobs
 

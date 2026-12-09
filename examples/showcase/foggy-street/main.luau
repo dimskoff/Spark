@@ -5,6 +5,7 @@ function start()
     sun(vec3(-0.3, -1, -0.2), "#334466", 0.1)
     fog("#10141c", 4, 45)
     graphics.volumetric_light = 1
+    graphics.taa = true
     graphics.tonemap = "aces"
     graphics.bloom = { threshold = 1.0, strength = 0.3 }
     spawn(Mesh.plane(80), Material.pbr("#24262a", 0.0, 0.6))

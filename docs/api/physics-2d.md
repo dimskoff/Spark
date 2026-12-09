@@ -77,6 +77,8 @@ joint2d:remove() -> boolean
 joint2d:set_motor(speed: number?, force: number?)
 ```
 
+- `alive`: false as soon as either object is destroyed, without waiting for the next step
+
 ### `ColliderPart2d` (type)
 
 ```luau
