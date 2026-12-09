@@ -9,7 +9,8 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 ## Networking (net)
 
 Multiplayer: one game **hosts**, others **join** it, and they send each other **named messages** with Luau data.
-There is no automatic sync of objects: send what changed and apply it in the handler.
+Objects can also follow the host by themselves: `net.replicate(obj)` spawns them on every client and streams their
+transform with interpolation, client prediction for an owned body and `net.rpc` calls (see Replication below).
 
 ```lua
 -- the host
