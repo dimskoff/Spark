@@ -32,9 +32,12 @@ use kira::effect::compressor::{CompressorBuilder, CompressorHandle};
 use kira::effect::eq_filter::{EqFilterBuilder, EqFilterHandle, EqFilterKind};
 use kira::effect::filter::{FilterBuilder, FilterHandle};
 use kira::effect::reverb::{ReverbBuilder, ReverbHandle};
+#[cfg(not(target_arch = "wasm32"))]
+use kira::sound::FromFileError;
+use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
+#[cfg(not(target_arch = "wasm32"))]
 use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
-use kira::sound::{FromFileError, PlaybackState};
 use kira::track::{TrackBuilder, TrackHandle};
 use kira::{AudioManager, Decibels, Mix, Panning, PlaybackRate, Tween};
 use spark_core::audio::{BackendReport, DeviceEvent, DeviceStatus, MAX_GAP_MS};
@@ -55,6 +58,7 @@ fn streams(len: u64) -> bool {
 /// A playing sound, decoded whole or streamed.
 enum Handle {
     Static(StaticSoundHandle),
+    #[cfg(not(target_arch = "wasm32"))]
     Streaming(StreamingSoundHandle<FromFileError>),
 }
 
@@ -62,48 +66,56 @@ impl Handle {
     fn position(&self) -> f64 {
         match self {
             Self::Static(h) => h.position(),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.position(),
         }
     }
     fn state(&self) -> PlaybackState {
         match self {
             Self::Static(h) => h.state(),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.state(),
         }
     }
     fn stop(&mut self, t: Tween) {
         match self {
             Self::Static(h) => h.stop(t),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.stop(t),
         }
     }
     fn pause(&mut self, t: Tween) {
         match self {
             Self::Static(h) => h.pause(t),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.pause(t),
         }
     }
     fn resume(&mut self, t: Tween) {
         match self {
             Self::Static(h) => h.resume(t),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.resume(t),
         }
     }
     fn set_volume(&mut self, v: Decibels, t: Tween) {
         match self {
             Self::Static(h) => h.set_volume(v, t),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.set_volume(v, t),
         }
     }
     fn set_playback_rate(&mut self, r: PlaybackRate, t: Tween) {
         match self {
             Self::Static(h) => h.set_playback_rate(r, t),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.set_playback_rate(r, t),
         }
     }
     fn set_panning(&mut self, p: Panning, t: Tween) {
         match self {
             Self::Static(h) => h.set_panning(p, t),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.set_panning(p, t),
         }
     }
@@ -355,6 +367,7 @@ impl<H: DeviceHost> KiraBackend<H> {
         data
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// A long file as a stream (its bytes are read now; decoding happens on the audio thread while it plays).
     fn stream(path: &Path) -> Option<StreamingSoundData<FromFileError>> {
         match spark_core::vfs::read(path).and_then(|b| StreamingSoundData::from_cursor(std::io::Cursor::new(b)).map_err(|e| e.to_string()))
@@ -375,12 +388,54 @@ impl<H: DeviceHost> KiraBackend<H> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Plays a stream on the main track of the open manager.
     fn play_streaming_on_main(&mut self, data: StreamingSoundData<FromFileError>) -> Result<StreamingSoundHandle<FromFileError>, String> {
         match self.manager.as_mut() {
             Some(manager) => manager.play(data).map_err(|e| e.to_string()),
             None => Err(NO_DEVICE.to_string()),
         }
+    }
+
+    /// Plays a long file as a stream; `None` when it cannot load or its bus is gone. The web build of kira has no
+    /// streaming sounds, so there `play` decodes every file whole instead.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn play_stream(
+        &mut self,
+        path: &Path,
+        p: &PlayParams,
+        rate: PlaybackRate,
+        pan: Panning,
+        hrtf_track: &mut Option<(TrackHandle, hrtf::HrtfHandle)>,
+    ) -> Option<(Result<Handle, String>, f64)> {
+        let data = Self::stream(path)?;
+        let duration = data.duration().as_secs_f64();
+        let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan);
+        if p.looped {
+            data = data.loop_region(..);
+        }
+        if p.fade_in > 0.0 {
+            data = data.fade_in_tween(tween(p.fade_in));
+        }
+        let played = match (hrtf_track, p.bus) {
+            (Some((track, _)), _) => track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
+            (None, None) => self.play_streaming_on_main(data).map(Handle::Streaming),
+            (None, Some(bus)) => self.track(bus)?.track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
+        };
+        Some((played, duration))
+    }
+
+    /// The web build never streams (`long` is false there): this keeps `play` one function on every target.
+    #[cfg(target_arch = "wasm32")]
+    fn play_stream(
+        &mut self,
+        _path: &Path,
+        _p: &PlayParams,
+        _rate: PlaybackRate,
+        _pan: Panning,
+        _hrtf_track: &mut Option<(TrackHandle, hrtf::HrtfHandle)>,
+    ) -> Option<(Result<Handle, String>, f64)> {
+        None
     }
 
     fn play(&mut self, id: SoundId, path: &Path, p: PlayParams) {
@@ -407,26 +462,13 @@ impl<H: DeviceHost> KiraBackend<H> {
         } else {
             None
         };
-        let long = spark_core::vfs::size(path).is_some_and(streams);
+        // The web build of kira has no streaming sounds: a long file is decoded whole there.
+        let long = !cfg!(target_arch = "wasm32") && spark_core::vfs::size(path).is_some_and(streams);
         let duration;
         let played = if long {
-            let Some(data) = Self::stream(path) else { return };
-            duration = data.duration().as_secs_f64();
-            let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan);
-            if p.looped {
-                data = data.loop_region(..);
-            }
-            if p.fade_in > 0.0 {
-                data = data.fade_in_tween(tween(p.fade_in));
-            }
-            match (&mut hrtf_track, p.bus) {
-                (Some((track, _)), _) => track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
-                (None, None) => self.play_streaming_on_main(data).map(Handle::Streaming),
-                (None, Some(bus)) => match self.track(bus) {
-                    Some(bus) => bus.track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
-                    None => return,
-                },
-            }
+            let Some((played, d)) = self.play_stream(path, &p, rate, pan, &mut hrtf_track) else { return };
+            duration = d;
+            played
         } else {
             let Some(data) = self.load(path) else { return };
             duration = data.duration().as_secs_f64();

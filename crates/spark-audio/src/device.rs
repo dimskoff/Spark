@@ -82,7 +82,6 @@ pub trait DeviceHost: Send + 'static {
 /// The default output device of this machine, through cpal.
 pub struct CpalHost;
 
-#[cfg(not(target_arch = "wasm32"))]
 impl DeviceHost for CpalHost {
     type Backend = kira::backend::cpal::CpalBackend;
 
@@ -93,13 +92,25 @@ impl DeviceHost for CpalHost {
 
 /// The coded slug of a cpal backend failure: a machine without a sound card is not the same state as a
 /// device that exists and refuses to open, and a report says which one it is.
-#[cfg(not(target_arch = "wasm32"))]
 fn cpal_no_device(error: kira::backend::cpal::Error) -> NoDevice {
     let code = match error {
         kira::backend::cpal::Error::NoDefaultOutputDevice => "no-default-device",
         _ => "device-open-failed",
     };
     NoDevice::new(code, error.to_string())
+}
+
+/// In a browser the output is the page's Web Audio context: there is no device list to name, and cpal reports no
+/// stream errors there.
+#[cfg(target_arch = "wasm32")]
+impl DeviceProbe for kira::backend::cpal::CpalBackend {
+    fn device_name(&mut self) -> String {
+        "browser".into()
+    }
+
+    fn stream_error(&mut self) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

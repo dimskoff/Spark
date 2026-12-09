@@ -192,9 +192,25 @@ pub struct Renderer {
 
 /// The device-lost flag of a device that is shared with someone else: made, and the callbacks installed, once per
 /// device. Devices that are dropped leave the list when nothing else holds their flag.
+#[cfg(not(target_arch = "wasm32"))]
 fn shared_lost_flag(device: &wgpu::Device) -> Arc<AtomicBool> {
-    static SHARED: std::sync::Mutex<Vec<(wgpu::Device, std::sync::Weak<AtomicBool>)>> = std::sync::Mutex::new(Vec::new());
-    let mut list = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    static SHARED: std::sync::Mutex<SharedDevices> = std::sync::Mutex::new(Vec::new());
+    lost_flag_in(&mut SHARED.lock().unwrap_or_else(|e| e.into_inner()), device)
+}
+
+/// On the web a wgpu device is not `Send` (it wraps a JS object) and there is one thread, so the list is per thread.
+#[cfg(target_arch = "wasm32")]
+fn shared_lost_flag(device: &wgpu::Device) -> Arc<AtomicBool> {
+    thread_local! {
+        static SHARED: std::cell::RefCell<SharedDevices> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SHARED.with(|list| lost_flag_in(&mut list.borrow_mut(), device))
+}
+
+/// Devices shared with someone else and the device-lost flag made for each.
+type SharedDevices = Vec<(wgpu::Device, std::sync::Weak<AtomicBool>)>;
+
+fn lost_flag_in(list: &mut SharedDevices, device: &wgpu::Device) -> Arc<AtomicBool> {
     list.retain(|(_, f)| f.strong_count() > 0);
     if let Some(flag) = list.iter().find(|(d, _)| d == device).and_then(|(_, f)| f.upgrade()) {
         return flag;
