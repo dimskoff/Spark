@@ -6,9 +6,9 @@ function start()
     sun(vec3(-0.5, -1, -0.3), "white", 1.2)
     sky(true)
     spawn(Mesh.plane(120), "#4f6b4f", { body = "static" })
-    -- Two ramps to drive over, one raised and one turned.
-    spawn(Mesh.box(6, 0.5, 12), "#7a6a5a", { position = vec3(6, 0.6, -18), rotation = vec3(math.rad(-9), 0, 0), body = "static" })
-    spawn(Mesh.box(6, 0.5, 12), "#7a6a5a", { position = vec3(-7, 1.1, -32), rotation = vec3(0, math.rad(24), 0), body = "static" })
+    -- Two ramps to drive over: one rising away from the start, one turned and rising towards it.
+    spawn(Mesh.box(6, 0.5, 12), "#7a6a5a", { position = vec3(6, 0.6, -18), rotation = vec3(math.rad(9), 0, 0), body = "static" })
+    spawn(Mesh.box(6, 0.5, 12), "#7a6a5a", { position = vec3(-7, 0.6, -32), rotation = vec3(math.rad(9), math.rad(24), 0), body = "static" })
 
     car = spawn(Mesh.box(1.8, 0.5, 4), "#c8543a", {
         position = vec3(0, 1.0, 0),
