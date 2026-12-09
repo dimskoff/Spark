@@ -193,6 +193,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("docs/api/fbx.md", include_str!("../../../docs/api/fbx.md")),
     ("docs/api/animation-machine.md", include_str!("../../../docs/api/animation-machine.md")),
     ("docs/api/camera-rigs.md", include_str!("../../../docs/api/camera-rigs.md")),
+    ("docs/api/ik.md", include_str!("../../../docs/api/ik.md")),
     ("docs/api/bench-report.md", include_str!("../../../docs/api/bench-report.md")),
     ("docs/api/decals.md", include_str!("../../../docs/api/decals.md")),
     ("docs/api/input-audio.md", include_str!("../../../docs/api/input-audio.md")),

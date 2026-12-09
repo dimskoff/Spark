@@ -116,6 +116,13 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "ik",
+        title: "IK and foot placement",
+        summary: "Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.",
+        sections: &[section("IK and foot placement", "`obj:ik` bends a limb or turns a bone; `obj:foot_ik` plants the feet.")],
+        items: &["type:IkSpec", "type:FootIkSpec", "type:FootChain"],
+    },
+    Page {
         id: "camera-rigs",
         title: "Camera rigs",
         summary: "Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.",
@@ -216,7 +223,6 @@ pub const PAGES: &[Page] = &[
             "type:AnimStates",
             "type:AnimTransition",
             "type:AnimSpec",
-            "type:IkSpec",
         ],
     },
     Page {

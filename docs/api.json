@@ -1094,6 +1094,70 @@
       ]
     },
     {
+      "name": "FootChain",
+      "def": "{ upper: string, lower: string, tip: string }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "upper",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "lower",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "tip",
+          "ty": "string",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "FootIkSpec",
+      "def": "{ left: FootChain?, right: FootChain?, pelvis: string?, max_step: number?, foot_height: number?, weight: number?, layers: (string | { string })?, }",
+      "doc": "Automatic foot placement: rays from each animated foot find the ground; feet are planted on it (foot_height above),\ntilted to its slope, and the pelvis lowers so the far leg reaches. A foot with no ground within max_step stays as animated.",
+      "fields": [
+        {
+          "name": "left",
+          "ty": "FootChain?",
+          "doc": ""
+        },
+        {
+          "name": "right",
+          "ty": "FootChain?",
+          "doc": ""
+        },
+        {
+          "name": "pelvis",
+          "ty": "string?",
+          "doc": "bone lowered by the larger foot drop (usually the hips)"
+        },
+        {
+          "name": "max_step",
+          "ty": "number?",
+          "doc": "meters a foot may be moved up or down to reach the ground (default 0.5)"
+        },
+        {
+          "name": "foot_height",
+          "ty": "number?",
+          "doc": "meters from the ground to the tip bone (default 0.08)"
+        },
+        {
+          "name": "weight",
+          "ty": "number?",
+          "doc": "0..1 share of the planted pose (default 1)"
+        },
+        {
+          "name": "layers",
+          "ty": "(string | { string })?",
+          "doc": "collision layer(s) that count as ground (default all)"
+        }
+      ]
+    },
+    {
       "name": "IkSpec",
       "def": "{ target: vector | Object, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, }",
       "doc": "",
@@ -4564,6 +4628,19 @@
           ],
           "ret": "()",
           "doc": ""
+        },
+        {
+          "name": "foot_ik",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "FootIkSpec?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "plants the feet on uneven ground every frame after the clips; nil removes it"
         },
         {
           "name": "animations",

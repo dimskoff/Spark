@@ -10,6 +10,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Getting started](api/getting-started.md) - Create, run, check and build a game; conventions; script callbacks; a complete example.
 - [Game structure, time and events](api/game-structure.md) - The game folder and modules; timers, tasks and waits; events; vectors and math.
 - [Objects and the camera](api/objects.md) - Spawning, grouping, transforms, tags, finding objects and the camera.
+- [IK and foot placement](api/ik.md) - Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
 - [Camera rigs](api/camera-rigs.md) - Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.
 - [Decals](api/decals.md) - Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
 - [Object scripts and type checking](api/object-scripts.md) - Per-object scripts with props and callbacks; static type checking with luau-lsp.
@@ -127,6 +128,12 @@ One module per object with props and callbacks; every instance gets its own stat
 Loading glTF models, clips, cross-fades, bones, IK and animation state.
 
 [Read Models, animation, particles and tweens](api/animation.md#3d-models-and-animation-gltf).
+
+## IK and foot placement
+
+`obj:ik` bends a limb or turns a bone; `obj:foot_ik` plants the feet.
+
+[Read IK and foot placement](api/ik.md#ik-and-foot-placement).
 
 ## FBX models
 

@@ -11,6 +11,7 @@ use crate::material::Material;
 use crate::mesh::MeshData;
 use crate::mesh_source::MeshSource;
 use crate::model::{Clip, ModelData, ModelId, Primitive, Property};
+use crate::physics::{QueryOptions, RayHit};
 use crate::scene::{Object, ObjectId};
 use crate::world::World;
 
@@ -91,6 +92,60 @@ impl Default for LayerParams {
     }
 }
 
+/// One leg of a [`FootIk`] chain: hip, knee and ankle bones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FootChain {
+    pub upper: usize,
+    pub lower: usize,
+    pub tip: usize,
+}
+
+/// Automatic foot placement on uneven ground, run after the clips every frame.
+///
+/// A ray is cast down from every animated foot; a ground surface within `max_step` becomes its target
+/// (`foot_height` above the surface), the foot turns towards the ground normal by at most
+/// [`FOOT_IK_MAX_TILT`], and the pelvis lowers by the largest foot drop. Target changes are damped with an
+/// exponential that does not depend on the frame rate. A foot without ground in reach stays as animated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FootIk {
+    pub left: Option<FootChain>,
+    pub right: Option<FootChain>,
+    /// Bone lowered by the larger foot drop (usually the hips); `None` keeps the pelvis where the clip put it.
+    pub pelvis: Option<usize>,
+    /// Largest vertical distance from the animated foot to a ground surface that still plants it, in meters.
+    pub max_step: f32,
+    /// Distance from the ground surface to the ankle / tip bone, in meters.
+    pub foot_height: f32,
+    /// How much of the planted pose is applied, 0..1.
+    pub weight: f32,
+    /// Collision layers of the ground (empty = all layers).
+    pub layers: Vec<String>,
+}
+
+impl Default for FootIk {
+    fn default() -> Self {
+        Self { left: None, right: None, pelvis: None, max_step: 0.5, foot_height: 0.08, weight: 1.0, layers: Vec::new() }
+    }
+}
+
+/// Damping rate of a foot target, 1/s: a new ground target is reached in about a fifth of a second without a pop.
+const FOOT_IK_SMOOTH_RATE: f32 = 14.0;
+/// Most the foot may turn away from the clip pose (radians): keeps an ankle natural on slopes.
+const FOOT_IK_MAX_TILT: f32 = 0.6;
+/// A ray spans this many `max_step` above and below the animated foot, so a step up and a step down both fit.
+const FOOT_IK_RAY_SPAN: f32 = 2.0;
+
+/// Smoothed targets of one instance's foot IK, kept between frames.
+#[derive(Clone, Debug, Default)]
+struct FootIkState {
+    /// Smoothed target minus the animated foot position of the left leg (world space).
+    left: Option<Vec3>,
+    /// Smoothed target minus the animated foot position of the right leg (world space).
+    right: Option<Vec3>,
+    /// Smoothed height the pelvis was lowered by.
+    pelvis_drop: Option<f32>,
+}
+
 #[derive(Clone, Debug)]
 struct SkinnedPart {
     object: ObjectId,
@@ -121,6 +176,8 @@ pub struct Instance {
     skinned_once: bool,
     machine: Option<Machine>,
     ik: BTreeMap<String, Ik>,
+    foot_ik: Option<FootIk>,
+    foot_ik_state: FootIkState,
     root_motion: Option<RootMotion>,
     /// What the root motion moved in the last update (world space).
     motion: Vec3,
@@ -803,7 +860,8 @@ pub fn update(world: &mut World, dt: f32) {
             }
         }
         inst.tracks.retain(|t| t.weight > 0.0 || t.target > 0.0);
-        let active = (changing || !inst.layers.is_empty()) && speed != 0.0 || !inst.ik.is_empty() || !inst.skinned_once;
+        let active =
+            (changing || !inst.layers.is_empty()) && speed != 0.0 || !inst.ik.is_empty() || inst.foot_ik.is_some() || !inst.skinned_once;
         let moved = inst.root_motion.map(|rm| {
             let up = up_in_parent(&world.scene, inst, model, root, rm.node);
             let parent = model.nodes[rm.node].parent.map_or(root, |p| inst.nodes[p]);
@@ -991,6 +1049,10 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
         let n = &model.nodes[bone];
         pose.entry(bone).or_insert((n.translation, n.rotation, n.scale));
     }
+    for bone in inst.foot_ik.iter().flat_map(foot_ik_bones) {
+        let n = &model.nodes[bone];
+        pose.entry(bone).or_insert((n.translation, n.rotation, n.scale));
+    }
     let nodes = inst.nodes.clone();
     let parts = inst.parts.clone();
     let mut morph_weights = inst.morph_weights.clone();
@@ -1031,6 +1093,7 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
         }
     }
 
+    apply_foot_ik(world, root, dt);
     for k in &ik {
         apply_ik(world, &nodes, k);
     }
@@ -1162,6 +1225,8 @@ impl Instance {
             skinned_once: false,
             machine: None,
             ik: BTreeMap::new(),
+            foot_ik: None,
+            foot_ik_state: FootIkState::default(),
             root_motion: None,
             motion: Vec3::ZERO,
             markers: BTreeMap::new(),
@@ -1292,6 +1357,128 @@ fn apply_ik(world: &mut World, nodes: &[ObjectId], ik: &Ik) {
             let q = solve_look_at(world.scene.world_position(id), forward, *target, *limit, *weight);
             turn(world, id, q);
         }
+    }
+}
+
+/// Bones a foot IK chain (and its pelvis) touches.
+fn foot_ik_bones(ik: &FootIk) -> Vec<usize> {
+    let mut bones = Vec::new();
+    for chain in [ik.left, ik.right].into_iter().flatten() {
+        bones.extend([chain.upper, chain.lower, chain.tip]);
+    }
+    bones.extend(ik.pelvis);
+    bones
+}
+
+/// The nearest ground under a foot, skipping the character's own colliders.
+fn ground_below(world: &World, root: ObjectId, tip: Vec3, max_step: f32, layers: &[String]) -> Option<RayHit> {
+    if max_step.is_nan() || max_step <= 0.0 {
+        return None;
+    }
+    let options = QueryOptions { ignore: Some(root), layers: layers.to_vec(), sensors: false };
+    world
+        .physics
+        .raycast_all(tip + Vec3::Y * max_step, Vec3::NEG_Y, max_step * FOOT_IK_RAY_SPAN, &options)
+        .into_iter()
+        .filter(|hit| hit.distance.is_finite() && (hit.point.y - tip.y).abs() <= max_step)
+        .filter(|hit| !in_subtree(world, root, hit.object))
+        .min_by(|a, b| a.distance.total_cmp(&b.distance))
+}
+
+/// True if `id` is `root` or a descendant of it (a body of the character is not ground).
+fn in_subtree(world: &World, root: ObjectId, id: ObjectId) -> bool {
+    let mut current = Some(id);
+    let mut depth = 0usize;
+    while let Some(id) = current {
+        if id == root {
+            return true;
+        }
+        current = world.scene.get(id).and_then(|o| o.parent);
+        depth += 1;
+        if depth > world.scene.len() {
+            break;
+        }
+    }
+    false
+}
+
+/// Plants the feet of an instance on the ground and lowers the pelvis so the legs still reach.
+fn apply_foot_ik(world: &mut World, root: ObjectId, dt: f32) {
+    let Some(inst) = world.animator.instances.get(&root) else { return };
+    let Some(ik) = inst.foot_ik.clone() else { return };
+    let weight = if ik.weight.is_finite() { ik.weight.clamp(0.0, 1.0) } else { 0.0 };
+    if weight <= 0.0 {
+        return;
+    }
+    let max_step = if ik.max_step.is_finite() { ik.max_step.max(0.0) } else { return };
+    let foot_height = if ik.foot_height.is_finite() { ik.foot_height } else { return };
+    let nodes = inst.nodes.clone();
+    let mut state = inst.foot_ik_state.clone();
+    // Frame-rate independent damping: the same pose after the same time at any frame rate.
+    let alpha = if dt > 0.0 { (1.0 - (-FOOT_IK_SMOOTH_RATE * dt).exp()).clamp(0.0, 1.0) } else { 1.0 };
+
+    // Offsets from the animated foot, not world points: the foot follows the character, only its height eases.
+    let mut planted: [Option<(Vec3, Vec3, f32)>; 2] = [None; 2]; // (target, normal, dropped)
+    for (i, chain) in [ik.left, ik.right].into_iter().enumerate() {
+        let Some(chain) = chain else { continue };
+        let Some(&tip_id) = nodes.get(chain.tip) else { continue };
+        let tip = world.scene.world_position(tip_id);
+        let Some(hit) = ground_below(world, root, tip, max_step, &ik.layers) else { continue };
+        let desired = hit.point + Vec3::Y * foot_height - tip;
+        let previous = if i == 0 { state.left } else { state.right };
+        let offset = match previous {
+            Some(previous) if dt > 0.0 => previous.lerp(desired, alpha),
+            _ => desired,
+        };
+        if i == 0 {
+            state.left = Some(offset);
+        } else {
+            state.right = Some(offset);
+        }
+        planted[i] = Some((tip + offset, hit.normal, (-offset.y).max(0.0)));
+    }
+
+    // The pelvis goes as low as the deepest foot needs; an airborne or unplanted foot never lifts it.
+    let desired_drop = planted.iter().flatten().map(|(_, _, drop)| *drop).fold(0.0f32, f32::max);
+    let drop = match state.pelvis_drop {
+        Some(previous) if dt > 0.0 => previous + (desired_drop - previous) * alpha,
+        _ => desired_drop,
+    };
+    state.pelvis_drop = Some(drop);
+    if drop > 0.0
+        && let Some(pelvis) = ik.pelvis.and_then(|bone| nodes.get(bone))
+    {
+        world.scene.translate_world(*pelvis, Vec3::Y * (-drop * weight));
+    }
+
+    for (i, chain) in [ik.left, ik.right].into_iter().enumerate() {
+        let (Some(chain), Some((target, normal, _))) = (chain, planted[i]) else { continue };
+        let (Some(&upper), Some(&lower), Some(&tip_id)) = (nodes.get(chain.upper), nodes.get(chain.lower), nodes.get(chain.tip)) else {
+            continue;
+        };
+        let root_pos = world.scene.world_position(upper);
+        let mid = world.scene.world_position(lower);
+        let tip = world.scene.world_position(tip_id);
+        // A foot already at its target keeps the clip pose exactly (no solver noise on flat ground).
+        if target.distance_squared(tip) > 1e-8 {
+            // The knee bends to the front of the character, also when the clip has the leg straight.
+            let forward = world.scene.world_matrix(root).transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
+            let (turn_upper, turn_lower) = solve_two_bone(root_pos, mid, tip, tip.lerp(target, weight), Some(root_pos + forward));
+            turn(world, upper, turn_upper);
+            // The lower bone already turned with the upper one.
+            turn(world, lower, turn_lower * turn_upper.inverse());
+        }
+        // Turn the foot towards the ground, no further than an ankle goes.
+        if normal.distance_squared(Vec3::Y) > 1e-8 {
+            let tilt = Quat::from_rotation_arc(Vec3::Y, normal.normalize_or(Vec3::Y));
+            let (axis, angle) = tilt.to_axis_angle();
+            let tilt = if angle > FOOT_IK_MAX_TILT { Quat::from_axis_angle(axis, FOOT_IK_MAX_TILT) } else { tilt };
+            turn(world, tip_id, nlerp(Quat::IDENTITY, tilt, weight));
+        }
+    }
+
+    if let Some(inst) = world.animator.instances.get_mut(&root) {
+        inst.foot_ik_state = state;
     }
 }
 
@@ -1522,6 +1709,35 @@ pub fn set_ik(world: &mut World, root: ObjectId, name: &str, ik: Option<Ik>) -> 
         if let Some(o) = world.scene.get_mut(inst.nodes[b]) {
             o.transform.rotation = rotation;
         }
+    }
+    Ok(())
+}
+
+/// Adds, replaces or removes (`None`) automatic foot placement on uneven ground.
+pub fn set_foot_ik(world: &mut World, root: ObjectId, foot_ik: Option<FootIk>) -> Result<(), String> {
+    attach(world, root);
+    let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    let old = std::mem::replace(&mut inst.foot_ik, foot_ik);
+    inst.foot_ik_state = FootIkState::default();
+    inst.skinned_once = false;
+    let Some(old) = old else { return Ok(()) };
+    // Bones of the old setup go back to the bind pose (clips that move them win on the next update).
+    let Some(model) = world.assets.model(inst.model) else { return Ok(()) };
+    for chain in [old.left, old.right].into_iter().flatten() {
+        for bone in [chain.upper, chain.lower, chain.tip] {
+            if let (Some(node), Some(&object)) = (model.nodes.get(bone), inst.nodes.get(bone))
+                && let Some(object) = world.scene.get_mut(object)
+            {
+                object.transform.rotation = node.rotation;
+            }
+        }
+    }
+    if let Some(bone) = old.pelvis
+        && let (Some(node), Some(&object)) = (model.nodes.get(bone), inst.nodes.get(bone))
+        && let Some(object) = world.scene.get_mut(object)
+    {
+        object.transform.position = node.translation;
+        object.transform.rotation = node.rotation;
     }
     Ok(())
 }

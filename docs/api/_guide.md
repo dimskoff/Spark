@@ -740,9 +740,18 @@ if input.action_pressed("jump") then hero:trigger("jump") end
   Samples are mixed by inverse squared distance; an exact sample plays that clip alone. Clips remain synchronized.
 - `hero:root_motion("hips")`: the bone's horizontal movement moves the object. `hero:root_motion("hips", false)` only reports it:
   `hero:move(hero:root_motion_delta())` moves a character controller. `hero:root_motion(nil)` turns it off.
+- IK and foot placement (`obj:ik`, `obj:foot_ik`): see the "IK and foot placement" section.
+
+## IK and foot placement
+
 - `hero:ik("foot", { upper = "thigh.L", lower = "shin.L", tip = "foot.L", target = point, pole = point?, weight = 1 })` bends a limb to a
   target; `hero:ik("head", { bone = "head", target = enemy, axis = vec3(0, 0, -1), limit = 1.2 })` turns a bone to it. Set again to move the
   target; `hero:ik("foot", nil)` removes it.
+- `hero:foot_ik({ left = { upper = "thigh.L", lower = "shin.L", tip = "foot.L" }, right = { ... }, pelvis = "hips" })` plants the
+  feet on stairs and slopes every frame: a ray from each animated foot finds the ground (physics bodies, `layers` to
+  filter), the foot moves there (`foot_height` above, default 0.08 m) and tilts to the slope, and the pelvis lowers so the
+  far leg reaches. A foot with no ground within `max_step` (0.5 m) stays as animated; changes ease in at any frame rate.
+  `hero:foot_ik(nil)` removes it.
 
 ## FBX models
 

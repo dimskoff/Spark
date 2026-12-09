@@ -3,7 +3,7 @@
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
 use spark_core::anim_graph::{Condition, EventArg, Ik, Motion, State, Transition};
-use spark_core::animation::{self, AnimParams};
+use spark_core::animation::{self, AnimParams, FootChain, FootIk};
 use spark_core::{Material, ModelId, ObjectId, Vec3, World};
 
 use crate::convert::*;
@@ -348,6 +348,90 @@ fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
     }
 }
 
+/// `{ upper, lower, tip }`: the three bones of one foot.
+fn foot_chain(w: &mut World, root: ObjectId, t: &Table, what: &str) -> LuaResult<FootChain> {
+    let mut bones = std::collections::BTreeMap::new();
+    for pair in t.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let at = format!("{what}: {k}");
+        match k.as_str() {
+            "upper" | "lower" | "tip" => {
+                let name = to_str(&v, &at)?;
+                bones.insert(k, animation::bone(w, root, &name).map_err(|e| rt(format!("{at}: {e}")))?);
+            }
+            _ => return Err(unknown_key(what, &k, "upper, lower, tip")),
+        }
+    }
+    let get = |k: &str| bones.get(k).copied();
+    match (get("upper"), get("lower"), get("tip")) {
+        (Some(upper), Some(lower), Some(tip)) => Ok(FootChain { upper, lower, tip }),
+        _ => Err(rt(format!("{what}: name upper, lower and tip"))),
+    }
+}
+
+/// A layer name or a list of layer names.
+fn query_layers(v: &Value, what: &str) -> LuaResult<Vec<String>> {
+    match v {
+        Value::Table(list) => list.clone().sequence_values::<Value>().map(|layer| to_str(&layer?, what)).collect(),
+        _ => Ok(vec![to_str(v, what)?]),
+    }
+}
+
+/// `{ left = { upper, lower, tip }, right = { ... }, pelvis, max_step, foot_height, weight, layers }`.
+fn foot_ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<FootIk> {
+    let mut ik = FootIk::default();
+    for pair in t.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let at = format!("foot_ik: {k}");
+        match k.as_str() {
+            "left" | "right" => {
+                let Value::Table(chain) = &v else {
+                    return Err(rt(format!("{at}: expected {{ upper = \"bone\", lower = \"bone\", tip = \"bone\" }}")));
+                };
+                let chain = foot_chain(w, root, chain, &at)?;
+                if k == "left" {
+                    ik.left = Some(chain);
+                } else {
+                    ik.right = Some(chain);
+                }
+            }
+            "pelvis" => {
+                let name = to_str(&v, &at)?;
+                ik.pelvis = Some(animation::bone(w, root, &name).map_err(|e| rt(format!("{at}: {e}")))?);
+            }
+            "max_step" => {
+                let n = to_num(&v, &at)?;
+                if !(n.is_finite() && n > 0.0) {
+                    return Err(rt(format!("{at}: must be a positive number of meters")));
+                }
+                ik.max_step = n;
+            }
+            "foot_height" => {
+                let n = to_num(&v, &at)?;
+                if !(n.is_finite() && n >= 0.0) {
+                    return Err(rt(format!("{at}: must be a number of meters >= 0")));
+                }
+                ik.foot_height = n;
+            }
+            "weight" => {
+                let n = to_num(&v, &at)?;
+                if !n.is_finite() {
+                    return Err(rt(format!("{at}: must be finite")));
+                }
+                ik.weight = n;
+            }
+            "layers" => ik.layers = query_layers(&v, &at)?,
+            _ => {
+                return Err(unknown_key("foot_ik", &k, "left, right, pelvis, max_step, foot_height, weight, layers"));
+            }
+        }
+    }
+    if ik.left.is_none() && ik.right.is_none() {
+        return Err(rt("foot_ik: name at least one leg (left or right)"));
+    }
+    Ok(ik)
+}
+
 /// The values one event marker carries: a table of name -> number, string, true/false or vector, as scripts write
 /// `{ damage = 10, surface = "gravel", loud = true, at = Vector3.new(1, 0, 2) }`. Every other kind of value is an error
 /// that names the marker and the value: a payload is read back by the script on the other side.
@@ -530,6 +614,15 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
                 None => None,
             };
             animation::set_ik(w, this.0, &name, ik).map_err(|e| rt(format!("ik: {e}")))
+        })
+    });
+    m.add_method("foot_ik", |lua, this, spec: Option<Table>| {
+        with(lua, |w| {
+            let ik = match &spec {
+                Some(t) => Some(foot_ik_spec(w, this.0, t)?),
+                None => None,
+            };
+            animation::set_foot_ik(w, this.0, ik).map_err(|e| rt(format!("foot_ik: {e}")))
         })
     });
     m.add_method("animations", |lua, this, ()| {

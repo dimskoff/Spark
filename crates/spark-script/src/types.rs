@@ -252,6 +252,7 @@ const OBJ_METHODS: &[&str] = &[
     "animation_state",
     "animations",
     "ik",
+    "foot_ik",
     "particles",
     "root_motion",
     "root_motion_delta",

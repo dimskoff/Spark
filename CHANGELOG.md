@@ -121,6 +121,9 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Simulation
 
+- `obj:foot_ik({ left, right, pelvis, max_step, foot_height, weight, layers })`: feet planted on uneven ground
+  every frame after the clips, tilted to the slope, with the pelvis lowered so both legs reach.
+
 - `cloth.attach(obj, { width, height, columns, rows, pin, stiffness, damping, wind, gust, gravity_scale, colliders })`
   replaces an object's mesh with a deterministic Verlet grid and returns a handle: `wind` and `gust` are writable,
   `particles` reads world-space positions, and `pin(col, row, on)`, `reset()` and `detach()` steer it. Pins follow

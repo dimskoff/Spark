@@ -55,6 +55,14 @@ spark-api`. `spark api show <name>` prints one item.
 - `camera: Camera` (value) - The scene's camera. A loaded scene can contain an object with a `camera` component (`[node.camera]`); then this camera
 - `SpawnProps` (type)
 
+## IK and foot placement
+
+[IK and foot placement](api/ik.md) - Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
+
+- `IkSpec` (type)
+- `FootIkSpec` (type) - Automatic foot placement: rays from each animated foot find the ground; feet are planted on it (foot_height above),
+- `FootChain` (type)
+
 ## Camera rigs
 
 [Camera rigs](api/camera-rigs.md) - Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.
@@ -135,7 +143,6 @@ spark-api`. `spark api show <name>` prints one item.
 - `AnimStates` (type)
 - `AnimTransition` (type)
 - `AnimSpec` (type)
-- `IkSpec` (type)
 
 ## FBX models
 

@@ -638,6 +638,23 @@ end
 export type AnimStates = { [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }
 export type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }
 export type AnimSpec = { initial: string, states: AnimStates, transitions: { AnimTransition }?, triggers: { string }? }
+export type FootChain = { upper: string, lower: string, tip: string }
+-- Automatic foot placement: rays from each animated foot find the ground; feet are planted on it (foot_height above),
+-- tilted to its slope, and the pelvis lowers so the far leg reaches. A foot with no ground within max_step stays as animated.
+export type FootIkSpec = {
+    left: FootChain?,
+    right: FootChain?,
+    -- bone lowered by the larger foot drop (usually the hips)
+    pelvis: string?,
+    -- meters a foot may be moved up or down to reach the ground (default 0.5)
+    max_step: number?,
+    -- meters from the ground to the tip bone (default 0.08)
+    foot_height: number?,
+    -- 0..1 share of the planted pose (default 1)
+    weight: number?,
+    -- collision layer(s) that count as ground (default all)
+    layers: (string | { string })?,
+}
 export type IkSpec = {
     target: vector | Object, weight: number?,
     upper: string?, lower: string?, tip: string?, pole: (vector | Object)?,
@@ -874,6 +891,8 @@ declare extern type Object with
     function root_motion(self, node: string?, apply: boolean?): ()
     function root_motion_delta(self): vector
     function ik(self, name: string, spec: IkSpec?): ()
+    -- plants the feet on uneven ground every frame after the clips; nil removes it
+    function foot_ik(self, spec: FootIkSpec?): ()
     function animations(self): { string }
     -- Events are delivered to obj:on("animation_event", fn) after animation advances, as
     -- fn(name: string, clip: string, time: number, payload: { [string]: number | string | boolean | vector }).
