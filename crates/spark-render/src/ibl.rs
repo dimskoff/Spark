@@ -30,6 +30,13 @@ pub(crate) const IBL_DIFFUSE_SIZE: u32 = 8;
 pub(crate) const IBL_SPECULAR_SIZE: u32 = 64;
 /// Mip levels of the specular cube: 64, 32, 16, 8, 4, 2, 1.
 pub(crate) const IBL_SPECULAR_MIPS: u32 = 7;
+/// Face size of the specular cube for a sky that keeps changing (an atmosphere following the sun): a quarter of the
+/// texels, so the CPU prefilter costs a few milliseconds instead of twenty; the sky it reflects is a smooth gradient.
+pub(crate) const IBL_LIVE_SPECULAR_SIZE: u32 = 32;
+/// Mip levels at the live size: 32 .. 1.
+pub(crate) const IBL_LIVE_SPECULAR_MIPS: u32 = 6;
+/// A sky prefiltered again within this many frames of the last time counts as live.
+const LIVE_WINDOW_FRAMES: u64 = 120;
 /// Side of the split-sum BRDF lookup table.
 pub(crate) const IBL_LUT_SIZE: u32 = 32;
 /// Cosine-weighted samples per irradiance texel.
@@ -88,6 +95,10 @@ pub(crate) struct Ibl {
     pub(crate) generation: u64,
     /// `Rgba16Float` on a device that can filter it, `Rgba8Unorm` otherwise.
     pub(crate) format: wgpu::TextureFormat,
+    /// The world frame of the last prefilter: a sky that changes again soon after gets the cheaper live size.
+    pub(crate) last_frame: Option<u64>,
+    /// Face size of the current specular cube (the live size while the sky keeps changing).
+    pub(crate) specular_size: u32,
 }
 
 impl Ibl {
@@ -98,7 +109,18 @@ impl Ibl {
         let diffuse = upload_cube(device, queue, "spark ibl diffuse", 1, format, levels);
         let specular = upload_cube(device, queue, "spark ibl specular", 1, format, levels);
         let (lut, lut_view) = upload_2d(device, queue, "spark ibl brdf", IBL_LUT_SIZE, format, &brdf_lut(IBL_LUT_SIZE));
-        Self { diffuse, specular, lut: lut_view, _lut: lut, key: None, enabled: false, generation: 0, format }
+        Self {
+            diffuse,
+            specular,
+            lut: lut_view,
+            _lut: lut,
+            key: None,
+            enabled: false,
+            generation: 0,
+            format,
+            last_frame: None,
+            specular_size: IBL_SPECULAR_SIZE,
+        }
     }
 }
 
@@ -106,7 +128,7 @@ impl Renderer {
     /// Rebuilds the irradiance / specular cubes when the sky they were prefiltered from changed
     /// (its colors, the cubemap blend, or the cubemap itself). Called once per frame, before the
     /// frame bind group decides whether it has to be recreated.
-    pub(crate) fn sync_ibl(&mut self, assets: &Assets, sky: Option<Sky>, cube: Option<CubemapId>) {
+    pub(crate) fn sync_ibl(&mut self, assets: &Assets, sky: Option<Sky>, cube: Option<CubemapId>, frame: u64) {
         let Some(sky) = sky else {
             if self.ibl.key.is_some() || self.ibl.enabled {
                 self.ibl.key = None;
@@ -120,7 +142,10 @@ impl Renderer {
         // loading must not pin the maps to a sky that ignored it.
         let cube = cube.filter(|&c| assets.cubemap(c).is_some());
         let key = IblKey::new(&sky, cube.map(|c| assets.cubemap_uid(c)));
-        if self.ibl.key == Some(key) {
+        // Maps made at the live size are redone at full size once the sky has been still for a while.
+        let settled = self.ibl.specular_size < IBL_SPECULAR_SIZE
+            && self.ibl.last_frame.is_some_and(|last| frame.saturating_sub(last) > LIVE_WINDOW_FRAMES);
+        if self.ibl.key == Some(key) && !settled {
             return;
         }
         // Lighting 0 disables the maps in the shaders, so prefiltering now would be CPU work nothing samples: store
@@ -146,8 +171,12 @@ impl Renderer {
             self.ibl.format,
             std::slice::from_ref(&irradiance(&source, IBL_DIFFUSE_SIZE)),
         );
-        let levels = specular(&source, IBL_SPECULAR_SIZE, IBL_SPECULAR_MIPS);
-        let specular = upload_cube(&self.device, &self.queue, "spark ibl specular", IBL_SPECULAR_SIZE, self.ibl.format, &levels);
+        let live = self.ibl.key != Some(key) && self.ibl.last_frame.is_some_and(|last| frame.saturating_sub(last) <= LIVE_WINDOW_FRAMES);
+        let (size, mips) = if live { (IBL_LIVE_SPECULAR_SIZE, IBL_LIVE_SPECULAR_MIPS) } else { (IBL_SPECULAR_SIZE, IBL_SPECULAR_MIPS) };
+        self.ibl.last_frame = Some(frame);
+        self.ibl.specular_size = size;
+        let levels = specular(&source, size, mips);
+        let specular = upload_cube(&self.device, &self.queue, "spark ibl specular", size, self.ibl.format, &levels);
         self.ibl.diffuse = diffuse;
         self.ibl.specular = specular;
         self.ibl.key = Some(key);

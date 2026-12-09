@@ -1203,3 +1203,24 @@ fn debug_views_show_raw_values_through_the_post_chain() {
     let metal = r.screenshot(&world).expect("screenshot").pixel(32, 32);
     assert!((metal[0] as i32 - 153).abs() <= 2, "metallic 0.6 should read 153, got {metal:?}");
 }
+
+/// A sky that keeps changing (an atmosphere following the sun) is prefiltered at the cheaper live size, and once it
+/// has been still for a while it is redone at full size.
+#[test]
+fn a_changing_sky_is_prefiltered_small_then_at_full_size_once_still() {
+    use crate::ibl::{IBL_LIVE_SPECULAR_SIZE, IBL_SPECULAR_SIZE};
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(32, 32) else { return };
+    let mut world = World::default();
+    world.scene.sky = Some(spark_core::Sky::gradient(Color::BLUE, Color::BLACK).with_lighting(1.0));
+    world.time.frame = 1;
+    r.screenshot(&world).expect("screenshot");
+    assert_eq!(r.ibl.specular_size, IBL_SPECULAR_SIZE, "the first sky gets full quality");
+    world.scene.sky = Some(spark_core::Sky::gradient(Color::RED, Color::BLACK).with_lighting(1.0));
+    world.time.frame = 20;
+    r.screenshot(&world).expect("screenshot");
+    assert_eq!(r.ibl.specular_size, IBL_LIVE_SPECULAR_SIZE, "a sky changing again soon is live");
+    world.time.frame = 400;
+    r.screenshot(&world).expect("screenshot");
+    assert_eq!(r.ibl.specular_size, IBL_SPECULAR_SIZE, "a still sky is redone at full size");
+}

@@ -147,7 +147,7 @@ impl Renderer {
         let sky_cube_id = sky.and_then(|s| s.cubemap).filter(|c| (c.0 as usize) < self.cubemaps.len());
         // The prefiltered sky (irradiance / specular cubes) is regenerated when the sky changes;
         // its generation is part of the bind group key. Do this before the key is compared.
-        self.sync_ibl(&world.assets, sky, sky_cube_id);
+        self.sync_ibl(&world.assets, sky, sky_cube_id, world.time.frame);
         let key = (
             self.shadow.as_ref().map(|m| m.size * 8 + m.layers.len() as u32),
             sky_cube,
