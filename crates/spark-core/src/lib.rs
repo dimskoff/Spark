@@ -58,6 +58,7 @@ pub mod schedule;
 pub mod sha256;
 pub mod shader;
 pub mod snapshot;
+pub mod stream;
 pub mod text;
 pub mod texture_import;
 pub mod time;
@@ -109,6 +110,7 @@ pub use scene::{Fog, Light, LightKind, Object, ObjectId, Scene, ScriptComponent,
 pub use schedule::{Scheduler, TimerId};
 pub use shader::{Param, ParamType, ShaderData, ShaderId, ShaderKind};
 pub use snapshot::{Snapshot, SnapshotError, SnapshotRing};
+pub use stream::StreamStats;
 pub use text::{FontId, Fonts};
 pub use time::Time;
 pub use ui::{Rect, Ui, UiStyle};

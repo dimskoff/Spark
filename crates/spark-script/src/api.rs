@@ -954,6 +954,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::timeline::install(lua)?;
     crate::debug_api::install(lua)?;
     crate::ui_api::install(lua)?;
+    crate::world_stream::install(lua, &g)?;
     g.set("window", lua.create_userdata(LuaWindow)?)?;
     Ok(())
 }

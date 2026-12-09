@@ -505,6 +505,26 @@ impl Assets {
         self.pinned.textures.insert(id);
     }
 
+    /// Whether game code holds this texture (see [`Assets::pin_texture`]).
+    pub fn texture_is_pinned(&self, id: TextureId) -> bool {
+        self.pinned.textures.contains(&id)
+    }
+
+    /// Whether game code holds this model (see [`Assets::pin_model`]).
+    pub fn model_is_pinned(&self, id: ModelId) -> bool {
+        self.pinned.models.contains(&id)
+    }
+
+    /// Whether game code holds this cubemap (see [`Assets::pin_cubemap`]).
+    pub fn cubemap_is_pinned(&self, id: CubemapId) -> bool {
+        self.pinned.cubemaps.contains(&id)
+    }
+
+    /// Whether this texture came inside a model file (its pixels go when the model does).
+    pub fn texture_is_embedded(&self, id: TextureId) -> bool {
+        self.embedded.values().any(|t| *t == id)
+    }
+
     /// Game code holds this model: it is not unloaded with a level.
     pub fn pin_model(&mut self, id: ModelId) {
         self.pinned.models.insert(id);
@@ -751,6 +771,11 @@ impl Assets {
 
     pub fn model(&self, id: ModelId) -> Option<&ModelData> {
         self.models.get(id.0 as usize)?.as_ref()
+    }
+
+    /// Number of model slots (a freed model keeps its slot; see [`Assets::model`]).
+    pub fn model_count(&self) -> usize {
+        self.models.len()
     }
 
     /// Adds a retargeted clip to a loaded model after validating the complete conversion.

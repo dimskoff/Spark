@@ -443,6 +443,16 @@ pub const PAGES: &[Page] = &[
         items: &["fn:asset", "fn:tr", "table:scene", "table:locale", "class:Loading", "type:SceneLoadOptions"],
     },
     Page {
+        id: "world-streaming",
+        title: "Streamed worlds",
+        summary: "A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.",
+        sections: &[section(
+            "Streamed worlds",
+            "`world.stream({ folder = \"world\", radius = 2 })` loads cells around the camera and unloads them beyond a margin.",
+        )],
+        items: &["table:world", "type:WorldCell", "type:WorldStreamOptions", "type:WorldStreamStats"],
+    },
+    Page {
         id: "save-misc",
         title: "Saving, window and platform",
         summary: "Saving, platforms, the window, the debug overlay and remaining globals.",

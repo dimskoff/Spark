@@ -55,6 +55,7 @@ mod tween;
 mod types;
 mod ui_api;
 mod vehicle;
+mod world_stream;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -859,6 +860,8 @@ impl Game for ScriptGame {
             if objects {
                 object_scripts::run_stage(lua, object_scripts::Stage::Update, dt)?;
             }
+            // Streamed cells install after the game's update, so a `cell_loaded` handler sees the new objects.
+            world_stream::pump(lua)?;
             runtime::run_timers(lua)?;
             runtime::flush_deferred(lua)
         });

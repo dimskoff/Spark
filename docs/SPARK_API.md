@@ -33,6 +33,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Input, time and sound](api/input-audio.md) - Keyboard, mouse, gamepad and IME input; time; sound and buses.
 - [Networking and Discord](api/networking.md) - Host/join multiplayer, named messages, the dedicated server and Discord presence.
 - [Assets, scenes and localization](api/assets.md) - Asset ids, scenes and prefabs, localization and loading.
+- [Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
 - [Saving, window and platform](api/save-misc.md) - Saving, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
 - [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
@@ -127,6 +128,12 @@ One module per object with props and callbacks; every instance gets its own stat
 `.scene` and `.prefab` files: loading, saving, instantiating and spawning a node.
 
 [Read Assets, scenes and localization](api/assets.md#scenes-and-prefabs).
+
+## Streamed worlds
+
+`world.stream({ folder = "world", radius = 2 })` loads cells around the camera and unloads them beyond a margin.
+
+[Read Streamed worlds](api/world-streaming.md#streamed-worlds).
 
 ## 3D models and animation (glTF)
 

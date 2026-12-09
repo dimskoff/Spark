@@ -23,7 +23,7 @@
 //!   "bench":  {"frames", "width", "height", "objects", "draw_calls", "instances", "occluded", "lights_dropped",
 //!              "cluster_overflow", "clusters", "triangles", "canvas_draw_calls", "canvas_quads", "update_ms",
 //!              "record_ms", "gpu_ms", "frame_ms", "all_frame_ms", "all_update_ms", "total_frames",
-//!              "frames_over_60hz_budget", "gpu", "resources": {...}},
+//!              "frames_over_60hz_budget", "gpu", "resources": {...}, "stream": {...}},
 //!   "scene":  {... what `spark inspect --json` prints under "scene" ...},
 //!   "render": {"draw_calls", "culled", "occluded", "instances", "lights_dropped", "cluster_overflow", "clusters",
 //!              "cluster_lights", "cluster_max", "triangles", "canvas_draw_calls", "canvas_quads", "post_passes",
@@ -245,6 +245,7 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     let mut bench_json = bench.json(&gpu, stats, (w, h), objects);
     if let Value::Object(members) = &mut bench_json {
         members.insert("resources".into(), resources(&world, gpu_bytes));
+        members.insert("stream".into(), engine::bench::stream_json(&world.stream));
     }
     // The same dump the app writes: inspect_json alone has no sim member, and the drift test compares every
     // member spark inspect prints.

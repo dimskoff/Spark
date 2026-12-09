@@ -1491,6 +1491,70 @@ declare physics: {
 declare function raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?): Hit?
 declare function pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?): Hit?
 
+-- ===================================================================== streamed world
+
+-- One loaded cell of a streamed world.
+export type WorldCell = {
+    -- Cell X index: the cell covers [x * cell_size, (x + 1) * cell_size).
+    x: number,
+    -- Cell Z index.
+    z: number,
+    -- Game-relative file of the cell, e.g. "world/cell_1_-2.scene".
+    file: string,
+}
+
+export type WorldStreamOptions = {
+    -- Folder with `world.toml`, `persistent.scene` and `cell_X_Z.scene` files. Default "world".
+    folder: string?,
+    -- Cells around the center to keep loaded (Chebyshev); 2 loads a 5x5 square. 0..64, default 2.
+    radius: number?,
+    -- Cells instantiated per frame at most. 1..64, default 1.
+    budget: number?,
+    -- Follow this object instead of the camera.
+    target: Object?,
+}
+
+-- What a streamed world is doing now; also the `stream` member of `spark bench --json` / `spark report --json`.
+export type WorldStreamStats = {
+    active: boolean,
+    folder: string,
+    -- Cell size in meters.
+    cell_size: number,
+    radius: number,
+    budget: number,
+    -- Cells whose objects are in the scene.
+    cells_loaded: number,
+    -- Cells being read and decoded on the background thread.
+    cells_loading: number,
+    -- Cells that are needed but not requested yet.
+    cells_pending: number,
+    -- Cells that finished loading since the stream started.
+    loads: number,
+    -- Cells unloaded since the stream started.
+    unloads: number,
+    -- Cell files that could not be read, parsed or instantiated.
+    errors: number,
+    -- The most cells one frame instantiated (never more than `budget`).
+    max_cells_per_frame: number,
+}
+
+-- A world of `cell_X_Z.scene` files around the camera. The folder also has `world.toml` (cell size) and
+-- `persistent.scene` (always loaded). Split a big scene with `spark world split big.scene --cell 64`.
+declare world: {
+    -- Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a
+    -- background thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell
+    -- size only changes the options.
+    stream: (options: WorldStreamOptions?) -> (),
+    -- Stops the stream, unloads every cell and clears the stats. Objects of `persistent.scene` stay.
+    stop: () -> (),
+    -- The loaded cells, in X then Z order.
+    cells: () -> { WorldCell },
+    -- The counters of the stream now.
+    stats: () -> WorldStreamStats,
+    -- Listens for "cell_loaded" / "cell_unloaded"; the handler gets a WorldCell. Other names are an error.
+    on: (event: string, fn: (cell: WorldCell) -> (), opts: ListenerOptions?) -> Listener,
+}
+
 -- Independent XY solver with +Y down by default. Returned vectors have Z = 0.
 declare physics2d: {
     gravity: vector,
@@ -2166,4 +2230,5 @@ declare function restart(): ()
 --   function late_update(dt: number) end    after animations
 --   function render() end             2D drawing with draw.*
 -- Built-in events (on(name, fn)): key_pressed(key), key_released(key), mouse_pressed(button, x, y),
---   mouse_released(button, x, y), wheel(amount), collision(a, b, info) / obj:on("collision", fn(other, info)).
+--   mouse_released(button, x, y), wheel(amount), collision(a, b, info) / obj:on("collision", fn(other, info)),
+--   cell_loaded(cell) and cell_unloaded(cell) for streamed worlds (see world.stream and WorldCell).

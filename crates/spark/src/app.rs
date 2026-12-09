@@ -1108,6 +1108,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
                 .collect::<Vec<_>>(),
         });
         report["resources"] = resources;
+        report["stream"] = crate::bench::stream_json(&world.stream);
         report.to_string()
     });
     // What the ring holds goes to the log for a human; `--snapshot-out` writes its newest snapshot before the world

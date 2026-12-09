@@ -55,6 +55,25 @@ impl Bench {
     }
 }
 
+/// The `stream` member of a bench/report: what `world.stream` did during the run. All zeros for a game that never
+/// streamed a world (`active: false`).
+pub fn stream_json(stats: &spark_core::StreamStats) -> Value {
+    json!({
+        "active": stats.active,
+        "folder": stats.folder,
+        "cell_size": round3(f64::from(stats.cell_size)),
+        "radius": stats.radius,
+        "budget": stats.budget,
+        "cells_loaded": stats.cells_loaded,
+        "cells_loading": stats.cells_loading,
+        "cells_pending": stats.cells_pending,
+        "loads": stats.loads,
+        "unloads": stats.unloads,
+        "errors": stats.errors,
+        "max_cells_per_frame": stats.max_cells_per_frame,
+    })
+}
+
 /// p50 / p95 / max of `values`: sorted, `at(q)` is `v[round((len-1)*q)]`, rounded to 3 decimals. An empty list is 0
 /// (never a NaN).
 pub fn percentiles(values: &[f64]) -> (f64, f64, f64) {

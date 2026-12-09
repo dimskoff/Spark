@@ -18,6 +18,8 @@ spark report path/to/game [--frames N] [--size WxH] [--json]    # one run: profi
 last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shaders and textures load then);
 `all_frame_ms` covers every frame, so its `max` is usually the higher of the two and is not the steady-state cost.
 `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
+`bench.stream` is what `world.stream` did during the run (`cells_loaded`, `loads`, `unloads`, `errors`,
+`max_cells_per_frame`); `active` is false and every count is 0 when the game streamed no world.
 
 The 3D pass and the 2D canvas are counted separately, so neither kind of game looks empty:
 

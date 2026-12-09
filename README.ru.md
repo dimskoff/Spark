@@ -257,6 +257,7 @@ spark api search <слова> | show <имя> | list [--json]   поиск по 
 spark schema [--json]                   машиночитаемый контракт: компоненты (тип, единица, по умолчанию), события, глобальные функции
 spark doctor [path/to/game] [--json]    проверить машину (GPU, редактор, luau-lsp) и документацию игры
 spark migrate <путь>... [--check] [--json]   привести файлы .scene / .prefab (или папку с ними) к текущему формату
+spark world split <сцена> [--cell МЕТРЫ] [--out ПАПКА] [--json]   разбить сцену на cell_X_Z.scene + world.toml
 spark assets [path/to/game] [--update] [--check] [--json]   id ассетов, SHA-256, кто что использует, битые ссылки
 spark import [path/to/game] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]   офлайн-подготовка текстур и glTF
 ```

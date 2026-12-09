@@ -1907,6 +1907,122 @@
       "doc": ""
     },
     {
+      "name": "WorldCell",
+      "def": "{ x: number, z: number, file: string, }",
+      "doc": "One loaded cell of a streamed world.",
+      "fields": [
+        {
+          "name": "x",
+          "ty": "number",
+          "doc": "Cell X index: the cell covers [x * cell_size, (x + 1) * cell_size)."
+        },
+        {
+          "name": "z",
+          "ty": "number",
+          "doc": "Cell Z index."
+        },
+        {
+          "name": "file",
+          "ty": "string",
+          "doc": "Game-relative file of the cell, e.g. \"world/cell_1_-2.scene\"."
+        }
+      ]
+    },
+    {
+      "name": "WorldStreamOptions",
+      "def": "{ folder: string?, radius: number?, budget: number?, target: Object?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "folder",
+          "ty": "string?",
+          "doc": "Folder with `world.toml`, `persistent.scene` and `cell_X_Z.scene` files. Default \"world\"."
+        },
+        {
+          "name": "radius",
+          "ty": "number?",
+          "doc": "Cells around the center to keep loaded (Chebyshev); 2 loads a 5x5 square. 0..64, default 2."
+        },
+        {
+          "name": "budget",
+          "ty": "number?",
+          "doc": "Cells instantiated per frame at most. 1..64, default 1."
+        },
+        {
+          "name": "target",
+          "ty": "Object?",
+          "doc": "Follow this object instead of the camera."
+        }
+      ]
+    },
+    {
+      "name": "WorldStreamStats",
+      "def": "{ active: boolean, folder: string, cell_size: number, radius: number, budget: number, cells_loaded: number, cells_loading: number, cells_pending: number, loads: number, unloads: number, errors: number, max_cells_per_frame: number, }",
+      "doc": "What a streamed world is doing now; also the `stream` member of `spark bench --json` / `spark report --json`.",
+      "fields": [
+        {
+          "name": "active",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "folder",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "cell_size",
+          "ty": "number",
+          "doc": "Cell size in meters."
+        },
+        {
+          "name": "radius",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "budget",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "cells_loaded",
+          "ty": "number",
+          "doc": "Cells whose objects are in the scene."
+        },
+        {
+          "name": "cells_loading",
+          "ty": "number",
+          "doc": "Cells being read and decoded on the background thread."
+        },
+        {
+          "name": "cells_pending",
+          "ty": "number",
+          "doc": "Cells that are needed but not requested yet."
+        },
+        {
+          "name": "loads",
+          "ty": "number",
+          "doc": "Cells that finished loading since the stream started."
+        },
+        {
+          "name": "unloads",
+          "ty": "number",
+          "doc": "Cells unloaded since the stream started."
+        },
+        {
+          "name": "errors",
+          "ty": "number",
+          "doc": "Cell files that could not be read, parsed or instantiated."
+        },
+        {
+          "name": "max_cells_per_frame",
+          "ty": "number",
+          "doc": "The most cells one frame instantiated (never more than `budget`)."
+        }
+      ]
+    },
+    {
       "name": "WidgetId",
       "def": "string | number",
       "doc": ""
@@ -7045,6 +7161,79 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "world",
+      "members": [
+        {
+          "Function": {
+            "name": "stream",
+            "generics": "",
+            "params": [
+              {
+                "name": "options",
+                "ty": "WorldStreamOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a\nbackground thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell\nsize only changes the options."
+          }
+        },
+        {
+          "Function": {
+            "name": "stop",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": "Stops the stream, unloads every cell and clears the stats. Objects of `persistent.scene` stay."
+          }
+        },
+        {
+          "Function": {
+            "name": "cells",
+            "generics": "",
+            "params": [],
+            "ret": "{ WorldCell }",
+            "doc": "The loaded cells, in X then Z order."
+          }
+        },
+        {
+          "Function": {
+            "name": "stats",
+            "generics": "",
+            "params": [],
+            "ret": "WorldStreamStats",
+            "doc": "The counters of the stream now."
+          }
+        },
+        {
+          "Function": {
+            "name": "on",
+            "generics": "",
+            "params": [
+              {
+                "name": "event",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "fn",
+                "ty": "(cell: WorldCell) -> ()",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "ListenerOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Listener",
+            "doc": "Listens for \"cell_loaded\" / \"cell_unloaded\"; the handler gets a WorldCell. Other names are an error."
+          }
+        }
+      ],
+      "doc": "A world of `cell_X_Z.scene` files around the camera. The folder also has `world.toml` (cell size) and\n`persistent.scene` (always loaded). Split a big scene with `spark world split big.scene --cell 64`."
     },
     {
       "name": "physics2d",

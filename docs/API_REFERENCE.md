@@ -311,6 +311,15 @@ spark-api`. `spark api show <name>` prints one item.
 - `Loading` (class) - A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`).
 - `SceneLoadOptions` (type) - Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn("prefabs/door.prefab", props)` makes
 
+## Streamed worlds
+
+[Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
+
+- `world` (table) - A world of `cell_X_Z.scene` files around the camera. The folder also has `world.toml` (cell size) and
+- `WorldCell` (type) - One loaded cell of a streamed world.
+- `WorldStreamOptions` (type)
+- `WorldStreamStats` (type) - What a streamed world is doing now; also the `stream` member of `spark bench --json` / `spark report --json`.
+
 ## Saving, window and platform
 
 [Saving, window and platform](api/save-misc.md) - Saving, platforms, the window, the debug overlay and remaining globals.

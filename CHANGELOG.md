@@ -69,6 +69,17 @@ read the entries below for your old version and the new one, fix the code, then 
 - `save.migrate(version, steps)` upgrades an old save step by step, all or nothing, and stores its version
   (`save.version()`); a save written by a newer game is never overwritten. The key `"$version"` is now reserved.
 
+### Streamed worlds
+
+- `world.stream({ folder = "world", radius = 2 })` loads `world/cell_X_Z.scene` around the camera (or `target`) on a
+  background thread and unloads cells beyond `radius + 1`; a frame instantiates at most `budget` cells. The folder's
+  `world.toml` sets `cell_size` (default 64 m) and `persistent.scene` is always loaded. `world.on("cell_loaded", fn)` /
+  `world.on("cell_unloaded", fn)`, `world.cells()` and `world.stats()` expose the loaded cells and counters; `spark
+  bench --json` and `spark report --json` include them as `stream`.
+- `spark world split big.scene --cell 64 [--out DIR] [--json]` splits one scene into `cell_X_Z.scene` files by object
+  position, plus `persistent.scene` and `world.toml`; splitting the same scene again is byte-identical.
+- New example `examples/open-world`: a 7x7 world streamed around a fly camera, with a minimap of the loaded cells.
+
 ### Input
 
 - A key function passed a bound action name now names the function to use instead: `input.pressed("restart")` says

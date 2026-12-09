@@ -105,6 +105,8 @@ pub struct World {
     pub nav: crate::nav::Nav,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
+    /// What the script host's streamed world (`world.stream`) is doing; empty until a game streamed a world.
+    pub stream: crate::stream::StreamStats,
     /// Set by `spark serve` (a dedicated server): `net.host` listens on this port and on every address.
     pub serve: Option<ServeSettings>,
     /// Debug overlay (FPS, GPU, scene stats). Toggle with F1 in the runner.
@@ -389,6 +391,7 @@ impl World {
         self.canvas.reset();
         self.debug = crate::debug::DebugOverlay::default();
         self.ui = crate::ui::Ui::default();
+        self.stream = crate::stream::StreamStats::default();
     }
 }
 

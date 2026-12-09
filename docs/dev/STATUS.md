@@ -17,6 +17,11 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   the editor without running the game. File-based MCP can read and apply commands to scenes with a
   revision check. When Spark writers conflict, the rejected editor edit can be recovered without
   overwriting the newer file.
+- **Streamed worlds.** A level can be a folder of `world/cell_X_Z.scene` cells: `world.stream` loads the cells around
+  the camera on a background thread (parse, prefab expansion, texture and model decode), instantiates at most `budget`
+  cells per frame and unloads beyond radius + 1, with `cell_loaded` / `cell_unloaded` events. `spark world split`
+  writes the folder deterministically and `spark bench/report --json` reports the stream counters; see
+  `examples/open-world`.
 - **Game systems.** Rendering and shaders, glTF and FBX import, async asset loading and caches,
   navigation, animation, 2D drawing, Tiled maps, UI, audio, localization and persistent game data.
   An asset has one identity: a GUID the engine keeps in `spark.import_cache`, so renaming or moving the

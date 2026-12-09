@@ -9,6 +9,7 @@
 //! `spark check path/to/game [--frames N] [--json]` - find script errors headless, without a window or GPU.
 //! `spark test path/to/game [NAME...] [--update] [--json]` - scenario tests in `tests/` (see `test.rs`).
 //! `spark migrate [--check] [--json] <path>...` - bring `.scene` / `.prefab` files to the current format (see `migrate.rs`).
+//! `spark world split <scene> [--cell N] [--out DIR]` - split a scene into streamed cells (see `world_cmd.rs`).
 //! `spark map path/to/game [--frames N] [--json]` - the scene for an agent: objects grouped by role (see `map_cmd.rs`).
 //! `spark logs path/to/game [--tail N] [--json]` - what the last run wrote (see `logs_cmd.rs`).
 //! `spark schema [--json]` - the machine-readable contract an agent plans against (see `schema_cmd.rs`).
@@ -51,6 +52,7 @@ mod test;
 mod update;
 mod util;
 mod visual;
+mod world_cmd;
 
 use spark_project::manifest;
 
@@ -112,6 +114,8 @@ const USAGE: &str = "Usage:
   spark import [path/to/game]             offline texture and glTF preparation [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
+  spark world split <scene>               split a scene into streamed cells + world.toml around a streamed world
+                [--cell METERS]           side of one cell (default 64)   [--out DIR] (default: <scene dir>/world)   [--json]
   spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
   spark add <name> --path DIR | --git URL add a package (shared Luau code) to packages/; require(\"@pkg/<name>\")
   spark remove <name>                     remove a package
@@ -178,6 +182,7 @@ fn main() {
             return;
         }
         Some("migrate") => std::process::exit(migrate::run(rest)),
+        Some("world") => std::process::exit(world_cmd::run(rest)),
         Some("assets") => std::process::exit(assets_cmd::run(rest)),
         Some("import") => std::process::exit(import_cmd::run(rest)),
         Some("serve") => std::process::exit(serve(&rest)),

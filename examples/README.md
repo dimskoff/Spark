@@ -13,6 +13,7 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `06-save` | data that survives restarts |
 | `07-timers-tweens` | `every`, tasks, tweens |
 | `08-scenes` | `.scene` level, `.prefab` instances, `scene.load` / `scene.save` |
+| `open-world` | streamed cells that load around a fly camera and unload behind it |
 | `strategy-navmesh` | a group of units using navigation around a wall |
 | `stealth-demo` | a guard behavior tree: patrol, sight, chase, search the last known position |
 | `cutscene` | camera movement, an opening door and a timed event |

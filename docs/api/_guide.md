@@ -661,6 +661,55 @@ scene.save("levels/arena.scene")                                     -- ...is sa
   prefabs, is rebuilt in place (same node ids; scene overrides, run-time changes and added children are kept; its objects are
   new). A file that does not parse, or no longer has a node an override names, is logged and the instances keep running.
 
+## Streamed worlds
+
+A big level can be a folder of square cells instead of one scene. `world.stream({ folder = "world", radius = 2 })`
+keeps the cells within two cells of the camera loaded, instantiates at most one cell per frame (unless `budget` says
+more) and unloads a cell only once it is more than one cell beyond the radius. Every node of a cell is a child of one
+cell root, so unloading a cell is one subtree.
+
+`world/world.toml` holds the cell size:
+
+```toml
+[world]
+cell_size = 64
+```
+
+`world/persistent.scene` is loaded once and always stays (the environment and anything that must never unload).
+`world/cell_X_Z.scene` holds the nodes whose **world** position is in that cell: `floor(x / cell_size)` on X and
+`floor(z / cell_size)` on Z.
+
+Split a big scene into these files with the CLI (deterministic, node ids are kept):
+
+```sh
+spark world split levels/big.scene --cell 64 --out world
+```
+
+A node whose parent lands in another cell becomes a root of its cell file and its world transform is baked into its
+`transform`; sibling nodes in one cell keep their parent. The split writes `world.toml`, `persistent.scene` and one
+`cell_X_Z.scene` per non-empty cell, and removes stale cells of an older split.
+
+```lua
+world.stream({ folder = "world", radius = 2, budget = 1 })
+world.on("cell_loaded", function(cell) print("loaded", cell.file) end)
+world.on("cell_unloaded", function(cell) print("unloaded", cell.file) end)
+for _, cell in world.cells() do print(cell.x, cell.z, cell.file) end
+local stats = world.stats()   -- same numbers as the `stream` member of spark bench/report --json
+```
+
+- `world.stream(opts?)` loads cells around the camera, or around `opts.target` (an object). `radius` 0..64 (default 2),
+  `budget` 1..64 cells per frame (default 1).
+- Reading, parsing, prefab expansion and decoding of plain textures and model files happen on a background thread;
+  the frame thread installs them and instantiates at most `budget` cells. A `guid:` asset reference is resolved when
+  the cell is instantiated.
+- `world.on("cell_loaded" | "cell_unloaded", fn, opts?)` gives the handler `{ x, z, file }`. Both are ordinary events,
+  so priorities, `owner` and `once` work like every other `on`.
+- `world.cells()` lists the loaded cells in X then Z order; `world.stats()` returns the counters
+  (`cells_loaded`, `cells_loading`, `cells_pending`, `loads`, `unloads`, `errors`, `max_cells_per_frame`).
+- `world.stop()` unloads every cell (objects of `persistent.scene` stay) and clears the stream.
+- A cell that is missing is empty; a cell that fails to parse or instantiate is logged, counted in `errors` and not
+  retried while the stream lives. Assets only a cell added are freed when it unloads (pinned and still-used ones stay).
+
 ## 3D models and animation (glTF)
 
 ```lua
@@ -1881,6 +1930,8 @@ spark report path/to/game [--frames N] [--size WxH] [--json]    # one run: profi
 last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shaders and textures load then);
 `all_frame_ms` covers every frame, so its `max` is usually the higher of the two and is not the steady-state cost.
 `spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
+`bench.stream` is what `world.stream` did during the run (`cells_loaded`, `loads`, `unloads`, `errors`,
+`max_cells_per_frame`); `active` is false and every count is 0 when the game streamed no world.
 
 The 3D pass and the 2D canvas are counted separately, so neither kind of game looks empty:
 
