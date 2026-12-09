@@ -117,6 +117,7 @@ spark-api`. `spark api show <name>` prints one item.
 - `SkySpec` (type) - atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
 - `BloomSettings` (type)
 - `SsaoSettings` (type)
+- `GiProbesSettings` (type) - Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
 - `MotionBlurSettings` (type)
 - `DofSettings` (type)
 - `ColorGradingSettings` (type)

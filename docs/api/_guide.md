@@ -965,6 +965,16 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   floor next to it, creases the sky cannot reach get darker. `graphics.ssgi_distance` (meters, default 3) is how far a
   bounce ray looks. Gathered at half resolution and blurred along depth edges, one frame behind the image (like
   `graphics.ssr`). Only what is on screen bounces; pair it with `graphics.taa` for a steady image.
+- `graphics.gi_probes` (`nil` / `false` = off, `true` = defaults, or a table): diffuse irradiance probes, the bounce light
+  of the whole scene rather than only the screen. The engine voxelizes nearby opaque geometry and traces 64 probes per
+  frame round robin (a fixed budget, so a large volume refreshes over several frames rather than stalling one), then PBR
+  surfaces trilinearly sample the result. A red wall keeps tinting the floor after the camera turns away from it. The
+  table: `min` / `max` (volume corners in meters), `spacing` (meters between probes, 0.25..16, default 2), `strength`
+  (0..1, how much of the bounce is added to the sky's indirect light, default 1) and `auto` (default false: use
+  `min` / `max`; true follows the camera with a 32 m cube snapped to the grid and ignores them). Each probe also stores
+  the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
+  `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
+  on top.
 - `graphics.contact_shadows` (0..1, default 0 = off): small sun shadows where objects touch the ground and each other,
   which the shadow map is too coarse to show (feet, legs of furniture, grass on a rock). Most visible with a long
   `shadow_distance` or small objects; where the shadow map is already sharp it adds little. Traced on screen through the
@@ -975,8 +985,9 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
-  lights, sky), `"reflections"` (where SSR hits). Values are raw: post effects are off while a view is on, so
-  roughness 0.2 reads 51/255 in a screenshot. Custom surface shaders ignore it. Without touching the game:
+  lights, sky), `"reflections"` (where SSR hits), `"probes"` (the diffuse light the irradiance probes gathered). Values
+  are raw: post effects are off while a view is on, so roughness 0.2 reads 51/255 in a screenshot. Custom surface shaders
+  ignore it. Without touching the game:
   `spark screenshot . --debug-view normals` (any view name).
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)

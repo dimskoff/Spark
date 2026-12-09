@@ -60,6 +60,8 @@ pub struct Renderer {
     pub(crate) ssgi: crate::ssgi::Ssgi,
     /// The opaque scene copy transmissive surfaces refract (group 0, binding 16; see `transmission.rs`).
     pub(crate) transmission: crate::transmission::Transmission,
+    /// Diffuse irradiance probe volume (group 0, binding 17; see `gi_probes.rs`).
+    pub(crate) gi_probes: crate::gi_probes::GiProbes,
     /// What `frame_bind_group` was built with: shadow map size * 8 + cascades (None = dummy), sky cubemap,
     /// light shadow face size, IBL generation, SSR + GI generation, transmission generation.
     pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>, u64, u64, u64),

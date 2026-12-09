@@ -49,6 +49,10 @@ pub(crate) struct FrameUniform {
     /// x = height fog falloff per metre (0 = the fog is the same at every height), y = height (m) where it is at full
     /// strength, z/w reserved.
     pub(crate) fog_height: [f32; 4],
+    /// xyz = min corner of the irradiance probe grid (m), w = its strength (0 = off).
+    pub(crate) probes: [f32; 4],
+    /// xyz = number of probes per axis, w = distance between probes (m).
+    pub(crate) probes_info: [f32; 4],
 }
 
 /// Cascades of the sun shadow map. Must match `shadow_cascades` in `common.wgsl`.

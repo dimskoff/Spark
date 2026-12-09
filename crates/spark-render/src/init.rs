@@ -186,6 +186,17 @@ impl Renderer {
                 texture_entry(crate::ssgi::GI_BINDING, fs),
                 // This frame's opaque scene color copy, refracted by transmissive surfaces (see `transmission.rs`).
                 texture_entry(crate::transmission::TRANSMISSION_BINDING, fs),
+                // Diffuse irradiance probe volume (`gi_probes.rs`), read with `textureLoad` in `sky.wgsl`.
+                wgpu::BindGroupLayoutEntry {
+                    binding: crate::gi_probes::PROBES_BINDING,
+                    visibility: fs,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         );
         // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`.
@@ -274,6 +285,7 @@ impl Renderer {
         let decals = crate::decals::Decals::new(&device);
         let ssgi = crate::ssgi::Ssgi::new(&device);
         let transmission = crate::transmission::Transmission::new(&device, scene_format);
+        let gi_probes = crate::gi_probes::GiProbes::new(&device);
         let frame_bind_group = frame_bind_group(
             &device,
             &frame_layout,
@@ -292,6 +304,7 @@ impl Renderer {
             (&decals.buffer, &decals.view),
             ssgi.view(),
             transmission.view(),
+            gi_probes.view(),
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark sky"),
@@ -545,6 +558,7 @@ impl Renderer {
             decals,
             ssgi,
             transmission,
+            gi_probes,
             mip_gen,
             skinning: None,
             cubemaps: Vec::new(),

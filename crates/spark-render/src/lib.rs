@@ -17,6 +17,7 @@
 //! - `lighting`     - light collection, sun and point-light shadow maps
 //! - `scene_target` - scene color / depth targets, MSAA, sky pipeline
 //! - `ibl`          - the scene sky prefiltered into irradiance / specular cubes and the BRDF LUT
+//! - `gi_probes`    - diffuse irradiance probe grid (`graphics.gi_probes`): off-screen light bounce
 //! - `pass_graph`   - the frame's passes as data: order, resources, lifetimes and per-pass timings
 //! - `post`         - post chain and the final 2D "ui" layer
 //! - `clusters`     - clustered lighting: the view-space grid a frame's lights are binned into (ADR 0012)
@@ -33,6 +34,7 @@ mod clusters;
 mod consts;
 mod culling;
 mod decals;
+mod gi_probes;
 mod gpu_util;
 mod ibl;
 mod init;

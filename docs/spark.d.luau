@@ -1338,6 +1338,13 @@ declare function sky(spec: (SkySpec | boolean)?): ()
 
 export type BloomSettings = { threshold: number?, knee: number?, strength: number?, radius: number? } | boolean
 export type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
+-- Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
+-- `true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance
+-- between probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce, `auto` follows the camera with a
+-- 32 m cube instead of `min` / `max` (default false).
+export type GiProbesSettings = {
+    min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?,
+} | boolean
 export type MotionBlurSettings = { strength: number?, samples: number? } | boolean
 export type DofSettings = { focus: number?, aperture: number?, focal_range: number?, samples: number? } | boolean
 export type ColorGradingSettings = {
@@ -1372,6 +1379,8 @@ declare graphics: {
     ssgi: number,
     -- how far (meters) a bounce ray looks for a surface (default 3)
     ssgi_distance: number,
+    -- light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
+    gi_probes: GiProbesSettings?,
     -- small sun shadows where objects touch the ground and each other, traced on screen (0 = off, 1 = full)
     contact_shadows: number,
     -- how far (meters) a contact shadow ray looks towards the sun (default 0.4)
@@ -1380,7 +1389,7 @@ declare graphics: {
     fog_falloff: number,
     -- the height (meters) below which the fog has its full strength (default 0)
     fog_height: number,
-    -- shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections"
+    -- shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes"
     debug_view: string,
     scene_width: number,
     scene_height: number,

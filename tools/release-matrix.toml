@@ -91,6 +91,7 @@ test = "bind_bench"
 "07-timers-tweens" = { golden = "07-timers-tweens" }
 "08-scenes" = { golden = "08-scenes" }
 "showcase/bounce-light" = { golden = "bounce-light" }
+"showcase/gi-probes" = { golden = "gi-probes" }
 "showcase/car-paint" = { golden = "car-paint" }
 "showcase/contact-shadows" = { golden = "contact-shadows" }
 "showcase/day-cycle" = { golden = "day-cycle" }

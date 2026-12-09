@@ -37,6 +37,9 @@ read the entries below for your old version and the new one, fix the code, then 
   previous frame; misses keep the sky reflection.
 - `graphics.ssgi` (0..1) and `graphics.ssgi_distance`: screen-space global illumination, bounce light and colour
   bleeding from nearby surfaces on screen, gathered at half resolution and blurred.
+- `graphics.gi_probes`: diffuse irradiance probes (`min`, `max`, `spacing`, `strength`, `auto`), the bounce light of the
+  whole scene including geometry off screen, gathered by 64 probes per frame against a coarse voxelization; each probe
+  stores its mean hit distance so light does not leak through a thin wall. `graphics.debug_view = "probes"` shows it.
 - `sky({ atmosphere = true })` now follows the sun: moving it re-bakes the sky and its lighting (time of day);
   `follow_sun = false` keeps the first bake. Calling `sky` again is no longer needed.
 - `graphics.contact_shadows` (0..1) and `graphics.contact_shadow_length`: small sun shadows where objects touch the

@@ -46,6 +46,18 @@ function start()
     graphics.ssgi = -1
     graphics.ssgi_distance = 0
     assert(graphics.ssgi == 0 and math.abs(graphics.ssgi_distance - 0.1) < 1e-6, "ssgi values are clamped")
+    -- irradiance probes: off by default, `true` gives the documented defaults, a table overrides keys
+    assert(graphics.gi_probes == nil)
+    graphics.gi_probes = true
+    local gp = graphics.gi_probes
+    assert(type(gp) == "table" and gp.spacing == 2 and gp.strength == 1 and gp.auto == false)
+    assert(gp.min.x == -16 and gp.max.y == 16, "default volume")
+    graphics.gi_probes = { auto = true, spacing = 3, strength = 0.5, min = vec3(-2, 0, -2) }
+    gp = graphics.gi_probes
+    assert(gp.auto == true and gp.spacing == 3 and gp.strength == 0.5 and gp.min.z == -2)
+    fails(function() graphics.gi_probes = { spacing = "big" } end, "graphics.gi_probes.spacing")
+    graphics.gi_probes = false
+    assert(graphics.gi_probes == nil)
     local coat = Material.pbr("red"):with_clearcoat(2)
     local cloth = Material.pbr("blue"):with_sheen(3)
     assert(cloth.sheen == 1 and math.abs(cloth.sheen_roughness - 0.5) < 1e-6 and cloth.pbr)

@@ -8,6 +8,7 @@ use spark_core::{Mat4, ObjectId, ShaderKind, TextureFilter, Vec3, World};
 use crate::clusters::build_clusters;
 use crate::consts::*;
 use crate::culling::*;
+use crate::gi_probes::{VoxelObject, world_bounds};
 use crate::gpu_util::*;
 use crate::lighting::*;
 use crate::pass_graph::{FrameGraph, PassKind, ScenePasses};
@@ -108,6 +109,43 @@ impl Renderer {
         self.transmission.sync(&self.device, transmission_on, internal, self.scene_format);
         let SelectedLights { mut lights, dropped: lights_dropped, shadows: shadow_requests } = collect_lights(scene, &mats, &vis, &planes);
         let light_count = lights.len();
+        // Diffuse probes: the bounce light of the whole scene, including geometry past the screen edge. Only opaque
+        // meshes are solid to a probe ray; a transparent one lets light through and is left out.
+        match rs.gi_probes {
+            Some(settings) => {
+                let mut objects = Vec::new();
+                for (id, obj) in scene.iter() {
+                    let i = id.index() as usize;
+                    if obj.mesh.is_none() || !vis[i] || obj.material.is_transparent() {
+                        continue;
+                    }
+                    let bounds = obj.local_bounds();
+                    if bounds.is_empty() {
+                        continue;
+                    }
+                    let (min, max) = world_bounds(&mats[i], bounds.min, bounds.max);
+                    let color = obj.material.color.to_linear();
+                    // An unlit surface shows its color as is, so to a probe it is a light source, not a reflector.
+                    let emissive = if obj.material.unlit { color } else { obj.material.emissive.to_linear() };
+                    objects.push(VoxelObject {
+                        min,
+                        max,
+                        albedo: [color[0], color[1], color[2]],
+                        emissive: [emissive[0], emissive[1], emissive[2]],
+                    });
+                }
+                self.gi_probes.sync(
+                    &self.queue,
+                    Some(settings),
+                    world.time.frame,
+                    cam.position,
+                    &objects,
+                    scene.sun.direction.normalize_or(Vec3::NEG_Y),
+                    [sun[0] * si, sun[1] * si, sun[2] * si],
+                );
+            }
+            None => self.gi_probes.off(),
+        }
         self.decals.sync(&self.queue, world);
         // Shadow cubes of point / spot lights (light.shadows = true), the closest `light_shadows` of them.
         let light_max = (rs.light_shadows as usize).min(MAX_SHADOWED);
@@ -191,6 +229,7 @@ impl Renderer {
                 (&self.decals.buffer, &self.decals.view),
                 self.ssgi.view(),
                 self.transmission.view(),
+                self.gi_probes.view(),
             );
             self.frame_group_key = key;
         }
@@ -204,6 +243,7 @@ impl Renderer {
         let texel_world = cascades[0].2;
 
         let t = &world.time;
+        let (probes, probes_info) = self.gi_probes.frame_params();
         // Only a new frame moves the history (a screenshot of the same frame keeps it).
         if self.camera_history.is_none_or(|(f, _)| f != t.frame) {
             let plain = plain_proj * view;
@@ -261,6 +301,8 @@ impl Renderer {
                 rs.contact_shadow_length.max(0.01),
             ],
             fog_height: [rs.fog_falloff.max(0.0), rs.fog_height, 0.0, 0.0],
+            probes,
+            probes_info,
         };
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         // The light list is its own storage buffer (group 0, binding 6): upload it once, after the shadow slots

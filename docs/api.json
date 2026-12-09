@@ -1805,6 +1805,11 @@
       "doc": ""
     },
     {
+      "name": "GiProbesSettings",
+      "def": "{ min: (vector | { number })?, max: (vector | { number })?, spacing: number?, strength: number?, auto: boolean?, } | boolean",
+      "doc": "Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,\n`true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance\nbetween probes (0.25..16, default 2), `strength` (0..1, default 1) scales the bounce, `auto` follows the camera with a\n32 m cube instead of `min` / `max` (default false)."
+    },
+    {
       "name": "MotionBlurSettings",
       "def": "{ strength: number?, samples: number? } | boolean",
       "doc": ""
@@ -6551,6 +6556,13 @@
         },
         {
           "Field": {
+            "name": "gi_probes",
+            "ty": "GiProbesSettings?",
+            "doc": "light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings"
+          }
+        },
+        {
+          "Field": {
             "name": "contact_shadows",
             "ty": "number",
             "doc": "small sun shadows where objects touch the ground and each other, traced on screen (0 = off, 1 = full)"
@@ -6581,7 +6593,7 @@
           "Field": {
             "name": "debug_view",
             "ty": "string",
-            "doc": "shows one input of the lighting instead of the lit image: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\""
+            "doc": "shows one input of the lighting instead of the lit image: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\""
           }
         },
         {

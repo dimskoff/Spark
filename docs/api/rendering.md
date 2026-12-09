@@ -179,6 +179,7 @@ graphics.ssr: number
 graphics.ssr_distance: number
 graphics.ssgi: number
 graphics.ssgi_distance: number
+graphics.gi_probes: GiProbesSettings?
 graphics.contact_shadows: number
 graphics.contact_shadow_length: number
 graphics.fog_falloff: number
@@ -207,11 +208,12 @@ graphics.vignette: VignetteSettings?
 - `ssr_distance`: how far (meters) a reflection ray marches before giving up (default 30)
 - `ssgi`: screen-space global illumination: light bounced off nearby surfaces on screen, colour bleeding (0 = off, 1 = full)
 - `ssgi_distance`: how far (meters) a bounce ray looks for a surface (default 3)
+- `gi_probes`: light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
 - `contact_shadows`: small sun shadows where objects touch the ground and each other, traced on screen (0 = off, 1 = full)
 - `contact_shadow_length`: how far (meters) a contact shadow ray looks towards the sun (default 0.4)
 - `fog_falloff`: height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
 - `fog_height`: the height (meters) below which the fog has its full strength (default 0)
-- `debug_view`: shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections"
+- `debug_view`: shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes"
 - `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
 - `dither`: dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)

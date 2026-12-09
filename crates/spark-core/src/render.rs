@@ -4,6 +4,7 @@
 //! effect ([`PostProcessing`]) is off. Looks (retro, toon, VHS, CRT, ...) are WGSL shaders written by the game, see
 //! [`crate::shader`].
 
+use crate::Vec3;
 use crate::shader::{PostFxKind, ShaderId};
 
 /// Texture / upscale sampling.
@@ -41,6 +42,31 @@ pub enum PassSize {
 pub struct PostPass {
     pub shader: ShaderId,
     pub size: PassSize,
+}
+
+/// A grid of diffuse irradiance probes (`graphics.gi_probes`): light bounced by nearby geometry, including geometry
+/// that is off screen, sampled trilinearly by PBR surfaces. Each frame a budget of probes is traced against a coarse
+/// voxelization of the scene (see `crates/spark-render/src/gi_probes.rs`), so a red wall keeps tinting the floor after
+/// the camera turns away from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GiProbes {
+    /// Lower corner of the volume in meters (ignored while `auto`).
+    pub min: Vec3,
+    /// Upper corner of the volume in meters (ignored while `auto`).
+    pub max: Vec3,
+    /// Distance between probes in meters (0.25..16).
+    pub spacing: f32,
+    /// How much of the gathered bounce is added to the sky's indirect light (0 = nothing, 1 = all of it).
+    pub strength: f32,
+    /// Follow the camera (snapped to the probe grid) instead of using `min` / `max`.
+    pub auto: bool,
+}
+
+impl Default for GiProbes {
+    fn default() -> Self {
+        // A 32 m cube around the origin works without knowing the level bounds; `auto` follows the camera instead.
+        Self { min: Vec3::splat(-16.0), max: Vec3::splat(16.0), spacing: 2.0, strength: 1.0, auto: false }
+    }
 }
 
 /// How the frame is produced. Frame = 3D scene at the internal resolution -> 2D "scene" layer ->
@@ -95,6 +121,8 @@ pub struct RenderSettings {
     pub ssgi: f32,
     /// How far, in metres, a bounce ray looks for a surface.
     pub ssgi_distance: f32,
+    /// Diffuse irradiance probes off screen (`None` = off). See [`GiProbes`].
+    pub gi_probes: Option<GiProbes>,
     /// Screen-space contact shadows from the sun, 0..1 (0 = off): the small shadows where objects touch the ground and
     /// each other, which the shadow map is too coarse for. Traced through the previous frame's depth.
     pub contact_shadows: f32,
@@ -128,11 +156,13 @@ pub enum DebugView {
     Lighting,
     /// Where screen-space reflections hit (gray = strength), on a black background.
     Reflections,
+    /// The diffuse light the irradiance probe grid gathered at the surface (see `gi_probes.rs`).
+    Probes,
 }
 
 impl DebugView {
     /// Every view in shader order (index = the value the shader reads), with its script name.
-    pub const ALL: [(DebugView, &'static str); 7] = [
+    pub const ALL: [(DebugView, &'static str); 8] = [
         (DebugView::Off, "off"),
         (DebugView::Albedo, "albedo"),
         (DebugView::Normals, "normals"),
@@ -140,6 +170,7 @@ impl DebugView {
         (DebugView::Metallic, "metallic"),
         (DebugView::Lighting, "lighting"),
         (DebugView::Reflections, "reflections"),
+        (DebugView::Probes, "probes"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -180,6 +211,7 @@ impl Default for RenderSettings {
             ssr_distance: 30.0,
             ssgi: 0.0,
             ssgi_distance: 3.0,
+            gi_probes: None,
             contact_shadows: 0.0,
             contact_shadow_length: 0.4,
             fog_falloff: 0.0,

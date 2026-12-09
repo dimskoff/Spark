@@ -389,6 +389,13 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
     let r = clamp(roughness, 0.045, 1.0); // a perfect mirror has no highlight for point lights
     let m = clamp(metallic, 0.0, 1.0);
     var rgb = pbr_ambient(n, v, base, m, r);
+    // Diffuse GI from the irradiance probe grid (`graphics.gi_probes`): light bounced by nearby geometry, including
+    // geometry off screen. It is added to the sky's indirect light; SSGI below still adds screen-space detail.
+    let probe = probe_irradiance(world_pos, n);
+    if (probe.a > 0.0) {
+        let f0 = mix(vec3<f32>(0.04), base, m);
+        rgb = rgb + probe.rgb * (vec3<f32>(1.0) - f0) * (1.0 - m) * base * probe.a;
+    }
     // Screen-space GI: where bounce rays hit nearby surfaces, their light replaces that share of the sky's diffuse light.
     let gi = ssgi_gather(world_pos, n);
     if (gi.a > 0.0) {
@@ -655,6 +662,7 @@ fn debug_view(view: u32, world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>, me
             let v = normalize(frame.camera_pos.xyz - world_pos);
             return vec3<f32>(ssr_trace(world_pos, n, reflect(-v, n), rough).a);
         }
+        case 7u: { return spark_debug_data(probe_irradiance(world_pos, n).rgb); }
         default: { return base; }
     }
 }

@@ -201,6 +201,100 @@ fn ssgi_gather(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(gi.rgb, gi.a * strength);
 }
 
+// ─── Diffuse irradiance probes (crates/spark-render/src/gi_probes.rs) ───
+
+// A grid of probes, five texels per probe in z, laid out as (c0.rgb, mean+X), (c1.rgb, mean-X), (c2.rgb, mean+Y),
+// (c3.rgb, mean-Y), (mean+Z, mean-Z, valid, -): irradiance / PI is c0 + c1*n.x + c2*n.y + c3*n.z, the visibility term
+// is the directional depth cube.
+@group(0) @binding(17) var spark_probes: texture_3d<f32>;
+
+const PROBE_TEXELS: i32 = 5;
+// Width of a direction's depth moment relative to its mean, for the visibility falloff (mirrors `gi_probes.rs`).
+const PROBE_DEPTH_SPREAD: f32 = 0.25;
+const PROBE_MIN_SPREAD: f32 = 0.05;
+
+struct ProbeTap {
+    irradiance: vec3<f32>,
+    means: array<f32, 6>,
+    valid: f32,
+}
+
+// One probe's irradiance and six directional depth means at `coord` for normal `n`.
+fn probe_tap(coord: vec3<i32>, n: vec3<f32>) -> ProbeTap {
+    let z = coord.z * PROBE_TEXELS;
+    let t0 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z), 0);
+    let t1 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z + 1), 0);
+    let t2 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z + 2), 0);
+    let t3 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z + 3), 0);
+    let t4 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z + 4), 0);
+    let e = t0.rgb + t1.rgb * n.x + t2.rgb * n.y + t3.rgb * n.z;
+    return ProbeTap(max(e, vec3<f32>(0.0)), array<f32, 6>(t0.a, t1.a, t2.a, t3.a, t4.r, t4.g), t4.b);
+}
+
+// Index of the ambient-cube direction closest to `v`: +X, -X, +Y, -Y, +Z, -Z.
+fn probe_direction(v: vec3<f32>) -> u32 {
+    let a = abs(v);
+    if (a.x >= a.y && a.x >= a.z) {
+        return select(1u, 0u, v.x >= 0.0);
+    }
+    if (a.y >= a.z) {
+        return select(3u, 2u, v.y >= 0.0);
+    }
+    return select(5u, 4u, v.z >= 0.0);
+}
+
+// DDGI-style visibility: a surface farther from the probe than the mean hit distance along its direction is likely
+// behind an occluder, so its light is weighted down instead of leaking through a thin wall.
+fn probe_visibility(mean: f32, dist: f32) -> f32 {
+    if (mean <= 0.0) {
+        return 0.0;
+    }
+    if (dist <= mean) {
+        return 1.0;
+    }
+    let spread = max(mean * PROBE_DEPTH_SPREAD, PROBE_MIN_SPREAD);
+    let variance = spread * spread;
+    let d = dist - mean;
+    return variance / (variance + d * d);
+}
+
+// Diffuse light bounced by nearby geometry (off screen included), trilinearly from the probe grid: rgb = irradiance /
+// PI, a = share of the eight probes that are valid and visible (0 = the grid is off or has not gathered here yet).
+fn probe_irradiance(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let strength = frame.probes.w;
+    if (strength <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let counts = frame.probes_info.xyz;
+    let spacing = frame.probes_info.w;
+    let last = max(counts - vec3<f32>(1.0), vec3<f32>(0.0));
+    let p = clamp((world_pos - frame.probes.xyz) / spacing, vec3<f32>(0.0), last);
+    let base = vec3<i32>(floor(p));
+    let next = vec3<i32>(min(vec3<f32>(base) + vec3<f32>(1.0), last));
+    let f = p - vec3<f32>(base);
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let use_x = (k & 1u) != 0u;
+        let use_y = (k & 2u) != 0u;
+        let use_z = (k & 4u) != 0u;
+        let coord = vec3<i32>(select(base.x, next.x, use_x), select(base.y, next.y, use_y), select(base.z, next.z, use_z));
+        let corner = select(vec3<f32>(1.0) - f, f, vec3<bool>(use_x, use_y, use_z));
+        let trilinear = corner.x * corner.y * corner.z;
+        let tap = probe_tap(coord, n);
+        let probe_pos = frame.probes.xyz + vec3<f32>(coord) * spacing;
+        let to_surface = world_pos - probe_pos;
+        let vis = probe_visibility(tap.means[probe_direction(to_surface)], length(to_surface));
+        let w = trilinear * vis * tap.valid;
+        sum = sum + tap.irradiance * w;
+        weight = weight + w;
+    }
+    if (weight <= 1e-4) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(sum / weight, clamp(weight, 0.0, 1.0) * strength);
+}
+
 // ─── Contact shadows (the SSR history's depth) ───
 
 // Steps along a contact shadow ray: it is short, so a few steps find the small occluders it is for.

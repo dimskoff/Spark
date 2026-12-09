@@ -327,6 +327,14 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("gi_probes", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.gi_probes)));
+        f.add_field_method_set("gi_probes", |lua, _, v: Value| {
+            let settings = fx_from_lua(&v)?;
+            with(lua, |w| {
+                w.render.gi_probes = settings;
+                Ok(())
+            })
+        });
         f.add_field_method_get("contact_shadows", |lua, _| with(lua, |w| Ok(w.render.contact_shadows)));
         f.add_field_method_set("contact_shadows", |lua, _, Num(v): Num| {
             with(lua, |w| {
@@ -574,6 +582,16 @@ mod fx_kind {
             Ok(Value::Vector(Vector::new(x[0], x[1], x[2])))
         }
     }
+    /// A world position: `vec3(...)` or `{x, y, z}`.
+    pub mod point {
+        use super::*;
+        pub fn read(v: &Value, what: &str) -> LuaResult<spark_core::Vec3> {
+            to_vec3(v, what)
+        }
+        pub fn write(_: &Lua, x: &spark_core::Vec3) -> LuaResult<Value> {
+            Ok(Value::Vector(Vector::new(x.x, x.y, x.z)))
+        }
+    }
     pub mod color {
         use super::*;
         pub fn read(v: &Value, what: &str) -> LuaResult<spark_core::Color> {
@@ -605,7 +623,7 @@ macro_rules! fx_settings {
     };
 }
 
-use spark_core::render::{Bloom, ChromaticAberration, ColorGrading, DepthOfField, FilmGrain, MotionBlur, Ssao, Vignette};
+use spark_core::render::{Bloom, ChromaticAberration, ColorGrading, DepthOfField, FilmGrain, GiProbes, MotionBlur, Ssao, Vignette};
 fx_settings!(Bloom, "bloom", { threshold: num, knee: num, strength: num, radius: num });
 fx_settings!(Ssao, "ssao", { radius: num, samples: count, strength: num, bias: num });
 fx_settings!(MotionBlur, "motion_blur", { strength: num, samples: count });
@@ -616,6 +634,7 @@ fx_settings!(ColorGrading, "color_grading", {
 fx_settings!(Vignette, "vignette", { strength: num, inner: num, outer: num, color: color });
 fx_settings!(FilmGrain, "film_grain", { strength: num, size: num });
 fx_settings!(ChromaticAberration, "chromatic_aberration", { amount: num, radial: flag });
+fx_settings!(GiProbes, "gi_probes", { min: point, max: point, spacing: num, strength: num, auto: flag });
 
 /// `nil` / `false` -> off, `true` -> defaults, table -> defaults overridden by its keys.
 fn fx_from_lua<T: FxSettings>(v: &Value) -> LuaResult<Option<T>> {
