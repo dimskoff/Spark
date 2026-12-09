@@ -185,19 +185,56 @@ named! {
 
 const PAD_BUTTONS: usize = 16;
 const PAD_AXES: usize = 6;
-/// Stick values below this are reported as 0.
-pub const STICK_DEADZONE: f32 = 0.15;
+/// Radial dead zone of the sticks when the game does not set one.
+pub const DEFAULT_DEAD_ZONE: f32 = 0.15;
+/// The largest dead zone a game may set: at 1 the stick would have no travel left.
+pub const MAX_DEAD_ZONE: f32 = 0.95;
 
 /// One connected gamepad.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Gamepad {
     /// Backend id (stable while connected).
     pub id: usize,
     pub name: String,
+    /// Radial dead zone of the two sticks (`Input::set_dead_zone`).
+    dead_zone: f32,
     down: [bool; PAD_BUTTONS],
     pressed: [bool; PAD_BUTTONS],
     released: [bool; PAD_BUTTONS],
     axes: [f32; PAD_AXES],
+}
+
+impl Default for Gamepad {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            dead_zone: DEFAULT_DEAD_ZONE,
+            down: [false; PAD_BUTTONS],
+            pressed: [false; PAD_BUTTONS],
+            released: [false; PAD_BUTTONS],
+            axes: [0.0; PAD_AXES],
+        }
+    }
+}
+
+/// Both axes of the stick that `a` belongs to.
+fn stick_pair(a: PadAxis) -> (PadAxis, PadAxis) {
+    match a {
+        PadAxis::LeftX | PadAxis::LeftY => (PadAxis::LeftX, PadAxis::LeftY),
+        _ => (PadAxis::RightX, PadAxis::RightY),
+    }
+}
+
+/// A stick as one radial value: 0 inside `dead_zone`, the remaining travel rescaled to 0..1 so the output is continuous
+/// at the edge, and the length clamped to 1. A diagonal is not faster than a straight push.
+fn radial(x: f32, y: f32, dead_zone: f32) -> (f32, f32) {
+    let len = x.hypot(y);
+    if len <= dead_zone {
+        return (0.0, 0.0);
+    }
+    let scale = ((len - dead_zone) / (1.0 - dead_zone)).min(1.0) / len;
+    (x * scale, y * scale)
 }
 
 impl Gamepad {
@@ -210,13 +247,15 @@ impl Gamepad {
     pub fn released(&self, b: PadButton) -> bool {
         self.released[b.index()]
     }
-    /// Axis value with the stick dead zone applied.
+    /// Axis value with the stick dead zone applied (triggers: 0..1, no dead zone).
     pub fn axis(&self, a: PadAxis) -> f32 {
-        let v = self.axes[a.index()];
         match a {
-            PadAxis::LT | PadAxis::RT => v.clamp(0.0, 1.0),
-            _ if v.abs() < STICK_DEADZONE => 0.0,
-            _ => (v.signum() * (v.abs() - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)).clamp(-1.0, 1.0),
+            PadAxis::LT | PadAxis::RT => self.axes[a.index()].clamp(0.0, 1.0),
+            _ => {
+                let (x, y) = stick_pair(a);
+                let (x, y) = radial(self.axes[x.index()], self.axes[y.index()], self.dead_zone);
+                if matches!(a, PadAxis::LeftX | PadAxis::RightX) { x } else { y }
+            }
         }
     }
     fn button(&mut self, b: PadButton, is_down: bool) {
@@ -230,11 +269,23 @@ impl Gamepad {
     }
 }
 
+/// [`Input`]'s radial stick dead zone, whose `Default` is [`DEFAULT_DEAD_ZONE`].
+#[derive(Clone, Copy, Debug)]
+struct DeadZone(f32);
+
+impl Default for DeadZone {
+    fn default() -> Self {
+        Self(DEFAULT_DEAD_ZONE)
+    }
+}
+
 /// Keyboard and mouse state for the current frame.
 #[derive(Clone, Debug, Default)]
 pub struct Input {
     /// Named actions and what they are bound to.
     pub actions: crate::actions::Actions,
+    /// Radial dead zone applied to the sticks before bindings see them.
+    dead_zone: DeadZone,
     /// Connected gamepads in connection order (pad 1 = `pads[0]`).
     pub pads: Vec<Gamepad>,
     down: HashSet<Key>,
@@ -354,12 +405,27 @@ impl Input {
 
     pub fn pad_connected(&mut self, id: usize, name: impl Into<String>) {
         if !self.pads.iter().any(|p| p.id == id) {
-            self.pads.push(Gamepad { id, name: name.into(), ..Default::default() });
+            self.pads.push(Gamepad { id, name: name.into(), dead_zone: self.dead_zone.0, ..Default::default() });
         }
     }
 
     pub fn pad_disconnected(&mut self, id: usize) {
         self.pads.retain(|p| p.id != id);
+    }
+
+    /// Sets the radial dead zone of the sticks, 0..[`MAX_DEAD_ZONE`], for this and every later pad. Inside the zone an
+    /// axis reports 0; the remaining travel is rescaled to 0..1, so there is no jump at the edge.
+    pub fn set_dead_zone(&mut self, value: f32) {
+        let value = value.clamp(0.0, MAX_DEAD_ZONE);
+        self.dead_zone = DeadZone(value);
+        for p in &mut self.pads {
+            p.dead_zone = value;
+        }
+    }
+
+    /// Current radial stick dead zone (default [`DEFAULT_DEAD_ZONE`]).
+    pub fn dead_zone(&self) -> f32 {
+        self.dead_zone.0
     }
 
     pub fn pad_button_event(&mut self, id: usize, button: PadButton, is_down: bool) {
@@ -684,14 +750,16 @@ mod tests {
         i.pad_connected(7, "Test pad");
         i.pad_button_event(7, PadButton::A, true);
         i.pad_axis_event(7, PadAxis::LeftX, 0.1);
-        i.pad_axis_event(7, PadAxis::LeftY, -1.0);
         i.pad_axis_event(7, PadAxis::RT, 0.9);
         let p = i.pad(1).unwrap();
         assert!(p.pressed(PadButton::A) && p.down(PadButton::A));
-        assert_eq!(p.axis(PadAxis::LeftX), 0.0, "inside the dead zone");
-        assert_eq!(p.axis(PadAxis::LeftY), -1.0);
+        assert_eq!(p.axis(PadAxis::LeftX), 0.0, "inside the radial dead zone");
         assert!(p.pressed(PadButton::RT));
         assert!(i.any_pressed());
+        // A full push is reported as 1.
+        i.pad_axis_event(7, PadAxis::LeftX, 0.0);
+        i.pad_axis_event(7, PadAxis::LeftY, -1.0);
+        assert_eq!(i.pad(1).unwrap().axis(PadAxis::LeftY), -1.0);
         i.end_frame();
         let p = i.pad(1).unwrap();
         assert!(!p.pressed(PadButton::A) && p.down(PadButton::A));

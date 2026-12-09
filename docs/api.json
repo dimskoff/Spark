@@ -8230,6 +8230,21 @@
         },
         {
           "Function": {
+            "name": "dead_zone",
+            "generics": "",
+            "params": [
+              {
+                "name": "value",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "radial dead zone of the sticks, 0..0.95 (default 0.15): inside it an axis is 0, the rest is rescaled to 0..1"
+          }
+        },
+        {
+          "Function": {
             "name": "pads",
             "generics": "",
             "params": [],
@@ -8273,6 +8288,30 @@
             "name": "bindings",
             "ty": "((action: string) -> { string }) & (() -> { [string]: { string } })",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "save_bindings",
+            "generics": "",
+            "params": [],
+            "ret": "{ [string]: { string } }",
+            "doc": "the bindings as plain data for save.set: { action = { \"space\", \"pad:a\" } }"
+          }
+        },
+        {
+          "Function": {
+            "name": "load_bindings",
+            "generics": "",
+            "params": [
+              {
+                "name": "bindings",
+                "ty": "{ [string]: string | { string } }",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "replaces all bindings from save_bindings; an unknown binding text is an error naming the action and the text"
           }
         },
         {
@@ -8353,6 +8392,36 @@
             ],
             "ret": "number",
             "doc": "strength(plus) - strength(minus): -1..1"
+          }
+        },
+        {
+          "Function": {
+            "name": "vector",
+            "generics": "",
+            "params": [
+              {
+                "name": "left",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "right",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "down",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "up",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "vector",
+            "doc": "(x, y) from four actions: x = axis(left, right), y = axis(down, up), length at most 1 (diagonals are not faster)"
           }
         },
         {

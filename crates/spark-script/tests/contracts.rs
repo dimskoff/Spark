@@ -240,6 +240,20 @@ function start()
     input.bind({ jump = { "space", "pad:a" }, fire = "mouse:left", left = { "a", "pad:left_x-" } })
     ok, err = pcall(function() input.action("jupm") end)
     assert(not ok and string.find(tostring(err), "unknown action", 1, true), "an unknown action is an error")
+    -- Saved bindings are plain data and come back; bad text names the action and the text.
+    local saved = input.save_bindings()
+    assert(saved.jump and saved.jump[1] == "space", "save_bindings returns plain lists")
+    input.bind("jump", "k")
+    input.load_bindings(saved)
+    assert(input.bindings("jump")[1] == "space", "load_bindings restores the bindings")
+    ok, err = pcall(function() input.load_bindings({ fire = "nope" }) end)
+    assert(not ok and string.find(tostring(err), "fire", 1, true) and string.find(tostring(err), "nope", 1, true),
+        "load_bindings names the action and the unknown text")
+    assert(input.bindings("fire")[1] == "mouse:left", "a rejected table leaves the bindings unchanged")
+    -- Dead zone: 0..0.95 only; the default is a radial 0.15.
+    ok = pcall(function() input.dead_zone(1) end)
+    assert(not ok, "a dead zone of 1 is an error")
+    input.dead_zone(0.2)
 end
 function update(dt)
     log[#log + 1] = (input.down("space") and "D" or "-")

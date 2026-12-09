@@ -6,6 +6,15 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+### Input
+
+- One action map now drives keyboard, mouse and gamepad with analog axes: `input.vector(left, right, down, up)` returns
+  the movement vector (x, y) with its length clamped to 1, so a diagonal is not faster than a single direction while
+  `pad:left_x+` keeps its analog value. `input.dead_zone(value)` sets a radial stick dead zone, 0..0.95 (default 0.15),
+  and rescales the remaining travel to 0..1 so the value is continuous at the edge. `input.save_bindings()` returns the
+  bindings as a plain table for `save.set`; `input.load_bindings(t)` validates it (an unknown binding is an error that
+  names the action and the text) and replaces every action.
+
 ### Camera
 
 - `camera.rig(opts)` makes an authorable, deterministic camera rig: `follow` (offset, frame-rate-independent position

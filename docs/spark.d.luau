@@ -1423,12 +1423,18 @@ declare input: {
     pad_released: (button: PadButton, pad: number?) -> boolean,
     pad_axis: (axis: PadAxis, pad: number?) -> number,
     pad_stick: (stick: "left" | "right", pad: number?) -> (number, number),
+    -- radial dead zone of the sticks, 0..0.95 (default 0.15): inside it an axis is 0, the rest is rescaled to 0..1
+    dead_zone: (value: number) -> (),
     pads: () -> number,
     pad_name: (pad: number?) -> string?,
     any_pressed: () -> boolean,
     -- Actions: names bound to keys ("space"), "mouse:left", "pad:a", "pad:left_x+". Replaces the old bindings.
     bind: ((action: string, bindings: string | { string }) -> ()) & ((all: { [string]: string | { string } }) -> ()),
     bindings: ((action: string) -> { string }) & (() -> { [string]: { string } }),
+    -- the bindings as plain data for save.set: { action = { "space", "pad:a" } }
+    save_bindings: () -> { [string]: { string } },
+    -- replaces all bindings from save_bindings; an unknown binding text is an error naming the action and the text
+    load_bindings: (bindings: { [string]: string | { string } }) -> (),
     action: (action: string) -> boolean,
     action_pressed: (action: string) -> boolean,
     action_released: (action: string) -> boolean,
@@ -1436,6 +1442,8 @@ declare input: {
     strength: (action: string) -> number,
     -- strength(plus) - strength(minus): -1..1
     axis: (minus: string, plus: string) -> number,
+    -- (x, y) from four actions: x = axis(left, right), y = axis(down, up), length at most 1 (diagonals are not faster)
+    vector: (left: string, right: string, down: string, up: string) -> vector,
     -- what was pressed this frame, as a binding (a "press a key" menu); nil if nothing
     captured: () -> string?,
 }

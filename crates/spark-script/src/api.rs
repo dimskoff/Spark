@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use mlua::{Lua, Table, UserDataRef, Value, Variadic, Vector};
 use spark_core::actions::Binding;
+use spark_core::input::MAX_DEAD_ZONE;
 use spark_core::{
     Color, Fog, Gamepad, ImageData, Input, Key, Material, MeshData, MeshId, MeshSource, MouseButton, PadAxis, PadButton, SurfaceOpts, Vec3,
     Vertex, World,
@@ -164,6 +165,18 @@ fn install_gamepad(lua: &Lua, input: &Table) -> LuaResult<()> {
             with(lua, |w| Ok((axis_value(w, x, n), axis_value(w, y, n))))
         })?,
     )?;
+    input.set(
+        "dead_zone",
+        lua.create_function(|lua, Num(value): Num| {
+            if !(0.0..=MAX_DEAD_ZONE).contains(&value) {
+                return Err(rt(format!("input.dead_zone: must be 0..{MAX_DEAD_ZONE}, got {value}")));
+            }
+            with(lua, |w| {
+                w.input.set_dead_zone(value);
+                Ok(())
+            })
+        })?,
+    )?;
     input.set("pads", lua.create_function(|lua, ()| with(lua, |w| Ok(w.input.pads.len())))?)?;
     input.set(
         "pad_name",
@@ -183,8 +196,8 @@ fn install_actions(lua: &Lua, input: &Table) -> LuaResult<()> {
             rt(format!("input.{what}: unknown action '{action}'{hint}. Actions: {names}"))
         })
     }
-    fn parse(action: &str, v: &Value) -> LuaResult<Vec<Binding>> {
-        let what = format!("input.bind(\"{action}\")");
+    fn parse(action: &str, v: &Value, call: &str) -> LuaResult<Vec<Binding>> {
+        let what = format!("{call}(\"{action}\")");
         let one = |v: &Value| Binding::parse(&to_str(v, &what)?).map_err(|e| rt(format!("{what}: {e}")));
         match v {
             Value::Table(list) => list.clone().sequence_values::<Value>().map(|v| one(&v?)).collect(),
@@ -212,6 +225,18 @@ fn install_actions(lua: &Lua, input: &Table) -> LuaResult<()> {
         })?,
     )?;
     input.set(
+        "vector",
+        lua.create_function(|lua, (left, right, down, up): (String, String, String, String)| {
+            with(lua, |w| {
+                for a in [&left, &right, &down, &up] {
+                    known(w, "vector", a, w.input.action_strength(a))?;
+                }
+                let v = w.input.action_vector(&left, &right, &down, &up).ok_or_else(|| rt("input.vector: unknown action"))?;
+                Ok(Value::Vector(vv(Vec3::new(v.x, v.y, 0.0))))
+            })
+        })?,
+    )?;
+    input.set(
         "bind",
         lua.create_function(|lua, (action, bindings): (Value, Value)| {
             let mut list = Vec::new();
@@ -220,12 +245,14 @@ fn install_actions(lua: &Lua, input: &Table) -> LuaResult<()> {
                 (Value::Table(t), Value::Nil) => {
                     for pair in t.pairs::<String, Value>() {
                         let (name, v) = pair?;
-                        list.push((name.clone(), parse(&name, &v)?));
+                        let parsed = parse(&name, &v, "input.bind")?;
+                        list.push((name, parsed));
                     }
                 }
                 _ => {
                     let name = to_str(&action, "input.bind")?;
-                    list.push((name.clone(), parse(&name, &bindings)?));
+                    let parsed = parse(&name, &bindings, "input.bind")?;
+                    list.push((name, parsed));
                 }
             }
             with(lua, |w| {
@@ -245,6 +272,38 @@ fn install_actions(lua: &Lua, input: &Table) -> LuaResult<()> {
                     Some(a) => lua.create_sequence_from(known(w, "bindings", &a, list(&a))?),
                     None => lua.create_table_from(w.input.actions.names().map(|n| (n.to_string(), list(n)))),
                 }
+            })
+        })?,
+    )?;
+    input.set(
+        "save_bindings",
+        lua.create_function(|lua, ()| {
+            with(lua, |w| {
+                let t = lua.create_table()?;
+                for name in w.input.actions.names() {
+                    let list = w.input.actions.bindings(name).unwrap_or_default().iter().map(Binding::name);
+                    t.set(name, lua.create_sequence_from(list)?)?;
+                }
+                Ok(t)
+            })
+        })?,
+    )?;
+    input.set(
+        "load_bindings",
+        lua.create_function(|lua, t: Table| {
+            // Validate everything first: a bad entry leaves the current bindings untouched.
+            let mut list = Vec::new();
+            for pair in t.pairs::<String, Value>() {
+                let (name, v) = pair?;
+                let parsed = parse(&name, &v, "input.load_bindings")?;
+                list.push((name, parsed));
+            }
+            with(lua, |w| {
+                w.input.actions.clear();
+                for (name, bindings) in list {
+                    w.input.actions.bind(&name, bindings);
+                }
+                Ok(())
             })
         })?,
     )?;

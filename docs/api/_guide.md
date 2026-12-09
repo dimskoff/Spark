@@ -1420,9 +1420,15 @@ ui.mount("menu", {
 Name what the player does and ask for the action, not for the key:
 
 ```lua
-input.bind({ jump = { "space", "pad:a" }, fire = "mouse:left", left = { "a", "pad:left_x-" }, right = { "d", "pad:left_x+" } })
+input.bind({
+    jump = { "space", "pad:a" }, fire = "mouse:left",
+    left = { "a", "pad:left_x-" }, right = { "d", "pad:left_x+" },
+    down = { "s", "pad:left_y-" }, up = { "w", "pad:left_y+" },
+})
 function update(dt)
-    hero.x += input.axis("left", "right") * 5 * dt
+    local move = input.vector("left", "right", "down", "up")   -- length <= 1: a diagonal is not faster
+    hero.x += move.x * 5 * dt
+    hero.z += move.y * 5 * dt
     if input.action_pressed("jump") then jump() end
 end
 ```
@@ -1430,9 +1436,14 @@ end
 - Bindings: a key name, `mouse:left`, `pad:a` (any pad), `pad:left_x+` / `pad:left_x-` (half of an axis; down from 0.5 on)
 - `input.bind(action, binding_or_list)` / `input.bind({ action = bindings, ... })` replace the bindings; `input.bindings(action?)` reads them
 - `input.action(a)`, `input.action_pressed(a)`, `input.action_released(a)` (also correct in `fixed_update`), `input.strength(a)` 0..1,
-  `input.axis(minus, plus)` -1..1. An unknown action is an error.
-- Controls menu: `local b = input.captured()` is what was pressed this frame (`"k"`, `"pad:x"`, nil), bind it and keep it:
-  `save.set("controls", input.bindings())`; at start `local c = save.get("controls") if c then input.bind(c) end`.
+  `input.axis(minus, plus)` -1..1, `input.vector(left, right, down, up)` -> vector with `x`, `y` and length at most 1.
+  A key counts 1, a stick binding its analog value. An unknown action is an error.
+- `input.dead_zone(value)` sets a radial dead zone for the sticks, 0..0.95 (default 0.15): inside it an axis is 0, and the
+  remaining travel is rescaled to 0..1, so the output has no jump at the edge.
+- Controls menu: `local b = input.captured()` is what was pressed this frame (`"k"`, `"pad:x"`, nil), bind it and keep it
+  with `save.set("controls", input.save_bindings())`; at start `local c = save.get("controls") if c then input.load_bindings(c) end`.
+  `save_bindings()` returns plain data (`{ jump = { "space" } }`); `load_bindings(t)` checks it first (an unknown binding is an
+  error naming the action and the text) and replaces every action.
 - `restart()` and hot reload forget the actions: bind them in `start()`.
 
 ## Type checking
