@@ -144,6 +144,8 @@ pub(crate) struct ObjectUniform {
     pub(crate) pbr: [f32; 4],
     /// rgb (linear), alpha cutoff
     pub(crate) emissive: [f32; 4],
+    /// clear coat amount, clear coat roughness, unused, unused
+    pub(crate) coat: [f32; 4],
 }
 
 /// Matches `struct PassInfo` in spark-core/src/shaders/post.wgsl.

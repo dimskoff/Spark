@@ -2227,6 +2227,16 @@
           "name": "alpha_cutoff",
           "ty": "number",
           "doc": ""
+        },
+        {
+          "name": "clearcoat",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "clearcoat_roughness",
+          "ty": "number",
+          "doc": ""
         }
       ],
       "methods": [
@@ -2403,6 +2413,24 @@
           ],
           "ret": "Material",
           "doc": ""
+        },
+        {
+          "name": "with_clearcoat",
+          "generics": "",
+          "params": [
+            {
+              "name": "amount",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "roughness",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "clear lacquer over the surface (car paint, varnish): amount 0..1, roughness of the coat (default 0.05); turns PBR on"
         },
         {
           "name": "with_shader",
@@ -11205,6 +11233,38 @@
             "luau_type": "number",
             "doc": "Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.",
             "default": 0.3,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "clearcoat",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "A clear lacquer layer over the surface (car paint, varnished wood, glazed ceramic): 0 = none, 1 = full.\nIt adds its own sharp highlight and reflection on top and dims what is under it by its Fresnel. Used when `pbr` is on.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "clearcoat_roughness",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Roughness of the clear coat layer (0 = mirror lacquer, 1 = matte).",
+            "default": 0.05,
             "range": {
               "min": 0.0,
               "max": 1.0,

@@ -711,7 +711,7 @@ pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 pub(crate) const STORAGE_BUFFERS: u32 = 3;
 
 /// Bytes one storage binding must reach: the cluster block is the widest of the three and dominates both the 16 KiB
-/// light list and one 208-byte instance record.
+/// light list and one 224-byte instance record.
 pub(crate) fn storage_requirement() -> u64 {
     LIGHTS_BUFFER_SIZE.max(crate::clusters::CLUSTER_BUFFER_SIZE).max(size_of::<ObjectUniform>() as u64)
 }
@@ -792,7 +792,7 @@ mod backend_tests {
     fn storage_requirement_needs_three_buffers_and_the_cluster_block() {
         let required = storage_requirement();
         assert_eq!(required, CLUSTER_BUFFER_SIZE, "the cluster block is the bigger binding");
-        assert_eq!(std::mem::size_of::<ObjectUniform>(), 208);
+        assert_eq!(std::mem::size_of::<ObjectUniform>(), 224);
         const { assert!(CLUSTER_BUFFER_SIZE > LIGHTS_BUFFER_SIZE, "the cluster block dominates the light list") };
         assert_eq!(STORAGE_BUFFERS, 3, "the gate promises three storage buffers");
 

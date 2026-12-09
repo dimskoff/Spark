@@ -81,9 +81,9 @@ pub(crate) fn gpu_guard() -> GpuGuard {
 fn uniforms_are_16_byte_aligned() {
     assert_eq!(size_of::<FrameUniform>() % 16, 0);
     assert_eq!(size_of::<ObjectUniform>() % 16, 0);
-    // The instance record is read by the shader and split into draws by this size: 208 bytes is the ABI, not a
+    // The instance record is read by the shader and split into draws by this size: 224 bytes is the ABI, not a
     // private detail. (The instance buffer is a storage buffer; there is no 64-record uniform window.)
-    assert_eq!(size_of::<ObjectUniform>(), 208);
+    assert_eq!(size_of::<ObjectUniform>(), 224);
 }
 
 #[test]

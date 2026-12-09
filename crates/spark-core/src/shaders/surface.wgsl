@@ -7,6 +7,7 @@ struct Object {
     info: vec4<f32>,   // tiling x, tiling y, unlit (0 / 1), pbr (0 / 1)
     pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), maps: bits 1 = orm, 2 = emissive, 4 = two-channel (BC5) normal map
     emissive: vec4<f32>, // rgb, linear; a = alpha below which pixels are cut out
+    coat: vec4<f32>,     // clear coat amount (0 = none), clear coat roughness
 };
 
 // Per-object instance data of every drawn object (instanced draws). `object` = the one being drawn.
@@ -397,9 +398,12 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         let sky = ibl_specular(reflect(-v, n), r) * select(1.0, frame.sky.z, frame.sky.z > 0.0);
         rgb = rgb + (ssr.rgb - sky) * env * ssr.a;
     }
+    var coat_direct = vec3<f32>(0.0);
     let sun_l = normalize(-frame.sun_dir.xyz);
     if (dot(n, sun_l) > 0.0) {
-        rgb = rgb + pbr_direct(n, v, sun_l, frame.sun_color.rgb * sun_shadow(world_pos, n), base, m, r);
+        let radiance = frame.sun_color.rgb * sun_shadow(world_pos, n);
+        rgb = rgb + pbr_direct(n, v, sun_l, radiance, base, m, r);
+        coat_direct = clearcoat_direct(n, v, sun_l, radiance);
     }
     // Only the lights listed in this point's cluster: clusters.rs already culled every other one out of it.
     let cluster = cluster_light_range(world_pos);
@@ -422,9 +426,45 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         if (att <= 0.0 || dot(n, ldir) <= 0.0) {
             continue;
         }
-        rgb = rgb + pbr_direct(n, v, ldir, li.color.rgb * att * light_shadow(i, world_pos, n), base, m, r);
+        let radiance = li.color.rgb * att * light_shadow(i, world_pos, n);
+        rgb = rgb + pbr_direct(n, v, ldir, radiance, base, m, r);
+        coat_direct = coat_direct + clearcoat_direct(n, v, ldir, radiance);
     }
-    return rgb;
+    return clearcoat_layer(rgb, coat_direct, world_pos, n, v);
+}
+
+// Specular highlight of the clear coat layer (an IOR 1.5 dielectric, f0 = 0.04) for one light.
+fn clearcoat_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>) -> vec3<f32> {
+    let amount = object.coat.x;
+    let n_dot_l = max(dot(n, l), 0.0);
+    if (amount <= 0.0 || n_dot_l <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let rough = clamp(object.coat.y, 0.045, 1.0);
+    let alpha = max(rough * rough, 1e-4);
+    let h = normalize(v + l);
+    let f = fresnel_schlick(clamp(dot(v, h), 0.0, 1.0), vec3<f32>(0.04));
+    let spec = distribution_ggx(max(dot(n, h), 0.0), alpha) * visibility_smith(max(dot(n, v), 1e-4), n_dot_l, alpha) * f;
+    return spec * PI * radiance * n_dot_l * amount;
+}
+
+// Puts the clear coat over a lit surface: the base is dimmed by the light the coat reflects at this view angle,
+// then the coat's own reflection of the environment (screen-space where it hits) and its highlights are added.
+fn clearcoat_layer(base_rgb: vec3<f32>, coat_direct: vec3<f32>, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let amount = object.coat.x;
+    if (amount <= 0.0) {
+        return base_rgb;
+    }
+    let rough = clamp(object.coat.y, 0.045, 1.0);
+    let n_dot_v = max(dot(n, v), 1e-4);
+    let fc = fresnel_schlick(n_dot_v, vec3<f32>(0.04)).x * amount;
+    let r = reflect(-v, n);
+    let ab = ibl_brdf(n_dot_v, rough);
+    var env = ambient_reflection(r, rough);
+    let ssr = ssr_trace(world_pos, n, r, rough);
+    env = mix(env, ssr.rgb, ssr.a);
+    let coat_env = env * (0.04 * ab.x + ab.y) * amount;
+    return base_rgb * (1.0 - fc) + coat_env + coat_direct;
 }
 
 fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {

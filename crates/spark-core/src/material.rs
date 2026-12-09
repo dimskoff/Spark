@@ -100,6 +100,19 @@ pub struct Material {
     /// Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it.
     #[reflect(range = 0.0..=1.0, clamp, step = 0.01, lua = "alpha_cutoff")]
     pub alpha_cutoff: f32,
+    /// A clear lacquer layer over the surface (car paint, varnished wood, glazed ceramic): 0 = none, 1 = full.
+    /// It adds its own sharp highlight and reflection on top and dims what is under it by its Fresnel. Used when `pbr` is on.
+    #[serde(default)]
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01, no_lua)]
+    pub clearcoat: f32,
+    /// Roughness of the clear coat layer (0 = mirror lacquer, 1 = matte).
+    #[serde(default = "default_clearcoat_roughness")]
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01, no_lua)]
+    pub clearcoat_roughness: f32,
+}
+
+fn default_clearcoat_roughness() -> f32 {
+    0.05
 }
 
 /// The fields of a [`Material`] that hold assets: in scene files and commands they are project paths
@@ -126,6 +139,8 @@ impl Default for Material {
             orm_map: None,
             emissive_map: None,
             alpha_cutoff: 0.3,
+            clearcoat: 0.0,
+            clearcoat_roughness: default_clearcoat_roughness(),
         }
     }
 }
@@ -215,6 +230,14 @@ impl Material {
     /// Sets `roughness` (clamped to 0..1) and turns on PBR shading.
     pub fn with_roughness(mut self, roughness: f32) -> Self {
         self.roughness = unit(roughness);
+        self.pbr = true;
+        self
+    }
+
+    /// Adds a clear coat layer (`amount` and its `roughness`, both clamped to 0..1) and turns PBR shading on.
+    pub fn with_clearcoat(mut self, amount: f32, roughness: f32) -> Self {
+        self.clearcoat = amount.clamp(0.0, 1.0);
+        self.clearcoat_roughness = roughness.clamp(0.0, 1.0);
         self.pbr = true;
         self
     }

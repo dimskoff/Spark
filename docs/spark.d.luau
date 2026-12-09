@@ -454,6 +454,8 @@ declare extern type Material with
     orm_map: Texture?
     emissive_map: Texture?
     alpha_cutoff: number
+    clearcoat: number
+    clearcoat_roughness: number
     function with_metallic(self, metallic: number): Material
     function with_roughness(self, roughness: number): Material
     function with_emissive(self, color: ColorLike): Material
@@ -461,6 +463,8 @@ declare extern type Material with
     function with_orm_map(self, texture: (Texture | string)?): Material
     function with_emissive_map(self, texture: (Texture | string)?): Material
     function with_alpha_cutoff(self, cutoff: number): Material
+    -- clear lacquer over the surface (car paint, varnish): amount 0..1, roughness of the coat (default 0.05); turns PBR on
+    function with_clearcoat(self, amount: number, roughness: number?): Material
     function with_shader(self, shader: Shader?): Material
     function with_data(self, a: number, b: number?, c: number?, d: number?): Material
 end

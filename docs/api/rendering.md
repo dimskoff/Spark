@@ -36,6 +36,7 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `mat.blend`, `mat.double_sided`, `mat.cast_shadow` | read; objects also have `obj.blend`, `obj.double_sided`, `obj.cast_shadow` (read/write, also `spawn` props) |
 | `Material.pbr(c="white", metallic=0, roughness=0.5)` (pixels with alpha < 0.3 are cut out of opaque materials: foliage, fences) | physically based (Cook-Torrance GGX): metals reflect the ambient light and have tinted highlights |
 | `mat:with_metallic(m)`, `mat:with_roughness(r)` | 0..1 (clamped); either one turns PBR shading on |
+| `mat:with_clearcoat(amount, roughness=0.05)`, `mat.clearcoat`, `mat.clearcoat_roughness` | clear lacquer layer over the material (car paint, varnished wood, glazed tiles): its own sharp highlight and reflection on top; 0..1, turns PBR on |
 | `mat:with_emissive(c)` | light the surface gives off by itself (screens, lava, lamps); works in every mode, pairs well with bloom |
 | `mat:with_emissive_map(tex_or_path)`, `mat.emissive_map`, `obj.emissive_map` | where the surface glows: multiplied with `emissive` (set it too, usually `"white"`); also a `spawn` prop |
 | `mat:with_alpha_cutoff(n)`, `mat.alpha_cutoff`, `obj.alpha_cutoff` | opaque surfaces cut out pixels with less alpha (default 0.3; 0 = none); also a `spawn` prop |
@@ -269,6 +270,8 @@ material.normal_map: Texture?
 material.orm_map: Texture?
 material.emissive_map: Texture?
 material.alpha_cutoff: number
+material.clearcoat: number
+material.clearcoat_roughness: number
 material:tiling(x: number, y: number?) -> Material
 material:with_color(color: ColorLike) -> Material
 material:with_unlit(on: boolean?) -> Material
@@ -282,9 +285,12 @@ material:with_normal_map(texture: (Texture | string)?) -> Material
 material:with_orm_map(texture: (Texture | string)?) -> Material
 material:with_emissive_map(texture: (Texture | string)?) -> Material
 material:with_alpha_cutoff(cutoff: number) -> Material
+material:with_clearcoat(amount: number, roughness: number?) -> Material
 material:with_shader(shader: Shader?) -> Material
 material:with_data(a: number, b: number?, c: number?, d: number?) -> Material
 ```
+
+- `with_clearcoat`: clear lacquer over the surface (car paint, varnish): amount 0..1, roughness of the coat (default 0.05); turns PBR on
 
 ### `Shader` (class)
 

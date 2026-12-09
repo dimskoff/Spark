@@ -77,7 +77,7 @@ fn ambient_reflection(r: vec3<f32>, roughness: f32) -> vec3<f32> {
 // Steps along one reflection ray; the jitter per pixel turns the banding of a coarse step into noise TAA resolves.
 const SPARK_SSR_STEPS: u32 = 32u;
 // Rougher surfaces than this reflect only the prefiltered sky: a screen trace would be a blurry lie.
-const SPARK_SSR_MAX_ROUGHNESS: f32 = 0.6;
+const SPARK_SSR_MAX_ROUGHNESS: f32 = 0.4;
 
 // View distance of a reversed-Z depth value, with the camera's near and far planes.
 fn spark_ssr_linear(raw: f32) -> f32 {
@@ -142,7 +142,7 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
                 let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
                 let screen_fade = smoothstep(0.0, 0.1, edge);
                 let distance_fade = 1.0 - smoothstep(0.6, 1.0, t / max_distance);
-                let rough_fade = 1.0 - smoothstep(SPARK_SSR_MAX_ROUGHNESS * 0.5, SPARK_SSR_MAX_ROUGHNESS, roughness);
+                let rough_fade = 1.0 - smoothstep(SPARK_SSR_MAX_ROUGHNESS * 0.3, SPARK_SSR_MAX_ROUGHNESS, roughness);
                 return vec4<f32>(color, strength * screen_fade * distance_fade * rough_fade);
             }
         }
