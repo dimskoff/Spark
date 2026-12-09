@@ -73,7 +73,15 @@ fn fail_run(command: &str, json: bool, code: i32, problem: &Problem) -> i32 {
 /// The coded reason a headless child failed, read from its stderr. The engine logs `script error: <detail>` both when it
 /// fails at start and when it ends; the last one is the reason the run ended.
 fn run_problem(stderr: &str, dir: &Path) -> Problem {
-    let detail = stderr.lines().rev().find_map(|line| line.split_once("script error: ").map(|(_, d)| d.trim()));
+    // The detail runs on over the indented lines below the log line ("in start()" / "runtime error: main.luau:11: ..."
+    // / the stack trace); the location is on those, not on the first one.
+    let lines: Vec<&str> = stderr.lines().collect();
+    let detail = lines.iter().enumerate().rev().find_map(|(i, line)| {
+        let (_, first) = line.split_once("script error: ")?;
+        let more = lines[i + 1..].iter().take_while(|l| l.starts_with([' ', '\t'])).map(|l| l.trim());
+        Some(std::iter::once(first.trim()).chain(more).collect::<Vec<_>>().join("\n"))
+    });
+    let detail = detail.as_deref();
     let fallback = dir.join("main.luau").file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "main.luau".into());
     match detail {
         Some(detail) => {
@@ -1120,6 +1128,25 @@ pub fn golden(mut args: Vec<String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_thrown_in_start_keeps_its_line_and_message() {
+        let stderr = "[INFO ] Spark 1.0.0 (headless 1280x720)
+[ERROR] script error: in start()
+    runtime error: main.luau:11: boom from start
+    stack traceback:
+    	[C]: in function 'error'
+    	main.luau:11: in function 'start'
+";
+        let p = run_problem(stderr, Path::new("game"));
+        assert_eq!((p.file.as_str(), p.line), ("main.luau", Some(11)));
+        assert!(p.message.starts_with("boom from start"), "{}", p.message);
+        let field = "[ERROR] script error: in start()
+    runtime error: main.luau:5: attempt to set an unknown field 'clear_color'
+";
+        let p = run_problem(field, Path::new("game"));
+        assert_eq!((p.line, p.code), (Some(5), "SPK-1004"));
+    }
 
     #[test]
     fn help_flags_print_usage_instead_of_running() {

@@ -513,7 +513,7 @@ pub struct Ragdoll {
 }
 
 impl Ragdoll {
-    /// Powers the joints with `strength` (0 = limp, 1 = full torque), so a fallen character can push itself up.
+    /// Powers the joints with `strength` (0 = limp, 1 = full torque), toward the animation pose (stiffens a fall; it does not stand the doll up).
     pub fn drive(&self, world: &mut World, strength: f32) -> Result<(), String> {
         drive_ragdoll(world, self.root, strength)
     }

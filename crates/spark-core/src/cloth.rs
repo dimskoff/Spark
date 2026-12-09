@@ -32,7 +32,8 @@ pub const DEFAULT_COLUMNS: u32 = 20;
 pub const DEFAULT_ROWS: u32 = 12;
 /// Below two particles a side there is no quad to draw.
 pub const MIN_GRID: u32 = 2;
-/// A 128 x 128 grid is 16k particles: the largest a script may ask for without stalling a frame.
+/// A 128 x 128 grid is 16k particles, the most a script may ask for: about 50 ms a step, so a 60 fps game keeps one
+/// cloth at 48 x 48 or less (cost is linear in particles; see docs/api/cloth.md).
 pub const MAX_GRID: u32 = 128;
 /// Near-rigid edges without the jitter of an over-stiff solver.
 pub const DEFAULT_STIFFNESS: f32 = 0.9;

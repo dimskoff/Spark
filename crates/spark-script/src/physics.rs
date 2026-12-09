@@ -641,7 +641,7 @@ impl UserData for LuaRagdoll {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        // 0 = limp, 1 = full torque: power the bones so a fallen character can push itself up.
+        // 0 = limp, 1 = full torque: power the bones toward the animation pose.
         m.add_method("drive", |lua, this, strength: Num| with(lua, |w| this.0.drive(w, strength.0).map_err(rt)));
         // Remove the bodies and blend back to the animation pose over `seconds`.
         m.add_method("recover", |lua, this, seconds: Num| with(lua, |w| this.0.recover(w, seconds.0).map_err(rt)));

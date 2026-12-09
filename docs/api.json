@@ -3368,7 +3368,7 @@
             }
           ],
           "ret": "()",
-          "doc": "0 = limp, 1 = full torque; powers the bones so a fallen character can get up."
+          "doc": "0 = limp, 1 = full torque; powers the bones toward the animation pose (stiffens a fall; it does not stand the doll up: use recover)."
         },
         {
           "name": "recover",

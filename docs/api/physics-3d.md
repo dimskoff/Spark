@@ -65,7 +65,7 @@ collision has to transfer momentum.
   its clips. `opts` also takes `limits = { spine = { swing = 0.4, twist = 0.2 } }` (radians; bones you do not name use
   defaults chosen by their name). Bodies start with the velocity of the last two animation poses. The returned Ragdoll
   has `root`, `bodies`, `joints` and `settled`. `rag:drive(strength)` powers every joint back to its rest orientation
-  (`0` limp, `1` full torque), so a fallen character can push itself up. `rag:recover(seconds)` removes the bodies and
+  (`0` limp, `1` full torque): the doll stiffens toward the pose but does not stand up by itself. `rag:recover(seconds)` removes the bodies and
   blends the bones back to the animation pose, then the clips resume. Both calls error once recovery started.
 - `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
   of every visible mesh object - no bodies needed. Use it for "what am I looking at" (interaction,
@@ -329,7 +329,7 @@ ragdoll:drive(strength: number)
 ragdoll:recover(seconds: number)
 ```
 
-- `drive`: 0 = limp, 1 = full torque; powers the bones so a fallen character can get up.
+- `drive`: 0 = limp, 1 = full torque; powers the bones toward the animation pose (stiffens a fall; it does not stand the doll up: use recover).
 - `recover`: Removes the bodies and blends back to the animation pose over `seconds`; the clips resume afterwards.
 
 ### `NavMode` (type)

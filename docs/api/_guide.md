@@ -1085,7 +1085,7 @@ collision has to transfer momentum.
   its clips. `opts` also takes `limits = { spine = { swing = 0.4, twist = 0.2 } }` (radians; bones you do not name use
   defaults chosen by their name). Bodies start with the velocity of the last two animation poses. The returned Ragdoll
   has `root`, `bodies`, `joints` and `settled`. `rag:drive(strength)` powers every joint back to its rest orientation
-  (`0` limp, `1` full torque), so a fallen character can push itself up. `rag:recover(seconds)` removes the bodies and
+  (`0` limp, `1` full torque): the doll stiffens toward the pose but does not stand up by itself. `rag:recover(seconds)` removes the bodies and
   blends the bones back to the animation pose, then the clips resume. Both calls error once recovery started.
 - `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
   of every visible mesh object - no bodies needed. Use it for "what am I looking at" (interaction,
@@ -1189,7 +1189,12 @@ local cloth_handle = cloth.attach(flag, {
   the object's current space, and `h:detach()` removes the simulation. The mesh keeps its last pose; the handle then
   raises a stale-handle error.
 - The solver is deterministic: the same spec, positions and fixed steps give the same particle positions, and a
-  non-finite wind or particle resets the cloth instead of poisoning later frames. Unknown spec keys are errors.
+  NaN or infinite wind, gust or particle write is an error and leaves the value unchanged (and a step that turns
+  non-finite resets the cloth instead of poisoning later frames). Unknown spec keys are errors.
+- Cost is linear in particles: about 3.5 ms per fixed step for 32 x 32 and 15 ms for 64 x 64 on a GTX 1660-class
+  desktop CPU. Keep one big cloth at 48 x 48 or less for 60 fps; 128 x 128 (the maximum) runs near 16 fps.
+- `cloth.attach` on an object that already has a cloth replaces it, and older handles of that object then point at the
+  new cloth. `particles` is a copy: write positions with `pin` / `reset`, not by assigning into the list.
 - A scene file authors a cloth as `[node.cloth]` (see SCENE_FORMAT.md): it gets its mesh on the first step and
   settles from its rest pose. `cloth.of(obj)` returns the handle of the cloth an object already has.
 

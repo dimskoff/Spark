@@ -249,6 +249,71 @@ pub(crate) fn tool_error_code(message: &str) -> &'static str {
     [MCP_BAD_ARGS, MCP_NOT_FOUND, MCP_RUNTIME].into_iter().find(|code| head.starts_with(code)).unwrap_or(MCP_BAD_ARGS)
 }
 
+/// The arguments of a call checked against the tool's own `inputSchema`, so a value the schema rules out (a string
+/// for an integer, a number below its minimum, an unknown key, a `size` that is not WIDTHxHEIGHT) is a [`MCP_BAD_ARGS`]
+/// error instead of being dropped for the default: a model that sent it would otherwise trust a result it did not ask for.
+fn check_args(name: &str, args: &Value) -> Result<(), String> {
+    let Some(tool) = tools().into_iter().find(|t| t["name"] == name) else {
+        return Ok(()); // unknown tools are reported by `call`
+    };
+    let Some(args) = args.as_object() else {
+        return Err(coded(MCP_BAD_ARGS, "arguments must be an object"));
+    };
+    let props = tool["inputSchema"]["properties"].as_object().cloned().unwrap_or_default();
+    for (key, value) in args {
+        let Some(schema) = props.get(key) else {
+            let mut known: Vec<&str> = props.keys().map(String::as_str).collect();
+            known.sort_unstable();
+            return Err(coded(MCP_BAD_ARGS, format!("unknown argument '{key}' for {name} (allowed: {})", known.join(", "))));
+        };
+        if let Some(problem) = schema_problem(schema, value) {
+            return Err(coded(MCP_BAD_ARGS, format!("argument '{key}' of {name}: {problem}")));
+        }
+        if key == "size" && !value.as_str().is_some_and(is_size) {
+            return Err(coded(MCP_BAD_ARGS, format!("argument 'size' of {name}: expected WIDTHxHEIGHT like 1280x720, got {value}")));
+        }
+    }
+    Ok(())
+}
+
+/// `WIDTHxHEIGHT` with two positive whole numbers.
+fn is_size(text: &str) -> bool {
+    let Some((w, h)) = text.split_once(['x', 'X']) else { return false };
+    [w, h].iter().all(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
+}
+
+/// Why `value` does not fit one property schema (`type`, `minimum`, `maximum`, `enum`), or `None`.
+fn schema_problem(schema: &Value, value: &Value) -> Option<String> {
+    let fits = match schema["type"].as_str() {
+        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("number") => value.is_number(),
+        Some("string") => value.is_string(),
+        Some("boolean") => value.is_boolean(),
+        Some("array") => value.is_array(),
+        Some("object") => value.is_object(),
+        _ => true,
+    };
+    if !fits {
+        return Some(format!("expected {}, got {value}", schema["type"].as_str().unwrap_or("a value")));
+    }
+    if let (Some(n), Some(min)) = (value.as_f64(), schema["minimum"].as_f64())
+        && n < min
+    {
+        return Some(format!("{value} is below the minimum {min}"));
+    }
+    if let (Some(n), Some(max)) = (value.as_f64(), schema["maximum"].as_f64())
+        && n > max
+    {
+        return Some(format!("{value} is above the maximum {max}"));
+    }
+    if let Some(options) = schema["enum"].as_array()
+        && !options.contains(value)
+    {
+        return Some(format!("{value} is not one of {}", Value::Array(options.clone())));
+    }
+    None
+}
+
 /// `{"ok":false,"code":..,"error":..}`: the text of every tool error, and its `structuredContent`.
 fn tool_error(message: &str) -> Value {
     json!({ "ok": false, "code": tool_error_code(message), "error": message })
@@ -718,7 +783,7 @@ fn tool_response(id: &Value, name: &str, args: &Value) -> Value {
     // Two tools that write inside one game (`test` + `screenshot`, `build` + `golden`) must not overlap: the
     // server answers calls on worker threads, so a model will issue them together. Read-only tools skip this.
     let _held = crate::mcp_lock::hold(name, args);
-    match call(name, args) {
+    match check_args(name, args).and_then(|()| call(name, args)) {
         Ok(o) => {
             let mut content = vec![json!({ "type": "text", "text": o.text })];
             if let Some(png) = o.image {
@@ -979,6 +1044,18 @@ mod tests {
                 .unwrap();
         assert_eq!(r["result"]["isError"], true, "spark_report guards its path like every other child tool");
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("must not start"));
+        for (tool, arguments, needle) in [
+            ("spark_screenshot", json!({"path":"g","frames":"abc"}), "expected integer"),
+            ("spark_screenshot", json!({"path":"g","frames":-3}), "below the minimum"),
+            ("spark_screenshot", json!({"path":"g","size":"giant"}), "WIDTHxHEIGHT"),
+            ("spark_check", json!({"path":"g","extra":"-bad"}), "unknown argument 'extra'"),
+        ] {
+            let r = handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":tool,"arguments":arguments}})).unwrap();
+            assert_eq!(r["result"]["isError"], true, "{tool} {arguments}");
+            assert_eq!(r["result"]["structuredContent"]["code"], "SPK-1700");
+            let text = r["result"]["structuredContent"]["error"].as_str().unwrap();
+            assert!(text.contains(needle), "{text}");
+        }
         let r = handle(&json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope","arguments":{}}})).unwrap();
         assert_eq!(r["result"]["isError"], true);
         assert_eq!(r["result"]["structuredContent"]["code"], MCP_BAD_ARGS, "an unknown tool is a bad-argument error");

@@ -566,7 +566,7 @@ declare extern type Ragdoll with
     bodies: { Object }
     joints: { Joint }
     settled: boolean
-    -- 0 = limp, 1 = full torque; powers the bones so a fallen character can get up.
+    -- 0 = limp, 1 = full torque; powers the bones toward the animation pose (stiffens a fall; it does not stand the doll up: use recover).
     function drive(self, strength: number): ()
     -- Removes the bodies and blends back to the animation pose over `seconds`; the clips resume afterwards.
     function recover(self, seconds: number): ()
