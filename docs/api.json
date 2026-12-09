@@ -9144,6 +9144,35 @@
             "ret": "string?",
             "doc": ""
           }
+        },
+        {
+          "Function": {
+            "name": "version",
+            "generics": "",
+            "params": [],
+            "ret": "number",
+            "doc": "the data version stored with the save (0 for a save that never ran save.migrate)"
+          }
+        },
+        {
+          "Function": {
+            "name": "migrate",
+            "generics": "",
+            "params": [
+              {
+                "name": "version",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "steps",
+                "ty": "{ [number]: (data: { [string]: any }) -> { [string]: any }? }",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": "upgrades old saves: the function steps[v] gets the data and turns version v-1 into v (change data in place or return a new table); runs the\nmissing steps in order, all or nothing, and stores `version`. A save from a newer game is an error and is never overwritten"
+          }
         }
       ],
       "doc": ""

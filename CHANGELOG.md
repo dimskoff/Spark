@@ -6,6 +6,20 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+### Rendering
+
+- `graphics.ssr` (0..1) and `graphics.ssr_distance`: screen-space reflections on glossy surfaces, traced through the
+  previous frame; misses keep the sky reflection.
+- `Material:with_clearcoat(amount, roughness)`: a clear lacquer layer over PBR materials (car paint, varnish).
+- `graphics.debug_view`: `"albedo"`, `"normals"`, `"roughness"`, `"metallic"`, `"lighting"` or `"reflections"` instead
+  of the lit image.
+- Custom WGSL that reads the instance record directly sees a new `coat: vec4<f32>` at the end of `Object` (224 bytes).
+
+### Saving
+
+- `save.migrate(version, steps)` upgrades an old save step by step, all or nothing, and stores its version
+  (`save.version()`); a save written by a newer game is never overwritten. The key `"$version"` is now reserved.
+
 ### Input
 
 - One action map now drives keyboard, mouse and gamepad with analog axes: `input.vector(left, right, down, up)` returns

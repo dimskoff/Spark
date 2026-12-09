@@ -1514,6 +1514,11 @@ declare save: {
     keys: () -> { string },
     flush: () -> (),
     path: () -> string?,
+    -- the data version stored with the save (0 for a save that never ran save.migrate)
+    version: () -> number,
+    -- upgrades old saves: the function steps[v] gets the data and turns version v-1 into v (change data in place or return a new table); runs the
+    -- missing steps in order, all or nothing, and stores `version`. A save from a newer game is an error and is never overwritten
+    migrate: (version: number, steps: { [number]: (data: { [string]: any }) -> { [string]: any }? }) -> number,
 }
 
 export type NavMode = "grid" | "mesh"

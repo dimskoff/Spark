@@ -23,6 +23,18 @@ local best = save.get("best_time", 0)
 save.set("settings", { volume = 0.8, fov = 75 })
 ```
 
+Save format changes between game versions: `save.migrate(version, steps)` at the start of `start()` upgrades an old save
+step by step (`steps[v]` turns version v-1 into v; change `data` in place or return a new table). It runs only the missing
+steps, all or nothing (a failing step leaves the save untouched), and stores the version; `save.version()` reads it. A save
+written by a newer game is an error and is never overwritten.
+
+```lua
+save.migrate(2, {
+    [1] = function(data) data.coins = data.gold; data.gold = nil end,              -- v1 renamed gold
+    [2] = function(data) data.settings = data.settings or { volume = 1 } end,     -- v2 added settings
+})
+```
+
 Whole scenes: `scene.snapshot()` is the current scene as text (objects, materials, bodies with their velocity, object script
 props, environment), `scene.restore(text)` replaces the scene with it. Unlike `scene.save` this works in a packed game:
 
@@ -92,7 +104,12 @@ save.clear()
 save.keys() -> { string }
 save.flush()
 save.path() -> string?
+save.version() -> number
+save.migrate(version: number, steps: { [number]: (data: { [string]: any }) -> { [string]: any }? }) -> number
 ```
+
+- `version`: the data version stored with the save (0 for a save that never ran save.migrate)
+- `migrate`: upgrades old saves: the function steps[v] gets the data and turns version v-1 into v (change data in place or return a new table); runs the missing steps in order, all or nothing, and stores `version`. A save from a newer game is an error and is never overwritten
 
 ### `window` (table)
 

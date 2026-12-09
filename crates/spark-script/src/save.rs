@@ -21,8 +21,9 @@ pub(crate) struct SavePath(pub Option<PathBuf>);
 struct Store {
     path: Option<PathBuf>,
     data: RefCell<Map<String, Json>>,
-    /// The save file exists but could not be read: nothing is written over it (the error of every attempt).
-    unreadable: Option<String>,
+    /// The save file exists but could not be read, or was written by a newer version of the game: nothing is written
+    /// over it (the error of every attempt).
+    unreadable: RefCell<Option<String>>,
     /// Changed since the last write. `save.set` in a loop costs one write per frame, not per call.
     dirty: std::cell::Cell<bool>,
     /// After a failed end-of-frame write: do not try again before this time.
@@ -256,8 +257,8 @@ fn prepare(store: &Store) -> Result<Option<(PathBuf, String)>, String> {
         store.dirty.set(false);
         return Ok(None);
     };
-    if let Some(e) = &store.unreadable {
-        return Err(e.clone());
+    if let Some(e) = store.unreadable.borrow().clone() {
+        return Err(e);
     }
     let text = serde_json::to_string_pretty(&*store.data.borrow()).map_err(|e| e.to_string())?;
     store.dirty.set(false);
@@ -436,6 +437,69 @@ fn to_lua(lua: &Lua, j: &Json) -> LuaResult<Value> {
     })
 }
 
+/// The save's data version (`save.migrate`), kept in the file next to the game's keys. Not a game key: `keys`, `clear`
+/// and `get` do not see it, and a game cannot set it.
+const VERSION_KEY: &str = "$version";
+
+fn check_key(key: &str, what: &str) -> LuaResult<()> {
+    if key == VERSION_KEY {
+        return Err(rt(format!("{what}: '{VERSION_KEY}' is reserved for the save version (see save.migrate)")));
+    }
+    Ok(())
+}
+
+fn stored_version(data: &Map<String, Json>) -> u64 {
+    data.get(VERSION_KEY).and_then(Json::as_u64).unwrap_or(0)
+}
+
+/// `save.migrate(target, steps)`: brings the data from its stored version up to `target`, one step at a time
+/// (`steps[v]` turns version v - 1 into v). All or nothing: a failing step leaves the data and its version as they were.
+fn migrate(lua: &Lua, target: u64, steps: &Table) -> LuaResult<u64> {
+    let (from, mut data) = {
+        let s = store(lua)?;
+        let d = s.data.borrow();
+        (stored_version(&d), d.clone())
+    };
+    if from > target {
+        let e = format!(
+            "save: the save file is data version {from}, newer than this game's {target}; it is kept as it is and nothing \
+             is saved in this run (update the game)"
+        );
+        *store(lua)?.unreadable.borrow_mut() = Some(e.clone());
+        return Err(rt(format!("save.migrate: {e}")));
+    }
+    if from == target {
+        return Ok(from);
+    }
+    data.remove(VERSION_KEY);
+    for v in from + 1..=target {
+        let step: Value = steps.raw_get(v)?;
+        let Value::Function(f) = step else {
+            return Err(rt(format!("save.migrate: no step for version {v} (steps[{v}] must turn version {} into {v})", v - 1)));
+        };
+        let table = lua.create_table()?;
+        for (k, j) in &data {
+            table.raw_set(k.as_str(), to_lua(lua, j)?)?;
+        }
+        let out: Value = f.call(table.clone()).map_err(|e| rt(format!("save.migrate: step to version {v} failed: {e}")))?;
+        let result = match out {
+            Value::Nil => Value::Table(table),
+            Value::Table(t) => Value::Table(t),
+            other => return Err(rt(format!("save.migrate: step to version {v} returned a {}, not a table", other.type_name()))),
+        };
+        data = match to_json(&result, &format!("save.migrate step {v}"))? {
+            Json::Object(m) => m,
+            _ => return Err(rt(format!("save.migrate: step to version {v} must leave a table with string keys"))),
+        };
+        data.remove(VERSION_KEY);
+    }
+    data.insert(VERSION_KEY.to_string(), Json::from(target));
+    let s = store(lua)?;
+    *s.data.borrow_mut() = data;
+    persist(&s)?;
+    Ok(target)
+}
+
 fn store(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, Store>> {
     lua.app_data_ref::<Store>().ok_or_else(|| rt("save: storage is not available"))
 }
@@ -453,7 +517,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     lua.set_app_data(Store {
         path,
         data: RefCell::new(data),
-        unreadable,
+        unreadable: RefCell::new(unreadable),
         dirty: Default::default(),
         retry_at: Default::default(),
         writer: Writer::default(),
@@ -463,6 +527,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     save.set(
         "get",
         lua.create_function(|lua, (key, default): (String, Value)| {
+            check_key(&key, "save.get")?;
             let s = store(lua)?;
             let v = s.data.borrow().get(&key).cloned();
             match v {
@@ -474,6 +539,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     save.set(
         "set",
         lua.create_function(|lua, (key, value): (String, Value)| {
+            check_key(&key, "save.set")?;
             let j = to_json(&value, &format!("save.set(\"{key}\")"))?;
             let s = store(lua)?;
             if j.is_null() {
@@ -485,10 +551,19 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     save.set("flush", lua.create_function(|lua, ()| flush(lua))?)?;
-    save.set("has", lua.create_function(|lua, key: String| Ok(store(lua)?.data.borrow().contains_key(&key)))?)?;
+    save.set("has", lua.create_function(|lua, key: String| Ok(key != VERSION_KEY && store(lua)?.data.borrow().contains_key(&key)))?)?;
+    save.set("version", lua.create_function(|lua, ()| Ok(stored_version(&store(lua)?.data.borrow())))?)?;
+    save.set(
+        "migrate",
+        lua.create_function(|lua, (target, steps): (i64, Table)| {
+            let target = u64::try_from(target).map_err(|_| rt(format!("save.migrate: the version must be 0 or more, got {target}")))?;
+            migrate(lua, target, &steps)
+        })?,
+    )?;
     save.set(
         "delete",
         lua.create_function(|lua, key: String| {
+            check_key(&key, "save.delete")?;
             let s = store(lua)?;
             let had = s.data.borrow_mut().remove(&key).is_some();
             persist(&s)?;
@@ -499,11 +574,20 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "clear",
         lua.create_function(|lua, ()| {
             let s = store(lua)?;
-            s.data.borrow_mut().clear();
+            let mut d = s.data.borrow_mut();
+            let version = d.remove(VERSION_KEY);
+            d.clear();
+            if let Some(v) = version {
+                d.insert(VERSION_KEY.to_string(), v);
+            }
+            drop(d);
             persist(&s)
         })?,
     )?;
-    save.set("keys", lua.create_function(|lua, ()| Ok(store(lua)?.data.borrow().keys().cloned().collect::<Vec<_>>()))?)?;
+    save.set(
+        "keys",
+        lua.create_function(|lua, ()| Ok(store(lua)?.data.borrow().keys().filter(|k| *k != VERSION_KEY).cloned().collect::<Vec<_>>()))?,
+    )?;
     save.set("path", lua.create_function(|lua, ()| Ok(store(lua)?.path.as_ref().map(|p| p.display().to_string())))?)?;
     g.set("save", save)?;
     Ok(())
@@ -545,7 +629,7 @@ mod tests {
         let mut store = Store {
             path: Some(path.clone()),
             data: RefCell::new(Map::new()),
-            unreadable: Some(e),
+            unreadable: RefCell::new(Some(e)),
             dirty: std::cell::Cell::new(true),
             retry_at: Default::default(),
             writer: Writer::default(),
@@ -561,7 +645,7 @@ mod tests {
         Store {
             path: Some(path.to_path_buf()),
             data: RefCell::new(Map::new()),
-            unreadable: None,
+            unreadable: RefCell::new(None),
             dirty: Default::default(),
             retry_at: Default::default(),
             writer: Writer::default(),
