@@ -90,6 +90,55 @@ pub struct RenderSettings {
     pub ssr: f32,
     /// How far, in metres, a reflection ray is traced before it falls back to the sky.
     pub ssr_distance: f32,
+    /// Shows one input of the lighting instead of the lit image (see [`DebugView`]).
+    pub debug_view: DebugView,
+}
+
+/// What the default surface shader outputs instead of the lit color: for finding why a surface looks wrong.
+/// Custom surface shaders ignore it; tonemapping and post still run on the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DebugView {
+    /// The lit image (default).
+    #[default]
+    Off,
+    /// Base color times texture, unlit.
+    Albedo,
+    /// World-space normal after the normal map, mapped from -1..1 to 0..1.
+    Normals,
+    /// PBR roughness after the ORM map, as gray.
+    Roughness,
+    /// PBR metallic after the ORM map, as gray.
+    Metallic,
+    /// All the light reaching the surface on a white material: lights, shadows, ambient.
+    Lighting,
+    /// Where screen-space reflections hit (gray = strength), on a black background.
+    Reflections,
+}
+
+impl DebugView {
+    /// Every view in shader order (index = the value the shader reads), with its script name.
+    pub const ALL: [(DebugView, &'static str); 7] = [
+        (DebugView::Off, "off"),
+        (DebugView::Albedo, "albedo"),
+        (DebugView::Normals, "normals"),
+        (DebugView::Roughness, "roughness"),
+        (DebugView::Metallic, "metallic"),
+        (DebugView::Lighting, "lighting"),
+        (DebugView::Reflections, "reflections"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(v, _)| *v == self).map_or("off", |(_, n)| n)
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, n)| *n == name).map(|(v, _)| *v)
+    }
+
+    /// The value the surface shader reads (`frame.ibl.w`).
+    pub fn index(self) -> u32 {
+        Self::ALL.iter().position(|(v, _)| *v == self).unwrap_or(0) as u32
+    }
 }
 
 impl Default for RenderSettings {
@@ -114,6 +163,7 @@ impl Default for RenderSettings {
             volumetric_light: 0.0,
             ssr: 0.0,
             ssr_distance: 30.0,
+            debug_view: DebugView::Off,
         }
     }
 }

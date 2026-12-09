@@ -5523,6 +5523,13 @@
         },
         {
           "Field": {
+            "name": "debug_view",
+            "ty": "string",
+            "doc": "shows one input of the lighting instead of the lit image: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\""
+          }
+        },
+        {
+          "Field": {
             "name": "scene_width",
             "ty": "number",
             "doc": ""

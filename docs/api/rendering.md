@@ -173,6 +173,7 @@ graphics.light_shadow_soft: boolean
 graphics.volumetric_light: number
 graphics.ssr: number
 graphics.ssr_distance: number
+graphics.debug_view: string
 graphics.scene_width: number
 graphics.scene_height: number
 graphics.shader: Shader?
@@ -194,6 +195,7 @@ graphics.vignette: VignetteSettings?
 - `volumetric_light`: sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)
 - `ssr`: screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects what was on screen last frame, the sky elsewhere
 - `ssr_distance`: how far (meters) a reflection ray marches before giving up (default 30)
+- `debug_view`: shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections"
 - `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
 - `dither`: dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)

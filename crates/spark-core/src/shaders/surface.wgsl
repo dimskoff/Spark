@@ -533,6 +533,27 @@ fn volumetric_sun(world_pos: vec3<f32>) -> vec3<f32> {
     return frame.sun_color.rgb * lit * phase * density;
 }
 
+// `graphics.debug_view` (DebugView in spark-core render.rs): one input of the lighting instead of the lit color.
+fn debug_view(view: u32, world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>, metal: f32, rough: f32) -> vec3<f32> {
+    switch view {
+        case 1u: { return base; }
+        case 2u: { return n * 0.5 + vec3<f32>(0.5); }
+        case 3u: { return vec3<f32>(rough); }
+        case 4u: { return vec3<f32>(metal); }
+        case 5u: {
+            if (object.info.w > 0.5) {
+                return pbr_lighting(world_pos, n, vec3<f32>(1.0), 0.0, 1.0);
+            }
+            return lighting(world_pos, n);
+        }
+        case 6u: {
+            let v = normalize(frame.camera_pos.xyz - world_pos);
+            return vec3<f32>(ssr_trace(world_pos, n, reflect(-v, n), rough).a);
+        }
+        default: { return base; }
+    }
+}
+
 fn default_fragment(f: Fragment) -> vec4<f32> {
     let base = surface_color(f.uv);
     var n = surface_normal(f.world_pos, f.normal, f.uv);
@@ -550,18 +571,22 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
         discard;
     }
     let has_orm = (u32(object.pbr.w + 0.5) & 1u) == 1u;
+    var metal = object.pbr.x;
+    var rough = object.pbr.y;
+    var occlusion = 1.0;
+    if (has_orm) {
+        let orm = textureSample(orm_texture, base_sampler, f.uv).rgb;
+        occlusion = orm.r;
+        rough = rough * orm.g;
+        metal = metal * orm.b;
+    }
+    let debug = u32(frame.ibl.w + 0.5);
+    if (debug != 0u) {
+        return vec4<f32>(debug_view(debug, f.world_pos, n, base.rgb, metal, rough), base.a);
+    }
     var rgb = base.rgb;
     if (object.info.z < 0.5) {
         if (object.info.w > 0.5) {
-            var metal = object.pbr.x;
-            var rough = object.pbr.y;
-            var occlusion = 1.0;
-            if (has_orm) {
-                let orm = textureSample(orm_texture, base_sampler, f.uv).rgb;
-                occlusion = orm.r;
-                rough = rough * orm.g;
-                metal = metal * orm.b;
-            }
             rgb = pbr_lighting(f.world_pos, n, base.rgb * occlusion, metal, rough);
         } else {
             rgb = rgb * lighting(f.world_pos, n);

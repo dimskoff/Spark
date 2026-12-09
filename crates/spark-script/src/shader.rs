@@ -427,6 +427,17 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("debug_view", |lua, _| with(lua, |w| Ok(w.render.debug_view.name())));
+        f.add_field_method_set("debug_view", |lua, _, v: String| {
+            let Some(view) = DebugView::parse(&v) else {
+                let names: Vec<&str> = DebugView::ALL.iter().map(|(_, n)| *n).collect();
+                return Err(rt(format!("graphics.debug_view: unknown '{v}' (use {})", names.join(", "))));
+            };
+            with(lua, |w| {
+                w.render.debug_view = view;
+                Ok(())
+            })
+        });
         f.add_field_method_get("taa", |lua, _| with(lua, |w| Ok(w.render.postfx.taa)));
         f.add_field_method_set("taa", |lua, _, v: Value| {
             let on = to_bool(&v, "graphics.taa")?;

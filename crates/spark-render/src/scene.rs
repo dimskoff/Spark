@@ -232,7 +232,7 @@ impl Renderer {
                 if self.ibl.enabled { self.ibl.specular.mips as f32 } else { 0.0 },
                 if self.ssr.ready() { rs.ssr.clamp(0.0, 1.0) } else { 0.0 },
                 rs.ssr_distance.max(0.1),
-                0.0,
+                rs.debug_view.index() as f32,
             ],
         };
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));

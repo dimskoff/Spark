@@ -36,7 +36,7 @@ struct Frame {
     shadow_splits: vec4<f32>, // view depth where each cascade ends
     shadow_offsets: vec4<f32>, // normal offset of each cascade (m)
     shadow_count: vec4<u32>, // x = cascades
-    ibl: vec4<f32>,         // x = prefiltered specular mip count (0 = no image-based lighting maps), y = SSR strength, z = SSR march distance (m)
+    ibl: vec4<f32>,         // x = prefiltered specular mip count (0 = no image-based lighting maps), y = SSR strength, z = SSR march distance (m), w = debug view (DebugView index, 0 = off)
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

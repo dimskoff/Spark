@@ -16,6 +16,17 @@ function start()
     assert(graphics.tonemap == "aces")
     fails(function() graphics.tonemap = "acse" end, "unknown 'acse'")
 
+    -- debug views of the default surface shader; ssr and clear coat values are clamped
+    assert(graphics.debug_view == "off")
+    graphics.debug_view = "normals"
+    assert(graphics.debug_view == "normals")
+    fails(function() graphics.debug_view = "normal" end, "unknown 'normal'")
+    graphics.debug_view = "off"
+    graphics.ssr = 3
+    assert(graphics.ssr == 1)
+    local coat = Material.pbr("red"):with_clearcoat(2)
+    assert(coat.clearcoat == 1 and math.abs(coat.clearcoat_roughness - 0.05) < 1e-6)
+
     graphics.bloom = true
     local b = graphics.bloom
     assert(type(b) == "table" and b.strength > 0 and b.threshold > 0, "true gives defaults")

@@ -911,6 +911,10 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.ssr` (0..1, default 0 = off): screen-space reflections on glossy surfaces (roughness below 0.4). Reflects what was
   on screen the previous frame and falls back to the sky where the ray leaves the screen. `graphics.ssr_distance` (meters,
   default 30) is how far a ray marches. Pair with `graphics.taa` to smooth the march.
+- `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
+  image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
+  as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
+  lights, sky), `"reflections"` (where SSR hits). Custom surface shaders ignore it. Combine with `spark screenshot`.
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at

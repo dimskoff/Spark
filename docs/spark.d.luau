@@ -1109,6 +1109,8 @@ declare graphics: {
     ssr: number,
     -- how far (meters) a reflection ray marches before giving up (default 30)
     ssr_distance: number,
+    -- shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections"
+    debug_view: string,
     scene_width: number,
     scene_height: number,
     shader: Shader?,
