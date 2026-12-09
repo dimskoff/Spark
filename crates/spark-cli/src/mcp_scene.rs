@@ -6,8 +6,9 @@
 //! * Live (no `path`, a game attached): the same commands go over devtools protocol 4 to the running game.
 //!
 //! Commands are the JSON form of `spark_devtools::command_json`. A rejected command answers
-//! `{"ok":false,"error":{"code","message","path","suggestions"}}`; an accepted one answers `inverse`, a single
-//! command that undoes the whole call (send it back as the only entry of `commands`).
+//! `{"ok":false,"code":"SPK-17xx","error":{"code","message","path","suggestions"}}`, where the top-level `code` is the
+//! registered MCP class and `error.code` stays the specific devtools reason; an accepted one answers `inverse`, a
+//! single command that undoes the whole call (send it back as the only entry of `commands`).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -106,11 +107,21 @@ pub fn call(name: &str, a: &Value) -> Option<Result<ToolOut, String>> {
 }
 
 fn error_json(e: &CommandErrorInfo) -> Value {
-    json!({ "ok": false, "error": { "code": e.code, "message": e.message, "path": e.path, "suggestions": e.suggestions } })
+    json!({ "ok": false, "code": scene_code(&e.code), "error": { "code": e.code, "message": e.message, "path": e.path, "suggestions": e.suggestions } })
 }
 
 fn fail(code: &str, message: impl Into<String>) -> Value {
-    json!({ "ok": false, "error": { "code": code, "message": message.into(), "path": null, "suggestions": [] } })
+    json!({ "ok": false, "code": scene_code(code), "error": { "code": code, "message": message.into(), "path": null, "suggestions": [] } })
+}
+
+/// The registered SPK code of a scene/live-game error. The devtools `error.code` stays the specific reason
+/// (`not_attached`, `unknown_field`, ...); this is the stable class an agent branches on.
+fn scene_code(code: &str) -> &'static str {
+    match code {
+        "bad_command" | "bad_revision" | "dry_run_not_supported" | "changed_on_disk" => crate::mcp::MCP_BAD_ARGS,
+        "cannot_read" => crate::mcp::MCP_NOT_FOUND,
+        _ => crate::mcp::MCP_RUNTIME,
+    }
 }
 
 fn path_arg(a: &Value) -> Result<Option<PathBuf>, String> {
@@ -200,6 +211,7 @@ fn conflict(path: &Path, expected: Option<Revision>, current: Option<Revision>, 
     let error = SaveError::Conflict { path: path.to_path_buf(), expected, current };
     json!({
         "ok": false,
+        "code": crate::mcp::MCP_BAD_ARGS,
         "error": { "code": "changed_on_disk", "message": error.to_string(), "path": path.display().to_string(),
             "suggestions": [], "expected_revision": expected.map(|r| r.to_string()), "current_revision": current.map(|r| r.to_string()) },
         "rejected_commands": batch["commands"],
@@ -466,13 +478,22 @@ fn attach(a: &Value) -> Result<Value, String> {
     if game.is_none() && !listen {
         return Err("give `path` (the game folder to launch) or `listen: true`".into());
     }
+    if let Some(game) = &game
+        && !crate::mcp::is_game_path(game)
+    {
+        return Err(crate::mcp::coded(
+            crate::mcp::MCP_NOT_FOUND,
+            format!("no game at '{}': no main.luau there (pass the folder that contains main.luau)", game.display()),
+        ));
+    }
     let timeout = Duration::from_millis(a.get("timeout_ms").and_then(Value::as_u64).unwrap_or(30_000).clamp(100, 120_000));
-    let server = Server::bind_local_authenticated().map_err(|e| format!("devtools: {e}"))?;
+    let server = Server::bind_local_authenticated().map_err(|e| crate::mcp::coded(crate::mcp::MCP_RUNTIME, format!("devtools: {e}")))?;
     let token = server.token().unwrap_or_default().to_string();
     let addr = server.addr().to_string();
     let mut child = None;
     if let (Some(game), false) = (&game, listen) {
-        let exe = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}"))?;
+        let exe = std::env::current_exe()
+            .map_err(|e| crate::mcp::coded(crate::mcp::MCP_RUNTIME, format!("cannot find the spark executable: {e}")))?;
         // The token goes through the environment (argv is visible to every process).
         let c = Proc::new(exe)
             .arg(game)
@@ -483,7 +504,7 @@ fn attach(a: &Value) -> Result<Value, String> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("cannot start the game: {e}"))?;
+            .map_err(|e| crate::mcp::coded(crate::mcp::MCP_RUNTIME, format!("cannot start the game: {e}")))?;
         child = Some(c);
     }
     let mut session = Session {
@@ -681,9 +702,13 @@ mod tests {
     fn live_dry_run_is_refused_before_anything_is_sent() {
         // No game is attached: without the refusal the answer would be `not_attached` (the command was on its way).
         let a = json!({ "dry_run": true, "commands": [{ "op": "delete", "node": "a" }] });
-        assert_eq!(scene_apply(&a).unwrap()["error"]["code"], "dry_run_not_supported");
+        let refused = scene_apply(&a).unwrap();
+        assert_eq!(refused["error"]["code"], "dry_run_not_supported");
+        assert_eq!(refused["code"], crate::mcp::MCP_BAD_ARGS, "a refused argument carries the MCP bad-argument code");
         let a = json!({ "commands": [{ "op": "delete", "node": "a" }] });
-        assert_eq!(scene_apply(&a).unwrap()["error"]["code"], "not_attached");
+        let live = scene_apply(&a).unwrap();
+        assert_eq!(live["error"]["code"], "not_attached");
+        assert_eq!(live["code"], crate::mcp::MCP_RUNTIME, "no attached game is a runtime failure");
     }
     use engine::MeshSource;
     use spark_devtools::{CommandResult, Link, PROTOCOL_VERSION};
@@ -723,13 +748,27 @@ mod tests {
         let r = apply(&path, json!([{ "op": "set", "node": id, "path": "transform.positon", "value": [0, 0, 0] }]));
         assert_eq!(r["ok"], false, "{r}");
         assert_eq!(r["error"]["code"], "unknown_field", "{r}");
+        assert_eq!(r["code"], crate::mcp::MCP_RUNTIME, "a rejected command carries an SPK code too: {r}");
         assert!(r["error"]["path"].is_string() && r["error"]["suggestions"].as_array().unwrap().iter().any(|s| s == "position"), "{r}");
         let r = apply(&path, json!([{ "op": "explode" }]));
         assert_eq!(r["error"]["code"], "bad_command", "{r}");
+        assert_eq!(r["code"], crate::mcp::MCP_BAD_ARGS, "{r}");
         assert_eq!(r["error"]["path"], "commands[0].op", "{r}");
         let r = apply(&path, json!([{ "op": "set", "node": "ffffffff", "path": "name", "value": "x" }]));
         assert_eq!(r["error"]["code"], "no_such_node", "{r}");
+        assert_eq!(r["code"], crate::mcp::MCP_RUNTIME, "{r}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn a_missing_scene_is_a_coded_not_found_error() {
+        let dir = temp("missing-scene");
+        let path = dir.join("nope.scene");
+        let r = scene_read(&json!({ "path": path.display().to_string() })).unwrap();
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(r["code"], crate::mcp::MCP_NOT_FOUND, "{r}");
+        assert_eq!(r["error"]["code"], "cannot_read", "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -855,6 +894,8 @@ mod tests {
         assert_eq!(r["result"]["isError"], true, "{r}");
         let body: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(body["error"]["code"], "wrong_type");
+        assert_eq!(body["code"], crate::mcp::MCP_RUNTIME, "the tool error carries an SPK code: {r}");
+        assert_eq!(r["result"]["structuredContent"]["code"], crate::mcp::MCP_RUNTIME, "{r}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 
@@ -901,7 +942,9 @@ mod tests {
 
     #[test]
     fn attach_listen_then_live_commands_pause_and_detach() {
-        assert_eq!(game_control(&json!({"action":"status"})).unwrap()["error"]["code"], "not_attached");
+        let status = game_control(&json!({"action":"status"})).unwrap();
+        assert_eq!(status["error"]["code"], "not_attached");
+        assert_eq!(status["code"], crate::mcp::MCP_RUNTIME, "no attached game is a runtime failure");
         let r = attach(&json!({ "listen": true })).unwrap();
         assert_eq!(r["state"], "waiting");
         let (addr, token) = (r["addr"].as_str().unwrap().to_string(), r["token"].as_str().unwrap().to_string());

@@ -83,6 +83,9 @@ read the entries below for your old version and the new one, fix the code, then 
   state hash and screenshot hash the run produced. `spark replay verify FILE` replays it and compares both hashes: exit 0
   reproduced, 1 different, 2 not a replay file (a stable error code says why). `--replay FILE` on `inspect`,
   `screenshot` and `check` runs the recorded run instead of the flags.
+- Every `spark mcp` tool error now carries a registered `SPK-` code next to its message, in the text JSON and in
+  `structuredContent`: `SPK-1700` bad arguments, `SPK-1701` a missing game folder or scene file, `SPK-1702` a runtime
+  failure (the child could not start or printed nothing, a timeout, or a command the attached game rejected).
 
 ### Networking
 

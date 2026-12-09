@@ -75,8 +75,9 @@ Use game-relative paths and finite numbers. Look up names and option keys before
 Use `spark_check`, `spark_test`, `spark_inspect`, `spark_diagnose` and `spark_screenshot` for the same workflow.
 A tool result with `ok:false` or `status:"failed"` is a real answer: read its errors and fix the game. `isError`
 is reserved for bad arguments, a broken environment or a timeout, where the call itself did not run.
-Every `--json` error carries a `code` field (`SPK-1400` when a command could not run at all); look a code up with
-`spark schema` or `spark_guide`.
+Every `--json` error carries a `code` field (`SPK-1400` when a command could not run at all), and every `isError`
+MCP answer carries one too (`SPK-1700` bad arguments, `SPK-1701` a missing game or scene, `SPK-1702` a runtime
+failure); look a code up with `spark schema` or `spark_guide`.
 With `spark_guide`, request `{"topic":"pages"}` to list every topic page under `docs/api/`, then
 `{"topic":"page","page":"physics-3d"}` to read one. `{"topic":"contents"}` plus `{"topic":"guide","section":"Physics"}`
 reads a section of the guide router, and `{"topic":"recipes"}` gives runnable examples. `docs/MCP.md` catalogues all

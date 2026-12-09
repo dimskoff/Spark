@@ -20,13 +20,19 @@ carries the short form of it as `instructions`.
 - A tool that makes a picture adds a second item, `{"type":"image","data": <base64 PNG>, "mimeType":"image/png"}`:
   `spark_screenshot`, `spark_inspect` with `screenshot: true`, and `game_screenshot`.
 - `isError` is reserved for calls the model cannot fix by reading the result: bad arguments (a missing required
-  argument, an empty `path` or one starting with `-`, an unusable `expected_revision`), a broken environment (the
-  child exits 2 or more) or a timeout. A check, test, diagnose, diff or golden run that finds a real problem exits 1
-  and is a **result**: its JSON carries the errors, and the agent must read them instead of retrying the call.
+  argument, an empty `path` or one starting with `-`, an unusable `expected_revision`), a path where the game or
+  scene it needs does not exist, a broken environment (the child exits 2 or more) or a timeout. A check, test,
+  diagnose, diff or golden run that finds a real problem exits 1 and is a **result**: its JSON carries the errors,
+  and the agent must read them instead of retrying the call.
+- Every `isError` answer also carries a `code` field with a registered `SPK-` code (`SPK-1700` bad arguments,
+  `SPK-1701` a missing game folder or scene file, `SPK-1702` a runtime failure such as a timeout, a child that
+  could not start or a command the attached game rejected). It is in the text JSON and in `structuredContent`.
 - A child that printed nothing, or that timed out, answers
-  `{"ok":false,"status":"failed"|"timeout","exit_code":N,"timed_out":bool,"stderr":...}`.
+  `{"ok":false,"code":"SPK-1702","status":"failed"|"timeout","exit_code":N,"timed_out":bool,"stderr":...}`.
 - Scene and live-game tools answer JSON with an `ok` field instead: an `ok:false` answer (a rejected command, no
-  attached game) is returned with `isError: true` and `error:{code, message, path, suggestions}`.
+  attached game) is returned with `isError: true`; it carries the `SPK-17xx` class at the top level next to
+  `error:{code, message, path, suggestions}`, where `error.code` stays the specific devtools reason such as
+  `not_attached` or `unknown_field`.
 - Limits: a call may run 300 s (a build 1800 s) before its child is killed. `spark_check`, `spark_inspect`,
   `spark_diagnose`, `spark_map` and `spark_screenshot` run at most 3600 frames (`MAX_FRAMES`), so a larger
   `frames` is clamped.

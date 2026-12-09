@@ -20,6 +20,7 @@
 //! | `SPK-15xx` | render device | `spark_render::init` (the GPU is refused at startup) and `spark_render::resources` (a frame over the instance binding) |
 //! | `SPK-1404`/`1405` | snapshot | `spark state-diff --restore` (a snapshot from another build, an unreadable file) |
 //! | `SPK-16xx` | assets | `spark assets --validate` and the `spark build` refusal (cache and guid health, registry kind) |
+//! | `SPK-17xx` | MCP | `spark mcp` tool errors (bad arguments `1700`, a missing game or scene `1701`, a runtime failure `1702`) |
 //! | `SPK-<AREA>-<NAME>` | diagnose | `spark diagnose` findings (mnemonic, not numbered) |
 //!
 //! The runtime block is `10xx` because it is the original one; `11xx` onward were added later. Do not move it to `12xx`
@@ -59,6 +60,8 @@ pub enum Surface {
     Map,
     /// GPU bring-up and per-frame render limits (`SPK-15xx`).
     Render,
+    /// A `spark mcp` tool call that could not run (`SPK-17xx`).
+    Mcp,
 }
 
 impl Surface {
@@ -77,6 +80,7 @@ impl Surface {
             Surface::Render => "render",
             Surface::Assets => "assets",
             Surface::Snapshot => "snapshot",
+            Surface::Mcp => "mcp",
         }
     }
 }
@@ -270,6 +274,21 @@ define_codes! {
         "Registry row kind does not match its extension",
         "The asset registry says a file is a texture/model/sound while its extension says otherwise, so the importer and the loader disagree about it.",
         "Fix the kind in `spark.assets.toml` (or rename the file) and re-run `spark assets --update`.";
+
+    McpBadArguments => "SPK-1700", Mcp,
+        "MCP tool call has unusable arguments",
+        "A `spark mcp` tool got arguments it cannot use: a missing or empty argument, a path that starts with `-`, an unknown tool, or a `spark_guide` page or topic that does not exist.",
+        "Read the `error` text, fix the argument it names (`spark_guide` with topic `pages` lists the page ids), and call the tool again.";
+
+    McpNotFound => "SPK-1701", Mcp,
+        "Game or scene not found (MCP)",
+        "A tool that needs an existing game folder or `.scene` file was given a path where it does not exist: no `main.luau` for a game, or no file for a scene.",
+        "Pass the folder that contains `main.luau` (or an existing `.scene` file), create a game with `spark new NAME`, or fix the `path` the message names.";
+
+    McpRuntime => "SPK-1702", Mcp,
+        "MCP tool could not run",
+        "The tool started but could not finish: its child process could not start, printed nothing and exited non-zero, timed out, or the attached game rejected a command or did not answer.",
+        "Read the `error`/`stderr` text and fix the environment or the game it names, then call the tool again; a check that finds a game bug is a normal result, not this error.";
 
     AnimNoClip => "SPK-ANIM-NO-CLIP", Diagnose,
         "Animation machine has no clip",

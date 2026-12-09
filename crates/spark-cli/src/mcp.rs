@@ -8,7 +8,7 @@
 //! see `mcp_scene.rs` and docs/dev/adr/0006-module-hot-reload-and-mcp-scene-tools.md.
 
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -233,6 +233,59 @@ fn safe_path(a: &Value, required: bool) -> Result<Option<String>, String> {
     }
 }
 
+/// The registered codes every MCP tool error carries (SPK-17xx; see `spark_api::codes`).
+pub(crate) const MCP_BAD_ARGS: &str = "SPK-1700";
+pub(crate) const MCP_NOT_FOUND: &str = "SPK-1701";
+pub(crate) const MCP_RUNTIME: &str = "SPK-1702";
+
+/// A tool error message that starts with its registered code, so a text-only client still sees it.
+pub(crate) fn coded(code: &str, message: impl std::fmt::Display) -> String {
+    format!("{code}: {message}")
+}
+
+/// The code of a tool error: the leading MCP code of the message, or [`MCP_BAD_ARGS`] when it has none.
+pub(crate) fn tool_error_code(message: &str) -> &'static str {
+    let head = message.trim_start();
+    [MCP_BAD_ARGS, MCP_NOT_FOUND, MCP_RUNTIME].into_iter().find(|code| head.starts_with(code)).unwrap_or(MCP_BAD_ARGS)
+}
+
+/// `{"ok":false,"code":..,"error":..}`: the text of every tool error, and its `structuredContent`.
+fn tool_error(message: &str) -> Value {
+    json!({ "ok": false, "code": tool_error_code(message), "error": message })
+}
+
+/// True for a folder with `main.luau`, or a `.luau` file (the two forms `spark check` accepts).
+pub(crate) fn is_game_path(path: &Path) -> bool {
+    if path.is_dir() {
+        path.join("main.luau").is_file()
+    } else {
+        path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("luau"))
+    }
+}
+
+/// A required `path` that must already be a game: [`MCP_NOT_FOUND`] before a child starts, so an agent gets the code
+/// instead of a report about a missing game.
+fn game_arg(a: &Value) -> Result<String, String> {
+    let path = safe_path(a, true)?.unwrap_or_default();
+    if !is_game_path(Path::new(&path)) {
+        return Err(coded(
+            MCP_NOT_FOUND,
+            format!("no game at '{path}': no main.luau there (pass the folder that contains main.luau; `spark new NAME` creates a game)"),
+        ));
+    }
+    Ok(path)
+}
+
+/// A required path that must already exist but is not a game: a scene/prefab file or a folder of them. Missing paths
+/// get [`MCP_NOT_FOUND`] before a child starts, like [`game_arg`].
+fn existing_arg(a: &Value) -> Result<String, String> {
+    let path = safe_path(a, true)?.unwrap_or_default();
+    if !Path::new(&path).exists() {
+        return Err(coded(MCP_NOT_FOUND, format!("no file or folder at '{path}'")));
+    }
+    Ok(path)
+}
+
 /// The child argv for `spark build`: every key the tool's schema advertises becomes the matching CLI flag, so a key
 /// the tool accepts can never be one it silently drops. `path` is required and `--json` is always on.
 fn build_args(a: &Value) -> Result<Vec<String>, String> {
@@ -308,7 +361,7 @@ fn from_child_within(command: &[String], limit: Duration) -> Out {
     });
     match run {
         Ok(c) => child_out(&c),
-        Err(e) => Out { text: e, image: None, error: true },
+        Err(e) => Out { text: tool_error(&coded(MCP_RUNTIME, e)).to_string(), image: None, error: true },
     }
 }
 
@@ -319,19 +372,25 @@ fn from_child_within(command: &[String], limit: Duration) -> Out {
 /// problem (exit 1) is a *result* — its JSON carries the structured errors and an agent must read
 /// them, not retry the call.
 fn child_out(c: &Child) -> Out {
-    let body = if c.stdout.trim().is_empty() || c.timed_out {
+    let failed = c.timed_out || c.code >= EXIT_USAGE;
+    let text = c.stdout.trim();
+    let body = if text.is_empty() || c.timed_out {
         json!({
             "ok": false,
+            "code": MCP_RUNTIME,
             "status": if c.timed_out { "timeout" } else { "failed" },
             "exit_code": c.code,
             "timed_out": c.timed_out,
             "stderr": tail(&c.stderr, 40),
         })
         .to_string()
+    } else if failed && structured_content(text).is_none_or(|v| v.get("code").is_none()) {
+        // An error envelope that lost its code (old text, a crash on stdout): wrap it, so every tool error has one.
+        tool_error(&coded(MCP_RUNTIME, text)).to_string()
     } else {
-        c.stdout.trim().to_string()
+        text.to_string()
     };
-    Out { text: body, image: None, error: c.timed_out || c.code >= EXIT_USAGE }
+    Out { text: body, image: None, error: failed }
 }
 
 fn call(name: &str, a: &Value) -> Result<Out, String> {
@@ -342,7 +401,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
     let path = |req| safe_path(a, req);
     Ok(match name {
         "spark_new" => {
-            let p = path(true)?.unwrap_or_default();
+            let p = safe_path(a, true)?.unwrap_or_default();
             let mut args = vec![s("new"), p, s("--json")];
             if let Some(t) = str_arg(a, "template") {
                 args.extend([s("--template"), t.to_string()]);
@@ -350,7 +409,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&args)
         }
         "spark_check" => {
-            let mut args = vec![s("check"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("check"), game_arg(a)?, s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
             }
@@ -363,7 +422,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&args)
         }
         "spark_test" => {
-            let mut args = vec![s("test"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("test"), game_arg(a)?, s("--json")];
             if let Some(f) = str_arg(a, "filter").filter(|f| !f.starts_with('-')) {
                 args.push(f.to_string());
             }
@@ -374,7 +433,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         }
         "spark_screenshot" => {
             let out = temp_shot("shot");
-            let mut args = vec![s("screenshot"), path(true)?.unwrap_or_default(), s("--json"), s("--out"), out.display().to_string()];
+            let mut args = vec![s("screenshot"), game_arg(a)?, s("--json"), s("--out"), out.display().to_string()];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
             }
@@ -400,7 +459,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         "spark_inspect" => {
             // One headless run: the state and, if asked, the picture of the same frame.
             let shot = (a.get("screenshot").and_then(Value::as_bool) == Some(true)).then(|| temp_shot("inspect"));
-            let mut args = vec![s("inspect"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("inspect"), game_arg(a)?, s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
             }
@@ -431,7 +490,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         "spark_diagnose" => {
             // Same headless run as inspect, analyzed: stable SPK- codes with a fix for each finding, or with
             // why=true one object across the four systems, where object names it.
-            let mut args = vec![s("diagnose"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("diagnose"), game_arg(a)?, s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
             }
@@ -456,7 +515,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&args)
         }
         "spark_bench" => {
-            let mut args = vec![s("bench"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("bench"), game_arg(a)?, s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
             }
@@ -466,7 +525,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&args)
         }
         "spark_profile" => {
-            let mut args = vec![s("profile"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("profile"), game_arg(a)?, s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.clamp(1, MAX_FRAMES).to_string()]);
             }
@@ -474,7 +533,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         }
         "spark_report" => {
             // One run, one document: the counters of the same frames as the CPU profile and the scene.
-            let mut args = vec![s("report"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("report"), game_arg(a)?, s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
             }
@@ -493,14 +552,14 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&args)
         }
         "spark_map" => {
-            let mut args = vec![s("map"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("map"), game_arg(a)?, s("--json")];
             if let Some(n) = a.get("frames").and_then(Value::as_u64) {
                 args.extend([s("--frames"), n.min(MAX_FRAMES).to_string()]);
             }
             from_child(&args)
         }
         "spark_assets" => {
-            let mut args = vec![s("assets"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("assets"), game_arg(a)?, s("--json")];
             if a.get("update").and_then(Value::as_bool) == Some(true) {
                 args.push(s("--update"));
             }
@@ -519,7 +578,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&args)
         }
         "spark_golden" => {
-            let mut args = vec![s("golden"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("golden"), game_arg(a)?, s("--json")];
             if a.get("update").and_then(Value::as_bool) == Some(true) {
                 args.push(s("--update"));
             }
@@ -530,8 +589,12 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             args.extend(path(false)?);
             from_child(&args)
         }
-        "spark_build" => from_child_within(&build_args(a)?, BUILD_LIMIT),
-        "spark_docs_refresh" => from_child(&[s("docs"), path(true)?.unwrap_or_default(), s("--json")]),
+        "spark_build" => {
+            let args = build_args(a)?;
+            game_arg(a)?;
+            from_child_within(&args, BUILD_LIMIT)
+        }
+        "spark_docs_refresh" => from_child(&[s("docs"), game_arg(a)?, s("--json")]),
         "spark_api_search" => {
             let q = str_arg(a, "query").ok_or("missing argument: query")?;
             let mut args = vec![s("api"), s("search")];
@@ -561,7 +624,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
             from_child(&[s("state-diff"), s(file("before")?), s(file("after")?), s("--json")])
         }
         "spark_logs" => {
-            let mut args = vec![s("logs"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("logs"), game_arg(a)?, s("--json")];
             if let Some(n) = a.get("tail").and_then(Value::as_u64) {
                 args.extend([s("--tail"), n.clamp(1, 20_000).to_string()]);
             }
@@ -569,7 +632,7 @@ fn call(name: &str, a: &Value) -> Result<Out, String> {
         }
         "spark_schema" => from_child(&[s("schema"), s("--json")]),
         "spark_migrate" => {
-            let mut args = vec![s("migrate"), path(true)?.unwrap_or_default(), s("--json")];
+            let mut args = vec![s("migrate"), existing_arg(a)?, s("--json")];
             if a.get("apply").and_then(Value::as_bool) != Some(true) {
                 args.push(s("--check"));
             }
@@ -667,8 +730,16 @@ fn tool_response(id: &Value, name: &str, args: &Value) -> Value {
             }
             json!({ "jsonrpc": "2.0", "id": id, "result": result })
         }
-        // Bad arguments are reported to the model as a tool error, so it can correct itself.
-        Err(e) => json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": e }], "isError": true } }),
+        // Bad arguments are reported to the model as a tool error, so it can correct itself. The JSON (and its
+        // `structuredContent` twin) carries the registered code, like every CLI `--json` error.
+        Err(e) => {
+            let body = tool_error(&e);
+            json!({ "jsonrpc": "2.0", "id": id, "result": {
+                "content": [{ "type": "text", "text": body.to_string() }],
+                "isError": true,
+                "structuredContent": body,
+            } })
+        }
     }
 }
 
@@ -910,11 +981,76 @@ mod tests {
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("must not start"));
         let r = handle(&json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope","arguments":{}}})).unwrap();
         assert_eq!(r["result"]["isError"], true);
+        assert_eq!(r["result"]["structuredContent"]["code"], MCP_BAD_ARGS, "an unknown tool is a bad-argument error");
         let r = handle(
             &json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"spark_guide","arguments":{"topic":"reference"}}}),
         )
         .unwrap();
         assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("Spark Luau API reference"));
+    }
+
+    #[test]
+    fn a_bad_argument_is_a_coded_tool_error() {
+        let r =
+            handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spark_check","arguments":{"path":"--evil"}}}))
+                .unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        let structured = &r["result"]["structuredContent"];
+        assert_eq!(structured["code"], MCP_BAD_ARGS, "{r}");
+        assert_eq!(structured["ok"], false);
+        assert!(structured["error"].as_str().unwrap().contains("must not start"), "{r}");
+        // A text-only client sees the same code first in the message.
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains(MCP_BAD_ARGS), "{r}");
+    }
+
+    #[test]
+    fn a_missing_game_is_a_coded_tool_error() {
+        let dir = std::env::temp_dir().join(format!("spark-mcp-no-game-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"spark_check","arguments":{"path": dir.display().to_string()}}}))
+        .unwrap();
+        assert_eq!(r["result"]["isError"], true, "a path without main.luau is a tool error: {r}");
+        let structured = &r["result"]["structuredContent"];
+        assert_eq!(structured["code"], MCP_NOT_FOUND, "{r}");
+        assert!(structured["error"].as_str().unwrap().contains("no game at"), "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_scene_path_does_not_have_to_be_a_game() {
+        // `spark_migrate` takes a `.scene`/`.prefab` file or a folder of them: a folder without `main.luau` is valid.
+        let dir = std::env::temp_dir().join(format!("spark-mcp-scenes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = json!({ "path": dir.display().to_string() });
+        assert_eq!(existing_arg(&args).unwrap(), dir.display().to_string());
+        let missing = json!({ "path": dir.join("nope").display().to_string() });
+        assert_eq!(tool_error_code(&existing_arg(&missing).unwrap_err()), MCP_NOT_FOUND);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_runtime_failure_is_a_coded_tool_error() {
+        // A child that printed nothing, and one that timed out: both are the same runtime class.
+        for (status, timed_out) in [("failed", false), ("timeout", true)] {
+            let out = child_out(&Child { code: EXIT_USAGE, stdout: String::new(), stderr: "boom".into(), timed_out });
+            assert!(out.error, "a run that could not finish is a tool error");
+            let body: Value = serde_json::from_str(&out.text).unwrap();
+            assert_eq!(body["code"], MCP_RUNTIME, "{body}");
+            assert_eq!(body["status"], status, "{body}");
+        }
+        // A child that cannot start at all is the same class.
+        let body = tool_error(&coded(MCP_RUNTIME, "cannot find the spark executable"));
+        assert_eq!(body["code"], MCP_RUNTIME);
+        assert_eq!(tool_error_code(&format!("{MCP_RUNTIME}: boom")), MCP_RUNTIME);
+        assert_eq!(tool_error_code("plain text"), MCP_BAD_ARGS, "an unclassified message is still a tool error with a code");
+        // An exit-2 child that printed human text instead of a coded JSON envelope is wrapped, never left without a code.
+        let usage = child_out(&Child { code: EXIT_USAGE, stdout: "spark: bad flag".into(), stderr: String::new(), timed_out: false });
+        let body: Value = serde_json::from_str(&usage.text).unwrap();
+        assert_eq!(body["code"], MCP_RUNTIME, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("bad flag"), "{body}");
     }
 
     #[test]
