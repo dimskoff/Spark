@@ -1101,6 +1101,10 @@ declare graphics: {
     light_shadow_soft: boolean,
     -- sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)
     volumetric_light: number,
+    -- screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects what was on screen last frame, the sky elsewhere
+    ssr: number,
+    -- how far (meters) a reflection ray marches before giving up (default 30)
+    ssr_distance: number,
     scene_width: number,
     scene_height: number,
     shader: Shader?,

@@ -85,6 +85,11 @@ pub struct RenderSettings {
     /// Strength of sun light scattered by the fog, with shafts where the sun is shadowed (0 = off). Needs `fog` and
     /// sun shadows; 0.3 is a light haze, 1 strong god rays.
     pub volumetric_light: f32,
+    /// Screen-space reflections, 0..1 (0 = off): glossy surfaces reflect what is on screen, traced through the previous
+    /// frame and blended with the sky reflection by roughness.
+    pub ssr: f32,
+    /// How far, in metres, a reflection ray is traced before it falls back to the sky.
+    pub ssr_distance: f32,
 }
 
 impl Default for RenderSettings {
@@ -107,6 +112,8 @@ impl Default for RenderSettings {
             light_shadow_updates: 0,
             light_shadow_soft: true,
             volumetric_light: 0.0,
+            ssr: 0.0,
+            ssr_distance: 30.0,
         }
     }
 }

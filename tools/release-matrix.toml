@@ -94,6 +94,7 @@ test = "bind_bench"
 "showcase/night-lights" = { golden = "night-lights" }
 "showcase/pbr-gallery" = { golden = "pbr-gallery" }
 "showcase/playground" = { golden = "playground" }
+"showcase/reflections" = { golden = "reflections" }
 cutscene = { scenario = "sequence" }
 desktop-task-board = { scenario = "board" }
 physics-rigs = {}

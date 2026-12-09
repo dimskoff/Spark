@@ -167,6 +167,9 @@ impl Renderer {
                 },
                 texture_entry(9, fs),
                 cluster_entry(vf),
+                // Screen-space reflection history: last frame's color and depth (see `ssr.rs`).
+                texture_entry(crate::ssr::SSR_COLOR_BINDING, fs),
+                depth_entry(crate::ssr::SSR_DEPTH_BINDING, false, fs),
             ],
         );
         // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`.
@@ -251,6 +254,7 @@ impl Renderer {
             DATA_FORMAT
         };
         let ibl = crate::ibl::Ibl::new(&device, &queue, ibl_format);
+        let ssr = crate::ssr::Ssr::new(&device, scene_format);
         let frame_bind_group = frame_bind_group(
             &device,
             &frame_layout,
@@ -265,6 +269,7 @@ impl Renderer {
             &ibl.diffuse.view,
             &ibl.specular.view,
             &ibl.lut,
+            ssr.views(),
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark sky"),
@@ -514,10 +519,11 @@ impl Renderer {
             sky_sampler,
             sky_dummy,
             ibl,
+            ssr,
             mip_gen,
             skinning: None,
             cubemaps: Vec::new(),
-            frame_group_key: (None, None, None, 0),
+            frame_group_key: (None, None, None, 0, 0),
             light_shadow_dummy,
             light_shadow: None,
             light_slots: [None; MAX_SHADOWED],

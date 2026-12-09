@@ -387,6 +387,16 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
     let r = clamp(roughness, 0.045, 1.0); // a perfect mirror has no highlight for point lights
     let m = clamp(metallic, 0.0, 1.0);
     var rgb = pbr_ambient(n, v, base, m, r);
+    // Screen-space reflection: what is on screen replaces the sky in the reflected light, where the trace hits.
+    let ssr = ssr_trace(world_pos, n, reflect(-v, n), r);
+    if (ssr.a > 0.0) {
+        let n_dot_v = max(dot(n, v), 1e-4);
+        let f0 = mix(vec3<f32>(0.04), base, m);
+        let ab = ibl_brdf(n_dot_v, r);
+        let env = (f0 * ab.x + vec3<f32>(ab.y)) * (vec3<f32>(1.0) + f0 * (1.0 / max(ab.x + ab.y, 1e-3) - 1.0));
+        let sky = ibl_specular(reflect(-v, n), r) * select(1.0, frame.sky.z, frame.sky.z > 0.0);
+        rgb = rgb + (ssr.rgb - sky) * env * ssr.a;
+    }
     let sun_l = normalize(-frame.sun_dir.xyz);
     if (dot(n, sun_l) > 0.0) {
         rgb = rgb + pbr_direct(n, v, sun_l, frame.sun_color.rgb * sun_shadow(world_pos, n), base, m, r);

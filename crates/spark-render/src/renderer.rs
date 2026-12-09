@@ -54,9 +54,11 @@ pub struct Renderer {
     /// Irradiance / prefiltered specular cubes and the split-sum BRDF LUT of the scene sky
     /// (group 0, bindings 7, 8 and 9).
     pub(crate) ibl: crate::ibl::Ibl,
+    /// Screen-space reflection history (group 0, bindings 11 and 12; see `ssr.rs`).
+    pub(crate) ssr: crate::ssr::Ssr,
     /// What `frame_bind_group` was built with: shadow map size * 8 + cascades (None = dummy), sky cubemap,
     /// light shadow face size, IBL generation.
-    pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>, u64),
+    pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>, u64, u64),
     /// One-layer map bound when no light casts shadows.
     pub(crate) light_shadow_dummy: LightShadowMap,
     pub(crate) light_shadow: Option<LightShadowMap>,

@@ -907,6 +907,9 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.volumetric_light` (0..16, default 0 = off): sun light the fog scatters towards the camera, dark inside the
   sun's shadows, so light shafts appear between trees and through windows. Needs `fog(...)` and sun shadows; 0.3 is a light
   haze, 1 strong god rays. Turn on `graphics.taa` to smooth the march.
+- `graphics.ssr` (0..1, default 0 = off): screen-space reflections on glossy surfaces (roughness below 0.6). Reflects what was
+  on screen the previous frame and falls back to the sky where the ray leaves the screen. `graphics.ssr_distance` (meters,
+  default 30) is how far a ray marches. Pair with `graphics.taa` to smooth the march.
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at

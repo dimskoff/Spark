@@ -67,3 +67,87 @@ fn ambient_reflection(r: vec3<f32>, roughness: f32) -> vec3<f32> {
     }
     return frame.ambient.rgb;
 }
+
+// ─── Screen-space reflections (see crates/spark-render/src/ssr.rs) ───
+
+// Last frame's resolved scene color (HDR, before post) and depth (reversed: 1 = near, 0 = far).
+@group(0) @binding(11) var spark_ssr_color: texture_2d<f32>;
+@group(0) @binding(12) var spark_ssr_depth: texture_depth_2d;
+
+// Steps along one reflection ray; the jitter per pixel turns the banding of a coarse step into noise TAA resolves.
+const SPARK_SSR_STEPS: u32 = 32u;
+// Rougher surfaces than this reflect only the prefiltered sky: a screen trace would be a blurry lie.
+const SPARK_SSR_MAX_ROUGHNESS: f32 = 0.6;
+
+// View distance of a reversed-Z depth value, with the camera's near and far planes.
+fn spark_ssr_linear(raw: f32) -> f32 {
+    let near = frame.camera.x;
+    let far = frame.camera.y;
+    return far * near / (near + raw * (far - near));
+}
+
+// The reflection of world point `p` along direction `r`, found in last frame's image: rgb = color, a = confidence
+// (0 = no hit, use the sky). Off (a = 0) while `graphics.ssr` is 0 or no frame is in the history yet.
+fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec4<f32> {
+    let strength = frame.ibl.y;
+    if (strength <= 0.0 || roughness > SPARK_SSR_MAX_ROUGHNESS) {
+        return vec4<f32>(0.0);
+    }
+    let size = vec2<f32>(textureDimensions(spark_ssr_depth));
+    let max_distance = frame.ibl.z;
+    let step = max_distance / f32(SPARK_SSR_STEPS);
+    // Start off the surface so the ray does not hit the pixel it leaves from.
+    let p = world_pos + n * (0.02 + 0.002 * distance(world_pos, frame.camera_pos.xyz));
+    // Per-pixel jitter that changes every frame, so TAA averages the step banding away instead of freezing it as noise.
+    let jitter = fract(sin(dot(p, vec3<f32>(12.9898, 78.233, 37.719)) + frame.time.w * 0.618) * 43758.5453);
+    var t = step * (0.15 + jitter);
+    var prev_t = 0.0;
+    for (var i = 0u; i < SPARK_SSR_STEPS; i = i + 1u) {
+        let q = p + r * t;
+        let clip = frame.prev_view_proj * vec4<f32>(q, 1.0);
+        if (clip.w <= 1e-4) {
+            break;
+        }
+        let ndc = clip.xyz / clip.w;
+        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+            break;
+        }
+        let px = clamp(vec2<i32>(uv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+        let scene_raw = textureLoad(spark_ssr_depth, px, 0);
+        // Reversed depth: a smaller value is farther. The ray is behind the stored surface once it is farther.
+        if (scene_raw > 0.0 && ndc.z < scene_raw) {
+            let gap = spark_ssr_linear(ndc.z) - spark_ssr_linear(scene_raw);
+            // A thin surface stops the ray; a gap thicker than this is the ray passing behind an object.
+            if (gap < step * 1.5 + 0.1) {
+                // Refine between the last point in front and this one: a hit at step precision smears the reflection.
+                var lo = prev_t;
+                var hi = t;
+                for (var k = 0u; k < 5u; k = k + 1u) {
+                    let mid = 0.5 * (lo + hi);
+                    let mc = frame.prev_view_proj * vec4<f32>(p + r * mid, 1.0);
+                    let mn = mc.xyz / mc.w;
+                    let muv = vec2<f32>(mn.x * 0.5 + 0.5, 0.5 - mn.y * 0.5);
+                    let mpx = clamp(vec2<i32>(muv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+                    if (mn.z < textureLoad(spark_ssr_depth, mpx, 0)) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                let hc = frame.prev_view_proj * vec4<f32>(p + r * hi, 1.0);
+                let hn = hc.xy / hc.w;
+                let uv = clamp(vec2<f32>(hn.x * 0.5 + 0.5, 0.5 - hn.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+                let color = textureSampleLevel(spark_ssr_color, spark_sky_sampler, uv, 0.0).rgb;
+                let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+                let screen_fade = smoothstep(0.0, 0.1, edge);
+                let distance_fade = 1.0 - smoothstep(0.6, 1.0, t / max_distance);
+                let rough_fade = 1.0 - smoothstep(SPARK_SSR_MAX_ROUGHNESS * 0.5, SPARK_SSR_MAX_ROUGHNESS, roughness);
+                return vec4<f32>(color, strength * screen_fade * distance_fade * rough_fade);
+            }
+        }
+        prev_t = t;
+        t = t + step;
+    }
+    return vec4<f32>(0.0);
+}
