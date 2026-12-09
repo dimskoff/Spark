@@ -20,6 +20,14 @@ use crate::uniforms::*;
 const CAMERA_CUT_DISTANCE: f32 = 10.0;
 const CAMERA_CUT_COS: f32 = 0.7;
 
+/// Which part of the (possibly split) 3D color pass one call draws. Glass forces the split so its refraction samples
+/// only opaque pixels; a game without glass keeps the single pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScenePhase {
+    Opaque,
+    Transparent,
+}
+
 /// Moves the image by a part of a pixel (clip space).
 fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
     let halton = |mut i: u64, base: u64| {
@@ -93,6 +101,11 @@ impl Renderer {
         let mut mats = std::mem::take(&mut self.world_matrices);
         let mut vis = std::mem::take(&mut self.world_visible);
         scene.compute_world_transforms(world.time.alpha(), &mut mats, &mut vis);
+        // Glass needs the opaque image of this frame copied before any blended pixel is drawn: keep the copy (and its
+        // mip chain) only while a transmissive object is visible, so a game without glass pays nothing.
+        let transmission_on =
+            scene.iter().any(|(id, obj)| obj.mesh.is_some() && vis[id.index() as usize] && obj.material.transmission > 0.0);
+        self.transmission.sync(&self.device, transmission_on, internal, self.scene_format);
         let SelectedLights { mut lights, dropped: lights_dropped, shadows: shadow_requests } = collect_lights(scene, &mats, &vis, &planes);
         let light_count = lights.len();
         self.decals.sync(&self.queue, world);
@@ -154,6 +167,7 @@ impl Renderer {
             self.light_shadow.as_ref().map(|m| m.size * 64 + m.layers.len() as u32),
             self.ibl.generation,
             (self.ssr.generation << 32) | (self.ssgi.generation & 0xffff_ffff),
+            self.transmission.generation,
         );
         if key != self.frame_group_key || std::mem::take(&mut self.frame_group_stale) {
             let shadow_view = self.shadow.as_ref().map_or(&self.shadow_dummy.view, |m| &m.view);
@@ -176,6 +190,7 @@ impl Renderer {
                 self.ssr.views(),
                 (&self.decals.buffer, &self.decals.view),
                 self.ssgi.view(),
+                self.transmission.view(),
             );
             self.frame_group_key = key;
         }
@@ -369,6 +384,11 @@ impl Renderer {
                     ],
                     emissive: [emissive[0], emissive[1], emissive[2], cutoff],
                     coat: [m.clearcoat, m.clearcoat_roughness, m.sheen, m.sheen_roughness],
+                    glass: [m.transmission.clamp(0.0, 1.0), m.ior.clamp(1.0, 3.0), m.thickness.max(0.0), 0.0],
+                    glass_tint: {
+                        let a = m.transmission_absorption();
+                        [a[0], a[1], a[2], 0.0]
+                    },
                 },
                 shader: self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback),
                 variant,
@@ -567,6 +587,7 @@ impl Renderer {
                 || world.render.contact_shadows > 0.0,
             taa: rs.postfx.taa,
             occlusion: self.occlusion_enabled(),
+            transmission: transmission_on,
         });
 
         // The 2D canvas vertices are uploaded once per frame here: the "scene" layer pass draws them inside the 3D
@@ -586,7 +607,9 @@ impl Renderer {
                 PassKind::LightShadow => {
                     self.draw_light_shadows(encoder, &light_render, &self.light_batches, &self.light_batch_owner, &self.light_batch_faces)
                 }
-                PassKind::SceneColor => self.encode_scene_color(encoder, world),
+                PassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, transmission_on),
+                PassKind::Transmission => self.encode_transmission(encoder),
+                PassKind::SceneTransparent => self.encode_scene_color(encoder, world, ScenePhase::Transparent, true),
                 PassKind::DepthResolve => self.resolve_depth(encoder, world, samples),
                 PassKind::OcclusionRecord => {
                     // Record this frame's depth for the next frame's phase 2. It goes after the resolve: with MSAA the
@@ -624,10 +647,10 @@ impl Renderer {
         Ok(stats)
     }
 
-    /// The main 3D color pass: sky, then the opaque batches, then the transparent ones, into the scene target (and its
-    /// MSAA target). It reads what it needs from `self` / `world`, so the pass executor above can run it without
-    /// threading the frame's locals through.
-    fn encode_scene_color(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) {
+    /// One phase of the 3D color pass into the scene target (and its MSAA target): sky + opaque batches, or the blended
+    /// counterparts once `split` moved them into a pass after the transmission copy. It reads what it needs from `self`
+    /// / `world`, so the pass executor above can run it without threading the frame's locals through.
+    fn encode_scene_color(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World, phase: ScenePhase, split: bool) {
         // ensure_scene_target() runs at the start of every frame; if it ever did not, skip the pass with a log
         // instead of taking a running game down over an internal invariant.
         let Some(target) = self.scene_target.as_ref() else {
@@ -676,29 +699,41 @@ impl Renderer {
             }
         }
 
-        if sky.is_some() {
+        let opaque = phase == ScenePhase::Opaque;
+        if sky.is_some() && opaque {
             self.ensure_sky_pipeline(samples);
         }
         let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
+        let blended = |b: &Batch3| b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0;
         {
             let (color_view, resolve, depth_view) = match &target.msaa {
                 Some((_, cv, _, dv)) => (cv, Some(&target.color_view), dv),
                 None => (&target.color_view, None, &target.depth_view),
             };
+            // The MSAA image must survive a split: the transparent pass loads what the opaque one stored. With a single
+            // pass (or on the last one) the resolve writes the image and the multisampled attachment is dead.
+            let store = if resolve.is_some() && !(opaque && split) { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
+            let color_ops = wgpu::Operations {
+                load: if opaque {
+                    wgpu::LoadOp::Clear(wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: 1.0 })
+                } else {
+                    wgpu::LoadOp::Load
+                },
+                store,
+            };
+            let depth_ops =
+                wgpu::Operations { load: if opaque { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("spark scene"),
+                label: Some(if opaque { "spark scene" } else { "spark scene transparent" }),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: color_view,
                     depth_slice: None,
                     resolve_target: resolve,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: 1.0 }),
-                        store: if resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
-                    },
+                    ops: color_ops,
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(depth_ops),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -706,13 +741,14 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            if sky.is_some() {
+            if sky.is_some() && opaque {
                 pass.set_pipeline(&self.sky_pipelines[&samples]); // ensure_sky_pipeline() above
                 pass.draw(0..3, 0..1);
             }
             let (mut last_pipe, mut last_shader, mut last_mesh, mut last_texture) = (None, None, usize::MAX, None::<MaterialMapsKey>);
             let mut last_skin: Option<ObjectId> = None;
-            for b in &batches {
+            // Without a split this one pass draws both halves; with one, each phase draws only its own.
+            for b in batches.iter().filter(|b| !split || blended(b) != opaque) {
                 if last_pipe != Some((b.shader, b.variant)) {
                     pass.set_pipeline(self.pipeline(b.shader, (self.scene_format, b.variant, samples)));
                     last_pipe = Some((b.shader, b.variant));
@@ -745,5 +781,36 @@ impl Renderer {
             }
         }
         self.batches = batches;
+    }
+
+    /// Copies the opaque scene color of this frame into the transmission image, then builds its mip chain. It runs
+    /// between the opaque and transparent halves of the split so glass refracts opaque pixels only, never another pane.
+    fn encode_transmission(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(target) = self.scene_target.as_ref() else {
+            log::error!("transmission: the frame has no scene target; skipping the copy");
+            return;
+        };
+        let Some(transmission) = self.transmission.target() else {
+            log::error!("transmission: the pass ran without a copy target; skipping it");
+            return;
+        };
+        let size = target.size;
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target._color,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &transmission.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        );
+        // Roughness picks a level of this chain; a sharp pane still samples level 0 (see `transmission_shade`).
+        self.mip_gen.generate_in(&self.device, encoder, &transmission.texture, crate::mips::MipMode::Data);
     }
 }

@@ -577,6 +577,10 @@ impl UserData for LuaMaterial {
         f.add_field_method_get("clearcoat_roughness", |_, this| Ok(this.0.clearcoat_roughness));
         f.add_field_method_get("sheen", |_, this| Ok(this.0.sheen));
         f.add_field_method_get("sheen_roughness", |_, this| Ok(this.0.sheen_roughness));
+        f.add_field_method_get("transmission", |_, this| Ok(this.0.transmission));
+        f.add_field_method_get("ior", |_, this| Ok(this.0.ior));
+        f.add_field_method_get("thickness", |_, this| Ok(this.0.thickness));
+        f.add_field_method_get("transmission_tint", |_, this| Ok(LuaColor(this.0.transmission_tint)));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("tiling", |_, this, (Num(x), ONum(y)): (Num, ONum)| Ok(LuaMaterial(this.0.with_tiling(x, y.unwrap_or(x)))));
@@ -609,6 +613,13 @@ impl UserData for LuaMaterial {
         });
         m.add_method("with_clearcoat", |_, this, (Num(amount), ONum(rough)): (Num, ONum)| {
             Ok(LuaMaterial(this.0.with_clearcoat(amount, rough.unwrap_or(0.05))))
+        });
+        m.add_method("with_transmission", |_, this, (Num(amount), ONum(ior), ONum(thickness), tint): (Num, ONum, ONum, Option<Value>)| {
+            let tint = match tint {
+                Some(v) => to_color(&v, "with_transmission")?,
+                None => Color::WHITE,
+            };
+            Ok(LuaMaterial(this.0.with_transmission(amount, ior.unwrap_or(1.5), thickness.unwrap_or(0.05), tint)))
         });
         m.add_method("with_alpha_cutoff", |_, this, Num(v): Num| {
             let mut m = this.0;

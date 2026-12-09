@@ -118,6 +118,26 @@ pub struct Material {
     #[serde(default = "default_sheen_roughness")]
     #[reflect(range = 0.0..=1.0, clamp, step = 0.01, no_lua)]
     pub sheen_roughness: f32,
+    /// How much of the opaque scene behind the surface shows through (glass, water, ice): 0 = solid, 1 = fully
+    /// transmissive. Turns the material transparent and PBR on (see [`Material::with_transmission`]).
+    #[serde(default)]
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01, no_lua)]
+    pub transmission: f32,
+    /// Index of refraction of a transmissive surface (1.5 = glass, 1.33 = water, 2.4 = diamond). Bends the image
+    /// behind the surface. Clamped to 1..3 so the shader never refracts backwards or explodes.
+    #[serde(default = "default_ior")]
+    #[reflect(range = 1.0..=3.0, clamp, step = 0.01, no_lua)]
+    pub ior: f32,
+    /// How far light travels through a transmissive volume (metres): the thicker the glass, the darker and more
+    /// tinted what is behind it. Also the distance the refracted image is offset by.
+    #[serde(default = "default_transmission_thickness")]
+    #[reflect(range = 0.0..=10.0, clamp, step = 0.01, no_lua)]
+    pub thickness: f32,
+    /// Colour a transmissive volume keeps after [`TRANSMISSION_TINT_DISTANCE`] metres: grey-brown glass, green
+    /// water, blue ice. White keeps every colour (no absorption). See [`Material::transmission_absorption`].
+    #[serde(default = "default_transmission_tint")]
+    #[reflect(no_lua)]
+    pub transmission_tint: Color,
 }
 
 fn default_sheen_roughness() -> f32 {
@@ -127,6 +147,29 @@ fn default_sheen_roughness() -> f32 {
 fn default_clearcoat_roughness() -> f32 {
     0.05
 }
+
+fn default_ior() -> f32 {
+    1.5
+}
+
+fn default_transmission_thickness() -> f32 {
+    0.05
+}
+
+fn default_transmission_tint() -> Color {
+    Color::WHITE
+}
+
+/// Distance (metres) at which [`Material::transmission_tint`] is the colour light keeps after passing through the
+/// volume: the default [`Material::thickness`]. `transmission_absorption` turns the tint into a per-metre coefficient
+/// at this reference, so the shader only multiplies by the actual thickness.
+pub const TRANSMISSION_TINT_DISTANCE: f32 = 0.05;
+
+/// Roughness a material gets when `with_transmission` turns PBR on for it: sharp glass, not frosted.
+const GLASS_DEFAULT_ROUGHNESS: f32 = 0.05;
+
+/// Darkest tint channel the absorption may derive from (`ln(0)` is infinite; a tint of 0 keeps nothing).
+const TRANSMISSION_TINT_FLOOR: f32 = 1e-4;
 
 /// The fields of a [`Material`] that hold assets: in scene files and commands they are project paths
 /// (`texture = "assets/wall.png"`, `"assets/robot.glb#2"` for the third texture inside a model).
@@ -156,6 +199,10 @@ impl Default for Material {
             clearcoat_roughness: default_clearcoat_roughness(),
             sheen: 0.0,
             sheen_roughness: default_sheen_roughness(),
+            transmission: 0.0,
+            ior: default_ior(),
+            thickness: default_transmission_thickness(),
+            transmission_tint: default_transmission_tint(),
         }
     }
 }
@@ -211,8 +258,12 @@ impl Material {
         self
     }
 
-    /// The blend mode actually used (`Auto` resolved).
+    /// The blend mode actually used (`Auto` resolved). A transmissive material always blends: its pixel carries the
+    /// refracted scene, so it must be composited after the opaque pass, never written into it.
     pub fn effective_blend(&self) -> BlendMode {
+        if self.transmission > 0.0 {
+            return BlendMode::Alpha;
+        }
         match self.blend {
             BlendMode::Auto if self.color.a < 0.999 => BlendMode::Alpha,
             BlendMode::Auto => BlendMode::Opaque,
@@ -263,6 +314,33 @@ impl Material {
         self.clearcoat_roughness = roughness.clamp(0.0, 1.0);
         self.pbr = true;
         self
+    }
+
+    /// Glass, water or ice: `amount` of the opaque scene behind the surface shows through, bent by `ior` (1.5 = glass,
+    /// 1.33 = water), tinted by `thickness` metres of the volume and by `tint` (the colour kept after
+    /// [`TRANSMISSION_TINT_DISTANCE`] metres). Turns the material transparent and PBR on; a material that was not PBR
+    /// gets sharp glass roughness, so the refracted image stays recognizable.
+    pub fn with_transmission(mut self, amount: f32, ior: f32, thickness: f32, tint: Color) -> Self {
+        let was_pbr = self.pbr;
+        self.transmission = unit(amount);
+        self.ior = if ior.is_finite() { ior.clamp(1.0, 3.0) } else { default_ior() };
+        self.thickness = if thickness.is_finite() { thickness.max(0.0) } else { 0.0 };
+        self.transmission_tint = tint;
+        self.blend = BlendMode::Alpha;
+        self.pbr = true;
+        if !was_pbr {
+            self.roughness = GLASS_DEFAULT_ROUGHNESS;
+        }
+        self
+    }
+
+    /// Beer-Lambert absorption coefficient per metre, from [`Material::transmission_tint`] at
+    /// [`TRANSMISSION_TINT_DISTANCE`]: light keeps `exp(-absorption * distance)` of its colour. White tint = 0 (no
+    /// absorption); a tint of 0 is floored so the coefficient stays finite.
+    pub fn transmission_absorption(&self) -> [f32; 3] {
+        let tint = self.transmission_tint.to_linear();
+        let per_metre = |v: f32| -(v.clamp(TRANSMISSION_TINT_FLOOR, 1.0).ln()) / TRANSMISSION_TINT_DISTANCE;
+        [per_metre(tint[0]), per_metre(tint[1]), per_metre(tint[2])]
     }
 
     pub fn with_emissive(mut self, emissive: Color) -> Self {
@@ -340,5 +418,41 @@ mod tests {
         assert_eq!((n.metallic, n.roughness), (0.0, 0.0), "NaN never reaches the shader");
         let e = Material::default().with_emissive(Color::BLUE);
         assert!(!e.pbr, "emissive works without PBR");
+    }
+
+    #[test]
+    fn transmission_enables_glass_defaults_and_never_stays_opaque() {
+        let m = Material::color(Color::RED).with_transmission(2.0, -1.0, -3.0, Color::WHITE);
+        assert_eq!(m.transmission, 1.0, "amount is clamped");
+        assert_eq!(m.ior, 1.0, "ior is clamped to the physical range");
+        assert_eq!(m.thickness, 0.0, "a negative path length is no path");
+        assert!(m.pbr);
+        assert_eq!(m.roughness, 0.05, "a fresh glass material is sharp, not frosted");
+        assert!(m.is_transparent(), "transmission always blends");
+        assert_eq!(m.with_blend(BlendMode::Opaque).effective_blend(), BlendMode::Alpha);
+
+        // An existing PBR material keeps its roughness: frosted glass is a choice, not the default.
+        let rough = Material::pbr(Color::WHITE, 0.0, 0.8).with_transmission(1.0, 1.5, 0.1, Color::WHITE);
+        assert_eq!(rough.roughness, 0.8);
+        let nan = Material::default().with_transmission(f32::NAN, f32::NAN, f32::NAN, Color::WHITE);
+        assert_eq!((nan.transmission, nan.ior, nan.thickness), (0.0, 1.5, 0.0), "NaN never reaches the shader");
+    }
+
+    #[test]
+    fn transmission_absorption_matches_beer_lambert() {
+        let clear = Material::default().with_transmission(1.0, 1.5, 0.05, Color::WHITE);
+        assert_eq!(clear.transmission_absorption(), [0.0; 3], "a white tint absorbs nothing");
+        // A mid grey sRGB tint: the reference thickness keeps exactly that (linear) fraction of the light.
+        let grey = Color::rgb(0.5, 0.5, 0.5);
+        let m = Material::default().with_transmission(1.0, 1.5, 0.05, grey);
+        let absorption = m.transmission_absorption();
+        let kept = (-absorption[0] * TRANSMISSION_TINT_DISTANCE).exp();
+        assert!((kept - grey.to_linear()[0]).abs() < 1e-5, "the reference thickness keeps the tint: {kept} vs {absorption:?}");
+        // Twice the thickness keeps the square of it: Beer-Lambert over distance.
+        let twice = (-absorption[0] * 2.0 * TRANSMISSION_TINT_DISTANCE).exp();
+        assert!((twice - grey.to_linear()[0] * grey.to_linear()[0]).abs() < 1e-5, "{twice}");
+        // A black tint is floored to a large but finite coefficient.
+        let black = Material::default().with_transmission(1.0, 1.5, 0.05, Color::BLACK);
+        assert!(black.transmission_absorption().iter().all(|v| v.is_finite() && *v > 1.0));
     }
 }

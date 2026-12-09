@@ -38,6 +38,8 @@ pub(crate) enum Resource {
     SceneDepth,
     /// The single-sample scene color image.
     SceneColor,
+    /// This frame's opaque scene color copy, refracted by transmissive surfaces.
+    Transmission,
     /// One post target pool slot (intermediate image of the post chain).
     PostImage(usize),
     /// The previous frame's depth reduced to the Hi-Z pyramid (written by the occlusion record pass).
@@ -61,6 +63,7 @@ impl std::fmt::Display for Resource {
             Self::MsaaDepth => write!(f, "msaa depth"),
             Self::SceneDepth => write!(f, "scene depth"),
             Self::SceneColor => write!(f, "scene color"),
+            Self::Transmission => write!(f, "transmission color"),
             Self::PostImage(slot) => write!(f, "post image {slot}"),
             Self::OcclusionPyramid => write!(f, "occlusion pyramid"),
             Self::Output => write!(f, "output"),
@@ -77,6 +80,10 @@ pub(crate) enum PassKind {
     LightShadow,
     /// The main 3D color pass (sky, opaque, transparent).
     SceneColor,
+    /// Copies the opaque scene color into the transmission image and builds its mip chain.
+    Transmission,
+    /// The transparent part of the 3D color pass (blended objects, glass refracting the opaque copy).
+    SceneTransparent,
     /// Resolves the MSAA depth into the single-sample depth the post chain and culling read.
     DepthResolve,
     /// Records this frame's depth for the next frame's culling phase 2.
@@ -119,6 +126,9 @@ pub(crate) struct ScenePasses {
     pub(crate) taa: bool,
     /// Culling phase 2 records this frame's depth.
     pub(crate) occlusion: bool,
+    /// A transmissive material is drawn: the transparent part of the color pass moves behind a copy of the opaque
+    /// scene color, so glass (and every other blended object) can refract what is behind it.
+    pub(crate) transmission: bool,
 }
 
 /// Which pass first wrote a resource and which pass read it last (its live range in the frame).
@@ -185,6 +195,18 @@ impl FrameGraph {
         let mut outputs = vec![Resource::SceneColor];
         outputs.push(if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth });
         g.push(Pass::new("scene", PassKind::SceneColor, inputs, outputs));
+        // Glass refracts the opaque scene: the color pass splits, and this copy (plus its mip chain) runs after the
+        // opaque objects, before any blended pixel is composited over the image.
+        if facts.transmission {
+            let depth = if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth };
+            g.push(Pass::new("transmission", PassKind::Transmission, vec![Resource::SceneColor], vec![Resource::Transmission]));
+            g.push(Pass::new(
+                "scene_transparent",
+                PassKind::SceneTransparent,
+                vec![Resource::SceneColor, Resource::Transmission, depth],
+                vec![Resource::SceneColor, depth],
+            ));
+        }
         if facts.msaa && facts.depth_wanted {
             g.push(Pass::new("depth_resolve", PassKind::DepthResolve, vec![Resource::MsaaDepth], vec![Resource::SceneDepth]));
         }
@@ -587,7 +609,7 @@ mod tests {
     use crate::post::Plan;
 
     fn all_scene() -> ScenePasses {
-        ScenePasses { shadows: true, light_shadows: true, msaa: true, depth_wanted: true, taa: false, occlusion: true }
+        ScenePasses { shadows: true, light_shadows: true, msaa: true, depth_wanted: true, taa: false, occlusion: true, transmission: false }
     }
 
     fn post_chain(kinds: &[PostFxKind]) -> Vec<Stage> {
@@ -622,6 +644,29 @@ mod tests {
         graph.remove("scene").expect("the scene pass is declared");
         let err = graph.validate().expect_err("a reader with no writer must be refused");
         assert_eq!(err, GraphError::MissingInput { pass: "scene_layer", index: 0, resource: Resource::SceneColor });
+    }
+
+    /// A transmissive material splits the color pass: the opaque scene is copied (and mip-chained) before the
+    /// transparent pass that refracts it, and the depth resolve still runs after the transparent part.
+    #[test]
+    fn transmission_splits_the_scene_pass_before_the_transparent_one() {
+        let graph = FrameGraph::scene(ScenePasses { transmission: true, ..all_scene() });
+        assert_eq!(
+            graph.names(),
+            ["sun_shadow", "light_shadow", "scene", "transmission", "scene_transparent", "depth_resolve", "occlusion", "scene_layer"]
+        );
+        graph.validate().expect("the transmission copy gives the transparent pass its input");
+        let ranges = graph.lifetimes();
+        let copy = ranges.iter().find(|r| r.resource == Resource::Transmission).expect("transmission range");
+        assert_eq!((copy.first_write, copy.last_read), (3, Some(4)));
+        let color = ranges.iter().find(|r| r.resource == Resource::SceneColor).expect("scene color range");
+        assert_eq!(color.first_write, 2);
+        assert_eq!(color.last_read, Some(7), "the 2D layer reads the final image, after the transparent pass");
+        for msaa in [true, false] {
+            let graph = FrameGraph::scene(ScenePasses { msaa, taa: true, transmission: true, ..ScenePasses::default() });
+            assert_eq!(graph.names(), ["scene", "transmission", "scene_transparent"]);
+            graph.validate().expect("a transmissive frame without shadows or post");
+        }
     }
 
     /// The post stages land in the graph after the 3D passes, keep the plan's order, and declare the intermediate images

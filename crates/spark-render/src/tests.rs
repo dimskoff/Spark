@@ -81,9 +81,9 @@ pub(crate) fn gpu_guard() -> GpuGuard {
 fn uniforms_are_16_byte_aligned() {
     assert_eq!(size_of::<FrameUniform>() % 16, 0);
     assert_eq!(size_of::<ObjectUniform>() % 16, 0);
-    // The instance record is read by the shader and split into draws by this size: 224 bytes is the ABI, not a
+    // The instance record is read by the shader and split into draws by this size: 256 bytes is the ABI, not a
     // private detail. (The instance buffer is a storage buffer; there is no 64-record uniform window.)
-    assert_eq!(size_of::<ObjectUniform>(), 224);
+    assert_eq!(size_of::<ObjectUniform>(), 256);
 }
 
 #[test]
@@ -196,6 +196,95 @@ fn faint_alpha_material_is_still_drawn() {
     let image = r.screenshot(&world).expect("screenshot");
     let center = image.pixel(32, 32);
     assert!(center[0] > 20 && center[0] < 200, "alpha 0.2 should give a dim cube, got {center:?}");
+}
+
+/// A red unlit backdrop filling the view, a unit pane in front of it and the camera on the axis: what a transmissive
+/// material sees through its center.
+fn glass_over_red(material: Material) -> (World, ObjectId) {
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    let backdrop = world.add_mesh(MeshData::cube(1.0));
+    let id = world.spawn(backdrop, Material::unlit(Color::rgb(1.0, 0.0, 0.0)));
+    let o = world.scene.get_mut(id).expect("backdrop");
+    o.transform.position = Vec3::new(0.0, 0.0, -3.0);
+    o.transform.scale = Vec3::new(12.0, 12.0, 0.2);
+    let pane = world.add_mesh(MeshData::cube(2.0));
+    let id = world.spawn(pane, material);
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    (world, id)
+}
+
+/// Glass refracts the opaque scene of this frame: the red backdrop stays red through the pane.
+#[test]
+fn clear_glass_refracts_the_opaque_scene() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let (world, _) = glass_over_red(Material::color(Color::WHITE).with_transmission(1.0, 1.5, 0.05, Color::WHITE));
+    let center = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(center[0] > 100, "the red backdrop must show through clear glass, got {center:?}");
+    assert!(center[0] > center[1] + 40, "the pane is not tinted, got {center:?}");
+}
+
+/// Beer-Lambert: a grey tint absorbs the same share per metre, so the longer path through 0.8 m is darker than 0.1 m.
+/// (A saturated tint would swallow the red channel even at 0.1 m, which proves nothing about thickness.)
+#[test]
+fn thicker_tinted_glass_darkens_more() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let tint = Color::rgb(0.8, 0.8, 0.8);
+    let (mut world, id) = glass_over_red(Material::color(Color::WHITE).with_transmission(1.0, 1.5, 0.1, tint));
+    let thin = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    world.scene.get_mut(id).expect("pane").material.thickness = 0.8;
+    let thick = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(thin[0] > 40, "0.1 m of grey glass keeps some red, got {thin:?}");
+    assert!(thick[0] + 30 < thin[0], "0.8 m of the same glass must be darker: thin {thin:?}, thick {thick:?}");
+}
+
+/// A striped red backdrop behind a pane, so a blurred sample loses its contrast.
+fn glass_over_stripes(material: Material) -> (World, ObjectId) {
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    let mut pixels = Vec::new();
+    for _ in 0..16 {
+        for x in 0..16 {
+            pixels.extend_from_slice(if x % 2 == 0 { &[255, 0, 0, 255] } else { &[0, 0, 0, 255] });
+        }
+    }
+    let texture = world.assets.add_texture(ImageData::new(16, 16, pixels));
+    let backdrop = world.add_mesh(MeshData::cube(1.0));
+    let id = world.spawn(backdrop, Material::unlit(Color::WHITE).with_texture(texture));
+    let o = world.scene.get_mut(id).expect("backdrop");
+    o.transform.position = Vec3::new(0.0, 0.0, -3.0);
+    o.transform.scale = Vec3::new(12.0, 12.0, 0.2);
+    let pane = world.add_mesh(MeshData::cube(2.0));
+    let id = world.spawn(pane, material);
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    (world, id)
+}
+
+/// Peak-to-peak red over a screen row through the pane: how much stripe detail survives the glass.
+fn stripe_contrast(image: &ImageData) -> u8 {
+    let (mut low, mut high) = (u8::MAX, 0);
+    for v in (24..40).map(|x| image.pixel(x, 32)[0]) {
+        low = low.min(v);
+        high = high.max(v);
+    }
+    high - low
+}
+
+/// Roughness picks a bigger mip of the copy: the stripes seen through a frosted pane are flatter than through clear glass.
+#[test]
+fn rough_glass_blurs_the_scene_behind() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let (mut world, id) = glass_over_stripes(Material::color(Color::WHITE).with_transmission(1.0, 1.5, 0.05, Color::WHITE));
+    let clear = stripe_contrast(&r.screenshot(&world).expect("screenshot"));
+    world.scene.get_mut(id).expect("pane").material.roughness = 1.0;
+    let frosted = stripe_contrast(&r.screenshot(&world).expect("screenshot"));
+    assert!(clear > 30, "clear glass shows the stripes, got contrast {clear}");
+    assert!(frosted + 10 < clear, "frosted glass must blur them: clear {clear}, frosted {frosted}");
 }
 
 /// The opaque cutoff is the object's Material.alpha_cutoff, not a pipeline constant: a texture at alpha 0.5 is cut

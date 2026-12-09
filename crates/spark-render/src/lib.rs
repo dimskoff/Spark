@@ -51,6 +51,7 @@ mod skinning;
 mod ssgi;
 mod ssr;
 mod stats;
+mod transmission;
 mod uniforms;
 
 #[cfg(test)]

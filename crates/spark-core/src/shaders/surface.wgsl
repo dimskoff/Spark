@@ -8,6 +8,8 @@ struct Object {
     pbr: vec4<f32>,    // metallic, roughness, has normal map (0 / 1), maps: bits 1 = orm, 2 = emissive, 4 = two-channel (BC5) normal map
     emissive: vec4<f32>, // rgb, linear; a = alpha below which pixels are cut out
     coat: vec4<f32>,     // clear coat amount (0 = none), clear coat roughness, sheen amount (0 = none), sheen roughness
+    glass: vec4<f32>,    // transmission amount (0 = opaque), index of refraction, thickness (m), spare
+    glass_tint: vec4<f32>, // Beer-Lambert absorption per metre (rgb), a = spare
 };
 
 // Per-object instance data of every drawn object (instanced draws). `object` = the one being drawn.
@@ -657,6 +659,49 @@ fn debug_view(view: u32, world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>, me
     }
 }
 
+// ─── Transmission / refraction (see crates/spark-render/src/transmission.rs) ───
+
+// The refracted sample is clamped to this share of the screen around the pixel: a thick volume must not look up the
+// far side of the level (or behind the camera) and paint the wrong object into the pane.
+const SPARK_REFRACTION_MAX_UV: f32 = 0.08;
+
+// Fresnel reflectance of a dielectric seen at `cos_theta` (Schlick), from the volume's index of refraction.
+fn spark_schlick(cos_theta: f32, ior: f32) -> f32 {
+    let r0 = (ior - 1.0) / (ior + 1.0);
+    let f0 = r0 * r0;
+    return f0 + (1.0 - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
+}
+
+// Shade of a transmissive surface (glass, water, ice): what is behind it, bent by its index of refraction and blurred
+// by its roughness, tinted by Beer-Lambert absorption over its thickness, plus the Fresnel reflection of the
+// environment. `screen_uv` is the pixel the surface covers in the transmission copy.
+fn transmission_shade(screen_uv: vec2<f32>, world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let n = normalize(normal);
+    let v = normalize(frame.camera_pos.xyz - world_pos);
+    let ior = clamp(object.glass.y, 1.0, 3.0);
+    let thickness = max(object.glass.z, 0.0);
+    // Entering the volume: the ray goes from air (1.0) into `ior`; `refract` returns 0 on total internal reflection.
+    let bent = refract(-v, n, 1.0 / ior);
+    let dir = select(bent, -v, dot(bent, bent) < 1e-8);
+    let clip = frame.view_proj * vec4<f32>(world_pos + dir * thickness, 1.0);
+    let ndc = clip.xy / max(clip.w, 1e-4);
+    let shifted = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let inside = clip.w > 0.0 && all(shifted >= vec2<f32>(0.0)) && all(shifted <= vec2<f32>(1.0));
+    let offset = select(vec2<f32>(0.0), shifted - screen_uv, inside);
+    let uv = clamp(screen_uv + clamp(offset, vec2<f32>(-SPARK_REFRACTION_MAX_UV), vec2<f32>(SPARK_REFRACTION_MAX_UV)), vec2<f32>(0.0), vec2<f32>(1.0));
+    // Rougher glass samples a smaller mip, which blurs what is seen through it.
+    let levels = f32(max(textureNumLevels(spark_transmission_color) - 1u, 0u));
+    let refracted = textureSampleLevel(spark_transmission_color, spark_sky_sampler, uv, clamp(roughness, 0.0, 1.0) * levels).rgb;
+    let keep = exp(-object.glass_tint.rgb * thickness);
+    let volume = refracted * keep + base * ambient_light(n) * (vec3<f32>(1.0) - keep);
+    let r = reflect(-v, n);
+    let sky = ambient_reflection(r, clamp(roughness, 0.0, 1.0));
+    let ssr = ssr_trace(world_pos, n, r, roughness);
+    let reflection = mix(sky, ssr.rgb, ssr.a);
+    // The share of light the surface reflects rather than transmits (Fresnel): stronger at grazing angles.
+    return mix(volume, reflection, spark_schlick(max(dot(n, v), 0.0), ior));
+}
+
 fn default_fragment(f: Fragment) -> vec4<f32> {
     let base_in = surface_color(f.uv);
     var n = surface_normal(f.world_pos, f.normal, f.uv);
@@ -700,6 +745,14 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
         }
     }
     rgb = rgb + glow;
+    if (object.glass.x > 0.0) {
+        // The pane replaces the pixel (alpha 1): the blended pass draws its reflection and refraction over the opaque
+        // image instead of fading whatever was blended under it.
+        let screen_uv = f.clip.xy / vec2<f32>(textureDimensions(spark_transmission_color));
+        let glass = transmission_shade(screen_uv, f.world_pos, n, base.rgb, rough);
+        rgb = mix(rgb, glass, clamp(object.glass.x, 0.0, 1.0));
+        return vec4<f32>(apply_fog(rgb, f.world_pos), 1.0);
+    }
     return vec4<f32>(apply_fog(rgb, f.world_pos), base.a);
 }
 

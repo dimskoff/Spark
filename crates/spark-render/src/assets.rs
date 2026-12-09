@@ -36,7 +36,7 @@ impl Renderer {
             old_textures = self.texture_uids.drain(..).zip(self.textures.drain(..)).collect();
             old_cubemaps = self.cubemap_uids.drain(..).zip(self.cubemaps.drain(..)).collect();
             // The shader bindings and the sky refer to the old numbers.
-            self.frame_group_key = (None, None, None, 0, 0);
+            self.frame_group_key = (None, None, None, 0, 0, 0);
             self.frame_group_stale = true;
             self.normal_mapped_groups.clear();
             self.shaders.clear();

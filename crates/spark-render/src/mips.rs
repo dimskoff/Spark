@@ -73,6 +73,10 @@ pub(crate) struct MipGen {
     color: wgpu::RenderPipeline,
     data: wgpu::RenderPipeline,
     normal: wgpu::RenderPipeline,
+    /// [`MipMode::Data`] into the scene image's format (the transmission chain), not the RGBA8 data format of
+    /// material maps: a render pipeline's target format must equal the texture it draws into.
+    data_scene: wgpu::RenderPipeline,
+    scene_format: wgpu::TextureFormat,
 }
 
 /// Number of levels of a full chain down to 1x1.
@@ -81,7 +85,8 @@ pub(crate) fn mip_levels(width: u32, height: u32) -> u32 {
 }
 
 impl MipGen {
-    pub(crate) fn new(device: &wgpu::Device) -> Self {
+    /// `scene_format`: the color format of the 3D scene image, for the transmission mip chain.
+    pub(crate) fn new(device: &wgpu::Device, scene_format: wgpu::TextureFormat) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("spark mips"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -131,23 +136,37 @@ impl MipGen {
             color: pipeline("fs_color", COLOR_FORMAT),
             data: pipeline("fs_data", DATA_FORMAT),
             normal: pipeline("fs_normal", DATA_FORMAT),
+            data_scene: pipeline("fs_data", scene_format),
+            scene_format,
             layout,
         }
     }
 
     /// Fills levels 1.. of every layer of `texture` from its level 0. The texture needs `RENDER_ATTACHMENT` and
-    /// `TEXTURE_BINDING`, and the format of `mode` (sRGB color for [`MipMode::Color`], plain RGBA8 for the others).
+    /// `TEXTURE_BINDING`, and the format of `mode` (sRGB color for [`MipMode::Color`], plain RGBA8 for the others,
+    /// or the scene image's format for [`MipMode::Data`]).
     pub(crate) fn generate(&self, device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, mode: MipMode) {
+        if texture.mip_level_count() <= 1 {
+            return;
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark mips") });
+        self.generate_in(device, &mut encoder, texture, mode);
+        queue.submit([encoder.finish()]);
+    }
+
+    /// [`Self::generate`] into the caller's encoder, without submitting: the transmission chain is drawn in the
+    /// frame's own encoder right after the opaque pass, so its copy and mips stay ordered with the frame.
+    pub(crate) fn generate_in(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, mode: MipMode) {
         let levels = texture.mip_level_count();
         if levels <= 1 {
             return;
         }
         let pipeline = match mode {
             MipMode::Color => &self.color,
+            MipMode::Data if texture.format() == self.scene_format => &self.data_scene,
             MipMode::Data => &self.data,
             MipMode::Normal => &self.normal,
         };
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark mips") });
         for layer in 0..texture.depth_or_array_layers() {
             let view = |level: u32| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
@@ -186,7 +205,6 @@ impl MipGen {
                 pass.draw(0..3, 0..1);
             }
         }
-        queue.submit([encoder.finish()]);
     }
 }
 

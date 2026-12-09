@@ -2736,6 +2736,26 @@
           "name": "sheen_roughness",
           "ty": "number",
           "doc": ""
+        },
+        {
+          "name": "transmission",
+          "ty": "number",
+          "doc": "how much of the opaque scene behind the surface shows through, 0..1 (glass, water, ice)"
+        },
+        {
+          "name": "ior",
+          "ty": "number",
+          "doc": "index of refraction that bends the scene behind: 1.33 water, 1.5 glass, 2.4 diamond"
+        },
+        {
+          "name": "thickness",
+          "ty": "number",
+          "doc": "metres of the volume the refracted light crosses (Beer-Lambert tint over this distance)"
+        },
+        {
+          "name": "transmission_tint",
+          "ty": "Color",
+          "doc": "color the volume keeps after 5 cm (the tint of `with_transmission`)"
         }
       ],
       "methods": [
@@ -2948,6 +2968,34 @@
           ],
           "ret": "Material",
           "doc": "soft glow of fabric at grazing angles (velvet, cotton, felt), tinted by the color: amount 0..1, roughness (default 0.5); turns PBR on"
+        },
+        {
+          "name": "with_transmission",
+          "generics": "",
+          "params": [
+            {
+              "name": "amount",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "ior",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "thickness",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "tint",
+              "ty": "ColorLike?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "glass / water / ice: amount 0..1 of the opaque scene shows through, bent by ior (default 1.5, water 1.33), tinted by thickness metres of the volume; tint is the color kept after 5 cm. Draws transparent and PBR."
         },
         {
           "name": "with_shader",
@@ -12725,6 +12773,69 @@
               "clamp": true
             },
             "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "transmission",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How much of the opaque scene behind the surface shows through (glass, water, ice): 0 = solid, 1 = fully\ntransmissive. Turns the material transparent and PBR on (see [`Material::with_transmission`]).",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "ior",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Index of refraction of a transmissive surface (1.5 = glass, 1.33 = water, 2.4 = diamond). Bends the image\nbehind the surface. Clamped to 1..3 so the shader never refracts backwards or explodes.",
+            "default": 1.5,
+            "range": {
+              "min": 1.0,
+              "max": 3.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "thickness",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How far light travels through a transmissive volume (metres): the thicker the glass, the darker and more\ntinted what is behind it. Also the distance the refracted image is offset by.",
+            "default": 0.05,
+            "range": {
+              "min": 0.0,
+              "max": 10.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "transmission_tint",
+            "kind": "color",
+            "luau_type": "Color",
+            "doc": "Colour a transmissive volume keeps after [`TRANSMISSION_TINT_DISTANCE`] metres: grey-brown glass, green\nwater, blue ice. White keeps every colour (no absorption). See [`Material::transmission_absorption`].",
+            "default": [
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ],
             "read_only": false,
             "hidden": false,
             "transient": false

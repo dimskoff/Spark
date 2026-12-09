@@ -518,6 +518,14 @@ declare extern type Material with
     clearcoat_roughness: number
     sheen: number
     sheen_roughness: number
+    -- how much of the opaque scene behind the surface shows through, 0..1 (glass, water, ice)
+    transmission: number
+    -- index of refraction that bends the scene behind: 1.33 water, 1.5 glass, 2.4 diamond
+    ior: number
+    -- metres of the volume the refracted light crosses (Beer-Lambert tint over this distance)
+    thickness: number
+    -- color the volume keeps after 5 cm (the tint of `with_transmission`)
+    transmission_tint: Color
     function with_metallic(self, metallic: number): Material
     function with_roughness(self, roughness: number): Material
     function with_emissive(self, color: ColorLike): Material
@@ -529,6 +537,8 @@ declare extern type Material with
     function with_clearcoat(self, amount: number, roughness: number?): Material
     -- soft glow of fabric at grazing angles (velvet, cotton, felt), tinted by the color: amount 0..1, roughness (default 0.5); turns PBR on
     function with_sheen(self, amount: number, roughness: number?): Material
+    -- glass / water / ice: amount 0..1 of the opaque scene shows through, bent by ior (default 1.5, water 1.33), tinted by thickness metres of the volume; tint is the color kept after 5 cm. Draws transparent and PBR.
+    function with_transmission(self, amount: number, ior: number?, thickness: number?, tint: ColorLike?): Material
     function with_shader(self, shader: Shader?): Material
     function with_data(self, a: number, b: number?, c: number?, d: number?): Material
 end

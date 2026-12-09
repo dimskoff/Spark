@@ -25,7 +25,7 @@ image.workspace = true
 fontdue = "0.9.4"
 miniz_oxide = "0.8"
 naga = { version = "30", features = ["wgsl-in"] }
-gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_unlit", "KHR_materials_pbrSpecularGlossiness"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_unlit", "KHR_materials_pbrSpecularGlossiness", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_ior"] }
 
 [dev-dependencies]
 serde_json.workspace = true

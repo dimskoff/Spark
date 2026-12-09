@@ -184,6 +184,8 @@ impl Renderer {
                 },
                 // Screen-space GI of the previous frame, gathered and blurred at half resolution (see `ssgi.rs`).
                 texture_entry(crate::ssgi::GI_BINDING, fs),
+                // This frame's opaque scene color copy, refracted by transmissive surfaces (see `transmission.rs`).
+                texture_entry(crate::transmission::TRANSMISSION_BINDING, fs),
             ],
         );
         // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`.
@@ -252,7 +254,7 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let mip_gen = crate::mips::MipGen::new(&device);
+        let mip_gen = crate::mips::MipGen::new(&device, scene_format);
         let sky_dummy = upload_cube(&device, &queue, &mip_gen, &std::array::from_fn(|_| ImageData::solid(Color::WHITE)));
         // Prefiltered sky maps: Rgba16Float when the device can filter it (HDR skies survive),
         // plain Rgba8Unorm otherwise, with the reason logged once.
@@ -271,6 +273,7 @@ impl Renderer {
         let ssr = crate::ssr::Ssr::new(&device, scene_format);
         let decals = crate::decals::Decals::new(&device);
         let ssgi = crate::ssgi::Ssgi::new(&device);
+        let transmission = crate::transmission::Transmission::new(&device, scene_format);
         let frame_bind_group = frame_bind_group(
             &device,
             &frame_layout,
@@ -288,6 +291,7 @@ impl Renderer {
             ssr.views(),
             (&decals.buffer, &decals.view),
             ssgi.view(),
+            transmission.view(),
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark sky"),
@@ -540,10 +544,11 @@ impl Renderer {
             ssr,
             decals,
             ssgi,
+            transmission,
             mip_gen,
             skinning: None,
             cubemaps: Vec::new(),
-            frame_group_key: (None, None, None, 0, 0),
+            frame_group_key: (None, None, None, 0, 0, 0),
             light_shadow_dummy,
             light_shadow: None,
             light_slots: [None; MAX_SHADOWED],
@@ -731,7 +736,7 @@ pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 pub(crate) const STORAGE_BUFFERS: u32 = 3;
 
 /// Bytes one storage binding must reach: the cluster block is the widest of the three and dominates both the 16 KiB
-/// light list and one 224-byte instance record.
+/// light list and one 256-byte instance record.
 pub(crate) fn storage_requirement() -> u64 {
     LIGHTS_BUFFER_SIZE.max(crate::clusters::CLUSTER_BUFFER_SIZE).max(size_of::<ObjectUniform>() as u64)
 }
@@ -812,7 +817,7 @@ mod backend_tests {
     fn storage_requirement_needs_three_buffers_and_the_cluster_block() {
         let required = storage_requirement();
         assert_eq!(required, CLUSTER_BUFFER_SIZE, "the cluster block is the bigger binding");
-        assert_eq!(std::mem::size_of::<ObjectUniform>(), 224);
+        assert_eq!(std::mem::size_of::<ObjectUniform>(), 256);
         const { assert!(CLUSTER_BUFFER_SIZE > LIGHTS_BUFFER_SIZE, "the cluster block dominates the light list") };
         assert_eq!(STORAGE_BUFFERS, 3, "the gate promises three storage buffers");
 

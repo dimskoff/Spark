@@ -44,6 +44,10 @@ read the entries below for your old version and the new one, fix the code, then 
 - `graphics.volumetric_light` also scatters point and spot lights: halos round lamps and searchlight cones in fog.
 - `graphics.fog_falloff` and `graphics.fog_height`: height fog, thinning out above a height (misty valleys).
 - `Material:with_sheen(amount, roughness)`: fabric sheen (velvet, cotton, felt), a soft glow at grazing angles.
+- `Material:with_transmission(amount, ior, thickness, tint)` (and the `transmission`, `ior`, `thickness`,
+  `transmission_tint` fields): glass, water and ice refract the opaque scene of the same frame, blurred by roughness,
+  tinted by Beer-Lambert absorption over `thickness` and reflecting the sky/SSR by Fresnel. glTF
+  `KHR_materials_transmission`, `KHR_materials_volume` and `KHR_materials_ior` import into it.
 - `spark diagnose` is quieter and consistent: an object with particles, an animator, a cloth or a vehicle is not
   "nothing to draw"; unnamed objects off camera are one info note listing their ids instead of a warning each; text output
   prints object ids; `--why` gives SPK-CAM-OUTSIDE for an off-camera object like plain diagnose (SPK-RENDER-CULLED is

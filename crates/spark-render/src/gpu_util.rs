@@ -82,6 +82,7 @@ pub(crate) fn frame_bind_group(
     ssr: (&wgpu::TextureView, &wgpu::TextureView),
     decals: (&wgpu::Buffer, &wgpu::TextureView),
     gi: &wgpu::TextureView,
+    transmission: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spark frame"),
@@ -103,6 +104,10 @@ pub(crate) fn frame_bind_group(
             wgpu::BindGroupEntry { binding: crate::decals::DECAL_BUFFER_BINDING, resource: decals.0.as_entire_binding() },
             wgpu::BindGroupEntry { binding: crate::decals::DECAL_TEXTURE_BINDING, resource: wgpu::BindingResource::TextureView(decals.1) },
             wgpu::BindGroupEntry { binding: crate::ssgi::GI_BINDING, resource: wgpu::BindingResource::TextureView(gi) },
+            wgpu::BindGroupEntry {
+                binding: crate::transmission::TRANSMISSION_BINDING,
+                resource: wgpu::BindingResource::TextureView(transmission),
+            },
         ],
     })
 }

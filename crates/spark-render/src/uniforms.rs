@@ -153,6 +153,10 @@ pub(crate) struct ObjectUniform {
     pub(crate) emissive: [f32; 4],
     /// clear coat amount, clear coat roughness, sheen amount, sheen roughness
     pub(crate) coat: [f32; 4],
+    /// transmission amount, index of refraction, thickness (m), reserved
+    pub(crate) glass: [f32; 4],
+    /// rgb = per-metre Beer-Lambert absorption of the transmission tint, a = reserved
+    pub(crate) glass_tint: [f32; 4],
 }
 
 /// Matches `struct PassInfo` in spark-core/src/shaders/post.wgsl.

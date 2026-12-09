@@ -602,6 +602,36 @@ impl ModelData {
                         ["clearcoatTexture", "clearcoatRoughnessTexture", "clearcoatNormalTexture"].iter().any(|k| coat.get(*k).is_some()),
                     );
                 }
+                // KHR_materials_transmission / KHR_materials_ior / KHR_materials_volume (glTF 2.0): glass, water and
+                // ice. The transmission factor is how much of the opaque scene shows through, the IOR bends it, and
+                // the volume's thickness and attenuation colour darken and tint it (Beer-Lambert, see
+                // `Material::transmission_absorption`).
+                if let Some(transmission) = m.transmission() {
+                    let amount = transmission.transmission_factor().clamp(0.0, 1.0);
+                    if amount > 0.0 {
+                        let ior = m.ior().unwrap_or(1.5);
+                        let mut thickness = 0.0;
+                        let mut tint = Color::WHITE;
+                        if let Some(volume) = m.volume() {
+                            thickness = volume.thickness_factor().max(0.0);
+                            let distance = volume.attenuation_distance();
+                            let c = volume.attenuation_color();
+                            // `attenuation_color` is the colour left after `distance` metres; the material stores it
+                            // at `TRANSMISSION_TINT_DISTANCE`, so raise every channel to that ratio. An infinite
+                            // distance (the glTF default) keeps white: no absorption.
+                            let exponent = if distance.is_finite() && distance > 0.0 {
+                                crate::material::TRANSMISSION_TINT_DISTANCE / distance
+                            } else {
+                                0.0
+                            };
+                            let channel = |v: f32| to_srgb(v.clamp(0.0, 1.0).powf(exponent));
+                            tint = Color::rgb(channel(c[0]), channel(c[1]), channel(c[2]));
+                            unsupported("a thickness texture (KHR_materials_volume)", volume.thickness_texture().is_some());
+                        }
+                        material = material.with_transmission(amount, ior, thickness, tint);
+                        unsupported("a transmission texture (KHR_materials_transmission)", transmission.transmission_texture().is_some());
+                    }
+                }
                 if let Some(info) = m.normal_texture() {
                     match image(info.texture().source().index(), assets) {
                         Ok(id) => material.normal_map = Some(id),

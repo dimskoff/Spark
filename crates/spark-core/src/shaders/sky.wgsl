@@ -174,6 +174,12 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
 // Last frame's bounce light at half resolution: rgb = light of the surfaces the bounce rays hit, a = share that hit.
 @group(0) @binding(15) var spark_gi: texture_2d<f32>;
 
+// ─── Transmission (crates/spark-render/src/transmission.rs) ───
+
+// This frame's opaque scene color, copied after the opaque pass and mip-chained by roughness: transmissive surfaces
+// sample it (see `transmission_shade` in surface.wgsl). 1x1 while nothing transmissive is drawn.
+@group(0) @binding(16) var spark_transmission_color: texture_2d<f32>;
+
 // Light arriving at `world_pos` from nearby surfaces on screen, read where this point was last frame: rgb = bounce light,
 // a = share of bounce rays that hit times the strength (0 = off). The caller swaps that share of the sky's diffuse light
 // for it, which also darkens creases the sky cannot reach.

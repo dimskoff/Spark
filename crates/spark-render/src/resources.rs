@@ -424,10 +424,10 @@ mod tests {
     /// coded budget error naming the binding, the records, the maximum and the fix.
     #[test]
     fn instance_budget_boundary_is_the_last_record_that_fits() {
-        assert_eq!(size_of::<ObjectUniform>(), 224);
-        let binding = 3 * 224u64;
+        assert_eq!(size_of::<ObjectUniform>(), 256);
+        let binding = 3 * 256u64;
         assert_eq!(instance_capacity(binding), 3);
-        assert_eq!(instance_buffer_limit(binding), 3 * 224);
+        assert_eq!(instance_buffer_limit(binding), 3 * 256);
         assert!(instances_fit(3, binding));
         assert!(!instances_fit(4, binding));
         assert!(check_instance_budget(3, binding).is_ok());
@@ -444,17 +444,17 @@ mod tests {
     /// the binding, and one record past the cap does not fit.
     #[test]
     fn instance_buffer_limit_never_exceeds_the_storage_binding() {
-        for binding in [224u64, 3 * 224, 64 * 1024, 128 << 20, 2 << 30] {
+        for binding in [256u64, 3 * 256, 64 * 1024, 128 << 20, 2 << 30] {
             let limit = instance_buffer_limit(binding);
             assert!(limit as u64 <= binding, "{limit} bytes above a {binding}-byte binding");
-            assert_eq!(limit, instance_capacity(binding) as usize * 224);
+            assert_eq!(limit, instance_capacity(binding) as usize * 256);
             let records = instance_capacity(binding);
             assert!(instances_fit(records, binding), "{records} records above a {binding}-byte binding");
             assert!(!instances_fit(records + 1, binding), "{records} + 1 records still fit a {binding}-byte binding");
         }
         // A pathological limit still holds one record, so a draw can always proceed one instance at a time.
         assert_eq!(instance_capacity(0), 1);
-        assert_eq!(instance_buffer_limit(0), 224);
+        assert_eq!(instance_buffer_limit(0), 256);
         assert!(!instances_fit(1, 0));
     }
 
@@ -463,7 +463,7 @@ mod tests {
     fn batch_splits_at_binding_limit_without_dropping_objects() {
         // The storage binding limit turns into a record count, and never into a zero-capacity draw.
         assert_eq!(instance_capacity(0), 1);
-        assert_eq!(instance_capacity(128 << 20), 599_186);
+        assert_eq!(instance_capacity(128 << 20), 524_288);
         let keys = vec![key(7, None); 1000];
         let batches = plan(&keys, 7);
         assert_eq!(batches.len(), 1000usize.div_ceil(7));
