@@ -23,7 +23,7 @@ struct Frame {
     ambient: vec4<f32>,     // rgb, linear
     fog_color: vec4<f32>,   // rgb, linear
     fog: vec4<f32>,         // near, far, enabled (0 / 1), volumetric sun scattering strength (0 = off)
-    light_count: vec4<u32>, // x = number of entries in the `lights` storage buffer (group 0, binding 6)
+    light_count: vec4<u32>, // x = number of entries in the `lights` storage buffer (group 0, binding 6), y = decals (binding 13)
     shadow_view_proj: mat4x4<f32>, // world -> sun shadow map clip space
     shadow: vec4<f32>,      // enabled (0 / 1), 1 / map size, normal offset (m), shadow distance (m)
     prev_view_proj: mat4x4<f32>, // view_proj of the previous frame (camera motion blur, reprojection)

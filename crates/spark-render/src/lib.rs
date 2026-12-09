@@ -32,6 +32,7 @@ mod capture;
 mod clusters;
 mod consts;
 mod culling;
+mod decals;
 mod gpu_util;
 mod ibl;
 mod init;

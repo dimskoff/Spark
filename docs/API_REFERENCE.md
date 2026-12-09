@@ -62,6 +62,14 @@ spark-api`. `spark api show <name>` prints one item.
 - `CameraRig` (class) - A camera rig returned by `camera.rig`. It updates once per frame after `late_update`, then writes the scene camera.
 - `CameraRigSpec` (type) - Options of `camera.rig` and `rig:set`. Omitted keys keep the current value (and the defaults below on a new rig).
 
+## Decals
+
+[Decals](api/decals.md) - Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
+
+- `decals` (table) - Images pressed onto surfaces (bullet holes, footprints, scorch marks, road markings): every opaque surface of the
+- `Decal` (class)
+- `DecalSpec` (type)
+
 ## Object scripts and type checking
 
 [Object scripts and type checking](api/object-scripts.md) - Per-object scripts with props and callbacks; static type checking with luau-lsp.

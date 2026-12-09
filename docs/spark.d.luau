@@ -1525,6 +1525,40 @@ export type NavMode = "grid" | "mesh"
 export type NavArea = { name: string, min: vector, max: vector, cost: number? }
 export type NavLink = { from: vector, to: vector, bidirectional: boolean?, cost: number? }
 
+export type DecalSpec = {
+    -- the point on the surface (required)
+    position: vector,
+    -- image or image path; alpha is coverage. Without one the decal is a solid `color` rectangle
+    texture: (Texture | string)?,
+    -- the direction the decal faces, out of the surface (default up)
+    normal: vector?,
+    -- width, height, depth of the box in meters, or one number for a square (depth = half its width); default 1
+    size: (vector | number)?,
+    -- degrees around `normal`; at 0 the image's top points up on walls and towards +Z on floors
+    rotation: number?,
+    -- multiplied with the image; alpha fades the decal
+    color: ColorLike?,
+}
+
+-- Images pressed onto surfaces (bullet holes, footprints, scorch marks, road markings): every opaque surface of the
+-- default shader inside the box shows it, lit like the surface. Not saved with the scene; at `decals.max` the oldest goes.
+declare decals: {
+    add: (opts: DecalSpec) -> Decal,
+    clear: () -> (),
+    count: () -> number,
+    max: number,
+}
+
+declare extern type Decal with
+    -- false once removed, cleared, or pushed out by newer decals
+    alive: boolean
+    position: vector?
+    -- write only: multiplied with the image
+    color: ColorLike
+    -- removes it; false when it was already gone
+    function remove(self): boolean
+end
+
 -- Walkable places of the level (made from its physics bodies), paths and walking objects.
 declare nav: {
     bake: (opts: {

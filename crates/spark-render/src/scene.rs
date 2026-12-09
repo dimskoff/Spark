@@ -93,6 +93,7 @@ impl Renderer {
         scene.compute_world_transforms(world.time.alpha(), &mut mats, &mut vis);
         let SelectedLights { mut lights, dropped: lights_dropped, shadows: shadow_requests } = collect_lights(scene, &mats, &vis, &planes);
         let light_count = lights.len();
+        self.decals.sync(&self.queue, world);
         // Shadow cubes of point / spot lights (light.shadows = true), the closest `light_shadows` of them.
         let light_max = (rs.light_shadows as usize).min(MAX_SHADOWED);
         let light_size = rs.light_shadow_size.clamp(64, self.device.limits().max_texture_dimension_2d.min(2048));
@@ -171,6 +172,7 @@ impl Renderer {
                 &self.ibl.specular.view,
                 &self.ibl.lut,
                 self.ssr.views(),
+                (&self.decals.buffer, &self.decals.view),
             );
             self.frame_group_key = key;
         }
@@ -204,7 +206,7 @@ impl Renderer {
             ambient: scene.ambient.to_linear(),
             fog_color,
             fog,
-            light_count: [light_count as u32, 0, 0, 0],
+            light_count: [light_count as u32, self.decals.count, 0, 0],
             shadow_view_proj: cascades[0].0.to_cols_array_2d(),
             shadow: [flag(shadows), 1.0 / shadow_size as f32, texel_world * 1.5, rs.shadow_distance],
             // With the shift of this frame: the difference to `view_proj` is the motion alone.

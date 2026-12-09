@@ -22,6 +22,21 @@ function start()
     assert(graphics.debug_view == "normals")
     fails(function() graphics.debug_view = "normal" end, "unknown 'normal'")
     graphics.debug_view = "off"
+
+    -- decals: add, remove, the oldest goes at the limit, unknown options are errors
+    local d = decals.add({ position = vec3(0, 0, 0), size = 2, color = "red" })
+    assert(d.alive and decals.count() == 1)
+    assert(d:remove() and not d.alive and not d:remove(), "removing twice is not an error")
+    fails(function() decals.add({ position = vec3(0, 0, 0), colour = "red" }) end, "unknown option 'colour'")
+    fails(function() decals.add({ size = 1 }) end, "`position` is required")
+    fails(function() decals.add({ position = vec3(0, 0, 0), normal = vec3(0, 0, 0) }) end, "must not be zero")
+    local first = decals.add({ position = vec3(0, 0, 0) })
+    for _ = 1, decals.max do
+        decals.add({ position = vec3(1, 0, 0) })
+    end
+    assert(decals.count() == decals.max and not first.alive, "the oldest decal made room")
+    decals.clear()
+    assert(decals.count() == 0)
     graphics.ssr = 3
     assert(graphics.ssr == 1)
     local coat = Material.pbr("red"):with_clearcoat(2)

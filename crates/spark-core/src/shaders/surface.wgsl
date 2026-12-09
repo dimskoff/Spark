@@ -533,6 +533,47 @@ fn volumetric_sun(world_pos: vec3<f32>) -> vec3<f32> {
     return frame.sun_color.rgb * lit * phase * density;
 }
 
+// ─── Projected decals (see crates/spark-render/src/decals.rs) ───
+
+struct Decal {
+    box_from_world: mat4x4<f32>,
+    color: vec4<f32>,  // linear rgb, a = coverage
+    normal: vec4<f32>, // xyz = facing direction, w = image layer (-1 = none)
+};
+@group(0) @binding(13) var<uniform> spark_decals: array<Decal, 128>;
+@group(0) @binding(14) var spark_decal_images: texture_2d_array<f32>;
+
+// Below this facing (cosine between the surface normal and the decal's), a surface gets no decal: it would smear.
+const SPARK_DECAL_MIN_FACING: f32 = 0.2;
+// Share of the box depth over which a decal fades at its front and back faces.
+const SPARK_DECAL_DEPTH_FADE: f32 = 0.2;
+
+// The base color with every decal whose box holds this point blended over it, oldest first.
+fn apply_decals(world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    var rgb = base;
+    let count = min(frame.light_count.y, 128u);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let d = spark_decals[i];
+        let p = (d.box_from_world * vec4<f32>(world_pos, 1.0)).xyz;
+        if (any(abs(p) > vec3<f32>(0.5))) {
+            continue;
+        }
+        let facing = dot(n, d.normal.xyz);
+        if (facing <= SPARK_DECAL_MIN_FACING) {
+            continue;
+        }
+        var color = d.color;
+        if (d.normal.w >= 0.0) {
+            let uv = vec2<f32>(p.x + 0.5, 0.5 - p.y);
+            color = color * textureSampleLevel(spark_decal_images, spark_sky_sampler, uv, i32(d.normal.w + 0.5), 0.0);
+        }
+        let depth_fade = 1.0 - smoothstep(0.5 - SPARK_DECAL_DEPTH_FADE * 0.5, 0.5, abs(p.z));
+        let facing_fade = smoothstep(SPARK_DECAL_MIN_FACING, SPARK_DECAL_MIN_FACING + 0.3, facing);
+        rgb = mix(rgb, color.rgb, clamp(color.a * depth_fade * facing_fade, 0.0, 1.0));
+    }
+    return rgb;
+}
+
 // `graphics.debug_view` (DebugView in spark-core render.rs): one input of the lighting instead of the lit color.
 fn debug_view(view: u32, world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>, metal: f32, rough: f32) -> vec3<f32> {
     switch view {
@@ -555,7 +596,7 @@ fn debug_view(view: u32, world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>, me
 }
 
 fn default_fragment(f: Fragment) -> vec4<f32> {
-    let base = surface_color(f.uv);
+    let base_in = surface_color(f.uv);
     var n = surface_normal(f.world_pos, f.normal, f.uv);
     let map = sample_normal_map(f.uv);
     let geometric = normalize(f.normal);
@@ -566,6 +607,10 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
         n = normalize(t * map.x + b * map.y + geometric * map.z);
     }
     let glow = object.emissive.rgb * textureSample(emissive_texture, base_sampler, f.uv).rgb;
+    var base = base_in;
+    if (frame.light_count.y > 0u && base.a >= 0.999) {
+        base = vec4<f32>(apply_decals(f.world_pos, n, base.rgb), base.a);
+    }
     // The cutoff is per object (Material.alpha_cutoff; blended materials use 0.004).
     if (base.a < object.emissive.a) {
         discard;

@@ -20,6 +20,7 @@ mod audio;
 mod camera_rig;
 mod convert;
 mod debug_api;
+mod decal;
 mod discord;
 mod draw;
 pub mod error_screen;

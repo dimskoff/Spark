@@ -21,6 +21,7 @@ pub mod canvas;
 pub mod color;
 pub mod command;
 pub mod debug;
+pub mod decal;
 pub mod doc;
 pub mod events;
 pub mod fbx;

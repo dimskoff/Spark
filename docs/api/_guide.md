@@ -528,6 +528,26 @@ trauma-based offset whose noise is seeded per rig (`seed`), so the same seed and
 A new `camera.rig` replaces the old rig and makes its handle stale. The rig runs after `late_update`, so it follows
 the final position of the frame, and it wins over an active camera object. `rig:set` takes the same keys.
 
+## Decals
+
+`decals.add(opts)` presses an image onto whatever opaque surfaces are inside a box: bullet holes, footprints, scorch
+marks, road markings. The decal is lit, shadowed and reflected like the surface it lies on.
+
+```lua
+local hit = physics.raycast(origin, dir, 100)
+if hit then
+    decals.add({ texture = "assets/hole.png", position = hit.point, normal = hit.normal, size = 0.15,
+                 rotation = math.random(0, 359) })
+end
+decals.add({ texture = "assets/arrow.png", position = vec3(0, 0, 5), size = vec3(1.2, 2, 0.3) })   -- on the road
+```
+
+The box is `size` (width, height, depth along `normal`; one number = a square half as deep). Surfaces facing away from
+`normal` fade out, so a decal at a corner does not smear along the other wall. At most `decals.max` (128) exist; adding
+one more removes the oldest. At most 16 different images are shown at once (each is resized to 256x256); extra images
+draw as plain `color`. Decals are not part of the scene file and are cleared on restart. `d:remove()`, `decals.clear()`,
+`decals.count()`; `d.alive` is false once it is gone. Custom surface shaders and blended materials do not get decals.
+
 ## Object scripts
 
 A script can belong to one object instead of living in `main.luau`. The module returns a table with optional

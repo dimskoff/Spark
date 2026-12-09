@@ -94,6 +94,8 @@ pub struct World {
     pub particles: crate::particles::Particles,
     /// The camera rig that drives the render camera, if any (see [`crate::camera_rig`]).
     pub camera_rigs: crate::camera_rig::CameraRigs,
+    /// Images projected onto surfaces (see [`crate::decal`]).
+    pub decals: crate::decal::Decals,
     /// Walkable grid and walking objects (see [`crate::nav`]).
     pub nav: crate::nav::Nav,
     /// Fullscreen / title requests for the window (ignored in headless runs).
@@ -373,6 +375,7 @@ impl World {
         self.animator.clear();
         crate::particles::clear(self);
         self.camera_rigs.clear();
+        self.decals.clear();
         self.nav.clear();
         self.render = RenderSettings::default();
         self.canvas.reset();

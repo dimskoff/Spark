@@ -13,6 +13,8 @@ read the entries below for your old version and the new one, fix the code, then 
 - `Material:with_clearcoat(amount, roughness)`: a clear lacquer layer over PBR materials (car paint, varnish).
 - `graphics.debug_view`: `"albedo"`, `"normals"`, `"roughness"`, `"metallic"`, `"lighting"` or `"reflections"` instead
   of the lit image.
+- `decals.add({ texture, position, normal, size, rotation, color })`: images projected onto the opaque surfaces
+  inside a box (bullet holes, scorch marks, road markings), lit like the surface; up to 128, the oldest goes first.
 - Custom WGSL that reads the instance record directly sees a new `coat: vec4<f32>` at the end of `Object` (224 bytes).
 
 ### Saving

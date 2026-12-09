@@ -11,6 +11,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Game structure, time and events](api/game-structure.md) - The game folder and modules; timers, tasks and waits; events; vectors and math.
 - [Objects and the camera](api/objects.md) - Spawning, grouping, transforms, tags, finding objects and the camera.
 - [Camera rigs](api/camera-rigs.md) - Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.
+- [Decals](api/decals.md) - Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
 - [Object scripts and type checking](api/object-scripts.md) - Per-object scripts with props and callbacks; static type checking with luau-lsp.
 - [Meshes, materials, camera and lights](api/rendering.md) - Meshes, textures, materials, colors, the camera, lights and graphics settings.
 - [Render settings, post effects and shaders](api/render-settings.md) - Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
@@ -99,6 +100,12 @@ The `camera` global and scene objects with a camera component stay in step.
 `camera.rig` follows or orbits an object, frame-rate independent and seeded.
 
 [Read Camera rigs](api/camera-rigs.md#camera-rigs).
+
+## Decals
+
+`decals.add` presses an image onto the opaque surfaces inside a box.
+
+[Read Decals](api/decals.md#decals).
 
 ## Object scripts
 

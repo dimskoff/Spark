@@ -56,6 +56,7 @@ pub struct Renderer {
     pub(crate) ibl: crate::ibl::Ibl,
     /// Screen-space reflection history (group 0, bindings 11 and 12; see `ssr.rs`).
     pub(crate) ssr: crate::ssr::Ssr,
+    pub(crate) decals: crate::decals::Decals,
     /// What `frame_bind_group` was built with: shadow map size * 8 + cascades (None = dummy), sky cubemap,
     /// light shadow face size, IBL generation.
     pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>, u64, u64),

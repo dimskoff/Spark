@@ -2023,6 +2023,43 @@
           "doc": ""
         }
       ]
+    },
+    {
+      "name": "DecalSpec",
+      "def": "{ position: vector, texture: (Texture | string)?, normal: vector?, size: (vector | number)?, rotation: number?, color: ColorLike?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector",
+          "doc": "the point on the surface (required)"
+        },
+        {
+          "name": "texture",
+          "ty": "(Texture | string)?",
+          "doc": "image or image path; alpha is coverage. Without one the decal is a solid `color` rectangle"
+        },
+        {
+          "name": "normal",
+          "ty": "vector?",
+          "doc": "the direction the decal faces, out of the surface (default up)"
+        },
+        {
+          "name": "size",
+          "ty": "(vector | number)?",
+          "doc": "width, height, depth of the box in meters, or one number for a square (depth = half its width); default 1"
+        },
+        {
+          "name": "rotation",
+          "ty": "number?",
+          "doc": "degrees around `normal`; at 0 the image's top points up on walls and towards +Z on floors"
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": "multiplied with the image; alpha fades the decal"
+        }
+      ]
     }
   ],
   "classes": [
@@ -4655,6 +4692,36 @@
         }
       ],
       "doc": "A camera rig returned by `camera.rig`. It updates once per frame after `late_update`, then writes the scene camera."
+    },
+    {
+      "name": "Decal",
+      "fields": [
+        {
+          "name": "alive",
+          "ty": "boolean",
+          "doc": "false once removed, cleared, or pushed out by newer decals"
+        },
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": ""
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike",
+          "doc": "write only: multiplied with the image"
+        }
+      ],
+      "methods": [
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "removes it; false when it was already gone"
+        }
+      ],
+      "doc": ""
     }
   ],
   "namespaces": [
@@ -9176,6 +9243,52 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "decals",
+      "members": [
+        {
+          "Function": {
+            "name": "add",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "DecalSpec",
+                "optional": false
+              }
+            ],
+            "ret": "Decal",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "clear",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "count",
+            "generics": "",
+            "params": [],
+            "ret": "number",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "max",
+            "ty": "number",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "Images pressed onto surfaces (bullet holes, footprints, scorch marks, road markings): every opaque surface of the\ndefault shader inside the box shows it, lit like the surface. Not saved with the scene; at `decals.max` the oldest goes."
     },
     {
       "name": "nav",

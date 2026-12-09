@@ -123,6 +123,13 @@ pub const PAGES: &[Page] = &[
         items: &["class:CameraRig", "type:CameraRigSpec"],
     },
     Page {
+        id: "decals",
+        title: "Decals",
+        summary: "Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.",
+        sections: &[section("Decals", "`decals.add` presses an image onto the opaque surfaces inside a box.")],
+        items: &["table:decals", "class:Decal", "type:DecalSpec"],
+    },
+    Page {
         id: "object-scripts",
         title: "Object scripts and type checking",
         summary: "Per-object scripts with props and callbacks; static type checking with luau-lsp.",
