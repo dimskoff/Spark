@@ -99,10 +99,15 @@ fn surface_opts(t: Option<Table>, what: &str) -> LuaResult<Option<SurfaceOpts>> 
     Ok(Some(o))
 }
 
-fn keys(name: &str) -> LuaResult<Vec<Key>> {
+/// Keys named by `name`; when it names a bound action instead, the error points at the action function to use.
+fn keys(w: &World, name: &str, action: Option<&str>) -> LuaResult<Vec<Key>> {
     Key::resolve(name).ok_or_else(|| {
+        let hint = action
+            .filter(|_| w.input.actions.names().any(|bound| bound == name))
+            .map(|function| format!(" (did you mean input.{function}?)"))
+            .unwrap_or_default();
         rt(format!(
-            "unknown key '{name}' (keys: a-z, 0-9, punctuation like minus comma slash or \"-\" \",\" \"/\", numpad0-9, f1-f24, all names: {})",
+            "unknown key '{name}'{hint} (keys: a-z, 0-9, punctuation like minus comma slash or \"-\" \",\" \"/\", numpad0-9, f1-f24, all names: {})",
             Key::names()
         ))
     })
@@ -781,29 +786,37 @@ fn install_input(lua: &Lua, g: &Table) -> LuaResult<()> {
     input.set(
         "down",
         lua.create_function(|lua, n: String| {
-            let ks = keys(&n)?;
-            with(lua, |w| Ok(ks.iter().any(|k| w.input.down(*k))))
+            with(lua, |w| {
+                let ks = keys(w, &n, Some("action"))?;
+                Ok(ks.iter().any(|k| w.input.down(*k)))
+            })
         })?,
     )?;
     input.set(
         "pressed",
         lua.create_function(|lua, n: String| {
-            let ks = keys(&n)?;
-            with(lua, |w| Ok(ks.iter().any(|k| w.input.pressed(*k))))
+            with(lua, |w| {
+                let ks = keys(w, &n, Some("action_pressed"))?;
+                Ok(ks.iter().any(|k| w.input.pressed(*k)))
+            })
         })?,
     )?;
     input.set(
         "released",
         lua.create_function(|lua, n: String| {
-            let ks = keys(&n)?;
-            with(lua, |w| Ok(ks.iter().any(|k| w.input.released(*k))))
+            with(lua, |w| {
+                let ks = keys(w, &n, Some("action_released"))?;
+                Ok(ks.iter().any(|k| w.input.released(*k)))
+            })
         })?,
     )?;
     input.set(
         "repeated",
         lua.create_function(|lua, n: String| {
-            let ks = keys(&n)?;
-            with(lua, |w| Ok(ks.iter().any(|k| w.input.repeated(*k))))
+            with(lua, |w| {
+                let ks = keys(w, &n, None)?;
+                Ok(ks.iter().any(|k| w.input.repeated(*k)))
+            })
         })?,
     )?;
     input.set("text", lua.create_function(|lua, ()| with(lua, |w| Ok(w.input.text.clone())))?)?;

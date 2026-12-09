@@ -246,6 +246,8 @@ fog(color: ColorLike?, near: number?, far: number?)
 sky(spec: (SkySpec | boolean)?)
 ```
 
+Sets the sky gradient and atmosphere; `false` removes the sky. Its fields: `spark api show SkySpec`.
+
 ### `Color` (class)
 
 ```luau

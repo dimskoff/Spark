@@ -89,7 +89,7 @@ spark-api`. `spark api show <name>` prints one item.
 - `ambient(color: ColorLike)` - global function
 - `background(color: ColorLike)` - global function
 - `fog(color: ColorLike?, near: number?, far: number?)` - global function
-- `sky(spec: (SkySpec | boolean)?)` - global function
+- `sky(spec: (SkySpec | boolean)?)` - global function - Sets the sky gradient and atmosphere; `false` removes the sky. Its fields: `spark api show SkySpec`.
 - `Color` (class)
 - `Mesh` (class)
 - `Texture` (class)

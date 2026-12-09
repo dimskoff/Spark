@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use glam::{Quat, Vec2, Vec3};
 use spark_reflect::{Reflect, ReflectEnum, ReflectError, TypeInfo, Value};
 
-use crate::assets::{MeshId, TextureId};
+use crate::assets::{ImageData, MeshId, TextureId};
 use crate::color::Color;
 use crate::material::{BlendMode, Material};
 use crate::mesh::{MeshData, Vertex};
@@ -37,6 +37,35 @@ fn fragment(f: Fragment) -> vec4<f32> {
     return vec4<f32>(t.rgb * f.custom.rgb, a);
 }
 ";
+
+/// Side of the generated default sprite in pixels: cheap to upload once, fine enough that the falloff has no steps.
+const DEFAULT_SPRITE_SIZE: u32 = 64;
+
+/// The sprite of an emitter without a texture: a white disc whose alpha falls off to zero at the edge. Generated
+/// once per world instead of shipping an asset file, so smoke, fire and dust are soft by default.
+fn default_sprite() -> ImageData {
+    let size = DEFAULT_SPRITE_SIZE;
+    let center = (size as f32 - 1.0) * 0.5;
+    // Half the picture: a pixel at the edge is one radius from the centre.
+    let radius = size as f32 * 0.5;
+    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let dx = (x as f32 - center) / radius;
+            let dy = (y as f32 - center) / radius;
+            let r = (dx * dx + dy * dy).sqrt().min(1.0);
+            let falloff = (1.0 - r) * (1.0 - r);
+            pixels.extend_from_slice(&[255, 255, 255, (falloff * 255.0).round() as u8]);
+        }
+    }
+    match ImageData::try_new(size, size, pixels) {
+        Ok(image) => image,
+        Err(e) => {
+            log::error!("default particle sprite: {e}");
+            ImageData::solid(Color::WHITE)
+        }
+    }
+}
 
 /// Where particles appear, around the object.
 #[derive(Clone, Copy, Debug, PartialEq, ReflectEnum)]
@@ -79,7 +108,7 @@ pub struct ParticleSpec {
     pub gravity: Vec3,
     /// Share of the velocity lost per second.
     pub drag: f32,
-    /// Size at birth and at death, in meters: `[min, max]`.
+    /// Size at birth and at death, in meters: `[birth, death]` (they need not be sorted).
     pub size: [f32; 2],
     /// Color at birth and at death.
     pub color: [Color; 2],
@@ -87,7 +116,7 @@ pub struct ParticleSpec {
     pub spin: [f32; 2],
     /// How the particles blend with what is behind them.
     pub blend: BlendMode,
-    /// Texture of the particles; the scene file holds its path.
+    /// Texture of the particles; the scene file holds its path. No texture = a generated soft round sprite.
     pub texture: Option<TextureId>,
     /// Columns and rows of the texture: the cells play over the life of a particle.
     pub grid: [u32; 2],
@@ -183,7 +212,7 @@ struct SpecMeta {
     /// Share of the velocity lost per second.
     #[reflect(range = 0.0..=1.0, clamp, step = 0.01)]
     drag: f32,
-    /// Size at birth and at death, in meters: `[min, max]`.
+    /// Size at birth and at death, in meters: `[birth, death]` (they need not be sorted).
     size: [f32; 2],
     /// Color at birth and at death.
     color: Fade,
@@ -191,7 +220,7 @@ struct SpecMeta {
     spin: [f32; 2],
     /// How the particles blend with what is behind them.
     blend: BlendMode,
-    /// Texture of the particles; the scene file holds its path.
+    /// Texture of the particles; the scene file holds its path. No texture = a generated soft round sprite.
     #[reflect(transient)]
     texture: Option<TextureId>,
     /// Columns and rows of the texture: the cells play over the life of a particle.
@@ -383,6 +412,8 @@ impl Emitter {
 pub struct Particles {
     emitters: BTreeMap<ObjectId, Emitter>,
     shader: Option<ShaderId>,
+    /// Soft round sprite used by emitters without a texture; made on first use and shared by all of them.
+    sprite: Option<TextureId>,
     /// Meshes of emitters that are gone or have grown, with their size in quads: used again.
     spare: Vec<(MeshId, usize)>,
 }
@@ -613,14 +644,31 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
         o.transient = true;
         world.scene.add(o)
     });
-    if object.is_none() || grown {
+    // An emitter without a texture gets the generated soft disc: a hard square reads as a broken sprite.
+    let texture = match spec.texture {
+        Some(texture) => Some(texture),
+        None => Some(match world.particles.sprite {
+            Some(sprite) => sprite,
+            None => {
+                let sprite = world.assets.add_texture(default_sprite());
+                world.particles.sprite = Some(sprite);
+                sprite
+            }
+        }),
+    };
+    let stale = object.is_none()
+        || grown
+        || world.scene[id].material.texture != texture
+        || world.scene[id].material.blend != spec.blend
+        || world.scene[id].material.shader != shader;
+    if stale {
         world.set_mesh(id, mesh);
         let mut m = Material::color(Color::WHITE);
         m.unlit = true;
         m.double_sided = true;
         m.cast_shadow = false;
         m.blend = spec.blend;
-        m.texture = spec.texture;
+        m.texture = texture;
         m.shader = shader;
         world.scene[id].material = m;
     }

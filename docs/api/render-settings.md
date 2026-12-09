@@ -127,8 +127,8 @@ atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from 
 (1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns
 (time of day); follow_sun = false keeps the first bake.
 
-- `top`: `ColorLike?`
-- `bottom`: `ColorLike?`
+- `top`: `ColorLike?` - Gradient color straight up.
+- `bottom`: `ColorLike?` - Gradient color straight down; the horizon is half `top`, half `bottom`.
 - `cubemap`: `(string | false)?`
 - `blend`: `number?`
 - `lighting`: `number?`

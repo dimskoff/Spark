@@ -668,7 +668,7 @@ export type ParticleSpec = {
     -- Share of the velocity lost per second.
     -- Default 0.
     drag: number?,
-    -- Size at birth and at death (m): one number or `{ min, max }`.
+    -- Size at birth and at death (m): one number or `{ birth, death }` (they need not be sorted).
     -- Default 0.2.
     size: (number | { number })?,
     -- Color at birth and at death, `{ from, to }`: exactly two colors (a scene file writes `{ start = ..., end = ... }`); one
@@ -682,6 +682,7 @@ export type ParticleSpec = {
     -- Default "alpha".
     blend: ("alpha" | "additive")?,
     -- Texture or image path; a scene file saves the project path.
+    -- No texture = a generated soft round sprite.
     -- Default none.
     texture: (Texture | string)?,
     -- Columns and rows of the texture, `{ columns, rows }` (1 to 64; a scene file writes `{ columns = ..., rows = ... }`):
@@ -1193,9 +1194,20 @@ declare function fog(color: ColorLike?, near: number?, far: number?): ()
 -- (1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns
 -- (time of day); follow_sun = false keeps the first bake.
 export type SkySpec = {
-    top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?,
-    atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, follow_sun: boolean?,
+    -- Gradient color straight up.
+    top: ColorLike?,
+    -- Gradient color straight down; the horizon is half `top`, half `bottom`.
+    bottom: ColorLike?,
+    cubemap: (string | false)?,
+    blend: number?,
+    lighting: number?,
+    atmosphere: boolean?,
+    turbidity: number?,
+    exposure: number?,
+    sun_disk: boolean?,
+    follow_sun: boolean?,
 }
+-- Sets the sky gradient and atmosphere; `false` removes the sky. Its fields: `spark api show SkySpec`.
 declare function sky(spec: (SkySpec | boolean)?): ()
 
 export type BloomSettings = { threshold: number?, knee: number?, strength: number?, radius: number? } | boolean

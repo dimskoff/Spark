@@ -46,6 +46,8 @@ Headless testing: `--dump-scene-json PATH|-` (scene as JSON), `--screenshot-ever
 A script callback that runs longer than 5 s (e.g. `while true do end`) is stopped with an error instead of freezing the game.
 Loading files (models, textures, shaders, fonts, levels) does not count toward those 5 s.
 In a window F12 saves a screenshot to `screenshots/`, F11 or Alt+Enter toggles fullscreen.
+`spark report` fills its `passes` array (per-pass GPU milliseconds) only when `SPARK_PASS_TIMINGS=1` is set in the
+environment; without it `pass_count` stays 0.
 
 ### game.toml (optional, next to main.luau)
 

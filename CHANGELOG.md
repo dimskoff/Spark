@@ -19,6 +19,11 @@ read the entries below for your old version and the new one, fix the code, then 
   important lights (brightness at the cell) instead of the first 32, 256 lights of moderate range fit without a cut,
   `lights_dropped` counts distinct lights drawn nowhere (never more than the light count) and the new
   `cluster_overflow` counts the light-cluster pairs a full cluster cut.
+- Particles without a `texture` now draw a generated soft round sprite instead of hard translucent squares, so smoke,
+  fire and dust look right by default; `texture` still overrides it. `ParticleSpec.size` is documented as
+  `{ birth, death }` (they need not be sorted), and `SkySpec` names what `top` / `bottom` mean.
+- `spark report` fills its per-pass GPU timings (`passes`) only with `SPARK_PASS_TIMINGS=1`, now documented next to the
+  other tool flags.
 - `graphics.ssr` (0..1) and `graphics.ssr_distance`: screen-space reflections on glossy surfaces, traced through the
   previous frame; misses keep the sky reflection.
 - `graphics.ssgi` (0..1) and `graphics.ssgi_distance`: screen-space global illumination, bounce light and colour
@@ -44,6 +49,8 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Input
 
+- A key function passed a bound action name now names the function to use instead: `input.pressed("restart")` says
+  `(did you mean input.action_pressed?)` instead of only listing valid keys.
 - One action map now drives keyboard, mouse and gamepad with analog axes: `input.vector(left, right, down, up)` returns
   the movement vector (x, y) with its length clamped to 1, so a diagonal is not faster than a single direction while
   `pad:left_x+` keeps its analog value. `input.dead_zone(value)` sets a radial stick dead zone, 0..0.95 (default 0.15),

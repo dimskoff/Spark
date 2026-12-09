@@ -291,7 +291,8 @@ and physics counters, the resource counts and the inspected scene, all describin
 `spark_profile` + `spark_bench` + `spark_inspect` when the numbers have to come from one run. Returns
 `{command, ok, exit_code, engine:{name, version, profile}, run:{seed, frames, requested_frames, viewport, input, runs},
 profile:{frames, mean_ms, systems}, bench:{...}, scene:{...}, render:{...}, error}`; a game that fails answers
-`ok:false` with a coded `error` (an `SPK-` code), which is a normal result.
+`ok:false` with a coded `error` (an `SPK-` code), which is a normal result. Per-pass GPU timings stay off by default
+(`pass_count: 0`, empty `passes`); start the server with `SPARK_PASS_TIMINGS=1` in its environment to fill them in.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|

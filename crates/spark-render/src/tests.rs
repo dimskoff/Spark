@@ -818,6 +818,29 @@ fn particles_are_drawn_in_their_color() {
     assert_eq!(image.pixel(2, 2)[0], 0, "nothing beside it");
 }
 
+#[test]
+fn untextured_particles_are_soft_round_sprites() {
+    use spark_core::particles::{ParticleSpec, attach, burst, update};
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::new();
+    world.scene.background = Color::BLACK;
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 3.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    let id = world.spawn_empty();
+    // A quad wider than the view: its centre and an inner corner both lie on the screen, so a hard square would fill
+    // both pixels while the default radial falloff leaves only the centre bright.
+    let spec = ParticleSpec { speed: [0.0, 0.0], size: [3.0, 3.0], color: [Color::WHITE, Color::WHITE], ..Default::default() };
+    attach(&mut world, id, spec);
+    burst(&mut world, id, 1);
+    update(&mut world, 0.001);
+    let image = r.screenshot(&world).unwrap();
+    let center = image.pixel(32, 32)[0];
+    let corner = image.pixel(8, 8)[0];
+    assert!(center > 150, "the centre of the sprite is bright: {center}");
+    assert!(corner * 3 < center, "the falloff darkens the corner: centre {center}, corner {corner}");
+}
+
 /// A slanted edge over many frames: temporal antialiasing gives in-between values where one frame has none, and a
 /// still picture stays where it is.
 #[test]

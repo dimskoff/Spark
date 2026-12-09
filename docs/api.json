@@ -1193,7 +1193,7 @@
         {
           "name": "size",
           "ty": "(number | { number })?",
-          "doc": "Size at birth and at death (m): one number or `{ min, max }`.\nDefault 0.2."
+          "doc": "Size at birth and at death (m): one number or `{ birth, death }` (they need not be sorted).\nDefault 0.2."
         },
         {
           "name": "color",
@@ -1213,7 +1213,7 @@
         {
           "name": "texture",
           "ty": "(Texture | string)?",
-          "doc": "Texture or image path; a scene file saves the project path.\nDefault none."
+          "doc": "Texture or image path; a scene file saves the project path.\nNo texture = a generated soft round sprite.\nDefault none."
         },
         {
           "name": "grid",
@@ -1542,12 +1542,12 @@
         {
           "name": "top",
           "ty": "ColorLike?",
-          "doc": ""
+          "doc": "Gradient color straight up."
         },
         {
           "name": "bottom",
           "ty": "ColorLike?",
-          "doc": ""
+          "doc": "Gradient color straight down; the horizon is half `top`, half `bottom`."
         },
         {
           "name": "cubemap",
@@ -11147,7 +11147,7 @@
         }
       ],
       "ret": "()",
-      "doc": ""
+      "doc": "Sets the sky gradient and atmosphere; `false` removes the sky. Its fields: `spark api show SkySpec`."
     },
     {
       "name": "after",
@@ -13129,7 +13129,7 @@
             "name": "size",
             "kind": "vec2",
             "luau_type": "vector",
-            "doc": "Size at birth and at death, in meters: `[min, max]`.",
+            "doc": "Size at birth and at death, in meters: `[birth, death]` (they need not be sorted).",
             "default": [
               0.2,
               0.2
@@ -13210,7 +13210,7 @@
             "name": "texture",
             "kind": "option",
             "luau_type": "Texture?",
-            "doc": "Texture of the particles; the scene file holds its path.",
+            "doc": "Texture of the particles; the scene file holds its path. No texture = a generated soft round sprite.",
             "default": null,
             "read_only": false,
             "hidden": false,
