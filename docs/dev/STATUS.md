@@ -58,7 +58,8 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
 - **Rendering.** Instanced storage draws (5000 objects of one mesh = 1 draw call, measured p50 3.65 ms at
   1080p), up to 256 point/spot lights in a storage buffer, shaded through a clustered 16x9x24 view-space grid built
   into one storage buffer at group 0 binding 10 instead of a per-pixel 256-light loop, with an honest `lights_dropped`
-  counter and a three-storage-buffer device gate (a device that grants two is refused with `SPK-1501`), GPU skinning
+  counter (distinct lights drawn nowhere) and a separate `cluster_overflow` pair counter, and a three-storage-buffer
+  device gate (a device that grants two is refused with `SPK-1501`), GPU skinning
   with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Cascaded sun shadows,
   PBR/IBL (with clear coat), screen-space reflections from the previous frame (`graphics.ssr`), volumetric sun
   shafts, PCSS soft shadows, `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits) and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
@@ -123,7 +124,7 @@ Each fails explicitly or is counted, never silently.
 
 | Limit | Value |
 |---|---:|
-| Lights per frame | 256 (8 shadow casters); extra lights counted in `lights_dropped` |
+| Lights per frame | 256 (8 shadow casters); extra lights counted in `lights_dropped`, cluster cuts in `cluster_overflow` |
 | Collision layers | 32 |
 | Particles per emitter | 20,000 |
 | Navigation cells | 1,000,000 |

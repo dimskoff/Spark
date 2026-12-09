@@ -15,6 +15,10 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Rendering
 
+- Dense point lights no longer break the lit pool into rectangular cluster blocks: a cluster keeps its 128 most
+  important lights (brightness at the cell) instead of the first 32, 256 lights of moderate range fit without a cut,
+  `lights_dropped` counts distinct lights drawn nowhere (never more than the light count) and the new
+  `cluster_overflow` counts the light-cluster pairs a full cluster cut.
 - `graphics.ssr` (0..1) and `graphics.ssr_distance`: screen-space reflections on glossy surfaces, traced through the
   previous frame; misses keep the sky reflection.
 - `graphics.ssgi` (0..1) and `graphics.ssgi_distance`: screen-space global illumination, bounce light and colour

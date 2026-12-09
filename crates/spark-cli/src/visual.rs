@@ -741,8 +741,12 @@ pub fn bench(mut args: Vec<String>) -> i32 {
             "spark bench: {} frames at {size}, {} objects, {} instances drawn ({} occluded), {} draw calls, {} triangles",
             r["frames"], r["objects"], r["instances"], r["occluded"], r["draw_calls"], r["triangles"]
         );
-        // The lights the frame left out and the clusters it filled: the same numbers the JSON document carries.
-        println!("  lights: {} dropped, {} clusters of the view grid lit something", r["lights_dropped"], r["clusters"]);
+        // The lights the frame left out, the pairs a full cluster cut and the clusters it filled: the same numbers the
+        // JSON document carries.
+        println!(
+            "  lights: {} dropped, {} cluster pairs cut, {} clusters of the view grid lit something",
+            r["lights_dropped"], r["cluster_overflow"], r["clusters"]
+        );
         println!("{}", r["gpu"].as_str().unwrap_or_default());
         for (label, key) in [("update", "update_ms"), ("record", "record_ms"), ("gpu", "gpu_ms"), ("frame", "frame_ms")] {
             println!(

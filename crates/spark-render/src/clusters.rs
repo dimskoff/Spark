@@ -21,9 +21,11 @@ pub(crate) const GRID_Y: u32 = 9;
 pub(crate) const GRID_Z: u32 = 24;
 /// Clusters of the grid.
 pub(crate) const CLUSTER_COUNT: usize = (GRID_X * GRID_Y) as usize * GRID_Z as usize;
-/// Most light indices one cluster lists. The light list arrives closest-first, so the nearest ones are kept and the
-/// rest of that cluster's candidates are counted in [`ClusterGrid::dropped`].
-pub(crate) const MAX_CLUSTER_LIGHTS: usize = 32;
+/// Most light indices one cluster lists. Sized so every light of the frame budget (256) with a moderate range fits:
+/// 128 candidates cover 256 lights of range 12 to 20 spread over the default grid (the dense ring tested is 78 at
+/// most); a denser stack keeps its most important [`MAX_CLUSTER_LIGHTS`] and counts the rest in
+/// [`ClusterGrid::overflow`].
+pub(crate) const MAX_CLUSTER_LIGHTS: usize = 128;
 /// Header words: grid x, y, z, words per range, range base, index base, lights laid out, reserved.
 pub(crate) const HEADER_WORDS: usize = 8;
 /// Words one cluster's `(offset, count)` range takes.
@@ -54,8 +56,12 @@ pub(crate) struct ClusterGrid {
     pub(crate) max_lights: u32,
     /// Sum of every cluster's list length: the entries the grid hands the fragments.
     pub(crate) index_entries: u32,
-    /// Lights cut from a cluster that already held its [`MAX_CLUSTER_LIGHTS`] nearest ones.
-    pub(crate) dropped: u32,
+    /// Lights of the list that are in no cluster at all: distinct lights the frame did not draw anywhere. At most the
+    /// number of lights in the list, unlike [`ClusterGrid::overflow`].
+    pub(crate) unlisted: u32,
+    /// Light-cluster pairs cut from a cluster that already held its [`MAX_CLUSTER_LIGHTS`] most important lights. One
+    /// light covering several full clusters adds one here per cut pair, so this can exceed the number of lights.
+    pub(crate) overflow: u32,
 }
 
 /// The view-space geometry of one frame's grid: its depth slices, its tile corners and its camera.
@@ -174,11 +180,29 @@ pub(crate) fn cell_of(world: Vec3, cam: &Camera, view: &Mat4, aspect: f32) -> us
     (k * GRID_Y + y) as usize * GRID_X as usize + x as usize
 }
 
+/// How much one light can contribute to one cluster: its brightest channel times the shader's smooth range window at
+/// the distance to the closest point of the cluster. A full cluster keeps the highest values, so the lights whose cut
+/// changes the image least are the ones that go; ties break on the light index (ascending) for a stable frame.
+fn importance(light: &LightUniform, distance: f32) -> f32 {
+    let range = light.position[3];
+    if range.is_nan() || range <= 0.0 {
+        return 0.0;
+    }
+    let x = (distance / range).clamp(0.0, 1.0);
+    // The same window and attenuation as the shader (`surface.wgsl`, `lighting`), so "important" means "bright here".
+    let window = 1.0 - x * x;
+    let attenuation = window * window / (1.0 + 4.0 * x * x);
+    let brightness = light.color[0].max(light.color[1]).max(light.color[2]).max(0.0);
+    brightness * attenuation
+}
+
 /// Bins this frame's lights into the view-space grid: one range per cluster and an index page of the global light
-/// indices each cluster can see. The lights arrive closest-first (`collect_lights` sorts them that way), so a full
-/// cluster keeps its nearest [`MAX_CLUSTER_LIGHTS`] and counts the rest in [`ClusterGrid::dropped`].
+/// indices each cluster can see. Each cluster keeps its [`MAX_CLUSTER_LIGHTS`] most important candidates (see
+/// [`importance`]), ordered brightest-first, so an overflowing cluster loses its dimmest / farthest lights instead of
+/// a block of the view, and counts every cut pair in [`ClusterGrid::overflow`].
 pub(crate) fn build_clusters(lights: &[LightUniform], cam: &Camera, view: &Mat4, aspect: f32) -> ClusterGrid {
     let grid = View::of(cam, aspect);
+    let count = lights.len().min(MAX_LIGHTS);
     let mut words = vec![0u32; CLUSTER_BUFFER_WORDS];
     words[0] = GRID_X;
     words[1] = GRID_Y;
@@ -186,11 +210,14 @@ pub(crate) fn build_clusters(lights: &[LightUniform], cam: &Camera, view: &Mat4,
     words[3] = RANGE_WORDS as u32;
     words[4] = HEADER_WORDS as u32;
     words[5] = INDEX_BASE as u32;
-    words[6] = lights.len().min(MAX_LIGHTS) as u32;
+    words[6] = count as u32;
 
-    let (mut occupied, mut max_lights, mut index_entries, mut dropped) = (0u32, 0u32, 0u32, 0u32);
-    let mut used: usize = 0;
-    for (i, light) in lights.iter().take(MAX_LIGHTS).enumerate() {
+    // Per-cluster list length and the importance parallel to the index page, so an insertion compares floats instead
+    // of recomputing a candidate's distance to a cluster it was not binned for.
+    let mut counts = vec![0u32; CLUSTER_COUNT];
+    let mut weights = vec![0f32; INDEX_WORDS];
+    let mut overflow = 0u32;
+    for (i, light) in lights[..count].iter().enumerate() {
         let centre = view.transform_point3(Vec3::new(light.position[0], light.position[1], light.position[2]));
         let radius = light.position[3].max(0.0);
         let depth = -centre.z;
@@ -203,34 +230,62 @@ pub(crate) fn build_clusters(lights: &[LightUniform], cam: &Camera, view: &Mat4,
             for y in ys.0..=ys.1 {
                 for x in xs.0..=xs.1 {
                     let (min, max) = grid.cell(x, y, k);
-                    if box_distance_sq(min, max, centre) > radius * radius {
+                    let distance_sq = box_distance_sq(min, max, centre);
+                    if distance_sq > radius * radius {
                         continue;
                     }
                     let c = (k * GRID_Y + y) as usize * GRID_X as usize + x as usize;
-                    let at = HEADER_WORDS + c * RANGE_WORDS;
-                    let count = words[at + 1] as usize;
-                    if count == 0 {
-                        // The first light of a cluster fixes its fixed-stride page inside the index page.
-                        words[at] = (INDEX_BASE + c * MAX_CLUSTER_LIGHTS) as u32;
-                        occupied += 1;
-                        used = used.max(c + 1);
+                    let weight = importance(light, distance_sq.sqrt());
+                    let n = counts[c] as usize;
+                    let page = c * MAX_CLUSTER_LIGHTS;
+                    // Insert brightest-first; a tie keeps the earlier (closer to the camera) light ahead.
+                    let mut at = n;
+                    while at > 0 && weights[page + at - 1] < weight {
+                        at -= 1;
                     }
-                    let page = words[at] as usize;
-                    if count < MAX_CLUSTER_LIGHTS {
-                        words[page + count] = i as u32;
-                        words[at + 1] = count as u32 + 1;
-                        index_entries += 1;
-                        max_lights = max_lights.max(count as u32 + 1);
+                    if n == MAX_CLUSTER_LIGHTS {
+                        // The list is full: whatever is inserted drops the dimmest entry, and a candidate below it is
+                        // the one that goes. Either way one light-cluster pair is missing from the page.
+                        overflow += 1;
+                        if at == n {
+                            continue;
+                        }
+                        words.copy_within(INDEX_BASE + page + at..INDEX_BASE + page + n - 1, INDEX_BASE + page + at + 1);
+                        weights.copy_within(page + at..page + n - 1, page + at + 1);
                     } else {
-                        dropped += 1;
+                        words.copy_within(INDEX_BASE + page + at..INDEX_BASE + page + n, INDEX_BASE + page + at + 1);
+                        weights.copy_within(page + at..page + n, page + at + 1);
+                        counts[c] = n as u32 + 1;
                     }
+                    words[INDEX_BASE + page + at] = i as u32;
+                    weights[page + at] = weight;
                 }
             }
         }
     }
+    let (mut occupied, mut max_lights, mut index_entries, mut used) = (0u32, 0u32, 0u32, 0usize);
+    let mut present = vec![false; count];
+    for (c, &n) in counts.iter().enumerate() {
+        if n == 0 {
+            continue;
+        }
+        let page = c * MAX_CLUSTER_LIGHTS;
+        let at = HEADER_WORDS + c * RANGE_WORDS;
+        words[at] = (INDEX_BASE + page) as u32;
+        words[at + 1] = n;
+        for j in 0..n as usize {
+            present[words[INDEX_BASE + page + j] as usize] = true;
+        }
+        occupied += 1;
+        index_entries += n;
+        max_lights = max_lights.max(n);
+        used = c + 1;
+    }
+    // Distinct lights: the ones no list ended up holding, after every eviction (not the pairs an insertion replaced).
+    let unlisted = present.iter().filter(|&&shown| !shown).count() as u32;
     let floor = HEADER_WORDS + RANGE_WORDS * CLUSTER_COUNT;
     let upload_words = (INDEX_BASE + used * MAX_CLUSTER_LIGHTS).max(floor).min(CLUSTER_BUFFER_WORDS);
-    ClusterGrid { words, upload_words, occupied, max_lights, index_entries, dropped }
+    ClusterGrid { words, upload_words, occupied, max_lights, index_entries, unlisted, overflow }
 }
 
 /// Tile columns and rows of one depth slice that can hold a light sphere: a superset of the clusters the cell test
@@ -310,7 +365,7 @@ mod tests {
     fn the_block_lays_out_its_header_ranges_and_index_page() {
         assert_eq!(CLUSTER_COUNT, 3456);
         assert_eq!(INDEX_BASE, 6920);
-        assert_eq!(CLUSTER_BUFFER_SIZE, 470_048);
+        assert_eq!(CLUSTER_BUFFER_SIZE, 1_797_152);
         let cam = camera();
         let view = cam.view();
         let grid = build_clusters(&[light(Vec3::new(0.0, 0.0, -10.0), 3.0)], &cam, &view, ASPECT);
@@ -363,7 +418,8 @@ mod tests {
         assert_eq!(grid.occupied, expected);
         assert_eq!(grid.index_entries, expected);
         assert_eq!(grid.max_lights, 1);
-        assert_eq!(grid.dropped, 0);
+        assert_eq!(grid.unlisted, 0);
+        assert_eq!(grid.overflow, 0);
         // A sphere 3 m around a point 10 m away is a small part of the view, nowhere near every cluster of the grid.
         assert!((10..200).contains(&expected), "{expected} clusters for one small light");
         assert!(list(&grid, 0, 0, 0).is_empty() && list(&grid, 15, 8, 23).is_empty());
@@ -404,7 +460,8 @@ mod tests {
         }
         assert_eq!(lights.len(), 300);
         let grid = build_clusters(&lights, &cam, &view, ASPECT);
-        assert_eq!(grid.dropped, 0, "300 small lights all fit their clusters");
+        assert_eq!(grid.overflow, 0, "the budgeted 256 small lights all fit their clusters");
+        assert_eq!(grid.unlisted, 0, "every budgeted light is drawn by a cluster it reaches");
         assert!(grid.occupied > 100, "{} clusters in use", grid.occupied);
         // The point of the grid: a fragment walks the lights of its own cluster, never the frame's 300.
         assert!(grid.max_lights <= 12, "one cluster listed {} of the 300 lights", grid.max_lights);
@@ -421,27 +478,62 @@ mod tests {
     }
 
     #[test]
-    fn a_cluster_past_its_share_keeps_the_nearest_and_counts_the_rest() {
+    fn two_hundred_and_fifty_six_moderate_lights_fit_the_default_grid() {
+        // The tester's dense ring (200 lights of range 12 over a plane, one more light per step to 256): the default
+        // grid's clusters each see fewer than 32..128 candidates, so raising the per-cluster page is what keeps every
+        // light listed. Before that cap a cluster dropped its further lights, which cut the lit pool into blocks.
+        let mut cam = camera();
+        cam.position = Vec3::new(0.0, 40.0, 70.0);
+        cam.look_at(Vec3::ZERO);
+        let view = cam.view();
+        let golden_angle = 0.618_034 * std::f32::consts::TAU;
+        let lights: Vec<LightUniform> = (1..=256)
+            .map(|i| {
+                let i = i as f32;
+                let a = i * golden_angle;
+                let r = 5.0 + (i / 256.0) * 55.0;
+                light(Vec3::new(a.cos() * r, 4.0, a.sin() * r), 12.0)
+            })
+            .collect();
+        let grid = build_clusters(&lights, &cam, &view, ASPECT);
+        assert_eq!(grid.unlisted, 0, "every one of the 256 lights is drawn by a cluster it reaches");
+        assert_eq!(grid.overflow, 0, "{} light-cluster pairs cut; the 256 lights of range 12 must all fit", grid.overflow);
+        assert!(grid.max_lights > 32, "the case needs more than the old 32-entry page: {}", grid.max_lights);
+        assert!(grid.max_lights <= MAX_CLUSTER_LIGHTS as u32, "one cluster listed {} lights", grid.max_lights);
+    }
+
+    #[test]
+    fn a_cluster_past_its_share_keeps_the_brightest_and_counts_the_rest() {
         let cam = camera();
         let view = cam.view();
-        let lights: Vec<LightUniform> = (0..40).map(|_| light(Vec3::new(0.0, 0.0, -10.0), 1.5)).collect();
+        // 200 lights in the same cluster, each brighter than the last: the page keeps the 128 brightest, not the
+        // first 128 the light list happened to give (a hard, rectangular cut in the old builder).
+        let lights: Vec<LightUniform> = (0..200)
+            .map(|i| {
+                let mut l = light(Vec3::new(0.0, 0.0, -10.0), 1.5);
+                let brightness = (i + 1) as f32;
+                l.color = [brightness, brightness, brightness, 0.0];
+                l
+            })
+            .collect();
         let grid = build_clusters(&lights, &cam, &view, ASPECT);
         assert!(grid.occupied > 0, "the stack lists some cluster");
-        // Every cluster of the stack keeps the same 32, in the order the closest-first light list gave them.
-        let kept: Vec<u32> = (0..MAX_CLUSTER_LIGHTS as u32).collect();
+        let kept: Vec<u32> = (200 - MAX_CLUSTER_LIGHTS as u32..200).rev().collect();
         for k in 0..GRID_Z {
             for y in 0..GRID_Y {
                 for x in 0..GRID_X {
                     let listed = list(&grid, x, y, k);
                     if !listed.is_empty() {
-                        assert_eq!(listed, kept, "cluster x={x} y={y} k={k}");
+                        assert_eq!(listed, kept, "cluster x={x} y={y} k={k} kept the brightest lights");
                     }
                 }
             }
         }
-        // The 8 lights past every cluster's share are counted in `lights_dropped`, not silently cut.
+        // Every cluster cuts the 72 dimmest lights of the stack: a pair per cut, the separate overflow counter.
         assert_eq!(grid.max_lights as usize, MAX_CLUSTER_LIGHTS);
         assert_eq!(grid.index_entries, grid.occupied * MAX_CLUSTER_LIGHTS as u32);
-        assert_eq!(grid.dropped, 8 * grid.occupied, "{} clusters, {} dropped", grid.occupied, grid.dropped);
+        assert_eq!(grid.overflow, 72 * grid.occupied, "{} clusters, {} pairs cut", grid.occupied, grid.overflow);
+        // ...but those 72 lights are in no list at all, so the distinct count is 72, not the pair count.
+        assert_eq!(grid.unlisted, 72, "the 72 dimmest lights are drawn nowhere");
     }
 }

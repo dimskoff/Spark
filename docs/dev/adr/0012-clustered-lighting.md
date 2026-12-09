@@ -75,26 +75,29 @@ all of it:
 | Region | Words | Contents |
 |---|---|---|
 | header | 8 | grid x, y, z; words per cluster range; range base; index base; kept light count; reserved |
-| ranges | `2 * clusters` | (offset, count) into the index page, cluster-major, with offset fixed at `INDEX_BASE + c * 32` |
-| index page | `CLUSTER_COUNT * MAX_CLUSTER_LIGHTS` | global light indices of one cluster, a fixed stride of 32 per cluster |
+| ranges | `2 * clusters` | (offset, count) into the index page, cluster-major, with offset fixed at `INDEX_BASE + c * 128` |
+| index page | `CLUSTER_COUNT * MAX_CLUSTER_LIGHTS` | global light indices of one cluster, a fixed stride of 128 per cluster |
 
 The grid is a **fixed 16x9x24 view-space grid**: 16 x 9 screen tiles across the viewport and 24 logarithmic depth
 slices, so 3,456 clusters at every resolution. A fixed grid, not 16x16 pixel tiles scaled to the viewport, is what
-keeps the buffer a constant size and pins it by a test: the index page is a fixed stride of `MAX_CLUSTER_LIGHTS = 32`
-global light indices per cluster, so cluster `c`'s offset is `INDEX_BASE + c * 32` and its range stays
-`(offset, count)`. That is `HEADER_WORDS + 2 * CLUSTER_COUNT + CLUSTER_COUNT * MAX_CLUSTER_LIGHTS` words, 470,048
-bytes (459 KiB) whatever the viewport, and one cluster size for every viewport means one shading path to test.
+keeps the buffer a constant size and pins it by a test: the index page is a fixed stride of `MAX_CLUSTER_LIGHTS = 128`
+global light indices per cluster, so cluster `c`'s offset is `INDEX_BASE + c * 128` and its range stays
+`(offset, count)`. That is `HEADER_WORDS + 2 * CLUSTER_COUNT + CLUSTER_COUNT * MAX_CLUSTER_LIGHTS` words, 1,797,152
+bytes (1,755 KiB) whatever the viewport, and one cluster size for every viewport means one shading path to test.
 
 `CLUSTER_BUFFER_SIZE` is a budget constant in `crates/spark-render/src/clusters.rs`, which `check_storage` reads
 through `storage_requirement`; `uniforms::tests::cluster_buffer_fits_the_desktop_binding` pins its value and that it
 fits the desktop profile (`max_storage_buffer_binding_size`), the way `frame_block_and_lights_fit_their_bindings` pins
 the uniform (`uniforms.rs:130-140`).
 
-A cluster offered more than 32 candidates keeps the nearest 32 — the light list arrives closest-first — and every
-further candidate of that cluster is cut and counted in `lights_dropped`.
+A cluster offered more than 128 candidates keeps the 128 that contribute most inside it (brightness times the shader's
+range window at the closest point of the cell), so an overflow drops dim / distant lights instead of a rectangular
+block of the view. The cut pairs are counted in `cluster_overflow`; a light that no cluster lists is one distinct
+entry of `lights_dropped`. A 256-light ring of range 12 over the default grid peaks at about 78 candidates per
+cluster, so the budget fits without a cut.
 
 The builder, `build_clusters`, runs on the CPU each frame over the kept list `collect_lights`
-(`lighting.rs:23-67`) already produces, and reuses the light buffer path in `scene.rs:217` for the upload. The overflow
+(`lighting.rs:23-67`) already produces, and reuses the light buffer path in `scene.rs:217` for the upload. The budget
 rule reuses `SelectedLights.dropped` (`:11`) and `FrameStats.lights_dropped` (`stats.rs:25`). A compute cull of the
 light grid is deferred to RND-GPU: it needs a fourth storage buffer and the compute limits the skinning pass already
 requires (`skinning.rs:205`).
@@ -112,10 +115,11 @@ valid entries in the light buffer, used by the shadow debug paths and by any pas
   resource built, editor viewports showing the message (`spark-editor/src/workspace/viewport.rs:521`).
 - The old O(256) loop is not kept as a fallback: it is the same shape of dead branch 0011 deleted, it doubles the
   shading paths and their tests, and no shipping target needs it.
-- A frame whose cluster geometry does not fit the budget is not silently wrong: the builder keeps the nearest lights
-  per cluster and counts the rest in the existing `lights_dropped`, the rule the light list already uses and tests
-  (`lights_over_the_budget_are_reported_as_dropped`, `lighting.rs:387`; `a_frame_under_the_budget_drops_nothing`,
-  `lighting.rs:399`). No new counter and no new code.
+- A frame whose cluster geometry does not fit the budget is not silently wrong: the builder keeps each cluster's most
+  important lights and counts the cut pairs in `cluster_overflow`, while `lights_dropped` stays the distinct count of
+  lights that reached no cluster at all (the rule the light list already uses and tests
+  `lights_over_the_budget_are_reported_as_dropped`, `lighting.rs:387`; `a_frame_under_the_budget_drops_nothing`,
+  `lighting.rs:399`).
 
 ### 6. What the wave must prove
 
@@ -124,14 +128,15 @@ valid entries in the light buffer, used by the shadow debug paths and by any pas
 - `uniforms::tests::cluster_buffer_fits_the_desktop_binding` pins `CLUSTER_BUFFER_SIZE` and its fit, beside the
   uniform test.
 - `clusters::tests` covers the grid: the grid arithmetic (a view-space point lands in the tile and depth slice its
-  projection and distance name), a light straddling a tile boundary listed in both clusters, 300 lights kept to their
-  neighbourhoods, and one cluster offered more than 32 candidates capped at 32 with the rest counted in
-  `lights_dropped`.
+  projection and distance name), a light straddling a tile boundary listed in both clusters, 300 small lights kept to
+  their neighbourhoods, 256 lights of range 12 on the tester's ring with no cut, and 200 lights stacked on one cluster
+  keeping the 128 brightest with the 72 dimmest in no list and every cut pair in `cluster_overflow`.
 - `crates/spark-render/src/tests.rs::clustered_lights_light_the_scene_and_a_boundary_light_does_not_pop` proves the
   scene still renders when it is lit through clusters: a point light lights the wall its range reaches, a pixel no
   light reaches stays dark, a light whose centre sits on a tile boundary lights the pixels on **both** sides of it, the
-  far cluster that overflows reports `lights_dropped`, and the frame's `cluster_max` never exceeds 32. Adding a GPU
-  test raises `gpu_render_tests_min` (`tools/release-matrix.toml:68`), a tools change for qa-agent.
+  far cluster that overflows reports distinct `lights_dropped` and `cluster_overflow`, the frame's `cluster_max` never
+  exceeds 128, and the 200-light dense pool has no cluster-shaped step between neighbouring pixels. Adding a GPU test
+  raises `gpu_render_tests_min` (`tools/release-matrix.toml:68`), a tools change for qa-agent.
 - W4-DEBUG light-complexity heatmap (already on the roadmap) is the proof that a fragment shades bounded lights, not
   256: it counts the lights each pixel evaluated.
 
@@ -147,9 +152,10 @@ valid entries in the light buffer, used by the shadow debug paths and by any pas
 - **Game authors see no API change.** Cluster lighting is internal: no Luau name, no `game.toml` key, no shader
   guide section. A custom surface shader keeps writing to the same bindings and gets the light result from
   `lighting(...)`, unchanged.
-- **The light budget does not move.** `MAX_LIGHTS` stays 256, `lights_dropped` stays the honest overflow counter,
-  and the roadmap target (hundreds of lights in the reference scene, `ROADMAP.md`) is unchanged; what changes is the
-  per-pixel work and with it the ceiling before the frame budget is spent.
+- **The light budget does not move.** `MAX_LIGHTS` stays 256, `lights_dropped` stays the honest distinct counter and
+  `cluster_overflow` carries the pair cuts, and the roadmap target (hundreds of lights in the reference scene,
+  `ROADMAP.md`) is unchanged; what changes is the per-pixel work and with it the ceiling before the frame budget is
+  spent.
 - **Snapshot and replay are untouched:** nothing in the grid is stored in a scene or a save; it is derived per frame
   from the light list and the camera.
 

@@ -433,6 +433,27 @@ fn sky_lights_the_scene() {
     assert!(metal[0] > 150, "metal reflects the sky: {metal:?}");
 }
 
+/// The tester's dense-light repro: 200 point lights of range 12 on a ring over a 200 m plane, seen from
+/// (0, 40, 70). Before the wider per-cluster page their overlapping pool broke into rectangular cluster blocks.
+fn dense_lights_world() -> World {
+    let mut world = World::default();
+    let plane = world.add_mesh(MeshData::plane(200.0, 200.0));
+    world.spawn(plane, Material::color(Color::rgb(0.25, 0.25, 0.28)));
+    world.scene.camera.position = Vec3::new(0.0, 40.0, 70.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    let golden_angle = 0.618_034 * std::f32::consts::TAU;
+    for i in 1..=200 {
+        let i = i as f32;
+        let a = i * golden_angle;
+        let r = 5.0 + (i / 200.0) * 55.0;
+        let id = world.spawn_empty();
+        let light = world.scene.get_mut(id).expect("spawned light");
+        light.transform.position = Vec3::new(a.cos() * r, 4.0, a.sin() * r);
+        light.light = Some(Light::point(Color::rgb(1.0, 0.8, 0.6), 2.0, 12.0));
+    }
+    world
+}
+
 /// Clustered lighting: the frame's point lights light the surface they reach, a pixel away from every light stays dark,
 /// and a light whose centre sits exactly on a tile boundary of the view grid lights the pixels on BOTH sides of it -
 /// the "no pop while a light crosses a cluster boundary" case at pixel level. The frame's numbers say how much of the
@@ -467,11 +488,11 @@ fn clustered_lights_light_the_scene_and_a_boundary_light_does_not_pop() {
             lamp(&mut world, Vec3::new(x, y, 2.0), 6.0, 4.0);
         }
     }
-    // Forty more lights 60 m behind the wall, each with a range of half a metre: their spheres touch nothing of the
-    // wall, so the clusters it is lit from must not pay for them, and they overflow their own far cluster, an overflow
-    // the frame has to count.
-    for i in 0..40 {
-        let t = i as f32 / 39.0;
+    // Two hundred more lights 60 m behind the wall, each with a range of half a metre: their spheres touch nothing of
+    // the wall, so the clusters it is lit from must not pay for them, and they overflow their own far cluster, an
+    // overflow the frame has to count (distinct lights in no list, and the pairs a full cluster cut).
+    for i in 0..200 {
+        let t = i as f32 / 199.0;
         lamp(&mut world, Vec3::new(-1.0 + 2.0 * t, -0.3 + 0.6 * t, -60.0), 1.0, 0.5);
     }
 
@@ -490,11 +511,49 @@ fn clustered_lights_light_the_scene_and_a_boundary_light_does_not_pop() {
     assert!(stats.clusters > 0, "the lights of the frame landed in some cluster of the grid: {stats:?}");
     assert!(stats.cluster_lights >= stats.clusters, "every listed cluster holds at least one light: {stats:?}");
     assert!(
-        stats.cluster_max <= 32,
+        stats.cluster_max as usize <= crate::clusters::MAX_CLUSTER_LIGHTS,
         "one cluster listed {} lights, more than a fragment may walk in this grid: {stats:?}",
         stats.cluster_max
     );
-    assert!(stats.lights_dropped > 0, "the lights past a cluster's share are counted as dropped, not silently cut: {stats:?}");
+    // 200 lights stack on one far cluster: 128 are kept, the 72 dimmest are in no list (the distinct `lights_dropped`,
+    // never more than the frame's light count) and each full cluster counts the pairs it cuts separately.
+    assert!(stats.lights_dropped > 0, "the lights in no cluster list are counted as dropped, not silently cut: {stats:?}");
+    assert!(stats.lights_dropped <= 209, "drops are distinct lights, not light-cluster pairs: {stats:?}");
+    assert!(stats.cluster_overflow > 0, "the full cluster's cut pairs are the separate overflow counter: {stats:?}");
+}
+
+/// The tester's dense-light pool at a resolution where a cluster tile is several pixels wide: 200 overlapping point
+/// lights must light the plane smoothly, with no rectangular step where the view grid changes which lights a cell
+/// lists. This is the pixel-level form of bug 6 (the 16x9x24 grid's blocks over a 200-light pool).
+#[test]
+fn dense_overlapping_lights_do_not_show_cluster_blocks() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(320, 180) else { return };
+    let world = dense_lights_world();
+    let image = r.screenshot(&world).expect("screenshot");
+    let width = image.width as usize;
+    let height = image.height as usize;
+    let rgb = &image.pixels;
+    let lum = |x: usize, y: usize| -> i32 {
+        let at = (y * width + x) * 4;
+        i32::from(rgb[at]) + i32::from(rgb[at + 1]) + i32::from(rgb[at + 2])
+    };
+    // The central part of the pool: the plane's own edge and the background are outside it, and every point there is
+    // lit, so a step is the grid and not the geometry.
+    let (x0, x1) = (width * 3 / 8, width * 5 / 8);
+    let (y0, y1) = (height * 9 / 20, height * 3 / 5);
+    let mut worst = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            worst = worst.max((lum(x + 1, y) - lum(x, y)).abs());
+        }
+    }
+    for y in y0..y1 - 1 {
+        for x in x0..x1 {
+            worst = worst.max((lum(x, y + 1) - lum(x, y)).abs());
+        }
+    }
+    assert!(worst < 60, "a cluster-shaped step of {worst} (of 765) breaks the lit pool: no tile border may show");
 }
 
 /// Image-based lighting comes from the scene sky: a PBR surface lit only by a white sky is bright,

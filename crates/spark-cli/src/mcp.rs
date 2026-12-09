@@ -91,7 +91,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_report",
-            "One headless run that replaces spark_profile + spark_bench + spark_inspect: per-system CPU time, frame times (p50/p95/max), render counters (draw_calls, culled, occluded, instances, triangles, lights_dropped), physics counters, resource counts and bytes, the scene and the run identity (seed, viewport, frames, engine version) in one JSON. Prefer it over the three calls when you need the numbers of one run.",
+            "One headless run that replaces spark_profile + spark_bench + spark_inspect: per-system CPU time, frame times (p50/p95/max), render counters (draw_calls, culled, occluded, instances, triangles, lights_dropped, cluster_overflow), physics counters, resource counts and bytes, the scene and the run identity (seed, viewport, frames, engine version) in one JSON. Prefer it over the three calls when you need the numbers of one run.",
             json!({
                 "path": path_prop(),
                 "frames": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "frames to run (default 60)" },

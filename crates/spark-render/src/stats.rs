@@ -41,10 +41,14 @@ pub struct FrameStats {
     /// Instance records the color pass drew this frame (visible, not occluded, opaque or blended objects). Lower than
     /// the same scene with occlusion culling off is what phase 2 bought; the shadow passes are not counted here.
     pub instances: u32,
-    /// Visible lights that never reached a shader, for either reason there is: left out of the frame's light budget
-    /// (`Light::MAX_VISIBLE`), and cut from a cluster that already held its `MAX_CLUSTER_LIGHTS` nearest lights.
-    /// 0 = every visible light was lit by every cluster that covers it.
+    /// Visible lights that were not drawn anywhere this frame: left out of the frame's light budget
+    /// (`Light::MAX_VISIBLE`) or not listed by a single cluster they reach. At most the number of visible lights.
+    /// A light cut from one full cluster but listed by another was drawn, so it is not counted here.
     pub lights_dropped: u32,
+    /// Light-cluster pairs cut from a cluster that already held its `MAX_CLUSTER_LIGHTS` most important lights. One
+    /// light that covers several full clusters adds one per cut pair, so this can exceed the number of lights; 0 means
+    /// every cluster the grid covers listed every light that reaches it.
+    pub cluster_overflow: u32,
     /// Clusters of the view grid that listed at least one light this frame. 0 with no visible lights, and always
     /// below the full `GRID_X * GRID_Y * GRID_Z` when the scene is a normal one.
     pub clusters: u32,

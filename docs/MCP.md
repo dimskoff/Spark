@@ -262,12 +262,15 @@ Example call:
 ## spark_bench
 
 Run the game headless, draw every frame and report frame times. Returns `{command, ok, bench:{frames, total_frames,
-objects, instances, occluded, draw_calls, triangles, gpu, update_ms, record_ms, gpu_ms, frame_ms, all_frame_ms,
-frames_over_60hz_budget}}`, where each `*_ms` object holds `p50`, `p95` and `max` and `gpu` is the adapter the run
-used. `instances` is what the color pass drew and `occluded` what occlusion culling removed, so a culling fix shows up
-here; `all_frame_ms` covers every frame the run drew and `frames_over_60hz_budget` counts the frames slower than
-16.7 ms. Read `update_ms` for scripts, physics and animation, `record_ms` for preparing a frame and `gpu_ms` for the
-GPU itself.
+objects, instances, occluded, draw_calls, lights_dropped, cluster_overflow, clusters, triangles, gpu, update_ms,
+record_ms, gpu_ms, frame_ms, all_frame_ms, frames_over_60hz_budget}}`, where each `*_ms` object holds `p50`, `p95`
+and `max` and `gpu` is the adapter the run used. `instances` is what the color pass drew and `occluded` what
+occlusion culling removed, so a culling fix shows up here; `lights_dropped` is the number of visible lights that were
+not drawn anywhere (at most the scene's light count, 0 = every visible light reached a cluster), while
+`cluster_overflow` counts the light-cluster pairs a full cluster cut (one light over several full clusters adds one
+per pair, so it can exceed the light count); `clusters` is how many grid clusters listed a light. `all_frame_ms`
+covers every frame the run drew and `frames_over_60hz_budget` counts the frames slower than 16.7 ms. Read
+`update_ms` for scripts, physics and animation, `record_ms` for preparing a frame and `gpu_ms` for the GPU itself.
 
 | Argument | Type | Required | What it means |
 |---|---|---|---|

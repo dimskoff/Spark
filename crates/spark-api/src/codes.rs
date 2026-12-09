@@ -242,7 +242,7 @@ define_codes! {
 
     DeviceRefused => "SPK-1501", Render,
         "GPU cannot run Spark",
-        "The device grants fewer than 3 storage buffers per fragment shader stage, or a storage binding smaller than the widest of the three the 3D pass binds (instance records, the light list and the clustered light grid: at least 470048 bytes today). Spark 1.0 is desktop-only, with no WebGL2 or web fallback.",
+        "The device grants fewer than 3 storage buffers per fragment shader stage, or a storage binding smaller than the widest of the three the 3D pass binds (instance records, the light list and the clustered light grid: at least 1797152 bytes today). Spark 1.0 is desktop-only, with no WebGL2 or web fallback.",
         "Update the GPU driver, run on a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark diagnose` to see what this machine offers.";
 
     InstanceBudget => "SPK-1502", Render,

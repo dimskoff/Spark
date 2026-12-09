@@ -37,6 +37,7 @@ impl Bench {
             "instances": stats.instances,
             "occluded": stats.occluded,
             "lights_dropped": stats.lights_dropped,
+            "cluster_overflow": stats.cluster_overflow,
             "clusters": stats.clusters,
             "triangles": stats.triangles,
             "update_ms": measure(&self.update[skip..]),
@@ -93,12 +94,24 @@ mod tests {
             b.add(ms, ms, ms);
         }
         let info = GpuInfo { name: "a\"b".into(), backend: "x".into(), device_type: "y".into(), driver: "z".into() };
-        let stats = FrameStats { draw_calls: 3, instances: 41, occluded: 7, lights_dropped: 5, clusters: 12, ..Default::default() };
+        let stats = FrameStats {
+            draw_calls: 3,
+            instances: 41,
+            occluded: 7,
+            lights_dropped: 5,
+            cluster_overflow: 8,
+            clusters: 12,
+            ..Default::default()
+        };
         let json: Value = serde_json::from_str(&b.json(&info, stats, (640, 360), 7).to_string()).unwrap();
         assert_eq!((json["frames"].as_u64(), json["objects"].as_u64()), (Some(15), Some(7)));
         assert_eq!((json["update_ms"]["max"].as_f64(), json["frame_ms"]["p50"].as_f64()), (Some(2.0), Some(6.0)));
         assert_eq!((json["instances"].as_u64(), json["occluded"].as_u64()), (Some(41), Some(7)), "{json}");
-        assert_eq!((json["lights_dropped"].as_u64(), json["clusters"].as_u64()), (Some(5), Some(12)), "{json}");
+        assert_eq!(
+            (json["lights_dropped"].as_u64(), json["cluster_overflow"].as_u64(), json["clusters"].as_u64()),
+            (Some(5), Some(8), Some(12)),
+            "{json}"
+        );
         assert!(json["gpu"].as_str().unwrap().contains("a\"b"), "a quote in the driver name is escaped, not dropped");
     }
 

@@ -277,11 +277,12 @@ impl Renderer {
         // Candidates: everything visible in the camera or casting into the shadow map.
         let mut cands = std::mem::take(&mut self.candidates);
         cands.clear();
-        // The lights a cluster could not list join the ones the budget left out: both are lights that never reached a
-        // shader, and both are reported through the one honest counter.
+        // The lights a cluster could not list join the ones the budget left out: a light is only "dropped" when it
+        // reached no cluster at all; the pairs cut from a full cluster are the separate overflow counter.
         let mut stats = FrameStats {
             internal_size: internal,
-            lights_dropped: (lights_dropped + grid.dropped as usize) as u32,
+            lights_dropped: (lights_dropped as u32).saturating_add(grid.unlisted),
+            cluster_overflow: grid.overflow,
             clusters: grid.occupied,
             cluster_lights: grid.index_entries,
             cluster_max: grid.max_lights,
