@@ -166,6 +166,7 @@ object.sensor: boolean
 object.gravity_scale: number
 object.velocity: vector
 object.angular_velocity: vector
+object.in_water: number
 object.body2d: (BodyType | boolean | Body2dSpec)?
 object.velocity2d: vector?
 object.angular_velocity2d: number?
@@ -267,6 +268,7 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `gravity_scale`: Multiplier of the world gravity for this body (0 = floats, negative = rises). Default 1.
 - `velocity`: World-space velocity (m/s). Written back by the simulation; set it to change it. Unit: m/s. Default vec3(0, 0, 0).
 - `angular_velocity`: World-space angular velocity (rad/s). Unit: rad/s. Default vec3(0, 0, 0).
+- `in_water`: Share of the collider below a water surface (0 = dry, 1 = fully under). Written by the simulation. Range 0 to 1. Default 0.
 - `body2d`: Reads the XY body type or nil. Assign a spec to replace it, false/nil to remove it.
 - `velocity2d`: World XY velocity; only dynamic bodies accept writes.
 - `add_tag`: Adds a tag (nothing happens when it is already there). Tags are non-empty strings of at most 64 bytes.

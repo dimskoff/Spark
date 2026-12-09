@@ -210,6 +210,14 @@ spark-api`. `spark api show <name>` prints one item.
 - `JointOptions` (type)
 - `Joint` (class)
 
+## Water and buoyancy
+
+[Water and buoyancy](api/water.md) - Water volumes with buoyancy, drag, flow, waves, `in_water` and enter/exit events.
+
+- `Water` (class) - A water volume returned by `physics.water`. It pushes and drags dynamic bodies that overlap it and carries them with
+- `WaterSpec` (type)
+- `WaveSpec` (type)
+
 ## Vehicles
 
 [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.

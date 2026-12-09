@@ -990,6 +990,80 @@
       ]
     },
     {
+      "name": "WaveSpec",
+      "def": "{ amplitude: number?, length: number?, speed: number?, direction: vector?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "amplitude",
+          "ty": "number?",
+          "doc": "Peak height of the wave sum, in metres.\nAt least 0. Default 0.25."
+        },
+        {
+          "name": "length",
+          "ty": "number?",
+          "doc": "Wavelength of the main wave, in metres.\nGreater than 0. Default 8."
+        },
+        {
+          "name": "speed",
+          "ty": "number?",
+          "doc": "Phase speed of the main wave, in metres per second; negative moves backwards.\nDefault 1."
+        },
+        {
+          "name": "direction",
+          "ty": "vector?",
+          "doc": "Horizontal direction the main wave travels in; Y is ignored.\nDefault vec3(1, 0, 0)."
+        }
+      ]
+    },
+    {
+      "name": "WaterSpec",
+      "def": "{ min: vector, max: vector, level: number, density: number?, drag: number?, angular_drag: number?, flow: vector?, waves: WaveSpec?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "min",
+          "ty": "vector",
+          "doc": "Lower corner of the volume in world space."
+        },
+        {
+          "name": "max",
+          "ty": "vector",
+          "doc": "Upper corner of the volume in world space. The top surface is `level`, not `max.y`."
+        },
+        {
+          "name": "level",
+          "ty": "number",
+          "doc": "Height of the top surface in world space, in metres."
+        },
+        {
+          "name": "density",
+          "ty": "number?",
+          "doc": "Mass of a cubic metre of the liquid, in kg/m³. Fresh water is 1000.\nGreater than 0. Default 1000."
+        },
+        {
+          "name": "drag",
+          "ty": "number?",
+          "doc": "How quickly a body is pulled towards the volume's flow, in 1/s.\nAt least 0. Default 1."
+        },
+        {
+          "name": "angular_drag",
+          "ty": "number?",
+          "doc": "How quickly a spinning body slows down in the water, in 1/s.\nAt least 0. Default 0.5."
+        },
+        {
+          "name": "flow",
+          "ty": "vector?",
+          "doc": "Velocity of the water itself, in m/s; floating bodies are carried along by it.\nDefault vec3(0, 0, 0)."
+        },
+        {
+          "name": "waves",
+          "ty": "WaveSpec?",
+          "doc": "Waves on top of `level`; the surface is flat when this is absent."
+        }
+      ]
+    },
+    {
       "name": "ListenerOptions",
       "def": "{ priority: number?, owner: Object?, once: boolean? }",
       "doc": "",
@@ -4030,6 +4104,54 @@
       "doc": ""
     },
     {
+      "name": "Water",
+      "fields": [
+        {
+          "name": "level",
+          "ty": "number",
+          "doc": "Height of the base surface in metres, without waves. Writing moves the water."
+        },
+        {
+          "name": "flow",
+          "ty": "vector",
+          "doc": "Velocity of the water itself in m/s; writing changes it for the next step."
+        },
+        {
+          "name": "alive",
+          "ty": "boolean",
+          "doc": "False after `remove()` or a world reset."
+        }
+      ],
+      "methods": [
+        {
+          "name": "height",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "z",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "number",
+          "doc": "Top surface height at (x, z) with waves, at the current fixed step: use it to move a water mesh."
+        },
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "Removes the volume. A later read or write through this handle is a stale-handle error."
+        }
+      ],
+      "doc": "A water volume returned by `physics.water`. It pushes and drags dynamic bodies that overlap it and carries them with\nits flow."
+    },
+    {
       "name": "Sound",
       "fields": [
         {
@@ -4576,6 +4698,11 @@
           "name": "angular_velocity",
           "ty": "vector",
           "doc": "World-space angular velocity (rad/s).\nUnit: rad/s. Default vec3(0, 0, 0)."
+        },
+        {
+          "name": "in_water",
+          "ty": "number",
+          "doc": "Share of the collider below a water surface (0 = dry, 1 = fully under). Written by the simulation.\nRange 0 to 1. Default 0."
         },
         {
           "name": "body2d",
@@ -7156,6 +7283,21 @@
               }
             ],
             "ret": "Character",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "water",
+            "generics": "",
+            "params": [
+              {
+                "name": "spec",
+                "ty": "WaterSpec",
+                "optional": false
+              }
+            ],
+            "ret": "Water",
             "doc": ""
           }
         }
@@ -13543,6 +13685,22 @@
               0.0
             ],
             "read_only": false,
+            "hidden": true,
+            "transient": true
+          },
+          {
+            "name": "in_water",
+            "lua": "in_water",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Share of the collider below a water surface (0 = dry, 1 = fully under). Written by the simulation.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": true,
             "hidden": true,
             "transient": true
           }

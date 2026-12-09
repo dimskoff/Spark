@@ -332,7 +332,8 @@ fn lua_names_are_the_current_luau_names() {
             ("sensor", "sensor"),
             ("gravity_scale", "gravity_scale"),
             ("velocity", "velocity"),
-            ("angular_velocity", "angular_velocity")
+            ("angular_velocity", "angular_velocity"),
+            ("in_water", "in_water")
         ]
     );
     // Members of `obj.light` (not flat on `Object`: `obj.color` is the material color).

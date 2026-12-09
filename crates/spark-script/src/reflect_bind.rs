@@ -288,6 +288,13 @@ const ACCESSORS: &[Accessor] = &[
             Ok(())
         },
     },
+    Accessor {
+        path: "body.in_water",
+        get: |_, o| Ok(Value::Number(o.body.as_ref().map_or(0.0, |b| b.in_water) as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        // The simulation writes this after every step; a script write would only last until the next one.
+        set: |_, _, what| Err(rt(format!("{what}: read-only, the physics step writes it"))),
+    },
 ];
 
 /// The fields of the `light` component that are plain members of the handle. `set` is the shared validation of
@@ -453,7 +460,8 @@ mod tests {
                 "sensor",
                 "gravity_scale",
                 "velocity",
-                "angular_velocity"
+                "angular_velocity",
+                "in_water"
             ]
         );
         let light: Vec<&str> = bound_light_fields().iter().map(|(n, _)| *n).collect();

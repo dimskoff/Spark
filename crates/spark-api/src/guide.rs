@@ -324,6 +324,13 @@ pub const PAGES: &[Page] = &[
         items: &["type:RopeOptions", "class:Rope", "type:JointOptions", "class:Joint"],
     },
     Page {
+        id: "water",
+        title: "Water and buoyancy",
+        summary: "Water volumes with buoyancy, drag, flow, waves, `in_water` and enter/exit events.",
+        sections: &[section("Water", "`physics.water` makes a volume; a body's mass decides whether it floats, sinks or rights itself.")],
+        items: &["class:Water", "type:WaterSpec", "type:WaveSpec"],
+    },
+    Page {
         id: "vehicles",
         title: "Vehicles",
         summary: "Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.",

@@ -143,6 +143,13 @@ read the entries below for your old version and the new one, fix the code, then 
   raycast line of sight, hearing through `ai.noise`, decaying last-known positions) and steering helpers on top of `nav`
   (`ai.move_to`, `ai.flee`, `ai.patrol`, `ai.separate`). See the `ai` docs page and `examples/stealth-demo`.
 
+- `physics.water({ min, max, level, density, drag, angular_drag, flow, waves })` makes a water volume. Dynamic bodies
+  inside get buoyancy from their submerged volume, so light bodies float, heavy ones sink and a low keel rights a boat;
+  the water also drags them and carries them with `flow`. `obj.in_water` is the submerged share (0..1), and
+  `obj:on("water_enter")` / `obj:on("water_exit")` report crossings. Optional deterministic waves (three sine
+  components) move the surface; `water:height(x, z)` reads it, `water.level` / `water.flow` are writable and
+  `water:remove()` drops the volume.
+
 ### AI tooling
 
 - `spark map path/to/game [--frames N] [--json]` reads the scene as an agent plans against it: every object with its

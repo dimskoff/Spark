@@ -1218,6 +1218,8 @@ fn body_from_snap(snap: &BodySnap) -> Body {
         impulse: Vec3::from_array(snap.impulse),
         torque_impulse: Vec3::from_array(snap.torque_impulse),
         force: Vec3::from_array(snap.force),
+        // Written by the next physics step from the volume the body is in; a snapshot does not restore a wet body.
+        in_water: 0.0,
     }
 }
 

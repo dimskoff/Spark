@@ -159,6 +159,9 @@ pub struct Body {
     /// Force applied during the next physics step, then reset (call every fixed_update).
     #[reflect(transient, hidden)]
     pub force: Vec3,
+    /// Share of the collider below a water surface (0 = dry, 1 = fully under). Written by the simulation.
+    #[reflect(range = 0.0..=1.0, lua = "in_water", readonly, transient, hidden)]
+    pub in_water: f32,
 }
 
 impl Default for Body {
@@ -188,6 +191,7 @@ impl Body {
             impulse: Vec3::ZERO,
             torque_impulse: Vec3::ZERO,
             force: Vec3::ZERO,
+            in_water: 0.0,
         }
     }
 
@@ -229,6 +233,95 @@ pub struct RayHit {
     pub point: Vec3,
     pub normal: Vec3,
     pub distance: f32,
+}
+
+/// Deterministic Gerstner-like waves on top of a water volume's base [`Water::level`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waves {
+    /// Height of the sum of the waves, in meters.
+    pub amplitude: f32,
+    /// Wavelength of the main wave, in meters.
+    pub length: f32,
+    /// Phase speed of the main wave, in meters per second.
+    pub speed: f32,
+    /// Horizontal direction the main wave travels in (X/Z; Y is ignored).
+    pub direction: Vec3,
+}
+
+/// How many sine components a [`Waves`] sum adds up.
+const WAVE_COUNT: usize = 3;
+/// Relative amplitude of the harmonics; they add up to 1 so `amplitude` is the peak height.
+const WAVE_AMPLITUDES: [f32; WAVE_COUNT] = [0.6, 0.28, 0.12];
+/// Wavelength multipliers: shorter harmonics make the surface look less like one rolling sheet.
+const WAVE_LENGTHS: [f32; WAVE_COUNT] = [1.0, 0.63, 0.41];
+/// Speed multipliers of the harmonics.
+const WAVE_SPEEDS: [f32; WAVE_COUNT] = [1.0, 1.35, 1.8];
+/// Direction turn of each harmonic in radians, so the crests cross instead of forming straight lines.
+const WAVE_TURNS: [f32; WAVE_COUNT] = [0.0, 0.6, -0.85];
+/// A wave length at or below this reads as a flat surface (m); avoids a division by zero from script input.
+const MIN_WAVE_LENGTH: f32 = 1e-4;
+/// Directions shorter than this have no usable XZ heading.
+const MIN_DIRECTION: f32 = 1e-12;
+
+/// A body of water: a box from `min` to `max` whose top surface is [`Water::level`], optionally raised and lowered by
+/// [`Waves`]. Made in code with `physics.water`; volumes are not saved in scenes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Water {
+    /// Lower corner of the volume in world space.
+    pub min: Vec3,
+    /// Upper corner of the volume in world space. The top surface is `level`, not `max.y`.
+    pub max: Vec3,
+    /// Base height of the top surface in world space (m).
+    pub level: f32,
+    /// Mass per cubic meter of displaced water (kg/m³). Fresh water is 1000.
+    pub density: f32,
+    /// Linear drag in water (1/s): how quickly a body is pulled towards the flow velocity.
+    pub drag: f32,
+    /// Angular drag in water (1/s): how quickly a body's spin dies down.
+    pub angular_drag: f32,
+    /// Velocity of the water itself (m/s); a floating body is carried along by it.
+    pub flow: Vec3,
+    /// Wave sum on top of `level`, or `None` for a flat surface.
+    pub waves: Option<Waves>,
+}
+
+impl Water {
+    /// Top surface height at `(x, z)` and simulation time `time` (s). A flat volume returns `level`.
+    pub fn height(&self, x: f32, z: f32, time: f32) -> f32 {
+        let Some(waves) = self.waves else { return self.level };
+        if !x.is_finite() || !z.is_finite() || !time.is_finite() {
+            return self.level;
+        }
+        let length = if waves.length.is_finite() && waves.length > MIN_WAVE_LENGTH { waves.length } else { MIN_WAVE_LENGTH };
+        let heading = Vec3::new(waves.direction.x, 0.0, waves.direction.z);
+        let heading = if heading.length_squared() > MIN_DIRECTION { heading.normalize() } else { Vec3::X };
+        let speed = if waves.speed.is_finite() { waves.speed } else { 0.0 };
+        let mut height = self.level;
+        for i in 0..WAVE_COUNT {
+            let (sin, cos) = WAVE_TURNS[i].sin_cos();
+            let dir = Vec3::new(heading.x * cos - heading.z * sin, 0.0, heading.x * sin + heading.z * cos);
+            let harmonic = length * WAVE_LENGTHS[i];
+            let k = std::f32::consts::TAU / harmonic;
+            let phase = k * (dir.x * x + dir.z * z - speed * WAVE_SPEEDS[i] * time);
+            height += waves.amplitude * WAVE_AMPLITUDES[i] * phase.sin();
+        }
+        height
+    }
+
+    /// Whether `(x, z)` is inside the volume's horizontal footprint.
+    pub fn contains_xz(&self, x: f32, z: f32) -> bool {
+        x >= self.min.x && x <= self.max.x && z >= self.min.z && z <= self.max.z
+    }
+}
+
+/// A body entered or left a water volume during the last physics step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterEvent {
+    pub object: ObjectId,
+    /// Handle of the water volume (the value `physics.water` returned).
+    pub water: u64,
+    /// `true` on entry, `false` when the body is dry again.
+    pub entered: bool,
 }
 
 /// What a query (ray, overlap, sweep) looks at.
@@ -875,6 +968,13 @@ pub struct Physics {
     /// Ropes by handle: chains of capsule bodies drawn as one tube (`crate::rope`).
     pub(crate) ropes: BTreeMap<u64, crate::rope::Rope>,
     pub(crate) next_rope: u64,
+    /// Water volumes by handle. Made by code, like joints.
+    waters: BTreeMap<u64, Water>,
+    next_water: u64,
+    /// Simulation time waves use. Advances with the fixed physics steps only, never with the wall clock.
+    water_time: f32,
+    /// Bodies that entered or left water during the last step.
+    water_events: Vec<WaterEvent>,
     backend: Option<Box<dyn PhysicsBackend>>,
     /// The [`crate::scene::Scene::revision`] the backend was last synced at, while nothing in here changed since:
     /// [`sync`] skips the work when it still matches, so a script's hundred raycasts in one frame sync once.
@@ -895,6 +995,10 @@ impl Default for Physics {
             ragdolls: BTreeMap::new(),
             ropes: BTreeMap::new(),
             next_rope: 0,
+            waters: BTreeMap::new(),
+            next_water: 0,
+            water_time: 0.0,
+            water_events: Vec::new(),
             backend: None,
             synced_at: None,
         }
@@ -921,6 +1025,8 @@ impl Physics {
             }
             self.recent.push_back((frame, e));
         }
+        // Water events are only delivered to scripts; a step whose frame ended before a script ran drops them.
+        self.water_events.clear();
     }
 
     /// Queues one collision for this frame. The backend pushes; the script host drains with [`Physics::take_events`].
@@ -1012,6 +1118,50 @@ impl Physics {
     /// The live ropes by handle.
     pub fn ropes(&self) -> impl Iterator<Item = (u64, &crate::rope::Rope)> {
         self.ropes.iter().map(|(id, rope)| (*id, rope))
+    }
+
+    /// Adds a water volume; the handle stays valid until it is removed (or the world is cleared).
+    pub fn add_water(&mut self, water: Water) -> u64 {
+        self.next_water += 1;
+        self.waters.insert(self.next_water, water);
+        self.next_water
+    }
+
+    pub fn water(&self, id: u64) -> Option<&Water> {
+        self.waters.get(&id)
+    }
+
+    pub fn water_mut(&mut self, id: u64) -> Option<&mut Water> {
+        self.waters.get_mut(&id)
+    }
+
+    pub fn remove_water(&mut self, id: u64) -> bool {
+        self.waters.remove(&id).is_some()
+    }
+
+    /// Every water volume by handle, in creation order.
+    pub fn waters(&self) -> impl Iterator<Item = (u64, &Water)> {
+        self.waters.iter().map(|(id, w)| (*id, w))
+    }
+
+    /// Simulation time the wave sums use (s).
+    pub fn water_time(&self) -> f32 {
+        self.water_time
+    }
+
+    /// Top surface height of a water volume at `(x, z)`, with its waves at the current simulation time.
+    pub fn water_height(&self, id: u64, x: f32, z: f32) -> Option<f32> {
+        self.water(id).map(|w| w.height(x, z, self.water_time))
+    }
+
+    /// Queues a water event for the next script stage (the backend calls this).
+    pub fn push_water_event(&mut self, event: WaterEvent) {
+        self.water_events.push(event);
+    }
+
+    /// Takes this step's water events, leaving the list empty.
+    pub fn take_water_events(&mut self) -> Vec<WaterEvent> {
+        std::mem::take(&mut self.water_events)
     }
 
     /// Every collision layer this world has handed out, in bit order (`"default"` first). Independent of live bodies:
@@ -1127,6 +1277,10 @@ impl Physics {
         self.layers = vec!["default".into()];
         self.ragdolls.clear();
         self.ropes.clear();
+        self.waters.clear();
+        self.next_water = 0;
+        self.water_time = 0.0;
+        self.water_events.clear();
         if let Some(b) = self.backend.as_mut() {
             b.clear();
         }
@@ -1220,6 +1374,9 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
         crate::destruction::step(world, dt);
         return Ok(());
     }
+    // Waves and buoyancy read one clock; it advances with the fixed steps, so a replay gives the same surface.
+    let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+    world.physics.water_time += dt;
     let Some(mut backend) = world.physics.backend.take() else {
         crate::destruction::step(world, dt);
         return Ok(());

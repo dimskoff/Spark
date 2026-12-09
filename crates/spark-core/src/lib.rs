@@ -99,7 +99,7 @@ pub use node_id::{InvalidNodeId, NodeId};
 pub use phases::{FramePhase, PhaseLog, PhaseOwner, frame_phases, frame_schedule};
 pub use physics::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, JointMotor, Physics, PhysicsBackend, QueryOptions, RayHit,
-    Shape, layer_name,
+    Shape, Water, WaterEvent, Waves, layer_name,
 };
 pub use physics2d::{Body2d, CharacterConfig2d, CharacterMove2d, ColliderPart2d, Hit2d, Joint2d, Physics2d, PhysicsBackend2d, Shape2d};
 pub use pick::PickHit;

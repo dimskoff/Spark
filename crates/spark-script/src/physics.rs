@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
 use spark_core::physics::BallLimits;
-use spark_core::{Body, BodyKind, ColliderPart, Joint, JointKind, JointMotor, ObjectId, Quat, QueryOptions, RayHit, Shape, Vec3};
+use spark_core::{
+    Body, BodyKind, ColliderPart, Joint, JointKind, JointMotor, ObjectId, Quat, QueryOptions, RayHit, Shape, Vec3, Water, Waves,
+};
 
 use crate::convert::*;
 use crate::names;
@@ -349,6 +351,7 @@ impl UserData for PhysicsRef {
         m.add_function("rope", crate::rope::rope);
         m.add_function("ragdoll", ragdoll);
         m.add_function("character", crate::character::character);
+        m.add_function("water", water);
     }
 }
 
@@ -595,6 +598,132 @@ fn joint(lua: &Lua, (a, b, opts): (Value, Value, Option<Table>)) -> LuaResult<Lu
     })
 }
 
+/// `physics.water(spec)`: every key the volume accepts.
+const WATER_KEYS: &[&str] = &["min", "max", "level", "density", "drag", "angular_drag", "flow", "waves"];
+/// Keys of the optional `waves` table.
+const WAVE_KEYS: &[&str] = &["amplitude", "length", "speed", "direction"];
+/// Fresh water weighs 1000 kg per cubic meter; a different density makes heavier or lighter liquids.
+const WATER_DENSITY: f32 = 1000.0;
+/// How fast a body is pulled towards the water flow (1/s). It reaches it in about a second.
+const WATER_DRAG: f32 = 1.0;
+/// How fast a spinning body slows down in water (1/s).
+const WATER_ANGULAR_DRAG: f32 = 0.5;
+/// Default peak height of a wave sum when `waves` is given without an amplitude (m).
+const WAVE_AMPLITUDE: f32 = 0.25;
+/// Default wavelength (m).
+const WAVE_LENGTH: f32 = 8.0;
+/// Default phase speed (m/s).
+const WAVE_SPEED: f32 = 1.0;
+
+/// `physics.water({ min, max, level, density, drag, angular_drag, flow, waves })`.
+fn water(lua: &Lua, spec: Option<Table>) -> LuaResult<LuaWater> {
+    let Some(t) = spec else {
+        return Err(rt("physics.water: expected a table: { min = vec3(...), max = vec3(...), level = 0 }"));
+    };
+    let (mut min, mut max, mut level) = (None, None, None);
+    let (mut density, mut drag, mut angular_drag) = (WATER_DENSITY, WATER_DRAG, WATER_ANGULAR_DRAG);
+    let mut flow = Vec3::ZERO;
+    let mut waves = None;
+    for pair in t.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let w = format!("physics.water: {k}");
+        match k.as_str() {
+            "min" => min = Some(to_vec3(&v, &w)?),
+            "max" => max = Some(to_vec3(&v, &w)?),
+            "level" => level = Some(to_num(&v, &w)?),
+            "density" => density = positive(to_num(&v, &w)?, &w)?,
+            "drag" => drag = non_negative(to_num(&v, &w)?, &w)?,
+            "angular_drag" => angular_drag = non_negative(to_num(&v, &w)?, &w)?,
+            "flow" => flow = to_vec3(&v, &w)?,
+            "waves" => waves = Some(waves_from(&v, &w)?),
+            _ => {
+                return Err(rt(format!(
+                    "physics.water: unknown key '{k}'{} (allowed: {})",
+                    names::suggestion(&k, WATER_KEYS.iter().copied()),
+                    WATER_KEYS.join(", ")
+                )));
+            }
+        }
+    }
+    let (Some(min), Some(max), Some(level)) = (min, max, level) else {
+        return Err(rt("physics.water: min, max and level are required"));
+    };
+    for (axis, lo, hi) in [("x", min.x, max.x), ("y", min.y, max.y), ("z", min.z, max.z)] {
+        if lo > hi {
+            return Err(rt(format!("physics.water: min.{axis} must not be larger than max.{axis}")));
+        }
+    }
+    let water = Water { min, max, level, density, drag, angular_drag, flow, waves };
+    let id = with(lua, |w| Ok(w.physics_mut().add_water(water)))?;
+    Ok(LuaWater(id))
+}
+
+/// The optional `waves = { amplitude, length, speed, direction }` sum.
+fn waves_from(v: &Value, what: &str) -> LuaResult<Waves> {
+    let Value::Table(t) = v else {
+        return Err(rt(format!("{what}: expected a table: {{ amplitude, length, speed, direction }}")));
+    };
+    let mut out = Waves { amplitude: WAVE_AMPLITUDE, length: WAVE_LENGTH, speed: WAVE_SPEED, direction: Vec3::X };
+    for pair in t.pairs::<String, Value>() {
+        let (k, value) = pair?;
+        let field = format!("{what}.{k}");
+        match k.as_str() {
+            "amplitude" => out.amplitude = non_negative(to_num(&value, &field)?, &field)?,
+            "length" => out.length = positive(to_num(&value, &field)?, &field)?,
+            "speed" => out.speed = to_num(&value, &field)?,
+            "direction" => out.direction = to_vec3(&value, &field)?,
+            _ => {
+                return Err(rt(format!(
+                    "{what}: unknown key '{k}'{} (allowed: {})",
+                    names::suggestion(&k, WAVE_KEYS.iter().copied()),
+                    WAVE_KEYS.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn water_gone() -> mlua::Error {
+    rt("water: the volume is gone (remove() was called or the world was cleared)")
+}
+
+/// Handle of a water volume.
+#[derive(Clone, Copy)]
+pub(crate) struct LuaWater(u64);
+
+impl UserData for LuaWater {
+    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        f.add_field_method_get("alive", |lua, this| with(lua, |w| Ok(w.physics().water(this.0).is_some())));
+        f.add_field_method_get("level", |lua, this| with(lua, |w| Ok(w.physics().water(this.0).ok_or_else(water_gone)?.level)));
+        f.add_field_method_set("level", |lua, this, level: Num| {
+            with(lua, |w| {
+                w.physics_mut().water_mut(this.0).ok_or_else(water_gone)?.level = level.0;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("flow", |lua, this| with(lua, |w| Ok(vv(w.physics().water(this.0).ok_or_else(water_gone)?.flow))));
+        f.add_field_method_set("flow", |lua, this, v: Value| {
+            let flow = to_vec3(&v, "water.flow")?;
+            with(lua, |w| {
+                w.physics_mut().water_mut(this.0).ok_or_else(water_gone)?.flow = flow;
+                Ok(())
+            })
+        });
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // The height the mesh and gameplay should follow, waves included, at this fixed step.
+        m.add_method("height", |lua, this, (x, z): (Num, Num)| {
+            with(lua, |w| {
+                let time = w.physics().water_time();
+                w.physics().water(this.0).map(|water| water.height(x.0, z.0, time)).ok_or_else(water_gone)
+            })
+        });
+        m.add_method("remove", |lua, this, ()| with(lua, |w| Ok(w.physics_mut().remove_water(this.0))));
+    }
+}
+
 /// Handle of a joint.
 #[derive(Clone, Copy)]
 pub(crate) struct LuaJoint(u64);
@@ -762,6 +891,29 @@ pub(crate) fn dispatch_collisions(lua: &Lua) -> LuaResult<()> {
                 Value::UserData(lua.create_userdata(Obj(c.b))?),
                 Value::Table(info),
             ]);
+            runtime::emit(lua, name, args)?;
+        }
+    }
+    Ok(())
+}
+
+/// Delivers the water events of the last physics steps: `obj:on("water_enter", fn(water))`,
+/// `"water_exit"`, and global `on("water_enter", fn(obj, water))`.
+pub(crate) fn dispatch_water(lua: &Lua) -> LuaResult<()> {
+    let events = with(lua, |w| Ok(w.physics_mut().take_water_events()))?;
+    if events.is_empty() {
+        return Ok(());
+    }
+    let rtc = runtime::runtime(lua)?;
+    for event in events {
+        let name = if event.entered { "water_enter" } else { "water_exit" };
+        let handle = Value::UserData(lua.create_userdata(LuaWater(event.water))?);
+        let local_event = object_event(name, event.object);
+        if rtc.borrow().bus.listener_count(&local_event) > 0 {
+            runtime::emit(lua, &local_event, MultiValue::from_vec(vec![handle.clone()]))?;
+        }
+        if rtc.borrow().bus.listener_count(name) > 0 {
+            let args = MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(Obj(event.object))?), handle]);
             runtime::emit(lua, name, args)?;
         }
     }

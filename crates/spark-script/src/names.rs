@@ -16,6 +16,8 @@ pub const BUILTIN_EVENTS: &[&str] = &[
     "wheel",
     "collision",
     "collision_end",
+    "water_enter",
+    "water_exit",
     "collision2d",
     "collision2d_end",
     "animation_event",

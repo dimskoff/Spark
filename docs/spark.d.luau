@@ -448,6 +448,42 @@ export type CharacterOptions = {
     -- Up axis of the character. Default: (0, 1, 0).
     up: vector?,
 }
+export type WaveSpec = {
+    -- Peak height of the wave sum, in metres.
+    -- At least 0. Default 0.25.
+    amplitude: number?,
+    -- Wavelength of the main wave, in metres.
+    -- Greater than 0. Default 8.
+    length: number?,
+    -- Phase speed of the main wave, in metres per second; negative moves backwards.
+    -- Default 1.
+    speed: number?,
+    -- Horizontal direction the main wave travels in; Y is ignored.
+    -- Default vec3(1, 0, 0).
+    direction: vector?,
+}
+export type WaterSpec = {
+    -- Lower corner of the volume in world space.
+    min: vector,
+    -- Upper corner of the volume in world space. The top surface is `level`, not `max.y`.
+    max: vector,
+    -- Height of the top surface in world space, in metres.
+    level: number,
+    -- Mass of a cubic metre of the liquid, in kg/m³. Fresh water is 1000.
+    -- Greater than 0. Default 1000.
+    density: number?,
+    -- How quickly a body is pulled towards the volume's flow, in 1/s.
+    -- At least 0. Default 1.
+    drag: number?,
+    -- How quickly a spinning body slows down in the water, in 1/s.
+    -- At least 0. Default 0.5.
+    angular_drag: number?,
+    -- Velocity of the water itself, in m/s; floating bodies are carried along by it.
+    -- Default vec3(0, 0, 0).
+    flow: vector?,
+    -- Waves on top of `level`; the surface is flat when this is absent.
+    waves: WaveSpec?,
+}
 export type ListenerOptions = { priority: number?, owner: Object?, once: boolean? }
 export type TweenOptions = {
     ease: Ease?,
@@ -718,6 +754,21 @@ declare extern type Joint2d with
     function set_motor(self, speed: number?, force: number?): ()
 end
 
+-- A water volume returned by `physics.water`. It pushes and drags dynamic bodies that overlap it and carries them with
+-- its flow.
+declare extern type Water with
+    -- Height of the base surface in metres, without waves. Writing moves the water.
+    level: number
+    -- Velocity of the water itself in m/s; writing changes it for the next step.
+    flow: vector
+    -- False after `remove()` or a world reset.
+    alive: boolean
+    -- Top surface height at (x, z) with waves, at the current fixed step: use it to move a water mesh.
+    function height(self, x: number, z: number): number
+    -- Removes the volume. A later read or write through this handle is a stale-handle error.
+    function remove(self): boolean
+end
+
 declare extern type Sound with
     playing: boolean
     function stop(self, fade: number?): ()
@@ -968,6 +1019,9 @@ declare extern type Object with
     -- World-space angular velocity (rad/s).
     -- Unit: rad/s. Default vec3(0, 0, 0).
     angular_velocity: vector
+    -- Share of the collider below a water surface (0 = dry, 1 = fully under). Written by the simulation.
+    -- Range 0 to 1. Default 0.
+    in_water: number
     -- @generated components end
 
     function rotate_x(self, angle: number): ()
@@ -1487,6 +1541,7 @@ declare physics: {
     rope: (a: vector | Object, b: vector | Object, opts: RopeOptions?) -> Rope,
     ragdoll: (model: Object, opts: RagdollOptions?) -> Ragdoll,
     character: (obj: Object, opts: CharacterOptions?) -> Character,
+    water: (spec: WaterSpec) -> Water,
 }
 declare function raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?): Hit?
 declare function pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?): Hit?

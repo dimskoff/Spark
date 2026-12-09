@@ -151,6 +151,7 @@ physics.joint(a: Object, b: Object, opts: JointOptions?) -> Joint
 physics.rope(a: vector | Object, b: vector | Object, opts: RopeOptions?) -> Rope
 physics.ragdoll(model: Object, opts: RagdollOptions?) -> Ragdoll
 physics.character(obj: Object, opts: CharacterOptions?) -> Character
+physics.water(spec: WaterSpec) -> Water
 ```
 
 ### `nav` (table)

@@ -30,11 +30,16 @@ use rapier3d::prelude::{
 use spark_core::physics::{BallLimits, BallMotor, MAX_LAYERS};
 use spark_core::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
-    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, Vehicle, World, layer_name,
+    QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec3, Vehicle, Water, WaterEvent, World, layer_name,
 };
 
 /// Teleport / velocity-change detection tolerance.
 const EPS: f32 = 1e-4;
+
+/// One buoyancy sample per this many meters of a collider gives 2-3 divisions per axis (8-27 samples).
+const WATER_SAMPLE_METERS: f32 = 1.0;
+/// A submerged share below this counts as dry, so boundary jitter does not spam enter / exit events.
+const WATER_DRY_EPSILON: f32 = 1e-3;
 
 /// Rapier's own default substep count for a step, kept for worlds that have no joints.
 const DEFAULT_SOLVER_ITERATIONS: usize = 4;
@@ -70,6 +75,145 @@ fn sq(q: rp::Rotation) -> Quat {
 
 fn pose(pos: Vec3, rot: Quat) -> rp::Pose {
     rp::Pose::from_parts(rv(pos), rq(rot))
+}
+
+/// One point of a body's approximate submerged volume and the volume it stands for.
+struct BuoyancySample {
+    point: Vec3,
+    cell_volume: f32,
+    /// World-Y height of the cell (its rotated box projected on Y), so a cell cut by the surface counts the part that
+    /// is under it and a rolled body does not keep the height it had when upright.
+    cell_height: f32,
+}
+
+/// Divisions along one axis of a shape's box: 2 for small parts, 3 for a part at least two samples wide.
+fn sample_divisions(extent: f32) -> usize {
+    let extent = if extent.is_finite() { extent.abs() } else { 0.0 };
+    ((extent / WATER_SAMPLE_METERS).ceil() as usize).clamp(2, 3)
+}
+
+/// Half extents and volume of one compound part, scaled by the object's world scale.
+fn part_extents(shape: Shape, scale: Vec3) -> (Vec3, f32) {
+    let s = scale.abs();
+    let radial = s.x.max(s.z);
+    match shape {
+        // A compound `auto` part is a ball of radius 0.5, independent of the mesh (see the docs).
+        Shape::Auto => {
+            let radius = (0.5 * s.max_element()).max(0.0);
+            (Vec3::splat(radius), 4.0 / 3.0 * std::f32::consts::PI * radius * radius * radius)
+        }
+        Shape::Sphere { radius } => {
+            let radius = (radius * s.max_element()).max(0.0);
+            (Vec3::splat(radius), 4.0 / 3.0 * std::f32::consts::PI * radius * radius * radius)
+        }
+        Shape::Box { size } => {
+            let full = size * s;
+            let half = full * 0.5;
+            (half, full.x * full.y * full.z)
+        }
+        Shape::Capsule { radius, height } => {
+            let r = (radius * radial).max(0.0);
+            let h = (height * s.y).max(2.0 * r);
+            let cylinder = (h - 2.0 * r).max(0.0);
+            let volume = std::f32::consts::PI * r * r * cylinder + 4.0 / 3.0 * std::f32::consts::PI * r * r * r;
+            (Vec3::new(r, h * 0.5, r), volume)
+        }
+        Shape::Cylinder { radius, height } => {
+            let r = (radius * radial).max(0.0);
+            let h = (height * s.y).max(0.0);
+            (Vec3::new(r, h * 0.5, r), std::f32::consts::PI * r * r * h)
+        }
+    }
+}
+
+/// Fills `out` with the centers of a 2-3 per axis grid over a box and the volume each center stands for.
+fn grid_samples(center: Vec3, rot: Quat, half: Vec3, volume: f32, out: &mut Vec<BuoyancySample>) {
+    if !(volume.is_finite() && volume > 0.0) {
+        return;
+    }
+    let half = half.abs().max(Vec3::splat(1e-5));
+    let size = half * 2.0;
+    let (nx, ny, nz) = (sample_divisions(size.x), sample_divisions(size.y), sample_divisions(size.z));
+    let count = (nx * ny * nz) as f32;
+    let cell_volume = volume / count;
+    // How tall a cell is along world Y. An upright cell is `size.y / ny`; a rolled one is the projection of its three
+    // local half extents on Y, so the surface cuts it in the right place instead of using the height it had upright.
+    let (ax, ay, az) = (rot * Vec3::X, rot * Vec3::Y, rot * Vec3::Z);
+    let cell_half = Vec3::new(half.x / nx as f32, half.y / ny as f32, half.z / nz as f32);
+    let cell_height = 2.0 * (ax.y.abs() * cell_half.x + ay.y.abs() * cell_half.y + az.y.abs() * cell_half.z);
+    for ix in 0..nx {
+        let x = ((ix as f32 + 0.5) / nx as f32 * 2.0 - 1.0) * half.x;
+        for iy in 0..ny {
+            let y = ((iy as f32 + 0.5) / ny as f32 * 2.0 - 1.0) * half.y;
+            for iz in 0..nz {
+                let z = ((iz as f32 + 0.5) / nz as f32 * 2.0 - 1.0) * half.z;
+                out.push(BuoyancySample { point: center + rot * Vec3::new(x, y, z), cell_volume, cell_height });
+            }
+        }
+    }
+}
+
+/// Samples of a body with one shape, from the collider Rapier built (so `auto` follows the mesh).
+fn single_shape_samples(world: &PhysicsWorld, collider: ColliderHandle) -> Vec<BuoyancySample> {
+    let Some(collider) = world.colliders.get(collider) else { return Vec::new() };
+    let volume = collider.volume();
+    let aabb = collider.shape().compute_aabb(&rp::Pose::identity());
+    let (min, max) = (sv(aabb.mins), sv(aabb.maxs));
+    let local_center = (min + max) * 0.5;
+    let half = (max - min) * 0.5;
+    let at = collider.position();
+    let center = sv(at.translation) + sq(at.rotation) * local_center;
+    let mut out = Vec::new();
+    grid_samples(center, sq(at.rotation), half, volume, &mut out);
+    out
+}
+
+/// Samples of a compound body, one grid per part, placed by the object's world transform.
+fn compound_samples(scene: &Scene, id: ObjectId, parts: &[ColliderPart]) -> Vec<BuoyancySample> {
+    let (scale, rot, pos) = scene.world_parts(id);
+    let mut out = Vec::new();
+    for part in parts {
+        let (half, volume) = part_extents(part.shape, scale);
+        let center = pos + rot * (part.position * scale);
+        grid_samples(center, (rot * part.rotation).normalize(), half, volume, &mut out);
+    }
+    out
+}
+
+/// Whether any collider of a body overlaps any water volume (its footprint, from its floor to the highest crest the
+/// waves can reach). A cheap reject before buoyancy sampling.
+fn near_water(world: &PhysicsWorld, body: RigidBodyHandle, waters: &[(u64, Water)]) -> bool {
+    let Some(rb) = world.bodies.get(body) else { return false };
+    let mut bounds: Option<(Vec3, Vec3)> = None;
+    for &handle in rb.colliders() {
+        let Some(collider) = world.colliders.get(handle) else { continue };
+        let aabb = collider.compute_aabb();
+        let (lo, hi) = (sv(aabb.mins), sv(aabb.maxs));
+        bounds = Some(bounds.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+    }
+    let Some((lo, hi)) = bounds else { return false };
+    waters.iter().any(|(_, w)| {
+        let crest = w.level + w.waves.map_or(0.0, |waves| waves.amplitude.abs());
+        hi.x >= w.min.x && lo.x <= w.max.x && hi.z >= w.min.z && lo.z <= w.max.z && hi.y >= w.min.y && lo.y <= crest
+    })
+}
+
+/// Index and surface height of the water volume whose surface is highest at `point`, if any surface reaches the
+/// sample cell (`half_height` tall) and the point is above the volume's bottom.
+fn water_at(waters: &[(u64, Water)], point: Vec3, half_height: f32, time: f32) -> Option<(usize, f32)> {
+    let mut best: Option<(usize, f32)> = None;
+    for (i, (_, water)) in waters.iter().enumerate() {
+        if !water.contains_xz(point.x, point.z) {
+            continue;
+        }
+        let surface = water.height(point.x, point.z, time);
+        // The box bottom matters: a body below a pool does not float in the water above it. The cell top may poke out
+        // of the surface: a sample cut in half still displaces half its cell.
+        if point.y >= water.min.y && point.y - half_height <= surface && best.is_none_or(|(_, h)| surface > h) {
+            best = Some((i, surface));
+        }
+    }
+    best
 }
 
 /// Rigid pose plus the remaining scale, reflection and shear to bake into compound parts.
@@ -161,6 +305,10 @@ struct Entry {
     before: Vec3,
     /// Asleep at the last write-back: nothing to copy.
     slept: bool,
+    /// Share of the body below a water surface at the last step (0..1).
+    in_water: f32,
+    /// Water volume that shares the largest submerged part (0 = dry).
+    water_id: u64,
     last_teleport_frame: Option<u64>,
     warned_teleport: bool,
 }
@@ -377,6 +525,8 @@ impl RapierBackend {
                 local: None,
                 before: Vec3::ZERO,
                 slept: false,
+                in_water: 0.0,
+                water_id: 0,
                 last_teleport_frame: None,
                 warned_teleport: false,
             },
@@ -508,6 +658,9 @@ impl RapierBackend {
             let rb = &mut self.world.bodies[e.body];
             if body.kind == BodyKind::Dynamic {
                 rb.reset_forces(false);
+                // `reset_forces` clears only the linear force; buoyancy adds a torque at a point, and a torque that is
+                // not cleared would keep spinning the body.
+                rb.reset_torques(false);
                 if body.impulse != Vec3::ZERO {
                     rb.apply_impulse(rv(body.impulse), true);
                 }
@@ -599,6 +752,7 @@ impl RapierBackend {
         if let Some(b) = world.scene[id].body.as_mut() {
             b.velocity = vel;
             b.angular_velocity = angvel;
+            b.in_water = e.in_water;
         }
     }
 
@@ -617,6 +771,109 @@ impl RapierBackend {
                 .unwrap_or(Vec3::ZERO)
         };
         (vel(a) - vel(b)).length()
+    }
+
+    /// Buoyancy, drag and flow of every dynamic body that overlaps a water volume, applied before the solver runs.
+    fn apply_water(&mut self, world: &mut World, dt: f32) {
+        let time = world.physics().water_time();
+        let gravity = world.physics().gravity;
+        // Volumes are copied once: the loop below needs the scene and the bodies at the same time.
+        let waters: Vec<(u64, Water)> = world.physics().waters().map(|(id, w)| (id, *w)).collect();
+        let mut events = Vec::new();
+        // Almost every step has no water at all: only bodies that were wet need a look, to report that they are dry.
+        if waters.is_empty() {
+            for (&id, entry) in self.entries.iter_mut() {
+                if entry.in_water > WATER_DRY_EPSILON {
+                    events.push(WaterEvent { object: id, water: entry.water_id, entered: false });
+                    entry.in_water = 0.0;
+                    entry.water_id = 0;
+                }
+            }
+            for event in events {
+                world.physics_mut().push_water_event(event);
+            }
+            return;
+        }
+        for (&id, entry) in self.entries.iter_mut() {
+            if entry.kind != BodyKind::Dynamic || world.scene.get(id).and_then(|o| o.body.as_ref()).is_none_or(|b| b.sensor) {
+                continue;
+            }
+            // Most bodies are nowhere near water: one AABB test against each volume skips the sampling, the
+            // allocations and the per-sample search for them (1000 crates on land beside one pond did all of it).
+            if !near_water(&self.world, entry.body, &waters) {
+                if entry.in_water > WATER_DRY_EPSILON {
+                    events.push(WaterEvent { object: id, water: entry.water_id, entered: false });
+                }
+                entry.in_water = 0.0;
+                entry.water_id = 0;
+                continue;
+            }
+            let samples = if entry.parts.is_empty() {
+                single_shape_samples(&self.world, entry.collider)
+            } else {
+                compound_samples(&world.scene, id, &entry.parts)
+            };
+            if samples.is_empty() {
+                if entry.in_water > WATER_DRY_EPSILON {
+                    events.push(WaterEvent { object: id, water: entry.water_id, entered: false });
+                }
+                entry.in_water = 0.0;
+                entry.water_id = 0;
+                continue;
+            }
+            let (mut total, mut submerged) = (0.0, 0.0);
+            let (mut flow, mut drag, mut angular) = (Vec3::ZERO, 0.0, 0.0);
+            let mut forces = Vec::new();
+            // Displaced share per volume, so the event names the volume that holds the body, not the first one seen.
+            let mut shares = vec![0.0f32; waters.len()];
+            for sample in &samples {
+                total += sample.cell_volume;
+                let half_height = sample.cell_height * 0.5;
+                let Some((i, surface)) = water_at(&waters, sample.point, half_height, time) else { continue };
+                // A cell the surface crosses displaces only the part below the surface, so buoyancy is smooth instead
+                // of jumping by a whole cell when the body rises by one sample.
+                let wet = ((surface - (sample.point.y - half_height)) / sample.cell_height).clamp(0.0, 1.0);
+                if wet <= 0.0 {
+                    continue;
+                }
+                let displaced = sample.cell_volume * wet;
+                let (_, water) = &waters[i];
+                shares[i] += displaced;
+                forces.push((-gravity * (water.density * displaced), sample.point));
+                submerged += displaced;
+                flow += water.flow * displaced;
+                drag += water.drag * displaced;
+                angular += water.angular_drag * displaced;
+            }
+            // Ties keep the earlier volume: the order of the map, not a hash seed, decides.
+            let water_id = shares.iter().enumerate().fold((0, 0.0f32), |best, (i, &share)| if share > best.1 { (i, share) } else { best });
+            let water_id = if water_id.1 > 0.0 { waters[water_id.0].0 } else { 0 };
+            let fraction = if total > 0.0 { (submerged / total).clamp(0.0, 1.0) } else { 0.0 };
+            if fraction > WATER_DRY_EPSILON && submerged > 0.0 {
+                let inv = 1.0 / submerged;
+                let flow = flow * inv;
+                let linear = 1.0 - (-(drag * inv) * fraction * dt).exp();
+                let spin = (-(angular * inv) * fraction * dt).exp();
+                let rb = &mut self.world.bodies[entry.body];
+                for (force, point) in forces {
+                    rb.add_force_at_point(rv(force), rv(point), true);
+                }
+                let velocity = sv(rb.linvel());
+                rb.set_linvel(rv(velocity + (flow - velocity) * linear), true);
+                let angular_velocity = sv(rb.angvel());
+                rb.set_angvel(rv(angular_velocity * spin), true);
+            }
+            let was_wet = entry.in_water > WATER_DRY_EPSILON;
+            let is_wet = fraction > WATER_DRY_EPSILON;
+            if was_wet != is_wet {
+                events.push(WaterEvent { object: id, water: if is_wet { water_id } else { entry.water_id }, entered: is_wet });
+            }
+            entry.in_water = fraction;
+            entry.water_id = if is_wet { water_id } else { 0 };
+        }
+        for event in events {
+            world.physics_mut().push_water_event(event);
+        }
     }
 
     /// One fixed step of every vehicle: forces are applied before rapier integrates, state is written back to the scene.
@@ -653,7 +910,11 @@ impl PhysicsBackend for RapierBackend {
             return;
         }
         self.sync_joints(world);
+        // A body moved by hand has a new pose already; its collider still has the old one until the pipeline runs.
+        // Buoyancy samples the colliders it built, so it would float at the place the body left.
+        self.world.bodies.propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
 
+        self.apply_water(world, dt);
         self.drive_vehicles(world, dt);
 
         let (collision_send, collision_recv) = mpsc::channel();
