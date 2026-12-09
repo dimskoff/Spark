@@ -59,7 +59,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
   lights, sky), `"reflections"` (where SSR hits). Values are raw: post effects are off while a view is on, so
-  roughness 0.2 reads 51/255 in a screenshot. Custom surface shaders ignore it. Combine with `spark screenshot`.
+  roughness 0.2 reads 51/255 in a screenshot. Custom surface shaders ignore it. Without touching the game:
+  `spark screenshot . --debug-view normals` (any view name).
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at

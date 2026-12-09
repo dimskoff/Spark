@@ -27,8 +27,7 @@ fn help(args: &[String], usage: &str) -> Option<i32> {
     })
 }
 
-const SCREENSHOT_USAGE: &str =
-    "usage: spark screenshot path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--replay FILE] [--json]";
+const SCREENSHOT_USAGE: &str = "usage: spark screenshot path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--debug-view NAME] [--out FILE] [--replay FILE] [--json]";
 const INSPECT_USAGE: &str =
     "usage: spark inspect path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--screenshot FILE] [--replay FILE] [--json]";
 const DIFF_USAGE: &str = "usage: spark diff a.png b.png [--tolerance 0.01] [--max-bad 0.02] [--out diff.png] [--json]";
@@ -36,7 +35,7 @@ const GOLDEN_USAGE: &str =
     "usage: spark golden path/to/game [--golden FILE] [--update] [--frames N] [--size WxH] [--tolerance T] [--max-bad F] [--json]";
 
 /// `spark screenshot`: frames, size, output file, seed, scripted input.
-type ScreenshotOptions = (u32, String, Option<String>, Option<u64>, Option<String>);
+type ScreenshotOptions = (u32, String, Option<String>, Option<u64>, Option<String>, Option<String>);
 /// `spark inspect`: frames, size, seed, scripted input, screenshot file.
 type InspectOptions = (u32, String, Option<u64>, Option<String>, Option<String>);
 
@@ -104,7 +103,15 @@ fn viewport(size: &str) -> (u32, u32) {
 }
 
 /// Renders `frames` frames headless and saves the last one to `out`. Returns the child's stderr tail on failure.
-fn render(dir: &Path, frames: u32, size: &str, out: &Path, seed: Option<u64>, input: Option<&str>) -> Result<(), String> {
+fn render(
+    dir: &Path,
+    frames: u32,
+    size: &str,
+    out: &Path,
+    seed: Option<u64>,
+    input: Option<&str>,
+    view: Option<&str>,
+) -> Result<(), String> {
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
     }
@@ -127,6 +134,9 @@ fn render(dir: &Path, frames: u32, size: &str, out: &Path, seed: Option<u64>, in
     }
     if let Some(input) = input {
         args.extend(["--input".into(), input.into()]);
+    }
+    if let Some(view) = view {
+        args.extend(["--debug-view".into(), view.into()]);
     }
     let c = run_self(&args, None)?;
     if c.code != 0 || !out.is_file() {
@@ -158,10 +168,17 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
         let seed = seed_arg(args, "--seed")?;
         let input = input_arg(take_value(args, "--input")?)?;
         let out = take_value(args, "--out")?;
+        let view = take_value(args, "--debug-view")?;
+        if let Some(v) = &view
+            && engine::DebugView::parse(v).is_none()
+        {
+            let names: Vec<&str> = engine::DebugView::ALL.iter().map(|(_, n)| *n).collect();
+            return Err(format!("--debug-view: unknown '{v}' (use {})", names.join(", ")));
+        }
         leftover(args, 1)?;
-        Ok((frames.max(1), size, out, seed, input))
+        Ok((frames.max(1), size, out, seed, input, view))
     };
-    let (frames, size, out, seed, input) = match parse(&mut args) {
+    let (frames, size, out, seed, input, view) = match parse(&mut args) {
         Ok(v) => v,
         Err(e) => return fail("screenshot", json, EXIT_USAGE, &e),
     };
@@ -178,7 +195,7 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
         None => (frames, size, seed, input, game_dir(args.first())),
     };
     let out = PathBuf::from(out.unwrap_or_else(|| "screenshots/shot.png".into()));
-    match render(&dir, frames, &size, &out, seed, input.as_deref()) {
+    match render(&dir, frames, &size, &out, seed, input.as_deref(), view.as_deref()) {
         Ok(()) => {
             let (w, h) = image::image_dimensions(&out).unwrap_or((0, 0));
             let abs = out.canonicalize().unwrap_or(out.clone());
@@ -857,7 +874,7 @@ pub fn golden(mut args: Vec<String>) -> i32 {
     let dir = game_dir(args.first());
     let golden = golden_file.map(PathBuf::from).unwrap_or_else(|| dir.join("tests/golden.png"));
     let current = dir.join("screenshots/golden-current.png");
-    if let Err(e) = render(&dir, frames, &size, &current, None, None) {
+    if let Err(e) = render(&dir, frames, &size, &current, None, None, None) {
         return fail("golden", json, EXIT_FAILED, &format!("the game did not render:\n{e}"));
     }
     if update || !golden.is_file() {

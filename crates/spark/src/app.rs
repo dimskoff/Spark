@@ -22,6 +22,7 @@ Spark Engine flags:
   --headless            run without a window (renders off-screen)
   --frames N            run N frames, then exit (default 1 in headless mode)
   --screenshot PATH     save the final frame as PNG (use with --frames)
+  --debug-view NAME     show albedo, normals, roughness, metallic, lighting or reflections instead of the lit image
   --dump-scene          print all objects (positions, rotations, bounds) at exit
   --dump-scene-json PATH  write the scene as JSON at exit (`-` = stdout)
   --snapshot-ring N     keep the last N frames as snapshots (0 = default 8, at most 64) and report what the ring holds
@@ -58,6 +59,8 @@ pub static THIRD_PARTY_LICENSES: &str = include_str!("../../../THIRD_PARTY_LICEN
 #[derive(Clone, Debug, Default)]
 pub struct RunArgs {
     pub headless: bool,
+    /// `--debug-view NAME`: overrides `graphics.debug_view` every frame (raw albedo, normals, roughness...).
+    pub debug_view: Option<spark_core::render::DebugView>,
     pub frames: Option<u64>,
     pub screenshot: Option<PathBuf>,
     pub dump_scene: bool,
@@ -115,6 +118,14 @@ impl RunArgs {
             let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
             match arg.as_str() {
                 "--headless" => out.headless = true,
+                "--debug-view" => {
+                    let name = value("--debug-view")?;
+                    let names: Vec<&str> = spark_core::render::DebugView::ALL.iter().map(|(_, n)| *n).collect();
+                    out.debug_view = Some(
+                        spark_core::render::DebugView::parse(&name)
+                            .ok_or_else(|| format!("--debug-view: unknown '{name}' (use {})", names.join(", ")))?,
+                    );
+                }
                 "--bench" => out.bench = true,
                 "--frames" => out.frames = Some(value("--frames")?.parse().map_err(|_| "--frames: expected a whole number".to_string())?),
                 "--screenshot" => out.screenshot = Some(PathBuf::from(value("--screenshot")?)),
@@ -213,6 +224,7 @@ const FLAGS: &[&str] = &[
     "--port",
     "--public",
     "--headless",
+    "--debug-view",
     "--bench",
     "--frames",
     "--screenshot",
@@ -1032,6 +1044,9 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         last = frame_start;
         // One simulated step per frame, deterministic, while `time.unscaled_*` keeps the wall clock.
         run_frame_fixed(game_mut, &mut world, real, fixed_dt);
+        if let Some(view) = app.args.debug_view {
+            world.render.debug_view = view;
+        }
         let update = frame_start.elapsed();
         if app.args.bench {
             match renderer.as_mut().expect("renderer").draw_timed(&world) {
@@ -1768,6 +1783,8 @@ mod input_script_tests {
     fn mistyped_flags_are_errors_with_a_suggestion() {
         let args = |a: &[&str]| RunArgs::parse(a.iter().map(|s| s.to_string()));
         assert!(args(&["game", "--headless", "--frames", "5"]).unwrap().headless);
+        assert_eq!(args(&["game", "--debug-view", "normals"]).unwrap().debug_view, Some(spark_core::render::DebugView::Normals));
+        assert!(args(&["game", "--debug-view", "normal"]).unwrap_err().contains("unknown 'normal'"));
         assert!(args(&["game", "--headless", "--bench"]).unwrap().bench);
         assert_eq!(args(&["game"]).unwrap().rest, vec!["game".to_string()]);
         let e = args(&["game", "--headles"]).unwrap_err();
