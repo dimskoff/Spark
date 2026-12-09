@@ -122,7 +122,7 @@ const SPARK_POISSON = array<vec2<f32>, 16>(
 
 // Per-point rotation of the disk, so 16 taps read as smooth noise (TAA resolves it) instead of 16 copies.
 fn spark_disk_rotation(world_pos: vec3<f32>) -> mat2x2<f32> {
-    let a = fract(sin(dot(world_pos, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453) * 6.2831853;
+    let a = spark_hash_world(world_pos, 0u) * 6.2831853;
     let cs = cos(a);
     let sn = sin(a);
     return mat2x2<f32>(vec2<f32>(cs, sn), vec2<f32>(-sn, cs));
@@ -569,7 +569,7 @@ fn volumetric_sun(world_pos: vec3<f32>) -> vec3<f32> {
     }
     let dir = to_point / full;
     let len = min(full, frame.shadow.w);
-    let jitter = fract(sin(dot(world_pos.xz + world_pos.yy, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+    let jitter = spark_hash_world(world_pos, 0x85ebca6bu);
     var lit = 0.0;
     for (var i = 0u; i < SPARK_VOLUME_STEPS; i = i + 1u) {
         let t = (f32(i) + jitter) / f32(SPARK_VOLUME_STEPS);

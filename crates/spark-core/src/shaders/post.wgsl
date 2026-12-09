@@ -74,8 +74,8 @@ fn spark_fs(p: PostInput) -> @location(0) vec4<f32> {
     }
     // The stage that writes the 8-bit screen: a triangular dither of one display step, so smooth gradients (sky, fog,
     // a dark wall) do not band. Only here, so an intermediate pass never quantizes noise twice.
-    let n = fract(sin(dot(p.position.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453)
-        - fract(sin(dot(p.position.xy, vec2<f32>(39.3468, 11.135))) * 24634.6345);
+    let px = vec2<u32>(p.position.xy);
+    let n = spark_hash3u(px.x, px.y, 0u) - spark_hash3u(px.x, px.y, 1u);
     let display = linear_to_srgb(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0))) + vec3<f32>(n / 255.0);
     return vec4<f32>(srgb_to_linear(clamp(display, vec3<f32>(0.0), vec3<f32>(1.0))), c.a);
 }

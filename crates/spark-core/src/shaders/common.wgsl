@@ -54,3 +54,22 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let hi = pow((max(c, vec3<f32>(0.0)) + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
+
+// PCG integer hash (Jarzynski & Olano 2020). Engine noise uses it instead of fract(sin(x) * 43758): that one loses f32
+// precision once x reaches the thousands (pixel coordinates, frame numbers) and turns into bands and stripes.
+fn spark_pcg(v: u32) -> u32 {
+    let state = v * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// 0..1 from three integers (a pixel and a frame, or a salt).
+fn spark_hash3u(a: u32, b: u32, c: u32) -> f32 {
+    return f32(spark_pcg(a + spark_pcg(b + spark_pcg(c)))) / 4294967295.0;
+}
+
+// 0..1 from a world position (its exact bits) and a salt: stable for a point, different between neighbours.
+fn spark_hash_world(p: vec3<f32>, salt: u32) -> f32 {
+    let b = bitcast<vec3<u32>>(p);
+    return f32(spark_pcg(b.x ^ spark_pcg(b.y ^ spark_pcg(b.z ^ salt)))) / 4294967295.0;
+}

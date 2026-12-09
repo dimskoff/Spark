@@ -99,7 +99,7 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
     // Start off the surface so the ray does not hit the pixel it leaves from.
     let p = world_pos + n * (0.02 + 0.002 * distance(world_pos, frame.camera_pos.xyz));
     // Per-pixel jitter that changes every frame, so TAA averages the step banding away instead of freezing it as noise.
-    let jitter = fract(sin(dot(p, vec3<f32>(12.9898, 78.233, 37.719)) + frame.time.w * 0.618) * 43758.5453);
+    let jitter = spark_hash_world(p, u32(frame.time.w));
     var t = step * (0.15 + jitter);
     var prev_t = 0.0;
     for (var i = 0u; i < SPARK_SSR_STEPS; i = i + 1u) {
@@ -195,7 +195,7 @@ fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, to_sun: vec3<f32>) -> f32 
     let ray_length = frame.gi.w;
     let step = ray_length / f32(SPARK_CONTACT_STEPS);
     let p = world_pos + n * (0.01 + 0.001 * distance(world_pos, frame.camera_pos.xyz));
-    let jitter = fract(sin(dot(world_pos, vec3<f32>(12.9898, 78.233, 37.719)) + frame.time.w * 0.618) * 43758.5453);
+    let jitter = spark_hash_world(world_pos, u32(frame.time.w) ^ 0x9e3779b9u);
     var t = step * (0.5 + jitter);
     for (var i = 0u; i < SPARK_CONTACT_STEPS; i = i + 1u) {
         let clip = frame.prev_view_proj * vec4<f32>(p + to_sun * t, 1.0);
