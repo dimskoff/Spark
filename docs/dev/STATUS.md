@@ -26,6 +26,11 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   is not its extension, a reference to a deleted asset) with a code, the file, the cause and a repair, and `spark build`
   refuses to pack a game that has one unless `--allow-broken`. Some systems are driven by Luau. Editor authoring and
   serialization vary by component.
+- **Simulation and gameplay.** Raycast-wheel vehicles (`vehicle.attach`, `[node.vehicle]` in scenes with undoable
+  commands), deterministic Verlet cloth (`cloth.attach`), ragdolls with cone/twist limits, powered drive and recovery
+  to the animation, camera rigs (follow/orbit, collision, seeded shake), input actions with analog axes, radial dead
+  zones and saved bindings, versioned saves with all-or-nothing migration (`save.migrate`). Genre templates include
+  racing and thirdperson, each with a scenario test.
 - **Particles.** An emitter is the object's `particles` component: authored in a scene file as `[node.particles]`,
   saved and reloaded with the scene, undoable through the command layer, and seeded, so the same document makes the
   same particles in every run. `obj:particles()` returns the emitter the object already has, the editor inspector and
@@ -61,7 +66,8 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   counter (distinct lights drawn nowhere) and a separate `cluster_overflow` pair counter, and a three-storage-buffer
   device gate (a device that grants two is refused with `SPK-1501`), GPU skinning
   with one palette per drawn instance, and a GPU limit profile chosen from the adapter. Cascaded sun shadows,
-  PBR/IBL (with clear coat), screen-space reflections from the previous frame (`graphics.ssr`), volumetric sun
+  PBR/IBL with clear coat and fabric sheen, decals (`decals.add`), screen-space reflections and screen-space GI from the
+  previous frame (`graphics.ssr`, `graphics.ssgi`), contact shadows, height fog, an atmosphere sky that follows the sun, volumetric sun
   shafts, PCSS soft shadows, `graphics.debug_view` (albedo, normals, roughness, metallic, lighting, SSR hits) and the full 11-effect post chain ship. The frame's passes are data: a declarative pass graph
   (`crates/spark-render/src/pass_graph.rs`) declares each pass and the images it reads and writes, so adding,
   reordering or disabling a **post** pass is a data change (`Renderer::set_pass_enabled` reaches post effects; a new 3D
