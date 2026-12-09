@@ -177,6 +177,8 @@ graphics.ssr: number
 graphics.ssr_distance: number
 graphics.ssgi: number
 graphics.ssgi_distance: number
+graphics.contact_shadows: number
+graphics.contact_shadow_length: number
 graphics.debug_view: string
 graphics.scene_width: number
 graphics.scene_height: number
@@ -201,6 +203,8 @@ graphics.vignette: VignetteSettings?
 - `ssr_distance`: how far (meters) a reflection ray marches before giving up (default 30)
 - `ssgi`: screen-space global illumination: light bounced off nearby surfaces on screen, colour bleeding (0 = off, 1 = full)
 - `ssgi_distance`: how far (meters) a bounce ray looks for a surface (default 3)
+- `contact_shadows`: small sun shadows where objects touch the ground and each other, traced on screen (0 = off, 1 = full)
+- `contact_shadow_length`: how far (meters) a contact shadow ray looks towards the sun (default 0.4)
 - `debug_view`: shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections"
 - `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings

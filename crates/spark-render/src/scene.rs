@@ -47,7 +47,7 @@ impl Renderer {
         let samples = self.supported_samples(rs.msaa.max(1));
         self.ensure_scene_target(rs.internal_size(self.width, self.height), samples);
         let internal = self.scene_target.as_ref().expect("scene target").size; // ensure_scene_target() was called
-        self.ssr.sync(&self.device, rs.ssr > 0.0 || rs.ssgi > 0.0, internal, self.scene_format);
+        self.ssr.sync(&self.device, rs.ssr > 0.0 || rs.ssgi > 0.0 || rs.contact_shadows > 0.0, internal, self.scene_format);
         // Culling phase 2: the previous frame's depth, reduced and read back, becomes the pyramid `occluded` tests
         // against below. A failed readback only costs this frame's occlusion, never the frame.
         if let Err(err) = self.occlusion_begin() {
@@ -239,7 +239,12 @@ impl Renderer {
                 rs.ssr_distance.max(0.1),
                 rs.debug_view.index() as f32,
             ],
-            gi: [if self.ssgi.ready() { rs.ssgi.clamp(0.0, 1.0) } else { 0.0 }, rs.ssgi_distance.max(0.1), 0.0, 0.0],
+            gi: [
+                if self.ssgi.ready() { rs.ssgi.clamp(0.0, 1.0) } else { 0.0 },
+                rs.ssgi_distance.max(0.1),
+                if self.ssr.ready() { rs.contact_shadows.clamp(0.0, 1.0) } else { 0.0 },
+                rs.contact_shadow_length.max(0.01),
+            ],
         };
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         // The light list is its own storage buffer (group 0, binding 6): upload it once, after the shadow slots
@@ -555,7 +560,8 @@ impl Renderer {
                 || world.render.postfx.is_active()
                 || self.occlusion_enabled()
                 || world.render.ssr > 0.0
-                || world.render.ssgi > 0.0,
+                || world.render.ssgi > 0.0
+                || world.render.contact_shadows > 0.0,
             taa: rs.postfx.taa,
             occlusion: self.occlusion_enabled(),
         });

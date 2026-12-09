@@ -14,6 +14,8 @@ read the entries below for your old version and the new one, fix the code, then 
   bleeding from nearby surfaces on screen, gathered at half resolution and blurred.
 - `sky({ atmosphere = true })` now follows the sun: moving it re-bakes the sky and its lighting (time of day);
   `follow_sun = false` keeps the first bake. Calling `sky` again is no longer needed.
+- `graphics.contact_shadows` (0..1) and `graphics.contact_shadow_length`: small sun shadows where objects touch the
+  ground, traced on screen where the shadow map is too coarse.
 - `Material:with_clearcoat(amount, roughness)`: a clear lacquer layer over PBR materials (car paint, varnish).
 - `graphics.debug_view`: `"albedo"`, `"normals"`, `"roughness"`, `"metallic"`, `"lighting"` or `"reflections"` instead
   of the lit image.

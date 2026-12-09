@@ -327,6 +327,20 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("contact_shadows", |lua, _| with(lua, |w| Ok(w.render.contact_shadows)));
+        f.add_field_method_set("contact_shadows", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.contact_shadows = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("contact_shadow_length", |lua, _| with(lua, |w| Ok(w.render.contact_shadow_length)));
+        f.add_field_method_set("contact_shadow_length", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.contact_shadow_length = v.clamp(0.01, 10.0);
+                Ok(())
+            })
+        });
         f.add_field_method_get("ssr_distance", |lua, _| with(lua, |w| Ok(w.render.ssr_distance)));
         f.add_field_method_set("ssr_distance", |lua, _, Num(v): Num| {
             with(lua, |w| {

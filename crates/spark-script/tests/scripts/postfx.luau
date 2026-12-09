@@ -39,6 +39,8 @@ function start()
     assert(decals.count() == 0)
     graphics.ssr = 3
     assert(graphics.ssr == 1)
+    graphics.contact_shadows = 2
+    assert(graphics.contact_shadows == 1, "contact shadows are clamped")
     graphics.ssgi = -1
     graphics.ssgi_distance = 0
     assert(graphics.ssgi == 0 and math.abs(graphics.ssgi_distance - 0.1) < 1e-6, "ssgi values are clamped")

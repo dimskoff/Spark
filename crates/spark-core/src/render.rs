@@ -95,6 +95,11 @@ pub struct RenderSettings {
     pub ssgi: f32,
     /// How far, in metres, a bounce ray looks for a surface.
     pub ssgi_distance: f32,
+    /// Screen-space contact shadows from the sun, 0..1 (0 = off): the small shadows where objects touch the ground and
+    /// each other, which the shadow map is too coarse for. Traced through the previous frame's depth.
+    pub contact_shadows: f32,
+    /// How far, in metres, a contact shadow ray looks for an occluder towards the sun.
+    pub contact_shadow_length: f32,
     /// Shows one input of the lighting instead of the lit image (see [`DebugView`]).
     pub debug_view: DebugView,
 }
@@ -170,6 +175,8 @@ impl Default for RenderSettings {
             ssr_distance: 30.0,
             ssgi: 0.0,
             ssgi_distance: 3.0,
+            contact_shadows: 0.0,
+            contact_shadow_length: 0.4,
             debug_view: DebugView::Off,
         }
     }

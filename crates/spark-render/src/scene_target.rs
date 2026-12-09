@@ -112,7 +112,8 @@ impl Renderer {
             || world.render.postfx.is_active()
             || self.occlusion_enabled()
             || world.render.ssr > 0.0
-            || world.render.ssgi > 0.0;
+            || world.render.ssgi > 0.0
+            || world.render.contact_shadows > 0.0;
         if samples > 1 && wanted {
             if !self.depth_resolve_pipelines.contains_key(&samples) {
                 let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

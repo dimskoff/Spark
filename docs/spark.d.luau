@@ -1179,6 +1179,10 @@ declare graphics: {
     ssgi: number,
     -- how far (meters) a bounce ray looks for a surface (default 3)
     ssgi_distance: number,
+    -- small sun shadows where objects touch the ground and each other, traced on screen (0 = off, 1 = full)
+    contact_shadows: number,
+    -- how far (meters) a contact shadow ray looks towards the sun (default 0.4)
+    contact_shadow_length: number,
     -- shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections"
     debug_view: string,
     scene_width: number,

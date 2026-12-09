@@ -408,7 +408,7 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
     var coat_direct = vec3<f32>(0.0);
     let sun_l = normalize(-frame.sun_dir.xyz);
     if (dot(n, sun_l) > 0.0) {
-        let radiance = frame.sun_color.rgb * sun_shadow(world_pos, n);
+        let radiance = frame.sun_color.rgb * sun_shadow(world_pos, n) * contact_shadow(world_pos, n, sun_l);
         rgb = rgb + pbr_direct(n, v, sun_l, radiance, base, m, r);
         coat_direct = clearcoat_direct(n, v, sun_l, radiance);
     }

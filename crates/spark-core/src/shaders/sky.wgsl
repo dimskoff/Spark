@@ -177,3 +177,46 @@ fn ssgi_gather(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let gi = textureSampleLevel(spark_gi, spark_sky_sampler, uv, 0.0);
     return vec4<f32>(gi.rgb, gi.a * strength);
 }
+
+// ─── Contact shadows (the SSR history's depth) ───
+
+// Steps along a contact shadow ray: it is short, so a few steps find the small occluders it is for.
+const SPARK_CONTACT_STEPS: u32 = 10u;
+// Thicker than this (m) behind a stored surface, the ray has passed behind the object instead of into it.
+const SPARK_CONTACT_THICKNESS: f32 = 0.15;
+
+// How much of the sun reaches `world_pos` past nearby geometry on screen: 1 = lit, 1 - strength = in a contact shadow.
+fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, to_sun: vec3<f32>) -> f32 {
+    let strength = frame.gi.z;
+    if (strength <= 0.0) {
+        return 1.0;
+    }
+    let size = vec2<f32>(textureDimensions(spark_ssr_depth));
+    let ray_length = frame.gi.w;
+    let step = ray_length / f32(SPARK_CONTACT_STEPS);
+    let p = world_pos + n * (0.01 + 0.001 * distance(world_pos, frame.camera_pos.xyz));
+    let jitter = fract(sin(dot(world_pos, vec3<f32>(12.9898, 78.233, 37.719)) + frame.time.w * 0.618) * 43758.5453);
+    var t = step * (0.5 + jitter);
+    for (var i = 0u; i < SPARK_CONTACT_STEPS; i = i + 1u) {
+        let clip = frame.prev_view_proj * vec4<f32>(p + to_sun * t, 1.0);
+        if (clip.w <= 1e-4) {
+            break;
+        }
+        let ndc = clip.xyz / clip.w;
+        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+            break;
+        }
+        let px = clamp(vec2<i32>(uv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+        let scene_raw = textureLoad(spark_ssr_depth, px, 0);
+        if (scene_raw > 0.0 && ndc.z < scene_raw) {
+            let gap = spark_ssr_linear(ndc.z) - spark_ssr_linear(scene_raw);
+            if (gap < SPARK_CONTACT_THICKNESS) {
+                // Fade out towards the end of the ray so the shadow has no hard cut-off.
+                return 1.0 - strength * (1.0 - f32(i) / f32(SPARK_CONTACT_STEPS));
+            }
+        }
+        t = t + step;
+    }
+    return 1.0;
+}

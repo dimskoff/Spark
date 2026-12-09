@@ -43,7 +43,8 @@ pub(crate) struct FrameUniform {
     /// x = prefiltered specular mip count (0 = no image-based lighting maps), y = SSR strength, z = SSR distance,
     /// w = debug view.
     pub(crate) ibl: [f32; 4],
-    /// x = screen-space GI strength (0 until a frame is in the history), y = its ray length (m), z/w reserved.
+    /// x = screen-space GI strength (0 until a frame is in the history), y = its ray length (m), z = contact shadow
+    /// strength (0 = off), w = contact shadow length (m).
     pub(crate) gi: [f32; 4],
 }
 

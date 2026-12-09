@@ -5760,6 +5760,20 @@
         },
         {
           "Field": {
+            "name": "contact_shadows",
+            "ty": "number",
+            "doc": "small sun shadows where objects touch the ground and each other, traced on screen (0 = off, 1 = full)"
+          }
+        },
+        {
+          "Field": {
+            "name": "contact_shadow_length",
+            "ty": "number",
+            "doc": "how far (meters) a contact shadow ray looks towards the sun (default 0.4)"
+          }
+        },
+        {
+          "Field": {
             "name": "debug_view",
             "ty": "string",
             "doc": "shows one input of the lighting instead of the lit image: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\""
