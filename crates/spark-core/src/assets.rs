@@ -515,6 +515,11 @@ impl Assets {
         self.pinned.cubemaps.insert(id);
     }
 
+    /// The reverse of [`Assets::pin_cubemap`]: a level unload may free it again.
+    pub fn unpin_cubemap(&mut self, id: CubemapId) {
+        self.pinned.cubemaps.remove(&id);
+    }
+
     /// Everything added since `mark` was loaded by a level file (see [`Assets::take_level_assets`]).
     pub fn note_level_assets(&mut self, since: AssetMark) {
         self.level.textures.extend((since.textures..self.textures.len()).map(|i| TextureId(i as u32)));

@@ -1135,10 +1135,11 @@ declare function ambient(color: ColorLike): ()
 declare function background(color: ColorLike): ()
 declare function fog(color: ColorLike?, near: number?, far: number?): ()
 -- atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
--- (1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. Call sky() again after moving the sun.
+-- (1 clear .. 10 smog), exposure scales its brightness, sun_disk draws the sun. It re-bakes itself when the sun turns
+-- (time of day); follow_sun = false keeps the first bake.
 export type SkySpec = {
     top: ColorLike?, bottom: ColorLike?, cubemap: (string | false)?, blend: number?, lighting: number?,
-    atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?,
+    atmosphere: boolean?, turbidity: number?, exposure: number?, sun_disk: boolean?, follow_sun: boolean?,
 }
 declare function sky(spec: (SkySpec | boolean)?): ()
 

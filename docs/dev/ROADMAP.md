@@ -36,7 +36,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | R-MATERIAL | Clear coat done. Left: sheen, transmission, subsurface; KHR_materials_* glTF extensions mapped to them |
 | R-AA | Temporal upscaling with sharpening; MSAA path kept for low-end |
 | R-GPU | GPU-driven culling and indirect draws (cluster builder + cull pass); meshlets after it |
-| R-SKY | Physical atmosphere tied to the sun done (`sky({ atmosphere = true })`). Left: re-bake as the sun moves (time of day), clouds |
+| R-SKY | Physical atmosphere that follows the sun (time of day) done. Left: clouds, stars and moon at night |
 
 ## 3. Animation and physics
 

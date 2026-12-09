@@ -216,3 +216,103 @@ mod tests {
         assert!(one.iter().all(|f| f.width == 8 && f.pixels.len() == 8 * 8 * 4));
     }
 }
+
+/// The atmosphere sky of a world (`sky { atmosphere = true }`), re-baked when the sun turns (time of day).
+#[derive(Clone, Copy, Debug)]
+pub struct LiveSky {
+    pub atmosphere: Atmosphere,
+    /// Re-bake when the sun moves; `false` keeps the sky as it was baked.
+    pub follow_sun: bool,
+    /// The sun direction the current cube was baked for.
+    pub baked_for: Vec3,
+    /// The cube it was baked into (owned: freed when it is replaced).
+    pub cube: crate::CubemapId,
+}
+
+/// The sun must turn this far (cosine of about half a degree) before the sky is baked again: a slow day cycle re-bakes
+/// about once a second of game time at a 3-minute day, not every frame.
+const REBAKE_COS: f32 = 0.999_96;
+
+/// Bakes the atmosphere for the current sun into a new pinned cube.
+pub fn bake(world: &mut crate::World, atmosphere: &Atmosphere) -> Result<crate::CubemapId, String> {
+    let faces = sky_faces(world.scene.sun.direction, atmosphere, DEFAULT_FACE_SIZE);
+    let cube = world.assets.add_cubemap(faces)?;
+    world.assets.pin_cubemap(cube);
+    Ok(cube)
+}
+
+/// Once a frame: re-bakes the live sky when the sun has turned, and points the scene sky at the new cube. A sky the
+/// game replaced (another cube, or none) ends the live sky.
+pub fn update(world: &mut crate::World) {
+    let Some(live) = world.live_sky else { return };
+    let showing = world.scene.sky.as_ref().is_some_and(|s| s.cubemap == Some(live.cube));
+    if !showing {
+        world.live_sky = None;
+        world.assets.unpin_cubemap(live.cube);
+        world.assets.free_cubemap(live.cube);
+        return;
+    }
+    let sun = world.scene.sun.direction.try_normalize().unwrap_or(Vec3::NEG_Y);
+    if !live.follow_sun || sun.dot(live.baked_for.try_normalize().unwrap_or(Vec3::NEG_Y)) >= REBAKE_COS {
+        return;
+    }
+    match bake(world, &live.atmosphere) {
+        Ok(cube) => {
+            if let Some(sky) = world.scene.sky.as_mut() {
+                sky.cubemap = Some(cube);
+            }
+            world.assets.unpin_cubemap(live.cube);
+            world.assets.free_cubemap(live.cube);
+            world.live_sky = Some(LiveSky { baked_for: sun, cube, ..live });
+        }
+        Err(e) => {
+            log::warn!("sky: cannot re-bake the atmosphere for the new sun ({e}); keeping the old sky");
+            world.live_sky = Some(LiveSky { baked_for: sun, ..live });
+        }
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use crate::{Sky, World};
+
+    fn world_with_live_sky(follow_sun: bool) -> World {
+        let mut w = World::new();
+        w.scene.sun.direction = Vec3::new(0.0, -1.0, 0.3);
+        let atmosphere = Atmosphere::default();
+        let cube = bake(&mut w, &atmosphere).unwrap();
+        w.scene.sky = Some(Sky { cubemap: Some(cube), ..Sky::default() });
+        w.live_sky = Some(LiveSky { atmosphere, follow_sun, baked_for: w.scene.sun.direction, cube });
+        w
+    }
+
+    #[test]
+    fn a_turning_sun_re_bakes_the_sky_and_frees_the_old_cube() {
+        let mut w = world_with_live_sky(true);
+        let first = w.live_sky.unwrap().cube;
+        update(&mut w);
+        assert_eq!(w.live_sky.unwrap().cube, first, "a still sun bakes nothing");
+        w.scene.sun.direction = Vec3::new(0.8, -0.2, 0.3);
+        let t = std::time::Instant::now();
+        update(&mut w);
+        let second = w.live_sky.unwrap().cube;
+        assert_ne!(second, first);
+        assert_eq!(w.scene.sky.unwrap().cubemap, Some(second), "the scene shows the new sky");
+        assert_eq!(w.assets.cubemap(first).unwrap()[0].width, 1, "the old cube's pixels are freed");
+        // A bake is a frame-time cost when the sun moves; keep it well under a frame in a debug build's ballpark.
+        assert!(t.elapsed().as_secs_f32() < 2.0, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_fixed_sky_or_a_replaced_sky_stops_following() {
+        let mut w = world_with_live_sky(false);
+        let cube = w.live_sky.unwrap().cube;
+        w.scene.sun.direction = Vec3::new(0.8, -0.2, 0.3);
+        update(&mut w);
+        assert_eq!(w.live_sky.unwrap().cube, cube, "follow_sun = false keeps the bake");
+        w.scene.sky = Some(Sky::default());
+        update(&mut w);
+        assert!(w.live_sky.is_none(), "the game set another sky");
+    }
+}

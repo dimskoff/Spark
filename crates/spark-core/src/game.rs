@@ -152,6 +152,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     world.scene.sync_camera_from_node();
     crate::camera_rig::update(world, dt);
+    crate::atmosphere::update(world);
     world.profile.record(Phase::Other, t);
     world.phases.enter(FramePhase::Particles);
     t = world.profile.mark();

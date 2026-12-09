@@ -62,7 +62,9 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
   instead of the flat background; every key is optional, `sky(true)` = default blue sky, `sky(nil)` to remove.
 - `sky({ atmosphere = true, turbidity = 2, lighting = 1 })` - a physically based sky (Rayleigh + Mie scattering) baked
   from the current sun: blue overhead, red at sunset, a sun disk and a lit ground below the horizon. With `lighting`
-  it also lights and reflects in PBR materials. Call it again after moving the sun.
+  it also lights and reflects in PBR materials. Moving the sun re-bakes it (a day cycle is just `sun(...)` every
+  frame; the sky follows once the sun has turned half a degree, and the lighting follows the sky); `follow_sun = false`
+  keeps the first bake.
   `top` / `bottom` = gradient colors straight up / down; `cubemap` = image path of a 6:1 horizontal strip of square
   faces in +X, -X, +Y, -Y, +Z, -Z order (cached by path), drawn over the gradient with `blend` (0..1);
   `lighting` = image-based lighting strength: 0 keeps `ambient()`, above 0 the sky lights objects from every
