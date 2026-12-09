@@ -1035,6 +1035,48 @@ declare extern type Vehicle with
     function detach(self): ()
 end
 
+-- Options of `cloth.attach`. Omitted keys use the defaults below.
+export type ClothSpec = {
+    -- Width in metres. Default 2.
+    width: number?,
+    -- Height in metres. Default 1.2.
+    height: number?,
+    -- Particles across the width, 2..128. Default 20.
+    columns: number?,
+    -- Particles down the height, 2..128. Default 12.
+    rows: number?,
+    -- Pins: "top" pins the top row, "left" the left column, or a list of { col, row }. Default none.
+    pin: (string | { { col: number, row: number } })?,
+    -- Constraint stiffness, 0..1. Default 0.9.
+    stiffness: number?,
+    -- Share of the velocity lost per fixed step, 0..1. Default 0.02.
+    damping: number?,
+    -- World-space wind velocity in m/s. Default vec3(0, 0, 0).
+    wind: vector?,
+    -- Strength of the deterministic gusts added to the wind, 0 or more. Default 0.
+    gust: number?,
+    -- Multiplier of scene gravity. Default 1.
+    gravity_scale: number?,
+    -- Spheres the cloth is pushed out of: objects (radius from their mesh bounds) or { center, radius }.
+    colliders: { (Object | { center: vector, radius: number }) }?,
+}
+
+-- A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver.
+declare extern type Cloth with
+    -- World-space wind in m/s; NaN and infinity are errors.
+    wind: vector
+    -- Strength of the deterministic gusts added to `wind`; clamped to 0 or more.
+    gust: number
+    -- World-space particle positions, row-major. Read-only.
+    particles: { vector }
+    -- Pins or unpins one grid particle; false when (col, row) is outside the grid.
+    function pin(self, col: number, row: number, on: boolean?): boolean
+    -- Puts the cloth back at its rest pose in the object's current space.
+    function reset(self): ()
+    -- Removes the cloth from its object; the mesh stays at its last pose and this handle raises a stale-handle error.
+    function detach(self): ()
+end
+
 -- ===================================================================== math
 
 declare function vec3(x: number?, y: number?, z: number?): vector
@@ -1268,6 +1310,12 @@ declare physics2d: {
 declare vehicle: {
     -- Puts a vehicle on `obj` (a dynamic body) and returns its handle. Unknown keys are errors.
     attach: (obj: Object, spec: VehicleSpec) -> Vehicle,
+}
+
+-- Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains and banners.
+declare cloth: {
+    -- Replaces `obj`'s mesh with a simulated cloth and returns its handle. Unknown keys are errors.
+    attach: (obj: Object, spec: ClothSpec) -> Cloth,
 }
 
 -- ===================================================================== sound

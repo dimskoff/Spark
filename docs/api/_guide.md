@@ -1128,6 +1128,39 @@ v.steer = -1
 - Defaults: `radius` 0.35 m, `suspension_rest` 0.3 m, `stiffness` 25000 N/m, `damping` 3000 N·s/m, `engine_force` 8000 N,
   `brake_force` 12000 N, `max_steer` 30 degrees, `grip` 1. Attaching to an object without a dynamic body is an error.
 
+## Cloth
+
+A deterministic Verlet cloth is a component on an object. `cloth.attach` replaces the object's mesh with a
+`columns x rows` grid and returns a handle. Flags, capes, curtains and banners are the same call with different pins.
+
+```luau
+local pole = spawn(Mesh.cylinder(0.06, 3), "gray", { position = vec3(0, 1.5, 0) })
+local flag = spawn(Mesh.plane(1, 1), "red", { position = vec3(1.1, 2.4, 0) })
+local cloth_handle = cloth.attach(flag, {
+    width = 2, height = 1.2,
+    columns = 20, rows = 12,
+    pin = "left",
+    wind = vec3(6, 0, 0),
+    gust = 0.4,
+})
+```
+
+- The grid spans `width x height` metres in the object's local XY plane (normal +Z, UVs 0..1). `columns` and `rows`
+  are 2..128 (default 20 x 12). `stiffness` is 0..1 (default 0.9) and `damping` is the share of velocity lost per fixed
+  step (default 0.02).
+- `pin` is `"top"` (the top row), `"left"` (the left column), or a list of `{ col, row }` particles. Pins follow the
+  object's current transform, so moving or rotating the pole moves the flag. Omitted, nothing is pinned.
+- Every fixed step the grid is written back into the object's mesh (positions, normals and UVs), so it is drawn and
+  picked like any other mesh. The ground plane `y = 0` always collides. `colliders` adds spheres: pass an object (its
+  radius comes from its mesh bounds, or 0.5 m when it has none) or `{ center = vec3(...), radius = ... }`.
+- `wind` (m/s) pushes the cloth at 4 m/s² per m/s of wind; `gust` adds deterministic noise so a still flag ripples.
+  Both are writable on the handle. `particles` is a read-only list of world-space positions, row-major.
+- `h:pin(col, row, on)` pins or unpins one particle (false outside the grid), `h:reset()` returns to the rest pose in
+  the object's current space, and `h:detach()` removes the simulation. The mesh keeps its last pose; the handle then
+  raises a stale-handle error.
+- The solver is deterministic: the same spec, positions and fixed steps give the same particle positions, and a
+  non-finite wind or particle resets the cloth instead of poisoning later frames. Unknown spec keys are errors.
+
 ## 2D physics (physics2d)
 
 An independent XY solver uses the same fixed ticks as 3D. Positive Y points down by default, matching Canvas.

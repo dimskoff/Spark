@@ -20,6 +20,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Animation machines in a scene](api/animation-machine.md) - A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
 - [3D physics and navigation](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.
+- [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
 - [2D drawing and pictures](api/drawing.md) - 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
 - [UI widgets](api/ui.md) - Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
@@ -179,6 +180,12 @@ rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fi
 `vehicle.attach` puts a raycast-wheel car on a dynamic body and reads its wheel state.
 
 [Read Vehicles](api/vehicles.md#vehicles).
+
+## Cloth
+
+`cloth.attach` replaces an object's mesh with a simulated grid and returns its handle.
+
+[Read Cloth](api/cloth.md#cloth).
 
 ## 2D physics (physics2d)
 

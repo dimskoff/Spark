@@ -179,6 +179,14 @@ spark-api`. `spark api show <name>` prints one item.
 - `WheelSpec` (type) - One wheel of a raycast car: where it is mounted, how it is sprung and what it does.
 - `WheelState` (type) - What one wheel found in the last fixed step (read through `Vehicle.wheels`).
 
+## Cloth
+
+[Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+
+- `cloth` (table) - Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains and banners.
+- `Cloth` (class) - A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver.
+- `ClothSpec` (type) - Options of `cloth.attach`. Omitted keys use the defaults below.
+
 ## 2D physics
 
 [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.

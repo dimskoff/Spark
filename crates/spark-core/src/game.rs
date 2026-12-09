@@ -113,6 +113,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
         if let Err(e) = crate::physics2d::step(world, fixed) {
             log::error!("physics2d: {e}");
         }
+        crate::cloth::update(world, fixed);
         world.profile.record(Phase::Physics, t);
         t = world.profile.mark();
         world.scene.end_interp_step();

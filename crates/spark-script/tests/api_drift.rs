@@ -74,6 +74,7 @@ fn instance(class: &str) -> Option<&'static str> {
         "Vehicle" => {
             "(function() local o = spawn(Mesh.cube()) o:add_body() return vehicle.attach(o, { wheels = { { position = vec3(0.8, 0, -1.4) } } }) end)()"
         }
+        "Cloth" => "(function() local o = spawn(Mesh.plane(1, 1)) return cloth.attach(o, { pin = \"top\" }) end)()",
         _ => return None,
     })
 }

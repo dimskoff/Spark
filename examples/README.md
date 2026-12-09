@@ -16,6 +16,7 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `strategy-navmesh` | a group of units using navigation around a wall |
 | `cutscene` | camera movement, an opening door and a timed event |
 | `vehicle-demo` | a raycast-wheel car with WASD driving over ramps |
+| `cloth-demo` | a Verlet flag on a pole and a curtain draped over a sphere |
 | `desktop-task-board` | desktop reference app with a responsive layout, 5,000 virtual rows, Russian and English, text editing and saved tasks |
 | `showcase/pbr-gallery`, `showcase/night-lights` | graphics showcases |
 | `showcase/playground` | physics playground with the game's own WGSL shaders (toon, outline, pixel) |

@@ -277,6 +277,13 @@ pub const PAGES: &[Page] = &[
         items: &["table:vehicle", "class:Vehicle", "type:VehicleSpec", "type:WheelSpec", "type:WheelState"],
     },
     Page {
+        id: "cloth",
+        title: "Cloth",
+        summary: "Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.",
+        sections: &[section("Cloth", "`cloth.attach` replaces an object's mesh with a simulated grid and returns its handle.")],
+        items: &["table:cloth", "class:Cloth", "type:ClothSpec"],
+    },
+    Page {
         id: "physics-2d",
         title: "2D physics",
         summary: "The XY solver: Y-down gravity, bodies, joints and queries.",

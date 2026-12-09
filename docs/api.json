@@ -1478,6 +1478,68 @@
       ]
     },
     {
+      "name": "ClothSpec",
+      "def": "{ width: number?, height: number?, columns: number?, rows: number?, pin: (string | { { col: number, row: number } })?, stiffness: number?, damping: number?, wind: vector?, gust: number?, gravity_scale: number?, colliders: { (Object | { center: vector, radius: number }) }?, }",
+      "doc": "Options of `cloth.attach`. Omitted keys use the defaults below.",
+      "fields": [
+        {
+          "name": "width",
+          "ty": "number?",
+          "doc": "Width in metres. Default 2."
+        },
+        {
+          "name": "height",
+          "ty": "number?",
+          "doc": "Height in metres. Default 1.2."
+        },
+        {
+          "name": "columns",
+          "ty": "number?",
+          "doc": "Particles across the width, 2..128. Default 20."
+        },
+        {
+          "name": "rows",
+          "ty": "number?",
+          "doc": "Particles down the height, 2..128. Default 12."
+        },
+        {
+          "name": "pin",
+          "ty": "(string | { { col: number, row: number } })?",
+          "doc": "Pins: \"top\" pins the top row, \"left\" the left column, or a list of { col, row }. Default none."
+        },
+        {
+          "name": "stiffness",
+          "ty": "number?",
+          "doc": "Constraint stiffness, 0..1. Default 0.9."
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": "Share of the velocity lost per fixed step, 0..1. Default 0.02."
+        },
+        {
+          "name": "wind",
+          "ty": "vector?",
+          "doc": "World-space wind velocity in m/s. Default vec3(0, 0, 0)."
+        },
+        {
+          "name": "gust",
+          "ty": "number?",
+          "doc": "Strength of the deterministic gusts added to the wind, 0 or more. Default 0."
+        },
+        {
+          "name": "gravity_scale",
+          "ty": "number?",
+          "doc": "Multiplier of scene gravity. Default 1."
+        },
+        {
+          "name": "colliders",
+          "ty": "{ (Object | { center: vector, radius: number }) }?",
+          "doc": "Spheres the cloth is pushed out of: objects (radius from their mesh bounds) or { center, radius }."
+        }
+      ]
+    },
+    {
       "name": "SceneLoadOptions",
       "def": "{ replace: boolean? }",
       "doc": "Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn(\"prefabs/door.prefab\", props)` makes\nan instance of a prefab: the second argument is the props table.",
@@ -4878,6 +4940,66 @@
       "doc": "A vehicle returned by `vehicle.attach`. Set the input fields; the physics step applies the forces and fills the\nread-only state. Inputs are clamped on write; `detach` makes this handle raise a stale-handle error."
     },
     {
+      "name": "Cloth",
+      "fields": [
+        {
+          "name": "wind",
+          "ty": "vector",
+          "doc": "World-space wind in m/s; NaN and infinity are errors."
+        },
+        {
+          "name": "gust",
+          "ty": "number",
+          "doc": "Strength of the deterministic gusts added to `wind`; clamped to 0 or more."
+        },
+        {
+          "name": "particles",
+          "ty": "{ vector }",
+          "doc": "World-space particle positions, row-major. Read-only."
+        }
+      ],
+      "methods": [
+        {
+          "name": "pin",
+          "generics": "",
+          "params": [
+            {
+              "name": "col",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "on",
+              "ty": "boolean?",
+              "optional": true
+            }
+          ],
+          "ret": "boolean",
+          "doc": "Pins or unpins one grid particle; false when (col, row) is outside the grid."
+        },
+        {
+          "name": "reset",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Puts the cloth back at its rest pose in the object's current space."
+        },
+        {
+          "name": "detach",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Removes the cloth from its object; the mesh stays at its last pose and this handle raises a stale-handle error."
+        }
+      ],
+      "doc": "A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver."
+    },
+    {
       "name": "Decal",
       "fields": [
         {
@@ -6331,6 +6453,32 @@
         }
       ],
       "doc": "Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,\nengine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`."
+    },
+    {
+      "name": "cloth",
+      "members": [
+        {
+          "Function": {
+            "name": "attach",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "ClothSpec",
+                "optional": false
+              }
+            ],
+            "ret": "Cloth",
+            "doc": "Replaces `obj`'s mesh with a simulated cloth and returns its handle. Unknown keys are errors."
+          }
+        }
+      ],
+      "doc": "Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains and banners."
     },
     {
       "name": "sound",

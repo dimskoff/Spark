@@ -84,6 +84,14 @@ read the entries below for your old version and the new one, fix the code, then 
   stepped once per frame, so 100 ms is exactly 6 frames at 60 Hz and the same run delivers on the same frame every
   time instead of depending on wall-clock time.
 
+### Simulation
+
+- `cloth.attach(obj, { width, height, columns, rows, pin, stiffness, damping, wind, gust, gravity_scale, colliders })`
+  replaces an object's mesh with a deterministic Verlet grid and returns a handle: `wind` and `gust` are writable,
+  `particles` reads world-space positions, and `pin(col, row, on)`, `reset()` and `detach()` steer it. Pins follow
+  the object, the ground plane `y = 0` always collides, and `colliders` accepts objects or `{ center, radius }`
+  spheres. Flags, capes and curtains are the same call with different pins.
+
 ### Rendering
 
 - `spark import` bakes block-compressed texture caches by role: a normal map (a file name ending in one of the words

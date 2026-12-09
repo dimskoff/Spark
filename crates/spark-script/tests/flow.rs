@@ -48,6 +48,11 @@ fn vehicle_contract() {
 }
 
 #[test]
+fn cloth_contract() {
+    run_script("cloth.luau", 1000);
+}
+
+#[test]
 fn compound_colliders_and_character_contract() {
     run_script("compound.luau", 10);
 }

@@ -6,6 +6,7 @@ use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value};
 use crate::anim_graph::AnimMachine;
 use crate::assets::{CubemapId, MeshId};
 use crate::camera::{Camera, CameraNode};
+use crate::cloth::Cloth;
 use crate::color::Color;
 use crate::material::Material;
 use crate::math::look_rotation;
@@ -173,6 +174,8 @@ pub struct Object {
     pub body2d: Option<Body2d>,
     /// Raycast-wheel vehicle on this object's dynamic body (`None` = none). The physics step reads it, scripts drive it.
     pub vehicle: Option<Vehicle>,
+    /// Verlet cloth (`None` = none): the `cloth` component, stepped by [`crate::cloth`] and drawn as this object's mesh.
+    pub cloth: Option<Cloth>,
     /// Light emitted from the object's position (spot lights shine along -Z).
     pub light: Option<Light>,
     /// Particle emitter (`None` = none): the `particles` component, simulated by [`crate::particles`].
@@ -228,6 +231,7 @@ impl Object {
             body: None,
             body2d: None,
             vehicle: None,
+            cloth: None,
             light: None,
             emitter: None,
             animator: None,
