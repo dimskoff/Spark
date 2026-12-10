@@ -155,6 +155,11 @@ local function check_sound()
     sfx:effects({ lowpass = false })
     expect(not pcall(function() sfx:effects({ echo = 1 } :: any) end), "unknown effect")
     sound.play("physics.luau", { at = vec3(0, 0, 0), occlusion = true, bus = sfx })
+    -- A 3D handle stays 3D after the frame that queued it; without a device the call is a no-op, not an error.
+    local pos = sound.play("physics.luau", { at = vec3(1, 1, 0), loop = true, range = 10 })
+    wait_frames(5)
+    expect(pcall(function() pos:set_position(vec3(2, 1, 0)) end), "a 3D sound can be moved later without a device")
+    pos:stop()
     -- A bus one letter away from one that exists is a typo; other names are new buses.
     local ok, err = pcall(function() sound.play("physics.luau", { bus = "sxf" }) end)
     expect(not ok and string.find(tostring(err), "did you mean 'sfx'", 1, true) ~= nil, "bus typo: " .. tostring(err))

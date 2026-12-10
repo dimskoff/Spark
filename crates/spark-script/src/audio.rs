@@ -80,6 +80,10 @@ impl UserData for LuaSound {
         m.add_method("set_position", |lua, this, v: Value| {
             let src = to_source(&v, "sound:set_position")?;
             with(lua, |w| {
+                // No device: every sound call is a no-op (the docs say so), even after the frame that played it.
+                if !w.audio.has_backend() {
+                    return Ok(());
+                }
                 if !w.audio.is_spatial(this.0) {
                     return Err(rt("sound:set_position: only for 3D sounds (play with { at = position_or_object })"));
                 }
