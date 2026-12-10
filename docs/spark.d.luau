@@ -1307,6 +1307,51 @@ declare extern type Cloth with
     function detach(self): ()
 end
 
+-- One material layer of a terrain.
+export type TerrainLayer = {
+    -- Base colour texture: a Texture or an image path. Required.
+    texture: Texture | string,
+    -- Tangent-space normal map (OpenGL convention): a Texture or an image path. Default none.
+    normal_map: (Texture | string)?,
+    -- Metres covered by one texture repeat; must be positive. Default 8.
+    tiling: number?,
+}
+
+-- A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image path, or nil for flat.
+export type TerrainHeight = ((x: number, z: number) -> number) | string
+
+-- Options of `terrain.create`. Omitted keys use the defaults below.
+export type TerrainSpec = {
+    -- Full size in metres (x, z); the grid is centred on the origin. Default vec3(128, 0, 128).
+    size: vector?,
+    -- Height samples per side, 2..513. Default 129.
+    resolution: number?,
+    -- Height source: a function (x, z) -> metres, a greyscale image path (red channel: 0 = 0 m, 255 = max_height), or nil for a flat grid. Default nil.
+    height: TerrainHeight?,
+    -- Heights are clamped to -max_height..max_height; the slope and height layer rules use it too. Default 50.
+    max_height: number?,
+    -- 1..4 material layers; layer 1 is the base. Required.
+    layers: { TerrainLayer },
+    -- Optional RGBA splat (image path or Texture): R, G, B and A weight layers 1..4. Without it slope and height rules pick the layers.
+    splat: (Texture | string)?,
+}
+
+-- A terrain returned by `terrain.create`. Positions are world XZ metres.
+declare extern type Terrain with
+    -- Full size in metres (x, 0, z). Read-only.
+    size: vector
+    -- Height samples per side. Read-only.
+    resolution: number
+    -- Heights are clamped to -max_height..max_height. Read-only.
+    max_height: number
+    -- Height in metres at a world XZ point; outside the terrain the nearest edge sample is used.
+    function height(self, x: number, z: number): number
+    -- Smooth surface normal at a world XZ point.
+    function normal(self, x: number, z: number): vector
+    -- Raises the surface by `delta` metres inside `radius` (smooth falloff) and rebuilds the touched chunks and the collider.
+    function set_height(self, x: number, z: number, radius: number, delta: number): ()
+end
+
 -- ===================================================================== math
 
 declare function vec3(x: number?, y: number?, z: number?): vector
@@ -1637,6 +1682,12 @@ declare cloth: {
     attach: (obj: Object, spec: ClothSpec) -> Cloth,
     -- The handle of the cloth an object already has: authored as [node.cloth] or attached earlier. Errors if it has none.
     of: (obj: Object) -> Cloth,
+}
+
+-- CPU height grid drawn as chunked LOD meshes with baked material layers and a rapier heightfield collider.
+declare terrain: {
+    -- Creates a terrain centred on the origin and returns its handle. Unknown keys are errors.
+    create: (spec: TerrainSpec) -> Terrain,
 }
 
 -- ===================================================================== sound

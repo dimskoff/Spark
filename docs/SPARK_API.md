@@ -25,6 +25,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Game AI](api/ai.md) - Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
 - [Ropes and articulated joints](api/ropes-articulations.md) - `physics.rope` winches and cables, and the `multibody` / `softness` joint options.
 - [Water and buoyancy](api/water.md) - Water volumes with buoyancy, drag, flow, waves, `in_water` and enter/exit events.
+- [Terrain](api/terrain.md) - `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
@@ -213,6 +214,12 @@ rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fi
 `physics.water` makes a volume; a body's mass decides whether it floats, sinks or rights itself.
 
 [Read Water and buoyancy](api/water.md#water).
+
+## Terrain
+
+`terrain.create` builds a height grid with chunked LOD, layered materials and a heightfield collider.
+
+[Read Terrain](api/terrain.md#terrain).
 
 ## Vehicles
 

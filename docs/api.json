@@ -1867,6 +1867,70 @@
       ]
     },
     {
+      "name": "TerrainLayer",
+      "def": "{ texture: Texture | string, normal_map: (Texture | string)?, tiling: number?, }",
+      "doc": "One material layer of a terrain.",
+      "fields": [
+        {
+          "name": "texture",
+          "ty": "Texture | string",
+          "doc": "Base colour texture: a Texture or an image path. Required."
+        },
+        {
+          "name": "normal_map",
+          "ty": "(Texture | string)?",
+          "doc": "Tangent-space normal map (OpenGL convention): a Texture or an image path. Default none."
+        },
+        {
+          "name": "tiling",
+          "ty": "number?",
+          "doc": "Metres covered by one texture repeat; must be positive. Default 8."
+        }
+      ]
+    },
+    {
+      "name": "TerrainHeight",
+      "def": "((x: number, z: number) -> number) | string",
+      "doc": "A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image path, or nil for flat."
+    },
+    {
+      "name": "TerrainSpec",
+      "def": "{ size: vector?, resolution: number?, height: TerrainHeight?, max_height: number?, layers: { TerrainLayer }, splat: (Texture | string)?, }",
+      "doc": "Options of `terrain.create`. Omitted keys use the defaults below.",
+      "fields": [
+        {
+          "name": "size",
+          "ty": "vector?",
+          "doc": "Full size in metres (x, z); the grid is centred on the origin. Default vec3(128, 0, 128)."
+        },
+        {
+          "name": "resolution",
+          "ty": "number?",
+          "doc": "Height samples per side, 2..513. Default 129."
+        },
+        {
+          "name": "height",
+          "ty": "TerrainHeight?",
+          "doc": "Height source: a function (x, z) -> metres, a greyscale image path (red channel: 0 = 0 m, 255 = max_height), or nil for a flat grid. Default nil."
+        },
+        {
+          "name": "max_height",
+          "ty": "number?",
+          "doc": "Heights are clamped to -max_height..max_height; the slope and height layer rules use it too. Default 50."
+        },
+        {
+          "name": "layers",
+          "ty": "{ TerrainLayer }",
+          "doc": "1..4 material layers; layer 1 is the base. Required."
+        },
+        {
+          "name": "splat",
+          "ty": "(Texture | string)?",
+          "doc": "Optional RGBA splat (image path or Texture): R, G, B and A weight layers 1..4. Without it slope and height rules pick the layers."
+        }
+      ]
+    },
+    {
       "name": "SceneLoadOptions",
       "def": "{ replace: boolean? }",
       "doc": "Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn(\"prefabs/door.prefab\", props)` makes\nan instance of a prefab: the second argument is the props table.",
@@ -5877,6 +5941,93 @@
       "doc": "A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver."
     },
     {
+      "name": "Terrain",
+      "fields": [
+        {
+          "name": "size",
+          "ty": "vector",
+          "doc": "Full size in metres (x, 0, z). Read-only."
+        },
+        {
+          "name": "resolution",
+          "ty": "number",
+          "doc": "Height samples per side. Read-only."
+        },
+        {
+          "name": "max_height",
+          "ty": "number",
+          "doc": "Heights are clamped to -max_height..max_height. Read-only."
+        }
+      ],
+      "methods": [
+        {
+          "name": "height",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "z",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "number",
+          "doc": "Height in metres at a world XZ point; outside the terrain the nearest edge sample is used."
+        },
+        {
+          "name": "normal",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "z",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "vector",
+          "doc": "Smooth surface normal at a world XZ point."
+        },
+        {
+          "name": "set_height",
+          "generics": "",
+          "params": [
+            {
+              "name": "x",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "z",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "radius",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "delta",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Raises the surface by `delta` metres inside `radius` (smooth falloff) and rebuilds the touched chunks and the collider."
+        }
+      ],
+      "doc": "A terrain returned by `terrain.create`. Positions are world XZ metres."
+    },
+    {
       "name": "Decal",
       "fields": [
         {
@@ -7648,6 +7799,27 @@
         }
       ],
       "doc": "Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains and banners."
+    },
+    {
+      "name": "terrain",
+      "members": [
+        {
+          "Function": {
+            "name": "create",
+            "generics": "",
+            "params": [
+              {
+                "name": "spec",
+                "ty": "TerrainSpec",
+                "optional": false
+              }
+            ],
+            "ret": "Terrain",
+            "doc": "Creates a terrain centred on the origin and returns its handle. Unknown keys are errors."
+          }
+        }
+      ],
+      "doc": "CPU height grid drawn as chunked LOD meshes with baked material layers and a rapier heightfield collider."
     },
     {
       "name": "sound",

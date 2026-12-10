@@ -15,6 +15,7 @@ use crate::node_id::NodeId;
 use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
+use crate::terrain::TerrainId;
 use crate::vehicle::Vehicle;
 
 /// Handle to an object in a [`Scene`]. Stays valid until the object is destroyed.
@@ -174,6 +175,9 @@ pub struct Object {
     pub body2d: Option<Body2d>,
     /// Raycast-wheel vehicle on this object's dynamic body (`None` = none). The physics step reads it, scripts drive it.
     pub vehicle: Option<Vehicle>,
+    /// The terrain this object belongs to (`None` = not terrain). Chunks are drawn through it; the terrain's
+    /// invisible collider object carries it so the physics backend builds a heightfield. Not saved or reflected.
+    pub(crate) terrain: Option<TerrainId>,
     /// Verlet cloth (`None` = none): the `cloth` component, stepped by [`crate::cloth`] and drawn as this object's mesh.
     pub cloth: Option<Cloth>,
     /// Light emitted from the object's position (spot lights shine along -Z).
@@ -231,6 +235,7 @@ impl Object {
             body: None,
             body2d: None,
             vehicle: None,
+            terrain: None,
             cloth: None,
             light: None,
             emitter: None,
@@ -257,6 +262,11 @@ impl Object {
     /// The camera component, if the object is a camera node.
     pub fn camera(&self) -> Option<&CameraNode> {
         self.camera.as_ref()
+    }
+
+    /// The terrain this object belongs to, if any (chunks and the invisible heightfield collider).
+    pub fn terrain(&self) -> Option<TerrainId> {
+        self.terrain
     }
 
     /// The tags of the object, in the order they were added.

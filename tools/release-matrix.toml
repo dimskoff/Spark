@@ -110,3 +110,4 @@ desktop-task-board = { scenario = "board" }
 physics-rigs = {}
 ragdoll-demo = {}
 strategy-navmesh = { scenario = "route" }
+terrain-demo = { golden = "terrain-demo", scenario = "drive" }

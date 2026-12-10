@@ -150,6 +150,13 @@ read the entries below for your old version and the new one, fix the code, then 
   components) move the surface; `water:height(x, z)` reads it, `water.level` / `water.flow` are writable and
   `water:remove()` drops the volume.
 
+### Terrain
+
+- `terrain.create({ size, resolution, height, max_height, layers, splat })`: a CPU height grid drawn as chunked LOD
+  meshes with up to four baked, triplanar material layers (splat or slope/height rules), a matching rapier heightfield
+  collider, and `ground:height(x, z)`, `ground:normal(x, z)` and `ground:set_height(x, z, radius, delta)`, which
+  rebuilds the touched chunk meshes, their baked textures and the collider. New `examples/terrain-demo`.
+
 ### AI tooling
 
 - `spark map path/to/game [--frames N] [--json]` reads the scene as an agent plans against it: every object with its

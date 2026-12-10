@@ -331,6 +331,16 @@ pub const PAGES: &[Page] = &[
         items: &["class:Water", "type:WaterSpec", "type:WaveSpec"],
     },
     Page {
+        id: "terrain",
+        title: "Terrain",
+        summary: "`terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.",
+        sections: &[section(
+            "Terrain",
+            "`terrain.create` builds a height grid with chunked LOD, layered materials and a heightfield collider.",
+        )],
+        items: &["table:terrain", "class:Terrain", "type:TerrainSpec", "type:TerrainLayer", "type:TerrainHeight"],
+    },
+    Page {
         id: "vehicles",
         title: "Vehicles",
         summary: "Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.",

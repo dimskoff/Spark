@@ -407,6 +407,19 @@ impl Assets {
         }
     }
 
+    /// Replaces the pixels of a loaded texture in place (a re-baked terrain chunk). Same id, new content; a
+    /// precomputed mip chain is dropped so the renderer rebuilds it.
+    pub fn update_texture(&mut self, id: TextureId, image: ImageData) {
+        let i = id.0 as usize;
+        if i >= self.textures.len() {
+            return;
+        }
+        self.textures[i] = image;
+        self.texture_mips.remove(&id);
+        self.texture_uids[i] = self.uid();
+        self.texture_edits += 1;
+    }
+
     /// Drops the data of a mesh made by code; objects that still use it draw nothing. The id stays taken. False for meshes
     /// that others may share (from files, primitives).
     pub fn free_mesh(&mut self, id: MeshId) -> bool {

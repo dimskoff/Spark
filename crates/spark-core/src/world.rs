@@ -99,6 +99,8 @@ pub struct World {
     pub decals: crate::decal::Decals,
     /// Destructible objects, their debris and pending `broken` events (see [`crate::destruction`]).
     pub destruction: Destruction,
+    /// Height-grid terrains and their chunks (see [`crate::terrain`]).
+    pub terrains: crate::terrain::Terrains,
     /// The atmosphere sky that follows the sun, if `sky { atmosphere = true }` made one (see [`crate::atmosphere`]).
     pub live_sky: Option<crate::atmosphere::LiveSky>,
     /// Walkable grid and walking objects (see [`crate::nav`]).
@@ -385,6 +387,7 @@ impl World {
         self.camera_rigs.clear();
         self.decals.clear();
         self.destruction.clear();
+        self.terrains.clear();
         self.live_sky = None;
         self.nav.clear();
         self.render = RenderSettings::default();

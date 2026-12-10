@@ -1288,6 +1288,48 @@ hull:add_body({ type = "dynamic", mass = 900, colliders = {
   waves driven by the fixed-step clock, so a replay shows the same surface.
 - Overlapping volumes use the highest surface at each point. A body below a volume's `min.y` is dry.
 
+## Terrain
+
+`terrain.create` builds a height grid centred on the origin, draws it as chunks with distance LOD and gives it a
+matching rapier heightfield collider. Layers are baked on the CPU (albedo and tangent normal maps) and drawn by the
+normal lit PBR and shadow path.
+
+```luau
+local ground = terrain.create({
+    size = vec3(256, 0, 256),
+    resolution = 257,
+    height = function(x, z) return math.sin(x * 0.05) * 4 + math.cos(z * 0.04) * 3 end,
+    max_height = 40,
+    layers = {
+        { texture = Texture.checker("#5b8c3e", "#47702f", 8), tiling = 12 },
+        { texture = Texture.checker("#8a7a63", "#6f6150", 6), tiling = 6 },
+    },
+})
+local y = ground:height(10, -4)
+ground:set_height(10, -4, 6, 2)   -- raise a 6 m radius bump by 2 m
+```
+
+- `size` is the full extent in metres (x, z); the terrain is centred on the origin and spans `±size/2`. `resolution`
+  samples per side (2..513, default 129). `height` is a function `(x, z) -> metres`, a greyscale image path (red
+  channel 0..255 maps to 0..`max_height`) or nil for a flat grid. Heights are clamped to `±max_height` (default 50).
+- `layers` takes 1..4 layer tables, each with a `texture` (a `Texture` or an image path), an optional `normal_map` and
+  `tiling` (metres per repeat, default 8, must be positive). Layer 1 is the base.
+- Without `splat` the layers are chosen by slope (layer 2 on steep faces) and height (layer 3 on high ground, layer 4
+  in a lake bed below sea level). The chosen layer covers the base there instead of tinting it, so a four-layer terrain
+  reads as grass, rock, pale tops and a dark basin. A `splat` image (RGBA, an image path or a `Texture`) sets the four
+  layer weights directly.
+- Every layer is sampled triplanar on steep faces, so the texture keeps its scale instead of stretching. The renderer
+  receives one baked albedo and one tangent normal map per chunk, so terrain is lit, shadowed and picked like any
+  other mesh.
+- The terrain is drawn as chunks of 32 cells with three LOD levels (96 m and 224 m switch distance) and skirts, each
+  frustum culled on its own. The physics collider is a rapier `HeightField` built from the same heights, so bodies rest
+  on the drawn surface.
+- `ground:height(x, z)` and `ground:normal(x, z)` sample the surface in world metres; outside the extent they use the
+  nearest edge sample. `ground:set_height(x, z, radius, delta)` raises (or lowers) the surface with a smooth falloff and
+  rebuilds the touched chunk meshes, their baked textures and the collider in the same frame.
+- `size`, `resolution` and `max_height` are read-only. The terrain, its chunks and its collider are transient runtime
+  objects: create them in `start` rather than saving them in a scene.
+
 ## Vehicles
 
 A raycast-wheel car is a component on an object with a dynamic body: describe the wheels, say which ones steer,

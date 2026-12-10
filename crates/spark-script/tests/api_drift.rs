@@ -79,6 +79,9 @@ fn instance(class: &str) -> Option<&'static str> {
             "(function() local o = spawn(Mesh.cube()) o:add_body({ type = \"kinematic\", shape = \"capsule\", radius = 0.35, height = 1.8 }) return physics.character(o) end)()"
         }
         "Water" => "physics.water({ min = vec3(-4, -2, -4), max = vec3(4, 2, 4), level = 0 })",
+        "Terrain" => {
+            "(function() return terrain.create({ size = vec3(8, 0, 8), resolution = 9, max_height = 5, layers = { { texture = Texture.solid(\"green\") } } }) end)()"
+        }
         _ => return None,
     })
 }

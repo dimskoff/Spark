@@ -48,6 +48,7 @@ mod runtime;
 mod save;
 mod scene_api;
 mod shader;
+mod terrain;
 pub mod testing;
 mod tilemap;
 mod timeline;

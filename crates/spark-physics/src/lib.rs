@@ -232,6 +232,8 @@ fn compound_frame(scene: &Scene, id: ObjectId, local: Option<Transform>) -> (Qua
 struct ColliderKey {
     shape: Shape,
     mesh: Option<MeshId>,
+    /// Terrain id and sculpt version: a changed height grid rebuilds the heightfield.
+    terrain: Option<(u32, u64)>,
     scale: Vec3,
     /// Scene linear transform relative to the body's rigid rotation, for compound shapes only.
     basis: Option<Mat3>,
@@ -257,6 +259,7 @@ impl PartialEq for ColliderKey {
         basis_same
             && self.shape == o.shape
             && self.mesh == o.mesh
+            && self.terrain == o.terrain
             && self.mass == o.mass
             && self.friction == o.friction
             && self.bounciness == o.bounciness
@@ -572,9 +575,11 @@ impl RapierBackend {
                 }
                 _ => scale,
             };
+            let terrain = o.terrain().and_then(|id| world.terrains.version(id).map(|version| (id.0, version)));
             let key = ColliderKey {
                 shape: if basis.is_some() { Shape::Auto } else { body.shape },
                 mesh: if basis.is_none() && body.shape == Shape::Auto { o.mesh } else { None },
+                terrain,
                 scale,
                 basis,
                 mass: body.mass,
@@ -1181,6 +1186,17 @@ fn rapier_joint(j: &Joint) -> GenericJoint {
 fn collider_geometry(world: &World, o: &Object, body: &Body, scale: Vec3, basis: Option<Mat3>) -> ColliderBuilder {
     let s = scale.abs();
     let radial = s.x.max(s.z);
+    if basis.is_none()
+        && let Some(terrain) = o.terrain().and_then(|id| world.terrains.get(id))
+    {
+        // Parry stores heights as `[row = z][column = x]`; Spark's grid is row-major z then x. The
+        // heightfield is centred on its object and spans the full size; heights are already metres.
+        let resolution = terrain.resolution();
+        let heights =
+            rapier3d::parry::utils::Array2::from_fn(resolution, resolution, |row, column| terrain.heights()[row * resolution + column]);
+        let extent = Vec3::new(terrain.size().x * s.x, s.y, terrain.size().y * s.z);
+        return ColliderBuilder::heightfield(heights, rv(extent));
+    }
     if let Some(basis) = basis {
         compound::collider(basis, &body.colliders)
     } else {
@@ -1273,6 +1289,59 @@ fn auto_collider(world: &World, o: &Object, kind: BodyKind, scale: Vec3) -> Coll
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_lands_on_the_terrain_heightfield() {
+        let mut world = World::new();
+        let texture = world.assets.add_texture(spark_core::ImageData::solid(spark_core::Color::WHITE));
+        // 32 m square, 1 m cells centred on the origin. Grid x 16..24, z 4..8 is world x 0..8,
+        // z -12..-8, so the drop below is on the 5 m plateau. If parry swapped the axes (x/z or
+        // rows/columns), the same world point would read a 0 m cell instead.
+        let mut spec = spark_core::TerrainSpec::flat(spark_core::Vec2::new(32.0, 32.0), 33, 10.0, texture);
+        for z in 4..=8 {
+            for x in 16..=24 {
+                spec.heights[z * 33 + x] = 5.0;
+            }
+        }
+        let terrain = world.create_terrain(spec).unwrap();
+        assert!(world.terrains.get(terrain).is_some());
+
+        let ball = world.spawn_empty();
+        world.scene[ball].transform.position = Vec3::new(4.0, 12.0, -10.0);
+        world.scene[ball].body = Some(Body { shape: Shape::Sphere { radius: 0.5 }, ..Body::dynamic() });
+        world.physics_mut().set_backend(Box::new(RapierBackend::new()));
+        for _ in 0..300 {
+            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
+        }
+        let y = world.scene[ball].transform.position.y;
+        assert!((y - 5.5).abs() < 0.35, "the ball rests on the 5 m plateau (y = {y})");
+    }
+
+    #[test]
+    fn sculpting_the_terrain_rebuilds_the_heightfield() {
+        let mut world = World::new();
+        let texture = world.assets.add_texture(spark_core::ImageData::solid(spark_core::Color::WHITE));
+        let terrain = world.create_terrain(spark_core::TerrainSpec::flat(spark_core::Vec2::new(32.0, 32.0), 33, 10.0, texture)).unwrap();
+
+        let ball = world.spawn_empty();
+        world.scene[ball].transform.position = Vec3::new(0.0, 10.0, 0.0);
+        world.scene[ball].body = Some(Body { shape: Shape::Sphere { radius: 0.5 }, ..Body::dynamic() });
+        world.physics_mut().set_backend(Box::new(RapierBackend::new()));
+        for _ in 0..120 {
+            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
+        }
+        let flat = world.scene[ball].transform.position.y;
+        assert!((flat - 0.5).abs() < 0.35, "the ball rests on the flat heightfield (y = {flat})");
+
+        // Raise a 6 m plateau under the ball: the collider must follow the new grid, not the old one.
+        world.set_terrain_height(terrain, 0.0, 0.0, 8.0, 6.0).unwrap();
+        world.scene[ball].transform.position = Vec3::new(0.0, 10.0, 0.0);
+        for _ in 0..180 {
+            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
+        }
+        let raised = world.scene[ball].transform.position.y;
+        assert!((raised - 6.5).abs() < 0.4, "the ball rests on the sculpted plateau (y = {raised})");
+    }
 
     #[test]
     fn repeated_dynamic_teleports_warn_once() {

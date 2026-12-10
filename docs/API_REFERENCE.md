@@ -218,6 +218,16 @@ spark-api`. `spark api show <name>` prints one item.
 - `WaterSpec` (type)
 - `WaveSpec` (type)
 
+## Terrain
+
+[Terrain](api/terrain.md) - `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
+
+- `terrain` (table) - CPU height grid drawn as chunked LOD meshes with baked material layers and a rapier heightfield collider.
+- `Terrain` (class) - A terrain returned by `terrain.create`. Positions are world XZ metres.
+- `TerrainSpec` (type) - Options of `terrain.create`. Omitted keys use the defaults below.
+- `TerrainLayer` (type) - One material layer of a terrain.
+- `TerrainHeight` (type) - A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image path, or nil for flat.
+
 ## Vehicles
 
 [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.
