@@ -264,6 +264,11 @@ pub struct Workspace {
     assistant: crate::ai::panel::AssistantPanel,
     /// Credentials of the assistant, looked up when the panel is first shown.
     ai_auth: Option<Result<crate::ai::claude::Auth, String>>,
+    /// The provider and endpoint the assistant's conversation runs on.
+    ai_agent_for: Option<(usize, crate::ai::openai::Endpoint)>,
+    /// A question for the assistant from the screenshot mode, sent on the next frame.
+    pub(crate) shot_ask: Option<String>,
+    shot_asked: bool,
 }
 
 /// The layout of scene editors (Godot / Roblox Studio style): the scene tree with the project files below it on the
@@ -346,13 +351,27 @@ impl Workspace {
             failed_nodes: std::collections::HashSet::new(),
             scene_focus: false,
             live_behind: false,
-            drafts: Drafts::new(),
+            // Screenshot runs keep their drafts apart: a review must not offer to restore the last run's edits.
+            drafts: if std::env::var_os("SPARK_EDITOR_SCREENSHOT").is_some() {
+                Drafts::at(Some(std::env::temp_dir().join(format!("spark-editor-shot-drafts-{}", std::process::id()))))
+            } else {
+                Drafts::new()
+            },
             drafted: 0,
             palette: Palette::default(),
             assistant: Default::default(),
             ai_auth: None,
+            ai_agent_for: None,
+            shot_ask: None,
+            shot_asked: false,
             project,
         };
+        if let Some(endpoint) = &settings.ai_endpoint {
+            ws.assistant.endpoint = endpoint.clone();
+            if endpoint.key().is_some() && ws.assistant.provider == 0 && std::env::var("ANTHROPIC_API_KEY").is_err() {
+                ws.assistant.provider = 1;
+            }
+        }
         // Files of the last session, else the entry script.
         let root = ws.project.root.clone();
         let recent = settings.recent(&root).cloned().unwrap_or_default();
@@ -384,6 +403,11 @@ impl Workspace {
             "insert" => self.palette.open(palette::Mode::Insert),
             "game" => self.show_tab(Tab::Viewport),
             "assistant" => self.show_tab(Tab::Assistant),
+            "assistant_demo" => {
+                self.show_tab(Tab::Assistant);
+                self.assistant.demo();
+            }
+            "undo" => self.undo_assistant_turn(),
             "script" => {
                 let tab = self.active_doc.clone().map(Tab::Doc).unwrap_or(Tab::Start);
                 self.show_tab(tab);
@@ -399,6 +423,11 @@ impl Workspace {
             }
             other => log::warn!("unknown screenshot step '{other}'"),
         }
+    }
+
+    /// The screenshot mode waits while a question is pending or being answered.
+    pub(crate) fn shot_waiting(&self) -> bool {
+        self.shot_ask.is_some() || (self.shot_asked && (self.assistant.is_busy() || self.assistant.has_pending()))
     }
 
     pub fn title(&self) -> &str {
@@ -533,6 +562,10 @@ impl Workspace {
         toasts: &mut Toasts,
     ) -> Option<AppAction> {
         let ctx = ui.ctx().clone();
+        // The assistant's endpoint lives in the editor settings (URL, model, key variable; never the key).
+        if self.assistant.provider == 1 && settings.ai_endpoint.as_ref() != Some(&self.assistant.endpoint) {
+            settings.ai_endpoint = Some(self.assistant.endpoint.clone());
+        }
         self.viewport.set_gpu(gpu);
         self.scene_view.set_gpu(gpu);
         self.assets.set_gpu(gpu);
@@ -551,6 +584,11 @@ impl Workspace {
         }
         self.poll(toasts);
         self.poll_assistant(&ctx);
+        if let Some(text) = self.shot_ask.take() {
+            self.show_tab(Tab::Assistant);
+            self.assistant_send(text, settings);
+            self.shot_asked = true;
+        }
 
         let mut actions = Vec::new();
         self.shortcuts(ui, &mut actions);
@@ -1025,7 +1063,7 @@ impl Workspace {
         style.overlay.selection_color = theme::ACCENT.gamma_multiply(0.35);
 
         // The `ant` CLI is asked for credentials only once the assistant is actually shown.
-        let ai_ready = if tab_visible(&self.dock, &Tab::Assistant) { self.assistant_credentials().map_err(str::to_string) } else { Ok(()) };
+        let ai_ready = if tab_visible(&self.dock, &Tab::Assistant) { self.assistant_ready() } else { Ok(()) };
         let mut viewer = Viewer {
             root: &self.project.root,
             docs: &mut self.docs,
@@ -3038,11 +3076,15 @@ mod tests {
 
         let before = ws.scene.as_ref().unwrap().node_count();
         let spawn = serde_json::json!({ "commands": [
-            { "op": "spawn", "node": { "id": "lamp", "name": "Lamp", "components": { "transform": { "position": [0, 3, 0] } } } }
+            { "op": "spawn", "node": { "id": "lamp", "name": "Red cube", "components": { "transform": { "position": [0, 0.5, 0] }, "mesh": "cube", "material": { "color": [1, 0, 0, 1] } } } }
         ]});
         let out = ws.editor_tool("scene_apply", &spawn);
         assert!(!out.is_error, "{}", out.text);
         assert_eq!(ws.scene.as_ref().unwrap().node_count(), before + 1);
+        let as_text =
+            serde_json::json!({ "commands": "[{\"op\":\"set\",\"node\":\"lamp\",\"path\":\"transform.position\",\"value\":[0,1,0]}]" });
+        assert!(!ws.editor_tool("scene_apply", &as_text).is_error, "commands sent as a JSON string are accepted");
+        ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
         let bad = ws.editor_tool("scene_apply", &serde_json::json!({ "commands": [{ "op": "fly" }] }));
         assert!(bad.is_error, "a bad command is reported to the model");
         assert!(!ws.editor_tool("select", &serde_json::json!({ "ids": ["lamp"] })).is_error);

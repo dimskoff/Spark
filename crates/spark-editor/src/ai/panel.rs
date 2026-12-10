@@ -40,6 +40,8 @@ pub enum PanelAction {
     Send(String),
     /// Write the approved file.
     Write(PendingWrite),
+    /// Undo every scene edit of the last answer.
+    UndoTurn,
 }
 
 pub struct AssistantPanel {
@@ -49,13 +51,37 @@ pub struct AssistantPanel {
     busy: bool,
     pub model: usize,
     pub effort: usize,
+    /// 0 = Claude, 1 = an OpenAI-compatible endpoint.
+    pub provider: usize,
+    /// The OpenAI-compatible endpoint (saved in the editor settings; the key stays in its variable).
+    pub endpoint: super::openai::Endpoint,
+    show_endpoint: bool,
     pending: Option<PendingWrite>,
     focus_input: bool,
+    /// Scene edits of the last answer (undo steps), for "undo the assistant's changes".
+    pub scene_steps: usize,
 }
 
 impl Default for AssistantPanel {
     fn default() -> Self {
-        Self { agent: None, items: Vec::new(), input: String::new(), busy: false, model: 0, effort: 1, pending: None, focus_input: true }
+        // With a key for an OpenAI-compatible endpoint and no Claude key in the environment, that endpoint is the default.
+        let claude_env = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|v| std::env::var(v).is_ok_and(|k| !k.trim().is_empty()));
+        let endpoint = super::openai::Endpoint::default();
+        let provider = if endpoint.key().is_some() && !claude_env { 1 } else { 0 };
+        Self {
+            agent: None,
+            items: Vec::new(),
+            input: String::new(),
+            busy: false,
+            model: 0,
+            effort: 1,
+            provider,
+            endpoint,
+            show_endpoint: false,
+            pending: None,
+            focus_input: true,
+            scene_steps: 0,
+        }
     }
 }
 
@@ -98,6 +124,64 @@ impl AssistantPanel {
         self.busy
     }
 
+    /// Takes the file change that waits for the user (the review mode approves it by itself).
+    pub fn take_pending(&mut self) -> Option<PendingWrite> {
+        self.pending.take()
+    }
+
+    /// Sample chat content (the screenshot mode's `assistant_demo`): checks the layout without a model.
+    pub fn demo(&mut self) {
+        let long = "A long answer that has to wrap inside the panel: the scene now has a red cube resting on the floor at y = 0.5; \
+                    press Ctrl+Z or the button below to take it back. `levels/arena.scene` is not saved yet."
+            .to_string();
+        self.items = vec![
+            Item::User("добавь красный куб над полом, и сделай так, чтобы он вращался".into()),
+            Item::Tool {
+                id: "1".into(),
+                name: "editor_state".into(),
+                summary: String::new(),
+                state: ToolState::Ok,
+                detail: "{\"scene\":{}}".into(),
+                image: None,
+            },
+            Item::Tool {
+                id: "2".into(),
+                name: "scene_apply".into(),
+                summary: tf("ai.commands", &[("count", &3)]),
+                state: ToolState::Failed,
+                detail: "bad command".into(),
+                image: None,
+            },
+            Item::Tool {
+                id: "3".into(),
+                name: "spark_api_search".into(),
+                summary: "rotate object every frame update callback".into(),
+                state: ToolState::Running,
+                detail: String::new(),
+                image: None,
+            },
+            Item::Text(long),
+            Item::Error("HTTP 503: No available workers".into()),
+        ];
+        self.scene_steps = 2;
+    }
+
+    /// A file change waits for the user.
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// `SPARK_EDITOR_AI_LOG=file`: the conversation as text (what the assistant said and did), for reviewing how it
+    /// works with the engine. Credentials are never part of it.
+    fn log(line: &str) {
+        if let Some(path) = std::env::var_os("SPARK_EDITOR_AI_LOG") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+
     pub fn model(&self) -> &'static str {
         MODELS[self.model.min(MODELS.len() - 1)]
     }
@@ -108,6 +192,7 @@ impl AssistantPanel {
 
     /// The workspace started a turn.
     pub fn started(&mut self, text: String) {
+        Self::log(&format!("USER: {text}"));
         self.items.push(Item::User(text));
         self.busy = true;
     }
@@ -126,6 +211,17 @@ impl AssistantPanel {
 
     /// Takes an event of the agent that is about the chat (editor tools are answered by the workspace).
     pub fn event(&mut self, ctx: &egui::Context, event: Event) {
+        match &event {
+            Event::Text(t) => Self::log(&format!("ASSISTANT: {t}")),
+            Event::ToolStarted { name, input, .. } => Self::log(&format!("TOOL {name} {input}")),
+            Event::ToolFinished { output, .. } => {
+                let text: String = output.text.chars().take(1500).collect();
+                Self::log(&format!("  -> {}{text}", if output.is_error { "ERROR " } else { "" }));
+            }
+            Event::Error(e) => Self::log(&format!("ERROR: {e}")),
+            Event::Idle => Self::log("--- idle"),
+            Event::Editor { .. } => {}
+        }
         match event {
             Event::Text(text) => self.items.push(Item::Text(text)),
             Event::ToolStarted { id, name, input } => {
@@ -153,42 +249,77 @@ impl AssistantPanel {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, has_credentials: Result<(), &str>) -> Option<PanelAction> {
+        // Top to bottom, left-aligned, never wider than the panel (long tool output wraps instead of widening it).
+        let width = ui.available_width();
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_max_width(width);
+            self.panel_ui(ui, has_credentials)
+        })
+        .inner
+    }
+
+    fn panel_ui(&mut self, ui: &mut egui::Ui, has_credentials: Result<(), &str>) -> Option<PanelAction> {
         let mut action = None;
-        // Header: model, effort, new chat.
+        // Header, two rows so it fits a narrow panel: provider and "new conversation", then model and effort.
+        let full = ui.available_width();
         ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled_ui(!self.busy, |ui| {
-                    if theme::icon_button(ui, icon::BROOM_NEW, false, t("ai.new_chat")).clicked() {
-                        self.items.clear();
-                        self.agent = None; // a new conversation: a new thread and history
+            let names = ["Claude", t("ai.openai")];
+            egui::ComboBox::from_id_salt("ai-provider").width((full - 70.0).max(80.0)).selected_text(names[self.provider.min(1)]).show_ui(
+                ui,
+                |ui| {
+                    for (i, n) in names.iter().enumerate() {
+                        ui.selectable_value(&mut self.provider, i, *n);
                     }
-                });
-                egui::ComboBox::from_id_salt("ai-effort").width(72.0).selected_text(self.effort()).show_ui(ui, |ui| {
-                    for (i, e) in EFFORTS.iter().enumerate() {
-                        ui.selectable_value(&mut self.effort, i, *e);
-                    }
-                });
-                egui::ComboBox::from_id_salt("ai-model").width(130.0).selected_text(self.model()).show_ui(ui, |ui| {
+                },
+            );
+            ui.add_enabled_ui(!self.busy, |ui| {
+                if self.provider == 1 && theme::icon_button(ui, icon::SETTINGS, self.show_endpoint, t("ai.endpoint")).clicked() {
+                    self.show_endpoint = !self.show_endpoint;
+                }
+                if theme::icon_button(ui, icon::BROOM_NEW, false, t("ai.new_chat")).clicked() {
+                    self.items.clear();
+                    self.scene_steps = 0;
+                    self.agent = None; // a new conversation: a new thread and history
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            if self.provider == 0 {
+                egui::ComboBox::from_id_salt("ai-model").width((full - 96.0).max(80.0)).selected_text(self.model()).show_ui(ui, |ui| {
                     for (i, m) in MODELS.iter().enumerate() {
                         ui.selectable_value(&mut self.model, i, *m);
                     }
                 });
-            });
+                egui::ComboBox::from_id_salt("ai-effort").width(70.0).selected_text(self.effort()).show_ui(ui, |ui| {
+                    for (i, e) in EFFORTS.iter().enumerate() {
+                        ui.selectable_value(&mut self.effort, i, *e);
+                    }
+                });
+            } else {
+                ui.add(egui::Label::new(RichText::new(&self.endpoint.model).size(12.0).color(theme::TEXT_DIM)).truncate());
+            }
         });
+        if self.provider == 1 && (self.show_endpoint || self.endpoint.key().is_none()) {
+            self.endpoint_ui(ui);
+        }
         ui.add_space(4.0);
 
         let input_height = 92.0;
         let list_height = (ui.available_height() - input_height).max(60.0);
+        let list_width = ui.available_width();
         egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            ui.set_width(list_width - 10.0);
             ui.spacing_mut().item_spacing.y = 6.0;
             if let Err(why) = has_credentials {
                 theme::empty_state(ui, icon::KEY, t("ai.setup_title"), why);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(6.0);
-                    theme::key_chip(ui, "ant auth login");
-                    ui.label(RichText::new(t("ai.setup_or")).small().color(theme::TEXT_DIM));
-                    theme::key_chip(ui, "ANTHROPIC_API_KEY");
-                });
+                if self.provider == 0 {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(6.0);
+                        theme::key_chip(ui, "ant auth login");
+                        ui.label(RichText::new(t("ai.setup_or")).small().color(theme::TEXT_DIM));
+                        theme::key_chip(ui, "ANTHROPIC_API_KEY");
+                    });
+                }
                 return;
             }
             if self.items.is_empty() {
@@ -213,6 +344,12 @@ impl AssistantPanel {
             }
             if let Some(p) = &self.pending {
                 approval_ui(ui, p);
+            }
+            if !self.busy && self.scene_steps > 0 {
+                let label = format!("{}  {}", icon::UNDO, tf("ai.undo_turn", &[("count", &self.scene_steps)]));
+                if ui.button(label).clicked() {
+                    action = Some(PanelAction::UndoTurn);
+                }
             }
         });
 
@@ -278,6 +415,48 @@ impl AssistantPanel {
     }
 }
 
+impl AssistantPanel {
+    /// Base URL, model and key variable of the OpenAI-compatible provider, with the presets.
+    fn endpoint_ui(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new()
+            .fill(theme::SURFACE)
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    theme::caption(ui, t("ai.presets"));
+                    for (i, preset) in super::openai::PRESETS.iter().enumerate() {
+                        if ui.small_button(preset.name).clicked() {
+                            let key_var = self.endpoint.key_var.clone();
+                            self.endpoint = super::openai::Endpoint { key_var, ..super::openai::Endpoint::preset(i) };
+                        }
+                    }
+                });
+                egui::Grid::new("ai-endpoint").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                    for (label, value) in [
+                        ("Base URL", &mut self.endpoint.base_url),
+                        (t("ai.model"), &mut self.endpoint.model),
+                        (t("ai.key_var"), &mut self.endpoint.key_var),
+                    ] {
+                        ui.label(RichText::new(label).color(theme::TEXT_DIM));
+                        ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
+                        ui.end_row();
+                    }
+                });
+                let var = self.endpoint.key_var.trim().to_string();
+                // Only whether the key is there: its value is never shown.
+                let (glyph, color, text) = if self.endpoint.key().is_some() {
+                    (icon::CHECK_MARK, theme::OK, tf("ai.key_found", &[("var", &var)]))
+                } else {
+                    (icon::WARN, theme::WARN, tf("ai.key_missing", &[("var", &var)]))
+                };
+                ui.label(RichText::new(format!("{glyph}  {text}")).size(12.0).color(color));
+            });
+    }
+}
+
 fn texture(ctx: &egui::Context, id: &str, png: &[u8]) -> Option<egui::TextureHandle> {
     let img = image::load_from_memory(png).ok()?.to_rgba8();
     let color = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
@@ -286,7 +465,7 @@ fn texture(ctx: &egui::Context, id: &str, png: &[u8]) -> Option<egui::TextureHan
 
 fn bubble(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+        ui.set_max_width(ui.available_width());
         add(ui);
     });
 }
@@ -308,41 +487,65 @@ fn item_ui(ui: &mut egui::Ui, item: &Item) {
                 ToolState::Ok => (icon::CHECK_MARK, theme::OK),
                 ToolState::Failed => (icon::ERROR, theme::ERROR),
             };
-            egui::Frame::new()
-                .stroke(Stroke::new(1.0, theme::BORDER))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let header =
-                        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), ui.id().with(("ai-tool", id)), false);
-                    header
-                        .show_header(ui, |ui| {
-                            ui.label(RichText::new(tool_icon(name)).color(theme::TEXT_DIM));
-                            ui.label(RichText::new(name).monospace().size(12.0).color(theme::TEXT));
-                            if !summary.is_empty() {
-                                ui.add(egui::Label::new(RichText::new(summary).size(12.0).color(theme::TEXT_DIM)).truncate());
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if *state == ToolState::Running {
-                                    ui.spinner();
-                                } else {
-                                    ui.label(RichText::new(mark).color(color));
-                                }
-                            });
-                        })
-                        .body(|ui| {
-                            egui::ScrollArea::vertical().max_height(220.0).id_salt(("ai-detail", id)).show(ui, |ui| {
-                                ui.add(egui::Label::new(RichText::new(detail).monospace().size(11.5).color(theme::TEXT_DIM)).wrap());
-                            });
-                        });
-                    if let Some(tex) = image {
-                        let w = ui.available_width();
-                        let size = tex.size_vec2();
-                        let h = w * size.y / size.x.max(1.0);
-                        ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(w, h)).corner_radius(6));
-                    }
+            let open_id = ui.id().with(("ai-tool-open", id));
+            let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+            let width = ui.available_width();
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click());
+            let painter = ui.painter_at(rect);
+            let fill = if response.hovered() { theme::RAISED } else { theme::SURFACE };
+            painter.rect(rect, 6.0, fill, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+            let y = rect.center().y;
+            let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+            painter.text(
+                egui::pos2(rect.left() + 8.0, y),
+                egui::Align2::LEFT_CENTER,
+                caret,
+                egui::FontId::proportional(10.0),
+                theme::TEXT_FAINT,
+            );
+            painter.text(
+                egui::pos2(rect.left() + 22.0, y),
+                egui::Align2::LEFT_CENTER,
+                tool_icon(name),
+                egui::FontId::proportional(13.0),
+                theme::TEXT_DIM,
+            );
+            let line = if summary.is_empty() { name.clone() } else { format!("{name}  {summary}") };
+            let clip = egui::Rect::from_min_max(egui::pos2(rect.left() + 40.0, rect.top()), egui::pos2(rect.right() - 24.0, rect.bottom()));
+            painter.with_clip_rect(clip).text(
+                egui::pos2(clip.left(), y),
+                egui::Align2::LEFT_CENTER,
+                line,
+                egui::FontId::monospace(11.5),
+                theme::TEXT,
+            );
+            if *state == ToolState::Running {
+                egui::Spinner::new()
+                    .size(12.0)
+                    .paint_at(ui, egui::Rect::from_center_size(egui::pos2(rect.right() - 12.0, y), egui::vec2(12.0, 12.0)));
+            } else {
+                painter.text(
+                    egui::pos2(rect.right() - 12.0, y),
+                    egui::Align2::CENTER_CENTER,
+                    mark,
+                    egui::FontId::proportional(13.0),
+                    color,
+                );
+            }
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(open_id, !open));
+            }
+            if open && !detail.is_empty() {
+                egui::ScrollArea::vertical().max_height(220.0).id_salt(("ai-detail", id)).show(ui, |ui| {
+                    ui.set_width(width - 8.0);
+                    ui.add(egui::Label::new(RichText::new(detail).monospace().size(11.5).color(theme::TEXT_DIM)).wrap());
                 });
+            }
+            if let Some(tex) = image {
+                let size = tex.size_vec2();
+                let h = width * size.y / size.x.max(1.0);
+                ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(width, h)).corner_radius(6));
+            }
         }
     }
 }

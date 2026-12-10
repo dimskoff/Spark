@@ -157,9 +157,23 @@ impl EditorApp {
         if shot.frame == 3
             && let Screen::Workspace(ws) = &mut self.screen
         {
-            for step in shot.state.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            // `ask:` takes the rest of the state (it may contain commas).
+            let (steps, ask) = match shot.state.split_once("ask:") {
+                Some((before, text)) => (before, Some(text.trim().to_string())),
+                None => (shot.state.as_str(), None),
+            };
+            for step in steps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 ws.prepare_shot(step);
             }
+            if let Some(text) = ask {
+                ws.shot_ask = Some(text);
+            }
+        }
+        // A question to the assistant: wait (up to 10 minutes) until it has answered.
+        let waiting = matches!(&self.screen, Screen::Workspace(ws) if ws.shot_waiting()) && shot.frame < 60 * 600;
+        if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
         }
         let image = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
@@ -174,6 +188,18 @@ impl EditorApp {
                 Some(Ok(())) => log::info!("screenshot: {}", shot.path.display()),
                 Some(Err(e)) => log::error!("screenshot: {e}"),
                 None => log::error!("screenshot: bad image size"),
+            }
+            // `SPARK_EDITOR_SHOT_UNDO=1`: press Ctrl+Z once and take a second picture (`<name>-undo.png`).
+            if std::env::var_os("SPARK_EDITOR_SHOT_UNDO").is_some()
+                && !shot.path.to_string_lossy().contains("-undo")
+                && let Screen::Workspace(ws) = &mut self.screen
+            {
+                ws.prepare_shot("undo");
+                let stem = shot.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                shot.path = shot.path.with_file_name(format!("{stem}-undo.png"));
+                shot.requested = false;
+                shot.frame = 10;
+                return;
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if shot.frame >= 40 && !shot.requested {

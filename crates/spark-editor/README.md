@@ -21,7 +21,10 @@ a cube, sphere, cylinder, floor, light, camera or empty in one click.
   commands as `spark mcp scene_apply` (each answer is one Ctrl+Z step, live in a running game), proposes code changes
   that are written only after you press **Apply**, and checks the game with the engine's own MCP tools (`spark mcp`:
   check, test, screenshot, lint, diagnose, API search, guides). Sign in once with `ant auth login`, or set
-  `ANTHROPIC_API_KEY`; the editor stores no key.
+  `ANTHROPIC_API_KEY`; the editor stores no key. The **OpenAI-compatible** provider runs the same assistant on
+  DeepSeek, TokenRouter or any other `/chat/completions` endpoint: base URL and model in the panel (presets included),
+  the key in an environment variable (`SPARK_AI_API_KEY` by default). A busy free model is retried before the chat
+  reports it. **Undo the assistant's scene edits** takes back a whole answer.
 
 Open any `.scene` / `.prefab` from the Project panel (a project opens `scenes/main.scene` by itself; new games made
 in the editor start from `spark new --template scene`).

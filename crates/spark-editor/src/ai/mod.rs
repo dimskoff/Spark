@@ -11,6 +11,7 @@
 
 pub mod claude;
 pub mod mcp;
+pub mod openai;
 pub mod panel;
 
 use std::path::PathBuf;
@@ -47,9 +48,15 @@ pub fn editor_tools() -> Vec<Value> {
         ),
         tool(
             "scene_apply",
-            "Edit the open scene in the editor. Same commands as the engine's scene_apply: {\"op\":\"set\",\"node\":ID,\
-             \"path\":\"transform.position\",\"value\":[0,1,0]}, spawn, delete, reparent, add_component, remove_component, batch. \
-             All commands are one undo step for the user (Ctrl+Z) and reach a running game live. The user saves the file.",
+            "Edit the open scene in the editor; put every change of one request into ONE call (the user undoes it as one step). \
+             Commands (all-or-nothing): \
+             {\"op\":\"spawn\",\"node\":{\"name\":\"Red cube\",\"components\":{\"transform\":{\"position\":[0,0.5,0]},\
+             \"mesh\":\"cube\",\"material\":{\"color\":[1,0,0,1]}}}} (mesh: cube, sphere, cylinder, plane, quad; colors are \
+             [r,g,b,a] in 0..1; a 1 m cube resting on a floor at y=0 has position y=0.5); \
+             {\"op\":\"set\",\"node\":ID,\"path\":\"transform.position\",\"value\":[0,1,0]}; \
+             {\"op\":\"delete\",\"node\":ID}; {\"op\":\"add_component\",\"node\":ID,\"component\":\"light\"}; remove_component; \
+             reparent. Read field names from scene_read; errors name the field that is wrong. Edits reach a running game live; the \
+             user saves the file.",
             json!({ "commands": { "type": "array", "items": { "type": "object" }, "minItems": 1 } }),
             &["commands"],
         ),
@@ -96,7 +103,7 @@ pub fn system_prompt(root: &std::path::Path, lang: crate::i18n::Lang) -> String 
          The user's game is the folder {root}. Engine tools take this folder as their `path`.\n\
          - Look before you act: editor_state and scene_read for the scene, read_file for code. Use spark_api_search / \
          spark_api_show / spark_guide instead of guessing engine API names.\n\
-         - Change the open scene only with scene_apply (undoable, visible at once). Change code with write_file (the user \
+         - Change the open scene only with scene_apply, all changes of a request in one call (one undo step, visible at once). Change code with write_file (the user \
          approves it). After changing code, run spark_check; run spark_test when the game has tests; use spark_screenshot to \
          look at the result when it matters.\n\
          - Keep replies short and concrete: what you changed and what the user should look at. Reply in {language} unless the \

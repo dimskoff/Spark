@@ -27,6 +27,9 @@ pub struct Settings {
     /// Where "New project" puts games by default.
     pub projects_dir: Option<PathBuf>,
     pub recent: Vec<RecentProject>,
+    /// The assistant's OpenAI-compatible endpoint (URL, model, name of the key variable; never the key). `None` = the
+    /// default (TokenRouter, or `SPARK_AI_BASE_URL` / `SPARK_AI_MODEL`).
+    pub ai_endpoint: Option<crate::ai::openai::Endpoint>,
 }
 
 impl Default for Settings {
@@ -41,6 +44,7 @@ impl Default for Settings {
             show_hidden_files: false,
             projects_dir: None,
             recent: Vec::new(),
+            ai_endpoint: None,
         }
     }
 }

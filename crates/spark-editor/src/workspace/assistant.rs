@@ -41,6 +41,7 @@ impl Workspace {
     pub(super) fn assistant_action(&mut self, action: PanelAction, settings: &Settings) {
         match action {
             PanelAction::Send(text) => self.assistant_send(text, settings),
+            PanelAction::UndoTurn => self.undo_assistant_turn(),
             PanelAction::Write(write) => {
                 let out = self.write_project_file(&write.path, &write.content);
                 let _ = write.reply.send(out);
@@ -48,13 +49,37 @@ impl Workspace {
         }
     }
 
-    fn assistant_send(&mut self, text: String, settings: &Settings) {
-        let auth = match self.ai_auth.clone() {
-            Some(Ok(auth)) => auth,
-            Some(Err(e)) => return self.assistant.error(e),
-            None => return,
+    /// Takes back every scene edit of the assistant's last answer.
+    pub(crate) fn undo_assistant_turn(&mut self) {
+        let steps = std::mem::take(&mut self.assistant.scene_steps);
+        if let Some(doc) = &mut self.scene {
+            for _ in 0..steps {
+                if doc.undo().is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Whether the chosen provider has credentials (the reason when not).
+    pub(super) fn assistant_ready(&mut self) -> Result<(), String> {
+        if self.assistant.provider == 1 {
+            let e = &self.assistant.endpoint;
+            return e.key().map(|_| ()).ok_or_else(|| crate::i18n::tf("ai.key_missing", &[("var", &e.key_var.trim())]));
+        }
+        self.assistant_credentials().map_err(str::to_string)
+    }
+
+    pub(super) fn assistant_send(&mut self, text: String, settings: &Settings) {
+        if let Err(e) = self.assistant_ready() {
+            return self.assistant.error(e);
+        }
+        let openai = self.assistant.provider == 1;
+        let (model, effort) = if openai {
+            (self.assistant.endpoint.model.trim().to_string(), String::new())
+        } else {
+            (self.assistant.model().to_string(), self.assistant.effort().to_string())
         };
-        let (model, effort) = (self.assistant.model().to_string(), self.assistant.effort().to_string());
         let setup = Setup {
             model,
             effort,
@@ -62,9 +87,31 @@ impl Workspace {
             spark: crate::process::find_spark(settings.spark_path.as_deref()),
             root: self.project.root.clone(),
         };
-        let agent = self.assistant.agent.get_or_insert_with(|| Agent::start(Box::new(claude::Http::new(auth))));
-        agent.send(text.clone(), setup);
-        self.assistant.started(text);
+        // Another provider (or endpoint) is another conversation.
+        let wanted = (self.assistant.provider, self.assistant.endpoint.clone());
+        if self.ai_agent_for.as_ref() != Some(&wanted) {
+            self.assistant.agent = None;
+        }
+        if self.assistant.agent.is_none() {
+            let transport: Box<dyn claude::Transport> = if openai {
+                let e = &self.assistant.endpoint;
+                // `assistant_ready` checked the key; it goes into the transport and nowhere else.
+                let key = e.key().unwrap_or_default();
+                Box::new(ai::openai::OpenAiHttp::new(e.base_url.trim().to_string(), e.model.trim().to_string(), key))
+            } else {
+                match self.ai_auth.clone() {
+                    Some(Ok(auth)) => Box::new(claude::Http::new(auth)),
+                    _ => return,
+                }
+            };
+            self.assistant.agent = Some(Agent::start(transport));
+            self.ai_agent_for = Some(wanted);
+        }
+        if let Some(agent) = &self.assistant.agent {
+            self.assistant.scene_steps = 0;
+            agent.send(text.clone(), setup);
+            self.assistant.started(text);
+        }
     }
 
     /// Events of the assistant: chat updates go to the panel, editor tools are answered here.
@@ -76,7 +123,16 @@ impl Workspace {
                 Event::Editor { name, input, reply } => {
                     if name == "write_file" {
                         match self.prepare_write(&input) {
-                            Ok((path, content, old)) => self.assistant.ask_write(PendingWrite { path, content, old, reply }),
+                            Ok((path, content, old)) => {
+                                self.assistant.ask_write(PendingWrite { path, content, old, reply });
+                                // `SPARK_EDITOR_SHOT_APPROVE=1` (review runs only): every change is applied as if approved.
+                                if std::env::var_os("SPARK_EDITOR_SHOT_APPROVE").is_some()
+                                    && let Some(w) = self.assistant.take_pending()
+                                {
+                                    let out = self.write_project_file(&w.path, &w.content);
+                                    let _ = w.reply.send(out);
+                                }
+                            }
                             Err(e) => {
                                 let _ = reply.send(ToolOutput::error(e));
                             }
@@ -129,7 +185,9 @@ impl Workspace {
             },
             "scene_apply" => {
                 let Some(doc) = &mut self.scene else { return ToolOutput::error("no scene is open in the editor") };
-                let commands = match input.get("commands") {
+                // Some models send the array as a JSON string: accept that too.
+                let parsed = input.get("commands").and_then(Value::as_str).and_then(|t| serde_json::from_str::<Value>(t).ok());
+                let commands = match parsed.as_ref().or(input.get("commands")) {
                     Some(Value::Array(list)) if !list.is_empty() => list.clone(),
                     _ => return ToolOutput::error("`commands` must be a non-empty array of command objects"),
                 };
@@ -146,6 +204,9 @@ impl Workspace {
                     },
                     ok => ok,
                 };
+                if result.is_ok() {
+                    self.assistant.scene_steps += 1;
+                }
                 match result {
                     Ok(changed) => ToolOutput::ok(
                         json!({ "ok": true, "changed": changed.iter().map(ToString::to_string).collect::<Vec<_>>(), "undo": "the user can press Ctrl+Z" })

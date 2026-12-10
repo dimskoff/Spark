@@ -17,7 +17,8 @@ read the entries below for your old version and the new one, fix the code, then 
   **Add component**. Projects, scene files and shortcuts are unchanged.
 - **Assistant** (Ctrl+L): a Claude chat inside the editor, built on the engine's MCP tools (`spark mcp`). It edits the
   open scene with undo, proposes code changes that you approve, and runs check / test / screenshot itself. Sign in
-  with `ant auth login` or set `ANTHROPIC_API_KEY`.
+  with `ant auth login` or set `ANTHROPIC_API_KEY`. It also runs on any OpenAI-compatible endpoint (DeepSeek,
+  TokenRouter): URL and model in the panel, the key in `SPARK_AI_API_KEY`.
 - The editor's GPU device now asks for the adapter's limits, like the game: the scene view and the in-editor game no
   longer fail with "pipeline ensured" on the current surface shader.
 
