@@ -1303,6 +1303,28 @@
       ]
     },
     {
+      "name": "VideoOptions",
+      "def": "{ looping: boolean?, volume: number?, autoplay: boolean?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "looping",
+          "ty": "boolean?",
+          "doc": "wrap to the first frame instead of ending (the soundtrack restarts too)"
+        },
+        {
+          "name": "volume",
+          "ty": "number?",
+          "doc": "soundtrack volume, 1 = original"
+        },
+        {
+          "name": "autoplay",
+          "ty": "boolean?",
+          "doc": "start playing immediately; the default shows the first frame and waits for `play`"
+        }
+      ]
+    },
+    {
       "name": "TimelineCue",
       "def": "{ at: number?, action: (() -> ())?, target: any?, to: { [string]: any }?, duration: number? }",
       "doc": "",
@@ -3360,6 +3382,136 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "Video",
+      "fields": [
+        {
+          "name": "width",
+          "ty": "number",
+          "doc": "frame size in pixels"
+        },
+        {
+          "name": "height",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "fps",
+          "ty": "number",
+          "doc": "frames per second"
+        },
+        {
+          "name": "duration",
+          "ty": "number",
+          "doc": "length in seconds"
+        },
+        {
+          "name": "time",
+          "ty": "number",
+          "doc": "playback position in seconds; it follows the simulation clock"
+        },
+        {
+          "name": "paused",
+          "ty": "boolean",
+          "doc": "true while the clock is frozen"
+        },
+        {
+          "name": "playing",
+          "ty": "boolean",
+          "doc": "true while the clock is advancing"
+        },
+        {
+          "name": "looping",
+          "ty": "boolean",
+          "doc": "wrap at the end instead of ending"
+        },
+        {
+          "name": "ended",
+          "ty": "boolean",
+          "doc": "true once a non-looping clip reached its end"
+        },
+        {
+          "name": "frame",
+          "ty": "number",
+          "doc": "index of the frame the texture shows now"
+        },
+        {
+          "name": "texture",
+          "ty": "Texture",
+          "doc": "the pixels of the current frame; a material with this texture moves as the clip plays"
+        }
+      ],
+      "methods": [
+        {
+          "name": "play",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "pause",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "seek",
+          "generics": "",
+          "params": [
+            {
+              "name": "seconds",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "jump to `seconds` and show that exact frame; the soundtrack follows"
+        },
+        {
+          "name": "stop",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "rewind to the first frame and pause"
+        },
+        {
+          "name": "set_volume",
+          "generics": "",
+          "params": [
+            {
+              "name": "volume",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "set_looping",
+          "generics": "",
+          "params": [
+            {
+              "name": "on",
+              "ty": "boolean",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "destroy",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "stops the soundtrack and drops the texture; true when this call removed the clip (false when it was already gone)"
+        }
+      ],
+      "doc": "A `.spv` clip decoded at runtime with no system codec (`Video.load`). Its texture follows the playback position."
     },
     {
       "name": "Material",
@@ -7431,6 +7583,39 @@
             ],
             "ret": "Texture",
             "doc": ""
+          }
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "Video",
+      "members": [
+        {
+          "Function": {
+            "name": "load",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "VideoOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Video",
+            "doc": "engine-native `.spv` clip with an optional WAV soundtrack; the first frame is ready when it returns"
+          }
+        },
+        {
+          "Field": {
+            "name": "max",
+            "ty": "number",
+            "doc": "the most clips one world can hold"
           }
         }
       ],

@@ -1,6 +1,6 @@
 # Architecture
 
-Spark is a 17-crate Rust workspace. This document owns the durable design: crate boundaries, frame order, identity and data-flow contracts. See [STATUS.md](STATUS.md) for current capability and verification.
+Spark is an 18-crate Rust workspace. This document owns the durable design: crate boundaries, frame order, identity and data-flow contracts. See [STATUS.md](STATUS.md) for current capability and verification.
 
 ## Crates
 
@@ -16,6 +16,7 @@ spark-cli (spark)      spark-editor
                               |
                         spark-reflect (+ derive)
 spark-scene    .scene / .prefab text        on core
+spark-video    .spv video container         on core
 spark-devtools JSON protocol over TCP       on core
 spark-project  game.toml, templates         on core
 spark-api      Luau API registry            on core
@@ -29,6 +30,7 @@ spark-net      transport, UDP, loopback     used by spark-script
 | `spark` | application runner and the single windowed/headless frame path |
 | `spark-script` | Luau VM, bindings, scheduler, modules, object scripts and scenario-test runtime |
 | `spark-render`, `spark-window`, `spark-audio`, `spark-physics` | device and platform backends |
+| `spark-video` | `.spv` container, pure-Rust decoder/encoder and the playback clock used by `spark-core` |
 | `spark-editor` | egui scene/code/project editor and live link |
 | `spark-cli` | user-facing `spark` commands and MCP server |
 | `spark-scene`, `spark-project`, `spark-api`, `spark-devtools`, `spark-net` | file formats, projects/packages, API metadata, live protocol and networking |

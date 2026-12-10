@@ -406,7 +406,7 @@ Rules:
 - An emit nested more than 64 levels deep is an error (a handler re-emitting its own event).
 - Listeners and timers with an owner (`owner = obj`, `obj:on`, `obj:after`, ...) go at the start of the frame after the
   owner is destroyed (`listener.active` / `timer.active` become false), whether their event is emitted or not.
-- Built-in events: `key_pressed(key)`, `key_released(key)`, `mouse_pressed(button, x, y)`, `mouse_released(button, x, y)`, `wheel(amount)`.
+- Built-in events: `key_pressed(key)`, `key_released(key)`, `mouse_pressed(button, x, y)`, `mouse_released(button, x, y)`, `wheel(amount)`, `video_ended(video)`.
 
 ```lua
 local enemy = spawn(Mesh.cube(), "red")
@@ -1840,6 +1840,36 @@ local drums = sound.play("music/drums.ogg", { loop = true, volume = 0, bus = mus
 function on_danger(on) drums:set_volume(if on then 1 else 0, 1.5) end
 -- pause menu: game sounds stop, the menu keeps its own bus
 sound.bus("sfx"):pause(0.2)
+```
+
+## Video
+
+Engine-native `.spv` clips, decoded in pure Rust: no system codec, no ffmpeg, the same file on Windows, Linux and macOS.
+The format is RLE-compressed RGBA frames plus an optional WAV soundtrack (ADR 0015 in the engine repository). Author the
+clip once (the encoder is `spark_video::Encoder`; an ffmpeg-based helper can build `.spv` from a video on the author's
+machine), ship it under `assets/` and load it like any other asset.
+
+- `Video.load(path, { looping=false, volume=1, autoplay=false })` -> Video; starts paused on the first frame unless
+  `autoplay`, so the picture is ready before the first draw. `Video.max` is the per-world limit (destroy clips you no
+  longer show).
+- Fields: `width`, `height`, `fps`, `duration` (seconds), `time` (seconds, follows the simulation clock), `frame` (index
+  shown now), `texture` (the current frame as a Texture), `playing`, `paused`, `looping`, `ended`.
+- Methods: `play()`, `pause()`, `seek(seconds)`, `stop()`, `set_volume(v)`, `set_looping(on)`, `destroy()` (true when it
+  removed the clip).
+- Draw it on a material: `spawn(Mesh.quad(16, 9), Material.texture(clip.texture):with_unlit(true))`. The texture is
+  updated in place every frame, so the quad keeps sampling the newest frame.
+- `seek` waits for that exact frame, which makes it deterministic and good for scrubbing; normal playback may show a
+  frame one update behind the clock because decoding runs on a worker thread.
+- A non-looping clip stops at its duration and sets `ended` once; `on("video_ended", function(clip) ... end)` reports it.
+  Playing an ended clip starts it again from the first frame. A looping clip wraps with `rem_euclid`.
+- The embedded soundtrack starts, pauses, seeks and loops with the picture.
+
+```lua
+local clip = Video.load("assets/intro.spv", { autoplay = true })
+spawn(Mesh.quad(16, 9), Material.texture(clip.texture):with_unlit(true), { position = vec3(0, 2, 0) })
+camera.position = vec3(0, 2, 12)
+camera:look_at(vec3(0, 2, 0))
+on("video_ended", function() clip:destroy() end)
 ```
 
 ## 2D drawing (draw, screen, Font)

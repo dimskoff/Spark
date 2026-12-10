@@ -4332,6 +4332,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spark-reflect",
+ "spark-video",
  "unicode-bidi",
  "unicode-script",
  "unicode-segmentation",
@@ -4471,8 +4472,16 @@ dependencies = [
  "spark-physics",
  "spark-reflect",
  "spark-scene",
+ "spark-video",
  "toml",
  "ureq",
+]
+
+[[package]]
+name = "spark-video"
+version = "1.0.0"
+dependencies = [
+ "log",
 ]
 
 [[package]]

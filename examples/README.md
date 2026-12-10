@@ -22,6 +22,7 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `character-demo` | a character controller: stairs, a moving platform, pushing, crouching under a tunnel |
 | `cloth-demo` | a Verlet flag on a pole and a curtain draped over a sphere |
 | `destruction-demo` | a pre-fractured brick wall that breaks into debris when shot |
+| `video-demo` | an engine-native `.spv` clip with a soundtrack, scrubbing and looping |
 | `desktop-task-board` | desktop reference app with a responsive layout, 5,000 virtual rows, Russian and English, text editing and saved tasks |
 | `showcase/pbr-gallery`, `showcase/night-lights` | graphics showcases |
 | `showcase/auto-exposure` | eye adaptation in a dusk scene (`graphics.auto_exposure`) |

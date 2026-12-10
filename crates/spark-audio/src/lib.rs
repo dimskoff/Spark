@@ -137,6 +137,13 @@ impl Handle {
             Self::Streaming(h) => h.set_panning(p, t),
         }
     }
+    fn seek_to(&mut self, position: f64) {
+        match self {
+            Self::Static(h) => h.seek_to(position),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Streaming(h) => h.seek_to(position),
+        }
+    }
 }
 
 /// Linear volume (0..) to decibels.
@@ -599,6 +606,51 @@ impl<H: DeviceHost> KiraBackend<H> {
         self.world.as_mut()
     }
 
+    /// Plays a decoded in-memory sound (a video soundtrack, which has no file to stream from).
+    fn play_bytes(&mut self, id: SoundId, bytes: Vec<u8>, p: PlayParams) {
+        if self.manager.is_none() {
+            return;
+        }
+        let data = match StaticSoundData::from_cursor(std::io::Cursor::new(bytes)) {
+            Ok(data) => data,
+            Err(e) => {
+                log::error!("can't decode in-memory sound (a video soundtrack): {e}");
+                return;
+            }
+        };
+        let duration = data.duration().as_secs_f64();
+        let rate = PlaybackRate(p.pitch.max(0.01) as f64);
+        let pan = Panning(p.pan.clamp(-1.0, 1.0));
+        let mut custom = if p.hrtf || p.occlusion {
+            match self.custom_track(&p) {
+                Ok(track) => Some(track),
+                Err(e) => {
+                    log::error!("can't create an audio track for an in-memory sound: {e}");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan);
+        if p.looped {
+            data = data.loop_region(..);
+        }
+        if p.fade_in > 0.0 {
+            data = data.fade_in_tween(tween(p.fade_in));
+        }
+        match self.play_static(data, &p, &mut custom) {
+            Ok(handle) => {
+                self.sounds.insert(id, (handle, p.bus));
+                if let Some(track) = custom {
+                    self.custom.insert(id, track);
+                }
+                self.durations.insert(id, duration);
+            }
+            Err(e) => log::error!("can't play in-memory sound: {e}"),
+        }
+    }
+
     fn track(&mut self, bus: BusId) -> Option<&mut Bus> {
         if !self.buses.contains_key(&bus) {
             let off = BusEffects::default();
@@ -688,6 +740,7 @@ where
         for command in commands {
             match command {
                 AudioCommand::Play { id, path, params } => self.play(id, &path, params),
+                AudioCommand::PlayBytes { id, bytes, params } => self.play_bytes(id, bytes, params),
                 AudioCommand::Stop { id, fade } => {
                     if let Some((h, _)) = self.sounds.get_mut(&id) {
                         h.stop(tween(fade));
@@ -715,6 +768,11 @@ where
                 AudioCommand::SetPan { id, pan } => {
                     if let Some((h, _)) = self.sounds.get_mut(&id) {
                         h.set_panning(Panning(pan.clamp(-1.0, 1.0)), tween(0.0));
+                    }
+                }
+                AudioCommand::Seek { id, position } => {
+                    if let Some((h, _)) = self.sounds.get_mut(&id) {
+                        h.seek_to(f64::from(position.max(0.0)));
                     }
                 }
                 AudioCommand::SetDirection { id, direction } => {

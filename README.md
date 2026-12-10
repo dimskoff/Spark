@@ -297,6 +297,7 @@ Exit codes: 0 = clean end (quit, window close, `--frames`), 1 = error or `--time
 | `spark-render` | wgpu renderer: surface / post shaders, PBR, sky, built-in post effects, 2D canvas, windowed and headless, screenshots. Modules: `renderer` (API, surface, recovery), `init`, `assets`, `scene`, `lighting` (shadows), `scene_target`, `post`, `canvas`, `shaders`, `capture` |
 | `spark-window` | winit window and input mapping, gamepads (gilrs) |
 | `spark-audio` | kira audio backend |
+| `spark-video` | engine-native `.spv` video container, pure-Rust decoder/encoder and playback clock |
 | `spark-physics` | rapier3d backend |
 | `spark-script` | the Luau API, modules, hot reload (`ScriptGame`), `spark test` scenario runtime |
 | `spark-scene` | `.scene` / `.prefab` files: reading, canonical writing, prefabs with overrides, migrations |

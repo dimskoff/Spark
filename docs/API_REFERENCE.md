@@ -353,6 +353,14 @@ spark-api`. `spark api show <name>` prints one item.
 - `ReverbZoneOptions` (type) - A box in world metres whose reverb reaches the listener inside it.
 - `PlayOptions` (type)
 
+## Video playback
+
+[Video playback](api/video.md) - Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.
+
+- `Video` (table)
+- `Video` (class) - A `.spv` clip decoded at runtime with no system codec (`Video.load`). Its texture follows the playback position.
+- `VideoOptions` (type)
+
 ## Networking and Discord
 
 [Networking and Discord](api/networking.md) - Host/join multiplayer, named messages, the dedicated server and Discord presence.

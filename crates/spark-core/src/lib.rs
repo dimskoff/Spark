@@ -70,6 +70,7 @@ pub mod trail;
 pub mod ui;
 pub mod vehicle;
 pub mod vfs;
+pub mod video;
 pub mod world;
 
 pub use glam::{self, EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec2, vec3, vec4};
@@ -124,6 +125,7 @@ pub use text::{FontId, Fonts};
 pub use time::Time;
 pub use ui::{Rect, Ui, UiStyle};
 pub use vehicle::{Differential, Drivetrain, Tire, TorquePoint, Vehicle, VehicleInput, VehicleTuning, Wheel, WheelState};
+pub use video::{Video, VideoId, VideoOptions, Videos};
 pub use world::{Level, ScriptFailure, ServeSettings, WindowSettings, World};
 
 /// Engine version.

@@ -113,6 +113,8 @@ pub struct World {
     pub live_sky: Option<crate::atmosphere::LiveSky>,
     /// Walkable grid and walking objects (see [`crate::nav`]).
     pub nav: crate::nav::Nav,
+    /// Playing video clips and their textures (see [`crate::video`]).
+    pub video: crate::video::Videos,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
     /// What the script host's streamed world (`world.stream`) is doing; empty until a game streamed a world.
@@ -389,6 +391,8 @@ impl World {
         self.audio.stop_all(0.0);
         self.audio.reset_mixer();
         self.audio.clear_cache();
+        // Videos own pinned textures: free them before the asset reload, or the textures would survive it.
+        crate::video::clear(self);
         self.assets.reload();
         self.animator.clear();
         crate::particles::clear(self);

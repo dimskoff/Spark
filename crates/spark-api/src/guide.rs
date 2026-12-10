@@ -494,6 +494,16 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        id: "video",
+        title: "Video playback",
+        summary: "Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.",
+        sections: &[section(
+            "Video",
+            "`Video.load` decodes a `.spv` clip in pure Rust; the current frame is a Texture and playback follows the simulation clock.",
+        )],
+        items: &["table:Video", "class:Video", "type:VideoOptions"],
+    },
+    Page {
         id: "networking",
         title: "Networking and Discord",
         summary: "Host/join multiplayer, named messages, the dedicated server and Discord presence.",

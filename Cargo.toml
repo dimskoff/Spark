@@ -19,6 +19,7 @@ spark-core = { path = "crates/spark-core" }
 spark-window = { path = "crates/spark-window" }
 spark-render = { path = "crates/spark-render" }
 spark-audio = { path = "crates/spark-audio" }
+spark-video = { path = "crates/spark-video" }
 spark-physics = { path = "crates/spark-physics" }
 spark-script = { path = "crates/spark-script" }
 spark-discord = { path = "crates/spark-discord" }

@@ -214,7 +214,7 @@ Rules:
 - An emit nested more than 64 levels deep is an error (a handler re-emitting its own event).
 - Listeners and timers with an owner (`owner = obj`, `obj:on`, `obj:after`, ...) go at the start of the frame after the
   owner is destroyed (`listener.active` / `timer.active` become false), whether their event is emitted or not.
-- Built-in events: `key_pressed(key)`, `key_released(key)`, `mouse_pressed(button, x, y)`, `mouse_released(button, x, y)`, `wheel(amount)`.
+- Built-in events: `key_pressed(key)`, `key_released(key)`, `mouse_pressed(button, x, y)`, `mouse_released(button, x, y)`, `wheel(amount)`, `video_ended(video)`.
 
 ```lua
 local enemy = spawn(Mesh.cube(), "red")

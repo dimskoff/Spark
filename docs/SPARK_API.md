@@ -37,6 +37,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [UI widgets](api/ui.md) - Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
 - [UI layout](api/ui-layout.md) - Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
 - [Input, time and sound](api/input-audio.md) - Keyboard, mouse, gamepad and IME input; time; sound and buses.
+- [Video playback](api/video.md) - Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.
 - [Networking and Discord](api/networking.md) - Host/join multiplayer, named messages, the dedicated server and Discord presence.
 - [Assets, scenes and localization](api/assets.md) - Asset ids, scenes and prefabs, localization and loading.
 - [Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
@@ -284,6 +285,12 @@ Behavior trees with a per-agent blackboard, sight/hearing perception with memory
 Playing, looping, fading and spatialising wav/ogg/mp3/flac through buses.
 
 [Read Input, time and sound](api/input-audio.md#sound).
+
+## Video
+
+`Video.load` decodes a `.spv` clip in pure Rust; the current frame is a Texture and playback follows the simulation clock.
+
+[Read Video playback](api/video.md#video).
 
 ## 2D drawing (draw, screen, Font)
 

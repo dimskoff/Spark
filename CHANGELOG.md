@@ -48,6 +48,15 @@ read the entries below for your old version and the new one, fix the code, then 
   verifies the tree hash, and records `git`/`rev`/`version`; the index is cached in `.spark-registry/` for offline use.
   `spark update vX.Y.Z` still reports the disabled self-update.
 
+### Video
+
+- `Video.load("assets/intro.spv", { looping, volume, autoplay })` plays engine-native `.spv` clips: RLE-compressed
+  RGBA frames plus an optional WAV soundtrack, decoded in pure Rust with no system codec or ffmpeg. The current frame
+  is a Texture you draw on a material; `play`, `pause`, `seek`, `stop`, `set_looping`, `set_volume` and `destroy`
+  control it, and `on("video_ended", fn)` reports the end of a non-looping clip. `seek` waits for the exact frame, so
+  scrubbing and tests are deterministic, while normal playback follows the simulation clock on a decoder thread.
+  `Video.max` is the per-world limit. Format and decisions: `docs/dev/adr/0015-video.md`; example: `examples/video-demo`.
+
 ### Templates
 
 - `spark new --template racing` and `--template thirdperson`: a lap race with a raycast-wheel car, checkpoint sensors,

@@ -531,6 +531,14 @@ export type ReverbZoneOptions = {
 }
 export type MeshOptions = { tile: number?, cell: number? }
 export type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
+export type VideoOptions = {
+    -- wrap to the first frame instead of ending (the soundtrack restarts too)
+    looping: boolean?,
+    -- soundtrack volume, 1 = original
+    volume: number?,
+    -- start playing immediately; the default shows the first frame and waits for `play`
+    autoplay: boolean?,
+}
 
 -- ===================================================================== classes
 
@@ -569,6 +577,41 @@ end
 declare extern type Texture with
     -- drops the pixels (a level is left); what still uses it is drawn without a texture, `Texture.load` reads the file again
     function free(self): ()
+end
+
+-- A `.spv` clip decoded at runtime with no system codec (`Video.load`). Its texture follows the playback position.
+declare extern type Video with
+    -- frame size in pixels
+    width: number
+    height: number
+    -- frames per second
+    fps: number
+    -- length in seconds
+    duration: number
+    -- playback position in seconds; it follows the simulation clock
+    time: number
+    -- true while the clock is frozen
+    paused: boolean
+    -- true while the clock is advancing
+    playing: boolean
+    -- wrap at the end instead of ending
+    looping: boolean
+    -- true once a non-looping clip reached its end
+    ended: boolean
+    -- index of the frame the texture shows now
+    frame: number
+    -- the pixels of the current frame; a material with this texture moves as the clip plays
+    texture: Texture
+    function play(self): ()
+    function pause(self): ()
+    -- jump to `seconds` and show that exact frame; the soundtrack follows
+    function seek(self, seconds: number): ()
+    -- rewind to the first frame and pause
+    function stop(self): ()
+    function set_volume(self, volume: number): ()
+    function set_looping(self, on: boolean): ()
+    -- stops the soundtrack and drops the texture; true when this call removed the clip (false when it was already gone)
+    function destroy(self): boolean
 end
 
 declare extern type Material with
@@ -1679,6 +1722,13 @@ declare Texture: {
     load_async: (path: string) -> Loading,
     checker: (a: ColorLike?, b: ColorLike?, cells: number?, size: number?) -> Texture,
     solid: (color: ColorLike) -> Texture,
+}
+
+declare Video: {
+    -- engine-native `.spv` clip with an optional WAV soundtrack; the first frame is ready when it returns
+    load: (path: string, opts: VideoOptions?) -> Video,
+    -- the most clips one world can hold
+    max: number,
 }
 
 declare Material: {

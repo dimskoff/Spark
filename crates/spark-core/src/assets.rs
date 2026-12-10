@@ -518,6 +518,11 @@ impl Assets {
         self.pinned.textures.insert(id);
     }
 
+    /// Game code no longer holds this texture: a level reload may unload it again (see [`Assets::pin_texture`]).
+    pub fn unpin_texture(&mut self, id: TextureId) {
+        self.pinned.textures.remove(&id);
+    }
+
     /// Whether game code holds this texture (see [`Assets::pin_texture`]).
     pub fn texture_is_pinned(&self, id: TextureId) -> bool {
         self.pinned.textures.contains(&id)

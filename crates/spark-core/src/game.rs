@@ -146,6 +146,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.phases.enter(FramePhase::Animation);
     t = world.profile.mark();
     crate::animation::update(world, dt);
+    crate::video::update(world, dt);
     world.profile.record(Phase::Animation, t);
     world.phases.enter(FramePhase::ObjectScripts);
     t = world.profile.mark();

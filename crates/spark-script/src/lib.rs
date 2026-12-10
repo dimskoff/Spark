@@ -59,6 +59,7 @@ mod tween;
 mod types;
 mod ui_api;
 mod vehicle;
+mod video;
 mod world_stream;
 
 use std::cell::RefCell;
@@ -911,6 +912,7 @@ impl Game for ScriptGame {
                 ]);
                 runtime::emit(lua, &runtime::object_event("animation_event", event.object), args)?;
             }
+            video::dispatch(lua)?;
             call_global(lua, "late_update", dt)?;
             if objects {
                 object_scripts::run_stage(lua, object_scripts::Stage::Late, dt)?;

@@ -212,6 +212,12 @@ pub enum AudioCommand {
         path: PathBuf,
         params: PlayParams,
     },
+    /// Plays a decoded sound held in memory (a video's embedded WAV: there is no file to cache).
+    PlayBytes {
+        id: SoundId,
+        bytes: Vec<u8>,
+        params: PlayParams,
+    },
     Stop {
         id: SoundId,
         fade: f32,
@@ -234,6 +240,11 @@ pub enum AudioCommand {
     SetPan {
         id: SoundId,
         pan: f32,
+    },
+    /// Jumps a playing sound to `position` seconds (a video's soundtrack follows its clock).
+    Seek {
+        id: SoundId,
+        position: f32,
     },
     /// Direction from the listener to the source in listener coordinates.
     SetDirection {
@@ -721,6 +732,26 @@ impl Audio {
         id
     }
 
+    /// Queues a sound decoded in memory (a video's WAV soundtrack; no file and no cache entry).
+    pub fn play_bytes(&mut self, bytes: Vec<u8>, params: PlayParams) -> SoundId {
+        self.next_id += 1;
+        let id = SoundId(self.next_id);
+        self.commands.push(AudioCommand::PlayBytes { id, bytes, params });
+        id
+    }
+
+    /// Pauses (`true`) or resumes a sound.
+    pub fn pause(&mut self, id: SoundId, paused: bool, fade: f32) {
+        self.commands.push(AudioCommand::Pause { id, paused, fade });
+    }
+
+    /// Moves a sound to `position` seconds of its source.
+    pub fn seek(&mut self, id: SoundId, position: f32) {
+        if position.is_finite() {
+            self.commands.push(AudioCommand::Seek { id, position: position.max(0.0) });
+        }
+    }
+
     /// Queues a 3D sound: louder near the camera, silent beyond `range` meters, panned left/right.
     pub fn play_at(&mut self, path: impl Into<PathBuf>, params: PlayParams, source: SoundSource, range: f32) -> SoundId {
         let id = self.play(path, params);
@@ -1126,7 +1157,7 @@ impl Audio {
     /// once the frame that queued it has ended.
     pub fn is_playing(&self, id: SoundId) -> bool {
         let queued = self.commands.iter().rev().find_map(|c| match c {
-            AudioCommand::Play { id: i, .. } if *i == id => Some(true),
+            AudioCommand::Play { id: i, .. } | AudioCommand::PlayBytes { id: i, .. } if *i == id => Some(true),
             AudioCommand::Stop { id: i, .. } if *i == id => Some(false),
             AudioCommand::StopAll { .. } => Some(false),
             _ => None,

@@ -22,6 +22,7 @@ pub const BUILTIN_EVENTS: &[&str] = &[
     "collision2d_end",
     "animation_event",
     "broken",
+    "video_ended",
     "cell_loaded",
     "cell_unloaded",
 ];

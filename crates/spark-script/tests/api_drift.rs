@@ -6,6 +6,7 @@
 mod common;
 
 use std::fmt::Write;
+use std::path::Path;
 
 use spark_api::{Api, Member};
 use spark_core::{Game, World, run_frame};
@@ -64,6 +65,7 @@ fn instance(class: &str) -> Option<&'static str> {
         "Color" => "Color.rgb(1, 0, 0)",
         "Mesh" => "Mesh.cube()",
         "Texture" => "Texture.solid(\"red\")",
+        "Video" => "Video.load(\"assets/clip.spv\")",
         "Material" => "Material.pbr(\"red\", 0.1, 0.5)",
         "Model" => "Model.load(\"assets/rig.glb\")",
         "Timer" => "after(100, function() end)",
@@ -95,6 +97,13 @@ fn instance(class: &str) -> Option<&'static str> {
 
 fn lua_str(s: &str) -> String {
     format!("{s:?}")
+}
+
+/// A real `.spv` clip, so `Video.load` in the drift script opens a file instead of failing on a missing asset.
+fn write_test_clip(path: &Path) {
+    let mut encoder = spark_video::Encoder::new(8, 8, 10, 1).expect("a clip");
+    encoder.add_frame(&[40, 90, 200, 255].repeat(64)).expect("a frame");
+    std::fs::write(path, encoder.finish().expect("a clip")).expect("write the clip");
 }
 
 fn script(api: &Api, only_test_table: bool) -> String {
@@ -202,6 +211,7 @@ fn registry_matches_the_running_engine() {
     let dir = std::env::temp_dir().join(format!("spark-api-drift-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     common::write_test_rig(&dir.join("assets/rig.glb"));
+    write_test_clip(&dir.join("assets/clip.spv"));
     let main = dir.join("main.luau");
     std::fs::write(&main, script(&api, false)).unwrap();
 
@@ -231,7 +241,8 @@ fn test_table_matches_the_registry() {
     use spark_script::TaskStatus;
     let api = spark_api::api();
     let dir = std::env::temp_dir().join(format!("spark-api-drift-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    write_test_clip(&dir.join("assets/clip.spv"));
     std::fs::write(dir.join("main.luau"), "function start() end").unwrap();
     // The test script is the drift script with the body in start replaced by a plain run.
     let body = script(&api, true).replace("function start()", "local function run()") + "\nrun()\n";
