@@ -185,22 +185,28 @@ tick_node = function(node, ctx)
 
     local state = node_state(ctx, node)
     if kind == "selector" then
-        local index = state.index or 1
-        while index <= #node.children do
+        -- Reactive: start from the first child every tick. A higher-priority condition that became true must be able
+        -- to interrupt the running branch; children below the one that runs are not ticked. Each child keeps its own
+        -- running state, so the branch itself resumes where it stopped.
+        for index = 1, #node.children do
             local result = tick_node(node.children[index], ctx)
             if result == "running" then
-                state.index = index
                 return "running"
             elseif result == "success" then
-                state.index = nil
                 return "success"
             end
-            index = index + 1
         end
-        state.index = nil
         return "failure"
     elseif kind == "sequence" then
         local index = state.index or 1
+        -- Conditions are gates: when the sequence resumes at a running action, re-check the conditions above it. A
+        -- guard whose "sees the player" turns false then leaves its chase branch instead of chasing forever.
+        for i = 1, index - 1 do
+            if node.children[i].kind == "condition" and tick_node(node.children[i], ctx) ~= "success" then
+                state.index = nil
+                return "failure"
+            end
+        end
         while index <= #node.children do
             local result = tick_node(node.children[index], ctx)
             if result == "running" then

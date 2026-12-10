@@ -28,6 +28,15 @@ function start()
     expect(table.concat(log, ",") == "one,two", "a sequence remembers its running child: " .. table.concat(log, ","))
     expect(sequence:tick(a, 0.1) == "success", "the child then succeeds")
     expect(table.concat(log, ",") == "one,two,two,three", "the sequence resumed at the running child: " .. table.concat(log, ","))
+    -- A condition is a gate: resuming at the running action re-checks it, so the branch stops when it turns false.
+    local gate = true
+    local gated = ai.tree({ "sequence",
+        { "condition", function() return gate end },
+        { "action", function() return "running" end },
+    })
+    expect(gated:tick(a, 0.1) == "running", "a true gate lets the sequence run")
+    gate = false
+    expect(gated:tick(a, 0.1) == "failure", "a sequence re-checks its condition and stops when it turns false")
     log = {}
     local fail = ai.tree({ "sequence",
         { "action", function() log[#log + 1] = "first" return "failure" end },
@@ -43,6 +52,21 @@ function start()
         { "action", function() log[#log + 1] = "never" return "success" end },
     })
     expect(selector:tick(a, 0.1) == "success" and table.concat(log, ",") == "no,yes", "a selector stops at the first success")
+
+    -- A selector is reactive: an earlier child is tested again every tick, so a higher-priority branch can interrupt.
+    log = {}
+    local priority = false
+    local reactive = ai.tree({ "selector",
+        { "sequence",
+            { "condition", function() return priority end },
+            { "action", function() log[#log + 1] = "priority" return "success" end },
+        },
+        { "action", function() log[#log + 1] = "patrol" return "running" end },
+    })
+    expect(reactive:tick(a, 0.1) == "running", "the lower-priority branch runs while the condition is false")
+    priority = true
+    expect(reactive:tick(a, 0.1) == "success", "a higher-priority branch interrupts the running one")
+    expect(table.concat(log, ",") == "patrol,priority", "the selector re-tested its first child: " .. table.concat(log, ","))
 
     -- Parallel: every child ticks; all successes succeed, any failure fails.
     local n = 0
