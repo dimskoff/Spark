@@ -147,6 +147,13 @@ pub const PAGES: &[Page] = &[
         items: &["table:decals", "class:Decal", "type:DecalSpec"],
     },
     Page {
+        id: "reflection-probes",
+        title: "Reflection probes",
+        summary: "Box-shaped scene captures that make a mirror in a room reflect the room, not the sky.",
+        sections: &[section("Reflection probes", "`reflection_probe` captures the scene inside a box and blends it into reflections.")],
+        items: &["fn:reflection_probe", "class:ReflectionProbe", "type:ReflectionProbeSpec"],
+    },
+    Page {
         id: "object-scripts",
         title: "Object scripts and type checking",
         summary: "Per-object scripts with props and callbacks; static type checking with luau-lsp.",

@@ -3056,6 +3056,38 @@
           "doc": "multiplied with the image; alpha fades the decal"
         }
       ]
+    },
+    {
+      "name": "ReflectionProbeSpec",
+      "def": "{ position: vector, size: (vector | number)?, blend: number?, update: string?, resolution: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector",
+          "doc": "centre of the box (required): the scene is captured from here"
+        },
+        {
+          "name": "size",
+          "ty": "(vector | number)?",
+          "doc": "width, height, depth of the box in meters, or one number for a cube; default 10"
+        },
+        {
+          "name": "blend",
+          "ty": "number?",
+          "doc": "how much the probe replaces the sky in a reflection: 0 = sky only, 1 = the probe only; default 1"
+        },
+        {
+          "name": "update",
+          "ty": "string?",
+          "doc": "\"once\" (default): on first sight and when the probe changes; \"always\": every frame; \"manual\": only on update()"
+        },
+        {
+          "name": "resolution",
+          "ty": "number?",
+          "doc": "capture side in pixels, 16 to 128 (rounded down to a power of two); default 128"
+        }
+      ]
     }
   ],
   "classes": [
@@ -6375,6 +6407,58 @@
         }
       ],
       "methods": [
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "removes it; false when it was already gone"
+        }
+      ],
+      "doc": ""
+    },
+    {
+      "name": "ReflectionProbe",
+      "fields": [
+        {
+          "name": "alive",
+          "ty": "boolean",
+          "doc": "false once removed or pushed out by newer probes"
+        },
+        {
+          "name": "position",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "size",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "blend",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "mode",
+          "ty": "string",
+          "doc": "\"once\", \"always\" or \"manual\""
+        },
+        {
+          "name": "resolution",
+          "ty": "number",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "update",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "marks the capture stale, so a \"manual\" probe captures again (a \"once\" probe also re-captures)"
+        },
         {
           "name": "remove",
           "generics": "",
@@ -13405,6 +13489,19 @@
       ],
       "ret": "Hit?",
       "doc": ""
+    },
+    {
+      "name": "reflection_probe",
+      "generics": "",
+      "params": [
+        {
+          "name": "spec",
+          "ty": "ReflectionProbeSpec",
+          "optional": false
+        }
+      ],
+      "ret": "ReflectionProbe",
+      "doc": "A box-shaped capture of the scene, reflected by the surfaces inside it: a mirror in a hallway reflects the hallway\ninstead of the sky. Outside every box, and where `blend` leaves room, surfaces keep reflecting the sky. At most 8\nprobes exist at once; adding one more drops the oldest. Not saved with the scene."
     },
     {
       "name": "tr",

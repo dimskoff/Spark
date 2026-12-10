@@ -392,7 +392,7 @@ fn subsurface_transmission(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: v
 // Ambient light on a PBR surface: the split-sum of the prefiltered sky (diffuse irradiance and
 // GGX-prefiltered specular from `ibl.rs`), or the flat ambient color when the sky does not light
 // the scene. Keeps metals from going black without direct lights.
-fn pbr_ambient(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
+fn pbr_ambient(world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let r = reflect(-v, n);
@@ -402,13 +402,13 @@ fn pbr_ambient(n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, rough
         // metal; adding it back keeps rough gold gold instead of grey.
         let energy = vec3<f32>(1.0) + f0 * (1.0 / max(ab.x + ab.y, 1e-3) - 1.0);
         let specular = (f0 * ab.x + vec3<f32>(ab.y)) * energy;
-        let diffuse = ibl_diffuse(n) * (vec3<f32>(1.0) - specular) * (1.0 - metallic) * base;
-        return (diffuse + ibl_specular(r, roughness) * specular) * frame.sky.z;
+        let diffuse = ibl_diffuse(n) * (vec3<f32>(1.0) - specular) * (1.0 - metallic) * base * frame.sky.z;
+        return diffuse + probe_specular(world_pos, r, roughness) * specular;
     }
     // No sky lighting (or no prefiltered maps): a flat split by the normal-incidence Fresnel.
     let specular = f0;
     let diffuse = ambient_light(n) * (vec3<f32>(1.0) - specular) * (1.0 - metallic) * base;
-    return diffuse + ambient_reflection(r, roughness) * specular;
+    return diffuse + probe_specular(world_pos, r, roughness) * specular;
 }
 
 // Full PBR lighting of a surface point: ambient + sun (with shadows) + point / spot lights.
@@ -417,7 +417,7 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
     let v = normalize(frame.camera_pos.xyz - world_pos);
     let r = clamp(roughness, 0.045, 1.0); // a perfect mirror has no highlight for point lights
     let m = clamp(metallic, 0.0, 1.0);
-    var rgb = pbr_ambient(n, v, base, m, r);
+    var rgb = pbr_ambient(world_pos, n, v, base, m, r);
     // Diffuse GI from the irradiance probe grid (`graphics.gi_probes`): light bounced by nearby geometry, including
     // geometry off screen. It is added to the sky's indirect light; SSGI below still adds screen-space detail.
     let probe = probe_irradiance(world_pos, n);
@@ -439,7 +439,7 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         let f0 = mix(vec3<f32>(0.04), base, m);
         let ab = ibl_brdf(n_dot_v, r);
         let env = (f0 * ab.x + vec3<f32>(ab.y)) * (vec3<f32>(1.0) + f0 * (1.0 / max(ab.x + ab.y, 1e-3) - 1.0));
-        let sky = ibl_specular(reflect(-v, n), r) * select(1.0, frame.sky.z, frame.sky.z > 0.0);
+        let sky = probe_specular(world_pos, reflect(-v, n), r);
         rgb = rgb + (ssr.rgb - sky) * env * ssr.a;
     }
     var coat_direct = vec3<f32>(0.0);
@@ -543,7 +543,7 @@ fn clearcoat_layer(base_rgb: vec3<f32>, coat_direct: vec3<f32>, world_pos: vec3<
     let fc = fresnel_schlick(n_dot_v, vec3<f32>(0.04)).x * amount;
     let r = reflect(-v, n);
     let ab = ibl_brdf(n_dot_v, rough);
-    var env = ambient_reflection(r, rough);
+    var env = probe_specular(world_pos, r, rough);
     let ssr = ssr_trace(world_pos, n, r, rough);
     env = mix(env, ssr.rgb, ssr.a);
     let coat_env = env * (0.04 * ab.x + ab.y) * amount;
@@ -742,7 +742,7 @@ fn transmission_shade(screen_uv: vec2<f32>, world_pos: vec3<f32>, normal: vec3<f
     let keep = exp(-object.glass_tint.rgb * thickness);
     let volume = refracted * keep + base * ambient_light(n) * (vec3<f32>(1.0) - keep);
     let r = reflect(-v, n);
-    let sky = ambient_reflection(r, clamp(roughness, 0.0, 1.0));
+    let sky = probe_specular(world_pos, r, clamp(roughness, 0.0, 1.0));
     let ssr = ssr_trace(world_pos, n, r, roughness);
     let reflection = mix(sky, ssr.rgb, ssr.a);
     // The share of light the surface reflects rather than transmits (Fresnel): stronger at grazing angles.

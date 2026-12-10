@@ -2225,6 +2225,39 @@ declare extern type Decal with
     function remove(self): boolean
 end
 
+export type ReflectionProbeSpec = {
+    -- centre of the box (required): the scene is captured from here
+    position: vector,
+    -- width, height, depth of the box in meters, or one number for a cube; default 10
+    size: (vector | number)?,
+    -- how much the probe replaces the sky in a reflection: 0 = sky only, 1 = the probe only; default 1
+    blend: number?,
+    -- "once" (default): on first sight and when the probe changes; "always": every frame; "manual": only on update()
+    update: string?,
+    -- capture side in pixels, 16 to 128 (rounded down to a power of two); default 128
+    resolution: number?,
+}
+
+-- A box-shaped capture of the scene, reflected by the surfaces inside it: a mirror in a hallway reflects the hallway
+-- instead of the sky. Outside every box, and where `blend` leaves room, surfaces keep reflecting the sky. At most 8
+-- probes exist at once; adding one more drops the oldest. Not saved with the scene.
+declare function reflection_probe(spec: ReflectionProbeSpec): ReflectionProbe
+
+declare extern type ReflectionProbe with
+    -- false once removed or pushed out by newer probes
+    alive: boolean
+    position: vector
+    size: vector
+    blend: number
+    -- "once", "always" or "manual"
+    mode: string
+    resolution: number
+    -- marks the capture stale, so a "manual" probe captures again (a "once" probe also re-captures)
+    function update(self): boolean
+    -- removes it; false when it was already gone
+    function remove(self): boolean
+end
+
 -- Walkable places of the level (made from its physics bodies), paths and walking objects.
 declare nav: {
     bake: (opts: {

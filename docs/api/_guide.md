@@ -564,6 +564,27 @@ is no supported way to raise it. At most 16 different images are shown at once (
 draw as plain `color`. Decals are not part of the scene file and are cleared on restart. `d:remove()`, `decals.clear()`,
 `decals.count()`; `d.alive` is false once it is gone. Custom surface shaders and blended materials do not get decals.
 
+## Reflection probes
+
+`reflection_probe({ position = ..., size = ... })` captures the scene from a box and makes the surfaces inside it
+reflect that capture instead of the sky. Polished floors, mirrors and glass in a room then show the room's own walls and
+lamps, not the horizon.
+
+```lua
+reflection_probe({ position = vec3(0, 2, 0), size = vec3(12, 4, 8) })              -- once, 128 px faces
+reflection_probe({ position = vec3(0, 2, 0), size = 12, blend = 0.6, update = "always" })
+```
+
+The box is `size` (width, height, depth; one number = a cube), centred on `position`. A probe only applies to surface
+points inside its box; the reflection ray is intersected with the box, so the reflection stays anchored to the room as
+the camera moves (parallax correction). `blend` (0 to 1, default 1) mixes between the sky and the probe where several
+overlap. `update` decides when the scene is captured again: `"once"` (default) on first sight and after a field changes,
+`"always"` every frame for moving objects or lamps inside the box, and `"manual"` only after `p:update()`. `resolution`
+(16 to 128 pixels, default 128) trades detail for capture cost; it is rounded down to a power of two. Probes capture the
+opaque scene without SSR, GI, fog or other probes. At most 8 exist; adding one more drops the oldest, and `alive` turns
+false for a handle pushed out. Probes are not part of the scene file and are cleared on restart. `p.position`, `p.size`,
+`p.blend`, `p.mode` and `p.resolution` read and write the live probe; `p:remove()` drops it.
+
 ## Object scripts
 
 A script can belong to one object instead of living in `main.luau`. The module returns a table with optional
@@ -1132,10 +1153,6 @@ local ground = spawn(Mesh.plane(40), "gray", { body = "static" })
 local box = spawn(Mesh.cube(), "orange", { position = vec3(0, 4, 0), body = "dynamic" })
 box:on("collision", function(other, info) if info.speed > 3 then sound.play("sounds/thud.wav") end end)
 ```
-
-**Mass.** Without `mass`, a body weighs its collider volume (1 kg/m³): a 1 m cube is 1 kg, a 0.5 m sphere about 0.5 kg.
-Everything is light: a small fast body mostly bounces off a bigger one. Set `mass` explicitly whenever a collision has to
-transfer momentum - `mass = 8` on a 0.5 m ball shoves a 1 m box (1 kg) convincingly, the default 0.5 kg barely moves it.
 
 **Mass.** Without `mass`, a body weighs its collider volume × density 1 (1 kg/m³): a 1 m cube is 1 kg, a sphere of
 radius 0.5 m is about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is light: a fast body bounces off a bigger one.

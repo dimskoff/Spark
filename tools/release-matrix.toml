@@ -106,6 +106,7 @@ test = "bind_bench"
 "showcase/valley-fog" = { golden = "valley-fog" }
 "showcase/reflections" = { golden = "reflections" }
 "showcase/subsurface" = { golden = "subsurface" }
+"showcase/reflection-probes" = { golden = "reflection-probes" }
 cutscene = { scenario = "sequence" }
 desktop-task-board = { scenario = "board" }
 physics-rigs = {}

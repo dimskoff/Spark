@@ -73,6 +73,9 @@ read the entries below for your old version and the new one, fix the code, then 
   other tool flags.
 - `graphics.ssr` (0..1) and `graphics.ssr_distance`: screen-space reflections on glossy surfaces, traced through the
   previous frame; misses keep the sky reflection.
+- `reflection_probe({ position, size, blend, update, resolution })`: a box-shaped capture of the scene that the surfaces
+  inside it reflect instead of the sky (a mirror in a room shows the room), box-projected so it stays anchored as the
+  camera moves; up to 8 probes, captured once, every frame or on demand.
 - `graphics.ssgi` (0..1) and `graphics.ssgi_distance`: screen-space global illumination, bounce light and colour
   bleeding from nearby surfaces on screen, gathered at half resolution and blurred.
 - `graphics.gi_probes`: diffuse irradiance probes (`min`, `max`, `spacing`, `strength`, `auto`), the bounce light of the

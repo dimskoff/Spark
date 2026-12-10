@@ -62,6 +62,12 @@ pub struct Renderer {
     pub(crate) transmission: crate::transmission::Transmission,
     /// Diffuse irradiance probe volume (group 0, binding 17; see `gi_probes.rs`).
     pub(crate) gi_probes: crate::gi_probes::GiProbes,
+    /// Reflection probes: their records (group 0, binding 18), prefiltered cubes (binding 19) and capture scratch
+    /// target (see `probes.rs`).
+    pub(crate) probes: crate::probes::Probes,
+    /// Frame uniform of a probe capture pass, written per cube face (a second frame bind group points here).
+    pub(crate) probe_frame_buffer: wgpu::Buffer,
+    pub(crate) probe_frame_bind_group: wgpu::BindGroup,
     /// What `frame_bind_group` was built with: shadow map size * 8 + cascades (None = dummy), sky cubemap,
     /// light shadow face size, IBL generation, SSR + GI generation, transmission generation.
     pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>, u64, u64, u64),

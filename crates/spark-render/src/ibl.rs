@@ -187,6 +187,14 @@ impl Renderer {
     }
 }
 
+/// A cubemap the prefilter can read: `sample` returns linear light arriving from a direction.
+///
+/// Both the scene sky (gradient mixed with its cubemap) and a reflection probe's captured cube implement it, so the
+/// irradiance / specular code and its tests serve both.
+pub(crate) trait CubeEnvironment {
+    fn sample(&self, dir: [f32; 3]) -> [f32; 3];
+}
+
 /// The scene sky as the prefilter reads it: the gradient mixed with its cubemap, before the
 /// `lighting` strength (the shader applies that, so changing the strength above 0 alone is free;
 /// 0 turns the maps off and skips the prefilter entirely).
@@ -206,9 +214,11 @@ impl SkySource {
         let blend = if cube.is_some() { blend } else { 0.0 };
         Self { top: [top[0], top[1], top[2]], bottom: [bottom[0], bottom[1], bottom[2]], cube, blend }
     }
+}
 
+impl CubeEnvironment for SkySource {
     /// Light arriving from `dir`, matching `sky_color(dir, blur)` in `sky.wgsl`.
-    pub(crate) fn sample(&self, dir: [f32; 3]) -> [f32; 3] {
+    fn sample(&self, dir: [f32; 3]) -> [f32; 3] {
         let d = normalize(dir);
         let t = (d[1] * 0.5 + 0.5).clamp(0.0, 1.0);
         let mut c = lerp3(self.bottom, self.top, t);
@@ -221,13 +231,22 @@ impl SkySource {
 
 /// A `[ImageData; 6]`-shaped cubemap decoded to linear RGB. It is box-filtered down to at most
 /// [`MAX_CUBE_SOURCE`] pixels per face because the prefilter only ever reads it through a wide lobe.
-struct CubeSource {
+pub(crate) struct CubeSource {
     size: u32,
     /// Six faces, each `size * size` texels row by row, in `CUBE_FACES` order.
     faces: Vec<Vec<[f32; 3]>>,
 }
 
 impl CubeSource {
+    /// A source from already-linear faces, each `size * size` texels row by row, in `CUBE_FACES` order. Used by
+    /// reflection probes, whose capture is read back as float / linear colour.
+    pub(crate) fn from_linear(size: u32, faces: Vec<Vec<[f32; 3]>>) -> Option<Self> {
+        if size == 0 || faces.len() != 6 || faces.iter().any(|f| f.len() != (size * size) as usize) {
+            return None;
+        }
+        Some(Self { size, faces })
+    }
+
     fn new(faces: &[ImageData; 6]) -> Option<Self> {
         let side = faces[0].width;
         if side == 0 || faces.iter().any(|f| f.width != side || f.height != side || f.pixels.len() < (side * side * 4) as usize) {
@@ -259,7 +278,9 @@ impl CubeSource {
         }
         Some(Self { size, faces: out })
     }
+}
 
+impl CubeEnvironment for CubeSource {
     /// Bilinear sample of the (downsampled) face `dir` points at.
     fn sample(&self, dir: [f32; 3]) -> [f32; 3] {
         let (face, u, v) = face_uv(dir);
@@ -283,7 +304,7 @@ impl CubeSource {
 
 /// Irradiance / PI per texel: six faces, `size * size` texels each, in face order. A Lambert
 /// surface multiplies this by its albedo (no extra 1/PI).
-pub(crate) fn irradiance(source: &SkySource, size: u32) -> Vec<[f32; 4]> {
+pub(crate) fn irradiance<S: CubeEnvironment + ?Sized>(source: &S, size: u32) -> Vec<[f32; 4]> {
     let mut out = Vec::with_capacity((6 * size * size) as usize);
     for face in 0..6 {
         for y in 0..size {
@@ -312,7 +333,7 @@ pub(crate) fn irradiance(source: &SkySource, size: u32) -> Vec<[f32; 4]> {
 
 /// GGX-prefiltered specular: one mip per roughness level, `size` halving down to 1x1. Mip 0 is the
 /// mirror image of the sky. The shader picks a mip by roughness (see `ibl_specular` in `sky.wgsl`).
-pub(crate) fn specular(source: &SkySource, size: u32, mips: u32) -> Vec<Vec<[f32; 4]>> {
+pub(crate) fn specular<S: CubeEnvironment + ?Sized>(source: &S, size: u32, mips: u32) -> Vec<Vec<[f32; 4]>> {
     debug_assert!(mips >= 1, "at least one mip");
     debug_assert!(mips <= 32 - size.max(1).leading_zeros(), "one mip per halving");
     let mut levels = Vec::with_capacity(mips as usize);
@@ -336,7 +357,7 @@ pub(crate) fn specular(source: &SkySource, size: u32, mips: u32) -> Vec<Vec<[f32
 
 /// Monochrome-friendly GGX lobe around `n` at `roughness`: average of the sky over the GGX
 /// distribution seen from `V = N`, weighted by `NdotL` (the standard prefilter, Karis).
-fn prefilter_specular(source: &SkySource, n: [f32; 3], roughness: f32) -> [f32; 3] {
+fn prefilter_specular<S: CubeEnvironment + ?Sized>(source: &S, n: [f32; 3], roughness: f32) -> [f32; 3] {
     let alpha = (roughness * roughness).max(1e-6);
     let a2 = alpha * alpha;
     let (t, b) = tangent_frame(n);
@@ -508,7 +529,7 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
-fn srgb8_to_linear(v: u8) -> f32 {
+pub(crate) fn srgb8_to_linear(v: u8) -> f32 {
     let c = f32::from(v) / 255.0;
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
@@ -579,14 +600,35 @@ fn write_levels(queue: &wgpu::Queue, texture: &wgpu::Texture, levels: &[Vec<[f32
     }
 }
 
-fn bytes_per_texel(format: wgpu::TextureFormat) -> u32 {
+/// Uploads a whole cube (`levels` face-major, one per mip) into `base_layer .. base_layer + 6` of a cube-array
+/// texture. A reflection probe owns six consecutive layers of the shared array.
+pub(crate) fn write_cube_array_levels(queue: &wgpu::Queue, texture: &wgpu::Texture, base_layer: u32, levels: &[Vec<[f32; 4]>]) {
+    let format = texture.format();
+    for (level, texels) in levels.iter().enumerate() {
+        let n = (texture.width() >> level).max(1);
+        let bytes = encode_texels(texels, format);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: base_layer },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * bytes_per_texel(format)), rows_per_image: Some(n) },
+            wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 6 },
+        );
+    }
+}
+
+pub(crate) fn bytes_per_texel(format: wgpu::TextureFormat) -> u32 {
     match format {
         wgpu::TextureFormat::Rgba16Float => 8,
         _ => 4,
     }
 }
 
-fn encode_texels(texels: &[[f32; 4]], format: wgpu::TextureFormat) -> Vec<u8> {
+pub(crate) fn encode_texels(texels: &[[f32; 4]], format: wgpu::TextureFormat) -> Vec<u8> {
     match format {
         wgpu::TextureFormat::Rgba16Float => {
             let mut out = Vec::with_capacity(texels.len() * 8);
@@ -637,8 +679,7 @@ pub(crate) fn f32_to_half(value: f32) -> u16 {
     sign | h
 }
 
-/// Inverse of [`f32_to_half`], for tests and tools that read an IBL map back.
-#[cfg(test)]
+/// Inverse of [`f32_to_half`], for reading a captured probe back (and for tests that read an IBL map back).
 pub(crate) fn half_to_f32(h: u16) -> f32 {
     let sign = ((h & 0x8000) as u32) << 16;
     let exp = ((h >> 10) & 0x1f) as u32;

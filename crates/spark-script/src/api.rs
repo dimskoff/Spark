@@ -946,6 +946,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::nav::install(lua, &g)?;
     crate::ai::install(lua)?;
     crate::decal::install(lua, &g)?;
+    crate::reflection_probe::install(lua, &g)?;
     crate::tilemap::install(lua, &g)?;
     crate::terrain::install(lua, &g)?;
     crate::scene_api::install(lua, &g)?;

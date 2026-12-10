@@ -744,6 +744,44 @@ fn ibl_follows_the_scene_sky() {
     assert!(error.is_none(), "GPU validation error: {error:?}");
 }
 
+/// A reflection probe stands in for the sky: the polished floor of a room mirrors the red wall captured inside the
+/// probe's box, where without it the same floor mirrors the white sky.
+#[test]
+fn a_reflection_probe_replaces_the_sky_inside_its_box() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.scene.ambient = Color::BLACK;
+    world.scene.sun.intensity = 0.0;
+    // Constant white sky: without a probe every reflection in the scene is white.
+    world.scene.sky = Some(Sky::gradient(Color::WHITE, Color::WHITE).with_lighting(1.0));
+    let floor = world.add_mesh(MeshData::plane(20.0, 20.0));
+    world.spawn(floor, Material::pbr(Color::WHITE, 1.0, 0.05));
+    // A red wall behind the floor point the camera looks at: the floor reflects it.
+    let wall = world.add_mesh(MeshData::cube(1.0));
+    let id = world.spawn(wall, Material::unlit(Color::rgb(1.0, 0.0, 0.0)));
+    {
+        let o = world.scene.get_mut(id).expect("red wall");
+        o.transform.position = Vec3::new(0.0, 3.0, -5.0);
+        o.transform.scale = Vec3::new(6.0, 6.0, 2.0);
+    }
+    world.scene.camera.position = Vec3::new(0.0, 2.0, 5.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    let scope = r.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let sky = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(sky.iter().take(3).all(|&c| c > 150), "the mirror floor reflects the white sky: {sky:?}");
+    world.reflection_probes.add(spark_core::reflection_probe::ReflectionProbe {
+        position: Vec3::new(0.0, 2.0, 0.0),
+        size: Vec3::new(20.0, 12.0, 20.0),
+        ..Default::default()
+    });
+    let probe = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(probe[0] > 40 && probe[0] > probe[1] + 20 && probe[0] > probe[2] + 20, "the probe puts the red wall in the floor: {probe:?}");
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "GPU validation error: {error:?}");
+}
+
 /// Values above 1 reach the tonemapper: Reinhard x / (1 + x) stays above 0.5 (sRGB 188) only
 /// if the scene kept x > 1; an 8-bit scene clips to 1.0 first and gives exactly ~188.
 #[test]

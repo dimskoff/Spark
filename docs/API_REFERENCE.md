@@ -84,6 +84,14 @@ spark-api`. `spark api show <name>` prints one item.
 - `Decal` (class)
 - `DecalSpec` (type)
 
+## Reflection probes
+
+[Reflection probes](api/reflection-probes.md) - Box-shaped scene captures that make a mirror in a room reflect the room, not the sky.
+
+- `reflection_probe(spec: ReflectionProbeSpec) -> ReflectionProbe` - global function - A box-shaped capture of the scene, reflected by the surfaces inside it: a mirror in a hallway reflects the hallway
+- `ReflectionProbe` (class)
+- `ReflectionProbeSpec` (type)
+
 ## Object scripts and type checking
 
 [Object scripts and type checking](api/object-scripts.md) - Per-object scripts with props and callbacks; static type checking with luau-lsp.

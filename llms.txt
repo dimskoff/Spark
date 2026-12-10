@@ -21,6 +21,7 @@
 - [Motion matching](docs/api/motion-matching.md): A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
 - [Camera and camera rigs](docs/api/camera-rigs.md): The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
 - [Decals](docs/api/decals.md): Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
+- [Reflection probes](docs/api/reflection-probes.md): Box-shaped scene captures that make a mirror in a room reflect the room, not the sky.
 - [Object scripts and type checking](docs/api/object-scripts.md): Per-object scripts with props and callbacks; static type checking with luau-lsp.
 - [Meshes, materials, camera and lights](docs/api/rendering.md): Meshes, textures, materials, colors, the camera, lights and graphics settings.
 - [Render settings, post effects and shaders](docs/api/render-settings.md): Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.

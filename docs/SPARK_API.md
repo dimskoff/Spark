@@ -14,6 +14,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Motion matching](api/motion-matching.md) - A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
 - [Camera and camera rigs](api/camera-rigs.md) - The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
 - [Decals](api/decals.md) - Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
+- [Reflection probes](api/reflection-probes.md) - Box-shaped scene captures that make a mirror in a room reflect the room, not the sky.
 - [Object scripts and type checking](api/object-scripts.md) - Per-object scripts with props and callbacks; static type checking with luau-lsp.
 - [Meshes, materials, camera and lights](api/rendering.md) - Meshes, textures, materials, colors, the camera, lights and graphics settings.
 - [Render settings, post effects and shaders](api/render-settings.md) - Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
@@ -120,6 +121,12 @@ The `camera` global and scene objects with a camera component stay in step.
 `decals.add` presses an image onto the opaque surfaces inside a box.
 
 [Read Decals](api/decals.md#decals).
+
+## Reflection probes
+
+`reflection_probe` captures the scene inside a box and blends it into reflections.
+
+[Read Reflection probes](api/reflection-probes.md#reflection-probes).
 
 ## Object scripts
 

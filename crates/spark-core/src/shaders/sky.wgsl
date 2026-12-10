@@ -68,6 +68,55 @@ fn ambient_reflection(r: vec3<f32>, roughness: f32) -> vec3<f32> {
     return frame.ambient.rgb;
 }
 
+// ─── Reflection probes (see crates/spark-render/src/probes.rs) ───
+
+// Box-shaped scene captures: each record is one probe and its six prefiltered cube faces live in six consecutive
+// layers of the cube array. At most 8 are stored; a slot with blend 0 is not in use.
+struct ReflectionProbe {
+    position: vec4<f32>, // xyz = box centre (m), w = cube-array slot
+    extents: vec4<f32>,  // xyz = box half extents (m), w = blend (0 = the probe does not apply)
+};
+@group(0) @binding(18) var<uniform> spark_reflection_probes: array<ReflectionProbe, 8>;
+@group(0) @binding(19) var spark_probe_cube: texture_cube_array<f32>;
+
+// Last mip of a 32x32 probe cube: 6 levels (32, 16, 8, 4, 2, 1).
+const SPARK_PROBE_MIPS: f32 = 5.0;
+
+// Where a ray leaving `local` (from the box centre) leaves the box: the direction that samples the cube, which is what
+// keeps a reflection anchored to the room instead of to the probe. `half` is the box half extent on each axis.
+fn probe_box_direction(local: vec3<f32>, half: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let axis = abs(dir);
+    // Distance to the +-half wall along each axis; a nearly zero component would divide by zero, so it is made large
+    // instead (the smallest real exit wins the min below).
+    let exit = select(vec3<f32>(1e30), (half - local * sign(dir)) / max(axis, vec3<f32>(1e-6)), axis > vec3<f32>(1e-6));
+    let distance = min(exit.x, min(exit.y, exit.z));
+    return normalize(local + dir * distance);
+}
+
+// Reflection of the environment seen at `world_pos` along `r`, prefiltered to `roughness`: the scene sky with the
+// reflection probes whose box contains the point blended over it, in slot order.
+fn probe_specular(world_pos: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f32> {
+    var env = ambient_reflection(r, roughness);
+    let count = min(frame.light_count.z, 8u);
+    let lod = clamp(roughness, 0.0, 1.0) * SPARK_PROBE_MIPS;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let probe = spark_reflection_probes[i];
+        let blend = probe.extents.w;
+        if (blend <= 0.0) {
+            continue;
+        }
+        let local = world_pos - probe.position.xyz;
+        if (any(abs(local) > probe.extents.xyz)) {
+            continue;
+        }
+        let dir = probe_box_direction(local, probe.extents.xyz, r);
+        // A cube-array sample takes the array index before the mip level.
+        let cube = textureSampleLevel(spark_probe_cube, spark_sky_sampler, dir, i, lod).rgb;
+        env = mix(env, cube, clamp(blend, 0.0, 1.0));
+    }
+    return env;
+}
+
 // ─── Screen-space reflections (see crates/spark-render/src/ssr.rs) ───
 
 // Last frame's resolved scene color (HDR, before post) and depth (reversed: 1 = near, 0 = far).

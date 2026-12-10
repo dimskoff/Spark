@@ -42,6 +42,7 @@ mod particles;
 mod physics;
 mod physics2d;
 mod reflect_bind;
+mod reflection_probe;
 mod replicate;
 mod rope;
 mod runtime;

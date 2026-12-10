@@ -147,6 +147,7 @@ impl Renderer {
             None => self.gi_probes.off(),
         }
         self.decals.sync(&self.queue, world);
+        self.probes.sync(&self.queue, world);
         // Shadow cubes of point / spot lights (light.shadows = true), the closest `light_shadows` of them.
         let light_max = (rs.light_shadows as usize).min(MAX_SHADOWED);
         let light_size = rs.light_shadow_size.clamp(64, self.device.limits().max_texture_dimension_2d.min(2048));
@@ -227,6 +228,29 @@ impl Renderer {
                 &self.ibl.lut,
                 self.ssr.views(),
                 (&self.decals.buffer, &self.decals.view),
+                (&self.probes.buffer, &self.probes.view),
+                self.ssgi.view(),
+                self.transmission.view(),
+                self.gi_probes.view(),
+            );
+            // The capture passes bind the same resources with the probe frame uniform instead.
+            self.probe_frame_bind_group = frame_bind_group(
+                &self.device,
+                &self.frame_layout,
+                &self.probe_frame_buffer,
+                &self.lights_buffer,
+                &self.clusters_buffer,
+                shadow_view,
+                &self.shadow_sampler,
+                sky_view,
+                &self.sky_sampler,
+                light_shadow_view,
+                &self.ibl.diffuse.view,
+                &self.ibl.specular.view,
+                &self.ibl.lut,
+                self.ssr.views(),
+                (&self.decals.buffer, &self.decals.view),
+                (&self.probes.buffer, &self.probes.view),
                 self.ssgi.view(),
                 self.transmission.view(),
                 self.gi_probes.view(),
@@ -264,7 +288,7 @@ impl Renderer {
             ambient: scene.ambient.to_linear(),
             fog_color,
             fog,
-            light_count: [light_count as u32, self.decals.count, 0, 0],
+            light_count: [light_count as u32, self.decals.count, self.probes.count, 0],
             shadow_view_proj: cascades[0].0.to_cols_array_2d(),
             shadow: [flag(shadows), 1.0 / shadow_size as f32, texel_world * 1.5, rs.shadow_distance],
             // With the shift of this frame: the difference to `view_proj` is the motion alone.
@@ -304,7 +328,6 @@ impl Renderer {
             probes,
             probes_info,
         };
-        self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         // The light list is its own storage buffer (group 0, binding 6): upload it once, after the shadow slots
         // were written into `params.y`.
         if !lights.is_empty() {
@@ -616,6 +639,13 @@ impl Renderer {
         self.light_batch_owner = light_owner;
         self.light_batch_faces = light_faces;
 
+        // The frame's material bind groups and its probe captures are part of preparing the frame, not of drawing it:
+        // both read the batches above, and the capture passes need the same bind groups the color pass will bind.
+        self.ensure_batch_materials(world, rs.filter == TextureFilter::Nearest);
+        self.capture_due_probes(world, &frame);
+        // Only now is the frame uniform final: a capture runs with its own copy of it.
+        self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+
         // The frame's passes as data, in the order they run (the post stages are appended to this same list by
         // `draw_post`). These facts mirror exactly the passes decided above.
         self.begin_frame_graph();
@@ -705,43 +735,9 @@ impl Renderer {
         let sky = world.scene.sky;
         let nearest = world.render.filter == TextureFilter::Nearest;
         let bg = world.scene.background.to_linear();
-        // The material bind groups below need `self` mutably while they read the batches: borrow the list out and hand
-        // it back before returning.
+        // The material bind groups were ensured with the frame's batches (see `ensure_batch_materials`), so the pass
+        // only looks them up. The list is borrowed out because the draws read `self` while iterating it.
         let batches = std::mem::take(&mut self.batches);
-        for b in &batches {
-            let Some(key) = b.maps(nearest) else { continue };
-            if !self.normal_mapped_groups.contains_key(&key) {
-                self.ensure_data_texture(&world.assets, b.normal_map, MapRole::Normal);
-                self.ensure_data_texture(&world.assets, b.orm_map, MapRole::Data);
-                let data = |t: Option<usize>, role: MapRole| t.and_then(|t| self.data_textures.get(&(self.texture_uids[t], role)));
-                let base = b.texture.map_or(&self.white.view, |t| &self.textures[t].view);
-                let view = wgpu::BindingResource::TextureView;
-                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("spark mapped material"),
-                    layout: &self.texture_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: view(base) },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.texture_samplers[if nearest { 0 } else { 1 }]),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: view(data(b.normal_map, MapRole::Normal).unwrap_or(&self.flat_normal.normal)),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: view(data(b.orm_map, MapRole::Data).unwrap_or(&self.flat_normal.orm)),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: view(b.emissive_map.map_or(&self.flat_normal.white, |t| &self.textures[t].view)),
-                        },
-                    ],
-                });
-                self.normal_mapped_groups.insert(key, group);
-            }
-        }
 
         let opaque = phase == ScenePhase::Opaque;
         if sky.is_some() && opaque {
@@ -825,6 +821,253 @@ impl Renderer {
             }
         }
         self.batches = batches;
+    }
+
+    /// Creates the texture bind group of every normal / ORM / emissive-mapped batch once per frame. The color pass and
+    /// the probe captures both bind them; ensuring them before either runs keeps a capture from mutating the renderer
+    /// while it draws with it.
+    fn ensure_batch_materials(&mut self, world: &World, nearest: bool) {
+        let batches = std::mem::take(&mut self.batches);
+        for b in &batches {
+            let Some(key) = b.maps(nearest) else { continue };
+            if self.normal_mapped_groups.contains_key(&key) {
+                continue;
+            }
+            self.ensure_data_texture(&world.assets, b.normal_map, MapRole::Normal);
+            self.ensure_data_texture(&world.assets, b.orm_map, MapRole::Data);
+            let data = |t: Option<usize>, role: MapRole| t.and_then(|t| self.data_textures.get(&(self.texture_uids[t], role)));
+            let base = b.texture.map_or(&self.white.view, |t| &self.textures[t].view);
+            let view = wgpu::BindingResource::TextureView;
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("spark mapped material"),
+                layout: &self.texture_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: view(base) },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.texture_samplers[if nearest { 0 } else { 1 }]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: view(data(b.normal_map, MapRole::Normal).unwrap_or(&self.flat_normal.normal)),
+                    },
+                    wgpu::BindGroupEntry { binding: 3, resource: view(data(b.orm_map, MapRole::Data).unwrap_or(&self.flat_normal.orm)) },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: view(b.emissive_map.map_or(&self.flat_normal.white, |t| &self.textures[t].view)),
+                    },
+                ],
+            });
+            self.normal_mapped_groups.insert(key, group);
+        }
+        self.batches = batches;
+    }
+
+    /// Captures every probe whose cube is stale this frame (see [`crate::probes::Probes::due`]).
+    fn capture_due_probes(&mut self, world: &World, base: &FrameUniform) {
+        let due = self.probes.due(world);
+        for (slot, id, revision, probe) in due {
+            self.capture_probe(world, base, slot, id, revision, &probe);
+        }
+    }
+
+    /// Renders the six cube faces of one probe, reads them back, prefilters them on the CPU and uploads the result into
+    /// the probe's layers. One face is submitted at a time because each needs a different frame uniform; the readback
+    /// waits for the GPU, which is why a probe is a snapshot and not part of the per-frame path.
+    fn capture_probe(
+        &mut self,
+        world: &World,
+        base: &FrameUniform,
+        slot: usize,
+        id: u64,
+        revision: u64,
+        probe: &spark_core::reflection_probe::ReflectionProbe,
+    ) {
+        let size = probe.capture_size();
+        let mip = (spark_core::reflection_probe::MAX_PROBE_RESOLUTION / size).trailing_zeros();
+        let (colors, depth, texture): ([wgpu::TextureView; 6], wgpu::TextureView, wgpu::Texture) = {
+            let capture = self.probes.capture();
+            let Some(faces) = capture.color.get(mip as usize) else {
+                log::warn!("reflection probe at {size}px has no capture mip; skipping the capture");
+                return;
+            };
+            let Some(depth) = capture.depth.get(mip as usize).cloned() else {
+                log::warn!("reflection probe at {size}px has no capture depth; skipping the capture");
+                return;
+            };
+            (std::array::from_fn(|face| faces[face].clone()), depth, capture.texture.clone())
+        };
+        let texel = crate::ibl::bytes_per_texel(self.scene_format);
+        let padded = (size * texel).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("spark reflection probe readback"),
+            size: u64::from(padded) * u64::from(size) * 6,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        if world.scene.sky.is_some() {
+            self.ensure_sky_pipeline(1);
+        }
+        // The capture draws at one sample per pixel whatever the game's MSAA setting, so its pipelines are not the
+        // color pass's. Ensured here because `draw_capture_batches` only looks them up.
+        let batches = std::mem::take(&mut self.batches);
+        for b in &batches {
+            if b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0 {
+                continue;
+            }
+            if !self.ensure_shader_pipeline(b.shader, (self.scene_format, b.variant, 1)) {
+                self.ensure_shader_pipeline(ShaderRef::Default, (self.scene_format, b.variant, 1));
+            }
+        }
+        self.batches = batches;
+        let nearest = world.render.filter == TextureFilter::Nearest;
+        let bg = world.scene.background.to_linear();
+        for (face, color) in colors.iter().enumerate() {
+            let (view, proj) = crate::probes::capture_view_proj(probe.position, face);
+            let view_proj = proj * view;
+            // The capture runs as a normal opaque pass with the probe's camera: no lights, decals, shadows, SSR, GI,
+            // contact shadows, fog or debug view. Sky lighting (diffuse IBL) and the sun stay: they are what gives the
+            // captured room its own colour.
+            let mut pf = *base;
+            pf.view_proj = view_proj.to_cols_array_2d();
+            pf.view = view.to_cols_array_2d();
+            pf.proj = proj.to_cols_array_2d();
+            pf.inv_view_proj = view_proj.inverse().to_cols_array_2d();
+            pf.camera_pos = probe.position.extend(1.0).to_array();
+            pf.camera = [crate::probes::CAPTURE_NEAR, crate::probes::CAPTURE_FAR, std::f32::consts::FRAC_PI_2, 1.0];
+            pf.screen = [size as f32, size as f32, size as f32, size as f32];
+            pf.prev_view_proj = pf.view_proj;
+            pf.light_count = [0; 4];
+            pf.shadow = [0.0; 4];
+            pf.shadow_count = [0; 4];
+            pf.light_shadow = [0.0; 4];
+            pf.ibl = [pf.ibl[0], 0.0, 0.0, 0.0];
+            pf.gi = [0.0; 4];
+            pf.fog = [0.0; 4];
+            pf.fog_height = [0.0; 4];
+            self.queue.write_buffer(&self.probe_frame_buffer, 0, bytemuck::bytes_of(&pf));
+
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark probe capture") });
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("spark probe face"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: 1.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &self.probe_frame_bind_group, &[]);
+                if world.scene.sky.is_some()
+                    && let Some(sky) = self.sky_pipelines.get(&1)
+                {
+                    pass.set_pipeline(sky);
+                    pass.draw(0..3, 0..1);
+                }
+                self.draw_capture_batches(&mut pass, nearest);
+            }
+            if face == colors.len() - 1 {
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: mip,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &staging,
+                        layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(size) },
+                    },
+                    wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 },
+                );
+            }
+            self.queue.submit([encoder.finish()]);
+        }
+
+        let slice = staging.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        if let Err(err) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("reflection probe capture readback failed: {err}");
+            return;
+        }
+        let faces = match slice.get_mapped_range() {
+            Ok(data) => {
+                let faces = crate::probes::decode_faces(&data, size, padded, self.scene_format);
+                drop(data);
+                faces
+            }
+            Err(err) => {
+                log::warn!("reflection probe capture readback failed: {err:?}");
+                None
+            }
+        };
+        staging.unmap();
+        let Some(faces) = faces else { return };
+        let Some(source) = crate::ibl::CubeSource::from_linear(size, faces) else {
+            log::warn!("reflection probe capture of {size}x{size} faces does not fit the prefilter");
+            return;
+        };
+        let levels = crate::ibl::specular(&source, crate::probes::PROBE_SIZE, crate::probes::PROBE_MIPS);
+        crate::ibl::write_cube_array_levels(&self.queue, self.probes.cube(), slot as u32 * 6, &levels);
+        self.probes.mark_captured(slot, id, revision);
+    }
+
+    /// Draws the opaque batches into a probe capture pass. Same bindings as the color pass, but no split: a probe
+    /// captures the opaque scene only.
+    fn draw_capture_batches(&self, pass: &mut wgpu::RenderPass<'_>, nearest: bool) {
+        let (mut last_pipe, mut last_shader, mut last_mesh, mut last_texture) = (None, None, usize::MAX, None::<MaterialMapsKey>);
+        let mut last_skin: Option<ObjectId> = None;
+        for b in self.batches.iter().filter(|b| b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0) {
+            if last_pipe != Some((b.shader, b.variant)) {
+                let key = (self.scene_format, b.variant, 1);
+                let pipe = self
+                    .shader(b.shader)
+                    .pipelines
+                    .get(&key)
+                    .and_then(|p| p.as_ref())
+                    // `capture_probe` ensured the default pipeline for a variant whose shader the GPU rejected.
+                    .unwrap_or_else(|| self.pipeline(ShaderRef::Default, key));
+                pass.set_pipeline(pipe);
+                last_pipe = Some((b.shader, b.variant));
+            }
+            if last_shader != Some(b.shader) {
+                pass.set_bind_group(3, &self.shader(b.shader).resources, &[]);
+                last_shader = Some(b.shader);
+            }
+            pass.set_bind_group(1, &self.object_bind_group, &[]);
+            let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
+            let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, nearest);
+            if last_texture != Some(textures) {
+                let group = match b.maps(nearest) {
+                    Some(key) => &self.normal_mapped_groups[&key], // created above
+                    None => {
+                        let tex = b.texture.map(|t| &self.textures[t]).unwrap_or(&self.white);
+                        if nearest { &tex.nearest } else { &tex.linear }
+                    }
+                };
+                pass.set_bind_group(2, group, &[]);
+                last_texture = Some(textures);
+            }
+            if last_mesh != b.mesh || last_skin != b.skin {
+                pass.set_vertex_buffer(0, self.batch_vertices(b));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                last_mesh = b.mesh;
+                last_skin = b.skin;
+            }
+            pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
+        }
     }
 
     /// Copies the opaque scene color of this frame into the transmission image, then builds its mip chain. It runs

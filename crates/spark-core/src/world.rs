@@ -97,6 +97,8 @@ pub struct World {
     pub camera_rigs: crate::camera_rig::CameraRigs,
     /// Images projected onto surfaces (see [`crate::decal`]).
     pub decals: crate::decal::Decals,
+    /// Box-shaped scene captures reflected on the surfaces inside them (see [`crate::reflection_probe`]).
+    pub reflection_probes: crate::reflection_probe::ReflectionProbes,
     /// Destructible objects, their debris and pending `broken` events (see [`crate::destruction`]).
     pub destruction: Destruction,
     /// Height-grid terrains and their chunks (see [`crate::terrain`]).
@@ -386,6 +388,7 @@ impl World {
         crate::particles::clear(self);
         self.camera_rigs.clear();
         self.decals.clear();
+        self.reflection_probes.clear();
         self.destruction.clear();
         self.terrains.clear();
         self.live_sky = None;

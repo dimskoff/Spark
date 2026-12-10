@@ -51,6 +51,7 @@ pub mod physics2d;
 pub mod pick;
 pub mod profile;
 mod reflect;
+pub mod reflection_probe;
 pub mod registry;
 pub mod render;
 pub mod rope;

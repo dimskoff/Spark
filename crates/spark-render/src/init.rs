@@ -197,6 +197,18 @@ impl Renderer {
                     },
                     count: None,
                 },
+                // Reflection probes: their box records and their prefiltered cubes (see `probes.rs`).
+                uniform_entry(crate::probes::PROBE_BUFFER_BINDING, false, crate::probes::BUFFER_SIZE, fs),
+                wgpu::BindGroupLayoutEntry {
+                    binding: crate::probes::PROBE_CUBE_BINDING,
+                    visibility: fs,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::CubeArray,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         );
         // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`.
@@ -286,7 +298,11 @@ impl Renderer {
         let ssgi = crate::ssgi::Ssgi::new(&device);
         let transmission = crate::transmission::Transmission::new(&device, scene_format);
         let gi_probes = crate::gi_probes::GiProbes::new(&device);
-        let frame_bind_group = frame_bind_group(
+        let probes = crate::probes::Probes::new(&device, ibl.format, scene_format);
+        // Uniform block of a probe capture pass: the same layout as the frame, written per cube face while the scene
+        // is captured (see `capture_probe` in `scene.rs`).
+        let probe_frame_buffer = uniform_buffer(&device, "spark probe frame", frame_size);
+        let scene_bind_group = frame_bind_group(
             &device,
             &frame_layout,
             &frame_buffer,
@@ -302,6 +318,28 @@ impl Renderer {
             &ibl.lut,
             ssr.views(),
             (&decals.buffer, &decals.view),
+            (&probes.buffer, &probes.view),
+            ssgi.view(),
+            transmission.view(),
+            gi_probes.view(),
+        );
+        let probe_frame_bind_group = frame_bind_group(
+            &device,
+            &frame_layout,
+            &probe_frame_buffer,
+            &lights_buffer,
+            &clusters_buffer,
+            &shadow_dummy.view,
+            &shadow_sampler,
+            &sky_dummy.view,
+            &sky_sampler,
+            &light_shadow_dummy.view,
+            &ibl.diffuse.view,
+            &ibl.specular.view,
+            &ibl.lut,
+            ssr.views(),
+            (&decals.buffer, &decals.view),
+            (&probes.buffer, &probes.view),
             ssgi.view(),
             transmission.view(),
             gi_probes.view(),
@@ -541,7 +579,7 @@ impl Renderer {
             frame_buffer,
             lights_buffer,
             clusters_buffer,
-            frame_bind_group,
+            frame_bind_group: scene_bind_group,
             object_layout,
             object_buffer,
             object_bind_group,
@@ -559,6 +597,9 @@ impl Renderer {
             ssgi,
             transmission,
             gi_probes,
+            probes,
+            probe_frame_buffer,
+            probe_frame_bind_group,
             mip_gen,
             skinning: None,
             cubemaps: Vec::new(),
@@ -748,11 +789,12 @@ pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 /// Storage buffers the 3D pass binds per shader stage: the instance records of every drawn object (group 1), this
 /// frame's lights (group 0, binding 6) and the clustered light grid (group 0, binding 10, see [`crate::clusters`]).
 pub(crate) const STORAGE_BUFFERS: u32 = 3;
-/// Sampled textures the lit surface shader binds in its fragment stage: 12 frame textures in group 0 (sky cube, sun
-/// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy and the GI probes), the
-/// 4 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's default limit is 16, which a
-/// host that opens its own device (the editor through eframe) gets unless it asks for the adapter's limits.
-pub(crate) const SAMPLED_TEXTURES: u32 = 18;
+/// Sampled textures the lit surface shader binds in its fragment stage: 13 frame textures in group 0 (sky cube, sun
+/// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy, the GI probes and the
+/// reflection probe cubes), the 4 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's
+/// default limit is 16, which a host that opens its own device (the editor through eframe) gets unless it asks for the
+/// adapter's limits.
+pub(crate) const SAMPLED_TEXTURES: u32 = 19;
 
 /// Bytes one storage binding must reach: the cluster block is the widest of the three and dominates both the 16 KiB
 /// light list and one 256-byte instance record.
@@ -873,7 +915,7 @@ mod backend_tests {
         }
 
         // The sampled-texture boundary: wgpu's default of 16 (what eframe opens) and one short are refused with the fix.
-        assert_eq!(SAMPLED_TEXTURES, 18, "12 frame + 4 material + 2 custom-shader textures");
+        assert_eq!(SAMPLED_TEXTURES, 19, "13 frame + 4 material + 2 custom-shader textures");
         let storage_ok =
             wgpu::Limits { max_storage_buffers_per_shader_stage: 3, max_storage_buffer_binding_size: required, ..webgl2.clone() };
         for (textures, ok) in [(16, false), (SAMPLED_TEXTURES - 1, false), (SAMPLED_TEXTURES, true)] {
