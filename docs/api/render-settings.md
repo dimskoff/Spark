@@ -8,8 +8,8 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 
 ## Render settings and shaders
 
-The default is plain lit rendering. Built-in post effects (below) are all off by default; anything else is your own
-WGSL. Full shader reference with examples: [SPARK_SHADERS.md](../SPARK_SHADERS.md).
+Plain lit rendering by default; post effects (below) are off and the rest is your own WGSL. Full shader reference:
+[SPARK_SHADERS.md](../SPARK_SHADERS.md).
 
 ```lua
 graphics.height = 240                -- render the 3D scene 240 px tall (width keeps the aspect), nil = native

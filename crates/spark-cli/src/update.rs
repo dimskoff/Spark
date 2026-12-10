@@ -3,8 +3,9 @@
 use crate::util::{EXIT_FAILED, EXIT_USAGE};
 
 pub fn run(args: &[String]) -> i32 {
+    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--self").collect();
     if args.len() > 1 || args.first().is_some_and(|arg| arg.starts_with('-')) {
-        eprintln!("usage: spark update [version] (disabled in this preview)");
+        eprintln!("usage: spark update [version | --self] (self-update is disabled in this preview)");
         return EXIT_USAGE;
     }
     eprintln!("spark update: self-update is disabled in this preview. No installer was downloaded or run.");

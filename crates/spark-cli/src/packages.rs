@@ -10,10 +10,13 @@ use spark_project::packages::{self, Health, Locked, Source};
 
 use crate::util::*;
 
-const ADD_USAGE: &str = "usage: spark add <name> (--path DIR | --git URL [--rev REV]) [--game DIR] [--json]";
+const ADD_USAGE: &str = "usage: spark add <name>[@version] [--registry URL] [--game DIR] [--json]\n       spark add <name> (--path DIR | --git URL [--rev REV]) [--game DIR] [--json]";
 const REMOVE_USAGE: &str = "usage: spark remove <name> [--game DIR] [--json]";
 const INSTALL_USAGE: &str = "usage: spark install [--locked | --recover] [--game DIR] [--json]";
 const LIST_USAGE: &str = "usage: spark packages [--game DIR] [--json]";
+const SEARCH_USAGE: &str = "usage: spark search WORD [--registry URL] [--game DIR] [--json]";
+const UPDATE_USAGE: &str = "usage: spark update [NAME] [--registry URL] [--game DIR] [--json]";
+const PUBLISH_USAGE: &str = "usage: spark publish-index-entry DIR [--git URL] [--rev REV] [--spark RANGE] [--json]";
 
 fn usage(command: &str, json: bool, text: &str, usage: &str) -> i32 {
     if json {
@@ -46,27 +49,41 @@ fn locked_json(l: &Locked) -> serde_json::Value {
     json!({ "name": l.name, "version": l.version, "source": l.source, "commit": l.commit, "hash": l.hash })
 }
 
+enum AddSource {
+    Registry { spec: String, registry: Option<String> },
+    Explicit(Source),
+}
+
+struct PublishArgs {
+    dir: PathBuf,
+    git: Option<String>,
+    rev: Option<String>,
+    spark: Option<String>,
+}
+
 pub fn add(mut args: Vec<String>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{ADD_USAGE}");
         return EXIT_OK;
     }
     let json = take_flag(&mut args, "--json");
-    let parsed = (|| -> Result<(PathBuf, String, Source), String> {
+    let parsed = (|| -> Result<(PathBuf, String, AddSource), String> {
         let game = game_folder(&mut args)?;
         let path = take_value(&mut args, "--path")?;
         let git = take_value(&mut args, "--git")?;
         let rev = take_value(&mut args, "--rev")?;
+        let registry = take_value(&mut args, "--registry")?;
         if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
             return Err(format!("unknown option '{a}'"));
         }
         let [name] = args.as_slice() else { return Err("give one package name".into()) };
         let source = match (path, git, rev) {
-            (Some(p), None, None) => Source::Path(p),
-            (None, Some(url), rev) => Source::Git { url, rev },
+            (Some(p), None, None) => AddSource::Explicit(Source::Path(p)),
+            (None, Some(url), rev) => AddSource::Explicit(Source::Git { url, rev }),
             (Some(_), None, Some(_)) => return Err("--rev goes with --git".into()),
             (Some(_), Some(_), _) => return Err("either --path or --git".into()),
-            (None, None, _) => return Err("where from? --path DIR or --git URL".into()),
+            (None, None, Some(_)) => return Err("--rev goes with --git".into()),
+            (None, None, None) => AddSource::Registry { spec: name.clone(), registry },
         };
         Ok((game, name.clone(), source))
     })();
@@ -74,7 +91,11 @@ pub fn add(mut args: Vec<String>) -> i32 {
         Ok(v) => v,
         Err(e) => return usage("add", json, &e, ADD_USAGE),
     };
-    match packages::add(&game, &name, source) {
+    let result = match source {
+        AddSource::Explicit(source) => packages::add(&game, &name, source),
+        AddSource::Registry { spec, registry } => packages::add_named_with_registry(&game, &spec, registry.as_deref()),
+    };
+    match result {
         Ok(l) => {
             if json {
                 print_json(&json!({ "command": "add", "ok": true, "package": locked_json(&l) }));
@@ -213,6 +234,145 @@ pub fn list(mut args: Vec<String>) -> i32 {
         }
     }
     if bad { EXIT_FAILED } else { EXIT_OK }
+}
+
+pub fn search(mut args: Vec<String>) -> i32 {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{SEARCH_USAGE}");
+        return EXIT_OK;
+    }
+    let json = take_flag(&mut args, "--json");
+    let parsed = (|| -> Result<(PathBuf, String, Option<String>), String> {
+        let game = game_folder(&mut args)?;
+        let registry = take_value(&mut args, "--registry")?;
+        if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
+            return Err(format!("unknown option '{a}'"));
+        }
+        let [word] = args.as_slice() else { return Err("give one word to search for".into()) };
+        Ok((game, word.clone(), registry))
+    })();
+    let (game, word, registry) = match parsed {
+        Ok(v) => v,
+        Err(e) => return usage("search", json, &e, SEARCH_USAGE),
+    };
+    match packages::search(&game, &word, registry.as_deref()) {
+        Ok(hits) if hits.is_empty() => {
+            if json {
+                print_json(&json!({
+                    "command": "search", "ok": false, "exit_code": EXIT_FAILED,
+                    "code": crate::util::CLI_USAGE_CODE, "error": format!("no package matches '{word}'"),
+                    "query": word, "packages": []
+                }));
+            }
+            eprintln!("spark search: no package matches '{word}'");
+            EXIT_FAILED
+        }
+        Ok(hits) => {
+            if json {
+                let list: Vec<_> = hits
+                    .iter()
+                    .map(|hit| {
+                        json!({
+                            "name": hit.name, "version": hit.version, "description": hit.description, "spark": hit.spark
+                        })
+                    })
+                    .collect();
+                print_json(&json!({ "command": "search", "ok": true, "query": word, "packages": list }));
+            } else {
+                for hit in &hits {
+                    let version = hit.version.as_deref().unwrap_or("-");
+                    let description = hit.description.as_deref().unwrap_or("");
+                    println!("{} {}: {}", hit.name, version, description);
+                }
+            }
+            EXIT_OK
+        }
+        Err(e) => failed("search", json, &e),
+    }
+}
+
+pub fn update(mut args: Vec<String>) -> i32 {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{UPDATE_USAGE}");
+        return EXIT_OK;
+    }
+    let json = take_flag(&mut args, "--json");
+    let parsed = (|| -> Result<(PathBuf, Option<String>, Option<String>), String> {
+        let game = game_folder(&mut args)?;
+        let registry = take_value(&mut args, "--registry")?;
+        if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
+            return Err(format!("unknown option '{a}'"));
+        }
+        let name = match args.as_slice() {
+            [] => None,
+            [name] => Some(name.clone()),
+            _ => return Err("give one package name (or none for every registry package)".into()),
+        };
+        Ok((game, name, registry))
+    })();
+    let (game, name, registry) = match parsed {
+        Ok(v) => v,
+        Err(e) => return usage("update", json, &e, UPDATE_USAGE),
+    };
+    match packages::update(&game, name.as_deref(), registry.as_deref()) {
+        Ok(updated) => {
+            if json {
+                print_json(&json!({
+                    "command": "update", "ok": true,
+                    "packages": updated.iter().map(locked_json).collect::<Vec<_>>()
+                }));
+            } else if updated.is_empty() {
+                println!("spark update: no registry packages (a dependency needs version = \"range\")");
+            } else {
+                for l in &updated {
+                    println!("spark update: {} {}", l.name, l.version);
+                }
+            }
+            EXIT_OK
+        }
+        Err(e) => failed("update", json, &e),
+    }
+}
+
+pub fn publish_index_entry(mut args: Vec<String>) -> i32 {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{PUBLISH_USAGE}");
+        return EXIT_OK;
+    }
+    let json = take_flag(&mut args, "--json");
+    let parsed = (|| -> Result<PublishArgs, String> {
+        let git = take_value(&mut args, "--git")?;
+        let rev = take_value(&mut args, "--rev")?;
+        let spark = take_value(&mut args, "--spark")?;
+        if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
+            return Err(format!("unknown option '{a}'"));
+        }
+        let [dir] = args.as_slice() else { return Err("give one package folder".into()) };
+        Ok(PublishArgs { dir: PathBuf::from(dir), git, rev, spark })
+    })();
+    let PublishArgs { dir, git, rev, spark } = match parsed {
+        Ok(v) => v,
+        Err(e) => return usage("publish-index-entry", json, &e, PUBLISH_USAGE),
+    };
+    match spark_project::registry::index_entry(&dir, git.as_deref(), rev.as_deref(), spark.as_deref()) {
+        Ok((version, package)) => {
+            let entry = spark_project::registry::index_entry_toml(&package);
+            if json {
+                print_json(&json!({
+                    "command": "publish-index-entry", "ok": true,
+                    "package": {
+                        "name": package.name, "description": package.description, "version": version.version,
+                        "git": version.git, "rev": version.rev, "sha256": version.sha256, "spark": version.spark
+                    },
+                    "entry": entry
+                }));
+            } else {
+                print!("{entry}");
+            }
+            EXIT_OK
+        }
+        Err(e) => failed("publish-index-entry", json, &e),
+    }
 }
 
 pub(crate) fn installed_problem(name: &str, state: &Health) -> Option<String> {

@@ -41,6 +41,12 @@ read the entries below for your old version and the new one, fix the code, then 
   orbit rig with damping (`SPK-1110`), a joint or vehicle on a bodyless object (`SPK-1111`) and an asset path with the
   wrong letter case (`SPK-1112`). Findings never fail the command; `spark check` prints them as notes, and the MCP
   server exposes the same scan as `spark_lint`.
+- Package registry: `spark search WORD`, `spark add NAME[@version]`, `spark update [NAME]` and
+  `spark publish-index-entry DIR`. A registry is a git URL or local folder (`registry = "..."` in `game.toml`, or the
+  default placeholder) with `index.toml` entries (`name`, `description`, `versions` with `version`, `git`, `rev`,
+  `sha256`, `spark`). `spark add` resolves the newest version in its semver range whose engine range accepts this Spark,
+  verifies the tree hash, and records `git`/`rev`/`version`; the index is cached in `.spark-registry/` for offline use.
+  `spark update vX.Y.Z` still reports the disabled self-update.
 
 ### Templates
 

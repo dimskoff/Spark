@@ -117,10 +117,14 @@ const USAGE: &str = "Usage:
   spark world split <scene>               split a scene into streamed cells + world.toml around a streamed world
                 [--cell METERS]           side of one cell (default 64)   [--out DIR] (default: <scene dir>/world)   [--json]
   spark serve <path> [--port N] [--public] run the game as a dedicated server (no window or GPU)
-  spark add <name> --path DIR | --git URL add a package (shared Luau code) to packages/; require(\"@pkg/<name>\")
+  spark add <name>[@version]              add a package from the registry (game.toml registry = \"url\")
+  spark add <name> --path DIR | --git URL add a package from a folder or git URL to packages/; require(\"@pkg/<name>\")
   spark remove <name>                     remove a package
   spark install [--locked | --recover]    vendor the packages of game.toml, or recover without refreshing any source
   spark packages [--json]                 list the packages and whether they match spark.lock
+  spark search WORD [--json]              find packages in the registry (name or description)
+  spark update [NAME]                     update every registry package, or one, to the newest compatible version
+  spark publish-index-entry DIR           print the index.toml entry (name, version, sha256) of a package folder
   spark mcp                               Model Context Protocol server on stdio (for AI agents)
   spark licenses                          print the third-party license notices (also shipped as THIRD_PARTY_LICENSES.txt with every build)
   spark update [version]                  self-update is disabled in this preview; install releases manually
@@ -173,7 +177,14 @@ fn main() {
         Some("report") => std::process::exit(report::run(&raw[1..])),
         Some("map") => std::process::exit(map_cmd::run(&rest)),
         Some("test") => std::process::exit(test::run(&raw[1..])),
-        Some("update") => std::process::exit(update::run(&raw[1..])),
+        Some("update")
+            if rest
+                .iter()
+                .any(|arg| arg == "--self" || manifest::parse_version(arg).is_some() && (arg.starts_with('v') || arg.contains('.'))) =>
+        {
+            std::process::exit(update::run(&raw[1..]))
+        }
+        Some("update") => std::process::exit(packages::update(rest)),
         Some("api") => std::process::exit(api_cmd::run(rest)),
         Some("schema") => std::process::exit(schema_cmd::run(rest)),
         Some("doctor") => std::process::exit(doctor::run(rest)),
@@ -190,6 +201,8 @@ fn main() {
         Some("remove") => std::process::exit(packages::remove(rest)),
         Some("install") => std::process::exit(packages::install(rest)),
         Some("packages") => std::process::exit(packages::list(rest)),
+        Some("search") => std::process::exit(packages::search(rest)),
+        Some("publish-index-entry") => std::process::exit(packages::publish_index_entry(rest)),
         Some("mcp") => std::process::exit(mcp::run(rest)),
         Some("screenshot") => std::process::exit(visual::screenshot(rest)),
         Some("inspect") => std::process::exit(visual::inspect(rest)),

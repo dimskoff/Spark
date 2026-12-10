@@ -1,5 +1,5 @@
 //! Packages of a game (ADR 0007): `[dependencies]` in `game.toml`, vendored into `packages/<name>/`, pinned by
-//! `spark.lock`.
+//! `spark.lock`. [`crate::registry`] resolves `spark add NAME[@version]` and `spark update` through an index.
 //!
 //! This module has no network code: `git` sources run the `git` program.
 
@@ -39,6 +39,9 @@ pub enum Source {
 pub struct Dependency {
     pub name: String,
     pub source: Source,
+    /// Semver range of a package added from the registry (`^1.2`); `spark update` resolves it again. `None` for a
+    /// hand-written path/git dependency, which update leaves alone.
+    pub version: Option<String>,
 }
 
 /// `package.toml` of a package.
@@ -103,18 +106,27 @@ pub fn dependencies_of(table: &toml::Table) -> Result<Vec<Dependency>, String> {
             spec.get(k).map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("dependency '{name}': {k} must be a \"string\"")))
         };
         for key in spec.keys() {
-            if !matches!(key.as_str(), "path" | "git" | "rev") {
-                return Err(format!("dependency '{name}': unknown key '{key}' (allowed: path, git, rev)"));
+            if !matches!(key.as_str(), "path" | "git" | "rev" | "version") {
+                return Err(format!("dependency '{name}': unknown key '{key}' (allowed: path, git, rev, version)"));
             }
         }
+        let version = get("version").transpose()?;
+        if let Some(version) = &version {
+            crate::registry::VersionReq::parse(version).map_err(|e| format!("dependency '{name}': version: {e}"))?;
+        }
         let source = match (get("path").transpose()?, get("git").transpose()?, get("rev").transpose()?) {
-            (Some(p), None, None) => Source::Path(p),
+            (Some(p), None, None) => {
+                if version.is_some() {
+                    return Err(format!("dependency '{name}': version belongs to a registry (git) source"));
+                }
+                Source::Path(p)
+            }
             (None, Some(url), rev) => Source::Git { url, rev },
             (Some(_), Some(_), _) => return Err(format!("dependency '{name}': either path or git, not both")),
             (Some(_), None, Some(_)) => return Err(format!("dependency '{name}': rev belongs to a git source")),
             (None, None, _) => return Err(format!("dependency '{name}': needs path = \"...\" or git = \"...\"")),
         };
-        out.push(Dependency { name: name.clone(), source });
+        out.push(Dependency { name: name.clone(), source, version });
     }
     Ok(out)
 }
@@ -229,7 +241,7 @@ fn vendor(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
+pub(crate) fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
     let mut cmd = Command::new("git");
     // The transports a package may use (see [`check_git_url`]): a transport helper (`ext::`, `fd::`) runs a local
     // command, so it stays disabled for every git call, not only for the clone.
@@ -289,7 +301,7 @@ pub fn check_git_url(url: &str) -> Result<(), String> {
 
 /// Fetches a git source into a temporary folder at `rev` (or `commit`, which wins: the lock pins it). Returns the folder
 /// and the commit.
-fn fetch_git(url: &str, rev: Option<&str>, commit: Option<&str>) -> Result<(PathBuf, String), String> {
+pub(crate) fn fetch_git(url: &str, rev: Option<&str>, commit: Option<&str>) -> Result<(PathBuf, String), String> {
     check_git_url(url)?;
     let tmp = std::env::temp_dir().join(format!("spark-pkg-{}-{}", std::process::id(), unique()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -769,11 +781,11 @@ fn installed_packages(game: &Path) -> Result<InstalledPackages, String> {
 
 /// Rewrites the `[dependencies]` table of `game.toml` (other keys, comments and their order stay as they are).
 pub fn set_dependency(game: &Path, name: &str, source: Option<&Source>) -> Result<(), String> {
-    let text = dependency_document(game, name, source)?;
+    let text = dependency_document(game, name, source, None)?;
     replace_synced(&game.join(crate::manifest::FILE), text.as_bytes())
 }
 
-fn dependency_document(game: &Path, name: &str, source: Option<&Source>) -> Result<String, String> {
+fn dependency_document(game: &Path, name: &str, source: Option<&Source>, version: Option<&str>) -> Result<String, String> {
     let path = game.join(crate::manifest::FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -798,6 +810,9 @@ fn dependency_document(game: &Path, name: &str, source: Option<&Source>) -> Resu
                     if let Some(r) = rev {
                         t.insert("rev", r.as_str().into());
                     }
+                    if let Some(version) = version {
+                        t.insert("version", version.into());
+                    }
                 }
             }
             deps[name] = toml_edit::value(t);
@@ -812,20 +827,97 @@ fn dependency_document(game: &Path, name: &str, source: Option<&Source>) -> Resu
 
 /// `spark add`: declares, vendors and locks one package.
 pub fn add(game: &Path, name: &str, source: Source) -> Result<Locked, String> {
+    add_package(game, name, source, None, None)
+}
+
+/// `spark add NAME[@version]` from the registry: resolves the newest compatible version and vendors it.
+pub fn add_named(game: &Path, spec: &str) -> Result<Locked, String> {
+    add_named_with_registry(game, spec, None)
+}
+
+/// [`add_named`] with an explicit index (`--registry URL`); `None` uses `game.toml` or the default.
+pub fn add_named_with_registry(game: &Path, spec: &str, registry: Option<&str>) -> Result<Locked, String> {
+    let (name, requirement, requested) = package_spec(spec)?;
+    let loaded = crate::registry::load_with(game, registry)?;
+    let selected = loaded.index.select(&name, &requirement, spark_core::VERSION)?;
+    // Without an explicit `@range`, stay on the compatibility line of the version that was picked.
+    let version = requested.unwrap_or_else(|| format!("^{}", selected.version));
+    let source = Source::Git { url: selected.git, rev: Some(selected.rev) };
+    add_package(game, &name, source, Some(&version), Some(&selected.sha256))
+}
+
+fn package_spec(spec: &str) -> Result<(String, crate::registry::VersionReq, Option<String>), String> {
+    let (name, version) = match spec.split_once('@') {
+        Some((name, version)) => (name, Some(version)),
+        None => (spec, None),
+    };
+    if !valid_name(name) {
+        return Err(name_error(name));
+    }
+    let requested = match version {
+        Some(version) if version.trim().is_empty() => return Err(format!("package '{name}': empty version after '@'")),
+        Some(version) => Some(version.trim().to_string()),
+        None => None,
+    };
+    let requirement = match &requested {
+        Some(version) => crate::registry::VersionReq::parse(version)?,
+        None => crate::registry::VersionReq::any(),
+    };
+    Ok((name.to_string(), requirement, requested))
+}
+
+fn add_package(game: &Path, name: &str, source: Source, version: Option<&str>, expected_sha: Option<&str>) -> Result<Locked, String> {
     // A path is written with '/' so the game works on every system.
     let source = match source {
         Source::Path(p) => Source::Path(p.replace('\\', "/")),
         other => other,
     };
-    edit_package(game, name, Some(source))?.ok_or_else(|| format!("package '{name}' was not prepared"))
+    edit_package(game, name, Some(source), version, expected_sha)?.ok_or_else(|| format!("package '{name}' was not prepared"))
 }
 
 /// `spark remove`: the package leaves `game.toml`, `spark.lock` and `packages/`.
 pub fn remove(game: &Path, name: &str) -> Result<(), String> {
-    edit_package(game, name, None).map(|_| ())
+    edit_package(game, name, None, None, None).map(|_| ())
 }
 
-fn edit_package(game: &Path, name: &str, source: Option<Source>) -> Result<Option<Locked>, String> {
+/// `spark update [NAME]`: resolves the declared registry range again and vendors the newest compatible version.
+pub fn update(game: &Path, name: Option<&str>, registry: Option<&str>) -> Result<Vec<Locked>, String> {
+    let declared = declared(game)?;
+    let targets: Vec<&Dependency> = match name {
+        Some(name) => {
+            let Some(found) = declared.iter().find(|dependency| dependency.name == name) else {
+                return Err(format!("no package '{name}' in this game"));
+            };
+            if found.version.is_none() {
+                return Err(format!("package '{name}' is not from the registry (it has no version = range)"));
+            }
+            vec![found]
+        }
+        None => declared.iter().filter(|dependency| dependency.version.is_some()).collect(),
+    };
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let loaded = crate::registry::load_with(game, registry)?;
+    let mut updated = Vec::with_capacity(targets.len());
+    for dependency in targets {
+        let range = dependency.version.as_deref().ok_or_else(|| format!("package '{}' is not from the registry", dependency.name))?;
+        let requirement = crate::registry::VersionReq::parse(range)?;
+        let selected = loaded.index.select(&dependency.name, &requirement, spark_core::VERSION)?;
+        let source = Source::Git { url: selected.git, rev: Some(selected.rev) };
+        let locked = add_package(game, &dependency.name, source, Some(range), Some(&selected.sha256))?;
+        updated.push(locked);
+    }
+    Ok(updated)
+}
+
+fn edit_package(
+    game: &Path,
+    name: &str,
+    source: Option<Source>,
+    version: Option<&str>,
+    expected_sha: Option<&str>,
+) -> Result<Option<Locked>, String> {
     if !valid_name(name) {
         return Err(name_error(name));
     }
@@ -837,7 +929,7 @@ fn edit_package(game: &Path, name: &str, source: Option<Source>) -> Result<Optio
     {
         return Err(format!("no package '{name}' in this game"));
     }
-    let manifest = dependency_document(game, name, source.as_ref())?;
+    let manifest = dependency_document(game, name, source.as_ref(), version)?;
     let adding = source.is_some();
     let stage = create_stage(game)?;
     let incoming = stage.join("incoming");
@@ -846,7 +938,21 @@ fn edit_package(game: &Path, name: &str, source: Option<Source>) -> Result<Optio
         source
             .map(|source| {
                 ensure_packages_dir(game, &stage)?;
-                install_into(game, &incoming.join(DIR), &Dependency { name: name.to_string(), source }, None)
+                let installed = install_into(
+                    game,
+                    &incoming.join(DIR),
+                    &Dependency { name: name.to_string(), source, version: version.map(str::to_string) },
+                    None,
+                )?;
+                if let Some(expected) = expected_sha
+                    && installed.hash != expected
+                {
+                    return Err(format!(
+                        "package '{name}' {}: the files at its source do not match the index sha256 (expected {expected}, got {})",
+                        installed.version, installed.hash
+                    ));
+                }
+                Ok(installed)
             })
             .transpose()
     })();
@@ -858,6 +964,16 @@ fn edit_package(game: &Path, name: &str, source: Option<Source>) -> Result<Optio
     let changes = [(package.as_path(), adding), (Path::new(crate::manifest::FILE), true)];
     commit_changes(game, &stage, changes, || write_lock(game, &lock))?;
     Ok(locked)
+}
+
+/// `spark search WORD`: packages of the configured index whose name or description contains `word`.
+pub fn search(game: &Path, word: &str, registry: Option<&str>) -> Result<Vec<crate::registry::Hit>, String> {
+    let word = word.trim();
+    if word.is_empty() {
+        return Err("search needs a word".into());
+    }
+    let loaded = crate::registry::load_with(game, registry)?;
+    Ok(loaded.index.search(word, spark_core::VERSION))
 }
 
 /// `spark install`: vendors every declared package again (git ones at the locked commit), drops undeclared ones and
@@ -1274,7 +1390,7 @@ replace = true
             let root = PathBuf::from(directory);
             let _guard = InstallGuard::acquire(&root).unwrap();
             let stage = create_stage(&root).unwrap();
-            let dep = Dependency { name: "kit".into(), source: Source::Path("kit-source".into()) };
+            let dep = Dependency { name: "kit".into(), source: Source::Path("kit-source".into()), version: None };
             let installed = install_into(&root, &stage.join("incoming/packages"), &dep, None).unwrap();
             // Pause the real commit after the new lock is published, before the committed marker.
             commit_changes(&root, &stage, [(Path::new("packages/kit"), true)], || {
@@ -1457,7 +1573,7 @@ replace = true
         assert!(g.join("packages/ui-kit/src/util.luau").is_file());
         let toml = std::fs::read_to_string(g.join("game.toml")).unwrap();
         assert!(toml.starts_with("# my game\ntitle = \"Test\""), "other keys and comments stay: {toml}");
-        assert_eq!(declared(&g).unwrap(), vec![Dependency { name: "ui-kit".into(), source: Source::Path("../kit".into()) }]);
+        assert_eq!(declared(&g).unwrap(), vec![Dependency { name: "ui-kit".into(), source: Source::Path("../kit".into()), version: None }]);
         // The manifest of the game still loads with the table in it.
         assert_eq!(crate::manifest::Manifest::load(&g).unwrap().title.as_deref(), Some("Test"));
         assert_eq!(health(&g).unwrap()["ui-kit"], Health::Ok);
@@ -1503,11 +1619,15 @@ replace = true
         assert!(parse("[dependencies]\na = { path = \"x\", git = \"y\" }").unwrap_err().contains("not both"));
         assert!(parse("[dependencies]\na = { pth = \"x\" }").unwrap_err().contains("unknown key 'pth'"));
         assert!(parse("[dependencies]\na = { path = \"x\", rev = \"v1\" }").unwrap_err().contains("git source"));
+        assert!(parse("[dependencies]\na = { path = \"x\", version = \"^1\" }").unwrap_err().contains("version belongs"));
+        assert!(parse("[dependencies]\na = { git = \"https://x/y.git\", version = \"^\" }").is_err());
         assert!(parse("[dependencies]\na = \"1.0\"").is_err());
         assert_eq!(
             parse("[dependencies]\na = { git = \"https://x/y.git\", rev = \"v1\" }").unwrap()[0].source,
             Source::Git { url: "https://x/y.git".into(), rev: Some("v1".into()) }
         );
+        let registry = &parse("[dependencies]\na = { git = \"https://x/y.git\", rev = \"v1\", version = \"^1.2\" }").unwrap()[0];
+        assert_eq!(registry.version.as_deref(), Some("^1.2"));
     }
 
     /// The hash does not depend on the order files are listed in or on dot-folders such as `.git`.
@@ -1590,6 +1710,160 @@ replace = true
         assert_eq!(again[0].commit, first.commit, "install keeps the locked commit");
         assert_eq!(std::fs::read_to_string(g.join("packages/dialogue/init.luau")).unwrap(), "return { v = 1 }\n");
         assert!(!g.join("packages/dialogue/.git").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn have_git() -> bool {
+        Command::new("git").arg("--version").output().is_ok()
+    }
+
+    /// A package in its own local git repository: the `git`, `rev` and `sha256` of an index version entry.
+    fn published_repo(dir: &Path, name: &str, version: &str, body: &str) -> (String, String, String) {
+        package(dir, name, version, body);
+        let run = |args: &[&str]| git(args, Some(dir)).unwrap();
+        run(&["init", "--quiet"]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", version]);
+        let rev = run(&["rev-parse", "HEAD"]);
+        let sha = tree_hash(dir).unwrap();
+        (dir.to_string_lossy().replace('\\', "/"), rev, sha)
+    }
+
+    fn version_toml(version: &str, git_url: &str, rev: &str, sha: &str, spark: &str) -> String {
+        let q = |s: &str| toml_edit::Value::from(s).to_string();
+        format!(
+            "[[package.versions]]\nversion = {}\ngit = {}\nrev = {}\nsha256 = {}\nspark = {}\n",
+            q(version),
+            q(git_url),
+            q(rev),
+            q(sha),
+            q(spark)
+        )
+    }
+
+    fn write_registry(game: &Path, index: &Path) {
+        let value = toml_edit::Value::from(index.to_string_lossy().replace('\\', "/")).to_string();
+        let mut text = std::fs::read_to_string(game.join(crate::manifest::FILE)).unwrap();
+        text.push_str(&format!("registry = {value}\n"));
+        std::fs::write(game.join(crate::manifest::FILE), text).unwrap();
+        std::fs::create_dir_all(index).unwrap();
+    }
+
+    #[test]
+    fn registry_add_update_and_remove() {
+        if !have_git() {
+            eprintln!("skipping: no git");
+            return;
+        }
+        let root = temp("registry");
+        let (g, index) = (root.join("game"), root.join("index"));
+        std::fs::create_dir_all(&g).unwrap();
+        game(&g);
+        write_registry(&g, &index);
+        let v1 = published_repo(&root.join("kit-1.0"), "kit", "1.0.0", "return { v = 1 }\n");
+        let v11 = published_repo(&root.join("kit-1.1"), "kit", "1.1.0", "return { v = 11 }\n");
+        let entry = |version: &str, repo: &(String, String, String)| version_toml(version, &repo.0, &repo.1, &repo.2, ">=1.0, <2.0");
+        let index_text = |extra: &str| {
+            format!(
+                "format = 1\n[[package]]\nname = \"kit\"\ndescription = \"Shared widgets\"\n{}{}{extra}",
+                entry("1.0.0", &v1),
+                entry("1.1.0", &v11)
+            )
+        };
+        std::fs::write(index.join(crate::registry::INDEX_FILE), index_text("")).unwrap();
+
+        let added = add_named(&g, "kit@^1.0").unwrap();
+        assert_eq!(added.version, "1.1.0");
+        assert_eq!(std::fs::read_to_string(g.join("packages/kit/init.luau")).unwrap(), "return { v = 11 }\n");
+        let dependencies = declared(&g).unwrap();
+        assert_eq!(dependencies[0].version.as_deref(), Some("^1.0"));
+        assert_eq!(dependencies[0].source, Source::Git { url: v11.0.clone(), rev: Some(v11.1.clone()) });
+        assert_eq!(health(&g).unwrap()["kit"], Health::Ok);
+
+        let v12 = published_repo(&root.join("kit-1.2"), "kit", "1.2.0", "return { v = 12 }\n");
+        std::fs::write(index.join(crate::registry::INDEX_FILE), index_text(&entry("1.2.0", &v12))).unwrap();
+        let updated = update(&g, Some("kit"), None).unwrap();
+        assert_eq!(updated[0].version, "1.2.0");
+        assert_eq!(std::fs::read_to_string(g.join("packages/kit/init.luau")).unwrap(), "return { v = 12 }\n");
+        assert_eq!(health(&g).unwrap()["kit"], Health::Ok);
+
+        remove(&g, "kit").unwrap();
+        assert!(!g.join("packages/kit").exists() && declared(&g).unwrap().is_empty() && read_lock(&g).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn registry_refuses_a_version_conflict_and_an_incompatible_engine() {
+        if !have_git() {
+            eprintln!("skipping: no git");
+            return;
+        }
+        let root = temp("registry-refuse");
+        let (g, index) = (root.join("game"), root.join("index"));
+        std::fs::create_dir_all(&g).unwrap();
+        game(&g);
+        write_registry(&g, &index);
+        let old = published_repo(&root.join("kit-1.0"), "kit", "1.0.0", "return 1\n");
+        let future = published_repo(&root.join("future-2.0"), "future", "2.0.0", "return 2\n");
+        let text = format!(
+            "[[package]]\nname = \"kit\"\ndescription = \"K\"\n{}\n[[package]]\nname = \"future\"\n{}\n",
+            version_toml("1.0.0", &old.0, &old.1, &old.2, ">=1.0, <2.0"),
+            version_toml("2.0.0", &future.0, &future.1, &future.2, ">=2.0")
+        );
+        std::fs::write(index.join(crate::registry::INDEX_FILE), text).unwrap();
+
+        let conflict = add_named(&g, "kit@^3.0").unwrap_err();
+        assert!(conflict.contains("no version matches"), "{conflict}");
+        let engine = add_named(&g, "future").unwrap_err();
+        assert!(engine.contains("supports this Spark") && engine.contains("2.0.0"), "{engine}");
+        assert!(declared(&g).unwrap().is_empty() && read_lock(&g).unwrap().is_empty());
+        assert!(!g.join("packages/kit").exists() && !g.join("packages/future").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cached_index_keeps_search_and_add_working_offline() {
+        if !have_git() {
+            eprintln!("skipping: no git");
+            return;
+        }
+        let root = temp("registry-offline");
+        let (g, index) = (root.join("game"), root.join("index"));
+        std::fs::create_dir_all(&g).unwrap();
+        game(&g);
+        write_registry(&g, &index);
+        let kit = published_repo(&root.join("kit-1.0"), "kit", "1.0.0", "return 1\n");
+        let ui = published_repo(&root.join("ui-1.0"), "ui", "1.0.0", "return 2\n");
+        let text = format!(
+            "[[package]]\nname = \"kit\"\ndescription = \"K\"\n{}\n[[package]]\nname = \"ui\"\ndescription = \"U\"\n{}\n",
+            version_toml("1.0.0", &kit.0, &kit.1, &kit.2, ">=1.0"),
+            version_toml("1.0.0", &ui.0, &ui.1, &ui.2, ">=1.0")
+        );
+        std::fs::write(index.join(crate::registry::INDEX_FILE), text).unwrap();
+        add_named(&g, "kit").unwrap();
+
+        // The index source is gone; the cached copy still answers search and resolves the second package.
+        std::fs::rename(&index, root.join("index-offline")).unwrap();
+        let hits = search(&g, "ui", None).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "ui");
+        let added = add_named(&g, "ui").unwrap();
+        assert_eq!(added.version, "1.0.0");
+        assert!(health(&g).unwrap()["ui"] == Health::Ok);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn publish_index_entry_reports_the_tree_hash() {
+        let root = temp("publish-entry");
+        package(&root, "kit", "1.0.0", "return 1\n");
+        let (version, package) =
+            crate::registry::index_entry(&root, Some("https://host/kit.git"), Some("v1.0.0"), Some(">=1.0, <2.0")).unwrap();
+        assert_eq!(version.version, "1.0.0");
+        assert_eq!(version.sha256, tree_hash(&root).unwrap());
+        assert_eq!(package.name, "kit");
+        let text = crate::registry::index_entry_toml(&package);
+        assert!(text.contains("[[package.versions]]") && text.contains(&version.sha256), "{text}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

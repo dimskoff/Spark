@@ -21,9 +21,11 @@ spark test path/to/game       # scenario tests in tests/*.luau, headless (see "S
 spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
 spark report path/to/game     # one headless run as one JSON: CPU profile, frame times and scene (--frames N, --size WxH, --seed N, --input FILE, --json)
 spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
-spark update [0.2.0]          # disabled in the preview; install the release manually
+spark update [v0.2.0]         # self-update is disabled in the preview; install the release manually
 spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
-spark add NAME --path DIR     # adds a package (shared Luau code), see "Packages"; also: install, remove, packages
+spark add NAME[@version]      # adds a package from the registry (shared Luau code), see "Packages"
+spark search WORD             # find packages in the registry by name or description
+spark update [NAME]           # update every registry package, or one, to the newest compatible version
 spark --version
 ```
 

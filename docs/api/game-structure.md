@@ -67,19 +67,40 @@ Code and assets shared between games (a UI kit, a dialogue system) are packages:
 same sandbox as the game.
 
 ```
-spark add ui-kit --path ../shared/ui-kit      # or: --git https://host/ui-kit.git [--rev v1.2.0]
+spark add ui-kit                               # newest version in the registry
+spark add ui-kit@^1.2                          # newest version in that range (ui-kit@1.2 is the same range)
+spark add ui-kit --path ../shared/ui-kit       # or: --git https://host/ui-kit.git [--rev v1.2.0]
+spark search panel                             # find packages by name or description
+spark update [ui-kit]                          # newest compatible registry version (all packages, or one)
 spark install                                  # vendor every package of game.toml again (git: the commit of spark.lock)
 spark install --locked                         # require exact locked sources and hashes; no lock rewrite
 spark install --recover                        # finish an interrupted package transaction without refreshing any source
 spark packages                                 # list them, and whether their files match spark.lock
 spark remove ui-kit
+spark publish-index-entry .                    # print the index.toml entry (name, version, sha256) of a package folder
 ```
 
 ```toml
 # game.toml (written by spark add)
+registry = "https://host/index.git"            # or a local folder; the default is a placeholder, not a real host
+
 [dependencies]
-ui-kit = { path = "../shared/ui-kit" }
-dialogue = { git = "https://host/dialogue.git", rev = "v1.4.0" }
+ui-kit = { git = "https://host/ui-kit.git", rev = "v1.2.0", version = "^1.2" }
+dialogue = { path = "../shared/dialogue" }
+```
+
+A registry index is a folder (or git repository) with `index.toml`:
+
+```toml
+[[package]]
+name = "ui-kit"
+description = "Buttons and panels"
+[[package.versions]]
+version = "1.2.0"
+git = "https://host/ui-kit.git"                # package repository at this version
+rev = "v1.2.0"                                  # tag, branch or commit
+sha256 = "..."                                  # tree hash printed by spark publish-index-entry
+spark = ">=1.0, <2.0"                           # engine range this version supports
 ```
 
 ```lua
@@ -103,6 +124,12 @@ local Button = require("@pkg/ui-kit/button")    -- packages/ui-kit/button.luau
 - Inside a package `./` and `../` stay in the package and `@game/` is an error (a package does not know its game).
   Its assets are loaded with their game path: `Texture.load("packages/ui-kit/assets/button.png")`.
 - A package that needs another package says so; the game adds both (no dependencies of dependencies yet).
+- `spark add NAME[@version]` reads the registry, picks the newest version in the range whose `spark` range accepts
+  this engine, verifies the tree hash, writes `game.toml`, `spark.lock` and `packages/`. A range with no matching
+  version, or a version that excludes this Spark, fails before anything is changed. `version` is a semver range
+  (`^1.2`, `~1.2`, `>=1.0, <2.0`, `=1.2.0`; a bare `1.2` means `^1.2`); `spark update` resolves it again.
+- The index is cached in the game's `.spark-registry/` folder (not shipped or committed): `search`, `add` and
+  `update` keep working from that copy after the index source became unreachable, and use a fresh index when it can.
 
 Rules that keep games easy to change:
 

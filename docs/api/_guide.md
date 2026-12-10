@@ -19,9 +19,11 @@ spark test path/to/game       # scenario tests in tests/*.luau, headless (see "S
 spark map path/to/game        # the whole scene as one JSON an agent plans against (see "The scene as a map")
 spark report path/to/game     # one headless run as one JSON: CPU profile, frame times and scene (--frames N, --size WxH, --seed N, --input FILE, --json)
 spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
-spark update [0.2.0]          # disabled in the preview; install the release manually
+spark update [v0.2.0]         # self-update is disabled in the preview; install the release manually
 spark serve path/to/game      # dedicated server: no window, GPU or sound, real time until quit() (--port N, --public)
-spark add NAME --path DIR     # adds a package (shared Luau code), see "Packages"; also: install, remove, packages
+spark add NAME[@version]      # adds a package from the registry (shared Luau code), see "Packages"
+spark search WORD             # find packages in the registry by name or description
+spark update [NAME]           # update every registry package, or one, to the newest compatible version
 spark --version
 ```
 
@@ -257,19 +259,40 @@ Code and assets shared between games (a UI kit, a dialogue system) are packages:
 same sandbox as the game.
 
 ```
-spark add ui-kit --path ../shared/ui-kit      # or: --git https://host/ui-kit.git [--rev v1.2.0]
+spark add ui-kit                               # newest version in the registry
+spark add ui-kit@^1.2                          # newest version in that range (ui-kit@1.2 is the same range)
+spark add ui-kit --path ../shared/ui-kit       # or: --git https://host/ui-kit.git [--rev v1.2.0]
+spark search panel                             # find packages by name or description
+spark update [ui-kit]                          # newest compatible registry version (all packages, or one)
 spark install                                  # vendor every package of game.toml again (git: the commit of spark.lock)
 spark install --locked                         # require exact locked sources and hashes; no lock rewrite
 spark install --recover                        # finish an interrupted package transaction without refreshing any source
 spark packages                                 # list them, and whether their files match spark.lock
 spark remove ui-kit
+spark publish-index-entry .                    # print the index.toml entry (name, version, sha256) of a package folder
 ```
 
 ```toml
 # game.toml (written by spark add)
+registry = "https://host/index.git"            # or a local folder; the default is a placeholder, not a real host
+
 [dependencies]
-ui-kit = { path = "../shared/ui-kit" }
-dialogue = { git = "https://host/dialogue.git", rev = "v1.4.0" }
+ui-kit = { git = "https://host/ui-kit.git", rev = "v1.2.0", version = "^1.2" }
+dialogue = { path = "../shared/dialogue" }
+```
+
+A registry index is a folder (or git repository) with `index.toml`:
+
+```toml
+[[package]]
+name = "ui-kit"
+description = "Buttons and panels"
+[[package.versions]]
+version = "1.2.0"
+git = "https://host/ui-kit.git"                # package repository at this version
+rev = "v1.2.0"                                  # tag, branch or commit
+sha256 = "..."                                  # tree hash printed by spark publish-index-entry
+spark = ">=1.0, <2.0"                           # engine range this version supports
 ```
 
 ```lua
@@ -293,6 +316,12 @@ local Button = require("@pkg/ui-kit/button")    -- packages/ui-kit/button.luau
 - Inside a package `./` and `../` stay in the package and `@game/` is an error (a package does not know its game).
   Its assets are loaded with their game path: `Texture.load("packages/ui-kit/assets/button.png")`.
 - A package that needs another package says so; the game adds both (no dependencies of dependencies yet).
+- `spark add NAME[@version]` reads the registry, picks the newest version in the range whose `spark` range accepts
+  this engine, verifies the tree hash, writes `game.toml`, `spark.lock` and `packages/`. A range with no matching
+  version, or a version that excludes this Spark, fails before anything is changed. `version` is a semver range
+  (`^1.2`, `~1.2`, `>=1.0, <2.0`, `=1.2.0`; a bare `1.2` means `^1.2`); `spark update` resolves it again.
+- The index is cached in the game's `.spark-registry/` folder (not shipped or committed): `search`, `add` and
+  `update` keep working from that copy after the index source became unreachable, and use a fresh index when it can.
 
 Rules that keep games easy to change:
 
@@ -999,9 +1028,9 @@ t:cancel()
 - `camera.position`, `camera.x/y/z`, `camera.rotation` (euler), `camera.fov` (degrees, default 60), `camera.near`, `camera.far`
 - `camera:look_at(vec_or_obj)`, `camera:translate(v)`, `camera:forward()`, `camera:right()`, `camera:up()`
 - `camera.ortho = 20` - orthographic camera showing 20 m vertically (strategy, 2.5D, editors); `nil` = perspective
-- `camera:world_to_screen(pos)` -> `x, y, depth` in window pixels (nil when behind the camera): health bars, markers
-- `camera:screen_to_ray(x?, y?)` -> `origin, direction` (default: mouse position): mouse picking with `raycast` / `pick`
-- Default camera: position (0, 3, 8) looking at the origin.
+- `camera:world_to_screen(pos)` -> `x, y, depth` in window pixels (nil when behind the camera)
+- `camera:screen_to_ray(x?, y?)` -> `origin, direction` (default: mouse position)
+- Default camera: (0, 3, 8) looking at the origin.
 - `sun(direction, color?, intensity?)` - direction the light travels, e.g. `vec3(-0.5, -1, -0.3)`
 - `ambient(color)`, `background(color)`, `fog(color, near=10, far=60)`, `fog(nil)` to disable
 - `sky({ top = "sky", bottom = "#40382f", cubemap = "sky.png", blend = 1, lighting = 0 })` - sky behind everything
@@ -1015,7 +1044,7 @@ t:cancel()
   faces in +X, -X, +Y, -Y, +Z, -Z order (cached by path), drawn over the gradient with `blend` (0..1);
   `lighting` = image-based lighting strength: 0 keeps `ambient()`, above 0 the sky lights objects from every
   direction (blue from above, ground color from below) and PBR metals reflect it (rougher = blurrier)
-- Point / spot lights (up to 256 nearest visible lights per frame; a light the budget leaves out, or that no cluster lists, is counted in `lights_dropped`, and a pair a full cluster cuts in `cluster_overflow` of the `bench` / `inspect` JSON; any object can carry one; 8 of them can cast shadows):
+- Point / spot lights (up to 256 nearest visible lights per frame; a light the budget leaves out, or that no cluster lists, is counted in `lights_dropped`, and a pair a full cluster cuts in `cluster_overflow` of the `bench` / `inspect` JSON; 8 of them can cast shadows):
   - `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
   - `light({ type = "spot", angle = 30, softness = 0.3, ... })` - cone along the object's forward (-Z); aim with `rotation` or `obj:look_at(...)`
   - `shadows = true` (also `obj.light.shadows`): the light casts shadows (a cube map, PCF). Only the `graphics.light_shadows`
@@ -1027,8 +1056,8 @@ t:cancel()
 
 ## Render settings and shaders
 
-The default is plain lit rendering. Built-in post effects (below) are all off by default; anything else is your own
-WGSL. Full shader reference with examples: [SPARK_SHADERS.md](SPARK_SHADERS.md).
+Plain lit rendering by default; post effects (below) are off and the rest is your own WGSL. Full shader reference:
+[SPARK_SHADERS.md](SPARK_SHADERS.md).
 
 ```lua
 graphics.height = 240                -- render the 3D scene 240 px tall (width keeps the aspect), nil = native

@@ -15,7 +15,8 @@ use std::path::Path;
 pub const FILE: &str = "game.toml";
 /// Largest window width / height (a bigger one is a typo, and no GPU makes such a window).
 pub const MAX_SIZE: u32 = 16384;
-const KEYS: &str = "title, width, height, fullscreen, vsync, icon, show_fps, splash, save_name, build_name, exclude, spark, [dependencies]";
+const KEYS: &str =
+    "title, width, height, fullscreen, vsync, icon, show_fps, splash, save_name, build_name, exclude, spark, registry, [dependencies]";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -38,6 +39,8 @@ pub struct Manifest {
     pub exclude: Vec<String>,
     /// Engine version the game was made for, e.g. "0.1".
     pub spark: Option<String>,
+    /// Package registry index (git URL or local folder); `None` = the default in `spark_project::registry`.
+    pub registry: Option<String>,
     /// Exact public HTTPS hostnames allowed by jobs.fetch.
     pub http_hosts: Vec<String>,
     /// Maximum decoded CPU bytes for any imported texture, model or cubemap, in KiB.
@@ -59,6 +62,7 @@ impl Default for Manifest {
             build_name: None,
             exclude: Vec::new(),
             spark: None,
+            registry: None,
             http_hosts: Vec::new(),
             asset_memory_limit_kib: None,
         }
@@ -124,6 +128,13 @@ impl Manifest {
                         return Err(format!("spark must be a version like \"1.0\" or \"1.0.2\", got \"{v}\""));
                     }
                     m.spark = Some(v);
+                }
+                "registry" => {
+                    let v = string(val)?;
+                    if v.trim().is_empty() {
+                        return Err("registry must be a non-empty URL or folder".into());
+                    }
+                    m.registry = Some(v);
                 }
                 "exclude" => {
                     let bad = || "exclude must be a list of strings like [\"tools\", \"notes.txt\"]".to_string();
