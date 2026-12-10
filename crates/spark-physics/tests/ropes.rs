@@ -106,6 +106,35 @@ fn a_short_rope_pulls_the_load_to_its_length() {
 }
 
 #[test]
+fn a_heavy_load_on_a_short_rope_does_not_gain_energy() {
+    let mut world = setup();
+    let anchor = Vec3::new(0.0, 20.0, 0.0);
+    let mesh = world.add_mesh(MeshData::cube(0.8));
+    let load = world.spawn(mesh, Material::default());
+    world.scene[load].transform.position = Vec3::new(6.0, 15.0, 0.0);
+    world.scene[load].body = Some(Body { mass: Some(100.0), ..Body::dynamic() });
+    let options = RopeOptions { segments: 12, length: Some(4.0), ..RopeOptions::default() };
+    let handle = rope(&mut world, RopeEnd::Point(anchor), RopeEnd::Object(load), &options);
+
+    // The load starts at the snapped rope length, so every later rise means the solver put energy into the swing.
+    run(&mut world, 10.0);
+    let position = world.scene[load].transform.position;
+    let speed = world.scene[load].body.as_ref().unwrap().velocity.length();
+    assert!(position.y < 17.0, "the load swings below the anchor, it is at y={:.2}", position.y);
+    assert!(speed < 20.0, "the swinging load stays at a sane speed, it is {speed:.1} m/s");
+    let tension = world.physics().rope(handle).unwrap().tension;
+    assert!(tension > 1.0, "the taut chain still transmits load while it swings, tension {tension:.1} N");
+
+    // A single solver iteration leaks energy into the chain every swing; the load then climbs to the anchor slow
+    // enough that a 10 s check could miss it.
+    run(&mut world, 20.0);
+    let position = world.scene[load].transform.position;
+    let speed = world.scene[load].body.as_ref().unwrap().velocity.length();
+    assert!(position.y < 17.0, "the load never climbs to the anchor, it is at y={:.2}", position.y);
+    assert!(speed < 20.0, "the load stays at a sane speed, it is {speed:.1} m/s");
+}
+
+#[test]
 fn a_slack_rope_sags_between_its_ends() {
     let mut world = setup();
     let a = Vec3::new(0.0, 5.0, 0.0);

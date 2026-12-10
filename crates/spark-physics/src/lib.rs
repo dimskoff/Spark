@@ -977,13 +977,17 @@ impl PhysicsBackend for RapierBackend {
     fn step(&mut self, world: &mut World, dt: f32) {
         self.world.gravity = rv(world.physics().gravity);
         self.world.integration_parameters.dt = dt;
-        // Rapier 0.36 runs one step as 'num_solver_iterations' substeps and solves the joints and the contacts
-        // in each of them. A jointed assembly that lands then leaves the ground with about 0.6x its impact speed,
-        // and the rebound grows with the substep count (a ragdoll dropped 6 m bounces back to 5.8 m with the
-        // default four, 4.3 m with three, 3.2 m with two). One substep makes the landing inelastic and the chain
-        // settles; a world without joints keeps the default, so piles and stacks are solved as before.
+        // Rapier 0.36 counts `num_solver_iterations` as solver iterations per step (default four); one iteration is
+        // too coarse for a jointed assembly and leaks energy. A rope is the sensitive case: a 100 kg load on a
+        // 4 m chain gains speed every swing until it explodes, while four iterations keep it a damped pendulum.
+        // Other jointed assemblies settle better with one iteration (a ragdoll dropped 6 m bounces back to 5.8 m
+        // with the default four but lands inelastically with one), so only a world with a rope pays for four.
         self.world.integration_parameters.num_solver_iterations =
-            if world.physics().joints().next().is_some() { 1 } else { DEFAULT_SOLVER_ITERATIONS };
+            if world.physics().joints().next().is_some() && world.physics().ropes().next().is_none() {
+                1
+            } else {
+                DEFAULT_SOLVER_ITERATIONS
+            };
         // (Relative speeds of impacts are the ones before the solver resolves them: `Entry::before`.)
         if let Err(e) = self.sync_bodies(world, true) {
             self.error = Some(e);
