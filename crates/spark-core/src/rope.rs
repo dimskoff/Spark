@@ -56,6 +56,8 @@ const TUBE_SAMPLES: usize = 3;
 const MAX_TENSION: f32 = 1.0e9;
 /// A segment direction this close to zero cannot orient a capsule.
 const MIN_DIRECTION: f32 = 1e-6;
+/// A rope whose ends are this much closer than its length hangs slack; a few millimetres less is solver strain.
+const SLACK_FRACTION: f32 = 0.05;
 
 /// One end of a rope: an object with a body, or a fixed world point (the engine makes a static anchor there).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -608,11 +610,24 @@ fn radius_of(world: &World, rope: &Rope) -> f32 {
         .unwrap_or(DEFAULT_RADIUS)
 }
 
+/// Distance the chain currently spans between its two tie points, or `None` when the load is gone.
+fn tie_distance(world: &World, rope: &Rope) -> Option<f32> {
+    let b = rope.b?;
+    let first = rope.joints.first().and_then(|&id| world.physics().joint(id))?;
+    let last = rope.joints.last().and_then(|&id| world.physics().joint(id))?;
+    let (a_pos, a_rot) = body_pose(world, rope.a);
+    let (b_pos, b_rot) = body_pose(world, b);
+    Some((a_pos + a_rot * first.frame_a.0).distance(b_pos + b_rot * last.frame_b.0))
+}
+
 /// Measures [`Rope::tension`] from the velocity the solver gave the chain in this step.
 fn update_tension(world: &World, rope: &mut Rope, dt: f32, gravity: Vec3) {
     if dt <= 0.0 {
         return;
     }
+    // Slack rope carries no load: without this the weight of every segment (and of a load resting on the ground)
+    // reads as tension, because gravity is still cancelled by the floor or by a joint that just holds the chain up.
+    let slack = tie_distance(world, rope).is_some_and(|span| span < rope.length * (1.0 - SLACK_FRACTION));
     let mut force = Vec3::ZERO;
     let mut next = Vec::with_capacity(rope.segments.len() + 1);
     let mut bodies = rope.segments.clone();
@@ -633,7 +648,7 @@ fn update_tension(world: &World, rope: &mut Rope, dt: f32, gravity: Vec3) {
         next.push((id, speed));
     }
     rope.previous = next;
-    let tension = force.length();
+    let tension = if slack { 0.0 } else { force.length() };
     rope.tension = if tension.is_finite() { tension.min(MAX_TENSION) } else { 0.0 };
 }
 

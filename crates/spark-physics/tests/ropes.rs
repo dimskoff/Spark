@@ -135,6 +135,19 @@ fn a_heavy_load_on_a_short_rope_does_not_gain_energy() {
 }
 
 #[test]
+fn a_slack_rope_reports_no_tension() {
+    let mut world = setup();
+    let a = Vec3::new(0.0, 5.0, 0.0);
+    let b = Vec3::new(4.0, 5.0, 0.0);
+    let options = RopeOptions { length: Some(6.0), ..RopeOptions::default() };
+    let handle = rope(&mut world, RopeEnd::Point(a), RopeEnd::Point(b), &options);
+
+    run(&mut world, 2.0);
+    let tension = world.physics().rope(handle).unwrap().tension;
+    assert!(tension < 0.5, "a slack rope hanging from both ends transmits no load, tension {tension:.2} N");
+}
+
+#[test]
 fn a_slack_rope_sags_between_its_ends() {
     let mut world = setup();
     let a = Vec3::new(0.0, 5.0, 0.0);
