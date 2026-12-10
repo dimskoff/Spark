@@ -57,9 +57,14 @@ opt-level = 1
 # Keep debug info in separate .pdb/.dwo files so the MSVC linker does not need to
 # merge the full debug section in memory (avoids LNK1102 on machines with <32 GB RAM).
 split-debuginfo = "unpacked"
+# File and line numbers for backtraces and panics; full variable info is opt-in (`CARGO_PROFILE_DEV_DEBUG=true`).
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+# Dependencies are never stepped through: no debug info for them. With full debug info every test binary carried
+# wgpu, naga, rapier and Luau's symbols (hundreds of MB each), and the target folder grew past 100 GB.
+debug = false
 
 [profile.release]
 lto = "thin"
