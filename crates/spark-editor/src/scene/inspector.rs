@@ -26,8 +26,10 @@ use super::document::SceneDocument;
 use crate::i18n::{t, tf};
 use crate::theme;
 
-/// Width of the label column.
-const LABEL_WIDTH: f32 = 104.0;
+/// Width of the label column: a share of the panel, within limits.
+fn label_width(ui: &egui::Ui) -> f32 {
+    (ui.available_width() * 0.38).clamp(78.0, 150.0)
+}
 
 /// Ranges in the registry use `f32::MAX` / `f32::MIN` for "no bound"; anything this large is treated as unbounded
 /// so the widget does not show or clamp to a 39-digit number.
@@ -334,14 +336,22 @@ fn mixed_numbers(path: &str, a: &Value, b: &Value, out: &mut HashSet<String>) {
     }
 }
 
-/// A label in the fixed-width left column, then the widgets.
+/// A label in the left column (the field name as words, the raw name and the doc in its tooltip), then the widgets.
 fn row<R>(ui: &mut egui::Ui, label: &str, doc: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(LABEL_WIDTH, ui.spacing().interact_size.y), egui::Sense::hover());
+        let width = label_width(ui);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ui.spacing().interact_size.y), egui::Sense::hover());
         let builder = egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center));
-        let response = ui.scope_builder(builder, |ui| ui.add(egui::Label::new(label).truncate())).inner;
-        if !doc.is_empty() {
-            response.on_hover_text(doc);
+        let shown = theme::pretty(label);
+        let response =
+            ui.scope_builder(builder, |ui| ui.add(egui::Label::new(RichText::new(&shown).color(theme::TEXT_DIM)).truncate())).inner;
+        let tip = match (doc.is_empty(), shown == label) {
+            (true, true) => String::new(),
+            (true, false) => label.to_string(),
+            (false, _) => format!("{label}\n\n{doc}"),
+        };
+        if !tip.is_empty() {
+            response.on_hover_text(tip);
         }
         add(ui)
     })
@@ -396,11 +406,23 @@ fn number(
     (!meta.read_only && response.changed()).then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))
 }
 
-/// A row of drag values for a vector; only the changed axis is written to the selected nodes.
+/// A row of drag values for a vector, one per axis with the axis color; only the changed axis is written to the
+/// selected nodes.
 fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &str, a: [f32; N], wrap: fn([f32; N]) -> Value) {
-    const AXES: [&str; 4] = ["x ", "y ", "z ", "w "];
+    let gap = ui.spacing().item_spacing.x;
+    let width = ((ui.available_width() - gap * (N as f32 - 1.0)) / N as f32).max(36.0);
     for i in 0..N {
-        if let Some((x, continuous)) = number(ui, cx, meta, &format!("{path}#{i}"), false, f64::from(a[i]), AXES[i], false) {
+        let picked = ui
+            .allocate_ui_with_layout(egui::vec2(width, ui.spacing().interact_size.y), Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (bar, _) = ui.allocate_exact_size(egui::vec2(3.0, ui.spacing().interact_size.y - 4.0), egui::Sense::hover());
+                ui.painter().rect_filled(bar, 1.5, theme::AXES[i]);
+                ui.add_space(2.0);
+                ui.spacing_mut().interact_size.x = ui.available_width();
+                number(ui, cx, meta, &format!("{path}#{i}"), false, f64::from(a[i]), "", false)
+            })
+            .inner;
+        if let Some((x, continuous)) = picked {
             let mut out = a;
             out[i] = x as f32;
             cx.edits.push(Edit { path: path.to_string(), value: wrap(out), continuous, axis: Some((i, x as f32)) });
@@ -667,13 +689,62 @@ pub struct InspectorPanel {
     mesh_pending: Option<(NodeId, MeshSource)>,
     /// The path typed into "Add component > script".
     new_script: String,
+    /// Shows only the components whose name or field names contain this text.
+    filter: String,
+    /// The search text of the "Add component" popup.
+    add_search: String,
+}
+
+/// Whether a component is shown for the property filter: by its name or the name of one of its fields.
+pub fn component_matches(component: &ComponentInfo, filter: &str) -> bool {
+    let needle = filter.trim().to_lowercase();
+    if needle.is_empty() {
+        return true;
+    }
+    let hit = |name: &str| name.to_lowercase().contains(&needle) || theme::pretty(name).to_lowercase().contains(&needle);
+    hit(component.name) || component.info().fields.iter().any(|f| hit(f.name))
+}
+
+/// A component section: a rounded card with the component's icon and name in its header.
+fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(theme::SURFACE.gamma_multiply(0.55))
+        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 6 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
+/// The header line of a card: caret, icon, title. Returns the click on the caret / title.
+fn card_header(ui: &mut egui::Ui, open: bool, glyph: &str, color: egui::Color32, title: &str, doc: &str) -> egui::Response {
+    let caret = if open { theme::icon::CARET_DOWN } else { theme::icon::CARET_RIGHT };
+    let text = RichText::new(format!("{caret}  ")).size(11.0).color(theme::TEXT_FAINT);
+    let mut job = egui::text::LayoutJob::default();
+    text.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+    RichText::new(format!("{glyph}  ")).size(15.0).color(color).append_to(
+        &mut job,
+        ui.style(),
+        egui::FontSelection::Default,
+        Align::Center,
+    );
+    RichText::new(title).strong().color(theme::TEXT).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+    let response = ui.add(egui::Label::new(job).sense(egui::Sense::click()).selectable(false));
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if doc.is_empty() { response } else { response.on_hover_text(doc) }
 }
 
 impl InspectorPanel {
     pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match doc.primary().cloned() {
-            Some(id) if doc.object(&id).is_some() => self.node(ui, doc, &id, events),
-            _ => self.environment(ui, doc, events),
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            match doc.primary().cloned() {
+                Some(id) if doc.object(&id).is_some() => self.node(ui, doc, &id, events),
+                _ => self.environment(ui, doc, events),
+            }
         });
     }
 
@@ -689,17 +760,24 @@ impl InspectorPanel {
     }
 
     fn environment(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
-        ui.strong(t("inspector.environment"));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(theme::icon::ENVIRONMENT).size(22.0).color(theme::INFO));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new(t("inspector.environment")).strong().size(15.0).color(theme::TEXT));
+                ui.label(RichText::new(doc.game_path()).small().color(theme::TEXT_DIM));
+            });
+        });
         if !doc.edits_environment() {
             // A prefab file has no `[environment]`: sun / ambient / fog edits would be shown and silently discarded.
             ui.label(RichText::new(t("inspector.prefab_environment")).color(theme::TEXT_DIM).small());
             return;
         }
         ui.label(RichText::new(t("inspector.environment_hint")).color(theme::TEXT_DIM).small());
-        ui.separator();
+        ui.add_space(4.0);
         let value = Environment::of(&doc.world.scene).to_value();
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
-        struct_fields(ui, &mut cx, Environment::type_info(), "", &value, false);
+        card(ui, |ui| struct_fields(ui, &mut cx, Environment::type_info(), "", &value, false));
         let (edits, end) = cx.finish();
         for e in edits {
             if let Err(error) = doc.set_environment(&e.path, e.value, e.continuous) {
@@ -717,30 +795,55 @@ impl InspectorPanel {
 
         let present: Vec<(&'static ComponentInfo, Value)> =
             registry().components.iter().filter_map(|c| (c.get)(&doc.world.scene[oid]).map(|v| (c, v))).collect();
-        for (component, value) in &present {
-            ui.separator();
+        ui.add_space(2.0);
+        theme::search_field(ui, &mut self.filter, t("inspector.filter"), ui.available_width());
+        ui.add_space(2.0);
+        let mut shown = 0;
+        let filter = self.filter.clone();
+        for (component, value) in present.iter().filter(|(c, _)| component_matches(c, &filter)) {
+            shown += 1;
             let state_id = ui.make_persistent_id(("inspector-component", component.name));
             let mut remove = false;
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true)
-                .show_header(ui, |ui| {
-                    ui.strong(component.name).on_hover_text(component.info().doc);
+            card(ui, |ui| {
+                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
+                ui.horizontal(|ui| {
+                    let header = card_header(
+                        ui,
+                        state.is_open(),
+                        theme::component_icon(component.name),
+                        theme::component_color(component.name),
+                        &theme::pretty(component.name),
+                        component.info().doc,
+                    );
+                    if header.clicked() {
+                        state.toggle(ui);
+                    }
                     if !component.required {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            remove = ui.small_button(t("inspector.remove")).on_hover_text(t("inspector.remove_hint")).clicked();
+                            let hint = format!("{} — {}", t("inspector.remove"), t("inspector.remove_hint"));
+                            remove = theme::icon_button_sized(ui, theme::icon::TRASH, false, &hint, 22.0).clicked();
                         });
                     }
-                })
-                .body(|ui| match component.name {
-                    "mesh" => self.mesh_section(ui, doc, id, &selection, events),
-                    "script" => self.script_section(ui, doc, &selection, value, events),
-                    _ => self.component_section(ui, doc, &selection, component, value, events),
                 });
+                state.store(ui.ctx());
+                if state.is_open() {
+                    ui.add_space(2.0);
+                    match component.name {
+                        "mesh" => self.mesh_section(ui, doc, id, &selection, events),
+                        "script" => self.script_section(ui, doc, &selection, value, events),
+                        _ => self.component_section(ui, doc, &selection, component, value, events),
+                    }
+                }
+            });
             if remove && let Err(error) = doc.remove_component(&selection, component.name) {
                 events.push(SceneEvent::Error(error));
             }
         }
+        if shown == 0 && !present.is_empty() {
+            ui.vertical_centered(|ui| ui.label(RichText::new(t("hierarchy.no_results")).color(theme::TEXT_DIM)));
+        }
 
-        ui.separator();
+        ui.add_space(6.0);
         let missing: Vec<&'static str> = registry()
             .components
             .iter()
@@ -764,22 +867,33 @@ impl InspectorPanel {
             ),
             None => (true, String::new()),
         };
-        row(ui, t("inspector.name"), "", |ui| {
-            let mut on = visible;
-            if ui.add(egui::Checkbox::without_text(&mut on)).on_hover_text(t("inspector.visible")).changed() {
-                report(doc.set_property(selection, "visible", Value::Bool(on), false));
-            }
-            if let Some(new) = text_field(ui, &mut self.text, "name", &name, true, f32::INFINITY) {
-                report(doc.rename(id, &new));
-            }
-        });
-        row(ui, t("inspector.id"), "", |ui| {
-            ui.label(RichText::new(id.to_string()).color(theme::TEXT_DIM).monospace());
-            if selection.len() > 1 {
-                ui.label(RichText::new(tf("inspector.selected", &[("count", &selection.len())])).color(theme::TEXT_DIM));
-            }
+        let (glyph, color) = super::hierarchy::kind_icon(doc.node_kind(id));
+        ui.horizontal(|ui| {
+            let (badge, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+            ui.painter().rect_filled(badge, 8.0, color.gamma_multiply(0.16));
+            ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(20.0), color);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    let eye = if visible { theme::icon::EYE } else { theme::icon::EYE_SLASH };
+                    if theme::icon_button_sized(ui, eye, !visible, t("inspector.visible"), 22.0).clicked() {
+                        report(doc.set_property(selection, "visible", Value::Bool(!visible), false));
+                    }
+                    if let Some(new) = text_field(ui, &mut self.text, "name", &name, true, f32::INFINITY) {
+                        report(doc.rename(id, &new));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("#{id}")).size(11.5).color(theme::TEXT_FAINT).monospace())
+                        .on_hover_text(t("inspector.id"));
+                    if selection.len() > 1 {
+                        ui.label(RichText::new(tf("inspector.selected", &[("count", &selection.len())])).size(11.5).color(theme::ACCENT));
+                    }
+                });
+            });
         });
         row(ui, t("inspector.tags"), t("inspector.tags_hint"), |ui| {
+            ui.label(RichText::new(theme::icon::TAG).color(theme::TEXT_FAINT));
             if let Some(new) = text_field(ui, &mut self.text, "tags", &tags, true, f32::INFINITY) {
                 report(doc.set_property(selection, "tags", tags_value(&parse_tags(&new)), false));
             }
@@ -1007,49 +1121,109 @@ impl InspectorPanel {
         events: &mut Vec<SceneEvent>,
     ) {
         ui.add_enabled_ui(!missing.is_empty(), |ui| {
-            ui.menu_button(t("inspector.add_component"), |ui| {
-                for &name in missing {
-                    let result = match name {
-                        // A script needs its file: `{path: ""}` is not a valid component.
-                        "script" => {
-                            let mut add = false;
-                            ui.horizontal(|ui| {
-                                ui.label(name);
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.new_script)
-                                        .hint_text(t("inspector.new_script_hint"))
-                                        .desired_width(160.0),
-                                );
-                                add = ui.add_enabled(!self.new_script.trim().is_empty(), egui::Button::new(t("inspector.add"))).clicked();
-                            });
-                            if !add {
-                                continue;
-                            }
-                            let path = std::mem::take(&mut self.new_script).trim().to_string();
-                            doc.add_component(selection, name, Some(Value::Map(vec![("path".to_string(), Value::Str(path))])))
-                        }
-                        "mesh" => {
-                            if !ui.button(name).clicked() {
-                                continue;
-                            }
-                            let targets: Vec<NodeId> = selection.iter().filter(|n| doc.mesh_source(n).is_none()).cloned().collect();
-                            doc.set_mesh(&targets, &MeshSource::Cube { size: 1.0 })
-                        }
-                        _ => {
-                            if !ui.button(name).clicked() {
-                                continue;
-                            }
-                            doc.add_component(selection, name, None)
-                        }
-                    };
-                    if let Err(error) = result {
-                        events.push(SceneEvent::Error(error));
+            let button = egui::Button::new(RichText::new(format!("{}  {}", theme::icon::PLUS, t("inspector.add_component"))).strong())
+                .min_size(egui::vec2(ui.available_width(), 30.0))
+                .corner_radius(egui::CornerRadius::same(8))
+                .stroke(egui::Stroke::new(1.0, theme::BORDER));
+            let response = ui.add(button);
+            if response.clicked() {
+                self.add_search.clear();
+            }
+            egui::Popup::menu(&response).width(response.rect.width()).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
+                |ui| {
+                    ui.set_min_width(response.rect.width() - 12.0);
+                    let search = theme::search_field(ui, &mut self.add_search, t("inspector.component_search"), ui.available_width());
+                    if !search.has_focus() && self.add_search.is_empty() {
+                        search.request_focus();
                     }
-                    ui.close();
-                }
-            });
+                    ui.add_space(4.0);
+                    let needle = self.add_search.trim().to_lowercase();
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for &name in missing
+                            .iter()
+                            .filter(|n| needle.is_empty() || n.contains(&needle) || theme::pretty(n).to_lowercase().contains(&needle))
+                        {
+                            let doc_text = registry().component(name).map_or("", |c| c.info().doc);
+                            let result = match name {
+                                // A script needs its file: `{path: ""}` is not a valid component.
+                                "script" => {
+                                    let mut add = false;
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(theme::component_icon(name)).size(16.0).color(theme::component_color(name)));
+                                        ui.label(theme::pretty(name));
+                                        let enter = ui
+                                            .add(
+                                                egui::TextEdit::singleline(&mut self.new_script)
+                                                    .hint_text(t("inspector.new_script_hint"))
+                                                    .desired_width(ui.available_width() - 60.0),
+                                            )
+                                            .lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        let ready = !self.new_script.trim().is_empty();
+                                        add = ui.add_enabled(ready, egui::Button::new(t("inspector.add"))).clicked() || (enter && ready);
+                                    });
+                                    if !add {
+                                        continue;
+                                    }
+                                    let path = std::mem::take(&mut self.new_script).trim().to_string();
+                                    doc.add_component(selection, name, Some(Value::Map(vec![("path".to_string(), Value::Str(path))])))
+                                }
+                                _ => {
+                                    if !component_choice(ui, name, doc_text).clicked() {
+                                        continue;
+                                    }
+                                    if name == "mesh" {
+                                        let targets: Vec<NodeId> =
+                                            selection.iter().filter(|n| doc.mesh_source(n).is_none()).cloned().collect();
+                                        doc.set_mesh(&targets, &MeshSource::Cube { size: 1.0 })
+                                    } else {
+                                        doc.add_component(selection, name, None)
+                                    }
+                                }
+                            };
+                            if let Err(error) = result {
+                                events.push(SceneEvent::Error(error));
+                            }
+                            ui.close();
+                        }
+                    });
+                },
+            );
         });
     }
+}
+
+/// One line of the "Add component" list: icon, name, first sentence of the doc.
+fn component_choice(ui: &mut egui::Ui, name: &str, doc: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::click());
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 6.0, theme::RAISED);
+    }
+    painter.text(
+        rect.left_center() + egui::vec2(16.0, 0.0),
+        egui::Align2::CENTER_CENTER,
+        theme::component_icon(name),
+        egui::FontId::proportional(18.0),
+        theme::component_color(name),
+    );
+    painter.text(
+        rect.left_top() + egui::vec2(36.0, 4.0),
+        egui::Align2::LEFT_TOP,
+        theme::pretty(name),
+        egui::FontId::proportional(13.5),
+        theme::TEXT,
+    );
+    let summary = doc.split(". ").next().unwrap_or("").trim_end_matches('.');
+    let clip = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 0.0), rect.right_bottom() - egui::vec2(6.0, 0.0));
+    painter.with_clip_rect(clip).text(
+        rect.left_bottom() + egui::vec2(36.0, -4.0),
+        egui::Align2::LEFT_BOTTOM,
+        summary,
+        egui::FontId::proportional(11.5),
+        theme::TEXT_DIM,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]
@@ -1071,6 +1245,17 @@ mod tests {
 
     fn prop(doc: &SceneDocument, id: &NodeId, path: &str) -> Value {
         registry().get_prop(&doc.world.scene[doc.object(id).unwrap()], path).unwrap()
+    }
+
+    #[test]
+    fn the_property_filter_matches_components_by_name_or_field() {
+        let material = registry().component("material").unwrap();
+        let body = registry().component("body").unwrap();
+        assert!(component_matches(material, ""), "no filter shows everything");
+        assert!(component_matches(material, "MAT"), "by the component, any case");
+        assert!(component_matches(material, "rough"), "by a field: roughness");
+        assert!(component_matches(material, "cast shadow"), "by a field as it is shown: cast_shadow");
+        assert!(!component_matches(body, "rough"));
     }
 
     #[test]

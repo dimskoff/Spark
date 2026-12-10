@@ -21,7 +21,9 @@
 #![cfg_attr(all(feature = "gui", windows), windows_subsystem = "windows")]
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
+mod ai;
 mod app;
+mod brand;
 mod drafts;
 mod i18n;
 mod logcap;
@@ -62,13 +64,18 @@ fn main() -> eframe::Result {
         return Err(eframe::Error::AppCreation("usage: spark-editor --smoke path/to/scene-project".into()));
     }
 
+    let mut viewport = egui::ViewportBuilder::default();
+    if let Some(icon) = brand::window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title("Spark Editor")
             .with_app_id("spark-editor")
             .with_inner_size([1440.0, 880.0])
             .with_min_inner_size([820.0, 520.0]),
         centered: true,
+        wgpu_options: wgpu_options(),
         ..Default::default()
     };
     let result = smoke.clone();
@@ -77,4 +84,20 @@ fn main() -> eframe::Result {
         return Err(eframe::Error::AppCreation("the editor did not open a scene and render its window".into()));
     }
     Ok(())
+}
+
+/// The GPU device the editor shares with the in-editor game and the scene view: it asks for everything the adapter
+/// offers, like the game does on its own. egui's default (wgpu's base limits, 16 textures per shader stage) is too
+/// small for the engine's surface shader, whose pipeline then fails to build.
+fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
+    let mut config = WgpuConfiguration::default();
+    if let WgpuSetup::CreateNew(create) = &mut config.wgpu_setup {
+        create.device_descriptor = std::sync::Arc::new(|adapter: &wgpu::Adapter| wgpu::DeviceDescriptor {
+            label: Some("spark editor device"),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        });
+    }
+    config
 }

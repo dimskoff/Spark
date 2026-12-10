@@ -1,53 +1,207 @@
-//! The editor look: one dark theme, Spark orange accent, Noto Sans (Latin + Cyrillic) for the UI.
+//! The editor look: one dark theme ("Spark Night"), the Spark orange accent, Noto Sans (Latin + Cyrillic) for text
+//! and Phosphor for icons. Widgets that several panels share (icon buttons, toolbar groups, section cards, search
+//! fields, key chips) live here too, so every panel looks the same.
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Response, RichText, Sense, Stroke, Ui, Visuals,
+    vec2,
+};
 
 use crate::syntax::Token;
 
-pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x7a, 0x1a);
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x8a, 0x48, 0x18);
-pub const BG: Color32 = Color32::from_rgb(0x1e, 0x1f, 0x22);
-pub const PANEL: Color32 = Color32::from_rgb(0x2b, 0x2d, 0x30);
-pub const SURFACE: Color32 = Color32::from_rgb(0x25, 0x26, 0x29);
-pub const BORDER: Color32 = Color32::from_rgb(0x39, 0x3b, 0x40);
-pub const TEXT: Color32 = Color32::from_rgb(0xdf, 0xe1, 0xe5);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8c, 0x8f, 0x94);
-pub const OK: Color32 = Color32::from_rgb(0x5f, 0xb8, 0x65);
-pub const WARN: Color32 = Color32::from_rgb(0xe0, 0xb0, 0x40);
-pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
-pub const INFO: Color32 = Color32::from_rgb(0x5a, 0x9e, 0xf0);
+// ------------------------------------------------------------------------------------------------------- palette
 
-/// Glyphs from egui's built-in emoji / icon fonts.
+pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x7a, 0x1a);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0xff, 0x92, 0x40);
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x7a, 0x3e, 0x14);
+/// Selected rows and active toggles: the accent over the panel.
+pub const SELECT: Color32 = Color32::from_rgb(0x4a, 0x2e, 0x1c);
+/// The window background: the dock gaps, the viewports' frame.
+pub const BG: Color32 = Color32::from_rgb(0x15, 0x16, 0x1a);
+/// Panels and bars.
+pub const PANEL: Color32 = Color32::from_rgb(0x1e, 0x1f, 0x24);
+/// Inputs, cards, the code editor.
+pub const SURFACE: Color32 = Color32::from_rgb(0x26, 0x28, 0x2e);
+/// Buttons, hovered rows.
+pub const RAISED: Color32 = Color32::from_rgb(0x2f, 0x32, 0x39);
+pub const BORDER: Color32 = Color32::from_rgb(0x30, 0x33, 0x3b);
+pub const TEXT: Color32 = Color32::from_rgb(0xe4, 0xe6, 0xeb);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8d, 0x92, 0x9c);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5c, 0x61, 0x6b);
+pub const OK: Color32 = Color32::from_rgb(0x5f, 0xc8, 0x7a);
+pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xb8, 0x4a);
+pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
+pub const INFO: Color32 = Color32::from_rgb(0x5a, 0xa6, 0xf5);
+/// X / Y / Z / W: the same colors as the gizmo axes.
+pub const AXES: [Color32; 4] = [
+    Color32::from_rgb(0xe8, 0x4a, 0x4a),
+    Color32::from_rgb(0x6c, 0xc0, 0x4a),
+    Color32::from_rgb(0x4a, 0x7c, 0xe8),
+    Color32::from_rgb(0x9a, 0x9e, 0xa8),
+];
+
+/// Corner radius of buttons and inputs.
+pub const RADIUS: u8 = 5;
+
+/// Phosphor icons (regular weight). One place for every glyph the editor uses.
 pub mod icon {
-    pub const RUN: &str = "▶";
-    pub const STOP: &str = "⏹";
-    pub const PAUSE: &str = "⏸";
-    pub const STEP: &str = "⏭";
-    pub const RELOAD: &str = "⟳";
-    pub const CHECK: &str = "✔";
-    pub const BUILD: &str = "📦";
-    pub const FOLDER: &str = "📁";
-    pub const FOLDER_OPEN: &str = "📂";
-    pub const FILE: &str = "🖹";
-    pub const SCRIPT: &str = "📜";
-    pub const IMAGE: &str = "🖼";
-    pub const SOUND: &str = "🎵";
-    pub const MODEL: &str = "🧊";
-    pub const SHADER: &str = "✨";
-    pub const SETTINGS: &str = "⚙";
-    pub const SEARCH: &str = "🔍";
-    pub const INFO: &str = "ℹ";
-    pub const WARN: &str = "⚠";
-    pub const ERROR: &str = "❌";
-    pub const BUG: &str = "🐞";
-    pub const SCENE: &str = "🌳";
-    pub const VIEWPORT: &str = "🎮";
-    pub const CONSOLE: &str = "🖵";
+    use egui_phosphor::regular as p;
+
+    pub const RUN: &str = p::PLAY;
+    pub const STOP: &str = p::STOP;
+    pub const PAUSE: &str = p::PAUSE;
+    pub const STEP: &str = p::SKIP_FORWARD;
+    pub const RELOAD: &str = p::ARROWS_CLOCKWISE;
+    pub const CHECK: &str = p::CHECK_CIRCLE;
+    pub const BUILD: &str = p::PACKAGE;
+    pub const FOLDER: &str = p::FOLDER;
+    pub const FOLDER_OPEN: &str = p::FOLDER_OPEN;
+    pub const FILE: &str = p::FILE;
+    pub const FILE_TEXT: &str = p::FILE_TEXT;
+    pub const SCRIPT: &str = p::FILE_CODE;
+    pub const IMAGE: &str = p::IMAGE;
+    pub const SOUND: &str = p::MUSIC_NOTES;
+    pub const MODEL: &str = p::CUBE;
+    pub const SHADER: &str = p::SPARKLE;
+    pub const SETTINGS: &str = p::GEAR_SIX;
+    pub const SEARCH: &str = p::MAGNIFYING_GLASS;
+    pub const INFO: &str = p::INFO;
+    pub const WARN: &str = p::WARNING;
+    pub const ERROR: &str = p::X_CIRCLE;
+    pub const BUG: &str = p::BUG;
+    pub const SCENE: &str = p::TREE_STRUCTURE;
+    pub const VIEWPORT: &str = p::GAME_CONTROLLER;
+    pub const CONSOLE: &str = p::TERMINAL_WINDOW;
+    pub const PROFILER: &str = p::CHART_BAR;
+    pub const LIVE: &str = p::BROADCAST;
+    pub const INSPECTOR: &str = p::SLIDERS_HORIZONTAL;
+    pub const HOME: &str = p::HOUSE;
     pub const DOT: &str = "•";
-    pub const MENU: &str = "⋯";
+    pub const MENU: &str = p::DOTS_THREE;
+    pub const COMMAND: &str = p::COMMAND;
+    pub const CODE: &str = p::CODE;
+    pub const SAVE: &str = p::FLOPPY_DISK;
+    pub const UNDO: &str = p::ARROW_U_UP_LEFT;
+    pub const REDO: &str = p::ARROW_U_UP_RIGHT;
+    pub const COPY: &str = p::COPY;
+    pub const TRASH: &str = p::TRASH;
+    pub const PLUS: &str = p::PLUS;
+    pub const CLOSE: &str = p::X;
+    pub const CARET_RIGHT: &str = p::CARET_RIGHT;
+    pub const CARET_DOWN: &str = p::CARET_DOWN;
+    pub const EYE: &str = p::EYE;
+    pub const EYE_SLASH: &str = p::EYE_SLASH;
+    pub const FILE_PLUS: &str = p::FILE_PLUS;
+    pub const FOLDER_PLUS: &str = p::FOLDER_PLUS;
+    pub const COLLAPSE: &str = p::MINUS_SQUARE;
+    pub const EXTERNAL: &str = p::ARROW_SQUARE_OUT;
+    pub const KEYBOARD: &str = p::KEYBOARD;
+    pub const LAYOUT: &str = p::LAYOUT;
+    pub const UP_DOWN: &str = p::ARROWS_DOWN_UP;
+    pub const KEY: &str = p::KEY;
+    pub const SEND: &str = p::PAPER_PLANE_RIGHT;
+    pub const CHECK_MARK: &str = p::CHECK;
+    pub const BROOM_NEW: &str = p::NOTE_PENCIL;
+    pub const ASSISTANT: &str = p::SPARKLE;
+    pub const TEXT_T: &str = p::CURSOR_TEXT;
+    pub const ROOT: &str = p::ARROW_ELBOW_LEFT_UP;
+    pub const ROCKET: &str = p::ROCKET_LAUNCH;
+
+    // Scene tools.
+    pub const SELECT: &str = p::CURSOR;
+    pub const MOVE: &str = p::ARROWS_OUT_CARDINAL;
+    pub const ROTATE: &str = p::ARROW_CLOCKWISE;
+    pub const SCALE: &str = p::ARROWS_OUT;
+    pub const WORLD: &str = p::GLOBE;
+    pub const LOCAL: &str = p::CUBE_FOCUS;
+    pub const SNAP: &str = p::MAGNET;
+    pub const GRID: &str = p::GRID_FOUR;
+    pub const COLLIDERS: &str = p::BOUNDING_BOX;
+    pub const FRAME: &str = p::CORNERS_OUT;
+    pub const CAMERA_RESET: &str = p::VIDEO_CAMERA;
+    pub const SPIN: &str = p::ARROWS_COUNTER_CLOCKWISE;
+    pub const LOOP: &str = p::REPEAT;
+    pub const VOLUME: &str = p::SPEAKER_HIGH;
+    pub const MUTE: &str = p::SPEAKER_SLASH;
+
+    // Node kinds and things to insert.
+    pub const EMPTY: &str = p::CIRCLE_DASHED;
+    pub const CUBE: &str = p::CUBE;
+    pub const SPHERE: &str = p::GLOBE_SIMPLE;
+    pub const CYLINDER: &str = p::CYLINDER;
+    pub const PLANE: &str = p::SQUARE;
+    pub const QUAD: &str = p::SQUARE_HALF;
+    pub const POINT_LIGHT: &str = p::LIGHTBULB;
+    pub const SPOT_LIGHT: &str = p::FLASHLIGHT;
+    pub const CAMERA: &str = p::VIDEO_CAMERA;
+    pub const PREFAB: &str = p::PACKAGE;
+
+    // Components.
+    pub const TRANSFORM: &str = p::ARROWS_OUT_CARDINAL;
+    pub const MESH: &str = p::CUBE;
+    pub const MATERIAL: &str = p::PALETTE;
+    pub const BODY: &str = p::ATOM;
+    pub const BODY_2D: &str = p::SQUARES_FOUR;
+    pub const VEHICLE: &str = p::CAR;
+    pub const CLOTH: &str = p::FLAG;
+    pub const PARTICLES: &str = p::SPARKLE;
+    pub const ANIMATOR: &str = p::PERSON_SIMPLE_RUN;
+    pub const COMPONENT: &str = p::PUZZLE_PIECE;
+    pub const ENVIRONMENT: &str = p::CLOUD_SUN;
+    pub const TAG: &str = p::TAG;
 }
+
+/// The icon of a registry component (`"material"` -> palette).
+pub fn component_icon(name: &str) -> &'static str {
+    match name {
+        "transform" => icon::TRANSFORM,
+        "mesh" => icon::MESH,
+        "material" => icon::MATERIAL,
+        "body" => icon::BODY,
+        "body2d" => icon::BODY_2D,
+        "vehicle" => icon::VEHICLE,
+        "cloth" => icon::CLOTH,
+        "light" => icon::POINT_LIGHT,
+        "camera" => icon::CAMERA,
+        "particles" => icon::PARTICLES,
+        "animator" => icon::ANIMATOR,
+        "script" => icon::SCRIPT,
+        _ => icon::COMPONENT,
+    }
+}
+
+/// The color of a component's icon: physics blue, looks orange, logic green.
+pub fn component_color(name: &str) -> Color32 {
+    match name {
+        "transform" => Color32::from_rgb(0xe0, 0x8a, 0x4a),
+        "mesh" | "material" | "particles" | "cloth" => Color32::from_rgb(0xd8, 0x7a, 0xd0),
+        "body" | "body2d" | "vehicle" => INFO,
+        "light" => WARN,
+        "camera" => Color32::from_rgb(0x4a, 0xc8, 0xc8),
+        "animator" | "script" => OK,
+        _ => TEXT_DIM,
+    }
+}
+
+/// `"cast_shadow"` -> `"Cast shadow"`, `"body2d"` -> `"Body2d"`: field and component names as people read them.
+pub fn pretty(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for (i, part) in name.split('_').filter(|p| !p.is_empty()).enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    let mut chars = out.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------- setup
 
 pub fn apply(ctx: &egui::Context, ui_scale: f32) {
     ctx.set_fonts(fonts());
@@ -55,10 +209,20 @@ pub fn apply(ctx: &egui::Context, ui_scale: f32) {
     ctx.set_visuals_of(egui::Theme::Dark, visuals());
     ctx.set_zoom_factor(ui_scale);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(10.0, 4.0);
+        s.spacing.item_spacing = vec2(6.0, 5.0);
+        s.spacing.button_padding = vec2(8.0, 3.0);
         s.spacing.interact_size.y = 24.0;
-        s.interaction.tooltip_delay = 0.4;
+        s.spacing.menu_margin = Margin::same(6);
+        s.spacing.window_margin = Margin::same(14);
+        s.spacing.combo_height = 320.0;
+        s.spacing.scroll.bar_width = 8.0;
+        s.spacing.scroll.floating = true;
+        s.interaction.tooltip_delay = 0.35;
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.5));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.5));
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.5));
+        s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(19.0));
+        s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(13.0));
     });
 }
 
@@ -71,28 +235,49 @@ fn fonts() -> FontDefinitions {
     if let Some(p) = fonts.families.get_mut(&FontFamily::Proportional) {
         p.insert(0, "noto".into());
     }
-    // Monospace keeps egui's Hack first; Noto fills in Cyrillic and other missing glyphs.
+    // Icons go right after the text font, so `"{icon} Label"` works in any widget.
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    egui_phosphor::add_font_bytes_as_family(&mut fonts, FILL, egui_phosphor::Variant::Fill.font_bytes());
+    // Monospace keeps egui's Hack first; Noto fills in Cyrillic, Phosphor the icons.
     if let Some(m) = fonts.families.get_mut(&FontFamily::Monospace) {
         m.push("noto".into());
+        m.push("phosphor".into());
     }
     fonts
 }
 
+/// The family of the filled icon variant (play button, toggles that are on).
+const FILL: &str = "phosphor-fill";
+
+/// A filled icon (same codepoints as [`icon`]).
+pub fn filled(glyph: &str, size: f32) -> RichText {
+    RichText::new(glyph).family(FontFamily::Name(FILL.into())).size(size)
+}
+
 fn visuals() -> Visuals {
     let mut v = Visuals::dark();
-    let r = CornerRadius::same(4);
+    let r = CornerRadius::same(RADIUS);
     v.panel_fill = PANEL;
     v.window_fill = PANEL;
-    v.extreme_bg_color = BG;
-    v.faint_bg_color = SURFACE;
+    v.extreme_bg_color = SURFACE;
+    v.text_edit_bg_color = Some(SURFACE);
+    v.faint_bg_color = Color32::from_rgb(0x22, 0x23, 0x29);
     v.code_bg_color = BG;
     v.window_stroke = Stroke::new(1.0, BORDER);
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(6);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.window_shadow = egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(110) };
+    v.popup_shadow = egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(100) };
+    v.menu_corner_radius = CornerRadius::same(8);
     v.hyperlink_color = INFO;
-    v.selection.bg_fill = ACCENT_DIM;
+    v.selection.bg_fill = SELECT;
     v.selection.stroke = Stroke::new(1.0, ACCENT);
     v.override_text_color = None;
+    v.striped = false;
+    v.indent_has_left_vline = false;
+    v.collapsing_header_frame = false;
+    v.button_frame = true;
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
 
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = PANEL;
@@ -101,47 +286,234 @@ fn visuals() -> Visuals {
     w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
     w.noninteractive.corner_radius = r;
 
-    w.inactive.bg_fill = Color32::from_rgb(0x3a, 0x3c, 0x41);
-    w.inactive.weak_bg_fill = Color32::from_rgb(0x34, 0x36, 0x3a);
-    w.inactive.bg_stroke = Stroke::NONE;
+    // Inputs and check boxes need an edge to stand out on the cards they sit on.
+    w.inactive.bg_fill = Color32::from_rgb(0x2b, 0x2e, 0x35);
+    w.inactive.weak_bg_fill = RAISED;
+    w.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x3a, 0x3e, 0x47));
     w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
     w.inactive.corner_radius = r;
+    w.inactive.expansion = 0.0;
 
-    w.hovered.bg_fill = Color32::from_rgb(0x46, 0x48, 0x4e);
-    w.hovered.weak_bg_fill = Color32::from_rgb(0x43, 0x45, 0x4a);
-    w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x55, 0x58, 0x5e));
+    w.hovered.bg_fill = Color32::from_rgb(0x33, 0x36, 0x3e);
+    w.hovered.weak_bg_fill = Color32::from_rgb(0x3a, 0x3d, 0x46);
+    w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x4a, 0x4e, 0x58));
     w.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
     w.hovered.corner_radius = r;
+    w.hovered.expansion = 0.0;
 
-    w.active.bg_fill = ACCENT_DIM;
-    w.active.weak_bg_fill = ACCENT_DIM;
+    w.active.bg_fill = SELECT;
+    w.active.weak_bg_fill = SELECT;
     w.active.bg_stroke = Stroke::new(1.0, ACCENT);
     w.active.fg_stroke = Stroke::new(2.0, Color32::WHITE);
     w.active.corner_radius = r;
+    w.active.expansion = 0.0;
 
-    w.open.bg_fill = Color32::from_rgb(0x3a, 0x3c, 0x41);
-    w.open.weak_bg_fill = Color32::from_rgb(0x3a, 0x3c, 0x41);
+    w.open.bg_fill = RAISED;
+    w.open.weak_bg_fill = RAISED;
+    w.open.bg_stroke = Stroke::new(1.0, BORDER);
     w.open.corner_radius = r;
     v
 }
 
+// ------------------------------------------------------------------------------------------------------- widgets
+
 /// The orange call-to-action button.
 pub fn primary_button<'a>(text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
-    egui::Button::new(egui::RichText::from(text.into().text()).color(Color32::WHITE).strong())
+    egui::Button::new(RichText::from(text.into().text()).color(Color32::WHITE).strong())
         .fill(ACCENT_DIM)
         .stroke(Stroke::new(1.0, ACCENT))
+        .corner_radius(CornerRadius::same(RADIUS))
+}
+
+/// A flat, square icon button for toolbars: no frame until hovered, accent tint when `on`.
+pub fn icon_button(ui: &mut Ui, glyph: &str, on: bool, hint: &str) -> Response {
+    icon_button_sized(ui, glyph, on, hint, 26.0)
+}
+
+pub fn icon_button_sized(ui: &mut Ui, glyph: &str, on: bool, hint: &str, side: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    let enabled = ui.is_enabled();
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = if on {
+            SELECT
+        } else if response.hovered() && enabled {
+            RAISED
+        } else {
+            Color32::TRANSPARENT
+        };
+        painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
+        if on {
+            painter.rect_stroke(rect, CornerRadius::same(RADIUS), Stroke::new(1.0, ACCENT.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+        }
+        let color = match (enabled, on, response.hovered()) {
+            (false, _, _) => TEXT_FAINT,
+            (_, true, _) => ACCENT_HOVER,
+            (_, _, true) => Color32::WHITE,
+            _ => TEXT_DIM,
+        };
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(side * 0.62), color);
+    }
+    let response = if hint.is_empty() { response } else { response.on_hover_text(hint) };
+    response.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
+}
+
+/// A labelled toolbar button: icon above or beside a short caption (the ribbon's "Cube", "Light"...).
+pub fn tool_button(ui: &mut Ui, glyph: &str, label: &str, color: Color32, hint: &str) -> Response {
+    let font = FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT);
+    let width = galley.size().x + 34.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let hovered = response.hovered() && ui.is_enabled();
+        if hovered {
+            painter.rect_filled(rect, CornerRadius::same(RADIUS), RAISED);
+        }
+        let tint = if ui.is_enabled() { color } else { TEXT_FAINT };
+        painter.text(rect.left_center() + vec2(15.0, 0.0), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(17.0), tint);
+        let text = if ui.is_enabled() { if hovered { Color32::WHITE } else { TEXT } } else { TEXT_FAINT };
+        painter.galley(rect.left_center() + vec2(28.0, -galley.size().y * 0.5), galley, text);
+    }
+    if hint.is_empty() { response } else { response.on_hover_text(hint) }
+}
+
+/// A rounded group of toolbar controls (a "segment" of the top bar or of a floating viewport toolbar).
+pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(RADIUS + 2))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.horizontal(add).inner
+        })
+        .inner
+}
+
+/// A floating toolbar over a 3D view: dark glass, rounded.
+pub fn overlay_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(0x18, 0x19, 0x1d, 0xe6))
+        .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(3))
+        .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(90) })
+}
+
+/// A segmented switch (`Scene | Script | Game`). Returns the index that was clicked.
+pub fn segmented(ui: &mut Ui, items: &[(&str, &str, &str)], selected: usize) -> Option<usize> {
+    let mut clicked = None;
+    group(ui, |ui| {
+        for (i, (glyph, label, hint)) in items.iter().enumerate() {
+            let on = i == selected;
+            let font = FontId::proportional(13.0);
+            let text = format!("{glyph}  {label}");
+            let galley = ui.painter().layout_no_wrap(text, font, TEXT);
+            let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 22.0, 24.0), Sense::click());
+            let painter = ui.painter();
+            if on {
+                painter.rect_filled(rect, CornerRadius::same(RADIUS), RAISED);
+                painter.rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.bottom() - 2.0), vec2(rect.width() - 16.0, 2.0)),
+                    CornerRadius::same(1),
+                    ACCENT,
+                );
+            } else if response.hovered() {
+                painter.rect_filled(rect, CornerRadius::same(RADIUS), Color32::from_white_alpha(8));
+            }
+            let color = if on {
+                Color32::WHITE
+            } else if response.hovered() {
+                TEXT
+            } else {
+                TEXT_DIM
+            };
+            painter.galley(rect.center() - galley.size() * 0.5, galley, color);
+            let response = if hint.is_empty() { response } else { response.on_hover_text(*hint) };
+            if response.clicked() {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
+}
+
+/// A short vertical divider inside a horizontal toolbar.
+pub fn divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(9.0, 18.0), Sense::hover());
+    ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, BORDER));
+}
+
+/// A search box with a magnifier and a clear button. Returns the text field's response.
+pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(RADIUS))
+        .inner_margin(Margin::symmetric(6, 0))
+        .show(ui, |ui| {
+            ui.set_width(width.min(ui.available_width()) - 14.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new(icon::SEARCH).color(TEXT_FAINT));
+                let clear = !text.is_empty();
+                let edit_width = ui.available_width() - if clear { 20.0 } else { 0.0 };
+                let response = ui.add(
+                    egui::TextEdit::singleline(text)
+                        .hint_text(hint)
+                        .frame(egui::Frame::NONE)
+                        .desired_width(edit_width)
+                        .margin(vec2(0.0, 4.0)),
+                );
+                if clear && icon_button_sized(ui, icon::CLOSE, false, "", 18.0).clicked() {
+                    text.clear();
+                }
+                response
+            })
+            .inner
+        })
+        .inner
+}
+
+/// A keyboard shortcut drawn as a little key cap: `Ctrl+K`.
+pub fn key_chip(ui: &mut Ui, keys: &str) {
+    egui::Frame::new()
+        .fill(RAISED)
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(5, 1))
+        .show(ui, |ui| ui.label(RichText::new(keys).size(11.0).color(TEXT_DIM)));
+}
+
+/// A small uppercase caption above a group of controls ("TRANSFORM", "INSERT").
+pub fn caption(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text.to_uppercase()).size(10.5).color(TEXT_FAINT).strong());
+}
+
+/// An empty state: a big faint icon, a title and a hint, centered.
+pub fn empty_state(ui: &mut Ui, glyph: &str, title: &str, hint: &str) {
+    ui.add_space((ui.available_height() * 0.22).min(80.0));
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(glyph).size(34.0).color(TEXT_FAINT));
+        ui.add_space(4.0);
+        ui.label(RichText::new(title).color(TEXT));
+        if !hint.is_empty() {
+            ui.label(RichText::new(hint).small().color(TEXT_DIM));
+        }
+    });
 }
 
 pub fn token_color(token: Token) -> Color32 {
     match token {
-        Token::Text => Color32::from_rgb(0xbc, 0xbe, 0xc4),
-        Token::Keyword => Color32::from_rgb(0xcf, 0x8e, 0x6d),
-        Token::Builtin => Color32::from_rgb(0x56, 0xa8, 0xf5),
-        Token::Function => Color32::from_rgb(0x56, 0xc1, 0xd6),
-        Token::Number => Color32::from_rgb(0x2a, 0xac, 0xb8),
-        Token::String => Color32::from_rgb(0x6a, 0xab, 0x73),
-        Token::Comment => Color32::from_rgb(0x7a, 0x7e, 0x85),
-        Token::Punct => Color32::from_rgb(0xa9, 0xb7, 0xc6),
+        Token::Text => Color32::from_rgb(0xc8, 0xcb, 0xd2),
+        Token::Keyword => Color32::from_rgb(0xff, 0x8f, 0x5a),
+        Token::Builtin => Color32::from_rgb(0x6a, 0xb4, 0xff),
+        Token::Function => Color32::from_rgb(0x66, 0xd0, 0xe0),
+        Token::Number => Color32::from_rgb(0xd0, 0xa8, 0xff),
+        Token::String => Color32::from_rgb(0x8c, 0xd0, 0x7a),
+        Token::Comment => Color32::from_rgb(0x6a, 0x70, 0x7a),
+        Token::Punct => Color32::from_rgb(0xa9, 0xb2, 0xc0),
         Token::Heading => ACCENT,
     }
 }
@@ -181,5 +553,13 @@ mod tests {
         assert_eq!(super::initials("metro"), "ME");
         assert_eq!(super::initials("глубокая ночь"), "ГН");
         assert_eq!(super::initials(""), "?");
+    }
+
+    #[test]
+    fn names_read_like_words() {
+        assert_eq!(super::pretty("cast_shadow"), "Cast shadow");
+        assert_eq!(super::pretty("body2d"), "Body2d");
+        assert_eq!(super::pretty("x"), "X");
+        assert_eq!(super::pretty(""), "");
     }
 }

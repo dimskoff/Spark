@@ -183,7 +183,7 @@ impl ParticlePreview {
         ui.label(format!("{} {}", t("preview.alive"), self.alive()));
         ui.label(format!("{} {:.2} s", t("preview.elapsed"), self.elapsed));
         ui.label(format!("{} {:.1} /s", t("preview.emit_rate"), spec.rate));
-        if ui.button("🎥").on_hover_text(t("preview.frame")).clicked() {
+        if ui.button(crate::theme::icon::CAMERA_RESET).on_hover_text(t("preview.frame")).clicked() {
             self.orbit = Orbit::framed(Vec3::ZERO, reach(&spec));
         }
     }

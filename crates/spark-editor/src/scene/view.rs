@@ -263,7 +263,6 @@ impl SceneView {
     // ------------------------------------------------------------------ ui
 
     pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
-        self.toolbar(ui, doc, events);
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         if self.gpu.is_none() {
@@ -299,45 +298,71 @@ impl SceneView {
             ui.painter().image(target.id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         self.overlay(ui, rect, doc);
+        self.toolbars(ui, rect, doc, events);
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
-        ui.horizontal(|ui| {
-            for (tool, label, key) in [
-                (Tool::Select, "sceneview.select", "Q"),
-                (Tool::Move, "sceneview.move", "W"),
-                (Tool::Rotate, "sceneview.rotate", "E"),
-                (Tool::Scale, "sceneview.scale", "R"),
+    /// The floating toolbars over the view: the tools on the left (Q / W / E / R), the view options on the right.
+    fn toolbars(&mut self, ui: &mut egui::Ui, rect: Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+        use theme::icon;
+        let strip = Rect::from_min_size(rect.min + egui::vec2(10.0, 10.0), egui::vec2(40.0, rect.height() - 20.0));
+        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(egui::Layout::top_down(egui::Align::Min)));
+        theme::overlay_frame().show(&mut left, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (tool, glyph, label, key) in [
+                (Tool::Select, icon::SELECT, "sceneview.select", "Q"),
+                (Tool::Move, icon::MOVE, "sceneview.move", "W"),
+                (Tool::Rotate, icon::ROTATE, "sceneview.rotate", "E"),
+                (Tool::Scale, icon::SCALE, "sceneview.scale", "R"),
             ] {
-                if ui.selectable_label(self.tool == tool, t(label)).on_hover_text(key).clicked() {
+                if theme::icon_button_sized(ui, glyph, self.tool == tool, &format!("{} ({key})", t(label)), 28.0).clicked() {
                     self.tool = tool;
                 }
             }
-            ui.separator();
-            let space = if self.space == Space::World { t("sceneview.world") } else { t("sceneview.local") };
-            if ui.button(space).on_hover_text(t("sceneview.space_hint")).clicked() {
-                self.space = if self.space == Space::World { Space::Local } else { Space::World };
-            }
-            ui.checkbox(&mut self.snap, t("sceneview.snap")).on_hover_text(t("sceneview.snap_hint"));
-            if self.snap {
-                ui.add(egui::DragValue::new(&mut self.move_step).speed(0.05).range(0.01..=100.0).suffix(" m"));
-                ui.add(egui::DragValue::new(&mut self.rotate_step_deg).speed(0.5).range(1.0..=180.0).suffix("°"));
-                ui.add(egui::DragValue::new(&mut self.scale_step).speed(0.01).range(0.01..=10.0));
-            }
-            ui.checkbox(&mut self.grid, t("sceneview.grid"));
-            let mut show_colliders = self.colliders.is_some();
-            if ui.checkbox(&mut show_colliders, t("sceneview.colliders")).on_hover_text(t("sceneview.colliders_hint")).changed() {
-                self.colliders = show_colliders.then(ColliderOverlay::default);
-            }
-            if ui.button(t("sceneview.frame")).on_hover_text("F").clicked() {
+            ui.add_space(2.0);
+            let (line, _) = ui.allocate_exact_size(egui::vec2(28.0, 1.0), egui::Sense::hover());
+            ui.painter().hline(line.x_range().shrink(4.0), line.center().y, Stroke::new(1.0, Color32::from_white_alpha(20)));
+            ui.add_space(2.0);
+            if theme::icon_button_sized(ui, icon::FRAME, false, &format!("{} (F)", t("sceneview.frame")), 28.0).clicked() {
                 if let Some(id) = doc.primary().cloned() {
                     self.focus(doc, &id);
                 } else {
                     events.push(SceneEvent::Info(t("sceneview.nothing_selected").into()));
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("?").color(theme::TEXT_DIM)).on_hover_text(t("sceneview.help"));
+        });
+
+        let bar = Rect::from_min_max(egui::pos2(rect.left() + 60.0, rect.top() + 10.0), egui::pos2(rect.right() - 10.0, rect.top() + 44.0));
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Min)));
+        theme::overlay_frame().show(&mut right, |ui| {
+            // The bar is laid out from the right edge: the controls are added right to left.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                theme::icon_button(ui, icon::KEYBOARD, false, t("sceneview.help"));
+                theme::divider(ui);
+                let colliders = self.colliders.is_some();
+                if theme::icon_button(ui, icon::COLLIDERS, colliders, t("sceneview.colliders_hint")).clicked() {
+                    self.colliders = (!colliders).then(ColliderOverlay::default);
+                }
+                if theme::icon_button(ui, icon::GRID, self.grid, t("sceneview.grid")).clicked() {
+                    self.grid = !self.grid;
+                }
+                if self.snap {
+                    let field = |ui: &mut egui::Ui, value: &mut f32, speed: f64, range: std::ops::RangeInclusive<f32>, suffix: &str| {
+                        ui.add_sized([58.0, 22.0], egui::DragValue::new(value).speed(speed).range(range).suffix(suffix));
+                    };
+                    field(ui, &mut self.scale_step, 0.01, 0.01..=10.0, "");
+                    field(ui, &mut self.rotate_step_deg, 0.5, 1.0..=180.0, "°");
+                    field(ui, &mut self.move_step, 0.05, 0.01..=100.0, " m");
+                }
+                if theme::icon_button(ui, icon::SNAP, self.snap, t("sceneview.snap_hint")).clicked() {
+                    self.snap = !self.snap;
+                }
+                theme::divider(ui);
+                let (glyph, label) =
+                    if self.space == Space::World { (icon::WORLD, t("sceneview.world")) } else { (icon::LOCAL, t("sceneview.local")) };
+                if theme::tool_button(ui, glyph, label, theme::TEXT_DIM, t("sceneview.space_hint")).clicked() {
+                    self.space = if self.space == Space::World { Space::Local } else { Space::World };
+                }
             });
         });
     }
@@ -571,14 +596,17 @@ impl SceneView {
             let selected = doc.id_of(oid).is_some_and(|id| doc.is_selected(&id));
             let color = if selected { theme::ACCENT } else { Color32::from_gray(220) };
             let glyph = if o.camera().is_some() {
-                "📷"
+                theme::icon::CAMERA
             } else if o.light.is_some() {
-                "💡"
+                theme::icon::POINT_LIGHT
             } else {
-                "◇"
+                theme::icon::EMPTY
             };
-            painter.circle_filled(p, 9.0, Color32::from_black_alpha(140));
-            painter.text(p, Align2::CENTER_CENTER, glyph, FontId::proportional(12.0), color);
+            painter.circle_filled(p, 11.0, Color32::from_black_alpha(150));
+            if selected {
+                painter.circle_stroke(p, 11.0, Stroke::new(1.5, theme::ACCENT));
+            }
+            painter.text(p, Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), color);
         }
         // Selection boxes.
         for id in doc.selection() {
@@ -649,13 +677,14 @@ impl SceneView {
             painter.text(rect.center(), Align2::CENTER_CENTER, e, FontId::proportional(12.0), theme::ERROR);
         }
         let info = format!("{}  ·  {:.1} m/s", doc.game_path(), self.cam.speed);
-        painter.text(
-            rect.left_bottom() + egui::vec2(8.0, -8.0),
-            Align2::LEFT_BOTTOM,
-            info,
-            FontId::proportional(11.0),
-            Color32::from_gray(200),
+        let galley = painter.layout_no_wrap(info, FontId::proportional(11.5), Color32::from_gray(210));
+        let at = rect.left_bottom() + egui::vec2(10.0, -10.0 - galley.size().y);
+        painter.rect_filled(
+            Rect::from_min_size(at - egui::vec2(6.0, 3.0), galley.size() + egui::vec2(12.0, 6.0)),
+            6.0,
+            Color32::from_black_alpha(120),
         );
+        painter.galley(at, galley, Color32::from_gray(210));
     }
 }
 

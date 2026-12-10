@@ -44,11 +44,23 @@ pub struct EditorApp {
     quit_confirmed: bool,
     smoke: Option<Rc<Cell<bool>>>,
     screenshot_requested: bool,
+    /// `SPARK_EDITOR_SCREENSHOT=out.png`: draw a few frames, save the window as a PNG and quit (docs, UI review).
+    shot: Option<Shot>,
+}
+
+/// A screenshot of the editor for the docs and for reviewing the UI.
+struct Shot {
+    path: PathBuf,
+    /// `SPARK_EDITOR_SHOT_STATE`: comma-separated things to set up first: `palette`, `insert`, `select`, `game`, `script`.
+    state: String,
+    frame: u32,
+    requested: bool,
 }
 
 impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>, target: Option<PathBuf>, smoke: Option<Rc<Cell<bool>>>) -> Self {
-        let settings = if smoke.is_some() { Settings::default() } else { Settings::load() };
+        let isolated = smoke.is_some() || std::env::var_os("SPARK_EDITOR_SCREENSHOT").is_some();
+        let settings = if isolated { Settings::default() } else { Settings::load() };
         i18n::set_lang(settings.language());
         theme::apply(&cc.egui_ctx, settings.ui_scale);
         let mut app = Self {
@@ -61,6 +73,12 @@ impl EditorApp {
             quit_confirmed: false,
             smoke,
             screenshot_requested: false,
+            shot: std::env::var_os("SPARK_EDITOR_SCREENSHOT").map(|p| Shot {
+                path: PathBuf::from(p),
+                state: std::env::var("SPARK_EDITOR_SHOT_STATE").unwrap_or_default(),
+                frame: 0,
+                requested: false,
+            }),
         };
         if let Some(path) = target {
             app.open_project(&path);
@@ -113,7 +131,7 @@ impl EditorApp {
     }
 
     fn save_settings(&self) {
-        if self.smoke.is_none() {
+        if self.smoke.is_none() && self.shot.is_none() {
             self.settings.save();
         }
     }
@@ -128,6 +146,64 @@ impl EditorApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if !self.screenshot_requested {
             self.screenshot_requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+    }
+
+    fn shot_frame(&mut self, ctx: &egui::Context) {
+        let Some(shot) = &mut self.shot else { return };
+        shot.frame += 1;
+        ctx.request_repaint();
+        if shot.frame == 3
+            && let Screen::Workspace(ws) = &mut self.screen
+        {
+            // `ask:` takes the rest of the state (it may contain commas).
+            let (steps, ask) = match shot.state.split_once("ask:") {
+                Some((before, text)) => (before, Some(text.trim().to_string())),
+                None => (shot.state.as_str(), None),
+            };
+            for step in steps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                ws.prepare_shot(step);
+            }
+            if let Some(text) = ask {
+                ws.shot_ask = Some(text);
+            }
+        }
+        // A question to the assistant: wait (up to 10 minutes) until it has answered.
+        let waiting = matches!(&self.screen, Screen::Workspace(ws) if ws.shot_waiting()) && shot.frame < 60 * 600;
+        if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
+        let image = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(image) = image {
+            let [w, h] = image.size;
+            let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+            match image::RgbaImage::from_raw(w as u32, h as u32, bytes).map(|img| img.save(&shot.path)) {
+                Some(Ok(())) => log::info!("screenshot: {}", shot.path.display()),
+                Some(Err(e)) => log::error!("screenshot: {e}"),
+                None => log::error!("screenshot: bad image size"),
+            }
+            // `SPARK_EDITOR_SHOT_UNDO=1`: press Ctrl+Z once and take a second picture (`<name>-undo.png`).
+            if std::env::var_os("SPARK_EDITOR_SHOT_UNDO").is_some()
+                && !shot.path.to_string_lossy().contains("-undo")
+                && let Screen::Workspace(ws) = &mut self.screen
+            {
+                ws.prepare_shot("undo");
+                let stem = shot.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                shot.path = shot.path.with_file_name(format!("{stem}-undo.png"));
+                shot.requested = false;
+                shot.frame = 10;
+                return;
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if shot.frame >= 40 && !shot.requested {
+            shot.requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
     }
@@ -225,6 +301,7 @@ impl eframe::App for EditorApp {
         self.update_title(&ctx);
         self.toasts.show(&ctx);
         self.smoke_frame(&ctx);
+        self.shot_frame(&ctx);
     }
 
     fn on_exit(&mut self) {

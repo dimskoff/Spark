@@ -556,6 +556,19 @@ impl SceneDocument {
         self.run(cmd)
     }
 
+    /// Every edit until [`SceneDocument::end_group`] is one undo step called `label` (an assistant's answer).
+    pub fn begin_group(&mut self, label: &str) {
+        self.history.begin_group(label);
+    }
+
+    pub fn end_group(&mut self) {
+        self.history.end_group();
+    }
+
+    pub fn in_group(&self) -> bool {
+        self.history.in_group()
+    }
+
     /// The mouse was released / the field lost focus: the next edit is a new undo step.
     pub fn end_interaction(&mut self) {
         self.history.seal();

@@ -418,7 +418,7 @@ impl AnimationPreview {
             {
                 animation::set_speed(world, root, self.speed);
             }
-            if ui.button("🎥").on_hover_text(t("preview.frame")).clicked() {
+            if ui.button(crate::theme::icon::CAMERA_RESET).on_hover_text(t("preview.frame")).clicked() {
                 self.orbit = Orbit::framed(self.loaded.center, self.loaded.radius);
             }
         });
