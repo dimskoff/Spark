@@ -112,6 +112,11 @@ impl Workspace {
         if theme::icon_button(ui, icon::SETTINGS, false, &format!("{} (Ctrl+,)", t("menu.settings"))).clicked() {
             actions.push(Action::Settings);
         }
+        if theme::icon_button(ui, icon::ASSISTANT, tab_visible(&self.dock, &Tab::Assistant), &format!("{} (Ctrl+L)", t("tab.assistant")))
+            .clicked()
+        {
+            actions.push(Action::ShowTab(Tab::Assistant));
+        }
         // The palette button looks like a search box: the one place to find any command, file or node.
         let search = egui::Frame::new()
             .fill(theme::SURFACE)
@@ -348,6 +353,7 @@ impl Workspace {
             (icon::MATERIAL, Tab::MaterialPreview, "tab.material_preview"),
             (icon::ANIMATOR, Tab::AnimationPreview, "tab.animation_preview"),
             (icon::PARTICLES, Tab::ParticlePreview, "tab.particle_preview"),
+            (icon::ASSISTANT, Tab::Assistant, "tab.assistant"),
         ] {
             out.push(command(glyph, &tf("palette.show", &[("panel", &t(key))]), String::new(), Action::ShowTab(tab)));
         }

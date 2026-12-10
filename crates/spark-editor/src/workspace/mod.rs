@@ -5,6 +5,7 @@
 //! borrowing simple and gives one place for every command (menu, shortcut, button, context menu).
 
 mod assets;
+mod assistant;
 mod chrome;
 mod console;
 mod documents;
@@ -161,6 +162,8 @@ pub enum Tab {
     AnimationPreview,
     /// The selected node's emitter, simulated off the game loop.
     ParticlePreview,
+    /// The AI assistant: a chat that uses the engine's MCP tools and edits the open scene with undo.
+    Assistant,
 }
 
 enum Dialog {
@@ -257,6 +260,10 @@ pub struct Workspace {
     drafted: u64,
     /// The command palette and the insert picker.
     palette: Palette,
+    /// The AI assistant panel and its conversation.
+    assistant: crate::ai::panel::AssistantPanel,
+    /// Credentials of the assistant, looked up when the panel is first shown.
+    ai_auth: Option<Result<crate::ai::claude::Auth, String>>,
 }
 
 /// The layout of scene editors (Godot / Roblox Studio style): the scene tree with the project files below it on the
@@ -267,8 +274,11 @@ fn default_layout() -> DockState<Tab> {
     let tree = dock.main_surface_mut();
     let [center, left] = tree.split_left(NodeIndex::root(), 0.17, vec![Tab::Hierarchy]);
     let [_hierarchy, _explorer] = tree.split_below(left, 0.55, vec![Tab::Explorer]);
-    let [center, _right] =
-        tree.split_right(center, 0.75, vec![Tab::Inspector, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview]);
+    let [center, _right] = tree.split_right(
+        center,
+        0.75,
+        vec![Tab::Inspector, Tab::Assistant, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview],
+    );
     let [_center, _bottom] = tree.split_below(center, 0.72, vec![Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene]);
     dock
 }
@@ -339,6 +349,8 @@ impl Workspace {
             drafts: Drafts::new(),
             drafted: 0,
             palette: Palette::default(),
+            assistant: Default::default(),
+            ai_auth: None,
             project,
         };
         // Files of the last session, else the entry script.
@@ -371,6 +383,7 @@ impl Workspace {
             "palette" => self.palette.open(palette::Mode::Commands),
             "insert" => self.palette.open(palette::Mode::Insert),
             "game" => self.show_tab(Tab::Viewport),
+            "assistant" => self.show_tab(Tab::Assistant),
             "script" => {
                 let tab = self.active_doc.clone().map(Tab::Doc).unwrap_or(Tab::Start);
                 self.show_tab(tab);
@@ -537,6 +550,7 @@ impl Workspace {
             }
         }
         self.poll(toasts);
+        self.poll_assistant(&ctx);
 
         let mut actions = Vec::new();
         self.shortcuts(ui, &mut actions);
@@ -920,6 +934,7 @@ impl Workspace {
                     (Tab::MaterialPreview, t("tab.material_preview")),
                     (Tab::AnimationPreview, t("tab.animation_preview")),
                     (Tab::ParticlePreview, t("tab.particle_preview")),
+                    (Tab::Assistant, t("tab.assistant")),
                     (Tab::Explorer, t("tab.explorer")),
                     (Tab::Console, t("tab.console")),
                     (Tab::Problems, t("tab.problems")),
@@ -1009,6 +1024,8 @@ impl Workspace {
         style.buttons.close_tab_bg_fill = theme::RAISED;
         style.overlay.selection_color = theme::ACCENT.gamma_multiply(0.35);
 
+        // The `ant` CLI is asked for credentials only once the assistant is actually shown.
+        let ai_ready = if tab_visible(&self.dock, &Tab::Assistant) { self.assistant_credentials().map_err(str::to_string) } else { Ok(()) };
         let mut viewer = Viewer {
             root: &self.project.root,
             docs: &mut self.docs,
@@ -1027,6 +1044,9 @@ impl Workspace {
             material_preview: &mut self.material_preview,
             animation_preview: &mut self.animation_preview,
             particle_preview: &mut self.particle_preview,
+            assistant: &mut self.assistant,
+            ai_ready,
+            assistant_action: None,
             failed_nodes: &self.failed_nodes,
             scene_events: Vec::new(),
             clicked_scene: None,
@@ -1040,6 +1060,10 @@ impl Workspace {
             .show_inside(ui, &mut viewer);
         let scene_events = std::mem::take(&mut viewer.scene_events);
         let clicked_scene = viewer.clicked_scene;
+        let assistant_action = viewer.assistant_action.take();
+        if let Some(action) = assistant_action {
+            self.assistant_action(action, settings);
+        }
         if let Some((_, Tab::Doc(path))) = self.dock.find_active_focused() {
             self.active_doc = Some(path.clone());
         }
@@ -1812,8 +1836,8 @@ impl Workspace {
                         [Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene].iter().find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
-                Tab::Inspector | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => {
-                    let near = [Tab::Inspector, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview]
+                Tab::Inspector | Tab::Assistant | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => {
+                    let near = [Tab::Inspector, Tab::Assistant, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview]
                         .iter()
                         .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
@@ -1929,6 +1953,9 @@ struct Viewer<'a> {
     material_preview: &'a mut preview::material::MaterialPreview,
     animation_preview: &'a mut preview::anim::AnimationPreview,
     particle_preview: &'a mut preview::particles::ParticlePreview,
+    assistant: &'a mut crate::ai::panel::AssistantPanel,
+    ai_ready: Result<(), String>,
+    assistant_action: Option<crate::ai::panel::PanelAction>,
     failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
     scene_events: Vec<SceneEvent>,
     /// A panel was clicked this frame: `Some(true)` = a scene panel, `Some(false)` = any other.
@@ -1978,6 +2005,7 @@ fn global_shortcuts() -> Vec<(KeyboardShortcut, Action)> {
         (KeyboardShortcut::new(none, Key::F8), Action::Check),
         (KeyboardShortcut::new(ctrl, Key::Comma), Action::Settings),
         (KeyboardShortcut::new(ctrl, Key::K), Action::OpenPalette(palette::Mode::Commands)),
+        (KeyboardShortcut::new(ctrl, Key::L), Action::ShowTab(Tab::Assistant)),
         (KeyboardShortcut::new(ctrl_shift, Key::A), Action::OpenPalette(palette::Mode::Insert)),
     ]
 }
@@ -2072,6 +2100,7 @@ impl TabViewer for Viewer<'_> {
             Tab::MaterialPreview => plain(icon::MATERIAL, t("tab.material_preview")),
             Tab::AnimationPreview => plain(icon::ANIMATOR, t("tab.animation_preview")),
             Tab::ParticlePreview => plain(icon::PARTICLES, t("tab.particle_preview")),
+            Tab::Assistant => plain(icon::ASSISTANT, t("tab.assistant")),
             Tab::SceneView => match self.scene.as_ref() {
                 Some(d) if d.is_dirty() => {
                     RichText::new(format!("{}  {} {}", icon::CUBE, d.file_name(), icon::DOT)).color(theme::WARN).into()
@@ -2136,6 +2165,10 @@ impl TabViewer for Viewer<'_> {
             Tab::MaterialPreview => self.material_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
             Tab::AnimationPreview => self.animation_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
             Tab::ParticlePreview => self.particle_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::Assistant => {
+                let ready = self.ai_ready.as_ref().map(|_| ()).map_err(String::as_str);
+                self.assistant_action = self.assistant.ui(ui, ready);
+            }
         }
     }
 
@@ -2992,5 +3025,47 @@ mod tests {
         for tab in [Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview] {
             assert_eq!(leaf_of(&tab), leaf_of(&Tab::Inspector), "{tab:?}");
         }
+    }
+
+    /// "Like in the editor": the assistant reads the open scene, adds a light as one undo step, selects it, and a code
+    /// change is written only after the user approved it.
+    #[test]
+    fn the_assistant_edits_the_open_scene_with_undo_and_writes_files_only_when_approved() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("assistant-tools");
+        let state: serde_json::Value = serde_json::from_str(&ws.editor_tool("editor_state", &serde_json::json!({})).text).unwrap();
+        assert_eq!(state["scene"]["path"], "scenes/main.scene");
+        assert!(ws.editor_tool("scene_read", &serde_json::json!({})).text.contains("a1"));
+
+        let before = ws.scene.as_ref().unwrap().node_count();
+        let spawn = serde_json::json!({ "commands": [
+            { "op": "spawn", "node": { "id": "lamp", "name": "Lamp", "components": { "transform": { "position": [0, 3, 0] } } } }
+        ]});
+        let out = ws.editor_tool("scene_apply", &spawn);
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), before + 1);
+        let bad = ws.editor_tool("scene_apply", &serde_json::json!({ "commands": [{ "op": "fly" }] }));
+        assert!(bad.is_error, "a bad command is reported to the model");
+        assert!(!ws.editor_tool("select", &serde_json::json!({ "ids": ["lamp"] })).is_error);
+        assert_eq!(ws.scene.as_ref().unwrap().selection()[0].to_string(), "lamp");
+        ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), before, "one Ctrl+Z takes the assistant's edit back");
+
+        // Files: read freely, write only through an approved change, never outside the project.
+        assert_eq!(ws.editor_tool("read_file", &serde_json::json!({ "path": "main.luau" })).text, "-- one\n");
+        assert!(ws.editor_tool("read_file", &serde_json::json!({ "path": "../x" })).is_error);
+        assert!(ws.editor_tool("list_files", &serde_json::json!({})).text.contains("main.luau"));
+        assert!(
+            ws.editor_tool("write_file", &serde_json::json!({ "path": "a.luau", "content": "x" })).is_error,
+            "no write without approval"
+        );
+        assert!(
+            ws.prepare_write(&serde_json::json!({ "path": "scenes/main.scene", "content": "x" })).is_err(),
+            "the open scene is edited with commands"
+        );
+        let (path, content, old) = ws.prepare_write(&serde_json::json!({ "path": "src/door.luau", "content": "-- door\n" })).unwrap();
+        assert_eq!(old, None);
+        assert!(!ws.write_project_file(&path, &content).is_error);
+        assert_eq!(std::fs::read_to_string(root.join("src/door.luau")).unwrap(), "-- door\n");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

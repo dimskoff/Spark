@@ -100,6 +100,11 @@ pub mod icon {
     pub const KEYBOARD: &str = p::KEYBOARD;
     pub const LAYOUT: &str = p::LAYOUT;
     pub const UP_DOWN: &str = p::ARROWS_DOWN_UP;
+    pub const KEY: &str = p::KEY;
+    pub const SEND: &str = p::PAPER_PLANE_RIGHT;
+    pub const CHECK_MARK: &str = p::CHECK;
+    pub const BROOM_NEW: &str = p::NOTE_PENCIL;
+    pub const ASSISTANT: &str = p::SPARKLE;
     pub const TEXT_T: &str = p::CURSOR_TEXT;
     pub const ROOT: &str = p::ARROW_ELBOW_LEFT_UP;
     pub const ROCKET: &str = p::ROCKET_LAUNCH;

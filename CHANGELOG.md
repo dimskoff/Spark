@@ -15,6 +15,11 @@ read the entries below for your old version and the new one, fix the code, then 
   **Ctrl+Shift+A** inserts shapes, lights, cameras and the project's prefabs. The scene view's tools float over the
   view; the inspector shows one card per component with X / Y / Z in the gizmo colors, a filter, and a searchable
   **Add component**. Projects, scene files and shortcuts are unchanged.
+- **Assistant** (Ctrl+L): a Claude chat inside the editor, built on the engine's MCP tools (`spark mcp`). It edits the
+  open scene with undo, proposes code changes that you approve, and runs check / test / screenshot itself. Sign in
+  with `ant auth login` or set `ANTHROPIC_API_KEY`.
+- The editor's GPU device now asks for the adapter's limits, like the game: the scene view and the in-editor game no
+  longer fail with "pipeline ensured" on the current surface shader.
 
 ### Tooling
 

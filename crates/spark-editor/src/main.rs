@@ -21,6 +21,7 @@
 #![cfg_attr(all(feature = "gui", windows), windows_subsystem = "windows")]
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
+mod ai;
 mod app;
 mod brand;
 mod drafts;

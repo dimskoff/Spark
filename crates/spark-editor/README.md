@@ -17,6 +17,12 @@ a cube, sphere, cylinder, floor, light, camera or empty in one click.
 - **Ctrl+Shift+A**: insert an object: shapes, lights, cameras and the `.prefab` files of the project, placed where the
   scene view looks.
 
+- **Ctrl+L**: the **Assistant** (Claude). It reads the open scene and the code, edits the scene with the same
+  commands as `spark mcp scene_apply` (each answer is one Ctrl+Z step, live in a running game), proposes code changes
+  that are written only after you press **Apply**, and checks the game with the engine's own MCP tools (`spark mcp`:
+  check, test, screenshot, lint, diagnose, API search, guides). Sign in once with `ant auth login`, or set
+  `ANTHROPIC_API_KEY`; the editor stores no key.
+
 Open any `.scene` / `.prefab` from the Project panel (a project opens `scenes/main.scene` by itself; new games made
 in the editor start from `spark new --template scene`).
 
@@ -65,6 +71,7 @@ The editor runs games with the `spark` that started it (`SPARK_EXE`).
 | `welcome` | project manager: recent projects, new project, open, settings |
 | `workspace/` | an open game: dockable panels - explorer, documents (code editor), console, problems, game / debugger, assets (previews), viewport; `chrome` (top bar, ribbon, status bar), `palette` (Ctrl+K, insert picker) |
 | `scene/` | the scene editor: `document` (world + history + selection + files), `gizmo` (math), `hierarchy`, `inspector`, `view`, `live` |
+| `ai/` | the assistant: `claude` (Messages API over HTTPS), `mcp` (client of `spark mcp`), `panel` (the chat); the editor tools are answered in `workspace/assistant` |
 | `process` | child processes: the game (`spark --devtools ADDR`), `spark check`, `spark build` |
 | `logcap` | the logger; copies engine messages of the in-editor game to the console |
 | `i18n` + `locales/*.toml` | every UI string (English and Russian) |

@@ -4364,6 +4364,7 @@ dependencies = [
  "log",
  "notify",
  "rfd",
+ "rustls",
  "serde",
  "serde_json",
  "spark",
@@ -4374,6 +4375,7 @@ dependencies = [
  "sys-locale",
  "toml",
  "trash",
+ "ureq",
  "windows-sys 0.61.2",
 ]
 
