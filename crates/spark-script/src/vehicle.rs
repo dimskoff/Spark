@@ -166,6 +166,9 @@ fn gears(v: &Value, what: &str) -> LuaResult<Vec<f32>> {
         return Err(rt(format!("{what}: expected a dense array of gear ratios starting at index 1")));
     };
     let len = t.raw_len();
+    if len == 0 {
+        return Err(rt(format!("{what}: needs at least one forward gear ratio")));
+    }
     for pair in t.pairs::<Value, Value>() {
         let (key, _) = pair?;
         if !matches!(key, Value::Integer(i) if i > 0 && i as usize <= len) {
@@ -462,6 +465,14 @@ mod tests {
         assert_eq!(VEHICLE_KEYS, &["wheels", "engine_force", "brake_force", "max_steer", "grip", "drivetrain"]);
         assert_eq!(DRIVETRAIN_KEYS.len(), 20);
         assert_eq!(TIRE_KEYS, &["b", "c", "d", "e", "longitudinal_b", "load_sensitivity"]);
+    }
+
+    #[test]
+    fn an_empty_gearbox_is_rejected() {
+        let lua = Lua::new();
+        let gears: Table = lua.load("return {}").eval().unwrap();
+        let err = super::gears(&Value::Table(gears), "vehicle.attach.drivetrain.gears").unwrap_err();
+        assert!(err.to_string().contains("at least one forward gear"), "{err}");
     }
 
     #[test]

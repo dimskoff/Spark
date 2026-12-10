@@ -52,7 +52,7 @@ fn parse(t: &Table, what: &str) -> LuaResult<RopeOptions> {
             "length" => options.length = Some(positive(to_num(&value, &at)?, &at)?),
             "layer" => options.layer = to_str(&value, &at)?,
             "friction" => options.friction = non_negative(to_num(&value, &at)?, &at)?,
-            "bounciness" => options.bounciness = non_negative(to_num(&value, &at)?, &at)?,
+            "bounciness" => options.bounciness = in_range(to_num(&value, &at)?, 0.0, 1.0, &at, "")?,
             "density" => options.density = positive(to_num(&value, &at)?, &at)?,
             "stiffness" => {
                 let stiffness = to_num(&value, &at)?;
@@ -141,5 +141,13 @@ mod tests {
             ROPE_KEYS,
             &["segments", "radius", "length", "layer", "friction", "bounciness", "density", "stiffness", "anchor_a", "anchor_b"]
         );
+    }
+
+    #[test]
+    fn bounciness_outside_zero_to_one_is_rejected() {
+        let lua = Lua::new();
+        let options: Table = lua.load("return { bounciness = 2 }").eval().unwrap();
+        let err = parse(&options, "physics.rope").unwrap_err();
+        assert!(err.to_string().contains("between 0 and 1"), "{err}");
     }
 }
