@@ -759,19 +759,33 @@ pub(crate) struct LuaRagdoll(spark_core::physics::Ragdoll);
 impl UserData for LuaRagdoll {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("root", |_lua, this| Ok(Obj(this.0.root)));
+        // Only what the ragdoll still simulates: `recover` removes the physics bodies and joints, while the bone
+        // objects stay under the model (they are the rig, not the ragdoll).
         f.add_field_method_get("bodies", |lua, this| {
-            let table = lua.create_table()?;
-            for (i, &body) in this.0.bodies.iter().enumerate() {
-                table.set(i + 1, Obj(body))?;
-            }
-            Ok(table)
+            with(lua, |w| {
+                let table = lua.create_table()?;
+                let mut n = 0;
+                for &body in &this.0.bodies {
+                    if w.scene.get(body).and_then(|o| o.body.as_ref()).is_some() {
+                        n += 1;
+                        table.set(n, Obj(body))?;
+                    }
+                }
+                Ok(table)
+            })
         });
         f.add_field_method_get("joints", |lua, this| {
-            let table = lua.create_table()?;
-            for (i, &joint) in this.0.joints.iter().enumerate() {
-                table.set(i + 1, lua.create_userdata(LuaJoint(joint))?)?;
-            }
-            Ok(table)
+            with(lua, |w| {
+                let table = lua.create_table()?;
+                let mut n = 0;
+                for &joint in &this.0.joints {
+                    if w.physics().joint(joint).is_some() {
+                        n += 1;
+                        table.set(n, lua.create_userdata(LuaJoint(joint))?)?;
+                    }
+                }
+                Ok(table)
+            })
         });
         f.add_field_method_get("settled", |lua, this| with(lua, |w| Ok(this.0.settled(w))));
     }
