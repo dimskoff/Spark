@@ -201,6 +201,7 @@ object:animation() -> string?
 object:animation_time() -> number
 object:set_animation_speed(speed: number)
 object:particles(spec: ParticleSpec?) -> Particles
+object:trail(spec: TrailSpec?) -> Trail
 object:animate(spec: AnimSpec)
 object:set_param(name: string, value: number | boolean)
 object:trigger(name: string)
@@ -271,6 +272,7 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `stop_layer`: fade = seconds to fade out before the layer is removed (default 0, at once)
 - `set_layer_weight`: moves a playing layer's weight (0..1) over `fade` seconds; false when the object has no such layer
 - `particles`: With a spec: gives the object an emitter, or replaces the one it has; the emitter is a component, so it is saved with the scene and `particles.rate` and the other paths edit it. Without a spec: the emitter the object already has, including a saved one (an error when it has none).
+- `trail`: With a spec: gives the object a trail, or replaces the one it has; the trail is a component and its look is saved with the scene. Without a spec: the trail the object already has (an error when it has none).
 - `foot_ik`: plants the feet on uneven ground every frame after the clips; nil removes it
 - `motion_matching`: builds a motion matching database from clips (nil stops matching); obj:motion_target steers it every frame
 - `motion_target`: desired world-space velocity (m/s) and the direction to face at the end of the trajectory (nil keeps it)

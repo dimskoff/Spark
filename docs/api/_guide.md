@@ -1155,9 +1155,9 @@ box:on("collision", function(other, info) if info.speed > 3 then sound.play("sou
 ```
 
 **Mass.** Without `mass`, a body weighs its collider volume × density 1 (1 kg/m³): a 1 m cube is 1 kg, a sphere of
-radius 0.5 m is about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is light: a fast body bounces off a bigger one.
-A ball needs several times the mass it should move - `mass = 8` on a 0.5 m-radius ball shoves a 1 m box (1 kg) convincingly,
-while the default 0.5 kg barely moves it. Set `mass` whenever a collision must transfer momentum.
+radius 0.5 m about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is light: a fast body mostly bounces off a bigger
+one. A ball needs several times the mass of what it should move: `mass = 8` on a 0.5 m-radius ball shoves a 1 m box
+(1 kg), while the default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has to transfer momentum.
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
   `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
@@ -1528,6 +1528,69 @@ rope.length = 3                    -- winch: the crate comes up
   opposite (1 rigid, 0 springy) and maps to it.
 - The rope is deterministic: anchors, length and fixed steps alone decide its shape; nothing reads a clock or a random
   source. The tube is rebuilt from the simulated centres every fixed step, so the drawing matches the physics.
+
+## Trails, lines and splines
+
+A trail samples an object's world position every frame and draws the recent samples as one ribbon that narrows and
+fades towards its tail. It is a component (`obj:trail(spec)` or `trail.attach(obj, spec)`), so `[node.trail]` in a
+scene starts one with no script. Camera-facing trails suit sword swings and sparks; ground-aligned ones suit skid
+marks and footprints.
+
+```luau
+local sword = spawn(Mesh.cube(0.1), "silver")
+sword:trail({ length_seconds = 0.35, width = 0.25, color = "cyan" })
+
+local car = spawn(Mesh.box(2, 0.5, 4), "red")
+car:trail({
+    length_seconds = 2, width = 0.35, width_end = 0.3, min_distance = 0.1,
+    color = "black", color_end = Color.rgba(0, 0, 0, 0), align = "up",
+})
+```
+
+- `length_seconds` is how long a sample stays (default 0.5); `width` and `width_end` are the widths in metres at the
+  head and the tail (defaults 0.2 and 0). `color` and `color_end` fade the ribbon, `texture` maps U across it and V
+  along it, and `min_distance` (default 0.05 m) drops samples that would not add shape.
+- `align = "view"` turns the ribbon towards the camera (the default); `align = "up"` lays it flat on the ground.
+- The handle writes the component, so the scene saves the look: `t.length_seconds`, `t.width`, `t.width_end`,
+  `t.min_distance`, `t.color`, `t.color_end`, `t.texture`, `t.align` and `t.emitting` are writable, while `t.count` is
+  the number of samples right now. `t.emitting = false` stops new samples and lets the rest fade; `t:remove()` drops the
+  trail. `trail.of(obj)` returns the handle of a trail an object already has.
+- The samples and the drawn ribbon are runtime state: a saved trail starts empty and fills as the object moves.
+
+`line.create(points, spec)` draws a standalone polyline in world space (`2` to `1024` points, one fewer for a loop);
+`line:set_points` replaces them. `width` (default 0.1), `color` (white), `loop` (false; needs three points) and
+`texture` describe the ribbon,
+and `camera_facing = false` lays it on the ground. Debug paths, roads and map routes use it when nothing follows an
+object.
+
+A spline is a smooth curve through points; both `"catmull"` and `"bezier"` kinds pass through every authored point.
+`Spline.new(points, { closed = false, kind = "catmull" })` returns a handle; editing its `points`, `closed` or `kind`
+never changes a path that is already running.
+
+```luau
+local curve = Spline.new({
+    vec3(-6, 0, 0), vec3(-2, 3, 0), vec3(2, 3, 0), vec3(6, 0, 0),
+}, { kind = "catmull" })
+
+local ball = spawn(Mesh.sphere(0.3), "orange", { position = curve:point(0) })
+path.follow(ball, curve, { speed = 3, loop = true })
+
+local near = curve:closest(ball.position)
+local ribbon = spawn(Mesh.extrude(curve, { vec3(-1, 0), vec3(1, 0) }), "gray")
+```
+
+- `s:point(t)` and `s:tangent(t)` sample a normalized parameter (`0..1`; a closed curve wraps). `s:length()` is the arc
+  length in metres, and `s:at_distance(d)` is the point `d` metres along the curve, which is what constant-speed motion
+  needs. `s:closest(p)` returns `{ t, point, distance }`; `t` is the normalized curve parameter, not a distance.
+- `path.follow(obj, spline, { speed = 1, loop = false, orient = true })` moves an object at `speed` m/s in the fixed
+  simulation step. `orient` turns the object's -Z along the tangent. An open path stops at its end (`finished` holds
+  the last pose); `loop` wraps. The follower keeps its own copy of the spline, and its writable `distance` / `speed`
+  and `remove()` steer it.
+- `Mesh.extrude(spline, profile)` sweeps a 2D cross-section along the curve and returns a static mesh. Two profile points
+  make a flat strip (a road; use `{ vec3(-w/2, 0), vec3(w/2, 0) }`); three or more make a closed cross-section (a pipe).
+  Profile X is the curve's side, Y its up, and the UV `u` runs around the profile while `v` runs along the curve.
+- A scene file authors a spline as `[node.spline]` (see SCENE_FORMAT.md); `Spline.of(obj)` returns it in world space
+  (the node transform applied) for `path.follow` and `Mesh.extrude`.
 
 ## 2D physics (physics2d)
 

@@ -15,7 +15,9 @@ use crate::node_id::NodeId;
 use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
+use crate::spline::Spline;
 use crate::terrain::TerrainId;
+use crate::trail::TrailSpec;
 use crate::vehicle::Vehicle;
 
 /// Handle to an object in a [`Scene`]. Stays valid until the object is destroyed.
@@ -184,6 +186,10 @@ pub struct Object {
     pub light: Option<Light>,
     /// Particle emitter (`None` = none): the `particles` component, simulated by [`crate::particles`].
     pub emitter: Option<ParticleSpec>,
+    /// Trail ribbon (`None` = none): the `trail` component, sampled by [`crate::trail`].
+    pub trail: Option<TrailSpec>,
+    /// A curve (`None` = none): the `spline` component, followed by `path.follow` or swept by `Mesh.extrude`.
+    pub spline: Option<Spline>,
     /// Animation state machine with its blend spaces and event markers (`None` = none): the `animator` component,
     /// played by [`crate::animation`].
     pub animator: Option<AnimMachine>,
@@ -239,6 +245,8 @@ impl Object {
             cloth: None,
             light: None,
             emitter: None,
+            trail: None,
+            spline: None,
             animator: None,
             script: None,
             camera: None,

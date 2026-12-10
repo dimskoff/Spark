@@ -24,7 +24,7 @@ fn full_object() -> Object {
     let mut o = Object::empty();
     o.mesh = Some(MeshId(7));
     o.lod = vec![(20.0, MeshId(8))];
-    for name in ["body", "light", "camera", "particles", "animator", "vehicle", "cloth"] {
+    for name in ["body", "light", "camera", "particles", "animator", "vehicle", "cloth", "trail", "spline"] {
         (registry().component(name).unwrap().add)(&mut o, None).unwrap();
     }
     let script = ScriptComponent { path: "src/s.luau".into(), props: vec![("speed".into(), Value::Int(2))] }.to_value();
@@ -60,7 +60,22 @@ fn the_registry_lists_the_components() {
     let names: Vec<&str> = registry().components.iter().map(|c| c.name).collect();
     assert_eq!(
         names,
-        ["transform", "mesh", "material", "body", "body2d", "vehicle", "cloth", "light", "camera", "particles", "animator", "script"]
+        [
+            "transform",
+            "mesh",
+            "material",
+            "body",
+            "body2d",
+            "vehicle",
+            "cloth",
+            "light",
+            "camera",
+            "particles",
+            "animator",
+            "trail",
+            "spline",
+            "script"
+        ]
     );
     let required: Vec<&str> = registry().components.iter().filter(|c| c.required).map(|c| c.name).collect();
     assert_eq!(required, ["transform", "material"]);
@@ -79,6 +94,8 @@ fn the_registry_lists_the_components() {
             "CameraNode",
             "ParticleSpec",
             "AnimMachine",
+            "TrailSpec",
+            "Spline",
             "ScriptComponent"
         ]
     );
@@ -376,6 +393,8 @@ fn the_whole_object_is_a_map_of_the_present_parts() {
             "camera",
             "particles",
             "animator",
+            "trail",
+            "spline",
             "script"
         ]
     );

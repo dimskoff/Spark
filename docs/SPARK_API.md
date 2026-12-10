@@ -31,6 +31,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Terrain](api/terrain.md) - `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+- [Trails, lines and splines](api/trails.md) - Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
 - [2D drawing and pictures](api/drawing.md) - 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
 - [UI widgets](api/ui.md) - Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
@@ -253,6 +254,12 @@ rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fi
 A physical rope of capsule segments (`physics.rope`), and joints solved as one articulation.
 
 [Read Ropes and articulated joints](api/ropes-articulations.md#ropes-and-articulations).
+
+## Trails, lines and splines
+
+Trails and lines drawn as ribbons, splines sampled by parameter or distance, `path.follow` and `Mesh.extrude`.
+
+[Read Trails, lines and splines](api/trails.md#trails-lines-and-splines).
 
 ## 2D physics (physics2d)
 

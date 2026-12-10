@@ -393,6 +393,7 @@ impl UserData for Obj {
         crate::destruction::add_object_methods(m);
         crate::model::add_object_methods(m);
         crate::particles::add_object_methods(m);
+        crate::trail::add_object_methods(m);
         m.add_method("exists", |lua, this, ()| with(lua, |w| Ok(w.scene.contains(this.0))));
         m.add_method("has_tag", |lua, this, tag: String| read(lua, this.0, |_, o| o.has_tag(&tag)));
         m.add_method("add_tag", |lua, this, tag: String| {

@@ -529,6 +529,33 @@ impl World {
         }
         v
     }
+
+    /// Sets the texture of a trail from a project path, loading the file. `None` clears it.
+    pub fn set_trail_asset(&mut self, spec: &mut crate::trail::TrailSpec, field: &str, path: Option<&str>) -> Result<(), String> {
+        if field != "texture" {
+            return Err(format!("a trail has no asset field '{field}'"));
+        }
+        spec.texture = path.map(|p| self.assets.load_texture(p)).transpose()?;
+        Ok(())
+    }
+
+    /// The project path of the texture of a trail; `None` when it has none or it was made by code.
+    pub fn trail_asset(&self, spec: &crate::trail::TrailSpec, field: &str) -> Option<String> {
+        if field == "texture" { spec.texture.and_then(|t| self.assets.texture_path(t)) } else { None }
+    }
+
+    /// A trail as a document holds it: the texture as its project path where it has one.
+    pub fn trail_value(&self, spec: &crate::trail::TrailSpec) -> Value {
+        let mut v = spec.to_value();
+        if let Value::Map(pairs) = &mut v {
+            for (k, val) in pairs.iter_mut().filter(|(k, _)| *k == "texture") {
+                if let Some(p) = self.trail_asset(spec, k) {
+                    *val = Value::Asset(p);
+                }
+            }
+        }
+        v
+    }
 }
 
 /// Removes the runtime-only fields (`transient`) of a component value. With `keep_handles` a handle that is set
@@ -765,9 +792,10 @@ fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
                     node.components.push(("mesh".into(), mesh_to_value(&ms.mesh.source, &lod)));
                 }
             } else if let Some(v) = (c.get)(&obj) {
-                let v = match (c.name, &obj.emitter) {
-                    ("material", _) => world.material_value(&obj.material),
-                    ("particles", Some(spec)) => world.emitter_value(spec),
+                let v = match c.name {
+                    "material" => world.material_value(&obj.material),
+                    "particles" => obj.emitter.map_or(v, |spec| world.emitter_value(&spec)),
+                    "trail" => obj.trail.map_or(v, |spec| world.trail_value(&spec)),
                     _ => v,
                 };
                 let v = if RESERVED_COMPONENTS.contains(&c.name) { v } else { round_angles(c.info(), strip_transient(c.info(), v, true)) };
@@ -1179,24 +1207,40 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
         }
         let mut v = v.clone();
         let paths = if name == "material" { take_material_paths(&mut v) } else { Vec::new() };
-        let emitter_texture = take_asset_path(&mut v, "texture");
+        let texture = if name == "particles" || name == "trail" { take_asset_path(&mut v, "texture") } else { None };
         let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
         res.map_err(|e| fail(name, ComponentError::Invalid(e)))?;
-        if let Some(path) = emitter_texture {
-            let mut spec = o.emitter.ok_or_else(|| {
-                fail(
-                    name,
-                    ComponentError::Invalid(ReflectError::WrongType {
-                        path: "texture".into(),
-                        expected: "a particle emitter",
-                        got: "none",
-                    }),
-                )
-            })?;
-            world
-                .set_emitter_asset(&mut spec, "texture", Some(&path))
-                .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("node '{}', particles.texture: {e}", n.id))))?;
-            o.emitter = Some(spec);
+        if let Some(path) = texture {
+            match name.as_str() {
+                "trail" => {
+                    let mut spec = o.trail.ok_or_else(|| {
+                        fail(
+                            name,
+                            ComponentError::Invalid(ReflectError::WrongType { path: "texture".into(), expected: "a trail", got: "none" }),
+                        )
+                    })?;
+                    world
+                        .set_trail_asset(&mut spec, "texture", Some(&path))
+                        .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("node '{}', trail.texture: {e}", n.id))))?;
+                    o.trail = Some(spec);
+                }
+                _ => {
+                    let mut spec = o.emitter.ok_or_else(|| {
+                        fail(
+                            name,
+                            ComponentError::Invalid(ReflectError::WrongType {
+                                path: "texture".into(),
+                                expected: "a particle emitter",
+                                got: "none",
+                            }),
+                        )
+                    })?;
+                    world
+                        .set_emitter_asset(&mut spec, "texture", Some(&path))
+                        .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("node '{}', particles.texture: {e}", n.id))))?;
+                    o.emitter = Some(spec);
+                }
+            }
         }
         for (field, path) in paths {
             let mut m = o.material;
@@ -1215,6 +1259,8 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.light = o.light;
     d.camera = o.camera;
     d.emitter = o.emitter;
+    d.trail = o.trail;
+    d.spline = o.spline;
     // The animator is plain data of the object (no handles), so a level with one keeps it on the way in; capture reads it
     // back through the registry like every other component, which is what makes a save after a load write it again.
     d.animator = o.animator;

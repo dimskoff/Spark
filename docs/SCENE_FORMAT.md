@@ -68,7 +68,8 @@ does not break anything that points at it.
 ## Components
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
-`[node.vehicle]`, `[node.cloth]`, `[node.light]`, `[node.camera]`, `[node.particles]`, `[node.animator]` and `[node.script]`. A missing
+`[node.vehicle]`, `[node.cloth]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
+`[node.animator]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
 
@@ -167,6 +168,45 @@ gravity_scale = 0.9
 - Colliders (they name objects) and the simulated particles are runtime state: a script sets colliders through
   `cloth.of(obj)`, and the particles are never written.
   A script drives a loaded car through `vehicle.of(obj)`; see [Vehicles](api/vehicles.md).
+
+### Trails and lines
+
+`[node.trail]` gives a node a ribbon that follows its world position. The samples and the drawn ribbon are runtime
+state; the file keeps the look.
+
+```toml
+[node.trail]
+length_seconds = 0.5
+width = 0.25
+width_end = 0.0
+color = "#66ccff"
+color_end = "#66ccff00"
+min_distance = 0.05
+align = "view"            # "view" = camera-facing, "up" = flat on the ground
+```
+
+- `length_seconds` is how long a sample stays; `width` and `width_end` are the widths at the head and the tail.
+- `texture` is a project-relative path (U across the ribbon, V along it); omitted = plain white.
+- A trail saved from a running game keeps its component but starts without samples.
+
+A line is made by `line.create` in a script and has no scene component: a polyline whose points and look are runtime
+state.
+
+### Splines
+
+`[node.spline]` is a smooth curve through points; both kinds pass through every authored point.
+
+```toml
+[node.spline]
+points = [[-6, 0, 0], [-2, 3, 0], [2, 3, 0], [6, 0, 0]]
+closed = false
+kind = "catmull"          # "catmull" or "bezier"
+```
+
+- `points` is a list of positions in the node's local space; at least two are needed.
+- `closed = true` joins the last point back to the first.
+- A script reads an authored spline with `Spline.of(obj)`, which applies the node's world transform and returns a
+  copy in world space; the component drives nothing by itself.
 
 ### Meshes
 

@@ -99,7 +99,10 @@ Mesh.sphere(radius: number?, segments: number?) -> Mesh
 Mesh.cylinder(radius: number?, height: number?, segments: number?) -> Mesh
 Mesh.triangles(points: { vector }) -> Mesh
 Mesh.custom(positions: { vector }, indices: { number }, uvs: { number }?, normals: { vector }?) -> Mesh
+Mesh.extrude(spline: Spline, profile: { vector }) -> Mesh
 ```
+
+- `extrude`: Sweeps a 2D profile along a spline. Two profile points make a flat strip (a road); three or more make a closed cross-section (a pipe). Profile X is the curve's side and Y its up.
 
 ### `Texture` (table)
 

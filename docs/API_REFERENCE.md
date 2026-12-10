@@ -268,6 +268,23 @@ spark-api`. `spark api show <name>` prints one item.
 - `Cloth` (class) - A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver.
 - `ClothSpec` (type) - Options of `cloth.attach`. Omitted keys use the defaults below.
 
+## Trails, lines and splines
+
+[Trails, lines and splines](api/trails.md) - Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
+
+- `trail` (table) - Trails: `obj:trail(spec)` or `trail.attach(obj, spec)` makes a ribbon from an object's recent positions.
+- `Trail` (class) - A trail returned by `obj:trail` or `trail.attach`. Its samples are runtime state; the fields edit the component.
+- `line` (table) - Standalone polylines: debug paths, roads and markers that do not follow an object.
+- `Line` (class) - A standalone polyline returned by `line.create`. The engine rebuilds it when a field changes.
+- `Spline` (table) - Splines: smooth curves through points, for paths and extruded meshes.
+- `Spline` (class) - A smooth curve through `points`. The handle owns its copy, so editing it never changes a running path follower.
+- `path` (table) - Paths: move objects along a spline at a constant speed in the fixed simulation step.
+- `PathFollow` (class) - A running `path.follow`. `distance` and `speed` are writable; an open path sets `finished` at its end.
+- `TrailSpec` (type) - Options of `obj:trail(spec)`, `trail.attach` and `[node.trail]`. Omitted keys use the defaults below.
+- `LineSpec` (type) - Options of `line.create`. Omitted keys use the defaults below.
+- `TrailAlign` (type) - How a ribbon faces the camera.
+- `SplineKind` (type) - How the spans of a spline are interpolated. Both kinds pass through every point.
+
 ## 2D physics
 
 [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.

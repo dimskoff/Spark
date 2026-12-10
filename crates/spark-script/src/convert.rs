@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use mlua::{Lua, Value, Vector};
-use spark_core::{Color, EulerRot, Material, Quat, TextureFilter, Vec3, World};
+use spark_core::{Color, EulerRot, Material, Quat, TextureFilter, Vec2, Vec3, World};
 
 use crate::types::{LuaColor, LuaMaterial, LuaTexture, Obj};
 
@@ -145,6 +145,22 @@ pub(crate) fn to_str(v: &Value, what: &str) -> LuaResult<String> {
     match v {
         Value::String(s) => Ok(s.to_string_lossy()),
         _ => Err(rt(format!("{what}: expected a string, got {}", v.type_name()))),
+    }
+}
+
+/// A 2D point: a vector (its x and y) or a `{ x, y }` / `{ 1, 2 }` table.
+pub(crate) fn to_vec2(v: &Value, what: &str) -> LuaResult<Vec2> {
+    match v {
+        Value::Vector(v) => Ok(finite_vec(Vec3::new(v.x(), v.y(), 0.0), what)?.truncate()),
+        Value::Table(t) => {
+            let get = |a: &str, i: i64| -> LuaResult<f32> {
+                let v: Value = t.get(a)?;
+                let v = if v.is_nil() { t.get(i)? } else { v };
+                if v.is_nil() { Ok(0.0) } else { to_num(&v, what) }
+            };
+            Ok(Vec2::new(get("x", 1)?, get("y", 2)?))
+        }
+        _ => Err(rt(format!("{what}: expected a 2D point like vec3(x, y) or {{ x, y }}, got {}", v.type_name()))),
     }
 }
 

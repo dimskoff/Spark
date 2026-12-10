@@ -38,6 +38,8 @@ use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
 use crate::scene::{Light, Object, ScriptComponent, Transform};
+use crate::spline::Spline;
+use crate::trail::TrailSpec;
 use crate::vehicle::Vehicle;
 
 /// Which Luau object the `lua` names of a component's fields belong to.
@@ -107,6 +109,8 @@ pub fn registry() -> &'static Registry {
             component::<CameraNode>(),
             component::<ParticleSpec>(),
             component::<AnimMachine>(),
+            component::<TrailSpec>(),
+            component::<Spline>(),
             component::<ScriptComponent>(),
         ],
     };
@@ -276,6 +280,8 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("script", FieldDecision::Component("script")),
     ("camera", FieldDecision::Component("camera")),
     ("emitter", FieldDecision::Component("particles")),
+    ("trail", FieldDecision::Component("trail")),
+    ("spline", FieldDecision::Component("spline")),
     ("animator", FieldDecision::Component("animator")),
     ("tags", FieldDecision::Free("tags")),
     ("parent", FieldDecision::Hierarchy),
@@ -644,6 +650,44 @@ impl Component for AnimMachine {
     }
 }
 
+impl Component for TrailSpec {
+    const NAME: &'static str = "trail";
+    const REQUIRED: bool = false;
+    // Scripts reach it through `trail.attach`, whose handle edits the component.
+    const LUA: LuaScope = LuaScope::Handle("trail");
+    fn load(o: &Object) -> Option<Self> {
+        o.trail
+    }
+    fn store(self, o: &mut Object) {
+        o.trail = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.trail.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for Spline {
+    const NAME: &'static str = "spline";
+    const REQUIRED: bool = false;
+    // Scripts reach it through `spline.of`, whose handle samples and edits the curve.
+    const LUA: LuaScope = LuaScope::Handle("spline");
+    fn load(o: &Object) -> Option<Self> {
+        o.spline.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.spline = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.spline.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // The `script` component: `path` plus free-form `props`
 
@@ -855,6 +899,8 @@ mod tests {
             cloth,
             light,
             emitter,
+            trail,
+            spline,
             animator,
             script,
             camera,

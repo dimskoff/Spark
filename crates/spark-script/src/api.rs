@@ -529,6 +529,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
             with(lua, |w| Ok(LuaMesh(w.add_mesh(MeshData::new(verts, idx)))))
         })?,
     )?;
+    mesh.set("extrude", lua.create_function(crate::spline::extrude)?)?;
     g.set("Mesh", mesh)?;
 
     let texture = lua.create_table()?;
@@ -936,6 +937,8 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::physics2d::install(lua, &g)?;
     crate::vehicle::install(lua, &g)?;
     crate::cloth::install(lua, &g)?;
+    crate::trail::install(lua, &g)?;
+    crate::spline::install(lua, &g)?;
     crate::audio::install(lua, &g)?;
     crate::draw::install(lua, &g)?;
     crate::light::install(lua, &g)?;

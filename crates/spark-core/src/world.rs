@@ -93,6 +93,12 @@ pub struct World {
     pub gpu_skinning_max_workgroups: u32,
     /// Particle emitters (see [`crate::particles`]).
     pub particles: crate::particles::Particles,
+    /// Ribbons behind objects, camera-facing or flat on the ground (see [`crate::trail`]).
+    pub trails: crate::trail::Trails,
+    /// World-space polyline ribbons made by scripts (see [`crate::trail`]).
+    pub lines: crate::trail::Lines,
+    /// `path.follow` runners (see [`crate::spline`]).
+    pub path_followers: crate::spline::PathFollowers,
     /// The camera rig that drives the render camera, if any (see [`crate::camera_rig`]).
     pub camera_rigs: crate::camera_rig::CameraRigs,
     /// Images projected onto surfaces (see [`crate::decal`]).
@@ -386,6 +392,8 @@ impl World {
         self.assets.reload();
         self.animator.clear();
         crate::particles::clear(self);
+        crate::trail::clear(self);
+        self.path_followers.clear();
         self.camera_rigs.clear();
         self.decals.clear();
         self.reflection_probes.clear();

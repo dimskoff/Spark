@@ -115,6 +115,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
         }
         crate::cloth::update(world, fixed);
         crate::rope::update(world, fixed);
+        crate::spline::update_followers(world, fixed);
         world.profile.record(Phase::Physics, t);
         t = world.profile.mark();
         world.scene.end_interp_step();
@@ -159,6 +160,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.phases.enter(FramePhase::Particles);
     t = world.profile.mark();
     crate::particles::update(world, dt);
+    crate::trail::update(world, dt);
     world.profile.record(Phase::Other, t);
     world.phases.enter(FramePhase::ObjectScripts);
     t = world.profile.mark();

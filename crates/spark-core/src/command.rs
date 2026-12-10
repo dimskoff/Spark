@@ -219,6 +219,10 @@ pub struct NodeDoc {
     pub light: Option<Light>,
     /// The particle emitter of the object.
     pub emitter: Option<crate::particles::ParticleSpec>,
+    /// The trail ribbon of the object (its samples are runtime).
+    pub trail: Option<crate::trail::TrailSpec>,
+    /// The curve of the object (`path.follow`, `Mesh.extrude`, authored in a scene).
+    pub spline: Option<crate::spline::Spline>,
     /// The animation state machine of the object (the `animator` component).
     pub animator: Option<AnimMachine>,
     pub mesh: Option<MeshState>,
@@ -244,6 +248,8 @@ impl Default for NodeDoc {
             cloth: None,
             light: None,
             emitter: None,
+            trail: None,
+            spline: None,
             animator: None,
             mesh: None,
             script: None,
@@ -303,6 +309,8 @@ pub enum ComponentState {
     Cloth(Option<Cloth>),
     Light(Option<Light>),
     Particles(Option<crate::particles::ParticleSpec>),
+    Trail(Option<crate::trail::TrailSpec>),
+    Spline(Option<crate::spline::Spline>),
     Animator(Option<AnimMachine>),
     Camera(Option<CameraNode>),
     Script(Option<ScriptComponent>),
@@ -323,6 +331,8 @@ impl ComponentState {
             ComponentState::Cloth(_) => "cloth",
             ComponentState::Light(_) => "light",
             ComponentState::Particles(_) => "particles",
+            ComponentState::Trail(_) => "trail",
+            ComponentState::Spline(_) => "spline",
             ComponentState::Animator(_) => "animator",
             ComponentState::Camera(_) => "camera",
             ComponentState::Script(_) => "script",
@@ -341,6 +351,8 @@ impl ComponentState {
                 | ComponentState::Cloth(None)
                 | ComponentState::Light(None)
                 | ComponentState::Particles(None)
+                | ComponentState::Trail(None)
+                | ComponentState::Spline(None)
                 | ComponentState::Animator(None)
                 | ComponentState::Camera(None)
                 | ComponentState::Script(None)
@@ -362,6 +374,7 @@ impl World {
             // A spawned or edited `particles` component starts (or reaches) its emitter now, so scripts that run
             // before the next frame already find it (`obj:particles():burst(10)`).
             crate::particles::sync(self);
+            crate::trail::sync(self);
             // A spawned or edited `animator` component plays now, before the next frame: a script's update runs before
             // the animation step, so the machine of a level it just loaded (or of an object it just spawned) is there
             // when the first frame sets its parameters.
@@ -540,6 +553,8 @@ impl World {
         o.cloth = n.cloth.clone();
         o.light = n.light;
         o.emitter = n.emitter;
+        o.trail = n.trail;
+        o.spline = n.spline.clone();
         o.animator = n.animator.clone();
         o.script = n.script.clone();
         o.camera = n.camera;
@@ -604,6 +619,8 @@ impl World {
                 cloth: ob.cloth.clone(),
                 light: ob.light,
                 emitter: ob.emitter,
+                trail: ob.trail,
+                spline: ob.spline.clone(),
                 animator: ob.animator.clone(),
                 mesh: self.mesh_state(ob),
                 script: ob.script.clone(),
@@ -634,6 +651,9 @@ impl World {
         }
         if head == "particles" && rest == "texture" {
             return self.apply_emitter_asset(node, oid, value);
+        }
+        if head == "trail" && rest == "texture" {
+            return self.apply_trail_asset(node, oid, value);
         }
         let inverse = if reg.component(head).is_some() {
             let before = self.component_state(oid, head).expect("registry components have a state");
@@ -725,6 +745,33 @@ impl World {
         Ok(applied(inverse, vec![node.clone()]))
     }
 
+    /// `trail.texture`: the same path-or-nothing rule as `particles.texture`.
+    fn apply_trail_asset(&mut self, node: &NodeId, oid: ObjectId, value: &Value) -> Result<Applied, CommandError> {
+        let path = || "trail.texture".to_string();
+        let new = match value {
+            Value::None => None,
+            Value::Str(s) if s.is_empty() => None,
+            Value::Str(s) if !s.starts_with("runtime:") => Some(s.as_str()),
+            v => Some(asset_path(v).ok_or_else(|| ReflectError::WrongType {
+                path: path(),
+                expected: "project path of an asset",
+                got: value.type_name(),
+            })?),
+        };
+        let before =
+            self.scene[oid].trail.ok_or_else(|| CommandError::NoSuchComponent { node: node.clone(), component: "trail".to_string() })?;
+        let old = self.trail_asset(&before, "texture");
+        let mut spec = before;
+        self.set_trail_asset(&mut spec, "texture", new).map_err(|e| CommandError::Invalid(format!("{}: {e}", path())))?;
+        self.scene[oid].trail = Some(spec);
+        let inverse = match (old, before.texture.is_none()) {
+            (Some(p), _) => Command::SetProperty { node: node.clone(), path: path(), value: Value::Asset(p) },
+            (None, true) => Command::SetProperty { node: node.clone(), path: path(), value: Value::None },
+            (None, false) => Command::Restore { node: node.clone(), state: ComponentState::Trail(Some(before)) },
+        };
+        Ok(applied(inverse, vec![node.clone()]))
+    }
+
     fn apply_add(&mut self, node: &NodeId, component: &str, value: Option<&Value>) -> Result<Applied, CommandError> {
         let oid = self.node_object(node)?;
         let info = self.component_info(component)?;
@@ -807,6 +854,8 @@ impl World {
             "cloth" => ComponentState::Cloth(o.cloth.clone()),
             "light" => ComponentState::Light(o.light),
             "particles" => ComponentState::Particles(o.emitter),
+            "trail" => ComponentState::Trail(o.trail),
+            "spline" => ComponentState::Spline(o.spline.clone()),
             "animator" => ComponentState::Animator(o.animator.clone()),
             "camera" => ComponentState::Camera(o.camera),
             "script" => ComponentState::Script(o.script.clone()),
@@ -835,6 +884,8 @@ impl World {
             ComponentState::Cloth(c) => self.scene[oid].cloth = c,
             ComponentState::Light(l) => self.scene[oid].light = l,
             ComponentState::Particles(p) => self.scene[oid].emitter = p,
+            ComponentState::Trail(t) => self.scene[oid].trail = t,
+            ComponentState::Spline(s) => self.scene[oid].spline = s,
             ComponentState::Animator(a) => self.scene[oid].animator = a,
             ComponentState::Camera(c) => {
                 self.scene.set_camera_node(oid, c);

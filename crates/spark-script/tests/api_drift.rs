@@ -83,6 +83,12 @@ fn instance(class: &str) -> Option<&'static str> {
         "Terrain" => {
             "(function() return terrain.create({ size = vec3(8, 0, 8), resolution = 9, max_height = 5, layers = { { texture = Texture.solid(\"green\") } } }) end)()"
         }
+        "Trail" => "(function() local o = spawn(Mesh.cube()) return o:trail({}) end)()",
+        "Line" => "line.create({ vec3(0, 0, 0), vec3(1, 0, 0) })",
+        "Spline" => "Spline.new({ vec3(0, 0, 0), vec3(1, 0, 0) })",
+        "PathFollow" => {
+            "(function() local o = spawn(Mesh.cube()) return path.follow(o, Spline.new({ vec3(0, 0, 0), vec3(1, 0, 0) })) end)()"
+        }
         _ => return None,
     })
 }

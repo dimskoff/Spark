@@ -356,6 +356,62 @@ end
 }
 
 #[test]
+fn an_authored_trail_and_spline_are_usable_and_saved() {
+    const LEVEL: &str = r##"[scene]
+format_version = 2
+
+[[node]]
+id = "runner"
+name = "Runner"
+
+[node.transform]
+position = [3, 0, 0]
+
+[node.trail]
+length_seconds = 0.4
+width = 0.3
+width_end = 0.0
+color = "#66ccff"
+align = "up"
+
+[node.spline]
+points = [[0, 0, 0], [4, 0, 0], [4, 0, 4]]
+closed = false
+kind = "catmull"
+"##;
+    let (g, _world, error) = run_with(
+        "trails",
+        &[("levels/trails.scene", LEVEL)],
+        r##"
+function start()
+    scene.load("levels/trails.scene", { replace = true })
+    local runner = find("Runner")
+    assert(runner ~= nil, "the node loaded")
+    local t = trail.of(runner)
+    assert(math.abs(t.width - 0.3) < 1e-5 and t.align == "up", "the authored trail: width " .. t.width .. ", align " .. t.align)
+    local s = Spline.of(runner)
+    assert(#s.points == 3 and not s.closed and s.kind == "catmull", "the authored spline")
+    assert(s:closest(vec3(3, 0, 0)).distance < 1e-3, "Spline.of applies the node transform")
+    local length = s:length()
+    assert(length > 7.5 and length < 9, "curve length " .. length)
+    local follow = path.follow(runner, s, { speed = 2 })
+    wait(0.2)
+    assert(follow.distance > 0.2, "the follower moved")
+    assert(t.count > 1, "the trail sampled")
+    t.emitting = false
+    scene.save("levels/trails-out.scene")
+    quit()
+end
+"##,
+    );
+    assert_eq!(error, None);
+    let saved = read(&g.dir, "levels/trails-out.scene");
+    assert!(saved.contains("[node.trail]"), "{saved}");
+    assert!(saved.contains("[node.spline]"), "{saved}");
+    assert!(saved.contains("points = [[0, 0, 0], [4, 0, 0], [4, 0, 4]]"), "{saved}");
+}
+
+#[test]
 fn tags_find_save_and_prefab_override() {
     let prefab = format!("{}\n", DOOR.replace("name = \"Leaf\"", "name = \"Leaf\"\ntags = [\"wood\"]"));
     let (g, _world, error) = run_with(

@@ -2149,6 +2149,95 @@
       ]
     },
     {
+      "name": "TrailAlign",
+      "def": "\"view\" | \"up\"",
+      "doc": "How a ribbon faces the camera."
+    },
+    {
+      "name": "SplineKind",
+      "def": "\"catmull\" | \"bezier\"",
+      "doc": "How the spans of a spline are interpolated. Both kinds pass through every point."
+    },
+    {
+      "name": "TrailSpec",
+      "def": "{ length_seconds: number?, width: number?, width_end: number?, color: any?, color_end: any?, texture: (Texture | string)?, min_distance: number?, align: TrailAlign?, }",
+      "doc": "Options of `obj:trail(spec)`, `trail.attach` and `[node.trail]`. Omitted keys use the defaults below.",
+      "fields": [
+        {
+          "name": "length_seconds",
+          "ty": "number?",
+          "doc": "Seconds a sample stays in the ribbon. Greater than 0.\nDefault 0.5."
+        },
+        {
+          "name": "width",
+          "ty": "number?",
+          "doc": "Width at the head, in metres.\nAt least 0. Default 0.2."
+        },
+        {
+          "name": "width_end",
+          "ty": "number?",
+          "doc": "Width at the tail, in metres (0 = a point).\nAt least 0. Default 0."
+        },
+        {
+          "name": "color",
+          "ty": "any?",
+          "doc": "Color at the head.\nDefault white."
+        },
+        {
+          "name": "color_end",
+          "ty": "any?",
+          "doc": "Color at the tail: usually the same color with alpha 0.\nDefault transparent white."
+        },
+        {
+          "name": "texture",
+          "ty": "(Texture | string)?",
+          "doc": "Texture (U across the ribbon, V along it) or an image path; no texture = plain white.\nDefault none."
+        },
+        {
+          "name": "min_distance",
+          "ty": "number?",
+          "doc": "Smallest world distance between two samples, in metres. Larger values use fewer points.\nAt least 0. Default 0.05."
+        },
+        {
+          "name": "align",
+          "ty": "TrailAlign?",
+          "doc": "\"view\" turns the ribbon towards the camera; \"up\" lays it flat on the ground (skid marks, footprints).\nDefault \"view\"."
+        }
+      ]
+    },
+    {
+      "name": "LineSpec",
+      "def": "{ width: number?, color: any?, loop: boolean?, texture: (Texture | string)?, camera_facing: boolean?, }",
+      "doc": "Options of `line.create`. Omitted keys use the defaults below.",
+      "fields": [
+        {
+          "name": "width",
+          "ty": "number?",
+          "doc": "Width of the ribbon, in metres.\nAt least 0. Default 0.1."
+        },
+        {
+          "name": "color",
+          "ty": "any?",
+          "doc": "Color of the ribbon.\nDefault white."
+        },
+        {
+          "name": "loop",
+          "ty": "boolean?",
+          "doc": "Joins the last point back to the first (needs three or more points).\nDefault false."
+        },
+        {
+          "name": "texture",
+          "ty": "(Texture | string)?",
+          "doc": "Texture (U across the ribbon, V along it) or an image path; no texture = plain white.\nDefault none."
+        },
+        {
+          "name": "camera_facing",
+          "ty": "boolean?",
+          "doc": "The ribbon faces the camera; false lays it flat on the ground.\nDefault true."
+        }
+      ]
+    },
+    {
       "name": "SceneLoadOptions",
       "def": "{ replace: boolean? }",
       "doc": "Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn(\"prefabs/door.prefab\", props)` makes\nan instance of a prefab: the second argument is the props table.",
@@ -5638,6 +5727,19 @@
           "doc": "With a spec: gives the object an emitter, or replaces the one it has; the emitter is a component, so it is\nsaved with the scene and `particles.rate` and the other paths edit it. Without a spec: the emitter the object\nalready has, including a saved one (an error when it has none)."
         },
         {
+          "name": "trail",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "TrailSpec?",
+              "optional": true
+            }
+          ],
+          "ret": "Trail",
+          "doc": "With a spec: gives the object a trail, or replaces the one it has; the trail is a component and its look is\nsaved with the scene. Without a spec: the trail the object already has (an error when it has none)."
+        },
+        {
           "name": "animate",
           "generics": "",
           "params": [
@@ -6388,6 +6490,254 @@
       "doc": "A terrain returned by `terrain.create`. Positions are world XZ metres."
     },
     {
+      "name": "Trail",
+      "fields": [
+        {
+          "name": "emitting",
+          "ty": "boolean",
+          "doc": "Samples are taken while on; off keeps the remaining ribbon fading out."
+        },
+        {
+          "name": "count",
+          "ty": "number",
+          "doc": "Samples in the ribbon right now. Read-only."
+        },
+        {
+          "name": "length_seconds",
+          "ty": "number",
+          "doc": "Seconds a sample stays in the ribbon. Greater than 0."
+        },
+        {
+          "name": "width",
+          "ty": "number",
+          "doc": "Width at the head and at the tail, in metres."
+        },
+        {
+          "name": "width_end",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "min_distance",
+          "ty": "number",
+          "doc": "Smallest world distance between two samples, in metres."
+        },
+        {
+          "name": "color",
+          "ty": "Color",
+          "doc": "Color at the head and at the tail."
+        },
+        {
+          "name": "color_end",
+          "ty": "Color",
+          "doc": ""
+        },
+        {
+          "name": "texture",
+          "ty": "Texture?",
+          "doc": "Texture, or nil for plain white."
+        },
+        {
+          "name": "align",
+          "ty": "TrailAlign",
+          "doc": "\"view\" or \"up\"; assigning another string is an error."
+        }
+      ],
+      "methods": [
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "Removes the trail from its object; false when it was already gone."
+        }
+      ],
+      "doc": "A trail returned by `obj:trail` or `trail.attach`. Its samples are runtime state; the fields edit the component."
+    },
+    {
+      "name": "Line",
+      "fields": [
+        {
+          "name": "points",
+          "ty": "{ vector }",
+          "doc": "Points of the polyline, in world space."
+        },
+        {
+          "name": "width",
+          "ty": "number",
+          "doc": "Width, color, texture and the closed / camera-facing flags."
+        },
+        {
+          "name": "color",
+          "ty": "Color",
+          "doc": ""
+        },
+        {
+          "name": "texture",
+          "ty": "Texture?",
+          "doc": ""
+        },
+        {
+          "name": "loop",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "camera_facing",
+          "ty": "boolean",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "set_points",
+          "generics": "",
+          "params": [
+            {
+              "name": "points",
+              "ty": "{ vector }",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Replaces every point; it needs at least 2 and at most 1024 points."
+        },
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "Removes the line; false when it was already gone. A later read or write through this handle is a stale-handle\nerror."
+        }
+      ],
+      "doc": "A standalone polyline returned by `line.create`. The engine rebuilds it when a field changes."
+    },
+    {
+      "name": "Spline",
+      "fields": [
+        {
+          "name": "points",
+          "ty": "{ vector }",
+          "doc": "Points the curve passes through."
+        },
+        {
+          "name": "closed",
+          "ty": "boolean",
+          "doc": "Joins the last point back to the first."
+        },
+        {
+          "name": "kind",
+          "ty": "SplineKind",
+          "doc": "\"catmull\" or \"bezier\"; both pass through every point."
+        }
+      ],
+      "methods": [
+        {
+          "name": "point",
+          "generics": "",
+          "params": [
+            {
+              "name": "t",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "vector",
+          "doc": "The point at normalized parameter `t` (0..1; a closed curve wraps)."
+        },
+        {
+          "name": "tangent",
+          "generics": "",
+          "params": [
+            {
+              "name": "t",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "vector",
+          "doc": "The (unnormalized) direction of the curve at `t`."
+        },
+        {
+          "name": "length",
+          "generics": "",
+          "params": [],
+          "ret": "number",
+          "doc": "Total arc length, in metres."
+        },
+        {
+          "name": "at_distance",
+          "generics": "",
+          "params": [
+            {
+              "name": "distance",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "vector",
+          "doc": "The point `distance` metres along the curve; a closed curve wraps and an open one clamps to its ends."
+        },
+        {
+          "name": "closest",
+          "generics": "",
+          "params": [
+            {
+              "name": "point",
+              "ty": "vector",
+              "optional": false
+            }
+          ],
+          "ret": "{ t: number, point: vector, distance: number }",
+          "doc": "The closest point on the curve: `{ t, point, distance }`, where `t` is the normalized curve parameter."
+        },
+        {
+          "name": "set_points",
+          "generics": "",
+          "params": [
+            {
+              "name": "points",
+              "ty": "{ vector }",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Replaces every point (at least 2)."
+        }
+      ],
+      "doc": "A smooth curve through `points`. The handle owns its copy, so editing it never changes a running path follower."
+    },
+    {
+      "name": "PathFollow",
+      "fields": [
+        {
+          "name": "distance",
+          "ty": "number",
+          "doc": "Meters travelled so far. Assigning a value moves the object there on the next fixed step."
+        },
+        {
+          "name": "speed",
+          "ty": "number",
+          "doc": "Speed in m/s; NaN and infinity are errors."
+        },
+        {
+          "name": "finished",
+          "ty": "boolean",
+          "doc": "An open path reached its end and holds its last pose. Read-only."
+        }
+      ],
+      "methods": [
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "Stops the follower; false when it was already gone. A later read or write through this handle is a stale-handle\nerror."
+        }
+      ],
+      "doc": "A running `path.follow`. `distance` and `speed` are writable; an open path sets `finished` at its end."
+    },
+    {
       "name": "Decal",
       "fields": [
         {
@@ -6594,6 +6944,145 @@
   ],
   "namespaces": [
     {
+      "name": "trail",
+      "members": [
+        {
+          "Function": {
+            "name": "attach",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "TrailSpec",
+                "optional": false
+              }
+            ],
+            "ret": "Trail",
+            "doc": "Gives `obj` a trail (replacing the one it has) and returns its handle. Unknown keys are errors."
+          }
+        },
+        {
+          "Function": {
+            "name": "of",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "Trail",
+            "doc": "The trail an object already has, including one authored as [node.trail]; an error when it has none."
+          }
+        }
+      ],
+      "doc": "Trails: `obj:trail(spec)` or `trail.attach(obj, spec)` makes a ribbon from an object's recent positions."
+    },
+    {
+      "name": "line",
+      "members": [
+        {
+          "Function": {
+            "name": "create",
+            "generics": "",
+            "params": [
+              {
+                "name": "points",
+                "ty": "{ vector }",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "LineSpec?",
+                "optional": true
+              }
+            ],
+            "ret": "Line",
+            "doc": "Makes a polyline through `points` (2 to 1024 world-space points) and returns its handle."
+          }
+        }
+      ],
+      "doc": "Standalone polylines: debug paths, roads and markers that do not follow an object."
+    },
+    {
+      "name": "Spline",
+      "members": [
+        {
+          "Function": {
+            "name": "new",
+            "generics": "",
+            "params": [
+              {
+                "name": "points",
+                "ty": "{ vector }",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ closed: boolean?, kind: SplineKind? }?",
+                "optional": true
+              }
+            ],
+            "ret": "Spline",
+            "doc": "A curve through `points` (at least 2). `opts.closed` joins the ends; `opts.kind` is \"catmull\" or \"bezier\"."
+          }
+        },
+        {
+          "Function": {
+            "name": "of",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "Spline",
+            "doc": "The spline an object has in world space (its transform applied), including one authored as [node.spline]; an\nerror when it has none."
+          }
+        }
+      ],
+      "doc": "Splines: smooth curves through points, for paths and extruded meshes."
+    },
+    {
+      "name": "path",
+      "members": [
+        {
+          "Function": {
+            "name": "follow",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "spline",
+                "ty": "Spline",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ speed: number?, loop: boolean?, orient: boolean? }?",
+                "optional": true
+              }
+            ],
+            "ret": "PathFollow",
+            "doc": "Moves `obj` along `spline`. `speed` is m/s (default 1), `loop` restarts at the end, and `orient` (default true)\nturns the object's -Z along the curve."
+          }
+        }
+      ],
+      "doc": "Paths: move objects along a spline at a constant speed in the fixed simulation step."
+    },
+    {
       "name": "Mesh",
       "members": [
         {
@@ -6779,6 +7268,26 @@
             ],
             "ret": "Mesh",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "extrude",
+            "generics": "",
+            "params": [
+              {
+                "name": "spline",
+                "ty": "Spline",
+                "optional": false
+              },
+              {
+                "name": "profile",
+                "ty": "{ vector }",
+                "optional": false
+              }
+            ],
+            "ret": "Mesh",
+            "doc": "Sweeps a 2D profile along a spline. Two profile points make a flat strip (a road); three or more make a closed\ncross-section (a pipe). Profile X is the curve's side and Y its up."
           }
         }
       ],
@@ -15622,6 +16131,201 @@
             "read_only": false,
             "hidden": false,
             "transient": false
+          }
+        ]
+      },
+      {
+        "name": "trail",
+        "doc": "A trail ribbon: the `trail` component of an object. Its samples are runtime state, so a saved scene keeps only the\nlook.",
+        "required": false,
+        "lua_scope": "handle:trail",
+        "fields": [
+          {
+            "name": "length_seconds",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Seconds a sample stays in the ribbon.",
+            "default": 0.5,
+            "range": {
+              "min": 0.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "unit": "s",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "width",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Width at the head, in metres.",
+            "default": 0.2,
+            "range": {
+              "min": 0.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "width_end",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Width at the tail, in metres (0 = a point).",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "color",
+            "kind": "color",
+            "luau_type": "Color",
+            "doc": "Color at the head.",
+            "default": [
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "color_end",
+            "kind": "color",
+            "luau_type": "Color",
+            "doc": "Color at the tail.",
+            "default": [
+              1.0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "texture",
+            "kind": "option",
+            "luau_type": "Texture?",
+            "doc": "Texture (U across the ribbon, V along it); no texture = a plain white one.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": true
+          },
+          {
+            "name": "min_distance",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Smallest world distance between two samples, in metres.",
+            "default": 0.05,
+            "range": {
+              "min": 0.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "align",
+            "kind": "enum",
+            "luau_type": "\"view\" | \"up\"",
+            "doc": "Camera-facing or lying on the ground.",
+            "default": "view",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "view",
+                "doc": "The ribbon turns its face towards the camera (`align = \"view\"`): sword swings, exhausts, sparks.",
+                "fields": []
+              },
+              {
+                "name": "up",
+                "doc": "The ribbon lies flat on the ground (`align = \"up\"`): skid marks, footprints, tire tracks.",
+                "fields": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "spline",
+        "doc": "A smooth curve through `points`.",
+        "required": false,
+        "lua_scope": "handle:spline",
+        "fields": [
+          {
+            "name": "points",
+            "kind": "list",
+            "luau_type": "{ vector }",
+            "doc": "Points the curve passes through.",
+            "default": [
+              [
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "closed",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Joins the last point back to the first.",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "kind",
+            "kind": "enum",
+            "luau_type": "\"catmull\" | \"bezier\"",
+            "doc": "Interpolation between points.",
+            "default": "catmull",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "catmull",
+                "doc": "Catmull-Rom: each point pulls the curve through it, continuous tangent.",
+                "fields": []
+              },
+              {
+                "name": "bezier",
+                "doc": "Cubic Bezier: the same points with Catmull-Rom-derived handles.",
+                "fields": []
+              }
+            ]
           }
         ]
       },

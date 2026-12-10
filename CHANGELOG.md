@@ -56,6 +56,19 @@ read the entries below for your old version and the new one, fix the code, then 
   anti-roll bars, downforce, ABS and traction control. `Vehicle.rpm`, `Vehicle.gear`, `Vehicle:shift(n)` and the wheel
   `slip_ratio` / `slip_angle` expose the telemetry. A car without the table keeps the simple force model unchanged.
 
+### Trails and paths
+
+- `obj:trail(spec)`, `trail.attach` and `[node.trail]`: a ribbon made from an object's recent world positions. It fades
+  and narrows towards the tail, faces the camera (`align = "view"`) or lies flat on the ground (`align = "up"`), and
+  takes a texture. The look is a component saved with the scene; samples are runtime state.
+- `line.create(points, spec)`: a standalone world-space polyline drawn as the same ribbon, with `line:set_points`,
+  `loop`, a color, width and texture, camera-facing or ground-aligned.
+- `Spline.new(points, { closed, kind })`: Catmull-Rom or cubic Bezier curves through every point, sampled by normalized
+  parameter (`point`, `tangent`), by arc length (`length`, `at_distance`) or closest point. `path.follow` moves an
+  object at constant speed in the fixed step, and `Mesh.extrude` sweeps a 2D profile along a curve into a road or pipe.
+- `.scene` files author the new `[node.trail]` and `[node.spline]` components (`trail.of` / `Spline.of` read them);
+  `examples/trails-demo` shows all of it.
+
 ### Rendering
 
 - `Material:with_subsurface(amount, color, radius)` and `:with_subsurface_thickness(metres)`: subsurface scattering for

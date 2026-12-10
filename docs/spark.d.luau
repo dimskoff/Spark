@@ -1102,6 +1102,9 @@ declare extern type Object with
     -- saved with the scene and `particles.rate` and the other paths edit it. Without a spec: the emitter the object
     -- already has, including a saved one (an error when it has none).
     function particles(self, spec: ParticleSpec?): Particles
+    -- With a spec: gives the object a trail, or replaces the one it has; the trail is a component and its look is
+    -- saved with the scene. Without a spec: the trail the object already has (an error when it has none).
+    function trail(self, spec: TrailSpec?): Trail
     function animate(self, spec: AnimSpec): ()
     function set_param(self, name: string, value: number | boolean): ()
     function trigger(self, name: string): ()
@@ -1460,6 +1463,167 @@ declare extern type Terrain with
     function set_height(self, x: number, z: number, radius: number, delta: number): ()
 end
 
+-- ===================================================================== trails
+
+-- How a ribbon faces the camera.
+export type TrailAlign = "view" | "up"
+
+-- How the spans of a spline are interpolated. Both kinds pass through every point.
+export type SplineKind = "catmull" | "bezier"
+
+-- Options of `obj:trail(spec)`, `trail.attach` and `[node.trail]`. Omitted keys use the defaults below.
+export type TrailSpec = {
+    -- Seconds a sample stays in the ribbon. Greater than 0.
+    -- Default 0.5.
+    length_seconds: number?,
+    -- Width at the head, in metres.
+    -- At least 0. Default 0.2.
+    width: number?,
+    -- Width at the tail, in metres (0 = a point).
+    -- At least 0. Default 0.
+    width_end: number?,
+    -- Color at the head.
+    -- Default white.
+    color: any?,
+    -- Color at the tail: usually the same color with alpha 0.
+    -- Default transparent white.
+    color_end: any?,
+    -- Texture (U across the ribbon, V along it) or an image path; no texture = plain white.
+    -- Default none.
+    texture: (Texture | string)?,
+    -- Smallest world distance between two samples, in metres. Larger values use fewer points.
+    -- At least 0. Default 0.05.
+    min_distance: number?,
+    -- "view" turns the ribbon towards the camera; "up" lays it flat on the ground (skid marks, footprints).
+    -- Default "view".
+    align: TrailAlign?,
+}
+
+-- A trail returned by `obj:trail` or `trail.attach`. Its samples are runtime state; the fields edit the component.
+declare extern type Trail with
+    -- Samples are taken while on; off keeps the remaining ribbon fading out.
+    emitting: boolean
+    -- Samples in the ribbon right now. Read-only.
+    count: number
+    -- Seconds a sample stays in the ribbon. Greater than 0.
+    length_seconds: number
+    -- Width at the head and at the tail, in metres.
+    width: number
+    width_end: number
+    -- Smallest world distance between two samples, in metres.
+    min_distance: number
+    -- Color at the head and at the tail.
+    color: Color
+    color_end: Color
+    -- Texture, or nil for plain white.
+    texture: Texture?
+    -- "view" or "up"; assigning another string is an error.
+    align: TrailAlign
+    -- Removes the trail from its object; false when it was already gone.
+    function remove(self): boolean
+end
+
+-- Options of `line.create`. Omitted keys use the defaults below.
+export type LineSpec = {
+    -- Width of the ribbon, in metres.
+    -- At least 0. Default 0.1.
+    width: number?,
+    -- Color of the ribbon.
+    -- Default white.
+    color: any?,
+    -- Joins the last point back to the first (needs three or more points).
+    -- Default false.
+    loop: boolean?,
+    -- Texture (U across the ribbon, V along it) or an image path; no texture = plain white.
+    -- Default none.
+    texture: (Texture | string)?,
+    -- The ribbon faces the camera; false lays it flat on the ground.
+    -- Default true.
+    camera_facing: boolean?,
+}
+
+-- A standalone polyline returned by `line.create`. The engine rebuilds it when a field changes.
+declare extern type Line with
+    -- Points of the polyline, in world space.
+    points: { vector }
+    -- Width, color, texture and the closed / camera-facing flags.
+    width: number
+    color: Color
+    texture: Texture?
+    loop: boolean
+    camera_facing: boolean
+    -- Replaces every point; it needs at least 2 and at most 1024 points.
+    function set_points(self, points: { vector }): ()
+    -- Removes the line; false when it was already gone. A later read or write through this handle is a stale-handle
+    -- error.
+    function remove(self): boolean
+end
+
+-- A smooth curve through `points`. The handle owns its copy, so editing it never changes a running path follower.
+declare extern type Spline with
+    -- Points the curve passes through.
+    points: { vector }
+    -- Joins the last point back to the first.
+    closed: boolean
+    -- "catmull" or "bezier"; both pass through every point.
+    kind: SplineKind
+    -- The point at normalized parameter `t` (0..1; a closed curve wraps).
+    function point(self, t: number): vector
+    -- The (unnormalized) direction of the curve at `t`.
+    function tangent(self, t: number): vector
+    -- Total arc length, in metres.
+    function length(self): number
+    -- The point `distance` metres along the curve; a closed curve wraps and an open one clamps to its ends.
+    function at_distance(self, distance: number): vector
+    -- The closest point on the curve: `{ t, point, distance }`, where `t` is the normalized curve parameter.
+    function closest(self, point: vector): { t: number, point: vector, distance: number }
+    -- Replaces every point (at least 2).
+    function set_points(self, points: { vector }): ()
+end
+
+-- A running `path.follow`. `distance` and `speed` are writable; an open path sets `finished` at its end.
+declare extern type PathFollow with
+    -- Meters travelled so far. Assigning a value moves the object there on the next fixed step.
+    distance: number
+    -- Speed in m/s; NaN and infinity are errors.
+    speed: number
+    -- An open path reached its end and holds its last pose. Read-only.
+    finished: boolean
+    -- Stops the follower; false when it was already gone. A later read or write through this handle is a stale-handle
+    -- error.
+    function remove(self): boolean
+end
+
+-- Trails: `obj:trail(spec)` or `trail.attach(obj, spec)` makes a ribbon from an object's recent positions.
+declare trail: {
+    -- Gives `obj` a trail (replacing the one it has) and returns its handle. Unknown keys are errors.
+    attach: (obj: Object, spec: TrailSpec) -> Trail,
+    -- The trail an object already has, including one authored as [node.trail]; an error when it has none.
+    of: (obj: Object) -> Trail,
+}
+
+-- Standalone polylines: debug paths, roads and markers that do not follow an object.
+declare line: {
+    -- Makes a polyline through `points` (2 to 1024 world-space points) and returns its handle.
+    create: (points: { vector }, spec: LineSpec?) -> Line,
+}
+
+-- Splines: smooth curves through points, for paths and extruded meshes.
+declare Spline: {
+    -- A curve through `points` (at least 2). `opts.closed` joins the ends; `opts.kind` is "catmull" or "bezier".
+    new: (points: { vector }, opts: { closed: boolean?, kind: SplineKind? }?) -> Spline,
+    -- The spline an object has in world space (its transform applied), including one authored as [node.spline]; an
+    -- error when it has none.
+    of: (obj: Object) -> Spline,
+}
+
+-- Paths: move objects along a spline at a constant speed in the fixed simulation step.
+declare path: {
+    -- Moves `obj` along `spline`. `speed` is m/s (default 1), `loop` restarts at the end, and `orient` (default true)
+    -- turns the object's -Z along the curve.
+    follow: (obj: Object, spline: Spline, opts: { speed: number?, loop: boolean?, orient: boolean? }?) -> PathFollow,
+}
+
 -- ===================================================================== math
 
 declare function vec3(x: number?, y: number?, z: number?): vector
@@ -1481,6 +1645,9 @@ declare Mesh: {
     cylinder: (radius: number?, height: number?, segments: number?) -> Mesh,
     triangles: (points: { vector }) -> Mesh,
     custom: (positions: { vector }, indices: { number }, uvs: { number }?, normals: { vector }?) -> Mesh,
+    -- Sweeps a 2D profile along a spline. Two profile points make a flat strip (a road); three or more make a closed
+    -- cross-section (a pipe). Profile X is the curve's side and Y its up.
+    extrude: (spline: Spline, profile: { vector }) -> Mesh,
 }
 
 declare Texture: {
