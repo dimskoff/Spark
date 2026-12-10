@@ -748,6 +748,11 @@ pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 /// Storage buffers the 3D pass binds per shader stage: the instance records of every drawn object (group 1), this
 /// frame's lights (group 0, binding 6) and the clustered light grid (group 0, binding 10, see [`crate::clusters`]).
 pub(crate) const STORAGE_BUFFERS: u32 = 3;
+/// Sampled textures the lit surface shader binds in its fragment stage: 12 frame textures in group 0 (sky cube, sun
+/// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy and the GI probes), the
+/// 4 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's default limit is 16, which a
+/// host that opens its own device (the editor through eframe) gets unless it asks for the adapter's limits.
+pub(crate) const SAMPLED_TEXTURES: u32 = 18;
 
 /// Bytes one storage binding must reach: the cluster block is the widest of the three and dominates both the 16 KiB
 /// light list and one 256-byte instance record.
@@ -766,18 +771,28 @@ pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
     let buffers = limits.max_storage_buffers_per_shader_stage;
     let binding = limits.max_storage_buffer_binding_size;
     let required = storage_requirement();
-    if buffers >= STORAGE_BUFFERS && binding >= required {
-        return Ok(());
+    if buffers < STORAGE_BUFFERS || binding < required {
+        return Err(format!(
+            "{SPK_DEVICE_REFUSED}: this GPU cannot run Spark. Spark 1.0 targets desktop GPUs and has no WebGL2 or web \
+             fallback: the 3D pass binds three storage buffers (the scene instance records, the light list and the \
+             clustered light grid), which this device does not grant.\n  \
+             granted:  {buffers} storage buffer(s) per shader stage, {binding} bytes per storage binding\n  \
+             required: {STORAGE_BUFFERS} storage buffers per shader stage, at least {required} bytes per storage binding\n  \
+             fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark diagnose` \
+             to see what this machine offers."
+        ));
     }
-    Err(format!(
-        "{SPK_DEVICE_REFUSED}: this GPU cannot run Spark. Spark 1.0 targets desktop GPUs and has no WebGL2 or web \
-         fallback: the 3D pass binds three storage buffers (the scene instance records, the light list and the \
-         clustered light grid), which this device does not grant.\n  \
-         granted:  {buffers} storage buffer(s) per shader stage, {binding} bytes per storage binding\n  \
-         required: {STORAGE_BUFFERS} storage buffers per shader stage, at least {required} bytes per storage binding\n  \
-         fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark diagnose` \
-         to see what this machine offers."
-    ))
+    let textures = limits.max_sampled_textures_per_shader_stage;
+    if textures < SAMPLED_TEXTURES {
+        return Err(format!(
+            "{SPK_DEVICE_REFUSED}: this GPU device cannot run Spark's lit surface shader: it binds {SAMPLED_TEXTURES} \
+             sampled textures per shader stage, and the device was opened with a limit of {textures}.\n  \
+             fix: a program that opens its own wgpu device must request the adapter's limits \
+             (`required_limits: adapter.limits()`); wgpu's default is 16. Otherwise update the GPU driver or run \
+             `spark diagnose`."
+        ));
+    }
+    Ok(())
 }
 
 /// Backends chosen by a `WGPU_BACKEND` value: `None` (unset or blank) means "all backends";
@@ -847,10 +862,27 @@ mod backend_tests {
         assert!(refused.contains("spark diagnose"), "{refused}");
 
         // Exact boundary: 3 buffers and "required" bytes pass; one buffer fewer or one byte short fails.
+        let enough_textures = wgpu::Limits { max_sampled_textures_per_shader_stage: SAMPLED_TEXTURES, ..webgl2.clone() };
         for (buffers, binding, ok) in [(2, required, false), (3, required - 1, false), (3, required, true)] {
-            let limits =
-                wgpu::Limits { max_storage_buffers_per_shader_stage: buffers, max_storage_buffer_binding_size: binding, ..webgl2.clone() };
+            let limits = wgpu::Limits {
+                max_storage_buffers_per_shader_stage: buffers,
+                max_storage_buffer_binding_size: binding,
+                ..enough_textures.clone()
+            };
             assert_eq!(check_storage(&limits).is_ok(), ok, "buffers={buffers}, binding={binding}");
+        }
+
+        // The sampled-texture boundary: wgpu's default of 16 (what eframe opens) and one short are refused with the fix.
+        assert_eq!(SAMPLED_TEXTURES, 18, "12 frame + 4 material + 2 custom-shader textures");
+        let storage_ok =
+            wgpu::Limits { max_storage_buffers_per_shader_stage: 3, max_storage_buffer_binding_size: required, ..webgl2.clone() };
+        for (textures, ok) in [(16, false), (SAMPLED_TEXTURES - 1, false), (SAMPLED_TEXTURES, true)] {
+            let limits = wgpu::Limits { max_sampled_textures_per_shader_stage: textures, ..storage_ok.clone() };
+            let checked = check_storage(&limits);
+            assert_eq!(checked.is_ok(), ok, "textures={textures}");
+            if let Err(refused) = checked {
+                assert!(refused.starts_with("SPK-1501") && refused.contains("adapter.limits()"), "{refused}");
+            }
         }
 
         // The message states what was granted next to what is required.

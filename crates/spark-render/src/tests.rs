@@ -161,6 +161,50 @@ fn headless_render_draws_scene() {
     assert!(!r.is_device_lost());
 }
 
+/// A host that opens the device itself (the editor through eframe) gets wgpu's default limits unless it asks for the
+/// adapter's: 16 sampled textures per stage, two fewer than the lit surface shader binds. That used to build a
+/// renderer whose pipeline layout was invalid and panic on the first frame ("pipeline ensured"). Now such a device is
+/// refused with SPK-1501 and the fix, and a device that grants exactly the requirement draws a lit scene.
+#[test]
+fn a_device_below_the_texture_requirement_is_refused_and_one_at_it_draws() {
+    let _gpu = gpu_guard();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+        unavailable("no adapter");
+        return;
+    };
+    let open = |limits: wgpu::Limits| {
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }))
+    };
+    let Ok((device, queue)) = open(wgpu::Limits::default()) else {
+        unavailable("no device with default limits");
+        return;
+    };
+    let refused = Renderer::from_device(instance.clone(), &adapter, device, queue, 64, 64).err().expect("default limits are refused");
+    assert!(refused.starts_with("SPK-1501") && refused.contains("adapter.limits()"), "{refused}");
+
+    let limits = wgpu::Limits {
+        max_sampled_textures_per_shader_stage: crate::init::SAMPLED_TEXTURES,
+        max_storage_buffers_per_shader_stage: adapter.limits().max_storage_buffers_per_shader_stage,
+        max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
+        ..wgpu::Limits::default()
+    };
+    let Ok((device, queue)) = open(limits) else {
+        unavailable("no device at the texture requirement");
+        return;
+    };
+    let mut r = Renderer::from_device(instance, &adapter, device, queue, 64, 64).expect("a renderer at the requirement");
+    let mut world = World::default();
+    world.scene.sun = Sun { direction: Vec3::new(-0.3, -1.0, -0.2), color: Color::WHITE, intensity: 2.0 };
+    let cube = world.add_mesh(MeshData::cube(2.0));
+    world.spawn(cube, Material::pbr(Color::rgb(0.8, 0.2, 0.2), 0.0, 0.5));
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+    let image = r.screenshot(&world).expect("a frame at the requirement");
+    let center = image.pixel(32, 32);
+    assert!(center[0] > 40 && center[0] > center[2], "the lit red cube is drawn: {center:?}");
+}
+
 /// 2D drawing is reported apart from the 3D pass: four rects and a text block count as two canvas batches (shape and
 /// glyph texture) and nine quads, while the 3D counters stay 0 because the scene has no mesh.
 #[test]
