@@ -1044,7 +1044,7 @@
         {
           "name": "drag",
           "ty": "number?",
-          "doc": "How quickly a body is pulled towards the volume's flow, in 1/s.\nAt least 0. Default 1."
+          "doc": "How quickly a body is pulled towards the volume's flow, in 1/s.\nAt least 0. Default 2."
         },
         {
           "name": "angular_drag",

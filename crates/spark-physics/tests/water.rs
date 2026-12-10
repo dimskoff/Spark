@@ -23,7 +23,8 @@ fn still_water() -> Water {
         max: Vec3::new(10.0, 4.0, 10.0),
         level: 0.0,
         density: 1000.0,
-        drag: 1.0,
+        // Mirrors the runtime default: 2/s.
+        drag: 2.0,
         angular_drag: 0.5,
         flow: Vec3::ZERO,
         waves: None,
@@ -50,6 +51,46 @@ fn position(world: &World, id: ObjectId) -> Vec3 {
 
 fn in_water(world: &World, id: ObjectId) -> f32 {
     world.scene[id].body.as_ref().map_or(0.0, |b| b.in_water)
+}
+
+#[test]
+fn a_light_cube_floats_at_its_waterline() {
+    let mut world = world_with_ground();
+    let id = cube(&mut world, Vec3::new(0.0, 2.0, 0.0), 100.0);
+    world.physics_mut().add_water(still_water());
+
+    // Fly it into the water, then watch it stop bobbing.
+    run(&mut world, 10.0);
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for _ in 0..300 {
+        run(&mut world, 1.0 / 60.0);
+        let y = position(&world, id).y;
+        lo = lo.min(y);
+        hi = hi.max(y);
+    }
+    let y = position(&world, id).y;
+    assert!((y - 0.4).abs() < 0.1, "a 100 kg cube floats with its centre at y = 0.4, y = {y}");
+    assert!(hi - lo < 0.1, "the light cube settles instead of bobbing: y {lo}..{hi}");
+    let speed = world.scene[id].body.as_ref().unwrap().velocity.length();
+    assert!(speed < 0.1, "the light cube is at rest, speed = {speed}");
+}
+
+#[test]
+fn a_heavy_cube_settles_without_extra_body_damping() {
+    let mut world = world_with_ground();
+    let id = cube(&mut world, Vec3::new(0.0, 2.0, 0.0), 500.0);
+    world.physics_mut().add_water(still_water());
+
+    // Let it settle, then watch six seconds for a bob that does not decay.
+    run(&mut world, 3.0);
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for _ in 0..60 {
+        run(&mut world, 0.1);
+        let y = position(&world, id).y;
+        lo = lo.min(y);
+        hi = hi.max(y);
+    }
+    assert!(hi - lo < 0.2, "a 500 kg cube settles instead of bouncing: y {lo}..{hi}");
 }
 
 #[test]

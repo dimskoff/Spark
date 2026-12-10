@@ -932,8 +932,11 @@ impl RapierBackend {
             if fraction > WATER_DRY_EPSILON && submerged > 0.0 {
                 let inv = 1.0 / submerged;
                 let flow = flow * inv;
-                let linear = 1.0 - (-(drag * inv) * fraction * dt).exp();
-                let spin = (-(angular * inv) * fraction * dt).exp();
+                // `drag` is a rate (1/s): how quickly the body is pulled towards the flow, not a force per displaced
+                // cubic meter. Scaling it by the submerged share leaves a light body that just touches the surface
+                // with almost no damping, so it bobs forever; being wet means the water drags it at that rate.
+                let linear = 1.0 - (-(drag * inv) * dt).exp();
+                let spin = (-(angular * inv) * dt).exp();
                 let rb = &mut self.world.bodies[entry.body];
                 for (force, point) in forces {
                     rb.add_force_at_point(rv(force), rv(point), true);
@@ -977,17 +980,21 @@ impl PhysicsBackend for RapierBackend {
     fn step(&mut self, world: &mut World, dt: f32) {
         self.world.gravity = rv(world.physics().gravity);
         self.world.integration_parameters.dt = dt;
-        // Rapier 0.36 counts `num_solver_iterations` as solver iterations per step (default four); one iteration is
-        // too coarse for a jointed assembly and leaks energy. A rope is the sensitive case: a 100 kg load on a
-        // 4 m chain gains speed every swing until it explodes, while four iterations keep it a damped pendulum.
-        // Other jointed assemblies settle better with one iteration (a ragdoll dropped 6 m bounces back to 5.8 m
-        // with the default four but lands inelastically with one), so only a world with a rope pays for four.
-        self.world.integration_parameters.num_solver_iterations =
-            if world.physics().joints().next().is_some() && world.physics().ropes().next().is_none() {
-                1
-            } else {
-                DEFAULT_SOLVER_ITERATIONS
-            };
+        // Rapier 0.36 counts `num_solver_iterations` as substeps per step (default four), and it freezes the external
+        // forces at the start of the step before integrating positions per substep. For a stiff force field like
+        // buoyancy that scheme adds energy every step: a floating body bobs harder instead of settling. Four substeps
+        // keep a rope together, so a world with a rope pays for them; a world with only joints or water runs one
+        // substep, which is plain symplectic Euler for the force fields and the inelastic joint assembly both want.
+        let ropes = world.physics().ropes().next().is_some();
+        let joints = world.physics().joints().next().is_some();
+        let water = world.physics().waters().next().is_some();
+        self.world.integration_parameters.num_solver_iterations = if ropes {
+            DEFAULT_SOLVER_ITERATIONS
+        } else if joints || water {
+            1
+        } else {
+            DEFAULT_SOLVER_ITERATIONS
+        };
         // (Relative speeds of impacts are the ones before the solver resolves them: `Entry::before`.)
         if let Err(e) = self.sync_bodies(world, true) {
             self.error = Some(e);

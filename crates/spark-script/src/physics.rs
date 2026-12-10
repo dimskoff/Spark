@@ -604,8 +604,8 @@ const WATER_KEYS: &[&str] = &["min", "max", "level", "density", "drag", "angular
 const WAVE_KEYS: &[&str] = &["amplitude", "length", "speed", "direction"];
 /// Fresh water weighs 1000 kg per cubic meter; a different density makes heavier or lighter liquids.
 const WATER_DENSITY: f32 = 1000.0;
-/// How fast a body is pulled towards the water flow (1/s). It reaches it in about a second.
-const WATER_DRAG: f32 = 1.0;
+/// How fast a body is pulled towards the water flow (1/s). It covers most of the gap in about half a second.
+const WATER_DRAG: f32 = 2.0;
 /// How fast a spinning body slows down in water (1/s).
 const WATER_ANGULAR_DRAG: f32 = 0.5;
 /// Default peak height of a wave sum when `waves` is given without an amplitude (m).

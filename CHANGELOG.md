@@ -214,6 +214,9 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Physics
 
+- Water buoyancy no longer adds energy: a still volume is simulated with one physics substep per fixed step, so a body
+  dropped into it bobs down to its waterline instead of climbing out, and `drag` is now a true 1/s rate (not scaled by
+  the submerged share). The default `drag` is 2/s so a 100 kg or 500 kg cube settles in a few seconds.
 - `physics.character(obj, opts)` returns a stateful `Character` handle: it keeps velocity, ground state, coyote time,
   jump buffering, air control, gravity scale and terminal velocity, climbs steps up to `max_step`, snaps down, slides on
   slopes steeper than `slide_slope`, rides kinematic and dynamic platforms (translation and turn), pushes dynamic bodies

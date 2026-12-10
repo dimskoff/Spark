@@ -23,7 +23,7 @@ hull:add_body({ type = "dynamic", mass = 900, colliders = {
 } })
 ```
 
-- `physics.water({ min, max, level, density = 1000, drag = 1, angular_drag = 0.5, flow, waves })` returns a Water
+- `physics.water({ min, max, level, density = 1000, drag = 2, angular_drag = 0.5, flow, waves })` returns a Water
   handle. `density` is kg per cubic meter, `drag` and `angular_drag` are 1/s, and `flow` is the water's own velocity in
   m/s.
 - Every fixed step, a dynamic body whose collider overlaps the volume gets buoyancy from its submerged part (8-27
@@ -74,7 +74,7 @@ type WaterSpec = { min: vector, max: vector, level: number, density: number?, dr
 - `max`: `vector` - Upper corner of the volume in world space. The top surface is `level`, not `max.y`.
 - `level`: `number` - Height of the top surface in world space, in metres.
 - `density`: `number?` - Mass of a cubic metre of the liquid, in kg/m³. Fresh water is 1000. Greater than 0. Default 1000.
-- `drag`: `number?` - How quickly a body is pulled towards the volume's flow, in 1/s. At least 0. Default 1.
+- `drag`: `number?` - How quickly a body is pulled towards the volume's flow, in 1/s. At least 0. Default 2.
 - `angular_drag`: `number?` - How quickly a spinning body slows down in the water, in 1/s. At least 0. Default 0.5.
 - `flow`: `vector?` - Velocity of the water itself, in m/s; floating bodies are carried along by it. Default vec3(0, 0, 0).
 - `waves`: `WaveSpec?` - Waves on top of `level`; the surface is flat when this is absent.

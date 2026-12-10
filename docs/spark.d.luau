@@ -473,7 +473,7 @@ export type WaterSpec = {
     -- Greater than 0. Default 1000.
     density: number?,
     -- How quickly a body is pulled towards the volume's flow, in 1/s.
-    -- At least 0. Default 1.
+    -- At least 0. Default 2.
     drag: number?,
     -- How quickly a spinning body slows down in the water, in 1/s.
     -- At least 0. Default 0.5.
