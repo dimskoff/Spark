@@ -639,13 +639,14 @@ impl SoundPreview {
                 self.stop();
                 self.cursor = 0.0;
             }
-            if ui.selectable_label(self.looping, "🔁").on_hover_text(t("asset.loop_hint")).clicked() {
+            if ui.selectable_label(self.looping, crate::theme::icon::LOOP).on_hover_text(t("asset.loop_hint")).clicked() {
                 self.looping = !self.looping;
                 if let Some(h) = &mut self.handle {
                     if self.looping { h.set_loop_region(0.0..) } else { h.set_loop_region(None::<Region>) }
                 }
             }
-            ui.label(if self.volume <= 0.001 { "🔇" } else { "🔊" }).on_hover_text(t("asset.volume"));
+            ui.label(if self.volume <= 0.001 { crate::theme::icon::MUTE } else { crate::theme::icon::VOLUME })
+                .on_hover_text(t("asset.volume"));
             if ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false)).changed() {
                 let db = self.decibels();
                 if let Some(h) = &mut self.handle {
@@ -992,8 +993,8 @@ impl ModelPreview {
                 }
             }
             ui.separator();
-            ui.toggle_value(&mut self.spin, "⟲").on_hover_text(t("asset.spin_hint"));
-            if ui.button("🎥").on_hover_text(t("asset.frame_hint")).clicked() {
+            ui.toggle_value(&mut self.spin, crate::theme::icon::SPIN).on_hover_text(t("asset.spin_hint"));
+            if ui.button(crate::theme::icon::CAMERA_RESET).on_hover_text(t("asset.frame_hint")).clicked() {
                 self.reset_view();
             }
             if ui.button(icon::RELOAD).on_hover_text(t("asset.reload_hint")).clicked() {

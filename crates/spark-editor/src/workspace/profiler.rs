@@ -17,9 +17,6 @@ use super::Action;
 use crate::i18n::{t, tf};
 use crate::theme::{self, icon};
 
-/// The panel's icon (the tab title).
-pub const ICON: &str = "📊";
-
 /// How often a running game's report is read. Building one allocates (the report's one allocation), so the panel
 /// reads it at a human pace instead of once per editor frame.
 const REFRESH: Duration = Duration::from_millis(200);

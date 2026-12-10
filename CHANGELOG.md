@@ -6,6 +6,16 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+### Editor
+
+- A new look and a simpler layout, in the spirit of Godot and Roblox Studio: Phosphor icons instead of emoji, rounded
+  panels, a top bar with **Scene · Script · Game** and the play controls in the middle, an **Insert** ribbon (cube,
+  sphere, cylinder, floor, light, camera, empty in one click) and one bottom dock for console, problems, debugger,
+  profiler and live scene. **Ctrl+K** opens a command palette over every command, project file and scene object;
+  **Ctrl+Shift+A** inserts shapes, lights, cameras and the project's prefabs. The scene view's tools float over the
+  view; the inspector shows one card per component with X / Y / Z in the gizmo colors, a filter, and a searchable
+  **Add component**. Projects, scene files and shortcuts are unchanged.
+
 ### Tooling
 
 - `spark lint path/to/game [--json]`: a warning-only static scan for traps that compile and start but do nothing - an

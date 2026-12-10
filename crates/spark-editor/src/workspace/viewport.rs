@@ -640,12 +640,12 @@ impl Viewport {
                 actions.push(Action::ReloadViewport);
             }
             ui.separator();
-            if ui.button("🎥").on_hover_text(t("viewport.camera_reset")).clicked()
+            if ui.button(crate::theme::icon::CAMERA_RESET).on_hover_text(t("viewport.camera_reset")).clicked()
                 && let Some(s) = &self.session
             {
                 self.cam = FlyCam::from_camera(&s.world.scene.camera, self.cam.speed);
             }
-            let sound = if self.mute { "🔇" } else { "🔊" };
+            let sound = if self.mute { crate::theme::icon::MUTE } else { crate::theme::icon::VOLUME };
             if ui.selectable_label(!self.mute, sound).on_hover_text(t("viewport.sound_hint")).clicked() {
                 self.mute = !self.mute;
                 if self.mode == Mode::Edit {

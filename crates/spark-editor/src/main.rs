@@ -22,6 +22,7 @@
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
 mod app;
+mod brand;
 mod drafts;
 mod i18n;
 mod logcap;
@@ -62,8 +63,12 @@ fn main() -> eframe::Result {
         return Err(eframe::Error::AppCreation("usage: spark-editor --smoke path/to/scene-project".into()));
     }
 
+    let mut viewport = egui::ViewportBuilder::default();
+    if let Some(icon) = brand::window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title("Spark Editor")
             .with_app_id("spark-editor")
             .with_inner_size([1440.0, 880.0])

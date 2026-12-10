@@ -157,7 +157,7 @@ impl MaterialPreview {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut shape, Shape::Sphere, t("preview.shape_sphere"));
             ui.selectable_value(&mut shape, Shape::Quad, t("preview.shape_quad"));
-            ui.toggle_value(&mut self.spin, "⟲").on_hover_text(t("preview.spin"));
+            ui.toggle_value(&mut self.spin, crate::theme::icon::SPIN).on_hover_text(t("preview.spin"));
             if ui.button(t("preview.reset")).clicked() {
                 self.orbit = Orbit::default();
             }
