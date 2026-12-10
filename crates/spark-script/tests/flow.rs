@@ -91,6 +91,30 @@ fn sprites_are_sorted_by_depth_with_stable_ties() {
 }
 
 #[test]
+fn a_luau_reverb_zone_reaches_the_mixer() {
+    let path = std::env::temp_dir().join(format!("spark-audio-reverb-{}.luau", std::process::id()));
+    std::fs::write(
+        &path,
+        r#"
+        local zone = sound.reverb_zone({ min = vec3(-100, -100, -100), max = vec3(100, 100, 100), preset = "cave", mix = 0.9 })
+        assert(zone.preset == "cave", "the preset is read back")
+        zone.mix = 0.4
+        assert(math.abs(zone.mix - 0.4) < 1e-6, "the mix is read back")
+        function update() quit() end
+    "#,
+    )
+    .unwrap();
+    let mut game = ScriptGame::new(path.clone()).hot_reload(false);
+    let mut world = World::new();
+    world.scene.camera.position = spark_core::Vec3::ZERO;
+    game.start(&mut world);
+    run_frame(&mut game, &mut world, 1.0 / 60.0);
+    assert!(game.error().is_none(), "{:?}", game.error());
+    assert!((world.audio.reverb_mix() - 0.4).abs() < 1e-6, "the listener inside the box gets the zone's mix");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn pbr_contract() {
     run_script("pbr.luau", 10);
 }

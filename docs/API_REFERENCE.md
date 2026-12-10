@@ -342,6 +342,7 @@ spark-api`. `spark api show <name>` prints one item.
 - `time` (table)
 - `sound` (table)
 - `Sound` (class)
+- `ReverbZone` (class) - The reverb the listener gets inside a box (`sound.reverb_zone`). Its edge fades over 3 metres, so walking from
 - `Playlist` (class)
 - `Bus` (class)
 - `Key` (type) - Keys accepted by input.down / pressed / released / repeated and sent by key_pressed / key_released
@@ -349,6 +350,7 @@ spark-api`. `spark api show <name>` prints one item.
 - `PadButton` (type)
 - `PadAxis` (type)
 - `SoundOptions` (type)
+- `ReverbZoneOptions` (type) - A box in world metres whose reverb reaches the listener inside it.
 - `PlayOptions` (type)
 
 ## Networking and Discord

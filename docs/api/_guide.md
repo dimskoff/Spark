@@ -1792,10 +1792,22 @@ kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 - Add `hrtf = true` to a positional sound for analytic binaural headphone playback. It models interaural delay and
   frequency-dependent head shadow using a generic head; recorded individual HRTF measurements are not required.
   The sound follows the camera orientation and is mixed through the requested bus.
-  `occlusion = true`: quieter while a physics body is between the camera and the sound
+- `occlusion = true`: a physics body between the camera and the sound makes it quieter and removes its high
+  frequencies. The change is smoothed over a quarter second, so a wall appearing or vanishing is not a click.
+- `doppler = true`: the pitch follows the relative speed of the source and the listener - it rises while they close
+  in and falls while they move apart. The camera counts as the listener, and teleporting a source does not create a
+  sonic boom.
 - `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
 - `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
 - Missing file or unknown option -> error with the looked-up path.
+
+Reverb zones: a box in world metres gives every sound the reverb of the room its listener stands in. Zones fade in
+over 3 metres beyond their edge, so walking from a hall into a cave crossfades the two instead of switching.
+Presets are `"hall"` (large, long tail), `"room"` (small), `"cave"` (long and bright) and `"outdoor"` (short and damped).
+
+- `local z = sound.reverb_zone({ min = vec3(-8, 0, -8), max = vec3(8, 4, 8), preset = "cave", mix = 0.6 })`
+- `z.mix` (0..1, read/write), `z.preset` (read), `z:remove()`; overlapping zones add up and clamp at 1.
+- A restart drops the zones, so a game that creates them in `start` does not stack them across runs.
 
 Mixer buses: groups of sounds with their own volume / pause / stop (music, sfx, ui, voice...). A bus is created
 by name on first use; sounds without `bus` go straight to the master output (`sound.volume` affects everything).

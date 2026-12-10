@@ -504,8 +504,10 @@ export type TextOptions = {
     shadow: (boolean | ColorLike)?,
 }
 export type SoundOptions = {
-    -- quieter behind walls (physics bodies); for sounds with `at`
+    -- quieter and duller behind walls (physics bodies); for sounds with `at`, the filter is built when the sound starts
     occlusion: boolean?,
+    -- pitch follows the relative speed of the source and the listener; for sounds with `at`
+    doppler: boolean?,
     -- analytic binaural spatialization for headphone playback (requires `at`)
     hrtf: boolean?,
     volume: number?,
@@ -516,6 +518,16 @@ export type SoundOptions = {
     bus: (string | Bus)?,
     at: (vector | Object)?,
     range: number?,
+}
+-- A box in world metres whose reverb reaches the listener inside it.
+export type ReverbZoneOptions = {
+    -- opposite corners of the box, any order
+    min: vector,
+    max: vector,
+    -- hall (large, long tail), room (small), cave (long and bright) or outdoor (short and damped); default "room"
+    preset: ("hall" | "room" | "cave" | "outdoor")?,
+    -- share of the reverb inside the box, 0..1 (default 1)
+    mix: number?,
 }
 export type MeshOptions = { tile: number?, cell: number? }
 export type PlayOptions = { loop: boolean?, speed: number?, fade: number?, restart: boolean? }
@@ -784,6 +796,17 @@ declare extern type Sound with
     function set_pitch(self, pitch: number, fade: number?): ()
     function set_pan(self, pan: number): ()
     function set_position(self, at: vector | Object): ()
+end
+
+-- The reverb the listener gets inside a box (`sound.reverb_zone`). Its edge fades over 3 metres, so walking from
+-- one zone into another crossfades their presets instead of switching.
+declare extern type ReverbZone with
+    -- share of the reverb inside the box, 0..1 (read/write)
+    mix: number
+    -- "hall" | "room" | "cave" | "outdoor" (read)
+    preset: string
+    -- removes the zone; later reads on this handle are errors
+    function remove(self): ()
 end
 
 declare extern type Playlist with
@@ -1793,17 +1816,17 @@ declare graphics: {
     light_shadow_soft: boolean,
     -- sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)
     volumetric_light: number,
-    -- screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects what was on screen last frame, the sky elsewhere
+    -- screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects last frame's screen, the sky elsewhere
     ssr: number,
-    -- how far (meters) a reflection ray marches before giving up (default 30)
+    -- how far (meters) a reflection ray marches (default 30)
     ssr_distance: number,
-    -- screen-space global illumination: light bounced off nearby surfaces on screen, colour bleeding (0 = off, 1 = full)
+    -- screen-space global illumination: light bouncing off nearby on-screen surfaces (0 = off, 1 = full)
     ssgi: number,
     -- how far (meters) a bounce ray looks for a surface (default 3)
     ssgi_distance: number,
     -- light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
     gi_probes: GiProbesSettings?,
-    -- small sun shadows where objects touch the ground and each other, traced on screen (0 = off, 1 = full)
+    -- small sun shadows where objects touch, traced on screen (0 = off, 1 = full)
     contact_shadows: number,
     -- how far (meters) a contact shadow ray looks towards the sun (default 0.4)
     contact_shadow_length: number,
@@ -1811,7 +1834,7 @@ declare graphics: {
     fog_falloff: number,
     -- the height (meters) below which the fog has its full strength (default 0)
     fog_height: number,
-    -- shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes"
+    -- shows one lighting input instead of the image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes"
     debug_view: string,
     scene_width: number,
     scene_height: number,
@@ -1981,6 +2004,7 @@ declare terrain: {
 declare sound: {
     play: (path: string, opts: SoundOptions?) -> Sound,
     playlist: (tracks: { string }, opts: { volume: number?, pitch: number?, bus: (string | Bus)?, crossfade: number?, looped: boolean? }?) -> Playlist,
+    reverb_zone: (opts: ReverbZoneOptions) -> ReverbZone,
     bus: (name: string) -> Bus,
     volume: number,
     stop_all: (fade: number?) -> (),

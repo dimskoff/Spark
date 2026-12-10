@@ -16,8 +16,32 @@ pub enum SoundSource {
     Object(ObjectId),
 }
 
-/// How much of a sound comes through a wall.
+/// How much of a sound comes through a wall once occlusion has settled.
 const BEHIND_WALL: f32 = 0.3;
+
+/// Seconds the wall factor takes to travel to a new value: a wall appearing or vanishing is not a click.
+const OCCLUSION_FADE_SECONDS: f32 = 0.25;
+
+/// The backend gets a short tween between two effect updates, so a frame step is not a click either.
+const EFFECT_TWEEN: f32 = 0.05;
+
+/// Speed of sound in air at 20 C, m/s, for the Doppler shift.
+const SPEED_OF_SOUND: f32 = 343.0;
+
+/// Doppler uses at most this share of the speed of sound: a teleported source is not a sonic boom.
+const MAX_DOPPLER_RATIO: f32 = 0.9;
+
+/// A zone keeps fading in over this many metres beyond its box, so walking between zones is a crossfade.
+const REVERB_EDGE_FADE: f32 = 3.0;
+
+/// Reverb parameters are re-sent only when they move this much; a still listener sends nothing.
+const REVERB_EPSILON: f32 = 0.002;
+
+/// A spatial value this close to what was last sent is not re-sent: the backend tweens, so a frame step is inaudible.
+const SEND_EPSILON: f32 = 0.005;
+
+/// Below this distance the source direction is undefined, so Doppler keeps the base pitch.
+const DOPPLER_NEAR_DISTANCE: f32 = 1e-4;
 
 /// A sound whose volume and pan follow the camera (the listener).
 #[derive(Clone, Copy, Debug)]
@@ -27,10 +51,19 @@ struct Spatial {
     last_pos: Vec3,
     volume: f32,
     range: f32,
-    /// Walls between the camera and the sound make it quieter.
+    /// Base playback speed; Doppler multiplies it.
+    pitch: f32,
+    /// Walls between the camera and the sound make it quieter and duller.
     occlusion: bool,
-    /// 1 = free, down to [`BEHIND_WALL`].
+    /// 1 = free, down to [`BEHIND_WALL`]; follows [`Spatial::open_target`] over time.
     open: f32,
+    open_target: f32,
+    /// The wall factor last sent to the backend (a fresh sound has sent nothing yet).
+    sent_open: Option<f32>,
+    /// Pitch follows the relative velocity of the source and the listener.
+    doppler: bool,
+    /// Pitch last sent to the backend.
+    sent_pitch: f32,
     fresh: bool,
     sent: (f32, f32),
     hrtf: bool,
@@ -63,6 +96,86 @@ struct Playlist {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BusId(pub u32);
 
+/// Handle to a reverb zone (see [`Audio::reverb_zone`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ReverbZoneId(pub u32);
+
+/// Character of a reverb zone: its feedback and high-frequency damping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReverbPreset {
+    Hall,
+    Room,
+    Cave,
+    Outdoor,
+}
+
+impl ReverbPreset {
+    /// Stable slug for the Luau option and the docs (`"hall"`, ...).
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Hall => "hall",
+            Self::Room => "room",
+            Self::Cave => "cave",
+            Self::Outdoor => "outdoor",
+        }
+    }
+
+    /// Parse the Luau slug.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "hall" => Some(Self::Hall),
+            "room" => Some(Self::Room),
+            "cave" => Some(Self::Cave),
+            "outdoor" => Some(Self::Outdoor),
+            _ => None,
+        }
+    }
+
+    /// Kira reverb feedback and damping (both 0..1): a bigger room rings longer but keeps fewer highs.
+    fn parameters(self) -> (f32, f32) {
+        // Feedback controls how long the tail rings; damping removes high frequencies from it.
+        const HALL_FEEDBACK: f32 = 0.92;
+        const HALL_DAMPING: f32 = 0.12;
+        const ROOM_FEEDBACK: f32 = 0.70;
+        const ROOM_DAMPING: f32 = 0.30;
+        const CAVE_FEEDBACK: f32 = 0.95;
+        const CAVE_DAMPING: f32 = 0.06;
+        const OUTDOOR_FEEDBACK: f32 = 0.45;
+        const OUTDOOR_DAMPING: f32 = 0.55;
+        match self {
+            Self::Hall => (HALL_FEEDBACK, HALL_DAMPING),
+            Self::Room => (ROOM_FEEDBACK, ROOM_DAMPING),
+            Self::Cave => (CAVE_FEEDBACK, CAVE_DAMPING),
+            Self::Outdoor => (OUTDOOR_FEEDBACK, OUTDOOR_DAMPING),
+        }
+    }
+}
+
+/// One listener volume: a box in world metres plus the reverb it gives the listener inside it.
+#[derive(Clone, Copy, Debug)]
+struct ReverbZone {
+    id: ReverbZoneId,
+    min: Vec3,
+    max: Vec3,
+    preset: ReverbPreset,
+    mix: f32,
+}
+
+/// The reverb currently applied to every sound, mixed from the zones the listener stands in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ReverbState {
+    mix: f32,
+    feedback: f32,
+    damping: f32,
+}
+
+impl Default for ReverbState {
+    fn default() -> Self {
+        // No zone is the dry sound: a little feedback so a zone fading in does not jump in character.
+        Self { mix: 0.0, feedback: 0.9, damping: 0.1 }
+    }
+}
+
 /// How to play a sound.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayParams {
@@ -79,11 +192,15 @@ pub struct PlayParams {
     pub fade_in: f32,
     /// Use analytic binaural spatialization for a positional sound.
     pub hrtf: bool,
+    /// Walls between the listener and a positional sound damp it and remove its high frequencies.
+    pub occlusion: bool,
+    /// Follow the relative velocity of the source and the listener with a pitch shift.
+    pub doppler: bool,
 }
 
 impl Default for PlayParams {
     fn default() -> Self {
-        Self { bus: None, volume: 1.0, pitch: 1.0, pan: 0.0, looped: false, fade_in: 0.0, hrtf: false }
+        Self { bus: None, volume: 1.0, pitch: 1.0, pan: 0.0, looped: false, fade_in: 0.0, hrtf: false, occlusion: false, doppler: false }
     }
 }
 
@@ -149,6 +266,19 @@ pub enum AudioCommand {
     BusEffects {
         bus: BusId,
         effects: BusEffects,
+        fade: f32,
+    },
+    /// Reverb every sound gets from the listener's reverb zones.
+    Reverb {
+        mix: f32,
+        feedback: f32,
+        damping: f32,
+        fade: f32,
+    },
+    /// A wall between the listener and a 3D sound: 1 = clear, down to [`BEHIND_WALL`] when fully blocked.
+    SetOcclusion {
+        id: SoundId,
+        open: f32,
         fade: f32,
     },
     /// Forget every decoded sound (game reload): frees memory, changed files are read again.
@@ -378,9 +508,14 @@ pub struct Audio {
     master_set: bool,
     spatial: Vec<Spatial>,
     buses: Vec<BusState>,
+    reverb_zones: Vec<ReverbZone>,
+    next_reverb_zone: u32,
+    reverb: ReverbState,
     backend: Option<Box<dyn AudioBackend>>,
     playlists: Vec<Playlist>,
     next_playlist: u64,
+    /// Camera position of the previous frame, for the listener velocity Doppler needs.
+    last_camera: Option<Vec3>,
     /// The backend's device generation the mixer was last restored for (see [`Audio::flush`]).
     device_epoch: u64,
 }
@@ -599,8 +734,13 @@ impl Audio {
             last_pos,
             volume: params.volume,
             range: range.max(0.01),
-            occlusion: false,
+            pitch: params.pitch.max(0.01),
+            occlusion: params.occlusion,
             open: 1.0,
+            open_target: 1.0,
+            sent_open: None,
+            doppler: params.doppler,
+            sent_pitch: params.pitch.max(0.01),
             fresh: true,
             sent: (-1.0, 0.0),
             hrtf: params.hrtf,
@@ -609,16 +749,46 @@ impl Audio {
     }
 
     /// Turns the damping by walls of a 3D sound on or off.
+    ///
+    /// Turning it on after the backend started the sound still damps its volume; the low-pass filter is built
+    /// when the sound is queued, so set `occlusion` in [`PlayParams`] (the Luau `occlusion` option) to get it.
     pub fn set_occlusion(&mut self, id: SoundId, on: bool) {
+        let mut was = false;
         if let Some(s) = self.spatial.iter_mut().find(|s| s.id == id) {
+            was = s.occlusion;
             s.occlusion = on;
+            if !on {
+                s.open = 1.0;
+                s.open_target = 1.0;
+                s.sent_open = Some(1.0);
+            }
+        }
+        // The sound may still be queued this frame: the backend builds (or skips) its filter track from this.
+        for c in self.commands.iter_mut() {
+            if let AudioCommand::Play { id: queued, params, .. } = c
+                && *queued == id
+            {
+                params.occlusion = on;
+            }
+        }
+        if !on && was {
+            // Already playing: the filter exists and would keep the sound dull, so open it back up.
+            self.commands.push(AudioCommand::SetOcclusion { id, open: 1.0, fade: EFFECT_TWEEN });
         }
     }
 
-    /// Looks for walls between the camera and the sounds that ask for it.
-    fn update_occlusion(&mut self, scene: &Scene, physics: &crate::physics::Physics) {
+    /// Looks for walls between the camera and the sounds that ask for it, and fades the result in.
+    fn update_occlusion(&mut self, scene: &Scene, physics: &crate::physics::Physics, dt: f32) {
         let cam = scene.camera.position;
-        for s in self.spatial.iter_mut().filter(|s| s.occlusion) {
+        // Exponential approach: frame-rate independent and deterministic for a fixed dt.
+        let alpha = if dt > 0.0 { 1.0 - (-(dt / OCCLUSION_FADE_SECONDS)).exp() } else { 0.0 };
+        let mut spatial = std::mem::take(&mut self.spatial);
+        for s in &mut spatial {
+            if !s.occlusion {
+                s.open = 1.0;
+                s.open_target = 1.0;
+                continue;
+            }
             let (at, ignore) = match s.source {
                 SoundSource::Point(p) => (p, None),
                 SoundSource::Object(o) if scene.contains(o) => (scene.world_position(o), Some(o)),
@@ -627,7 +797,91 @@ impl Audio {
             let d = at.distance(cam);
             // The last bit is the thing that makes the sound.
             let blocked = d > 0.2 && d < s.range && physics.raycast(cam, at - cam, d - 0.1, ignore).is_some();
-            s.open = if blocked { BEHIND_WALL } else { 1.0 };
+            s.open_target = if blocked { BEHIND_WALL } else { 1.0 };
+            s.open += (s.open_target - s.open) * alpha;
+            if s.sent_open.is_none_or(|sent| (sent - s.open).abs() > SEND_EPSILON) {
+                self.commands.push(AudioCommand::SetOcclusion { id: s.id, open: s.open, fade: EFFECT_TWEEN });
+                s.sent_open = Some(s.open);
+            }
+        }
+        self.spatial = spatial;
+    }
+
+    /// Adds a reverb zone: a box in world metres and the reverb it gives the listener inside it.
+    ///
+    /// `min` and `max` are opposite corners (any order). A zone fades in over [`REVERB_EDGE_FADE`] metres beyond
+    /// the box, so walking from one zone into another crossfades instead of switching. `mix` is the share of the
+    /// reverb (0..1) inside the box.
+    pub fn reverb_zone(&mut self, min: Vec3, max: Vec3, preset: ReverbPreset, mix: f32) -> ReverbZoneId {
+        self.next_reverb_zone = self.next_reverb_zone.wrapping_add(1);
+        let id = ReverbZoneId(self.next_reverb_zone);
+        self.reverb_zones.push(ReverbZone {
+            id,
+            min: min.min(max),
+            max: min.max(max),
+            preset,
+            mix: if mix.is_finite() { mix.clamp(0.0, 1.0) } else { 0.0 },
+        });
+        id
+    }
+
+    pub fn reverb_zone_mix(&self, id: ReverbZoneId) -> Option<f32> {
+        self.reverb_zones.iter().find(|z| z.id == id).map(|z| z.mix)
+    }
+
+    pub fn reverb_zone_preset(&self, id: ReverbZoneId) -> Option<ReverbPreset> {
+        self.reverb_zones.iter().find(|z| z.id == id).map(|z| z.preset)
+    }
+
+    pub fn set_reverb_zone_mix(&mut self, id: ReverbZoneId, mix: f32) {
+        if let Some(z) = self.reverb_zones.iter_mut().find(|z| z.id == id) {
+            z.mix = if mix.is_finite() { mix.clamp(0.0, 1.0) } else { 0.0 };
+        }
+    }
+
+    pub fn remove_reverb_zone(&mut self, id: ReverbZoneId) -> bool {
+        let before = self.reverb_zones.len();
+        self.reverb_zones.retain(|z| z.id != id);
+        self.reverb_zones.len() != before
+    }
+
+    /// The share of reverb the listener currently gets (0 = dry), mixed from the zones its point is in.
+    pub fn reverb_mix(&self) -> f32 {
+        self.reverb.mix
+    }
+
+    /// Mixes the zones the camera stands in: their edge fade crossfades the presets, and `mix` is their share.
+    fn update_reverb(&mut self, scene: &Scene) {
+        let at = scene.camera.position;
+        let mut total = 0.0;
+        let mut feedback = 0.0;
+        let mut damping = 0.0;
+        for zone in &self.reverb_zones {
+            let weight = zone_weight(zone, at) * zone.mix;
+            if weight <= 0.0 {
+                continue;
+            }
+            let (zone_feedback, zone_damping) = zone.preset.parameters();
+            total += weight;
+            feedback += weight * zone_feedback;
+            damping += weight * zone_damping;
+        }
+        let state = if total > 0.0 {
+            ReverbState { mix: total.clamp(0.0, 1.0), feedback: feedback / total, damping: damping / total }
+        } else {
+            ReverbState::default()
+        };
+        let moved = (state.mix - self.reverb.mix).abs() > REVERB_EPSILON
+            || (state.feedback - self.reverb.feedback).abs() > REVERB_EPSILON
+            || (state.damping - self.reverb.damping).abs() > REVERB_EPSILON;
+        if moved {
+            self.reverb = state;
+            self.commands.push(AudioCommand::Reverb {
+                mix: state.mix,
+                feedback: state.feedback,
+                damping: state.damping,
+                fade: EFFECT_TWEEN,
+            });
         }
     }
 
@@ -649,18 +903,25 @@ impl Audio {
         self.spatial.iter().any(|s| s.id == id)
     }
 
-    /// Recomputes volume / pan of 3D sounds from the camera. Called by `run_frame` before `flush`.
-    pub fn update_spatial(&mut self, scene: &Scene) {
+    /// Recomputes volume / pan / pitch of 3D sounds from the camera. Called by `run_frame` before `flush`.
+    pub fn update_spatial(&mut self, scene: &Scene, dt: f32) {
+        let cam = scene.camera.position;
+        // The listener moves with the camera; its velocity is the other half of the Doppler shift.
+        let listener_velocity = match self.last_camera {
+            Some(previous) if dt > 0.0 => (cam - previous) / dt,
+            _ => Vec3::ZERO,
+        };
+        self.last_camera = Some(cam);
         if self.spatial.is_empty() {
             return;
         }
-        let cam = scene.camera.position;
         let right = scene.camera.right();
         let up = scene.camera.up();
         let forward = scene.camera.forward();
         let mut spatial = std::mem::take(&mut self.spatial);
         spatial.retain(|s| s.fresh || self.is_playing(s.id));
         for s in &mut spatial {
+            let previous = s.last_pos;
             if let SoundSource::Object(o) = s.source {
                 if scene.contains(o) {
                     s.last_pos = scene.world_position(o);
@@ -668,12 +929,15 @@ impl Audio {
             } else if let SoundSource::Point(p) = s.source {
                 s.last_pos = p;
             }
+            // A fresh sound has no previous position yet; a still one has zero velocity.
+            let source_velocity = if dt > 0.0 && !s.fresh { (s.last_pos - previous) / dt } else { Vec3::ZERO };
             let to = s.last_pos - cam;
             let d = to.length();
             let near = (1.0 - d / s.range).clamp(0.0, 1.0);
             let gain = near * near * s.volume * s.open;
             // Close sounds are centered; far ones are panned harder.
             let pan = if d > 0.001 { to.normalize().dot(right) * 0.85 * (d / 2.0).min(1.0) } else { 0.0 };
+            let pitch = if s.doppler { doppler_pitch(s.pitch, source_velocity - listener_velocity, to) } else { s.pitch };
             if s.hrtf {
                 let direction = to.normalize_or_zero();
                 self.commands.push(AudioCommand::SetDirection {
@@ -689,16 +953,22 @@ impl Audio {
                     {
                         params.volume = gain;
                         params.pan = if s.hrtf { 0.0 } else { pan };
+                        params.pitch = pitch;
                     }
                 }
                 s.sent = (gain, pan);
+                s.sent_pitch = pitch;
                 continue;
             }
             if (gain - s.sent.0).abs() > 0.002 {
-                self.commands.push(AudioCommand::SetVolume { id: s.id, volume: gain, fade: 0.05 });
+                self.commands.push(AudioCommand::SetVolume { id: s.id, volume: gain, fade: EFFECT_TWEEN });
             }
             if !s.hrtf && (pan - s.sent.1).abs() > 0.01 {
                 self.commands.push(AudioCommand::SetPan { id: s.id, pan });
+            }
+            if (pitch - s.sent_pitch).abs() > SEND_EPSILON {
+                self.commands.push(AudioCommand::SetPitch { id: s.id, pitch, fade: EFFECT_TWEEN });
+                s.sent_pitch = pitch;
             }
             s.sent = (gain, pan);
         }
@@ -790,6 +1060,14 @@ impl Audio {
     }
 
     pub fn set_pitch(&mut self, id: SoundId, pitch: f32, fade: f32) {
+        if let Some(s) = self.spatial.iter_mut().find(|s| s.id == id) {
+            s.pitch = pitch.max(0.01);
+            if s.doppler {
+                // The next update_spatial sends the base speed multiplied by the Doppler shift.
+                s.sent_pitch = f32::NEG_INFINITY;
+                return;
+            }
+        }
         self.commands.push(AudioCommand::SetPitch { id, pitch, fade });
     }
 
@@ -804,6 +1082,13 @@ impl Audio {
 
     /// The mixer as a game finds it at its start: full volume, no effects, nothing paused. Bus numbers stay valid.
     pub fn reset_mixer(&mut self) {
+        // A zone belongs to the level that made it: keeping it would stack one more on every restart.
+        self.reverb_zones.clear();
+        let dry = ReverbState::default();
+        self.reverb = dry;
+        self.commands.push(AudioCommand::Reverb { mix: dry.mix, feedback: dry.feedback, damping: dry.damping, fade: 0.0 });
+        // A new level's camera has no previous position, so the first frame has no listener velocity.
+        self.last_camera = None;
         for i in 0..self.buses.len() {
             let bus = BusId(i as u32);
             if self.buses[i].volume != 1.0 {
@@ -921,6 +1206,12 @@ impl Audio {
             self.commands.push(AudioCommand::BusEffects { bus, effects, fade: 0.0 });
             self.commands.push(AudioCommand::PauseBus { bus, paused, fade: 0.0 });
         }
+        self.commands.push(AudioCommand::Reverb {
+            mix: self.reverb.mix,
+            feedback: self.reverb.feedback,
+            damping: self.reverb.damping,
+            fade: 0.0,
+        });
         let mut playlists = std::mem::take(&mut self.playlists);
         for playlist in &mut playlists {
             playlist.failures = 0;
@@ -936,6 +1227,39 @@ impl Audio {
     }
 }
 
+/// How much of a zone reaches a listener standing at `at`: 1 inside the box, fading to 0 over the edge margin.
+fn zone_weight(zone: &ReverbZone, at: Vec3) -> f32 {
+    let outside = Vec3::new(
+        (zone.min.x - at.x).max(at.x - zone.max.x).max(0.0),
+        (zone.min.y - at.y).max(at.y - zone.max.y).max(0.0),
+        (zone.min.z - at.z).max(at.z - zone.max.z).max(0.0),
+    )
+    .length();
+    if outside <= 0.0 {
+        1.0
+    } else if outside >= REVERB_EDGE_FADE {
+        0.0
+    } else {
+        // Smoothstep: the slope is zero at both ends of the margin, so walking in or out does not step.
+        let t = 1.0 - outside / REVERB_EDGE_FADE;
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Pitch multiplier for a source moving relative to the listener (`to` points from the listener to the source).
+///
+/// `relative` is source velocity minus listener velocity; its component along `to` is positive when the sound
+/// and the listener separate, so that denominator raises the pitch when they close in.
+fn doppler_pitch(base: f32, relative: Vec3, to: Vec3) -> f32 {
+    let d = to.length();
+    if d < DOPPLER_NEAR_DISTANCE {
+        return base.max(0.01);
+    }
+    let limit = MAX_DOPPLER_RATIO * SPEED_OF_SOUND;
+    let radial = relative.dot(to / d).clamp(-limit, limit);
+    (base * SPEED_OF_SOUND / (SPEED_OF_SOUND + radial)).max(0.01)
+}
+
 /// A device name cut to [`MAX_DEVICE_NAME`] characters, on a character boundary.
 fn bound_name(name: &str) -> String {
     match name.char_indices().nth(MAX_DEVICE_NAME) {
@@ -946,9 +1270,11 @@ fn bound_name(name: &str) -> String {
 
 /// Flushes the audio queue of `world`.
 pub fn flush(world: &mut World) {
+    let dt = world.time.simulation_dt();
     world.audio.update_playlists();
-    world.audio.update_occlusion(&world.scene, &world.physics);
-    world.audio.update_spatial(&world.scene);
+    world.audio.update_reverb(&world.scene);
+    world.audio.update_occlusion(&world.scene, &world.physics, dt);
+    world.audio.update_spatial(&world.scene, dt);
     world.audio.flush();
 }
 
@@ -962,7 +1288,7 @@ mod tests {
         world.scene.camera.position = Vec3::ZERO;
         let source = world.scene.camera.right() * 5.0;
         let id = world.audio.play_at("a.wav", PlayParams { hrtf: true, ..Default::default() }, SoundSource::Point(source), 10.0);
-        world.audio.update_spatial(&world.scene);
+        world.audio.update_spatial(&world.scene, 0.0);
         assert!(world.audio.pending().iter().any(|command| matches!(
             command, AudioCommand::Play { params, .. } if params.hrtf && params.pan == 0.0
         )));
@@ -1021,8 +1347,8 @@ mod tests {
         let mut gain = |x: f32, occlusion: bool| {
             let id = w.audio.play_at("a.wav", PlayParams::default(), SoundSource::Point(Vec3::new(x, 0.0, 0.0)), 10.0);
             w.audio.set_occlusion(id, occlusion);
-            w.audio.update_occlusion(&w.scene, &w.physics);
-            w.audio.update_spatial(&w.scene);
+            w.audio.update_occlusion(&w.scene, &w.physics, 10.0);
+            w.audio.update_spatial(&w.scene, 0.0);
             w.audio
                 .pending()
                 .iter()
@@ -1047,9 +1373,157 @@ mod tests {
         let id = w.audio.play_at("a.wav", PlayParams::default(), SoundSource::Object(o), 10.0);
         w.audio.note_position(id, w.scene.world_position(o));
         w.scene.destroy(o);
-        w.audio.update_spatial(&w.scene);
+        w.audio.update_spatial(&w.scene, 0.0);
         let Some(AudioCommand::Play { params, .. }) = w.audio.pending().last() else { panic!("not queued") };
         assert_eq!(params.volume, 0.0, "far away, not in the ear of the listener");
+    }
+
+    #[test]
+    fn occlusion_fades_to_the_wall_instead_of_stepping() {
+        let mut w = World::new();
+        w.physics.set_backend(Box::new(Wall));
+        w.scene.camera.position = Vec3::ZERO;
+        let id = w.audio.play_at(
+            "a.wav",
+            PlayParams { occlusion: true, ..Default::default() },
+            SoundSource::Point(Vec3::new(5.0, 0.0, 0.0)),
+            10.0,
+        );
+        let mut open = |dt: f32| {
+            w.audio.update_occlusion(&w.scene, &w.physics, dt);
+            w.audio
+                .pending()
+                .iter()
+                .rev()
+                .find_map(|c| match c {
+                    AudioCommand::SetOcclusion { id: sound, open, .. } if *sound == id => Some(*open),
+                    _ => None,
+                })
+                .expect("a blocked sound reports how open it is")
+        };
+        let first = open(0.01);
+        assert!(first < 1.0 && first > BEHIND_WALL, "one frame is a step toward the wall, not a jump: {first}");
+        let settled = open(10.0);
+        assert!((settled - BEHIND_WALL).abs() < 1e-4, "the fade ends at the wall factor: {settled}");
+    }
+
+    #[test]
+    fn turning_occlusion_off_opens_the_filter_again() {
+        let mut w = World::new();
+        w.physics.set_backend(Box::new(Wall));
+        w.scene.camera.position = Vec3::ZERO;
+        let id = w.audio.play_at(
+            "a.wav",
+            PlayParams { occlusion: true, ..Default::default() },
+            SoundSource::Point(Vec3::new(5.0, 0.0, 0.0)),
+            10.0,
+        );
+        w.audio.update_occlusion(&w.scene, &w.physics, 10.0);
+        w.audio.set_occlusion(id, false);
+        let opened = |audio: &Audio| {
+            audio.pending().iter().rev().find_map(|c| match c {
+                AudioCommand::SetOcclusion { id: sound, open, .. } if *sound == id => Some(*open),
+                _ => None,
+            })
+        };
+        assert_eq!(opened(&w.audio), Some(1.0), "a sound that stops asking for occlusion is clear again");
+        // A later frame must not put the wall back: the flag is off, not just the volume.
+        w.audio.update_occlusion(&w.scene, &w.physics, 10.0);
+        assert_eq!(opened(&w.audio), Some(1.0));
+    }
+
+    #[test]
+    fn a_new_game_clears_the_reverb_zones() {
+        let mut w = World::new();
+        w.scene.camera.position = Vec3::ZERO;
+        let id = w.audio.reverb_zone(Vec3::splat(-1.0), Vec3::splat(1.0), ReverbPreset::Hall, 1.0);
+        w.audio.update_reverb(&w.scene);
+        assert_eq!(w.audio.reverb_mix(), 1.0);
+        w.audio.reset_mixer();
+        assert_eq!(w.audio.reverb_zone_mix(id), None);
+        assert_eq!(w.audio.reverb_mix(), 0.0, "a restart starts dry instead of stacking the old level's zones");
+        assert!(
+            w.audio.pending().iter().any(|c| matches!(c, AudioCommand::Reverb { mix, fade, .. } if *mix == 0.0 && *fade == 0.0)),
+            "the backend is told to drop the old level's reverb"
+        );
+    }
+
+    #[test]
+    fn reverb_zones_crossfade_by_listener_position() {
+        let mut w = World::new();
+        w.scene.camera.position = Vec3::ZERO;
+        let hall = w.audio.reverb_zone(Vec3::splat(-5.0), Vec3::splat(5.0), ReverbPreset::Hall, 0.5);
+        w.audio.update_reverb(&w.scene);
+        assert_eq!(w.audio.reverb_mix(), 0.5, "inside the box the zone has its full share");
+        assert!(w.audio.pending().iter().any(|c| matches!(c, AudioCommand::Reverb { mix, .. } if (*mix - 0.5).abs() < 1e-6)));
+        // Halfway out of the 3 m edge margin the weight is smoothstep(0.5) = 0.5.
+        w.scene.camera.position = Vec3::new(6.5, 0.0, 0.0);
+        w.audio.update_reverb(&w.scene);
+        assert!((w.audio.reverb_mix() - 0.25).abs() < 1e-4, "the edge fades linearly in share: {}", w.audio.reverb_mix());
+        w.scene.camera.position = Vec3::new(9.0, 0.0, 0.0);
+        w.audio.update_reverb(&w.scene);
+        assert_eq!(w.audio.reverb_mix(), 0.0, "beyond the edge the listener is dry");
+        assert_eq!(w.audio.reverb_zone_mix(hall), Some(0.5));
+    }
+
+    #[test]
+    fn two_rooms_with_overlapping_edges_both_reach_the_listener() {
+        let mut w = World::new();
+        w.scene.camera.position = Vec3::ZERO;
+        // A 2 m gap between the boxes, narrower than two 3 m edge fades: the seam is a blend, not a switch.
+        w.audio.reverb_zone(Vec3::new(-10.0, -5.0, -5.0), Vec3::new(-1.0, 5.0, 5.0), ReverbPreset::Hall, 0.5);
+        w.audio.reverb_zone(Vec3::new(1.0, -5.0, -5.0), Vec3::new(10.0, 5.0, 5.0), ReverbPreset::Cave, 0.5);
+        w.audio.update_reverb(&w.scene);
+        let share = w.audio.reverb_mix();
+        assert!(share > 0.5, "the listener at the seam gets some of both rooms, not just one: {share}");
+        assert!(share <= 1.0, "the share is clamped: {share}");
+    }
+
+    #[test]
+    fn reverb_zone_keeps_its_preset_and_mix() {
+        let mut a = Audio::default();
+        let id = a.reverb_zone(Vec3::ZERO, Vec3::ONE, ReverbPreset::Cave, 2.0);
+        assert_eq!(a.reverb_zone_preset(id), Some(ReverbPreset::Cave));
+        assert_eq!(a.reverb_zone_mix(id), Some(1.0), "mix is clamped to 0..1");
+        a.set_reverb_zone_mix(id, f32::NAN);
+        assert_eq!(a.reverb_zone_mix(id), Some(0.0), "a non-finite mix is dry, not a panic");
+        assert!(a.remove_reverb_zone(id));
+        assert!(!a.remove_reverb_zone(id));
+        assert_eq!(a.reverb_zone_preset(id), None);
+    }
+
+    /// A backend that keeps every sound alive, so a spatial sound survives frame updates in a headless test.
+    struct Audible;
+    impl AudioBackend for Audible {
+        fn apply(&mut self, _: Vec<AudioCommand>) {}
+        fn is_playing(&self, _: SoundId) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn doppler_lifts_the_pitch_of_a_closing_source() {
+        let mut w = World::new();
+        w.audio.set_backend(Box::new(Audible));
+        w.scene.camera.position = Vec3::ZERO;
+        let o = w.spawn_empty();
+        w.scene[o].transform.position = Vec3::new(10.0, 0.0, 0.0);
+        let id = w.audio.play_at("a.wav", PlayParams { doppler: true, ..Default::default() }, SoundSource::Object(o), 40.0);
+        w.audio.update_spatial(&w.scene, 1.0);
+        w.scene[o].transform.position = Vec3::new(5.0, 0.0, 0.0);
+        w.audio.update_spatial(&w.scene, 1.0);
+        let pitch = w
+            .audio
+            .pending()
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                AudioCommand::SetPitch { id: sound, pitch, .. } if *sound == id => Some(*pitch),
+                _ => None,
+            })
+            .expect("a closing source changes its pitch");
+        // 5 m/s closer out of 343 m/s: 343 / 338.
+        assert!((pitch - 343.0 / 338.0).abs() < 1e-3, "closing in raises the pitch: {pitch}");
     }
 
     #[test]

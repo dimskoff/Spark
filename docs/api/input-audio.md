@@ -84,10 +84,22 @@ kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 - Add `hrtf = true` to a positional sound for analytic binaural headphone playback. It models interaural delay and
   frequency-dependent head shadow using a generic head; recorded individual HRTF measurements are not required.
   The sound follows the camera orientation and is mixed through the requested bus.
-  `occlusion = true`: quieter while a physics body is between the camera and the sound
+- `occlusion = true`: a physics body between the camera and the sound makes it quieter and removes its high
+  frequencies. The change is smoothed over a quarter second, so a wall appearing or vanishing is not a click.
+- `doppler = true`: the pitch follows the relative speed of the source and the listener - it rises while they close
+  in and falls while they move apart. The camera counts as the listener, and teleporting a source does not create a
+  sonic boom.
 - `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
 - `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
 - Missing file or unknown option -> error with the looked-up path.
+
+Reverb zones: a box in world metres gives every sound the reverb of the room its listener stands in. Zones fade in
+over 3 metres beyond their edge, so walking from a hall into a cave crossfades the two instead of switching.
+Presets are `"hall"` (large, long tail), `"room"` (small), `"cave"` (long and bright) and `"outdoor"` (short and damped).
+
+- `local z = sound.reverb_zone({ min = vec3(-8, 0, -8), max = vec3(8, 4, 8), preset = "cave", mix = 0.6 })`
+- `z.mix` (0..1, read/write), `z.preset` (read), `z:remove()`; overlapping zones add up and clamp at 1.
+- A restart drops the zones, so a game that creates them in `start` does not stack them across runs.
 
 Mixer buses: groups of sounds with their own volume / pause / stop (music, sfx, ui, voice...). A bus is created
 by name on first use; sounds without `bus` go straight to the master output (`sound.volume` affects everything).
@@ -194,6 +206,7 @@ time.fixed_dt: number
 ```luau
 sound.play(path: string, opts: SoundOptions?) -> Sound
 sound.playlist(tracks: { string }, opts: { volume: number?, pitch: number?, bus: (string | Bus)?, crossfade: number?, looped: boolean? }?) -> Playlist
+sound.reverb_zone(opts: ReverbZoneOptions) -> ReverbZone
 sound.bus(name: string) -> Bus
 sound.volume: number
 sound.stop_all(fade: number?)
@@ -210,6 +223,21 @@ sound:set_pitch(pitch: number, fade: number?)
 sound:set_pan(pan: number)
 sound:set_position(at: vector | Object)
 ```
+
+### `ReverbZone` (class)
+
+The reverb the listener gets inside a box (`sound.reverb_zone`). Its edge fades over 3 metres, so walking from
+one zone into another crossfades their presets instead of switching.
+
+```luau
+reverbZone.mix: number
+reverbZone.preset: string
+reverbZone:remove()
+```
+
+- `mix`: share of the reverb inside the box, 0..1 (read/write)
+- `preset`: "hall" | "room" | "cave" | "outdoor" (read)
+- `remove`: removes the zone; later reads on this handle are errors
 
 ### `Playlist` (class)
 
@@ -270,10 +298,11 @@ type PadAxis = "left_x" | "left_y" | "right_x" | "right_y" | "lt" | "rt"
 ### `SoundOptions` (type)
 
 ```luau
-type SoundOptions = { occlusion: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }
+type SoundOptions = { occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }
 ```
 
-- `occlusion`: `boolean?` - quieter behind walls (physics bodies); for sounds with `at`
+- `occlusion`: `boolean?` - quieter and duller behind walls (physics bodies); for sounds with `at`, the filter is built when the sound starts
+- `doppler`: `boolean?` - pitch follows the relative speed of the source and the listener; for sounds with `at`
 - `hrtf`: `boolean?` - analytic binaural spatialization for headphone playback (requires `at`)
 - `volume`: `number?`
 - `pitch`: `number?`
@@ -283,6 +312,19 @@ type SoundOptions = { occlusion: boolean?, hrtf: boolean?, volume: number?, pitc
 - `bus`: `(string | Bus)?`
 - `at`: `(vector | Object)?`
 - `range`: `number?`
+
+### `ReverbZoneOptions` (type)
+
+```luau
+type ReverbZoneOptions = { min: vector, max: vector, preset: ("hall" | "room" | "cave" | "outdoor")?, mix: number?, }
+```
+
+A box in world metres whose reverb reaches the listener inside it.
+
+- `min`: `vector` - opposite corners of the box, any order
+- `max`: `vector`
+- `preset`: `("hall" | "room" | "cave" | "outdoor")?` - hall (large, long tail), room (small), cave (long and bright) or outdoor (short and damped); default "room"
+- `mix`: `number?` - share of the reverb inside the box, 0..1 (default 1)
 
 ### `PlayOptions` (type)
 

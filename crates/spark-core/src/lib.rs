@@ -79,7 +79,9 @@ pub use assets::{
     AssetGuid, Assets, CUBE_FACES, CubemapId, GuidEntry, GuidStore, IMPORT_CACHE_FILE, ImageData, ImportStats, MAX_IMAGE_SIDE, MeshId,
     TextureId, guid_of_reference, is_guid_reference,
 };
-pub use audio::{Audio, AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, PlaylistId, SoundId, SoundSource};
+pub use audio::{
+    Audio, AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, PlaylistId, ReverbPreset, ReverbZoneId, SoundId, SoundSource,
+};
 pub use branding::{BadgeParams, BadgeState, Branding, SPARK_URL, Splash};
 pub use camera::{Camera, CameraNode};
 pub use camera_rig::{CameraRig, CameraRigMode, CameraRigs, Shake, damp, damping_alpha};

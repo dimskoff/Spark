@@ -188,16 +188,16 @@ graphics.vignette: VignetteSettings?
 
 - `render_scale`: temporal upscale ratio 0.5..1: TAA reconstructs a smaller 3D image at window resolution (same knob as scale)
 - `volumetric_light`: sun light scattered by the fog, with shafts through shadows (0 = off, 0.3 light haze, 1 strong god rays; needs fog() and shadows; pair with graphics.taa)
-- `ssr`: screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects what was on screen last frame, the sky elsewhere
-- `ssr_distance`: how far (meters) a reflection ray marches before giving up (default 30)
-- `ssgi`: screen-space global illumination: light bounced off nearby surfaces on screen, colour bleeding (0 = off, 1 = full)
+- `ssr`: screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects last frame's screen, the sky elsewhere
+- `ssr_distance`: how far (meters) a reflection ray marches (default 30)
+- `ssgi`: screen-space global illumination: light bouncing off nearby on-screen surfaces (0 = off, 1 = full)
 - `ssgi_distance`: how far (meters) a bounce ray looks for a surface (default 3)
 - `gi_probes`: light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
-- `contact_shadows`: small sun shadows where objects touch the ground and each other, traced on screen (0 = off, 1 = full)
+- `contact_shadows`: small sun shadows where objects touch, traced on screen (0 = off, 1 = full)
 - `contact_shadow_length`: how far (meters) a contact shadow ray looks towards the sun (default 0.4)
 - `fog_falloff`: height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
 - `fog_height`: the height (meters) below which the fog has its full strength (default 0)
-- `debug_view`: shows one input of the lighting instead of the lit image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes"
+- `debug_view`: shows one lighting input instead of the image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes"
 - `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
 - `dither`: dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)

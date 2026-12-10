@@ -75,6 +75,15 @@ read the entries below for your old version and the new one, fix the code, then 
 - `.scene` files author the new `[node.trail]` and `[node.spline]` components (`trail.of` / `Spline.of` read them);
   `examples/trails-demo` shows all of it.
 
+### Sound
+
+- Reverb zones: `sound.reverb_zone({ min, max, preset = "room", mix = 1 })` gives every sound the reverb of the room
+  the listener stands in. Presets are `"hall"`, `"room"`, `"cave"` and `"outdoor"`; the zone fades in over 3 metres
+  beyond its box, so walking between zones crossfades instead of switching; a restart drops them. The handle exposes
+  `mix` (read/write), `preset` and `remove()`.
+- Positional sounds take `occlusion = true` (quieter and duller behind physics bodies, now smoothed over a quarter
+  second instead of stepping) and `doppler = true` (pitch follows the relative speed of the source and the listener).
+
 ### Rendering
 
 - `Material:with_subsurface(amount, color, radius)` and `:with_subsurface_thickness(metres)`: subsurface scattering for

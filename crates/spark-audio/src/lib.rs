@@ -55,6 +55,24 @@ fn streams(len: u64) -> bool {
     len > STREAM_BYTES
 }
 
+/// Low-pass cutoff of a fully walled sound: what is left of a shot or a voice through a wall.
+const OCCLUDED_CUTOFF_HZ: f32 = 600.0;
+
+/// Low-pass cutoff of a clear sound: above the audible band, so the filter is out of the mix.
+const CLEAR_CUTOFF_HZ: f32 = 20_000.0;
+
+/// An open factor this close to 1 makes the filter fully dry, so a clear sound is not coloured at all.
+const FILTER_DRY_OPEN: f32 = 0.999;
+
+/// A `SetOcclusion` step is tweened by this long, so a frame step between two cutoffs is not a click.
+const OCCLUSION_TWEEN_SECONDS: f32 = 0.05;
+
+/// Cutoff for a partially blocked sound (1 = clear, 0 = behind a wall). Exponential, so the fade is even.
+fn occlusion_cutoff(open: f32) -> f32 {
+    let t = open.clamp(0.0, 1.0);
+    OCCLUDED_CUTOFF_HZ * (CLEAR_CUTOFF_HZ / OCCLUDED_CUTOFF_HZ).powf(t)
+}
+
 /// A playing sound, decoded whole or streamed.
 enum Handle {
     Static(StaticSoundHandle),
@@ -140,11 +158,40 @@ struct Bus {
     track: TrackHandle,
     lowpass: FilterHandle,
     reverb: ReverbHandle,
+    /// The listener's reverb zones, after the bus's own reverb.
+    zone_reverb: ReverbHandle,
     compressor: CompressorHandle,
     eq_low: EqFilterHandle,
     eq_mid: EqFilterHandle,
     eq_high: EqFilterHandle,
     delay: delay::DelayHandle,
+}
+
+/// A sound that needs its own sub-track for a per-sound effect (binaural and/or occlusion).
+struct CustomTrack {
+    track: TrackHandle,
+    hrtf: Option<hrtf::HrtfHandle>,
+    filter: Option<FilterHandle>,
+}
+
+/// Where sounds without a bus play, so the listener's zone reverb reaches them too.
+struct WorldTrack {
+    track: TrackHandle,
+    reverb: ReverbHandle,
+}
+
+/// The reverb the listener's zones ask for, kept so a bus or world track created later starts in the same room.
+#[derive(Clone, Copy, Debug)]
+struct ZoneReverb {
+    mix: f32,
+    feedback: f32,
+    damping: f32,
+}
+
+impl Default for ZoneReverb {
+    fn default() -> Self {
+        Self { mix: 0.0, feedback: 0.9, damping: 0.1 }
+    }
 }
 
 /// Plays sounds through the default output device, and reopens it when it disappears.
@@ -176,10 +223,15 @@ pub struct KiraBackend<H: DeviceHost = CpalHost> {
     /// Decoded sounds by path, with the file's modification time when decoded.
     cache: HashMap<PathBuf, (Option<std::time::SystemTime>, Option<StaticSoundData>)>,
     sounds: HashMap<SoundId, (Handle, Option<BusId>)>,
-    hrtf_tracks: HashMap<SoundId, (TrackHandle, hrtf::HrtfHandle)>,
+    /// Per-sound sub-tracks: binaural and/or occluded sounds.
+    custom: HashMap<SoundId, CustomTrack>,
     durations: HashMap<SoundId, f64>,
     /// One kira sub-track per bus, created on first use.
     buses: HashMap<BusId, Bus>,
+    /// The sub-track sounds without a bus play on (it carries the listener's zone reverb).
+    world: Option<WorldTrack>,
+    /// The reverb zones last received from the world, applied to new tracks too.
+    zone_reverb: ZoneReverb,
 }
 
 impl KiraBackend<CpalHost> {
@@ -214,9 +266,11 @@ impl<H: DeviceHost> KiraBackend<H> {
             retry_at: None,
             cache: HashMap::new(),
             sounds: HashMap::new(),
-            hrtf_tracks: HashMap::new(),
+            custom: HashMap::new(),
             durations: HashMap::new(),
             buses: HashMap::new(),
+            world: None,
+            zone_reverb: ZoneReverb::default(),
         };
         backend.adopt(manager, false);
         Ok(backend)
@@ -255,8 +309,9 @@ impl<H: DeviceHost> KiraBackend<H> {
     fn lose_stream(&mut self, error: &str) {
         self.manager = None;
         self.sounds.clear();
-        self.hrtf_tracks.clear();
+        self.custom.clear();
         self.buses.clear();
+        self.world = None;
         self.durations.clear();
         self.status = DeviceStatus::Lost;
         self.event = DeviceEvent::StreamError;
@@ -380,25 +435,69 @@ impl<H: DeviceHost> KiraBackend<H> {
         }
     }
 
-    /// Plays on the main track of the open manager: Err (never a panic) when there is no device.
-    fn play_static_on_main(&mut self, data: StaticSoundData) -> Result<StaticSoundHandle, String> {
-        match self.manager.as_mut() {
-            Some(manager) => manager.play(data).map_err(|e| e.to_string()),
-            None => Err(NO_DEVICE.to_string()),
+    /// Plays a decoded sound: on its own track when it has effects, else on its bus or the world track.
+    fn play_static(&mut self, data: StaticSoundData, p: &PlayParams, custom: &mut Option<CustomTrack>) -> Result<Handle, String> {
+        if let Some(c) = custom.as_mut() {
+            return c.track.play(data).map(Handle::Static).map_err(|e| e.to_string());
+        }
+        match p.bus {
+            Some(bus) => match self.track(bus) {
+                Some(bus) => bus.track.play(data).map(Handle::Static).map_err(|e| e.to_string()),
+                None => Err(NO_DEVICE.to_string()),
+            },
+            None => match self.world_track() {
+                Some(world) => world.track.play(data).map(Handle::Static).map_err(|e| e.to_string()),
+                None => Err(NO_DEVICE.to_string()),
+            },
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    /// Plays a stream on the main track of the open manager.
-    fn play_streaming_on_main(&mut self, data: StreamingSoundData<FromFileError>) -> Result<StreamingSoundHandle<FromFileError>, String> {
-        match self.manager.as_mut() {
-            Some(manager) => manager.play(data).map_err(|e| e.to_string()),
-            None => Err(NO_DEVICE.to_string()),
+    /// Plays a stream: on its own track when it has effects, else on its bus or the world track.
+    fn play_streaming(
+        &mut self,
+        data: StreamingSoundData<FromFileError>,
+        p: &PlayParams,
+        custom: &mut Option<CustomTrack>,
+    ) -> Result<Handle, String> {
+        if let Some(c) = custom.as_mut() {
+            return c.track.play(data).map(Handle::Streaming).map_err(|e| e.to_string());
+        }
+        match p.bus {
+            Some(bus) => match self.track(bus) {
+                Some(bus) => bus.track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
+                None => Err(NO_DEVICE.to_string()),
+            },
+            None => match self.world_track() {
+                Some(world) => world.track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
+                None => Err(NO_DEVICE.to_string()),
+            },
         }
     }
 
-    /// Plays a long file as a stream; `None` when it cannot load or its bus is gone. The web build of kira has no
-    /// streaming sounds, so there `play` decodes every file whole instead.
+    /// The sub-track an effected sound plays on (binaural, occlusion or both), under its bus or the world track.
+    fn custom_track(&mut self, p: &PlayParams) -> Result<CustomTrack, String> {
+        let mut builder = TrackBuilder::new().sub_track_capacity(0).sound_capacity(1);
+        let hrtf = p.hrtf.then(|| builder.add_effect(hrtf::HrtfBuilder));
+        let filter = p.occlusion.then(|| {
+            // A clear sound starts with the filter out of the mix; the first SetOcclusion narrows it.
+            builder.add_effect(FilterBuilder::new().cutoff(f64::from(CLEAR_CUTOFF_HZ)).mix(Mix::DRY))
+        });
+        let created = match p.bus {
+            Some(bus) => match self.track(bus) {
+                Some(bus) => bus.track.add_sub_track(builder).map_err(|e| e.to_string()),
+                None => Err(NO_DEVICE.to_string()),
+            },
+            None => match self.world_track() {
+                Some(world) => world.track.add_sub_track(builder).map_err(|e| e.to_string()),
+                None => Err(NO_DEVICE.to_string()),
+            },
+        };
+        created.map(|track| CustomTrack { track, hrtf, filter })
+    }
+
+    /// Plays a long file as a stream; `None` when it cannot load. The web build of kira has no streaming sounds,
+    /// so there `play` decodes every file whole instead.
     #[cfg(not(target_arch = "wasm32"))]
     fn play_stream(
         &mut self,
@@ -406,7 +505,7 @@ impl<H: DeviceHost> KiraBackend<H> {
         p: &PlayParams,
         rate: PlaybackRate,
         pan: Panning,
-        hrtf_track: &mut Option<(TrackHandle, hrtf::HrtfHandle)>,
+        custom: &mut Option<CustomTrack>,
     ) -> Option<(Result<Handle, String>, f64)> {
         let data = Self::stream(path)?;
         let duration = data.duration().as_secs_f64();
@@ -417,12 +516,7 @@ impl<H: DeviceHost> KiraBackend<H> {
         if p.fade_in > 0.0 {
             data = data.fade_in_tween(tween(p.fade_in));
         }
-        let played = match (hrtf_track, p.bus) {
-            (Some((track, _)), _) => track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
-            (None, None) => self.play_streaming_on_main(data).map(Handle::Streaming),
-            (None, Some(bus)) => self.track(bus)?.track.play(data).map(Handle::Streaming).map_err(|e| e.to_string()),
-        };
-        Some((played, duration))
+        Some((self.play_streaming(data, p, custom), duration))
     }
 
     /// The web build never streams (`long` is false there): this keeps `play` one function on every target.
@@ -433,7 +527,7 @@ impl<H: DeviceHost> KiraBackend<H> {
         _p: &PlayParams,
         _rate: PlaybackRate,
         _pan: Panning,
-        _hrtf_track: &mut Option<(TrackHandle, hrtf::HrtfHandle)>,
+        _custom: &mut Option<CustomTrack>,
     ) -> Option<(Result<Handle, String>, f64)> {
         None
     }
@@ -444,21 +538,14 @@ impl<H: DeviceHost> KiraBackend<H> {
         }
         let rate = PlaybackRate(p.pitch.max(0.01) as f64);
         let pan = Panning(p.pan.clamp(-1.0, 1.0));
-        let mut hrtf_track = if p.hrtf {
-            let mut builder = TrackBuilder::new().sub_track_capacity(0).sound_capacity(1);
-            let effect = builder.add_effect(hrtf::HrtfBuilder);
-            let track = match p.bus {
-                Some(bus) => self.track(bus).and_then(|bus| bus.track.add_sub_track(builder).ok()),
-                None => match self.manager.as_mut() {
-                    Some(manager) => manager.add_sub_track(builder).ok(),
-                    None => None,
-                },
-            };
-            let Some(track) = track else {
-                log::error!("can't create binaural audio track for {}", path.display());
-                return;
-            };
-            Some((track, effect))
+        let mut custom = if p.hrtf || p.occlusion {
+            match self.custom_track(&p) {
+                Ok(track) => Some(track),
+                Err(e) => {
+                    log::error!("can't create audio track for {}: {e}", path.display());
+                    return;
+                }
+            }
         } else {
             None
         };
@@ -466,7 +553,7 @@ impl<H: DeviceHost> KiraBackend<H> {
         let long = !cfg!(target_arch = "wasm32") && spark_core::vfs::size(path).is_some_and(streams);
         let duration;
         let played = if long {
-            let Some((played, d)) = self.play_stream(path, &p, rate, pan, &mut hrtf_track) else { return };
+            let Some((played, d)) = self.play_stream(path, &p, rate, pan, &mut custom) else { return };
             duration = d;
             played
         } else {
@@ -479,20 +566,13 @@ impl<H: DeviceHost> KiraBackend<H> {
             if p.fade_in > 0.0 {
                 data = data.fade_in_tween(tween(p.fade_in));
             }
-            match (&mut hrtf_track, p.bus) {
-                (Some((track, _)), _) => track.play(data).map(Handle::Static).map_err(|e| e.to_string()),
-                (None, None) => self.play_static_on_main(data).map(Handle::Static),
-                (None, Some(bus)) => match self.track(bus) {
-                    Some(bus) => bus.track.play(data).map(Handle::Static).map_err(|e| e.to_string()),
-                    None => return,
-                },
-            }
+            self.play_static(data, &p, &mut custom)
         };
         match played {
             Ok(handle) => {
                 self.sounds.insert(id, (handle, p.bus));
-                if let Some(track) = hrtf_track {
-                    self.hrtf_tracks.insert(id, track);
+                if let Some(track) = custom {
+                    self.custom.insert(id, track);
                 }
                 self.durations.insert(id, duration);
             }
@@ -500,9 +580,29 @@ impl<H: DeviceHost> KiraBackend<H> {
         }
     }
 
+    /// The sub-track sounds without a bus play on; created on first use with the listener's current reverb.
+    fn world_track(&mut self) -> Option<&mut WorldTrack> {
+        if self.world.is_none() {
+            let zone = self.zone_reverb;
+            let mut builder = TrackBuilder::new();
+            let reverb = builder
+                .add_effect(ReverbBuilder::new().feedback(f64::from(zone.feedback)).damping(f64::from(zone.damping)).mix(Mix(zone.mix)));
+            let created = self.manager.as_mut()?.add_sub_track(builder);
+            match created {
+                Ok(track) => self.world = Some(WorldTrack { track, reverb }),
+                Err(e) => {
+                    log::error!("can't create the world audio track: {e}");
+                    return None;
+                }
+            }
+        }
+        self.world.as_mut()
+    }
+
     fn track(&mut self, bus: BusId) -> Option<&mut Bus> {
         if !self.buses.contains_key(&bus) {
             let off = BusEffects::default();
+            let zone = self.zone_reverb;
             let mut builder = TrackBuilder::new();
             let lowpass = builder.add_effect(FilterBuilder::new().cutoff(f64::from(off.lowpass)).mix(Mix::DRY));
             let eq_low =
@@ -513,10 +613,12 @@ impl<H: DeviceHost> KiraBackend<H> {
             let compressor = builder.add_effect(CompressorBuilder::new().threshold(f64::from(off.compressor_threshold)).ratio(1.0));
             let delay = builder.add_effect(delay::DelayBuilder);
             let reverb = builder.add_effect(ReverbBuilder::new().feedback(f64::from(off.room)).mix(Mix::DRY));
+            let zone_reverb = builder
+                .add_effect(ReverbBuilder::new().feedback(f64::from(zone.feedback)).damping(f64::from(zone.damping)).mix(Mix(zone.mix)));
             let created = self.manager.as_mut()?.add_sub_track(builder);
             match created {
                 Ok(track) => {
-                    self.buses.insert(bus, Bus { track, lowpass, reverb, compressor, eq_low, eq_mid, eq_high, delay });
+                    self.buses.insert(bus, Bus { track, lowpass, reverb, zone_reverb, compressor, eq_low, eq_mid, eq_high, delay });
                 }
                 Err(e) => {
                     log::error!("can't create audio bus: {e}");
@@ -525,6 +627,32 @@ impl<H: DeviceHost> KiraBackend<H> {
             }
         }
         self.buses.get_mut(&bus)
+    }
+
+    /// Reverb zones changed: apply them to the world track and every bus (and remember them for later tracks).
+    fn set_zone_reverb(&mut self, zone: ZoneReverb, fade: f32) {
+        self.zone_reverb = zone;
+        let t = tween(fade);
+        if let Some(world) = self.world.as_mut() {
+            world.reverb.set_feedback(f64::from(zone.feedback), t);
+            world.reverb.set_damping(f64::from(zone.damping), t);
+            world.reverb.set_mix(Mix(zone.mix), t);
+        }
+        for bus in self.buses.values_mut() {
+            bus.zone_reverb.set_feedback(f64::from(zone.feedback), t);
+            bus.zone_reverb.set_damping(f64::from(zone.damping), t);
+            bus.zone_reverb.set_mix(Mix(zone.mix), t);
+        }
+    }
+
+    /// A blocked sound loses its highs as well as its volume; the filter is only on sounds that asked for it.
+    fn set_occlusion(&mut self, id: SoundId, open: f32, fade: f32) {
+        let Some(custom) = self.custom.get_mut(&id) else { return };
+        let Some(filter) = custom.filter.as_mut() else { return };
+        let t = tween(fade.min(OCCLUSION_TWEEN_SECONDS));
+        filter.set_cutoff(f64::from(occlusion_cutoff(open)), t);
+        // At full clarity the filter is dry, so it does not colour an open sound at all.
+        filter.set_mix(if open >= FILTER_DRY_OPEN { Mix::DRY } else { Mix::WET }, t);
     }
 }
 
@@ -540,7 +668,7 @@ where
         // reopened must be reopened before the world's restored mixer arrives.
         self.poll_device();
         self.sounds.retain(|_, (h, _)| h.state() != PlaybackState::Stopped);
-        self.hrtf_tracks.retain(|id, _| self.sounds.contains_key(id));
+        self.custom.retain(|id, _| self.sounds.contains_key(id));
         // Keep a bounded history to distinguish completed tracks from tracks
         // that failed to start, even after another command pruned the handle.
         while self.durations.len() > 8192 {
@@ -590,10 +718,14 @@ where
                     }
                 }
                 AudioCommand::SetDirection { id, direction } => {
-                    if let Some((_, effect)) = self.hrtf_tracks.get(&id) {
+                    if let Some(effect) = self.custom.get(&id).and_then(|custom| custom.hrtf.as_ref()) {
                         effect.set(direction.x, direction.y, direction.z);
                     }
                 }
+                AudioCommand::Reverb { mix, feedback, damping, fade } => {
+                    self.set_zone_reverb(ZoneReverb { mix, feedback, damping }, fade);
+                }
+                AudioCommand::SetOcclusion { id, open, fade } => self.set_occlusion(id, open, fade),
                 AudioCommand::StopAll { fade } => {
                     for (h, _) in self.sounds.values_mut() {
                         h.stop(tween(fade));
@@ -719,6 +851,20 @@ mod tests {
     fn long_files_are_streamed_short_ones_decoded() {
         assert!(!streams(40 * 1024), "a shot");
         assert!(streams(4 * 1024 * 1024), "a song");
+    }
+
+    #[test]
+    fn a_blocked_sound_keeps_its_bass_but_loses_its_highs() {
+        assert!((occlusion_cutoff(1.0) - CLEAR_CUTOFF_HZ).abs() < 0.01);
+        assert!((occlusion_cutoff(0.0) - OCCLUDED_CUTOFF_HZ).abs() < 0.01);
+        // Exponential in between: the midpoint is the geometric mean, not the arithmetic one.
+        let mid = occlusion_cutoff(0.5);
+        let geometric = (CLEAR_CUTOFF_HZ * OCCLUDED_CUTOFF_HZ).sqrt();
+        assert!((mid - geometric).abs() < 0.01, "half-open is {mid}, not {geometric}");
+        assert!(mid < (CLEAR_CUTOFF_HZ + OCCLUDED_CUTOFF_HZ) * 0.5);
+        // Out-of-range values clamp instead of producing a wild cutoff.
+        assert!((occlusion_cutoff(2.0) - CLEAR_CUTOFF_HZ).abs() < 0.01);
+        assert!((occlusion_cutoff(-1.0) - OCCLUDED_CUTOFF_HZ).abs() < 0.01);
     }
 
     #[test]

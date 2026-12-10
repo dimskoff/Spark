@@ -1171,13 +1171,18 @@
     },
     {
       "name": "SoundOptions",
-      "def": "{ occlusion: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }",
+      "def": "{ occlusion: boolean?, doppler: boolean?, hrtf: boolean?, volume: number?, pitch: number?, pan: number?, loop: boolean?, fade_in: number?, bus: (string | Bus)?, at: (vector | Object)?, range: number?, }",
       "doc": "",
       "fields": [
         {
           "name": "occlusion",
           "ty": "boolean?",
-          "doc": "quieter behind walls (physics bodies); for sounds with `at`"
+          "doc": "quieter and duller behind walls (physics bodies); for sounds with `at`, the filter is built when the sound starts"
+        },
+        {
+          "name": "doppler",
+          "ty": "boolean?",
+          "doc": "pitch follows the relative speed of the source and the listener; for sounds with `at`"
         },
         {
           "name": "hrtf",
@@ -1223,6 +1228,33 @@
           "name": "range",
           "ty": "number?",
           "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "ReverbZoneOptions",
+      "def": "{ min: vector, max: vector, preset: (\"hall\" | \"room\" | \"cave\" | \"outdoor\")?, mix: number?, }",
+      "doc": "A box in world metres whose reverb reaches the listener inside it.",
+      "fields": [
+        {
+          "name": "min",
+          "ty": "vector",
+          "doc": "opposite corners of the box, any order"
+        },
+        {
+          "name": "max",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "preset",
+          "ty": "(\"hall\" | \"room\" | \"cave\" | \"outdoor\")?",
+          "doc": "hall (large, long tail), room (small), cave (long and bright) or outdoor (short and damped); default \"room\""
+        },
+        {
+          "name": "mix",
+          "ty": "number?",
+          "doc": "share of the reverb inside the box, 0..1 (default 1)"
         }
       ]
     },
@@ -4704,6 +4736,31 @@
       "doc": ""
     },
     {
+      "name": "ReverbZone",
+      "fields": [
+        {
+          "name": "mix",
+          "ty": "number",
+          "doc": "share of the reverb inside the box, 0..1 (read/write)"
+        },
+        {
+          "name": "preset",
+          "ty": "string",
+          "doc": "\"hall\" | \"room\" | \"cave\" | \"outdoor\" (read)"
+        }
+      ],
+      "methods": [
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "removes the zone; later reads on this handle are errors"
+        }
+      ],
+      "doc": "The reverb the listener gets inside a box (`sound.reverb_zone`). Its edge fades over 3 metres, so walking from\none zone into another crossfades their presets instead of switching."
+    },
+    {
       "name": "Playlist",
       "fields": [
         {
@@ -7967,21 +8024,21 @@
           "Field": {
             "name": "ssr",
             "ty": "number",
-            "doc": "screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects what was on screen last frame, the sky elsewhere"
+            "doc": "screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects last frame's screen, the sky elsewhere"
           }
         },
         {
           "Field": {
             "name": "ssr_distance",
             "ty": "number",
-            "doc": "how far (meters) a reflection ray marches before giving up (default 30)"
+            "doc": "how far (meters) a reflection ray marches (default 30)"
           }
         },
         {
           "Field": {
             "name": "ssgi",
             "ty": "number",
-            "doc": "screen-space global illumination: light bounced off nearby surfaces on screen, colour bleeding (0 = off, 1 = full)"
+            "doc": "screen-space global illumination: light bouncing off nearby on-screen surfaces (0 = off, 1 = full)"
           }
         },
         {
@@ -8002,7 +8059,7 @@
           "Field": {
             "name": "contact_shadows",
             "ty": "number",
-            "doc": "small sun shadows where objects touch the ground and each other, traced on screen (0 = off, 1 = full)"
+            "doc": "small sun shadows where objects touch, traced on screen (0 = off, 1 = full)"
           }
         },
         {
@@ -8030,7 +8087,7 @@
           "Field": {
             "name": "debug_view",
             "ty": "string",
-            "doc": "shows one input of the lighting instead of the lit image: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\""
+            "doc": "shows one lighting input instead of the image: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\""
           }
         },
         {
@@ -8801,6 +8858,21 @@
               }
             ],
             "ret": "Playlist",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "reverb_zone",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "ReverbZoneOptions",
+                "optional": false
+              }
+            ],
+            "ret": "ReverbZone",
             "doc": ""
           }
         },

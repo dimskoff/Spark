@@ -1,7 +1,7 @@
 //! Sound for scripts: `sound.play(path, opts)`, handles, mixer buses, master volume.
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::{BusEffects, BusId, PlayParams, PlaylistId, SoundId, SoundSource};
+use spark_core::{BusEffects, BusId, PlayParams, PlaylistId, ReverbPreset, ReverbZoneId, SoundId, SoundSource};
 
 use crate::convert::*;
 
@@ -88,6 +88,35 @@ impl UserData for LuaSound {
             })
         });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Sound#{}", this.0.0)));
+    }
+}
+
+/// Handle returned by `sound.reverb_zone({ min, max, ... })`.
+#[derive(Clone, Copy)]
+pub(crate) struct LuaReverbZone(ReverbZoneId);
+
+impl UserData for LuaReverbZone {
+    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        f.add_field_method_get("mix", |lua, this| {
+            with(lua, |w| w.audio.reverb_zone_mix(this.0).ok_or_else(|| rt("reverb zone no longer exists")))
+        });
+        f.add_field_method_set("mix", |lua, this, Num(v): Num| {
+            let mix = v.clamp(0.0, 1.0);
+            with(lua, |w| {
+                w.audio.set_reverb_zone_mix(this.0, mix);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("preset", |lua, this| {
+            with(lua, |w| w.audio.reverb_zone_preset(this.0).map(|preset| preset.code()).ok_or_else(|| rt("reverb zone no longer exists")))
+        });
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("remove", |lua, this, ()| {
+            with(lua, |w| if w.audio.remove_reverb_zone(this.0) { Ok(()) } else { Err(rt("reverb zone no longer exists")) })
+        });
+        m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("ReverbZone#{}", this.0.0)));
     }
 }
 
@@ -210,7 +239,7 @@ fn pan(v: f32, what: &str) -> LuaResult<f32> {
     if (-1.0..=1.0).contains(&v) { Ok(v) } else { Err(rt(format!("{what}: pan is -1 (left) .. 1 (right), got {v}"))) }
 }
 
-const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, occlusion, bus, hrtf";
+const PLAY_KEYS: &str = "volume, pitch, pan, loop, fade_in, at, range, occlusion, doppler, bus, hrtf";
 
 fn to_source(v: &Value, what: &str) -> LuaResult<SoundSource> {
     match v {
@@ -223,11 +252,12 @@ struct Spatial {
     at: Option<SoundSource>,
     range: f32,
     occlusion: bool,
+    doppler: bool,
 }
 
 fn params(lua: &Lua, opts: Option<Table>) -> LuaResult<(PlayParams, Spatial)> {
     let mut p = PlayParams::default();
-    let mut s = Spatial { at: None, range: 20.0, occlusion: false };
+    let mut s = Spatial { at: None, range: 20.0, occlusion: false, doppler: false };
     let Some(t) = opts else { return Ok((p, s)) };
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
@@ -241,6 +271,7 @@ fn params(lua: &Lua, opts: Option<Table>) -> LuaResult<(PlayParams, Spatial)> {
             "at" => s.at = Some(to_source(&v, &what)?),
             "range" => s.range = positive(to_num(&v, &what)?, &what)?,
             "occlusion" => s.occlusion = to_bool(&v, &what)?,
+            "doppler" => s.doppler = to_bool(&v, &what)?,
             "hrtf" => p.hrtf = to_bool(&v, &what)?,
             "bus" => p.bus = Some(bus_of(lua, &v, &what)?),
             _ => return Err(rt(format!("unknown {what} (allowed: {PLAY_KEYS})"))),
@@ -249,6 +280,10 @@ fn params(lua: &Lua, opts: Option<Table>) -> LuaResult<(PlayParams, Spatial)> {
     if p.hrtf && s.at.is_none() {
         return Err(rt("sound.play: hrtf needs a positional source in 'at'"));
     }
+    // The flags only mean something for a positional sound, and the backend builds the occlusion filter when
+    // the sound is queued, so they have to be on the Play command too.
+    p.occlusion = s.at.is_some() && s.occlusion;
+    p.doppler = s.at.is_some() && s.doppler;
     Ok((p, s))
 }
 
@@ -317,6 +352,36 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     sound.set(
+        "reverb_zone",
+        lua.create_function(|lua, opts: Table| {
+            let mut min = None;
+            let mut max = None;
+            let mut preset = ReverbPreset::Room;
+            let mut mix = 1.0;
+            for pair in opts.pairs::<String, Value>() {
+                let (k, v) = pair?;
+                let what = format!("sound.reverb_zone option '{k}'");
+                match k.as_str() {
+                    "min" => min = Some(to_vec3(&v, &what)?),
+                    "max" => max = Some(to_vec3(&v, &what)?),
+                    "preset" => {
+                        let Value::String(s) = &v else {
+                            return Err(rt(format!("{what}: expected a preset name")));
+                        };
+                        let name = s.to_str()?.to_string();
+                        preset = ReverbPreset::parse(&name)
+                            .ok_or_else(|| rt(format!("{what}: '{name}' (allowed: hall, room, cave, outdoor)")))?;
+                    }
+                    "mix" => mix = non_negative(to_num(&v, &what)?, &what)?.min(1.0),
+                    _ => return Err(rt(format!("{what}: unknown option (allowed: min, max, preset, mix)"))),
+                }
+            }
+            let min = min.ok_or_else(|| rt("sound.reverb_zone: 'min' is required (a vec3 corner)"))?;
+            let max = max.ok_or_else(|| rt("sound.reverb_zone: 'max' is required (a vec3 corner)"))?;
+            with(lua, |w| Ok(LuaReverbZone(w.audio.reverb_zone(min, max, preset, mix))))
+        })?,
+    )?;
+    sound.set(
         "stop_all",
         lua.create_function(|lua, ONum(fade): ONum| {
             with(lua, |w| {
@@ -340,7 +405,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (_, k): (Table, String)| match k.as_str() {
             "volume" => with(lua, |w| Ok(Value::Number(w.audio.master_volume() as f64))),
             _ => Err(rt(format!(
-                "sound.{k} does not exist (use sound.play, sound.playlist, sound.bus, sound.stop_all, sound.volume, sound.enabled)"
+                "sound.{k} does not exist (use sound.play, sound.playlist, sound.bus, sound.reverb_zone, sound.stop_all, sound.volume, sound.enabled)"
             ))),
         })?,
     )?;
