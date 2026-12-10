@@ -187,6 +187,22 @@ fn the_handbrake_brakes_every_wheel_and_ignores_throttle() {
     assert!(after < before * 0.5, "the handbrake halves the speed in 1.5 s: {before} -> {after}");
 }
 
+/// A car in gear slows down when the driver lifts off; it must not coast at the same speed forever.
+#[test]
+fn releasing_the_throttle_engine_brakes_the_car() {
+    let (mut world, car) = drivetrain_setup();
+    step(&mut world, 120);
+    apply(&mut world, car, 1.0, 0.0, 0.0);
+    step(&mut world, 180);
+    let before = forward_speed(&world, car);
+    assert!(before > 6.0, "the car builds speed before coasting, {before}");
+
+    apply(&mut world, car, 0.0, 0.0, 0.0);
+    step(&mut world, 90);
+    let after = forward_speed(&world, car);
+    assert!(after < before - 0.5, "lifting off slows the car in gear: {before} -> {after}");
+}
+
 /// What one braking run measured: the distance to slow from 18 to 8 m/s, and frames with a locked wheel.
 struct Braking {
     distance: f32,

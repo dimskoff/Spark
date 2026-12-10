@@ -50,6 +50,10 @@ const RPM_PER_RAD_PER_SECOND: f32 = 60.0 / (2.0 * std::f32::consts::PI);
 const MIN_MU: f32 = 0.05;
 /// A tyre never has more grip than this (racing slicks are around 1.7).
 const MAX_MU: f32 = 4.0;
+/// Share of the engine's torque at the current speed that drags the car when the throttle is closed.
+const ENGINE_BRAKE_SHARE: f32 = 0.3;
+/// Engine braking fades out below this speed (m/s), like a clutch that opens at a crawl.
+const ENGINE_BRAKE_MIN_SPEED: f32 = 2.0;
 
 /// One wheel's suspension/contact data for the drivetrain model, gathered before any force is applied.
 struct Contact {
@@ -289,12 +293,19 @@ fn drive_drivetrain(
     let reverse = vehicle.gear < 0;
     let request = if reverse { (-throttle).clamp(0.0, 1.0) } else { throttle.max(0.0) };
     let fallback = (vehicle.tuning.engine_force * vehicle.wheels[0].radius / drivetrain.final_drive.max(EPS)).max(0.0);
-    let mut engine_torque = if request > 0.0 && vehicle.rpm < drivetrain.redline_rpm {
-        drivetrain.torque_at(vehicle.rpm, fallback) * request * drivetrain.clutch.clamp(0.0, 1.0)
+    // A closed throttle still drags: the engine has to be turned through the gearbox, so a car in gear slows down
+    // instead of coasting forever. Below walking pace the torque would roll the car backwards, so it fades out there.
+    let motoring = if request == 0.0 && forward_speed.abs() > ENGINE_BRAKE_MIN_SPEED {
+        drivetrain.torque_at(vehicle.rpm, fallback) * ENGINE_BRAKE_SHARE * drivetrain.clutch.clamp(0.0, 1.0)
     } else {
         0.0
     };
-    if drivetrain.traction_control {
+    let mut engine_torque = if request > 0.0 && vehicle.rpm < drivetrain.redline_rpm {
+        drivetrain.torque_at(vehicle.rpm, fallback) * request * drivetrain.clutch.clamp(0.0, 1.0)
+    } else {
+        -motoring
+    };
+    if request > 0.0 && drivetrain.traction_control {
         engine_torque *= traction_factor(vehicle, &contacts);
     }
     let gear_ratio = drivetrain.ratio(vehicle.gear).abs();
