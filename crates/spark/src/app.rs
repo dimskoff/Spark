@@ -641,8 +641,8 @@ fn with_render_stats(scene: String, stats: spark_render::FrameStats) -> String {
     }
     json.pop(); // the closing brace: the render member follows
     json.push_str(&format!(
-        ",\"render\":{{\"instances\":{},\"occluded\":{},\"lights_dropped\":{},\"cluster_overflow\":{},\"clusters\":{},         \"canvas_draw_calls\":{},\"canvas_quads\":{}",
-        stats.instances, stats.occluded, stats.lights_dropped, stats.cluster_overflow, stats.clusters, stats.canvas_draw_calls, stats.canvas_quads
+        ",\"render\":{{\"instances\":{},\"culled\":{},\"occluded\":{},\"lights_dropped\":{},\"cluster_overflow\":{},\"clusters\":{},         \"canvas_draw_calls\":{},\"canvas_quads\":{}",
+        stats.instances, stats.culled, stats.occluded, stats.lights_dropped, stats.cluster_overflow, stats.clusters, stats.canvas_draw_calls, stats.canvas_quads
     ));
     // Only the passes that actually ran this frame; a count past the buffer's length cannot slice past its end.
     let shown = (stats.pass_count as usize).min(stats.passes.len());
@@ -1889,6 +1889,7 @@ mod input_script_tests {
             r#"{"objects":[],"time":{"frame":3}}"#.to_string(),
             spark_render::FrameStats {
                 instances: 12,
+                culled: 5,
                 occluded: 3,
                 lights_dropped: 4,
                 cluster_overflow: 6,
@@ -1900,6 +1901,8 @@ mod input_script_tests {
         );
         let json: serde_json::Value = serde_json::from_str(&dump).unwrap();
         assert_eq!((json["render"]["instances"].as_u64(), json["render"]["occluded"].as_u64()), (Some(12), Some(3)), "{dump}");
+        // Frustum culling is otherwise invisible: an object outside the view is neither drawn nor occluded.
+        assert_eq!(json["render"]["culled"].as_u64(), Some(5), "{dump}");
         // The lights the frame did not light with, the pairs a full cluster cut, and the clusters it did: all visible
         // to an agent without the editor.
         assert_eq!((json["render"]["lights_dropped"].as_u64(), json["render"]["clusters"].as_u64()), (Some(4), Some(17)), "{dump}");

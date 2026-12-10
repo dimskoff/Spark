@@ -34,6 +34,7 @@ impl Bench {
             "height": size.1,
             "objects": objects,
             "draw_calls": stats.draw_calls,
+            "culled": stats.culled,
             "instances": stats.instances,
             "occluded": stats.occluded,
             "gpu_culled": stats.gpu_culled,
@@ -119,6 +120,7 @@ mod tests {
         let info = GpuInfo { name: "a\"b".into(), backend: "x".into(), device_type: "y".into(), driver: "z".into() };
         let stats = FrameStats {
             draw_calls: 3,
+            culled: 13,
             instances: 41,
             occluded: 7,
             gpu_culled: 11,
@@ -134,6 +136,7 @@ mod tests {
         assert_eq!((json["frames"].as_u64(), json["objects"].as_u64()), (Some(15), Some(7)));
         assert_eq!((json["update_ms"]["max"].as_f64(), json["frame_ms"]["p50"].as_f64()), (Some(2.0), Some(6.0)));
         assert_eq!((json["instances"].as_u64(), json["occluded"].as_u64()), (Some(41), Some(7)), "{json}");
+        assert_eq!(json["culled"].as_u64(), Some(13), "frustum culling is reported: {json}");
         assert_eq!((json["gpu_culled"].as_u64(), json["gpu_visible"].as_u64()), (Some(11), Some(30)), "{json}");
         assert_eq!(
             (json["lights_dropped"].as_u64(), json["cluster_overflow"].as_u64(), json["clusters"].as_u64()),

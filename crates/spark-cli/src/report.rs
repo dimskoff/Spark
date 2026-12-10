@@ -343,6 +343,7 @@ fn resources(world: &World, gpu: (u64, u64)) -> Value {
 fn scene_value(scene: &str, stats: FrameStats) -> Value {
     let mut render = json!({
         "instances": stats.instances,
+        "culled": stats.culled,
         "occluded": stats.occluded,
         "lights_dropped": stats.lights_dropped,
         "cluster_overflow": stats.cluster_overflow,
