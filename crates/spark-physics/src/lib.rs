@@ -325,6 +325,8 @@ pub struct RapierBackend {
     layers: Vec<String>,
     /// The joints in rapier, with the description and the bodies they were made of.
     joints: BTreeMap<u64, MadeJoint>,
+    /// The heights of each terrain at its last build, so a sculpt can lift the bodies the old surface held.
+    terrain_heights: BTreeMap<u32, Vec<f32>>,
     /// The last step / sync failure (a layer beyond the budget), waiting for [`PhysicsBackend::take_error`].
     error: Option<String>,
 }
@@ -363,7 +365,14 @@ impl Default for RapierBackend {
 
 impl RapierBackend {
     pub fn new() -> Self {
-        Self { world: PhysicsWorld::new(), entries: BTreeMap::new(), layers: vec!["default".into()], joints: BTreeMap::new(), error: None }
+        Self {
+            world: PhysicsWorld::new(),
+            entries: BTreeMap::new(),
+            layers: vec!["default".into()],
+            joints: BTreeMap::new(),
+            terrain_heights: BTreeMap::new(),
+            error: None,
+        }
     }
 
     /// Number of simulated bodies.
@@ -534,6 +543,55 @@ impl RapierBackend {
                 warned_teleport: false,
             },
         );
+        if let Some(tid) = o.terrain()
+            && let Some(terrain) = world.terrains.get(tid)
+        {
+            self.terrain_heights.insert(tid.0, terrain.heights().to_vec());
+        }
+    }
+
+    /// Lifts the dynamic bodies the old terrain surface held to the new one. A heightfield is a surface with no
+    /// inside: a body left below it gets no contact and falls through, so a raise has to move the bodies it overtakes.
+    /// Only bodies at or above the old surface and below the new one move; one already above the new surface (in the
+    /// air, on a platform) keeps its height.
+    fn lift_bodies_on_raised_terrain(
+        &mut self,
+        world: &mut World,
+        terrain: u32,
+        size_x: f32,
+        size_z: f32,
+        resolution: usize,
+        heights: &[f32],
+    ) {
+        let Some(old) = self.terrain_heights.get(&terrain) else { return };
+        if old.len() != heights.len() {
+            return;
+        }
+        let mut lifts = Vec::new();
+        for (&id, e) in self.entries.iter() {
+            if e.kind != BodyKind::Dynamic || e.pos.x < -size_x * 0.5 || e.pos.x > size_x * 0.5 || e.pos.z < -size_z * 0.5 {
+                continue;
+            }
+            if e.pos.z > size_z * 0.5 {
+                continue;
+            }
+            let before = terrain_height_at(old, size_x, size_z, resolution, e.pos.x, e.pos.z);
+            let after = terrain_height_at(heights, size_x, size_z, resolution, e.pos.x, e.pos.z);
+            if after > before + EPS && e.pos.y >= before - 0.05 && e.pos.y < after {
+                lifts.push((id, after - before));
+            }
+        }
+        for (id, rise) in lifts {
+            let Some(e) = self.entries.get_mut(&id) else { continue };
+            e.pos.y += rise;
+            let body = &mut self.world.bodies[e.body];
+            let mut pos = *body.position();
+            pos.translation.y += rise;
+            body.set_position(pos, true);
+            if let Some(o) = world.scene.get_mut(id) {
+                o.transform.position.y += rise;
+            }
+        }
     }
 
     /// Brings rapier in line with the scene (creates / removes / updates bodies; applies impulses when a step follows).
@@ -552,6 +610,23 @@ impl RapierBackend {
         let filters = self.layer_filters(world)?;
 
         for id in ids {
+            // A sculpted terrain is rebuilt before its collider is replaced: a body the old surface held would
+            // otherwise end up under the new surface, where a heightfield has no contact and lets it fall through the
+            // world. This runs before the scene borrow below so it may move those bodies.
+            if let Some(tid) = world.scene[id].terrain() {
+                let old_version = self.entries.get(&id).and_then(|e| e.key.terrain).map(|(_, version)| version);
+                let new_version = world.terrains.get(tid).map(|t| t.version());
+                if let (Some(old), Some(new)) = (old_version, new_version)
+                    && old != new
+                    && let Some(terrain) = world.terrains.get(tid)
+                {
+                    let size = terrain.size();
+                    let resolution = terrain.resolution();
+                    let heights = terrain.heights().to_vec();
+                    self.lift_bodies_on_raised_terrain(world, tid.0, size.x, size.y, resolution, &heights);
+                    self.terrain_heights.insert(tid.0, heights);
+                }
+            }
             let o = &world.scene[id];
             let local = o.parent().is_none().then_some(o.transform);
             let body = o.body.as_ref().expect("filtered");
@@ -1286,6 +1361,22 @@ fn auto_collider(world: &World, o: &Object, kind: BodyKind, scale: Vec3) -> Coll
     builder.translation(rv(center))
 }
 
+/// Bilinear height of a terrain grid (row-major, z then x) at a world XZ point, clamped to the border.
+fn terrain_height_at(heights: &[f32], size_x: f32, size_z: f32, resolution: usize, x: f32, z: f32) -> f32 {
+    let last = (resolution - 1) as f32;
+    let gx = (((x + size_x * 0.5) / size_x).clamp(0.0, 1.0) * last).min(last);
+    let gz = (((z + size_z * 0.5) / size_z).clamp(0.0, 1.0) * last).min(last);
+    let x0 = (gx.floor() as usize).min(resolution.saturating_sub(2));
+    let z0 = (gz.floor() as usize).min(resolution.saturating_sub(2));
+    let fx = gx - x0 as f32;
+    let fz = gz - z0 as f32;
+    let h00 = heights[z0 * resolution + x0];
+    let h10 = heights[z0 * resolution + x0 + 1];
+    let h01 = heights[(z0 + 1) * resolution + x0];
+    let h11 = heights[(z0 + 1) * resolution + x0 + 1];
+    (h00 * (1.0 - fx) + h10 * fx) * (1.0 - fz) + (h01 * (1.0 - fx) + h11 * fx) * fz
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1341,6 +1432,47 @@ mod tests {
         }
         let raised = world.scene[ball].transform.position.y;
         assert!((raised - 6.5).abs() < 0.4, "the ball rests on the sculpted plateau (y = {raised})");
+    }
+
+    #[test]
+    fn a_sculpt_under_a_resting_body_lifts_it() {
+        let mut world = World::new();
+        let texture = world.assets.add_texture(spark_core::ImageData::solid(spark_core::Color::WHITE));
+        let terrain = world.create_terrain(spark_core::TerrainSpec::flat(spark_core::Vec2::new(32.0, 32.0), 33, 10.0, texture)).unwrap();
+
+        let ball = world.spawn_empty();
+        world.scene[ball].transform.position = Vec3::new(0.0, 2.0, 0.0);
+        world.scene[ball].body = Some(Body { shape: Shape::Sphere { radius: 0.5 }, ..Body::dynamic() });
+        world.physics_mut().set_backend(Box::new(RapierBackend::new()));
+        for _ in 0..180 {
+            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
+        }
+        let rest = world.scene[ball].transform.position.y;
+        assert!((rest - 0.5).abs() < 0.2, "the ball rests on the flat heightfield (y = {rest})");
+
+        // Raise a plateau under the resting ball: it must ride the surface up instead of staying inside the
+        // rebuilt heightfield or falling through it.
+        world.set_terrain_height(terrain, 0.0, 0.0, 8.0, 4.0).unwrap();
+        for _ in 0..180 {
+            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
+        }
+        let raised = world.scene[ball].transform.position.y;
+
+        // Move the resting ball off the plateau, then drop a new one on its flat top: it must land on the
+        // rebuilt collider (4 m + the radius), not the old ground.
+        world.scene[ball].transform.position = Vec3::new(-12.0, 10.0, 0.0);
+        let dropped = world.spawn_empty();
+        world.scene[dropped].transform.position = Vec3::new(0.0, 12.0, 0.0);
+        world.scene[dropped].body = Some(Body { shape: Shape::Sphere { radius: 0.5 }, ..Body::dynamic() });
+        for _ in 0..240 {
+            spark_core::physics::step(&mut world, 1.0 / 60.0).unwrap();
+        }
+        let landed = world.scene[dropped].transform.position.y;
+        assert!(
+            (landed - 4.5).abs() < 0.4,
+            "a ball dropped after the sculpt lands on it (y = {landed}); resting ball y = {raised}, was {rest}"
+        );
+        assert!(raised > rest + 3.0, "the resting ball rides the raised surface (y = {raised}, was {rest})");
     }
 
     #[test]
