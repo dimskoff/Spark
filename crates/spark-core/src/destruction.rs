@@ -306,7 +306,7 @@ pub fn step(world: &mut World, dt: f32) {
         .collect();
     for id in expired {
         world.destruction.debris.remove(&id);
-        world.scene.destroy(id);
+        free_chunk(world, id);
     }
 }
 
@@ -435,30 +435,80 @@ fn cell_chunk(planes: &[Plane], bounds: Aabb, eps: f32) -> Option<Chunk> {
     Some(Chunk { centroid, volume, mesh })
 }
 
-/// The vertices of the convex region where all half-spaces meet.
+/// The vertices of the convex region where all half-spaces meet. The first six planes are the bounding box: the cell
+/// starts as that box (as polygons) and every other plane clips it, so the cost is planes x vertices rather than the
+/// planes^4 of intersecting every triple of planes (a 64-piece fracture used to stall a frame).
 fn cell_vertices(planes: &[Plane], eps: f32) -> Vec<Vec3> {
+    let Some(mut faces) = box_faces(&planes[..planes.len().min(6)]) else { return Vec::new() };
+    for plane in planes.iter().skip(6) {
+        faces = clip_polyhedron(faces, *plane, eps);
+        if faces.is_empty() {
+            return Vec::new();
+        }
+    }
     let mut points: Vec<Vec3> = Vec::new();
-    for (a, pa) in planes.iter().enumerate() {
-        for (b, pb) in planes.iter().enumerate().skip(a + 1) {
-            for pc in planes.iter().skip(b + 1) {
-                let bc = pb.normal.cross(pc.normal);
-                let det = pa.normal.dot(bc);
-                if det.abs() <= eps {
-                    continue;
-                }
-                let ca = pc.normal.cross(pa.normal);
-                let ab = pa.normal.cross(pb.normal);
-                let point = (bc * pa.offset + ca * pb.offset + ab * pc.offset) / det;
-                if planes.iter().any(|p| p.signed_distance(point) > eps * 4.0) {
-                    continue;
-                }
-                if !points.iter().any(|p| p.distance_squared(point) <= (eps * 4.0).powi(2)) {
-                    points.push(point);
-                }
-            }
+    for p in faces.iter().flatten() {
+        if !points.iter().any(|q| q.distance_squared(*p) <= (eps * 4.0).powi(2)) {
+            points.push(*p);
         }
     }
     points
+}
+
+/// The six faces of the box given as its six planes (+X, -X, +Y, -Y, +Z, -Z, as `fracture` builds them).
+fn box_faces(planes: &[Plane]) -> Option<Vec<Vec<Vec3>>> {
+    if planes.len() < 6 {
+        return None;
+    }
+    let max = Vec3::new(planes[0].offset, planes[2].offset, planes[4].offset);
+    let min = Vec3::new(-planes[1].offset, -planes[3].offset, -planes[5].offset);
+    let c = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+    Some(vec![
+        vec![c(max.x, min.y, min.z), c(max.x, max.y, min.z), c(max.x, max.y, max.z), c(max.x, min.y, max.z)],
+        vec![c(min.x, min.y, min.z), c(min.x, min.y, max.z), c(min.x, max.y, max.z), c(min.x, max.y, min.z)],
+        vec![c(min.x, max.y, min.z), c(min.x, max.y, max.z), c(max.x, max.y, max.z), c(max.x, max.y, min.z)],
+        vec![c(min.x, min.y, min.z), c(max.x, min.y, min.z), c(max.x, min.y, max.z), c(min.x, min.y, max.z)],
+        vec![c(min.x, min.y, max.z), c(max.x, min.y, max.z), c(max.x, max.y, max.z), c(min.x, max.y, max.z)],
+        vec![c(min.x, min.y, min.z), c(min.x, max.y, min.z), c(max.x, max.y, min.z), c(max.x, min.y, min.z)],
+    ])
+}
+
+/// Keeps the part of a convex polyhedron (its faces as polygons) on the inside of `plane`, closing the cut with a cap.
+fn clip_polyhedron(faces: Vec<Vec<Vec3>>, plane: Plane, eps: f32) -> Vec<Vec<Vec3>> {
+    let mut out = Vec::with_capacity(faces.len() + 1);
+    let mut cut: Vec<Vec3> = Vec::new();
+    for face in faces {
+        let mut kept = Vec::with_capacity(face.len() + 2);
+        for k in 0..face.len() {
+            let a = face[k];
+            let b = face[(k + 1) % face.len()];
+            let da = plane.signed_distance(a);
+            let db = plane.signed_distance(b);
+            if da <= eps {
+                kept.push(a);
+            }
+            if (da < -eps && db > eps) || (da > eps && db < -eps) {
+                let p = a + (b - a) * (da / (da - db));
+                kept.push(p);
+                cut.push(p);
+            } else if da.abs() <= eps {
+                cut.push(a);
+            }
+        }
+        if kept.len() >= 3 {
+            out.push(kept);
+        }
+    }
+    if cut.len() >= 3 {
+        let center = cut.iter().copied().sum::<Vec3>() / cut.len() as f32;
+        let (u, v) = plane_basis(plane.normal);
+        cut.sort_by(|a, b| angle(*a - center, u, v).total_cmp(&angle(*b - center, u, v)));
+        cut.dedup_by(|a, b| a.distance_squared(*b) <= (eps * 4.0).powi(2));
+        if cut.len() >= 3 {
+            out.push(cut);
+        }
+    }
+    out
 }
 
 /// Orthonormal axes of a plane with `u × v = normal`.
@@ -511,6 +561,16 @@ fn contact_break(world: &mut World, collision: &Collision) {
             _ => world.scene.world_position(me),
         };
         let _ = break_object(world, me, Some(point), impulse);
+    }
+}
+
+/// Destroys a debris chunk and frees its mesh: every chunk owns a mesh made for it, so a level that breaks walls all
+/// game long would otherwise keep every chunk's geometry for good.
+fn free_chunk(world: &mut World, id: ObjectId) {
+    let mesh = world.scene.get(id).and_then(|o| o.mesh);
+    world.scene.destroy(id);
+    if let Some(mesh) = mesh {
+        world.assets.free_mesh(mesh);
     }
 }
 
@@ -585,6 +645,34 @@ mod tests {
             assert!(bounds.min.cmple(chunk.centroid).all() && chunk.centroid.cmple(bounds.max).all(), "{:?}", chunk.centroid);
             assert!(!chunk.mesh.vertices.is_empty() && !chunk.mesh.indices.is_empty());
         }
+    }
+
+    #[test]
+    fn expired_debris_frees_its_meshes() {
+        let (mut world, id) = box_world();
+        make_destructible(&mut world, id, DestructibleOptions { pieces: 6, debris_life: 0.5, ..Default::default() }).unwrap();
+        assert!(break_object(&mut world, id, None, 1000.0).unwrap());
+        let meshes: Vec<_> = world.scene.iter().filter(|(_, o)| o.transient).filter_map(|(_, o)| o.mesh).collect();
+        assert_eq!(meshes.len(), 6);
+        assert!(meshes.iter().all(|m| world.assets.mesh(*m).is_some_and(|d| !d.vertices.is_empty())));
+        step(&mut world, 1.0);
+        assert_eq!(world.destruction.debris_count(), 0);
+        for m in meshes {
+            assert!(world.assets.mesh(m).is_none_or(|d| d.vertices.is_empty()), "the chunk mesh was freed");
+        }
+    }
+
+    #[test]
+    fn a_64_piece_fracture_is_cheap_and_still_fills_the_box() {
+        let bounds = Aabb::new(Vec3::new(-2.0, -1.0, -0.25), Vec3::new(2.0, 1.0, 0.25));
+        let started = std::time::Instant::now();
+        let chunks = fracture(bounds, &DestructibleOptions { pieces: MAX_PIECES, seed: 3, ..Default::default() });
+        let elapsed = started.elapsed();
+        assert_eq!(chunks.len(), MAX_PIECES as usize);
+        let total: f32 = chunks.iter().map(Chunk::volume).sum();
+        assert!((total - 4.0).abs() < 0.1, "the chunks fill the 4 m^3 wall: {total}");
+        // Planes^4 took seconds in a debug build; clipping takes milliseconds. Generous for slow CI machines.
+        assert!(elapsed.as_millis() < 1500, "fracturing 64 pieces took {elapsed:?}");
     }
 
     #[test]
