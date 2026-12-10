@@ -334,12 +334,13 @@ fn resources(world: &World, gpu: (u64, u64)) -> Value {
 }
 
 /// What `spark inspect --json` prints under "scene", plus the member `with_render_stats` adds in `app.rs`: how many
-/// instance records the last frame drew, how many objects occlusion culling removed, how many lights were drawn
-/// nowhere (`lights_dropped`), how many light-cluster pairs a full cluster cut (`cluster_overflow`) and how many
-/// clusters lit something (`clusters`), the 2D canvas counters (`canvas_draw_calls`, `canvas_quads`), and — only when
-/// per-pass timings are on — the passes of that frame with their GPU time. The keys and their shape are the ones the
-/// engine's own dump writes; when that dump grows a member, the drift test in `tests/report.rs` fails until it is
-/// mirrored here, which is the point of comparing against the real command instead of a written list.
+/// instance records the last frame drew, how many frustum culling removed (`culled`), how many objects occlusion
+/// culling removed, how many lights were drawn nowhere (`lights_dropped`), how many light-cluster pairs a full cluster
+/// cut (`cluster_overflow`) and how many clusters lit something (`clusters`), the 2D canvas counters
+/// (`canvas_draw_calls`, `canvas_quads`), and — only when per-pass timings are on — the passes of that frame with their
+/// GPU time. The keys and their shape are the ones the engine's own dump writes; when that dump grows a member, the
+/// drift test in `tests/report.rs` fails until it is mirrored here, which is the point of comparing against the real
+/// command instead of a written list.
 fn scene_value(scene: &str, stats: FrameStats) -> Value {
     let mut render = json!({
         "instances": stats.instances,
@@ -623,6 +624,7 @@ mod tests {
         let stats = FrameStats {
             draw_calls: 3,
             instances: 41,
+            culled: 5,
             occluded: 7,
             lights_dropped: 2,
             cluster_overflow: 4,
@@ -634,7 +636,7 @@ mod tests {
         let scene = scene_value("{\"objects\":[],\"time\":{\"frame\":2}}", stats);
         assert_eq!(
             scene["render"],
-            json!({"instances": 41, "occluded": 7, "lights_dropped": 2, "cluster_overflow": 4, "clusters": 9,
+            json!({"instances": 41, "culled": 5, "occluded": 7, "lights_dropped": 2, "cluster_overflow": 4, "clusters": 9,
                    "canvas_draw_calls": 2, "canvas_quads": 9}),
             "{scene}"
         );
