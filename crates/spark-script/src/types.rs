@@ -201,7 +201,7 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
 
 /// Object members that are not registry fields: the id, the `x`/`y`/`z` shortcuts, the component handles and the hierarchy.
 const OBJ_EXTRA_FIELDS: &[&str] =
-    &["id", "x", "y", "z", "material", "parent", "body", "body2d", "velocity2d", "angular_velocity2d", "light", "script", "tags"];
+    &["id", "x", "y", "z", "material", "parent", "body", "body2d", "velocity2d", "angular_velocity2d", "light", "script", "tags", "bones"];
 
 /// Methods of an object (suggestions for "unknown field"; the real lookup is mlua's).
 const OBJ_METHODS: &[&str] = &[
@@ -256,6 +256,11 @@ const OBJ_METHODS: &[&str] = &[
     "motion_matching",
     "motion_target",
     "particles",
+    "attach_skeleton2d",
+    "play_skeleton2d",
+    "stop_skeleton2d",
+    "detach_skeleton2d",
+    "bone",
     "root_motion",
     "root_motion_delta",
     "set_param",
@@ -298,6 +303,8 @@ impl UserData for Obj {
         f.add_field_method_set("y", |lua, this, Num(v): Num| write(lua, this.0, |o| o.transform.position.y = v));
         f.add_field_method_set("z", |lua, this, Num(v): Num| write(lua, this.0, |o| o.transform.position.z = v));
         f.add_field_method_get("material", |lua, this| read(lua, this.0, |_, o| LuaMaterial(o.material)));
+        // The world-space bones of the attached 2D skeleton (empty when the object has none).
+        f.add_field_method_get("bones", |lua, this| crate::skeleton2d::bones_of(lua, this.0));
         f.add_field_method_get("normal_map", |lua, this| read(lua, this.0, |_, o| o.material.normal_map.map(LuaTexture)));
         f.add_field_method_set("normal_map", |lua, this, v: Value| {
             let id = this.0;
@@ -394,6 +401,7 @@ impl UserData for Obj {
         crate::model::add_object_methods(m);
         crate::particles::add_object_methods(m);
         crate::trail::add_object_methods(m);
+        crate::skeleton2d::add_object_methods(m);
         m.add_method("exists", |lua, this, ()| with(lua, |w| Ok(w.scene.contains(this.0))));
         m.add_method("has_tag", |lua, this, tag: String| read(lua, this.0, |_, o| o.has_tag(&tag)));
         m.add_method("add_tag", |lua, this, tag: String| {

@@ -3,10 +3,10 @@
 //! Coordinates are virtual pixels: origin top-left, Y down, screen 720 units tall by default.
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
-use spark_core::{Align, Color, FontId, Layer, SpriteParams, TextParams, TextureId, Vec2, World};
+use spark_core::{Align, Color, FontId, Layer, Light2d, SpriteParams, TextParams, TextureId, Vec2, World};
 
 use crate::convert::*;
-use crate::types::LuaTexture;
+use crate::types::{LuaColor, LuaTexture};
 
 /// Handle returned by `Font.load`.
 #[derive(Clone, Copy)]
@@ -212,7 +212,56 @@ fn sprite(lua: &Lua, (tex, x, y, opts): (Value, Value, Value, Option<Table>)) ->
     })
 }
 
-/// The global `screen` table: size in virtual pixels, mouse position.
+/// Outline segments of every visible 2D body (box edges or an inscribed polygon for circles and capsules), in canvas
+/// coordinates, so a shadow light can be blocked by physics colliders.
+fn body_occluders(w: &World) -> Vec<[Vec2; 2]> {
+    /// Segments around a circle, enough that a shadow reads as round.
+    const CIRCLE_SEGMENTS: usize = 12;
+    let mut out = Vec::new();
+    for (id, object) in w.scene.iter() {
+        let Some(body) = object.body2d.as_ref() else { continue };
+        if !w.scene.is_visible(id) {
+            continue;
+        }
+        let (position, rotation) = spark_core::physics2d::world_pose(&w.scene, id);
+        let turn = Vec2::from_angle(rotation);
+        let shapes: Vec<(spark_core::Shape2d, Vec2, f32)> = if body.colliders.is_empty() {
+            vec![(body.shape, Vec2::ZERO, 0.0)]
+        } else {
+            body.colliders.iter().map(|c| (c.shape, c.position, c.rotation)).collect()
+        };
+        for (shape, offset, angle) in shapes {
+            let at = |local: Vec2| position + turn.rotate(offset + Vec2::from_angle(angle).rotate(local));
+            match shape {
+                spark_core::Shape2d::Box { size } => {
+                    let half = size * 0.5;
+                    let corners = [at(-half), at(Vec2::new(half.x, -half.y)), at(half), at(Vec2::new(-half.x, half.y))];
+                    for i in 0..4 {
+                        out.push([corners[i], corners[(i + 1) % 4]]);
+                    }
+                }
+                spark_core::Shape2d::Circle { radius } => {
+                    let corners: Vec<Vec2> = (0..CIRCLE_SEGMENTS)
+                        .map(|i| at(Vec2::from_angle(i as f32 / CIRCLE_SEGMENTS as f32 * std::f32::consts::TAU) * radius))
+                        .collect();
+                    for i in 0..CIRCLE_SEGMENTS {
+                        out.push([corners[i], corners[(i + 1) % CIRCLE_SEGMENTS]]);
+                    }
+                }
+                spark_core::Shape2d::Capsule { radius, height } => {
+                    // The outline of the enclosing box: a capsule casts nearly the same shadow as its box.
+                    let half = Vec2::new(radius, height * 0.5);
+                    let corners = [at(-half), at(Vec2::new(half.x, -half.y)), at(half), at(Vec2::new(-half.x, half.y))];
+                    for i in 0..4 {
+                        out.push([corners[i], corners[(i + 1) % 4]]);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn install_screen(lua: &Lua, g: &Table) -> LuaResult<()> {
     let screen = lua.create_table()?;
     screen.set(
@@ -240,14 +289,15 @@ fn install_screen(lua: &Lua, g: &Table) -> LuaResult<()> {
             with(lua, |w| {
                 let c = &w.canvas;
                 Ok(match k.as_str() {
-                    "width" => c.size().x,
-                    "height" => c.size().y,
-                    "scale" => c.scale(),
-                    "pixel_width" => c.output_size().0 as f32,
-                    "pixel_height" => c.output_size().1 as f32,
+                    "width" => Value::Number(c.size().x as f64),
+                    "height" => Value::Number(c.size().y as f64),
+                    "scale" => Value::Number(c.scale() as f64),
+                    "ambient" => Value::UserData(lua.create_userdata(LuaColor(c.ambient()))?),
+                    "pixel_width" => Value::Number(c.output_size().0 as f64),
+                    "pixel_height" => Value::Number(c.output_size().1 as f64),
                     _ => {
                         return Err(rt(format!(
-                            "screen.{k} does not exist (use screen.width, screen.height, screen.scale, screen.pixel_width, screen.pixel_height, screen.mouse(), screen.center())"
+                            "screen.{k} does not exist (use screen.width, screen.height, screen.scale, screen.ambient, screen.pixel_width, screen.pixel_height, screen.mouse(), screen.center())"
                         )));
                     }
                 })
@@ -268,7 +318,14 @@ fn install_screen(lua: &Lua, g: &Table) -> LuaResult<()> {
                 })
             }
             "width" => Err(rt("screen.width can't be set: it follows the window aspect ratio (set screen.height instead)")),
-            _ => Err(rt(format!("screen.{k} can't be set (only screen.height)"))),
+            "ambient" => {
+                let c = to_color(&v, "screen.ambient")?;
+                with(lua, |w| {
+                    w.canvas.set_ambient(c);
+                    Ok(())
+                })
+            }
+            _ => Err(rt(format!("screen.{k} can't be set (only screen.height and screen.ambient)"))),
         })?,
     )?;
     screen.set_metatable(Some(meta))?;
@@ -444,6 +501,48 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     draw.set(
+        "light2d",
+        lua.create_function(|lua, opts: Option<Table>| {
+            let what = "draw.light2d";
+            with(lua, |w| {
+                let mut light = Light2d { layer: w.canvas.layer(), ..Light2d::default() };
+                let mut layer = None;
+                each_opt(
+                    &opts,
+                    &mut |k, v| {
+                        let wk = format!("{what} option '{k}'");
+                        match k {
+                            "x" => light.position.x = to_num(v, &wk)?,
+                            "y" => light.position.y = to_num(v, &wk)?,
+                            "color" => light.color = to_color(v, &wk)?,
+                            "energy" => light.energy = non_negative(to_num(v, &wk)?, &wk)?,
+                            "radius" => light.radius = positive(to_num(v, &wk)?, &wk)?,
+                            "falloff" => light.falloff = positive(to_num(v, &wk)?, &wk)?,
+                            "shadows" => light.shadows = to_bool(v, &wk)?,
+                            "soft" => light.soft = non_negative(to_num(v, &wk)?, &wk)?,
+                            "layer" => layer = Some(to_str(v, &wk)?),
+                            _ => return Ok(false),
+                        }
+                        Ok(true)
+                    },
+                    what,
+                    "x, y, color, energy, radius, falloff, shadows, soft, layer",
+                )?;
+                if let Some(name) = layer {
+                    light.layer =
+                        Layer::parse(&name).ok_or_else(|| rt(format!("{what}: unknown layer '{name}' (use \"ui\" or \"scene\")")))?;
+                }
+                if light.shadows && !w.canvas.has_occluders() {
+                    // Colliders of the 2D physics step block this light: it is added after the bodies were placed.
+                    let segments = body_occluders(w);
+                    w.canvas.add_occluders(&segments);
+                }
+                w.canvas.add_light(light);
+                Ok(())
+            })
+        })?,
+    )?;
+    draw.set(
         "push",
         lua.create_function(|lua, ()| {
             with(lua, |w| {
@@ -548,4 +647,33 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     g.set("Font", font)?;
     install_screen(lua, g)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spark_core::{Body2d, Quat, Shape2d, Vec3};
+
+    #[test]
+    fn body_occluder_boxes_turn_with_the_body() {
+        let mut w = World::new();
+        let id = w.spawn_empty();
+        {
+            let object = &mut w.scene[id];
+            object.transform.position = Vec3::new(100.0, 50.0, 0.0);
+            object.transform.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+            object.body2d = Some(Body2d { shape: Shape2d::Box { size: Vec2::new(40.0, 10.0) }, ..Default::default() });
+        }
+        let segments = body_occluders(&w);
+        assert_eq!(segments.len(), 4, "one outline segment per box edge");
+        let points: Vec<Vec2> = segments.iter().flat_map(|s| *s).collect();
+        let xs: Vec<f32> = points.iter().map(|p| p.x).collect();
+        let ys: Vec<f32> = points.iter().map(|p| p.y).collect();
+        let x0 = xs.iter().copied().fold(f32::INFINITY, f32::min);
+        let x1 = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let y0 = ys.iter().copied().fold(f32::INFINITY, f32::min);
+        let y1 = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!((x1 - x0 - 10.0).abs() < 1e-4, "a 40x10 box turned 90 degrees is 10 px wide: {x0}..{x1}");
+        assert!((y1 - y0 - 40.0).abs() < 1e-4, "and 40 px tall: {y0}..{y1}");
+    }
 }

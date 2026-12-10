@@ -40,6 +40,40 @@ Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
 - `screen.width`, `screen.height` (read/write), `screen.scale` (real px per virtual px),
   `screen.pixel_width`, `screen.pixel_height`, `screen.mouse()` -> x, y in virtual pixels, `screen.center()` -> x, y
 
+### 2D lights, particles and skeletons
+
+```lua
+function render()
+    draw.layer("scene")
+    draw.camera(0, 0, 3)                 -- world pixels in the middle of the screen
+    screen.ambient = "#222233"           -- everything starts dark
+    draw.light2d({ x = 120, y = 80, radius = 260, color = "#ffaa55", shadows = true, soft = 8 })
+    draw.tilemap(map, 0, 0)              -- solid cells block the light
+    draw.bones(hero, { color = "#ffe9a0" })
+end
+```
+
+- `screen.ambient = color` tints every 2D draw: white (default) changes nothing, a dark color plus lights is a night
+  level. The GPU applies it to the whole frame, so its position among the draws does not matter.
+- `draw.light2d({ x, y, color, energy=1, radius=256, falloff=1, shadows=false, soft=0, layer })` lights what is drawn
+  **after** it, on its layer (the current `draw.layer` unless given). Lighting is per pixel on the GPU, so a big shape
+  or sprite gets the full gradient without being split. Up to 64 lights per frame.
+- `shadows = true` blocks the light with the visible `body2d` colliders (box, circle, capsule) and, in `draw.tilemap`,
+  with solid cells (merged into long rectangles, the same way `collide2d` merges them). `soft` is the width of the
+  shadow edge in pixels. Up to 4096 occluder segments per frame.
+- `particles2d.emit({ x, y, rate, life, speed, direction, spread, radius, gravity, drag, size, color, max, duration,
+  seed, layer })` -> emitter. It lives in canvas pixels (Y down), is simulated deterministically from `seed`, and is
+  drawn after `render()` on the `scene` layer when that layer has vertices, else `ui`. `direction` is an angle in radians
+  (0 = right, `math.pi / 2` = down) or a vector; `color = { from, to }`; `size = { birth, death }`.
+- `emitter.count`, `emitter.emitting` (false lets live particles finish), `emitter.x` / `emitter.y` / `emitter.rate`,
+  `emitter:burst(n)`, `emitter:stop()`, `emitter:remove()`, `particles2d.clear()`.
+- `Skeleton2d.load("hero.skeleton.json")` -> skeleton; `hero:attach_skeleton2d(skeleton)` and
+  `hero:play_skeleton2d("walk")` animate it. `hero.bones.arm` (or `hero:bone("arm")`) is `{ x, y, rotation, length,
+  tip_x, tip_y }` in canvas pixels, recomputed every frame from the object's x, y and Z rotation; place sprites on bones
+  with it. The JSON holds `bones` (`name`, `parent`, `x`, `y`, `rotation`, `length`) and `animations` (`duration`,
+  `looped`, `tracks` of `{ bone, keys = { { time, x?, y?, rotation? } } }`); a parent comes before its children.
+  `draw.bones(obj, { color, width })` draws the attached skeleton as lines.
+
 ```lua
 function render()
     draw.text("Score: " .. score, 20, 20, { size = 32, shadow = true })
@@ -113,6 +147,8 @@ draw.circle(x: number, y: number, r: number, color: ColorLike?, opts: { line: nu
 draw.line(x1: number, y1: number, x2: number, y2: number, color: ColorLike?, width: number?)
 draw.polygon(points: { number }, color: ColorLike?, opts: { line: number? }?)
 draw.sprite(texture: Texture | string, x: number, y: number, opts: { w: number?, h: number?, scale: number?, rotation: number?, color: ColorLike?, align: Align?, flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?, frames: { number }?, fps: number?, filter: ("nearest" | "linear")?, }?)
+draw.light2d(opts: { x: number?, y: number?, color: ColorLike?, energy: number?, radius: number?, falloff: number?, shadows: boolean?, soft: number?, layer: ("ui" | "scene")?, }?)
+draw.bones(object: Object, opts: { color: ColorLike?, width: number? }?)
 draw.sprites(entries: { { texture: Texture | string, x: number, y: number, depth: number?, opts: { [string]: any }? } })
 draw.text(text: string | number, x: number, y: number, opts: TextOptions?) -> (number, number)
 draw.measure(text: string | number, opts: { size: number?, font: Font?, width: number? }?) -> (number, number)
@@ -130,6 +166,8 @@ draw.pixel_camera(x: number, y: number, zoom: number?)
 draw.spark_badge(opts: { align: Align?, margin: number?, width: number?, alpha: number?, x: number?, y: number? }?) -> (boolean, boolean)
 ```
 
+- `light2d`: Light what is drawn after it on its layer: a point of light with a radius, applied per pixel on the GPU. `shadows` makes 2D bodies and solid tile cells (merged into long walls) between it and a shape cast a shadow; `soft` is the width of the shadow edge in pixels. `layer` defaults to the current draw layer.
+- `bones`: Draws the bones of an object's attached 2D skeleton as lines and joints.
 - `camera`: what is drawn next is seen from (x, y) in the middle of the screen (undo with draw.push / draw.pop)
 - `pixel_camera`: Snap the camera to the active layer's pixel grid and use nearest-neighbour filtering.
 
@@ -148,10 +186,35 @@ Tilemap.load(path: string) -> Tilemap
 screen.width: number
 screen.height: number
 screen.scale: number
+screen.ambient: ColorLike
 screen.pixel_width: number
 screen.pixel_height: number
 screen.mouse() -> (number, number)
 screen.center() -> (number, number)
+```
+
+- `ambient`: Ambient light every 2D draw of the frame starts from; white (the default) leaves colors unchanged. Dark + lights = night. The GPU applies it to the whole frame, so its position among the draws does not matter.
+
+### `particles2d` (table)
+
+A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels, times seconds. `particles2d.emit`
+makes one; it is simulated every frame and drawn after `render()`.
+
+```luau
+particles2d.emit(spec: { x: number?, y: number?, rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: (number | vector)?, spread: number?, radius: number?, gravity: (number | vector)?, drag: number?, size: (number | { number })?, color: any?, max: number?, duration: number?, seed: number?, layer: ("ui" | "scene")?, }) -> Emitter2d
+particles2d.clear()
+```
+
+- `emit`: x, y = position. `direction` is an angle in radians (0 = right, pi/2 = down) or a vector; particles are born in a cone of half-angle `spread` around it and within `radius` pixels. `color` is `{ from, to }` (two colors). `layer` defaults to "scene" when that layer already has vertices, else "ui".
+- `clear`: Removes every emitter.
+
+### `Skeleton2d` (table)
+
+A 2D skeleton loaded from JSON: bones (name, parent?, x, y, rotation, length) and animations
+(duration, looped?, tracks = { { bone, keys = { { time, x?, y?, rotation? } } } }). Parents must come first.
+
+```luau
+Skeleton2d.load(path: string) -> Skeleton2d
 ```
 
 ### `Tilemap` (class)
@@ -174,6 +237,34 @@ tilemap:move(x: number, y: number, w: number, h: number, dx: number, dy: number)
 
 - `collide2d`: Replace the object's static XY body with merged solid cells. Returns the number of rectangles.
 - `autotile`: Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
+
+### `Emitter2d` (class)
+
+A running 2D emitter.
+
+```luau
+emitter2d.count: number
+emitter2d.emitting: boolean
+emitter2d.x: number
+emitter2d.y: number
+emitter2d.rate: number
+emitter2d:burst(count: number)
+emitter2d:stop()
+emitter2d:remove() -> boolean
+```
+
+- `count`: Particles alive right now.
+- `emitting`: Paused or running; `false` lets the live particles finish.
+- `x`: Emitter position in canvas coordinates.
+- `rate`: Particles per second.
+- `stop`: Stops making new particles; the live ones finish, then the emitter is removed.
+- `remove`: Removes the emitter and its particles now; false when it is already gone.
+
+### `Skeleton2d` (class)
+
+```luau
+skeleton2d:tostring() -> string
+```
 
 ### `TextOptions` (type)
 

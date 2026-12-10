@@ -778,9 +778,9 @@ declare extern type Ragdoll with
     bodies: { Object }
     joints: { Joint }
     settled: boolean
-    -- 0 = limp, 1 = full torque; powers the bones toward the animation pose (stiffens a fall; it does not stand the doll up: use recover).
+    -- 0 = limp, 1 = full torque; drives bones toward the animation pose (stiffens a fall; it cannot stand the doll up).
     function drive(self, strength: number): ()
-    -- Removes the bodies and blends back to the animation pose over `seconds`; the clips resume afterwards.
+    -- Removes the bodies and blends to the pose over `seconds`; clips resume afterwards.
     function recover(self, seconds: number): ()
 end
 
@@ -1012,6 +1012,49 @@ declare extern type Particles with
     function remove(self): boolean
 end
 
+-- A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels, times seconds. `particles2d.emit`
+-- makes one; it is simulated every frame and drawn after `render()`.
+declare particles2d: {
+    -- x, y = position. `direction` is an angle in radians (0 = right, pi/2 = down) or a vector; particles are born
+    -- in a cone of half-angle `spread` around it and within `radius` pixels. `color` is `{ from, to }` (two colors).
+    -- `layer` defaults to "scene" when that layer already has vertices, else "ui".
+    emit: (spec: {
+        x: number?, y: number?, rate: number?, life: (number | { number })?, speed: (number | { number })?,
+        direction: (number | vector)?, spread: number?, radius: number?, gravity: (number | vector)?, drag: number?,
+        size: (number | { number })?, color: any?, max: number?, duration: number?, seed: number?,
+        layer: ("ui" | "scene")?,
+    }) -> Emitter2d,
+    -- Removes every emitter.
+    clear: () -> (),
+}
+
+-- A running 2D emitter.
+declare extern type Emitter2d with
+    -- Particles alive right now.
+    count: number
+    -- Paused or running; `false` lets the live particles finish.
+    emitting: boolean
+    -- Emitter position in canvas coordinates.
+    x: number
+    y: number
+    -- Particles per second.
+    rate: number
+    function burst(self, count: number): ()
+    -- Stops making new particles; the live ones finish, then the emitter is removed.
+    function stop(self): ()
+    -- Removes the emitter and its particles now; false when it is already gone.
+    function remove(self): boolean
+end
+
+-- A 2D skeleton loaded from JSON: bones (name, parent?, x, y, rotation, length) and animations
+-- (duration, looped?, tracks = { { bone, keys = { { time, x?, y?, rotation? } } } }). Parents must come first.
+declare Skeleton2d: {
+    load: (path: string) -> Skeleton2d,
+}
+declare extern type Skeleton2d with
+    function tostring(self): string
+end
+
 declare extern type Object with
     id: number
     -- shortcuts for position.x / .y / .z
@@ -1171,6 +1214,18 @@ declare extern type Object with
     -- With a spec: gives the object a trail, or replaces the one it has; the trail is a component and its look is
     -- saved with the scene. Without a spec: the trail the object already has (an error when it has none).
     function trail(self, spec: TrailSpec?): Trail
+    -- World-space bones of the attached 2D skeleton, by bone name (`{}` when none is attached).
+    bones: { [string]: { x: number, y: number, rotation: number, length: number, tip_x: number, tip_y: number } }
+    -- Attaches a 2D skeleton (Skeleton2d.load) to this object; it follows the object's x, y and Z rotation.
+    function attach_skeleton2d(self, skeleton: Skeleton2d): ()
+    -- Plays an animation by name from the start; nil returns to the rest pose.
+    function play_skeleton2d(self, name: string?): ()
+    -- Stops the animation and holds the rest pose; the skeleton stays attached.
+    function stop_skeleton2d(self): ()
+    -- Removes the skeleton from the object; true when it had one.
+    function detach_skeleton2d(self): boolean
+    -- One bone by name (same fields as `obj.bones[name]`), or nil.
+    function bone(self, name: string): { x: number, y: number, rotation: number, length: number, tip_x: number, tip_y: number }?
     function animate(self, spec: AnimSpec): ()
     function set_param(self, name: string, value: number | boolean): ()
     function trigger(self, name: string): ()
@@ -2073,6 +2128,15 @@ declare draw: {
         flip_x: boolean?, flip_y: boolean?, region: { number }?, grid: { number }?, frame: number?, frames: { number }?, fps: number?,
         filter: ("nearest" | "linear")?,
     }?) -> (),
+    -- Light what is drawn after it on its layer: a point of light with a radius, applied per pixel on the GPU.
+    -- `shadows` makes 2D bodies and solid tile cells (merged into long walls) between it and a shape cast a shadow;
+    -- `soft` is the width of the shadow edge in pixels. `layer` defaults to the current draw layer.
+    light2d: (opts: {
+        x: number?, y: number?, color: ColorLike?, energy: number?, radius: number?, falloff: number?,
+        shadows: boolean?, soft: number?, layer: ("ui" | "scene")?,
+    }?) -> (),
+    -- Draws the bones of an object's attached 2D skeleton as lines and joints.
+    bones: (object: Object, opts: { color: ColorLike?, width: number? }?) -> (),
     sprites: (entries: { { texture: Texture | string, x: number, y: number, depth: number?, opts: { [string]: any }? } }) -> (),
     text: (text: string | number, x: number, y: number, opts: TextOptions?) -> (number, number),
     measure: (text: string | number, opts: { size: number?, font: Font?, width: number? }?) -> (number, number),
@@ -2263,6 +2327,9 @@ declare screen: {
     width: number,
     height: number,
     scale: number,
+    -- Ambient light every 2D draw of the frame starts from; white (the default) leaves colors unchanged. Dark +
+    -- lights = night. The GPU applies it to the whole frame, so its position among the draws does not matter.
+    ambient: ColorLike,
     pixel_width: number,
     pixel_height: number,
     mouse: () -> (number, number),

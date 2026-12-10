@@ -19,6 +19,11 @@ use crate::text::{FontId, Fonts, MAX_GLYPH_PX, wrap_lines};
 /// Default virtual screen height.
 pub const DEFAULT_VIRTUAL_HEIGHT: f32 = 720.0;
 
+/// Most 2D lights one frame can hold (a light is data, not a draw call).
+pub const MAX_LIGHTS_2D: usize = 64;
+/// Most occluder line segments one frame can hold; extras are ignored.
+pub const MAX_OCCLUDERS_2D: usize = 4096;
+
 /// One 2D vertex. `pos` in virtual pixels, `color` in linear RGBA.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -84,6 +89,53 @@ impl LayerData {
     pub fn is_empty(&self) -> bool {
         self.vertices.is_empty()
     }
+}
+
+/// One 2D light of the current frame. It lights the shapes, sprites and tiles drawn after it on its layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light2d {
+    /// Center in the space of the draw calls that follow (virtual pixels / world units), like a `draw.*` position.
+    pub position: Vec2,
+    /// Light color.
+    pub color: Color,
+    /// Overall strength; 1 lights a white surface fully at the center.
+    pub energy: f32,
+    /// Reach in virtual pixels: nothing beyond it is lit.
+    pub radius: f32,
+    /// How fast the light fades from the center to `radius`: 1 = linear, 2 = quadratic.
+    pub falloff: f32,
+    /// Occluders (tile map solid cells, 2D bodies) cast shadows from this light.
+    pub shadows: bool,
+    /// Width of the shadow edge in virtual pixels (0 = hard).
+    pub soft: f32,
+    /// The 2D layer the light belongs to.
+    pub layer: Layer,
+    /// First vertex of its layer that the light reaches (set when it is added): the GPU lights only draws after it.
+    pub at: u32,
+}
+
+impl Default for Light2d {
+    fn default() -> Self {
+        Self {
+            position: Vec2::ZERO,
+            color: Color::WHITE,
+            energy: 1.0,
+            radius: 256.0,
+            falloff: 1.0,
+            shadows: false,
+            soft: 0.0,
+            layer: Layer::Ui,
+            at: 0,
+        }
+    }
+}
+
+/// A vertex before clipping: the color is linear and unlit.
+#[derive(Clone, Copy, Debug)]
+struct RawVertex2D {
+    pos: Vec2,
+    uv: Vec2,
+    base: [f32; 4],
 }
 
 /// Which point of a shape / sprite / text block sits at the given position.
@@ -189,6 +241,12 @@ pub struct Canvas {
     transform: Affine2,
     stack: Vec<Affine2>,
     layers: [LayerData; 2],
+    /// 2D lights added this frame, in draw order (see [`Canvas::add_light`]).
+    lights: Vec<Light2d>,
+    /// Occluder line segments of this frame in screen space (see [`Canvas::add_occluders`]).
+    occluders: Vec<[Vec2; 2]>,
+    /// Color every 2D shape starts from (`screen.ambient`); white leaves colors unchanged.
+    ambient: Color,
     /// Nothing is drawn outside (virtual pixels, before the transform of later draws): left, top, right, bottom.
     clip: Option<[f32; 4]>,
     /// Strings drawn with [`Canvas::text`] in the frame being drawn (`texts`) / in the last completed frame (`last_texts`).
@@ -208,6 +266,9 @@ impl Default for Canvas {
             transform: Affine2::IDENTITY,
             stack: Vec::new(),
             layers: Default::default(),
+            lights: Vec::new(),
+            occluders: Vec::new(),
+            ambient: Color::WHITE,
             clip: None,
             texts: Vec::new(),
             last_texts: Vec::new(),
@@ -240,6 +301,9 @@ impl Canvas {
         self.stack.clear();
         self.clip = None;
         self.layer = Layer::Ui;
+        self.lights.clear();
+        self.occluders.clear();
+        self.ambient = Color::WHITE;
         self.fonts.begin_frame();
         self.last_texts = std::mem::take(&mut self.texts);
     }
@@ -357,48 +421,138 @@ impl Canvas {
         self.clip
     }
 
+    // ---- 2D lighting ----------------------------------------------------------------------
+
+    /// Color every 2D shape starts from (`screen.ambient`); white leaves colors unchanged.
+    pub fn ambient(&self) -> Color {
+        self.ambient
+    }
+
+    /// Sets the ambient color of the 2D canvas. The GPU applies it to every 2D draw of the frame, so the order of
+    /// `screen.ambient` and the draw calls no longer matters.
+    pub fn set_ambient(&mut self, color: Color) {
+        self.ambient = color;
+    }
+
+    /// Adds a light of the current frame: it lights what is drawn after it on its layer. Position and reach are in the
+    /// space of the draw calls that follow it, like a `draw.*` position.
+    pub fn add_light(&mut self, mut light: Light2d) {
+        if !light.position.is_finite() || !light.radius.is_finite() {
+            return;
+        }
+        // The vertices are stored in screen space: the light follows the transform that is active when it is added.
+        let zoom = self.transform.matrix2.determinant().abs().sqrt();
+        light.position = self.transform.transform_point2(light.position);
+        light.radius = (light.radius * zoom).max(0.0);
+        light.soft = (light.soft * zoom).max(0.0);
+        light.at = self.layers[light.layer as usize].vertices.len() as u32;
+        if self.lights.len() < MAX_LIGHTS_2D {
+            self.lights.push(light);
+        }
+    }
+
+    /// True when a light of this frame casts shadows from the registered occluders.
+    pub fn has_shadow_lights(&self) -> bool {
+        self.lights.iter().any(|l| l.shadows)
+    }
+
+    /// True when this frame already has occluders, so a second shadow light does not add the same bodies twice.
+    pub fn has_occluders(&self) -> bool {
+        !self.occluders.is_empty()
+    }
+
+    /// Adds line segments that block shadow lights, in the space of the draws that follow (tile edges, body outlines).
+    /// Extra segments beyond [`MAX_OCCLUDERS_2D`] are ignored, and a shadow light's reach is still capped by its radius.
+    pub fn add_occluders(&mut self, segments: &[[Vec2; 2]]) {
+        for &[a, b] in segments {
+            if self.occluders.len() >= MAX_OCCLUDERS_2D {
+                break;
+            }
+            if !a.is_finite() || !b.is_finite() {
+                continue;
+            }
+            self.occluders.push([self.transform.transform_point2(a), self.transform.transform_point2(b)]);
+        }
+    }
+
+    pub fn add_occluder(&mut self, a: Vec2, b: Vec2) {
+        self.add_occluders(&[[a, b]]);
+    }
+
+    /// Adds the four edges of an axis-aligned rectangle as occluders.
+    pub fn add_occluder_rect(&mut self, min: Vec2, max: Vec2) {
+        let (br, tl) = (Vec2::new(max.x, min.y), Vec2::new(min.x, max.y));
+        self.add_occluders(&[[min, br], [br, max], [max, tl], [tl, min]]);
+    }
+
+    /// The lights of this frame, in draw order (the GPU applies them per pixel).
+    pub fn lights(&self) -> &[Light2d] {
+        &self.lights
+    }
+
+    /// The occluder segments of this frame, in screen space (the GPU builds the shadow maps from them).
+    pub fn occluders(&self) -> &[[Vec2; 2]] {
+        &self.occluders
+    }
+
     // ---- primitives -----------------------------------------------------------------------
 
-    fn emit(&mut self, texture: CanvasTexture, nearest: bool, verts: &[Vertex2D]) {
-        if verts.is_empty() {
+    /// A vertex whose color is already linear: a quad converts its one color once instead of once per corner, and
+    /// `Color::to_linear` does three `powf` calls (a tilemap emits tens of thousands of vertices a frame).
+    fn raw_vertex_linear(&self, p: Vec2, uv: Vec2, base: [f32; 4]) -> RawVertex2D {
+        RawVertex2D { pos: self.transform.transform_point2(p), uv, base }
+    }
+
+    fn emit(&mut self, texture: CanvasTexture, nearest: bool, raw: &[RawVertex2D]) {
+        if raw.is_empty() {
             return;
         }
         let clipped;
-        let verts = match self.clip {
-            Some(clip) if verts.iter().any(|v| !inside(v.pos, clip)) => {
-                clipped = clip_triangles(verts, clip);
+        let raw = match self.clip {
+            Some(clip) if raw.iter().any(|v| !inside(v.pos.to_array(), clip)) => {
+                clipped = clip_raw(raw, clip);
                 if clipped.is_empty() {
                     return;
                 }
                 clipped.as_slice()
             }
-            _ => verts,
+            _ => raw,
         };
-        let layer = &mut self.layers[self.layer as usize];
-        let start = layer.vertices.len() as u32;
-        layer.vertices.extend_from_slice(verts);
-        match layer.batches.last_mut() {
-            Some(b) if b.texture == texture && b.nearest == nearest => b.count += verts.len() as u32,
-            _ => layer.batches.push(Batch { texture, nearest, start, count: verts.len() as u32 }),
+        let data = &mut self.layers[self.layer as usize];
+        let start = data.vertices.len() as u32;
+        // Straight into the layer's buffer: a tilemap emits thousands of quads a frame, and a scratch `Vec` per quad
+        // costs more than the vertex math itself.
+        data.vertices.extend(raw.iter().map(|v| Vertex2D { pos: v.pos.to_array(), uv: v.uv.to_array(), color: v.base }));
+        let count = data.vertices.len() as u32 - start;
+        match data.batches.last_mut() {
+            Some(b) if b.texture == texture && b.nearest == nearest => b.count += count,
+            _ => data.batches.push(Batch { texture, nearest, start, count }),
         }
     }
 
-    fn vertex(&self, p: Vec2, uv: Vec2, color: [f32; 4]) -> Vertex2D {
-        Vertex2D { pos: self.transform.transform_point2(p).to_array(), uv: uv.to_array(), color }
+    /// A textured quad; corners in order top-left, top-right, bottom-right, bottom-left. Lighting is per pixel on the
+    /// GPU, so the quad stays two triangles whatever the layer.
+    pub fn quad(&mut self, p: [Vec2; 4], uv: [Vec2; 4], color: Color, texture: CanvasTexture, nearest: bool) {
+        self.flat_quad(p, uv, color, texture, nearest);
     }
 
-    /// A textured quad; corners in order top-left, top-right, bottom-right, bottom-left.
-    pub fn quad(&mut self, p: [Vec2; 4], uv: [Vec2; 4], color: Color, texture: CanvasTexture, nearest: bool) {
-        let c = color.to_linear();
-        let v: [Vertex2D; 4] = std::array::from_fn(|i| self.vertex(p[i], uv[i], c));
-        self.emit(texture, nearest, &[v[0], v[1], v[2], v[0], v[2], v[3]]);
+    /// A quad as two triangles, whatever the layer.
+    fn flat_quad(&mut self, p: [Vec2; 4], uv: [Vec2; 4], color: Color, texture: CanvasTexture, nearest: bool) {
+        self.quad_linear(p, uv, color.to_linear(), texture, nearest);
+    }
+
+    /// A textured quad whose color is already linear: a tilemap shares one tint across thousands of tiles, so it
+    /// converts that tint once instead of once per tile.
+    pub fn quad_linear(&mut self, p: [Vec2; 4], uv: [Vec2; 4], base: [f32; 4], texture: CanvasTexture, nearest: bool) {
+        let raw = [0, 1, 2, 0, 2, 3].map(|i| self.raw_vertex_linear(p[i], uv[i], base));
+        self.emit(texture, nearest, &raw);
     }
 
     /// Untextured triangles (every 3 points = one triangle).
     pub fn triangles(&mut self, points: &[Vec2], color: Color) {
-        let c = color.to_linear();
-        let verts: Vec<Vertex2D> = points[..points.len() / 3 * 3].iter().map(|p| self.vertex(*p, Vec2::ZERO, c)).collect();
-        self.emit(CanvasTexture::White, false, &verts);
+        let base = color.to_linear();
+        let raw: Vec<RawVertex2D> = points[..points.len() / 3 * 3].iter().map(|p| self.raw_vertex_linear(*p, Vec2::ZERO, base)).collect();
+        self.emit(CanvasTexture::White, false, &raw);
     }
 
     fn aligned(pos: Vec2, size: Vec2, align: Align) -> Vec2 {
@@ -609,7 +763,7 @@ impl Canvas {
         }
         for (tl, sz, a, b) in quads {
             let br = tl + sz;
-            self.quad(
+            self.flat_quad(
                 [tl, Vec2::new(br.x, tl.y), br, Vec2::new(tl.x, br.y)],
                 [a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)],
                 p.color,
@@ -625,13 +779,13 @@ fn inside(p: [f32; 2], [l, t, r, b]: [f32; 4]) -> bool {
     p[0] >= l && p[0] <= r && p[1] >= t && p[1] <= b
 }
 
-/// Sutherland-Hodgman against the four edges of `clip`, per triangle.
-fn clip_triangles(verts: &[Vertex2D], clip: [f32; 4]) -> Vec<Vertex2D> {
+/// Sutherland-Hodgman against the four edges of `clip`, per triangle, keeping the unlit color of every new vertex.
+fn clip_raw(verts: &[RawVertex2D], clip: [f32; 4]) -> Vec<RawVertex2D> {
     let mut out = Vec::with_capacity(verts.len());
     for tri in verts.as_chunks::<3>().0 {
         let mut poly = tri.to_vec();
         for (axis, limit, sign) in [(0, clip[0], 1.0), (1, clip[1], 1.0), (0, clip[2], -1.0), (1, clip[3], -1.0)] {
-            let depth = |v: &Vertex2D| (v.pos[axis] - limit) * sign;
+            let depth = |v: &RawVertex2D| (v.pos[axis] - limit) * sign;
             let mut next = Vec::with_capacity(poly.len() + 1);
             for (i, a) in poly.iter().enumerate() {
                 let b = &poly[(i + 1) % poly.len()];
@@ -642,10 +796,10 @@ fn clip_triangles(verts: &[Vertex2D], clip: [f32; 4]) -> Vec<Vertex2D> {
                 if (da >= 0.0) != (db >= 0.0) {
                     let k = da / (da - db);
                     let mix = |x: f32, y: f32| x + (y - x) * k;
-                    next.push(Vertex2D {
-                        pos: std::array::from_fn(|i| mix(a.pos[i], b.pos[i])),
-                        uv: std::array::from_fn(|i| mix(a.uv[i], b.uv[i])),
-                        color: std::array::from_fn(|i| mix(a.color[i], b.color[i])),
+                    next.push(RawVertex2D {
+                        pos: a.pos.lerp(b.pos, k),
+                        uv: a.uv.lerp(b.uv, k),
+                        base: std::array::from_fn(|i| mix(a.base[i], b.base[i])),
                     });
                 }
             }
@@ -708,6 +862,70 @@ mod tests {
         assert_eq!(c.size(), Vec2::new(1280.0, 720.0));
         assert_eq!(c.scale(), 1.5);
         assert_eq!(c.to_virtual(Vec2::new(960.0, 540.0)), Vec2::new(640.0, 360.0));
+    }
+
+    #[test]
+    fn a_light_records_where_it_starts_and_does_not_split_geometry() {
+        let mut c = canvas();
+        c.set_ambient(Color::rgba(0.2, 0.2, 0.2, 1.0));
+        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::WHITE, Align::TOP_LEFT);
+        let before = c.layer_data(Layer::Ui).vertices.len();
+        assert_eq!(before, 6, "no subdivision: one quad");
+        c.add_light(Light2d { position: Vec2::new(40.0, 5.0), radius: 200.0, ..Light2d::default() });
+        c.rect(Vec2::new(60.0, 0.0), Vec2::splat(10.0), Color::WHITE, Align::TOP_LEFT);
+        let l = c.layer_data(Layer::Ui);
+        assert_eq!(l.vertices.len(), before + 6, "the GPU lights per pixel, so no cells");
+        assert!(l.vertices.iter().all(|v| v.color == Color::WHITE.to_linear()), "vertices stay unlit for the GPU");
+        let light = c.lights().first().expect("the light is recorded");
+        assert_eq!(light.at, before as u32, "the light reaches draws after it");
+        assert_eq!(light.position, Vec2::new(40.0, 5.0));
+    }
+
+    #[test]
+    fn a_light_follows_the_drawing_transform_and_so_do_its_draws() {
+        let mut c = canvas();
+        c.set_ambient(Color::rgba(0.2, 0.2, 0.2, 1.0));
+        c.add_light(Light2d { position: Vec2::new(30.0, 5.0), radius: 400.0, ..Light2d::default() });
+        c.set_transform(Affine2::from_translation(Vec2::new(100.0, 20.0)));
+        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::WHITE, Align::TOP_LEFT);
+        let l = c.layer_data(Layer::Ui);
+        assert_eq!(l.vertices.len(), 6, "the quad is not split");
+        assert!(
+            l.vertices.iter().all(|v| v.pos[0] >= 100.0 && v.pos[1] >= 20.0),
+            "the quad is placed by the transform: {:?}",
+            l.vertices[0].pos
+        );
+    }
+
+    #[test]
+    fn occluders_are_kept_for_the_gpu() {
+        let mut c = canvas();
+        c.add_light(Light2d { position: Vec2::new(0.0, 100.0), radius: 500.0, shadows: true, ..Light2d::default() });
+        c.add_occluder(Vec2::new(50.0, 0.0), Vec2::new(50.0, 200.0));
+        assert_eq!(c.occluders(), &[[Vec2::new(50.0, 0.0), Vec2::new(50.0, 200.0)]]);
+        assert!(c.has_shadow_lights());
+        assert!(c.has_occluders());
+        assert_eq!(c.layer_data(Layer::Ui).vertices.len(), 0, "adding an occluder draws nothing");
+    }
+
+    #[test]
+    fn ambient_is_applied_by_the_gpu_whatever_the_order() {
+        let mut c = canvas();
+        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::WHITE, Align::TOP_LEFT);
+        let white = c.layer_data(Layer::Ui).vertices[0].color;
+        c.set_ambient(Color::rgba(0.25, 0.25, 0.25, 1.0));
+        assert_eq!(c.ambient(), Color::rgba(0.25, 0.25, 0.25, 1.0));
+        assert_eq!(c.layer_data(Layer::Ui).vertices[0].color, white, "the ambient is not baked into vertices");
+    }
+
+    #[test]
+    fn a_new_frame_does_not_reuse_the_previous_colors() {
+        let mut c = canvas();
+        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::RED, Align::TOP_LEFT);
+        c.begin_frame((1920, 1080));
+        c.rect(Vec2::ZERO, Vec2::splat(10.0), Color::GREEN, Align::TOP_LEFT);
+        let v = c.layer_data(Layer::Ui).vertices[0].color;
+        assert_eq!(v, Color::GREEN.to_linear(), "the frame keeps its own base color: {v:?}");
     }
 
     #[test]

@@ -1,8 +1,6 @@
 # Spark Luau API reference
 
-Generated from `docs/spark.d.luau` for Spark 1.0.0. An index by page: the topic pages carry the signatures,
-field defaults and member docs. Do not edit by hand: edit the definition file and run `SPARK_BLESS=1 cargo test -p
-spark-api`. `spark api show <name>` prints one item.
+Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS=1 cargo test -p spark-api`.
 
 ## Getting started
 
@@ -305,7 +303,11 @@ spark-api`. `spark api show <name>` prints one item.
 - `draw` (table)
 - `Tilemap` (table)
 - `screen` (table)
+- `particles2d` (table) - A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels, times seconds. `particles2d.emit`
+- `Skeleton2d` (table) - A 2D skeleton loaded from JSON: bones (name, parent?, x, y, rotation, length) and animations
 - `Tilemap` (class)
+- `Emitter2d` (class) - A running 2D emitter.
+- `Skeleton2d` (class)
 - `TextOptions` (type)
 
 ## UI widgets

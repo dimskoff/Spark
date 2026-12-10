@@ -122,10 +122,15 @@ pub struct Renderer {
     pub(crate) skinning: Option<crate::skinning::Skinning>,
 
     pub(crate) canvas_buffer: wgpu::Buffer,
+    /// Occluder segments as `vec4` (ax, ay, bx, by), read by the canvas shadow compute shader.
+    pub(crate) canvas_occluders: wgpu::Buffer,
     pub(crate) canvas_bind_group: wgpu::BindGroup,
     pub(crate) canvas_pipeline_layout: wgpu::PipelineLayout,
     pub(crate) canvas_shader: wgpu::ShaderModule,
     pub(crate) canvas_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    /// 512 x 64 `R32Float`: a polar shadow map per 2D light row (see `canvas.wgsl`).
+    pub(crate) canvas_shadow_pipeline: wgpu::ComputePipeline,
+    pub(crate) canvas_shadow_bind_group: wgpu::BindGroup,
     pub(crate) canvas_vertices: wgpu::Buffer,
     /// First vertex of the "ui" layer in `canvas_vertices` (the "scene" layer comes first).
     pub(crate) canvas_ui_base: u32,

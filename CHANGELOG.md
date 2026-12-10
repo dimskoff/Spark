@@ -33,6 +33,17 @@ read the entries below for your old version and the new one, fix the code, then 
 - Painted areas: `nav.mark(name, min, max)` and `nav.area(name, cost)` set distance multipliers that change grid and
   mesh routes; `examples/crowd-demo` shows 30 agents with avoidance, a carving crate and a link.
 
+### 2D
+
+- `draw.light2d` and `screen.ambient`: 2D lights with falloff, an ambient color, hard or soft shadows cast by visible
+  `body2d` colliders and by solid tile cells in `draw.tilemap`, up to 64 lights and 4096 occluder segments per frame.
+  Lighting is per pixel on the GPU (a big shape is no longer split into cells), and each shadow light gets a polar
+  shadow map built on the GPU from the merged tile rectangles used by `collide2d`.
+- `particles2d.emit`: deterministic 2D particle emitters in canvas pixels (rate, life, cone, gravity, drag, size, fade,
+  burst, stop), drawn after `render()` on the scene layer or `ui`.
+- `Skeleton2d.load`, `obj:attach_skeleton2d`, `obj:play_skeleton2d` and `obj.bones`: keyframed 2D skeletons whose bone
+  poses follow the object each frame, plus `draw.bones` to draw them.
+
 ### Tooling
 
 - `spark lint path/to/game [--json]`: a warning-only static scan for traps that compile and start but do nothing - an

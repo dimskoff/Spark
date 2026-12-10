@@ -557,12 +557,90 @@ impl Renderer {
             built_in_post_data.push(data);
         }
 
-        let canvas_layout = bind_group_layout(&device, "spark canvas", &[uniform_entry(0, false, 16, wgpu::ShaderStages::VERTEX)]);
-        let canvas_buffer = uniform_buffer(&device, "spark canvas", 16);
+        // The canvas uniform holds the transform, the ambient color, the counts and every 2D light of the frame.
+        let canvas_layout = bind_group_layout(
+            &device,
+            "spark canvas",
+            &[
+                uniform_entry(0, false, CANVAS_UNIFORM_SIZE, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        );
+        let canvas_buffer = uniform_buffer(&device, "spark canvas", CANVAS_UNIFORM_SIZE);
+        let canvas_occluders = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("spark canvas occluders"),
+            size: CANVAS_OCCLUDER_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let canvas_shadow = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("spark canvas shadows"),
+            size: wgpu::Extent3d { width: CANVAS_SHADOW_ANGULAR, height: CANVAS_SHADOW_LIGHTS, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        });
+        let canvas_shadow_view = canvas_shadow.create_view(&Default::default());
         let canvas_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("spark canvas"),
             layout: &canvas_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: canvas_buffer.as_entire_binding() }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: canvas_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&canvas_shadow_view) },
+            ],
+        });
+        let canvas_shadow_layout = bind_group_layout(
+            &device,
+            "spark canvas shadows",
+            &[
+                uniform_entry(0, false, CANVAS_UNIFORM_SIZE, wgpu::ShaderStages::COMPUTE),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::R32Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        );
+        let canvas_shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("spark canvas shadows"),
+            layout: &canvas_shadow_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: canvas_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: canvas_occluders.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&canvas_shadow_view) },
+            ],
+        });
+        let canvas_shadow_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("spark canvas shadows"),
+            bind_group_layouts: &[Some(&canvas_shadow_layout)],
+            immediate_size: 0,
         });
         let canvas_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark canvas"),
@@ -572,6 +650,14 @@ impl Renderer {
         let canvas_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("spark canvas shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/canvas.wgsl").into()),
+        });
+        let canvas_shadow_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("spark canvas shadows"),
+            layout: Some(&canvas_shadow_pipeline_layout),
+            module: &canvas_shader,
+            entry_point: Some("cs_shadow"),
+            compilation_options: Default::default(),
+            cache: None,
         });
         let mut canvas_pipelines = HashMap::new();
         for f in [COLOR_FORMAT, scene_format] {
@@ -654,10 +740,13 @@ impl Renderer {
             pass_buffers: Vec::new(),
             taa: None,
             canvas_buffer,
+            canvas_occluders,
             canvas_bind_group,
             canvas_pipeline_layout,
             canvas_shader,
             canvas_pipelines,
+            canvas_shadow_pipeline,
+            canvas_shadow_bind_group,
             canvas_vertices,
             canvas_ui_base: 0,
             glyphs: None,

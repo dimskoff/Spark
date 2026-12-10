@@ -430,7 +430,17 @@ pub const PAGES: &[Page] = &[
             section("2D drawing (draw, screen, Font)", "Immediate-mode pixels: sprites, shapes, text, tiles and the virtual screen."),
             section("Pictures and inspection", "`spark screenshot` and `spark inspect`: render a frame and read the game state."),
         ],
-        items: &["table:draw", "table:Tilemap", "table:screen", "class:Tilemap", "type:TextOptions"],
+        items: &[
+            "table:draw",
+            "table:Tilemap",
+            "table:screen",
+            "table:particles2d",
+            "table:Skeleton2d",
+            "class:Tilemap",
+            "class:Emitter2d",
+            "class:Skeleton2d",
+            "type:TextOptions",
+        ],
     },
     Page {
         id: "ui",
@@ -629,10 +639,8 @@ pub fn guide_markdown(_api: &Api, version: &str) -> String {
 pub fn reference_index(api: &Api, version: &str) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "# Spark Luau API reference\n");
-    let _ = writeln!(o, "Generated from `docs/spark.d.luau` for Spark {version}. An index by page: the topic pages carry the signatures,");
     let _ =
-        writeln!(o, "field defaults and member docs. Do not edit by hand: edit the definition file and run `SPARK_BLESS=1 cargo test -p");
-    let _ = writeln!(o, "spark-api`. `spark api show <name>` prints one item.\n");
+        writeln!(o, "Generated from `docs/spark.d.luau` for Spark {version}; edit it and run `SPARK_BLESS=1 cargo test -p spark-api`.\n");
     for page in PAGES {
         let _ = writeln!(o, "## {}\n", page.title);
         let _ = writeln!(o, "[{}](api/{}.md) - {}\n", page.title, page.id, page.summary);

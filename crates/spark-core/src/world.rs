@@ -99,6 +99,10 @@ pub struct World {
     pub lines: crate::trail::Lines,
     /// `path.follow` runners (see [`crate::spline`]).
     pub path_followers: crate::spline::PathFollowers,
+    /// 2D particle emitters in canvas coordinates (see [`crate::particles2d`]).
+    pub particles2d: crate::particles2d::Particles2d,
+    /// Loaded 2D skeletons and the ones attached to objects (see [`crate::skeleton2d`]).
+    pub skeletons2d: crate::skeleton2d::Skeletons2d,
     /// The camera rig that drives the render camera, if any (see [`crate::camera_rig`]).
     pub camera_rigs: crate::camera_rig::CameraRigs,
     /// Images projected onto surfaces (see [`crate::decal`]).
@@ -398,6 +402,8 @@ impl World {
         crate::particles::clear(self);
         crate::trail::clear(self);
         self.path_followers.clear();
+        crate::particles2d::clear(self);
+        crate::skeleton2d::clear(self);
         self.camera_rigs.clear();
         self.decals.clear();
         self.reflection_probes.clear();

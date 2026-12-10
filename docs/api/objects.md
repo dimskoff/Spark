@@ -157,6 +157,7 @@ object.gravity_scale: number
 object.velocity: vector
 object.angular_velocity: vector
 object.in_water: number
+object.bones: { [string]: { x: number, y: number, rotation: number, length: number, tip_x: number, tip_y: number } }
 object.body2d: (BodyType | boolean | Body2dSpec)?
 object.velocity2d: vector?
 object.angular_velocity2d: number?
@@ -202,6 +203,11 @@ object:animation_time() -> number
 object:set_animation_speed(speed: number)
 object:particles(spec: ParticleSpec?) -> Particles
 object:trail(spec: TrailSpec?) -> Trail
+object:attach_skeleton2d(skeleton: Skeleton2d)
+object:play_skeleton2d(name: string?)
+object:stop_skeleton2d()
+object:detach_skeleton2d() -> boolean
+object:bone(name: string) -> { x: number, y: number, rotation: number, length: number, tip_x: number, tip_y: number }?
 object:animate(spec: AnimSpec)
 object:set_param(name: string, value: number | boolean)
 object:trigger(name: string)
@@ -262,6 +268,7 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `velocity`: World-space velocity (m/s). Written back by the simulation; set it to change it. Unit: m/s. Default vec3(0, 0, 0).
 - `angular_velocity`: World-space angular velocity (rad/s). Unit: rad/s. Default vec3(0, 0, 0).
 - `in_water`: Share of the collider below a water surface (0 = dry, 1 = fully under). Written by the simulation. Range 0 to 1. Default 0.
+- `bones`: World-space bones of the attached 2D skeleton, by bone name (`{}` when none is attached).
 - `body2d`: Reads the XY body type or nil. Assign a spec to replace it, false/nil to remove it.
 - `velocity2d`: World XY velocity; only dynamic bodies accept writes.
 - `add_tag`: Adds a tag (nothing happens when it is already there). Tags are non-empty strings of at most 64 bytes.
@@ -273,6 +280,11 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `set_layer_weight`: moves a playing layer's weight (0..1) over `fade` seconds; false when the object has no such layer
 - `particles`: With a spec: gives the object an emitter, or replaces the one it has; the emitter is a component, so it is saved with the scene and `particles.rate` and the other paths edit it. Without a spec: the emitter the object already has, including a saved one (an error when it has none).
 - `trail`: With a spec: gives the object a trail, or replaces the one it has; the trail is a component and its look is saved with the scene. Without a spec: the trail the object already has (an error when it has none).
+- `attach_skeleton2d`: Attaches a 2D skeleton (Skeleton2d.load) to this object; it follows the object's x, y and Z rotation.
+- `play_skeleton2d`: Plays an animation by name from the start; nil returns to the rest pose.
+- `stop_skeleton2d`: Stops the animation and holds the rest pose; the skeleton stays attached.
+- `detach_skeleton2d`: Removes the skeleton from the object; true when it had one.
+- `bone`: One bone by name (same fields as `obj.bones[name]`), or nil.
 - `foot_ik`: plants the feet on uneven ground every frame after the clips; nil removes it
 - `motion_matching`: builds a motion matching database from clips (nil stops matching); obj:motion_target steers it every frame
 - `motion_target`: desired world-space velocity (m/s) and the direction to face at the end of the trajectory (nil keeps it)

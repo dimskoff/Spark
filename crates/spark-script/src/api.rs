@@ -953,6 +953,8 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::video::install(lua, &g)?;
     crate::tilemap::install(lua, &g)?;
     crate::terrain::install(lua, &g)?;
+    crate::particles2d::install(lua, &g)?;
+    crate::skeleton2d::install(lua, &g)?;
     crate::scene_api::install(lua, &g)?;
     crate::discord::install(lua, &g)?;
     crate::shader::install(lua, &g)?;

@@ -253,6 +253,6 @@ ragdoll:drive(strength: number)
 ragdoll:recover(seconds: number)
 ```
 
-- `drive`: 0 = limp, 1 = full torque; powers the bones toward the animation pose (stiffens a fall; it does not stand the doll up: use recover).
-- `recover`: Removes the bodies and blends back to the animation pose over `seconds`; the clips resume afterwards.
+- `drive`: 0 = limp, 1 = full torque; drives bones toward the animation pose (stiffens a fall; it cannot stand the doll up).
+- `recover`: Removes the bodies and blends to the pose over `seconds`; clips resume afterwards.
 

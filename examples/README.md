@@ -13,6 +13,7 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `06-save` | data that survives restarts |
 | `07-timers-tweens` | `every`, tasks, tweens |
 | `08-scenes` | `.scene` level, `.prefab` instances, `scene.load` / `scene.save` |
+| `2d-lights-demo` | 2D lights with ambient and shadows, particles, a skeleton |
 | `open-world` | streamed cells that load around a fly camera and unload behind it |
 | `strategy-navmesh` | a group of units using navigation around a wall |
 | `crowd-demo` | thirty walkers with local avoidance, a carving crate, priced mud and a runtime link |

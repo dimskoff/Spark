@@ -14,6 +14,17 @@ pub(crate) const CANVAS_ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_at
 pub(crate) const GLYPH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// Texels around one 2D shadow light: the polar resolution of its row in the canvas shadow map.
+pub(crate) const CANVAS_SHADOW_ANGULAR: u32 = 512;
+/// The shadow map has one row per 2D light (`spark_core::canvas::MAX_LIGHTS_2D`); only shadow lights use theirs.
+pub(crate) const CANVAS_SHADOW_LIGHTS: u32 = 64;
+/// Bytes before the light array in the canvas uniform: transform, ambient and counts, three 16-byte rows.
+pub(crate) const CANVAS_HEADER_BYTES: u64 = 48;
+/// Bytes of one light record in the canvas uniform buffer: a uniform array element must be 16-byte aligned.
+pub(crate) const CANVAS_LIGHT_BYTES: u64 = 64;
+/// Smallest falloff exponent a light can use: `pow(0, 0)` is undefined, so a zero falloff becomes a hard edge.
+pub(crate) const CANVAS_MIN_FALLOFF: f32 = 0.1;
+
 /// Pipeline variant bits: blend mode (0 opaque, 1 alpha, 2 additive) | double-sided.
 pub(crate) const VARIANT_ALPHA: u8 = 1;
 pub(crate) const VARIANT_ADDITIVE: u8 = 2;

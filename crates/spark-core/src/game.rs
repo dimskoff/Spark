@@ -147,6 +147,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     crate::animation::update(world, dt);
     crate::video::update(world, dt);
+    crate::skeleton2d::update(world, dt);
     world.profile.record(Phase::Animation, t);
     world.phases.enter(FramePhase::ObjectScripts);
     t = world.profile.mark();
@@ -162,10 +163,12 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     crate::particles::update(world, dt);
     crate::trail::update(world, dt);
+    crate::particles2d::update(world, dt);
     world.profile.record(Phase::Other, t);
     world.phases.enter(FramePhase::ObjectScripts);
     t = world.profile.mark();
     game.draw(world);
+    crate::particles2d::draw(world);
     world.profile.record(Phase::Scripts, t);
     world.phases.enter(FramePhase::Ui);
     t = world.profile.mark();

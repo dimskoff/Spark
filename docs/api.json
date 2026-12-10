@@ -4601,7 +4601,7 @@
             }
           ],
           "ret": "()",
-          "doc": "0 = limp, 1 = full torque; powers the bones toward the animation pose (stiffens a fall; it does not stand the doll up: use recover)."
+          "doc": "0 = limp, 1 = full torque; drives bones toward the animation pose (stiffens a fall; it cannot stand the doll up)."
         },
         {
           "name": "recover",
@@ -4614,7 +4614,7 @@
             }
           ],
           "ret": "()",
-          "doc": "Removes the bodies and blends back to the animation pose over `seconds`; the clips resume afterwards."
+          "doc": "Removes the bodies and blends to the pose over `seconds`; clips resume afterwards."
         }
       ],
       "doc": "A dynamic body per skin joint and a cone joint between each bone and its parent bone."
@@ -5185,6 +5185,80 @@
       "doc": ""
     },
     {
+      "name": "Emitter2d",
+      "fields": [
+        {
+          "name": "count",
+          "ty": "number",
+          "doc": "Particles alive right now."
+        },
+        {
+          "name": "emitting",
+          "ty": "boolean",
+          "doc": "Paused or running; `false` lets the live particles finish."
+        },
+        {
+          "name": "x",
+          "ty": "number",
+          "doc": "Emitter position in canvas coordinates."
+        },
+        {
+          "name": "y",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "rate",
+          "ty": "number",
+          "doc": "Particles per second."
+        }
+      ],
+      "methods": [
+        {
+          "name": "burst",
+          "generics": "",
+          "params": [
+            {
+              "name": "count",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "stop",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Stops making new particles; the live ones finish, then the emitter is removed."
+        },
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "Removes the emitter and its particles now; false when it is already gone."
+        }
+      ],
+      "doc": "A running 2D emitter."
+    },
+    {
+      "name": "Skeleton2d",
+      "fields": [],
+      "methods": [
+        {
+          "name": "tostring",
+          "generics": "",
+          "params": [],
+          "ret": "string",
+          "doc": ""
+        }
+      ],
+      "doc": ""
+    },
+    {
       "name": "Object",
       "fields": [
         {
@@ -5376,6 +5450,11 @@
           "name": "in_water",
           "ty": "number",
           "doc": "Share of the collider below a water surface (0 = dry, 1 = fully under). Written by the simulation.\nRange 0 to 1. Default 0."
+        },
+        {
+          "name": "bones",
+          "ty": "{ [string]: { x: number, y: number, rotation: number, length: number, tip_x: number, tip_y: number } }",
+          "doc": "World-space bones of the attached 2D skeleton, by bone name (`{}` when none is attached)."
         },
         {
           "name": "body2d",
@@ -5952,6 +6031,59 @@
           ],
           "ret": "Trail",
           "doc": "With a spec: gives the object a trail, or replaces the one it has; the trail is a component and its look is\nsaved with the scene. Without a spec: the trail the object already has (an error when it has none)."
+        },
+        {
+          "name": "attach_skeleton2d",
+          "generics": "",
+          "params": [
+            {
+              "name": "skeleton",
+              "ty": "Skeleton2d",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Attaches a 2D skeleton (Skeleton2d.load) to this object; it follows the object's x, y and Z rotation."
+        },
+        {
+          "name": "play_skeleton2d",
+          "generics": "",
+          "params": [
+            {
+              "name": "name",
+              "ty": "string?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Plays an animation by name from the start; nil returns to the rest pose."
+        },
+        {
+          "name": "stop_skeleton2d",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Stops the animation and holds the rest pose; the skeleton stays attached."
+        },
+        {
+          "name": "detach_skeleton2d",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "Removes the skeleton from the object; true when it had one."
+        },
+        {
+          "name": "bone",
+          "generics": "",
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            }
+          ],
+          "ret": "{ x: number, y: number, rotation: number, length: number, tip_x: number, tip_y: number }?",
+          "doc": "One bone by name (same fields as `obj.bones[name]`), or nil."
         },
         {
           "name": "animate",
@@ -7157,6 +7289,57 @@
     }
   ],
   "namespaces": [
+    {
+      "name": "particles2d",
+      "members": [
+        {
+          "Function": {
+            "name": "emit",
+            "generics": "",
+            "params": [
+              {
+                "name": "spec",
+                "ty": "{ x: number?, y: number?, rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: (number | vector)?, spread: number?, radius: number?, gravity: (number | vector)?, drag: number?, size: (number | { number })?, color: any?, max: number?, duration: number?, seed: number?, layer: (\"ui\" | \"scene\")?, }",
+                "optional": false
+              }
+            ],
+            "ret": "Emitter2d",
+            "doc": "x, y = position. `direction` is an angle in radians (0 = right, pi/2 = down) or a vector; particles are born\nin a cone of half-angle `spread` around it and within `radius` pixels. `color` is `{ from, to }` (two colors).\n`layer` defaults to \"scene\" when that layer already has vertices, else \"ui\"."
+          }
+        },
+        {
+          "Function": {
+            "name": "clear",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": "Removes every emitter."
+          }
+        }
+      ],
+      "doc": "A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels, times seconds. `particles2d.emit`\nmakes one; it is simulated every frame and drawn after `render()`."
+    },
+    {
+      "name": "Skeleton2d",
+      "members": [
+        {
+          "Function": {
+            "name": "load",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Skeleton2d",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "A 2D skeleton loaded from JSON: bones (name, parent?, x, y, rotation, length) and animations\n(duration, looped?, tracks = { { bone, keys = { { time, x?, y?, rotation? } } } }). Parents must come first."
+    },
     {
       "name": "trail",
       "members": [
@@ -9285,6 +9468,41 @@
         },
         {
           "Function": {
+            "name": "light2d",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "{ x: number?, y: number?, color: ColorLike?, energy: number?, radius: number?, falloff: number?, shadows: boolean?, soft: number?, layer: (\"ui\" | \"scene\")?, }?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Light what is drawn after it on its layer: a point of light with a radius, applied per pixel on the GPU.\n`shadows` makes 2D bodies and solid tile cells (merged into long walls) between it and a shape cast a shadow;\n`soft` is the width of the shadow edge in pixels. `layer` defaults to the current draw layer."
+          }
+        },
+        {
+          "Function": {
+            "name": "bones",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ color: ColorLike?, width: number? }?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Draws the bones of an object's attached 2D skeleton as lines and joints."
+          }
+        },
+        {
+          "Function": {
             "name": "sprites",
             "generics": "",
             "params": [
@@ -10928,6 +11146,13 @@
             "name": "scale",
             "ty": "number",
             "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "ambient",
+            "ty": "ColorLike",
+            "doc": "Ambient light every 2D draw of the frame starts from; white (the default) leaves colors unchanged. Dark +\nlights = night. The GPU applies it to the whole frame, so its position among the draws does not matter."
           }
         },
         {

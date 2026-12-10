@@ -181,6 +181,42 @@ struct Hits {
     down: bool,
 }
 
+/// One merged solid rectangle in cell coordinates: `((x0, x1), (y0, y1))` with exclusive ends.
+type CellRect = ((i64, i64), (i64, i64));
+
+/// Merges solid cells `(row, column)`, sorted by row then column, into as few axis-aligned rectangles as possible:
+/// horizontal runs first, then identical runs in adjacent rows. Collision baking and the shadow occluders of
+/// `draw.tilemap` both use this one merge.
+fn merge_cells(cells: &[(i64, i64)]) -> Result<Vec<CellRect>, String> {
+    let mut rects = Vec::new();
+    let mut active = BTreeMap::<(i64, i64), (i64, i64)>::new();
+    for row in cells.chunk_by(|a, b| a.0 == b.0) {
+        let y = row[0].0;
+        let y1 = y.checked_add(1).ok_or("row is too large")?;
+        let mut next = BTreeMap::new();
+        for run in row.chunk_by(|a, b| a.1.checked_add(1) == Some(b.1)) {
+            let key = (run[0].1, run[run.len() - 1].1.checked_add(1).ok_or("column is too large")?);
+            let mut start = y;
+            if let Some(old) = active.remove(&key) {
+                if old.1 == y {
+                    start = old.0
+                } else {
+                    rects.push((key, old));
+                }
+            }
+            next.insert(key, (start, y1));
+        }
+        for (x, ys) in active {
+            rects.push((x, ys));
+        }
+        active = next;
+    }
+    for (x, ys) in active {
+        rects.push((x, ys));
+    }
+    Ok(rects)
+}
+
 impl Tiles {
     fn tileset(&self, id: u32) -> Option<usize> {
         let i = self.sets.partition_point(|set| set.first <= id).checked_sub(1)?;
@@ -241,13 +277,13 @@ impl Tiles {
                     .map(|(i, _)| ((i / self.columns) as i64, (i % self.columns) as i64))
                     .collect()
             };
-            let mut emit = |(x0, x1): (i64, i64), (y0, y1): (i64, i64)| -> Result<(), String> {
+            for (x, ys) in merge_cells(&cells)? {
                 let center = |a: i64, b: i64, tile: f32, offset: f32| {
                     ((a as f64 * 0.5 + b as f64 * 0.5) * f64::from(tile) + f64::from(offset)) * f64::from(scale)
                 };
                 let size =
-                    self.tile * scale * Vec2::new((i128::from(x1) - i128::from(x0)) as f32, (i128::from(y1) - i128::from(y0)) as f32);
-                let position = Vec2::new(center(x0, x1, self.tile.x, offset.x) as f32, center(y0, y1, self.tile.y, offset.y) as f32);
+                    self.tile * scale * Vec2::new((i128::from(x.1) - i128::from(x.0)) as f32, (i128::from(ys.1) - i128::from(ys.0)) as f32);
+                let position = Vec2::new(center(x.0, x.1, self.tile.x, offset.x) as f32, center(ys.0, ys.1, self.tile.y, offset.y) as f32);
                 let shape = Shape2d::Box { size };
                 let (min, max) = (position - size * 0.5, position + size * 0.5);
                 if !shape.is_valid() || !min.is_finite() || !max.is_finite() || !max.cmpgt(min).all() {
@@ -257,32 +293,6 @@ impl Tiles {
                     return Err(format!("over {MAX_COLLISION_PARTS} tile collision rectangles; bake smaller maps or separate layers"));
                 }
                 parts.push(ColliderPart2d { shape, position, rotation: 0.0 });
-                Ok(())
-            };
-            let mut active = BTreeMap::<(i64, i64), (i64, i64)>::new();
-            for row in cells.chunk_by(|a, b| a.0 == b.0) {
-                let y = row[0].0;
-                let y1 = y.checked_add(1).ok_or("row is too large")?;
-                let mut next = BTreeMap::new();
-                for run in row.chunk_by(|a, b| a.1.checked_add(1) == Some(b.1)) {
-                    let key = (run[0].1, run[run.len() - 1].1.checked_add(1).ok_or("column is too large")?);
-                    let mut start = y;
-                    if let Some(old) = active.remove(&key) {
-                        if old.1 == y {
-                            start = old.0
-                        } else {
-                            emit(key, old)?;
-                        }
-                    }
-                    next.insert(key, (start, y1));
-                }
-                for (x, ys) in active {
-                    emit(x, ys)?;
-                }
-                active = next;
-            }
-            for (x, ys) in active {
-                emit(x, ys)?;
             }
         }
         Ok(parts)
@@ -896,8 +906,38 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
             if area == 0 {
                 continue;
             }
+            // Shadow lights: the solid cells of this layer block them. Cells are merged into long rectangles first,
+            // the same way `collide2d` merges them, so a wall is a few edges instead of four per cell.
+            if w.canvas.has_shadow_lights() {
+                let mut cells = Vec::new();
+                for r in top..bottom {
+                    for c in left..right {
+                        if t.is_solid(c, r) {
+                            cells.push((r, c));
+                        }
+                    }
+                }
+                let rects = merge_cells(&cells).map_err(rt)?;
+                let mut edges = Vec::with_capacity(rects.len() * 4);
+                for ((x0, x1), (y0, y1)) in rects {
+                    let min = origin + Vec2::new(x0 as f32, y0 as f32) * t.tile * scale;
+                    let max = origin + Vec2::new(x1 as f32, y1 as f32) * t.tile * scale;
+                    edges.extend([
+                        [min, Vec2::new(max.x, min.y)],
+                        [Vec2::new(max.x, min.y), max],
+                        [max, Vec2::new(min.x, max.y)],
+                        [Vec2::new(min.x, max.y), min],
+                    ]);
+                    if edges.len() >= spark_core::canvas::MAX_OCCLUDERS_2D {
+                        break;
+                    }
+                }
+                if !edges.is_empty() {
+                    w.canvas.add_occluders(&edges);
+                }
+            }
             let tint = multiply(color, meta.tint);
-            let tint = tint.with_alpha(tint.a * meta.opacity);
+            let tint = tint.with_alpha(tint.a * meta.opacity).to_linear();
             let mut emit = |c: i64, r: i64| {
                 let raw = t.raw(l, c, r);
                 let id = raw & TILE_ID_MASK;
@@ -944,7 +984,7 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
                     }
                     (region + corner * tile_size) / size
                 });
-                w.canvas.quad(positions, uvs, tint, CanvasTexture::Texture(map.textures[set_index]), nearest);
+                w.canvas.quad_linear(positions, uvs, tint, CanvasTexture::Texture(map.textures[set_index]), nearest);
             };
             if let Some(Some(sparse)) = t.sparse.get(l).filter(|s| s.as_ref().is_some_and(|s| area > s.len() as u64)) {
                 let mut visible: Vec<_> =
@@ -1045,6 +1085,21 @@ mod tests {
         // Up against a ceiling.
         let m = map(&["####", "...."]);
         assert_eq!(m.slide(Vec2::new(1.0, 11.5), size, Vec2::new(0.0, -5.0)).unwrap().0, Vec2::new(1.0, 10.0));
+    }
+
+    #[test]
+    fn solid_cells_merge_into_rectangles() {
+        // Two rows by three columns become one rectangle, not six cells.
+        let cells: Vec<_> = (0..2).flat_map(|y| (0..3).map(move |x| (y, x))).collect();
+        assert_eq!(merge_cells(&cells).unwrap(), vec![((0, 3), (0, 2))]);
+        // Same rows, different columns: two rectangles.
+        let cells = vec![(0, 0), (0, 1), (0, 3), (1, 0), (1, 1), (1, 3)];
+        assert_eq!(merge_cells(&cells).unwrap(), vec![((0, 2), (0, 2)), ((3, 4), (0, 2))]);
+        // A four-shape keeps the horizontal run and stacks the two remaining rows.
+        let cells = vec![(0, 0), (0, 1), (0, 2), (1, 0), (2, 0)];
+        assert_eq!(merge_cells(&cells).unwrap(), vec![((0, 3), (0, 1)), ((0, 1), (1, 3))]);
+        assert!(merge_cells(&[]).unwrap().is_empty());
+        assert_eq!(merge_cells(&[(0, 0)]).unwrap(), vec![((0, 1), (0, 1))]);
     }
 
     #[test]

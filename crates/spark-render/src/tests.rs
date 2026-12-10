@@ -1,5 +1,6 @@
 //! Renderer tests (headless GPU).
 
+use crate::canvas::{CANVAS_UNIFORM_SIZE, CanvasLight, CanvasUniform};
 use crate::consts::*;
 use crate::gpu_util::*;
 use crate::lighting::*;
@@ -87,6 +88,100 @@ fn uniforms_are_16_byte_aligned() {
     // The GPU cull records mirror `CullParams` / `CullRecord` in gpu_cull.wgsl: a drift here misreads every record.
     assert_eq!(size_of::<GpuCullParams>(), 208);
     assert_eq!(size_of::<GpuCullRecord>(), 48);
+}
+
+/// The canvas uniform is the shader's ABI too: a 48-byte header (transform, ambient, counts) and 64 light records of
+/// 64 bytes each, so the block is exactly `CANVAS_UNIFORM_SIZE` for all 64 lights.
+#[test]
+fn canvas_uniform_matches_the_shader_layout() {
+    assert_eq!(size_of::<CanvasLight>(), CANVAS_LIGHT_BYTES as usize);
+    assert_eq!(size_of::<CanvasUniform>(), CANVAS_UNIFORM_SIZE as usize);
+    assert_eq!(CANVAS_UNIFORM_SIZE, CANVAS_HEADER_BYTES + CANVAS_LIGHT_BYTES * CANVAS_SHADOW_LIGHTS as u64);
+    assert_eq!(CANVAS_SHADOW_LIGHTS, 64);
+}
+
+/// A single big quad is lit at its center and dark at its corners: the GPU lights per pixel, so no subdivision is
+/// needed (with per-vertex color the center would interpolate from four dark corners).
+#[test]
+fn a_big_quad_is_lit_per_pixel() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.canvas.set_output_size(64, 64);
+    world.canvas.virtual_height = 64.0;
+    world.canvas.begin_frame((64, 64));
+    world.canvas.set_ambient(Color::rgb(0.02, 0.02, 0.02));
+    world.canvas.add_light(Light2d { position: Vec2::splat(32.0), color: Color::WHITE, energy: 2.0, radius: 28.0, ..Light2d::default() });
+    world.canvas.rect(Vec2::ZERO, Vec2::splat(64.0), Color::WHITE, Align::TOP_LEFT);
+    let image = r.screenshot(&world).expect("screenshot");
+    let center = image.pixel(32, 32);
+    let corner = image.pixel(1, 1);
+    assert!(center[0] > 240, "the center is fully lit: {center:?}");
+    assert!(center[0] > corner[0] + 100, "center {} vs corner {}", center[0], corner[0]);
+    assert_eq!(r.last_stats().canvas_quads, 1, "one quad, no per-vertex cells");
+}
+
+/// An occluder between the light and a pixel puts that pixel in shadow; the same quad on the lit side stays bright.
+/// The shadow map is built on the GPU from the segment, so a static scene is deterministic.
+#[test]
+fn an_occluder_shadows_a_pixel_behind_it() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.canvas.set_output_size(64, 64);
+    world.canvas.virtual_height = 64.0;
+    world.canvas.begin_frame((64, 64));
+    world.canvas.set_ambient(Color::BLACK);
+    world.canvas.add_light(Light2d {
+        position: Vec2::new(20.0, 32.0),
+        color: Color::WHITE,
+        energy: 1.0,
+        radius: 60.0,
+        shadows: true,
+        ..Light2d::default()
+    });
+    world.canvas.add_occluder(Vec2::new(32.0, 0.0), Vec2::new(32.0, 64.0));
+    world.canvas.rect(Vec2::ZERO, Vec2::splat(64.0), Color::WHITE, Align::TOP_LEFT);
+    let image = r.screenshot(&world).expect("screenshot");
+    let lit = image.pixel(24, 32);
+    let shadowed = image.pixel(44, 32);
+    assert!(lit[0] > 200, "the lit side is bright: {lit:?}");
+    assert!(shadowed[0] < 40, "the wall blocks the light: {shadowed:?}");
+
+    let again = r.screenshot(&world).expect("screenshot");
+    assert_eq!(again.pixels, image.pixels, "the same scene gives the same pixels");
+}
+
+/// A light starts at the draw it follows: the same distance from its center is dark before it and lit after it, and
+/// the "ui" pass starts at a nonzero global vertex index (the light's `at` is layer-local and the shader compares it
+/// with the whole canvas buffer's vertex index).
+#[test]
+fn a_light_starts_at_the_draw_it_follows() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.canvas.set_output_size(64, 64);
+    world.canvas.virtual_height = 64.0;
+    world.canvas.begin_frame((64, 64));
+    world.canvas.set_ambient(Color::BLACK);
+    // One scene-layer quad makes the "ui" layer start at vertex 6; the light is added on "ui" at local vertex 6.
+    world.canvas.set_layer(Layer::Scene);
+    world.canvas.rect(Vec2::ZERO, Vec2::splat(1.0), Color::BLACK, Align::TOP_LEFT);
+    world.canvas.set_layer(Layer::Ui);
+    world.canvas.rect(Vec2::new(0.0, 0.0), Vec2::new(32.0, 64.0), Color::WHITE, Align::TOP_LEFT);
+    world.canvas.add_light(Light2d {
+        position: Vec2::new(32.0, 32.0),
+        color: Color::WHITE,
+        energy: 1.0,
+        radius: 30.0,
+        ..Light2d::default()
+    });
+    world.canvas.rect(Vec2::new(32.0, 0.0), Vec2::new(32.0, 64.0), Color::WHITE, Align::TOP_LEFT);
+    let image = r.screenshot(&world).expect("screenshot");
+    let before = image.pixel(24, 32);
+    let after = image.pixel(40, 32);
+    assert!(before[0] < 20, "the draw before the light stays unlit: {before:?}");
+    assert!(after[0] > 200, "the draw after the light is lit: {after:?}");
 }
 
 #[test]

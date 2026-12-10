@@ -109,6 +109,7 @@ test = "bind_bench"
 "showcase/subsurface" = { golden = "subsurface" }
 "showcase/reflection-probes" = { golden = "reflection-probes" }
 "showcase/temporal-upscale" = { golden = "temporal-upscale" }
+"2d-lights-demo" = { golden = "2d-lights-demo", scenario = "lights" }
 cutscene = { scenario = "sequence" }
 desktop-task-board = { scenario = "board" }
 physics-rigs = {}
