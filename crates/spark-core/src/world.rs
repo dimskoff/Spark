@@ -144,6 +144,7 @@ impl World {
 
     /// The 3D physics state, to change it: gravity, `enabled`, collision layers and the backend.
     pub fn physics_mut(&mut self) -> &mut Physics {
+        crate::physics::invalidate_sync(self);
         &mut self.physics
     }
 

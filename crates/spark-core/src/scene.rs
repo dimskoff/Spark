@@ -576,6 +576,16 @@ pub struct Scene {
     script_props_changed: Vec<ObjectId>,
     /// Last number given to a root object ([`Object::root_seq`]).
     root_seq: u64,
+    /// Bumped by every change that can reach an object (`get_mut`, `add`, `destroy`, ...): a reader that saw this
+    /// number knows the objects are as it left them. See [`Scene::revision`].
+    revision: u64,
+}
+
+/// Scene revisions come from one process-wide counter, so two scenes never share a number: a reader that remembered a
+/// revision cannot mistake a replaced scene for the one it saw.
+fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Default for Scene {
@@ -602,7 +612,15 @@ impl Scene {
             camera_nodes: Vec::new(),
             script_props_changed: Vec::new(),
             root_seq: 0,
+            revision: next_revision(),
         }
+    }
+
+    /// A number that changes whenever an object may have changed: any mutable access, a spawn or a destroy. Equal
+    /// numbers mean the objects (transforms, bodies, hierarchy) are untouched, so derived state such as the physics
+    /// backend's copy does not need to be rebuilt. It is conservative: a `get_mut` that writes nothing still bumps it.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Resets scene settings and objects without recycling live or previously issued handles.
@@ -848,6 +866,7 @@ impl Scene {
 
     /// Adds an object. Prefer `World::spawn`, which also sets mesh bounds.
     pub fn add(&mut self, mut object: Object) -> ObjectId {
+        self.revision = next_revision();
         // A handle must not accidentally resolve in a different Scene, including
         // a freshly loaded editor document. Allocate generations process-wide.
         static NEXT_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -886,6 +905,7 @@ impl Scene {
 
     /// Removes an object and all its children. Returns false if it did not exist.
     pub fn destroy(&mut self, id: ObjectId) -> bool {
+        self.revision = next_revision();
         let Some(parent) = self.get(id).map(|o| o.parent) else { return false };
         if let Some(p) = parent.and_then(|p| self.get_mut(p)) {
             p.children.retain(|c| *c != id);
@@ -914,6 +934,7 @@ impl Scene {
 
     /// Removes all objects (camera and lighting stay). Every old [`ObjectId`] becomes invalid.
     pub fn clear_objects(&mut self) {
+        self.revision = next_revision();
         self.free.clear();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.object = None;
@@ -943,6 +964,7 @@ impl Scene {
     }
 
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
+        self.revision = next_revision();
         self.slots.get_mut(id.index as usize).filter(|s| s.generation == id.generation).and_then(|s| s.object.as_mut())
     }
 
@@ -1336,6 +1358,7 @@ impl Scene {
     /// for a consistent SceneSlots (the snapshot validates its own); the object count follows the slots. The scene's
     /// camera, sun, ambient, background, fog and sky are left alone.
     pub(crate) fn put_slots(&mut self, state: SceneSlots) {
+        self.revision = next_revision();
         let count = state.slots.iter().filter(|(_, o)| o.is_some()).count();
         self.slots = state.slots.into_iter().map(|(generation, object)| Slot { generation, object }).collect();
         self.free = state.free;

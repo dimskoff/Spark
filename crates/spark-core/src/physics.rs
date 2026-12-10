@@ -868,6 +868,9 @@ pub struct Physics {
     /// Ragdolls by model root. Their meshes are skinned again after every step unless they already recovered.
     ragdolls: BTreeMap<ObjectId, RagdollState>,
     backend: Option<Box<dyn PhysicsBackend>>,
+    /// The [`crate::scene::Scene::revision`] the backend was last synced at, while nothing in here changed since:
+    /// [`sync`] skips the work when it still matches, so a script's hundred raycasts in one frame sync once.
+    synced_at: Option<u64>,
 }
 
 impl Default for Physics {
@@ -883,6 +886,7 @@ impl Default for Physics {
             layers: vec!["default".into()],
             ragdolls: BTreeMap::new(),
             backend: None,
+            synced_at: None,
         }
     }
 }
@@ -920,6 +924,7 @@ impl Physics {
     }
 
     pub fn set_backend(&mut self, backend: Box<dyn PhysicsBackend>) {
+        self.synced_at = None;
         self.backend = Some(backend);
     }
 
@@ -954,6 +959,7 @@ impl Physics {
 
     /// Adds a joint; the number stays valid until it is removed (or one of its objects is destroyed).
     pub fn add_joint(&mut self, joint: Joint) -> u64 {
+        self.synced_at = None;
         self.next_joint += 1;
         self.joints.insert(self.next_joint, joint);
         self.next_joint
@@ -964,10 +970,12 @@ impl Physics {
     }
 
     pub fn joint_mut(&mut self, id: u64) -> Option<&mut Joint> {
+        self.synced_at = None;
         self.joints.get_mut(&id)
     }
 
     pub fn remove_joint(&mut self, id: u64) -> bool {
+        self.synced_at = None;
         self.joints.remove(&id).is_some()
     }
 
@@ -999,6 +1007,7 @@ impl Physics {
 
     /// Hands `added` out to the world. Call [`Physics::check_new_layers`] first: a full table is not exceeded.
     pub fn claim_layers(&mut self, added: &[&str]) {
+        self.synced_at = None;
         for layer in added {
             let name = layer_name(layer);
             if !self.layers.iter().any(|l| l == name) && self.layers.len() < MAX_LAYERS {
@@ -1009,6 +1018,7 @@ impl Physics {
 
     /// Checks and hands out one layer (a body or a `layers_collide` pair).
     pub fn claim_layer(&mut self, layer: &str) -> Result<(), String> {
+        self.synced_at = None;
         self.check_new_layers(&[layer])?;
         self.claim_layers(&[layer]);
         Ok(())
@@ -1016,6 +1026,7 @@ impl Physics {
 
     /// Whether bodies of two layers collide (they do by default).
     pub fn set_layers_collide(&mut self, a: &str, b: &str, collide: bool) {
+        self.synced_at = None;
         let pair = layer_pair(a, b);
         if collide {
             self.ignored.remove(&pair);
@@ -1078,6 +1089,7 @@ impl Physics {
 
     /// Drops every simulated body, joint and layer rule (keeps gravity and `enabled`).
     pub fn clear(&mut self) {
+        self.synced_at = None;
         self.events.clear();
         self.joints.clear();
         self.ignored.clear();
@@ -1144,11 +1156,22 @@ fn layer_pair(a: &str, b: &str) -> (String, String) {
 
 /// Lets queries see what was spawned, moved or destroyed since the last step.
 pub fn sync(world: &mut World) -> Result<(), String> {
+    // Nothing moved, spawned, died or was reconfigured since the last sync: the backend already matches the scene.
+    if world.physics.synced_at == Some(world.scene.revision()) {
+        return Ok(());
+    }
     let Some(mut backend) = world.physics.backend.take() else { return Ok(()) };
     backend.sync(world);
     let error = backend.take_error();
     world.physics.backend = Some(backend);
+    // A failed sync is retried by the next call; a good one is remembered at the revision it left the scene in.
+    world.physics.synced_at = error.is_none().then(|| world.scene.revision());
     error.map_or(Ok(()), Err)
+}
+
+/// Forgets the last sync, so the next [`sync`] rebuilds the backend's copy (a step moved bodies inside the backend).
+pub(crate) fn invalidate_sync(world: &mut World) {
+    world.physics.synced_at = None;
 }
 
 /// Runs one physics step of `dt` seconds (no-op without a backend or when disabled).
@@ -1172,6 +1195,8 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
     backend.step(world, dt);
     let error = backend.take_error();
     world.physics.backend = Some(backend);
+    // The step moved bodies inside the backend and wrote them back: the next query syncs once, from the new poses.
+    world.physics.synced_at = None;
     // The step moved the bones of a ragdoll; deform its meshes from those transforms. A recovered one is posed by
     // the animation again, so it is skipped.
     let roots: Vec<ObjectId> = world.physics.ragdolls.iter().filter(|(_, state)| !state.recovered).map(|(root, _)| *root).collect();
@@ -1187,6 +1212,49 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backend that counts its syncs (queries are not under test here).
+    struct Counting(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    impl PhysicsBackend for Counting {
+        fn step(&mut self, _: &mut World, _: f32) {}
+        fn sync(&mut self, _: &mut World) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn clear(&mut self) {}
+        fn raycast(&self, _: Vec3, _: Vec3, _: f32, _: Option<ObjectId>) -> Option<RayHit> {
+            None
+        }
+    }
+
+    /// Many queries in one frame used to sync the whole scene each time (100 raycasts = 100 passes over every body).
+    /// A sync now happens only when the scene or the physics settings changed since the last one.
+    #[test]
+    fn repeated_queries_sync_once_until_something_changes() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let syncs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut world = World::new();
+        world.physics_mut().set_backend(Box::new(Counting(syncs.clone())));
+        let mesh = world.add_mesh(crate::MeshData::cube(1.0));
+        let id = world.spawn(mesh, crate::Material::default());
+        world.scene[id].body = Some(Body::dynamic());
+        for _ in 0..100 {
+            sync(&mut world).unwrap();
+        }
+        assert_eq!(syncs.load(Relaxed), 1, "an unchanged scene is synced once");
+        world.scene[id].transform.position.x = 3.0;
+        sync(&mut world).unwrap();
+        sync(&mut world).unwrap();
+        assert_eq!(syncs.load(Relaxed), 2, "a moved object syncs again, once");
+        world.physics_mut().gravity = Vec3::ZERO;
+        sync(&mut world).unwrap();
+        assert_eq!(syncs.load(Relaxed), 3, "changed settings sync again");
+        step(&mut world, 1.0 / 60.0).unwrap();
+        sync(&mut world).unwrap();
+        assert_eq!(syncs.load(Relaxed), 4, "a step invalidates the last sync");
+        world.scene = crate::scene::Scene::new();
+        sync(&mut world).unwrap();
+        assert_eq!(syncs.load(Relaxed), 5, "a replaced scene is never mistaken for the synced one");
+    }
     use crate::World;
 
     #[test]
