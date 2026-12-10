@@ -743,7 +743,7 @@ fn transmission_shade(screen_uv: vec2<f32>, world_pos: vec3<f32>, normal: vec3<f
     let levels = f32(max(textureNumLevels(spark_transmission_color) - 1u, 0u));
     let refracted = textureSampleLevel(spark_transmission_color, spark_sky_sampler, uv, clamp(roughness, 0.0, 1.0) * levels).rgb;
     let keep = exp(-object.glass_tint.rgb * thickness);
-    let volume = refracted * keep + base * ambient_light(n) * (vec3<f32>(1.0) - keep);
+    let volume = refracted * keep + base * ambient_light(n) * keep;
     let r = reflect(-v, n);
     let sky = probe_specular(world_pos, r, clamp(roughness, 0.0, 1.0));
     let ssr = ssr_trace(world_pos, n, r, roughness);

@@ -383,6 +383,20 @@ fn thicker_tinted_glass_darkens_more() {
     assert!(thick[0] + 30 < thin[0], "0.8 m of the same glass must be darker: thin {thin:?}, thick {thick:?}");
 }
 
+/// The tint is what the volume keeps, not what it blocks: a black tint keeps nothing (it must not turn the ambient
+/// light white), and a red tint keeps red (it must not leave cyan). See `Material::transmission_absorption`.
+#[test]
+fn a_glass_tint_keeps_only_its_own_channels() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let (mut world, id) = glass_over_red(Material::color(Color::WHITE).with_transmission(1.0, 1.5, 0.05, Color::BLACK));
+    let black = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(black[..3].iter().all(|&c| c < 60), "a black tint keeps no light, got {black:?}");
+    world.scene.get_mut(id).expect("pane").material.transmission_tint = Color::RED;
+    let red = r.screenshot(&world).expect("screenshot").pixel(32, 32);
+    assert!(red[0] > red[1] + 60 && red[0] > red[2] + 60, "a red tint keeps red, not its complement, got {red:?}");
+}
+
 /// A striped red backdrop behind a pane, so a blurred sample loses its contrast.
 fn glass_over_stripes(material: Material) -> (World, ObjectId) {
     let mut world = World::default();

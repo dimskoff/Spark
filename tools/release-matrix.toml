@@ -64,12 +64,12 @@ golden_tolerance = 0.001
 golden_max_bad = 0.001
 pack_frames = 5
 pack_golden = "e2e/golden/packed-scene.png"
-# Renderer tests that must reach an adapter: 26 in crates/spark-render/src/tests.rs (the gpu_guard
+# Renderer tests that must reach an adapter: 27 in crates/spark-render/src/tests.rs (the gpu_guard
 # sites, including the two occlusion tests, the subsurface test, and the reflection-probe,
-# auto-exposure and temporal-upscale tests), 1 in mips.rs and 1 in skinning.rs = 28. A test that skips
+# auto-exposure and temporal-upscale tests), 1 in mips.rs and 1 in skinning.rs = 29. A test that skips
 # is not counted, so losing one fails the gate. Raise this when a GPU test is added; never lower it to turn
 # a red run green.
-gpu_render_tests_min = 28
+gpu_render_tests_min = 29
 
 # The ignored measurement tests, run by the gate with --ignored. Each case records its own budget
 # (measured value, machine and headroom) next to the measurement.
