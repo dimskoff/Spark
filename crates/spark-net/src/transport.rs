@@ -156,6 +156,9 @@ struct Hub {
     links: BTreeMap<PeerId, Vec<PeerId>>,
     next: PeerId,
     order: u64,
+    /// Unreliable packets, per (sender, receiver): (lost, sent). The receiver reads it back in `stats`, so
+    /// `net.stats(peer).loss` reflects the link even though the loss is decided on the sender's side.
+    loss: BTreeMap<(PeerId, PeerId), (u64, u64)>,
     /// When the network was made: the origin of every time in it.
     started: Instant,
     /// The virtual clock: `Some` once it is driven by hand (`pause_clock`), `None` for real time. It starts at the
@@ -171,6 +174,7 @@ impl Default for Hub {
             links: BTreeMap::new(),
             next: 0,
             order: 0,
+            loss: BTreeMap::new(),
             started: Instant::now(),
             clock: None,
         }
@@ -305,13 +309,21 @@ impl Transport for Loopback {
         s.bytes_sent += bytes.len() as u64;
         s.rtt = self.cond.latency * 2;
         let reliable = channel == Channel::Reliable;
-        let copies = if !reliable && self.rng.next() < self.cond.loss {
+        let lost = !reliable && self.rng.next() < self.cond.loss;
+        let copies = if lost {
             0
         } else if !reliable && self.rng.next() < self.cond.duplicate {
             2
         } else {
             1
         };
+        if !reliable {
+            let tally = h.loss.entry((self.id, peer)).or_default();
+            tally.1 += 1;
+            if lost {
+                tally.0 += 1;
+            }
+        }
         for _ in 0..copies {
             // Reliable packets keep their order: they share the latency without jitter.
             let jitter = if reliable { Duration::ZERO } else { self.cond.jitter.mul_f32(self.rng.next()) };
@@ -363,7 +375,15 @@ impl Transport for Loopback {
     }
 
     fn stats(&self, peer: PeerId) -> Option<LinkStats> {
-        self.stats.get(&peer).copied()
+        let mut stats = self.stats.get(&peer).copied();
+        let h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(lost, sent)) = h.loss.get(&(peer, self.id)) {
+            let stats = stats.get_or_insert_with(LinkStats::default);
+            if sent > 0 {
+                stats.loss = lost as f32 / sent as f32;
+            }
+        }
+        stats
     }
 
     fn peers(&self) -> Vec<PeerId> {
@@ -441,6 +461,9 @@ mod tests {
         let seq = of(Channel::Sequenced);
         assert!(seq.windows(2).all(|w| w[0] < w[1]), "sequenced went backwards");
         assert!(seq.len() < 1000);
+        // The receiver can report the link's loss, which is decided on the sender's side.
+        let loss = b.stats(a.id()).expect("the receiver knows the link").loss;
+        assert!((loss - 0.3).abs() < 0.05, "stats reports the 30 % loss, got {loss}");
     }
 
     #[test]
