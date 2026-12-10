@@ -37,6 +37,7 @@ mod culling;
 mod decals;
 mod exposure;
 mod gi_probes;
+mod gpu_cull;
 mod gpu_util;
 mod ibl;
 mod init;

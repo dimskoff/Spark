@@ -304,8 +304,17 @@ impl Renderer {
                 let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
                 pass.set_vertex_buffer(0, self.batch_vertices(b));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
+                self.draw_batch(&mut pass, b, mesh.index_count);
             }
+        }
+    }
+
+    /// One shadow batch: indirect when the GPU cull pass encoded this frame's arguments, direct otherwise.
+    fn draw_batch(&self, pass: &mut wgpu::RenderPass<'_>, b: &Batch3, index_count: u32) {
+        if self.gpu_cull.active() {
+            pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
+        } else {
+            pass.draw_indexed(0..index_count, 0, b.first..b.first + b.count);
         }
     }
 
@@ -344,7 +353,7 @@ impl Renderer {
                         let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
                         pass.set_vertex_buffer(0, self.batch_vertices(b));
                         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
+                        self.draw_batch(&mut pass, b, mesh.index_count);
                     }
                 }
             }

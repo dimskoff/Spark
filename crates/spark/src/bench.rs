@@ -36,6 +36,8 @@ impl Bench {
             "draw_calls": stats.draw_calls,
             "instances": stats.instances,
             "occluded": stats.occluded,
+            "gpu_culled": stats.gpu_culled,
+            "gpu_visible": stats.gpu_visible,
             "lights_dropped": stats.lights_dropped,
             "cluster_overflow": stats.cluster_overflow,
             "clusters": stats.clusters,
@@ -119,6 +121,8 @@ mod tests {
             draw_calls: 3,
             instances: 41,
             occluded: 7,
+            gpu_culled: 11,
+            gpu_visible: 30,
             lights_dropped: 5,
             cluster_overflow: 8,
             clusters: 12,
@@ -130,6 +134,7 @@ mod tests {
         assert_eq!((json["frames"].as_u64(), json["objects"].as_u64()), (Some(15), Some(7)));
         assert_eq!((json["update_ms"]["max"].as_f64(), json["frame_ms"]["p50"].as_f64()), (Some(2.0), Some(6.0)));
         assert_eq!((json["instances"].as_u64(), json["occluded"].as_u64()), (Some(41), Some(7)), "{json}");
+        assert_eq!((json["gpu_culled"].as_u64(), json["gpu_visible"].as_u64()), (Some(11), Some(30)), "{json}");
         assert_eq!(
             (json["lights_dropped"].as_u64(), json["cluster_overflow"].as_u64(), json["clusters"].as_u64()),
             (Some(5), Some(8), Some(12)),

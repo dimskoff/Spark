@@ -84,6 +84,9 @@ fn uniforms_are_16_byte_aligned() {
     // The instance record is read by the shader and split into draws by this size: 288 bytes is the ABI, not a
     // private detail. (The instance buffer is a storage buffer; there is no 64-record uniform window.)
     assert_eq!(size_of::<ObjectUniform>(), 288);
+    // The GPU cull records mirror `CullParams` / `CullRecord` in gpu_cull.wgsl: a drift here misreads every record.
+    assert_eq!(size_of::<GpuCullParams>(), 208);
+    assert_eq!(size_of::<GpuCullRecord>(), 48);
 }
 
 #[test]
@@ -1312,6 +1315,131 @@ fn occlusion_readback_survives_a_capture_interleaved_with_frames() {
     assert!(r.occlusion.has_pyramid(), "the readback must hand over a pyramid again after the interleaving");
     assert_eq!(stats.occluded, 8, "the wall covers every cube after the interleaving: {stats:?}");
     assert_eq!(stats.instances, 1, "only the wall is drawn: {stats:?}");
+}
+
+/// The GPU pass and the CPU path reject the same objects when only the frustum phase runs: one cube behind the camera
+/// is culled, the two in front are drawn, and both paths produce the same picture.
+#[test]
+fn gpu_culling_matches_the_cpu_path_frustum_for_frustum() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(96, 96) else { return };
+    if !r.gpu_culling() {
+        return unavailable("adapter cannot run the GPU cull pass");
+    }
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.scene.ambient = Color::BLACK;
+    world.scene.sun.intensity = 0.0;
+    world.render.shadows = false;
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    // A second mesh makes a second color batch, so the nonzero first instance of its indirect draw is exercised.
+    let small = world.add_mesh(MeshData::cube(0.8));
+    // Two cubes in front of the camera, one behind it: the frustum test alone separates them.
+    for (mesh, x, z) in [(cube, -1.5f32, 0.0f32), (small, 1.5, 0.0), (cube, 0.0, 6.0)] {
+        let id = world.spawn(mesh, Material::unlit(Color::WHITE));
+        world.scene[id].transform.position = Vec3::new(x, 0.0, z);
+    }
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 5.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+
+    r.set_occlusion(false);
+    r.set_gpu_culling(false);
+    assert!(!r.gpu_culling());
+    r.screenshot(&world).expect("screenshot");
+    let cpu = r.screenshot(&world).expect("screenshot");
+    let cpu_stats = r.last_stats();
+    assert_eq!((cpu_stats.instances, cpu_stats.culled), (2, 1), "the CPU path draws two of three cubes: {cpu_stats:?}");
+    assert_eq!((cpu_stats.gpu_culled, cpu_stats.gpu_visible), (0, 0), "the CPU path reports no GPU counters: {cpu_stats:?}");
+
+    r.set_gpu_culling(true);
+    assert!(r.gpu_culling());
+    r.screenshot(&world).expect("screenshot"); // the counters of the first GPU frame land on the next one
+    let gpu = r.screenshot(&world).expect("screenshot");
+    let gpu_stats = r.last_stats();
+    assert_eq!((gpu_stats.gpu_culled, gpu_stats.gpu_visible), (1, 2), "the GPU rejects and keeps the same cubes: {gpu_stats:?}");
+    assert_eq!((gpu_stats.instances, gpu_stats.culled), (2, 1), "the CPU stats still describe the same frame: {gpu_stats:?}");
+    let error = mean_channel_error(&cpu, &gpu);
+    assert!(error <= 1.0 / 255.0, "GPU culling changed the picture: mean absolute channel error {error:.6}");
+}
+
+/// The GPU Hi-Z phase rejects the same eight cubes the CPU phase does when a wall covers them, and the wall alone
+/// reaches the picture.
+#[test]
+fn gpu_hi_z_culling_rejects_the_cubes_a_wall_hides() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    if !r.gpu_culling() {
+        return unavailable("adapter cannot run the GPU cull pass");
+    }
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.scene.ambient = Color::BLACK;
+    world.scene.sun.intensity = 0.0;
+    world.render.shadows = false;
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    let wall = world.spawn(cube, Material::unlit(Color::WHITE));
+    world.scene[wall].transform.scale = Vec3::new(60.0, 60.0, 0.2);
+    for i in 0..8 {
+        let id = world.spawn(cube, Material::unlit(Color::rgb(1.0, 0.5, 0.0)));
+        let o = &mut world.scene[id];
+        o.transform.position = Vec3::new(-2.1 + 1.4 * (i % 4) as f32, if i < 4 { 0.7 } else { -0.7 }, -6.0);
+        o.transform.scale = Vec3::splat(0.6);
+    }
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 10.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+
+    r.set_occlusion(true);
+    r.screenshot(&world).expect("screenshot"); // records the depth and culls with it in the same capture
+    let image = r.screenshot(&world).expect("screenshot"); // reads the counters of the first culling frame
+    let stats = r.last_stats();
+    assert_eq!((stats.occluded, stats.instances), (8, 1), "the CPU agrees the wall hides every cube: {stats:?}");
+    assert_eq!((stats.gpu_culled, stats.gpu_visible), (8, 1), "the GPU pass rejects every cube behind the wall: {stats:?}");
+
+    // The CPU path draws the same wall-only picture: the GPU rejected exactly what the CPU did.
+    r.set_gpu_culling(false);
+    let cpu = r.screenshot(&world).expect("screenshot");
+    let error = mean_channel_error(&cpu, &image);
+    assert!(error <= 1.0 / 255.0, "GPU and CPU occlusion differ: mean absolute channel error {error:.6}");
+}
+
+/// A renderer with GPU culling switched off draws through the direct path and reports zero GPU counters, whether the
+/// switch is off or the adapter never supported the pass.
+#[test]
+fn gpu_culling_falls_back_to_direct_draws() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut world = World::default();
+    world.scene.background = Color::BLACK;
+    world.scene.ambient = Color::BLACK;
+    world.scene.sun.intensity = 0.0;
+    world.render.shadows = false;
+    let cube = world.add_mesh(MeshData::cube(1.0));
+    world.spawn(cube, Material::unlit(Color::WHITE));
+    world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+    world.scene.camera.look_at(Vec3::ZERO);
+
+    r.set_occlusion(false);
+    r.set_gpu_culling(false);
+    assert!(!r.gpu_culling(), "the switch is off");
+    let image = r.screenshot(&world).expect("screenshot");
+    let stats = r.last_stats();
+    assert_eq!((stats.instances, stats.culled), (1, 0), "the direct path still draws the cube: {stats:?}");
+    assert_eq!((stats.gpu_culled, stats.gpu_visible), (0, 0), "no GPU pass ran: {stats:?}");
+    assert!(image.pixel(32, 32)[0] > 0, "the capture holds the cube");
+
+    // Asking for the pass on a device that cannot run it is the same fallback, with the same numbers.
+    r.set_gpu_culling(true);
+    if !r.gpu_culling() {
+        let stats = {
+            r.screenshot(&world).expect("screenshot");
+            r.last_stats()
+        };
+        assert_eq!(
+            (stats.instances, stats.gpu_culled, stats.gpu_visible),
+            (1, 0, 0),
+            "an unsupported device stays on the CPU path: {stats:?}"
+        );
+    }
 }
 
 // ── W4-PASS: the frame's passes are declared in the pass graph, and execution follows that declaration ──────────────

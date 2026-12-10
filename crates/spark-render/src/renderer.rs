@@ -37,6 +37,8 @@ pub struct Renderer {
     pub(crate) frame_bind_group: wgpu::BindGroup,
     pub(crate) object_layout: wgpu::BindGroupLayout,
     pub(crate) object_buffer: wgpu::Buffer,
+    /// One u32 per instance record: the visible-index list group 1 binding 1 (see `gpu_cull.rs`).
+    pub(crate) object_visible_buffer: wgpu::Buffer,
     pub(crate) object_bind_group: wgpu::BindGroup,
     /// Object buffer size in bytes.
     pub(crate) object_capacity: usize,
@@ -137,6 +139,8 @@ pub struct Renderer {
     pub(crate) occlusion: crate::occlusion::Occlusion,
     /// Automatic exposure: this frame's GPU meter and the CPU adaptation (see `exposure.rs`).
     pub(crate) exposure: crate::exposure::Exposure,
+    /// GPU-driven culling: the compute pass, its indirect arguments and the compacted visible lists (see `gpu_cull.rs`).
+    pub(crate) gpu_cull: crate::gpu_cull::GpuCull,
     pub(crate) meshes: Vec<Option<GpuMesh>>,
     pub(crate) textures: Vec<GpuTexture>,
     /// `Assets::*_uid` of the entries above and of `cubemaps` (what a reload keeps).
@@ -166,6 +170,8 @@ pub struct Renderer {
     /// Which of `shadow_batches` belong to each cascade.
     pub(crate) cascade_batches: Vec<(usize, usize)>,
     pub(crate) scratch: Vec<u8>,
+    /// Identity list uploaded to group 1 binding 1 before the GPU cull pass overwrites the color records it keeps.
+    pub(crate) visible_scratch: Vec<u32>,
     pub(crate) world_matrices: Vec<Mat4>,
     pub(crate) world_visible: Vec<bool>,
     pub(crate) device_lost: Arc<AtomicBool>,
@@ -356,6 +362,19 @@ impl Renderer {
     /// Whether the previous frame's depth may reject boxes (culling phase 2, see `occlusion.rs`).
     pub fn occlusion_enabled(&self) -> bool {
         self.occlusion.is_enabled()
+    }
+
+    /// Turns GPU-driven culling on or off. On by default where the device supports it (desktop profile, indirect
+    /// first instance, six compute storage bindings): the color pass then draws from lists the GPU compacted, and the
+    /// shadow passes consume indirect arguments. Off, or on a device without those capabilities, the CPU builds the
+    /// batches and draws them directly, exactly as before (see `gpu_cull.rs`).
+    pub fn set_gpu_culling(&mut self, on: bool) {
+        self.gpu_cull.set_enabled(on);
+    }
+
+    /// Whether this renderer's device may run the GPU cull pass (see [`Renderer::set_gpu_culling`]).
+    pub fn gpu_culling(&self) -> bool {
+        self.gpu_cull.is_effective()
     }
 
     /// Numbers about the last rendered frame.

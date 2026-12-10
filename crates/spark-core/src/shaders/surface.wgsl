@@ -17,6 +17,9 @@ struct Object {
 // Per-object instance data of every drawn object (instanced draws). `object` = the one being drawn.
 // A storage array indexed by `instance_index` (the record index of the draw's first instance plus i).
 @group(1) @binding(0) var<storage, read> spark_objects: array<Object>;
+// Instance indices the frame draws, one slot per instance record: identity on the CPU path and a compacted list per
+// batch after the GPU cull pass. `instance_index` indexes this list, and its value indexes `spark_objects`.
+@group(1) @binding(1) var<storage, read> spark_visible: array<u32>;
 var<private> object: Object;
 // Sun shadow map (see `sun_shadow`).
 @group(0) @binding(1) var spark_shadow_map: texture_depth_2d_array;
@@ -805,7 +808,7 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
 
 @vertex
 fn spark_vs(v: VertexInput, @builtin(instance_index) spark_ii: u32) -> Fragment {
-    object = spark_objects[spark_ii];
+    object = spark_objects[spark_visible[spark_ii]];
     var f = SPARK_VERTEX(v);
     f.spark_instance = spark_ii;
     return f;
@@ -822,7 +825,7 @@ fn spark_facing(f: Fragment, front: bool) -> Fragment {
 
 @fragment
 fn spark_fs(f: Fragment, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    object = spark_objects[f.spark_instance];
+    object = spark_objects[spark_visible[f.spark_instance]];
     return SPARK_FRAGMENT(spark_facing(f, front));
 }
 
@@ -863,7 +866,7 @@ struct SparkStableOut {
 
 @fragment
 fn spark_fs_stable(f: Fragment, @builtin(front_facing) front: bool) -> SparkStableOut {
-    object = spark_objects[f.spark_instance];
+    object = spark_objects[spark_visible[f.spark_instance]];
     var o: SparkStableOut;
     o.depth = spark_plane_depth(f);
     o.color = SPARK_FRAGMENT(spark_facing(f, front));

@@ -41,6 +41,13 @@ pub struct FrameStats {
     /// Instance records the color pass drew this frame (visible, not occluded, opaque or blended objects). Lower than
     /// the same scene with occlusion culling off is what phase 2 bought; the shadow passes are not counted here.
     pub instances: u32,
+    /// Instance records the GPU cull pass rejected this frame (frustum and Hi-Z). Counted by the GPU itself and read
+    /// back a frame later, so it can lag `instances` by one frame; 0 when GPU culling is off or unavailable. The CPU
+    /// counters above stay the reference values, so a device on the fallback path reports the same frame as before.
+    pub gpu_culled: u32,
+    /// Instance records the GPU cull pass kept for the color pass: its actual instance count. Read back with
+    /// `gpu_culled` (one frame of lag); 0 when GPU culling is off or unavailable.
+    pub gpu_visible: u32,
     /// Visible lights that were not drawn anywhere this frame: left out of the frame's light budget
     /// (`Light::MAX_VISIBLE`) or not listed by a single cluster they reach. At most the number of visible lights.
     /// A light cut from one full cluster but listed by another was drawn, so it is not counted here.

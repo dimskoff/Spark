@@ -35,8 +35,8 @@ const MAX_TILES: u32 = 512;
 const QUERY_SPAN: u32 = 4;
 /// A tile hides a box only when the tile's far distance plus this margin is still nearer than the box: 5 cm plus 1 %
 /// of the distance (depth precision, tessellation and the one frame of lag all fit inside it).
-const MARGIN_BASE: f32 = 0.05;
-const MARGIN_FRACTION: f32 = 0.01;
+pub(crate) const MARGIN_BASE: f32 = 0.05;
+pub(crate) const MARGIN_FRACTION: f32 = 0.01;
 /// Below this a depth is not a surface: the scene pass clears depth to 0.0, which is the far plane of reversed-Z.
 const DEPTH_EPSILON: f32 = 1e-6;
 /// Clear value of the reduce target. Not a valid depth, so a tile no draw wrote decodes to "no surface".
@@ -110,6 +110,12 @@ impl Occlusion {
     /// frame a headless run draws, and the first frame can never reject anything (see `Renderer::screenshot`).
     pub(crate) fn has_pyramid(&self) -> bool {
         self.pyramid.is_some()
+    }
+
+    /// The decoded pyramid of the previous frame, if it has landed: `gpu_cull.rs` uploads level 0 from it so both
+    /// paths cull with the same distances.
+    pub(crate) fn pyramid(&self) -> Option<&Pyramid> {
+        self.pyramid.as_ref()
     }
 
     /// Turning it off drops everything in flight: no pass, no readback, and (until a frame is recorded again) no

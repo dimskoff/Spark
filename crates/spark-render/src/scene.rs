@@ -65,6 +65,8 @@ impl Renderer {
         if let Err(err) = self.occlusion_begin() {
             log::warn!("occlusion readback failed, drawing without phase 2 this frame: {err}");
         }
+        // The GPU cull pass reads its two counters a frame later: poll them without waiting, then build this frame.
+        self.gpu_cull.begin_frame(&self.device);
 
         let scene = &world.scene;
         let cam = &scene.camera;
@@ -362,6 +364,7 @@ impl Renderer {
         cands.clear();
         // The lights a cluster could not list join the ones the budget left out: a light is only "dropped" when it
         // reached no cluster at all; the pairs cut from a full cluster are the separate overflow counter.
+        let (gpu_culled, gpu_visible) = self.gpu_cull.stats();
         let mut stats = FrameStats {
             internal_size: internal,
             lights_dropped: (lights_dropped as u32).saturating_add(grid.unlisted),
@@ -369,8 +372,13 @@ impl Renderer {
             clusters: grid.occupied,
             cluster_lights: grid.index_entries,
             cluster_max: grid.max_lights,
+            gpu_culled,
+            gpu_visible,
             ..Default::default()
         };
+        // GPU culling keeps every drawable object in the color order and lets the compute pass reject it, so the
+        // stats above stay the CPU's decision while `gpu_*` report what the GPU actually did.
+        let gpu = self.gpu_cull.is_effective();
         let fallback = self.asset_shader(rs.shader, ShaderKind::Surface).unwrap_or(ShaderRef::Default);
         for (id, obj) in scene.iter() {
             if obj.mesh.is_none() {
@@ -413,10 +421,13 @@ impl Renderer {
             if hidden {
                 stats.occluded += 1;
             }
-            if (!in_view || hidden) && caster == 0 && !light_caster {
+            // The CPU drops a rejected object only on the fallback path. With GPU culling every drawable object
+            // keeps a record, so the pass can reject it from the same bounds and pyramid the CPU just used.
+            let visible = in_view && !hidden;
+            if !gpu && !visible && caster == 0 && !light_caster {
                 continue;
             }
-            let in_view = in_view && !hidden;
+            let in_view = visible;
             let variant = match m.effective_blend() {
                 BlendMode::Alpha => VARIANT_ALPHA,
                 BlendMode::Additive => VARIANT_ADDITIVE,
@@ -474,6 +485,7 @@ impl Renderer {
                 light_caster,
                 center,
                 radius,
+                bounds,
                 triangles: (gpu_mesh.index_count / 3) as u64,
             });
         }
@@ -482,7 +494,7 @@ impl Renderer {
 
         // Pipelines for every (shader, variant) in use; broken shaders fall back to the default.
         let mut usable: HashMap<(ShaderRef, u8), bool> = HashMap::new();
-        for c in cands.iter_mut().filter(|c| c.in_view) {
+        for c in cands.iter_mut().filter(|c| c.in_view || gpu) {
             let key = (c.shader, c.variant);
             let ok = match usable.get(&key) {
                 Some(&ok) => ok,
@@ -507,7 +519,11 @@ impl Renderer {
             let next = ids.len() as u32;
             c.batch = *ids.entry(c.key()).or_insert(next);
         }
-        order.extend((0..cands.len() as u32).filter(|&i| cands[i as usize].in_view));
+        if gpu {
+            order.extend(0..cands.len() as u32);
+        } else {
+            order.extend((0..cands.len() as u32).filter(|&i| cands[i as usize].in_view));
+        }
         let transparent = |c: &Candidate| c.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0;
         order.sort_by(|&a, &b| {
             let (a, b) = (&cands[a as usize], &cands[b as usize]);
@@ -518,8 +534,9 @@ impl Renderer {
             }
         });
         let scene_count = order.len();
-        // What the color pass drew: visible objects minus the ones phase 2 proved hidden.
-        stats.instances = scene_count as u32;
+        // What the color pass drew: visible objects minus the ones phase 2 proved hidden. In GPU mode the color order
+        // also holds the rejected records, so the count comes from the candidates, not from the order's length.
+        stats.instances = cands.iter().filter(|c| c.in_view).count() as u32;
         // One run of casters per cascade.
         let mut cascade_ends = Vec::with_capacity(cascades.len());
         for i in 0..cascades.len() {
@@ -587,7 +604,7 @@ impl Renderer {
             while sun_part && slot >= cascade_ends[sun_owner] {
                 sun_owner += 1;
             }
-            if !shadow_part {
+            if !shadow_part && c.in_view {
                 stats.triangles += c.triangles;
             }
             let list = if light_part {
@@ -624,8 +641,9 @@ impl Renderer {
         let needed = scratch.len();
         if let Some(bytes) = grown_capacity(self.object_capacity, needed, instance_limit) {
             self.object_capacity = bytes;
-            let (buffer, bind_group) = object_buffer(&self.device, &self.object_layout, self.object_capacity);
+            let (buffer, visible, bind_group) = object_buffer(&self.device, &self.object_layout, self.object_capacity);
             self.object_buffer = buffer;
+            self.object_visible_buffer = visible;
             self.object_bind_group = bind_group;
         }
         if !scratch.is_empty() {
@@ -641,6 +659,71 @@ impl Renderer {
         self.light_batches = light_batches;
         self.light_batch_owner = light_owner;
         self.light_batch_faces = light_faces;
+
+        // GPU culling: one record per color-pass slot, one indirect arg block per batch, and the identity visible list
+        // the pass compacts. It is encoded here, before the probe captures and the declared passes run, so every pass
+        // that reads the list or the arguments sees this frame's decision: a capture draws with direct draws but its
+        // shaders still map `instance_index` through the identity list written below.
+        self.visible_scratch.clear();
+        self.visible_scratch.extend(0..frame_records as u32);
+        if !self.visible_scratch.is_empty() {
+            self.queue.write_buffer(&self.object_visible_buffer, 0, bytemuck::cast_slice(&self.visible_scratch));
+        }
+
+        let mut batch_count = 0u32;
+        for b in self.batches.iter_mut() {
+            b.arg = batch_count;
+            batch_count += 1;
+        }
+        for b in self.shadow_batches.iter_mut() {
+            b.arg = batch_count;
+            batch_count += 1;
+        }
+        for b in self.light_batches.iter_mut() {
+            b.arg = batch_count;
+            batch_count += 1;
+        }
+        // Color batches start at 0 instances (the cull pass fills the count); the shadow and light batches are already
+        // culled by the CPU, so their count is final and they only need the visible-list indirection.
+        let mut args = Vec::with_capacity(batch_count as usize * INDIRECT_ARGS_WORDS);
+        for b in self.batches.iter() {
+            let index_count = self.meshes[b.mesh].as_ref().map_or(0, |m| m.index_count);
+            args.extend_from_slice(&indirect_args(index_count, 0, b.first));
+        }
+        for b in self.shadow_batches.iter().chain(self.light_batches.iter()) {
+            let index_count = self.meshes[b.mesh].as_ref().map_or(0, |m| m.index_count);
+            args.extend_from_slice(&indirect_args(index_count, b.count, b.first));
+        }
+        if gpu {
+            let mut records = Vec::with_capacity(scene_count);
+            for (batch, b) in self.batches.iter().enumerate() {
+                for slot in b.first..b.first + b.count {
+                    let c = &self.candidates[self.order[slot as usize] as usize];
+                    let opaque = c.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0;
+                    records.push(GpuCullRecord {
+                        min: c.bounds.min.extend(0.0).to_array(),
+                        max: c.bounds.max.extend(0.0).to_array(),
+                        info: [batch as u32, u32::from(opaque), slot, b.first],
+                    });
+                }
+            }
+            if records.is_empty() {
+                self.gpu_cull.clear_frame();
+            } else {
+                self.gpu_cull.prepare(
+                    &self.device,
+                    &self.queue,
+                    encoder,
+                    &self.object_buffer,
+                    &self.object_visible_buffer,
+                    view_proj,
+                    self.occlusion.pyramid(),
+                    &records,
+                    &args,
+                    batch_count,
+                );
+            }
+        }
 
         // The frame's material bind groups and its probe captures are part of preparing the frame, not of drawing it:
         // both read the batches above, and the capture passes need the same bind groups the color pass will bind.
@@ -823,7 +906,12 @@ impl Renderer {
                     last_mesh = b.mesh;
                     last_skin = b.skin;
                 }
-                pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
+                if self.gpu_cull.active() {
+                    // Instance count and first instance come from the cull pass's compacted list.
+                    pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
+                } else {
+                    pass.draw_indexed(0..mesh.index_count, 0, b.first..b.first + b.count);
+                }
             }
         }
         self.batches = batches;

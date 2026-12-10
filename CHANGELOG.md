@@ -86,6 +86,11 @@ read the entries below for your old version and the new one, fix the code, then 
   the pixels and stays close to native; `spark-render`'s `taa_upscale_bench` (GTX 1660 SUPER, 1280x720) reports
   3.62 ms GPU at 1.0 versus 2.25 ms at 0.67 for a shading-bound scene, while a scene where the post chain dominates
   pays the ~0.2 ms of the reconstruction instead. Showcase: `examples/showcase/temporal-upscale`.
+- GPU-driven culling: the color pass now draws from compacted instance lists the GPU builds, with one compute pass
+  over the frame's instance records (frustum and the previous frame's Hi-Z occlusion) and `DrawIndexedIndirect`
+  arguments per batch, so 100k instanced objects can be culled without a CPU round trip. The CPU path remains the
+  fallback on adapters without the compute/indirect features, and `spark bench` / `spark report` report `gpu_culled`
+  and `gpu_visible` (one frame old) next to the CPU counters. `examples/showcase/city-100k` is the reference scene.
 - Dense point lights no longer break the lit pool into rectangular cluster blocks: a cluster keeps its 128 most
   important lights (brightness at the cell) instead of the first 32, 256 lights of moderate range fit without a cut,
   `lights_dropped` counts distinct lights drawn nowhere (never more than the light count) and the new

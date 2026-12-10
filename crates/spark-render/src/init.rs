@@ -211,20 +211,33 @@ impl Renderer {
                 },
             ],
         );
-        // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`.
+        // Group 1: the instance records of every drawn object, a storage buffer indexed by `instance_index`, and the
+        // visible-index list that maps an instance index to its record (identity on the CPU path, compacted on the GPU).
         let object_layout = bind_group_layout(
             &device,
             "spark objects",
-            &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: vf,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: vf,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: vf,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
         );
         // Base texture, its sampler and the material normal map (2D canvas uses only the first two).
         let texture_layout = bind_group_layout(
@@ -359,7 +372,8 @@ impl Renderer {
         // group below binds the entire buffer) and never smaller than one record.
         let binding_records = crate::resources::instance_capacity(granted_limits.max_storage_buffer_binding_size) as usize;
         let object_capacity = (64 * 1024).min(binding_records * size_of::<ObjectUniform>()).max(size_of::<ObjectUniform>());
-        let (object_buffer, object_bind_group) = object_buffer(&device, &object_layout, object_capacity);
+        let (object_buffer, object_visible_buffer, object_bind_group) = object_buffer(&device, &object_layout, object_capacity);
+        let gpu_cull = crate::gpu_cull::GpuCull::new(&device, gpu_profile);
 
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("spark shadow shader"),
@@ -582,6 +596,7 @@ impl Renderer {
             frame_bind_group: scene_bind_group,
             object_layout,
             object_buffer,
+            object_visible_buffer,
             object_bind_group,
             object_capacity,
             frame_layout,
@@ -651,6 +666,7 @@ impl Renderer {
             capture: None,
             occlusion: crate::occlusion::Occlusion::default(),
             exposure: crate::exposure::Exposure::probe(adapter),
+            gpu_cull,
             meshes: Vec::new(),
             mesh_uids: Vec::new(),
             texture_uids: Vec::new(),
@@ -671,6 +687,7 @@ impl Renderer {
             shadow_batches: Vec::new(),
             cascade_batches: Vec::new(),
             scratch: Vec::new(),
+            visible_scratch: Vec::new(),
             world_matrices: Vec::new(),
             world_visible: Vec::new(),
             device_lost,

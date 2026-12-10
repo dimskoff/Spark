@@ -134,6 +134,8 @@ pub(crate) struct Candidate {
     /// World bounding sphere.
     pub(crate) center: Vec3,
     pub(crate) radius: f32,
+    /// Local-space bounds: the GPU cull pass tests these corners against the frame's view-projection.
+    pub(crate) bounds: spark_core::Aabb,
     pub(crate) triangles: u64,
 }
 
@@ -173,6 +175,8 @@ pub(crate) struct Batch3 {
     /// Instance record index of the batch's first object (`first_instance`).
     pub(crate) first: u32,
     pub(crate) count: u32,
+    /// Which five-word block of the frame's indirect arguments this batch draws from.
+    pub(crate) arg: u32,
 }
 
 /// Adds one instance of `key` to `batches`, starting a new batch when the run breaks (`break_run`: a cascade or a
@@ -188,7 +192,13 @@ pub(crate) fn push_instance(batches: &mut Vec<Batch3>, key: BatchKey, first: u32
 }
 
 /// Bytes of one instance record: group 1 is bound as a flat `array<Object>`, so the binding limit is a record count.
-const INSTANCE_RECORD_BYTES: u64 = size_of::<ObjectUniform>() as u64;
+pub(crate) const INSTANCE_RECORD_BYTES: u64 = size_of::<ObjectUniform>() as u64;
+
+/// Bytes of the visible-index list (one u32 per instance record) for an object buffer of `record_bytes` bytes. The
+/// vertex and shadow shaders read this list to map `instance_index` to the record the color or shadow pass draws.
+pub(crate) fn visible_list_bytes(record_bytes: usize) -> usize {
+    (record_bytes as u64 / INSTANCE_RECORD_BYTES).max(1) as usize * size_of::<u32>()
+}
 
 /// Stable error code of a frame whose instance records do not fit the storage binding.
 pub(crate) const INSTANCE_BUDGET_CODE: &str = "SPK-1502";
@@ -269,6 +279,7 @@ impl Batch3 {
             emissive_map: key.emissive_map,
             first,
             count: 1,
+            arg: 0,
         }
     }
 

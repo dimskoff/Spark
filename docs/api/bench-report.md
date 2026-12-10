@@ -27,6 +27,7 @@ The 3D pass and the 2D canvas are counted separately, so neither kind of game lo
 |---|---|
 | `draw_calls` | 3D color-pass batches (one per shader, material and blend run) |
 | `instances` | objects the 3D color pass drew; `occluded` and `culled` are the ones culling removed |
+| `gpu_culled` / `gpu_visible` | what the GPU cull pass itself rejected and kept (one frame old); 0 when the device runs the CPU path |
 | `triangles` | triangles the 3D color pass submitted |
 | `canvas_draw_calls` | 2D canvas batches, both layers: one per run of vertices that share a texture and filter |
 | `canvas_quads` | 2D canvas quads, both layers, six vertices each: a shape, a sprite and one glyph are one; a circle's fan counts one per six vertices |

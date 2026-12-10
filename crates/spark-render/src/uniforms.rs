@@ -175,6 +175,47 @@ pub(crate) struct PassUniform {
     pub(crate) output_size: [f32; 4],
 }
 
+/// Matches `struct CullParams` in spark-render/src/shaders/gpu_cull.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GpuCullParams {
+    pub(crate) view_proj: [[f32; 4]; 4],
+    /// xyz camera position, w near plane.
+    pub(crate) camera: [f32; 4],
+    /// xyz camera forward axis, w far plane.
+    pub(crate) forward: [f32; 4],
+    /// x scale, y scale (scene size / tile edge), z tiles x, w tiles y.
+    pub(crate) grid: [f32; 4],
+    /// occlusion on (0 / 1), nearest surface, margin base, margin fraction.
+    pub(crate) flags: [f32; 4],
+    /// The view-projection that rendered the pyramid (the previous frame's).
+    pub(crate) prev_view_proj: [[f32; 4]; 4],
+    /// Color record count, batch count, 0, 0.
+    pub(crate) counters: [u32; 4],
+}
+
+/// Matches `struct CullRecord` in spark-render/src/shaders/gpu_cull.wgsl: the local bounds of one color-pass record,
+/// and its batch / flags / object index / compacted-list base.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(crate) struct GpuCullRecord {
+    pub(crate) min: [f32; 4],
+    pub(crate) max: [f32; 4],
+    /// batch index, flags (1 = opaque), object record index, list base.
+    pub(crate) info: [u32; 4],
+}
+
+/// Words of one `DrawIndexedIndirect` argument block: index count, instance count, first index, base vertex,
+/// first instance.
+pub(crate) const INDIRECT_ARGS_WORDS: usize = 5;
+/// Bytes of one `DrawIndexedIndirect` argument block.
+pub(crate) const INDIRECT_ARGS_BYTES: u64 = (INDIRECT_ARGS_WORDS * std::mem::size_of::<u32>()) as u64;
+
+/// One `DrawIndexedIndirect` argument block, four bytes each.
+pub(crate) fn indirect_args(index_count: u32, instance_count: u32, first_instance: u32) -> [u32; INDIRECT_ARGS_WORDS] {
+    [index_count, instance_count, 0, 0, first_instance]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
