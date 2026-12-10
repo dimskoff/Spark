@@ -26,7 +26,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Ropes and articulated joints](api/ropes-articulations.md) - `physics.rope` winches and cables, and the `multibody` / `softness` joint options.
 - [Water and buoyancy](api/water.md) - Water volumes with buoyancy, drag, flow, waves, `in_water` and enter/exit events.
 - [Terrain](api/terrain.md) - `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
-- [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.
+- [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
 - [2D drawing and pictures](api/drawing.md) - 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.

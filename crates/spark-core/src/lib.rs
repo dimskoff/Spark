@@ -116,7 +116,7 @@ pub use terrain::{Terrain, TerrainId, TerrainLayer, TerrainSpec, Terrains};
 pub use text::{FontId, Fonts};
 pub use time::Time;
 pub use ui::{Rect, Ui, UiStyle};
-pub use vehicle::{Vehicle, VehicleInput, VehicleTuning, Wheel, WheelState};
+pub use vehicle::{Differential, Drivetrain, Tire, TorquePoint, Vehicle, VehicleInput, VehicleTuning, Wheel, WheelState};
 pub use world::{Level, ScriptFailure, ServeSettings, WindowSettings, World};
 
 /// Engine version.

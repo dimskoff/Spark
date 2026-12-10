@@ -46,6 +46,36 @@ function start()
         return v.speed
     end), "a detached handle raises an error")
 
+    -- A drivetrain adds rpm, gear, wheel slip and manual shifts; the simple car above keeps working unchanged.
+    local geared = spawn(Mesh.box(1.8, 0.5, 4), "blue", {
+        position = vec3(6, 0.9, 0),
+        body = { type = "dynamic", mass = 1200 },
+    })
+    local d = vehicle.attach(geared, {
+        wheels = {
+            { position = vec3(-0.8, 0, -1.4), steer = true, drive = true, brake = true },
+            { position = vec3(0.8, 0, -1.4), steer = true, drive = true, brake = true },
+            { position = vec3(-0.8, 0, 1.4), brake = true },
+            { position = vec3(0.8, 0, 1.4), brake = true },
+        },
+        drivetrain = {
+            gears = { 3.5, 2.2 },
+            rear_tire = { d = 0.7 },
+            abs = true,
+            traction_control = true,
+        },
+    })
+    expect(d.gear == 1, "an automatic starts in first gear, got " .. d.gear)
+    expect(d.rpm > 0, "the engine idles, rpm = " .. d.rpm)
+    d:shift(2)
+    expect(d.gear == 2, "shift(2) engages second, got " .. d.gear)
+    expect(type(d.wheels[1].slip_ratio) == "number", "a wheel reports its slip ratio")
+    expect(type(d.wheels[1].slip_angle) == "number", "a wheel reports its slip angle")
+    d.throttle = 1
+    wait(0.5)
+    expect(d.rpm > 0, "the engine turns under throttle, rpm = " .. d.rpm)
+    d:detach()
+
     expect(not pcall(function()
         return vehicle.attach(spawn(Mesh.cube()), { wheels = {} })
     end), "an empty wheel list errors")

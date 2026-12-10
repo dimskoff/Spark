@@ -31,10 +31,21 @@ function start()
     v = vehicle.attach(car, {
         wheels = {
             -- Local forward is -Z, so the front pair sits at negative Z.
-            { position = vec3(-0.8, 0, -1.4), steer = true, drive = true },
-            { position = vec3(0.8, 0, -1.4), steer = true, drive = true },
+            { position = vec3(-0.8, 0, -1.4), steer = true, drive = true, brake = true },
+            { position = vec3(0.8, 0, -1.4), steer = true, drive = true, brake = true },
             { position = vec3(-0.8, 0, 1.4), brake = true },
             { position = vec3(0.8, 0, 1.4), brake = true },
+        },
+        -- A full drivetrain: torque curve, automatic gearbox, Pacejka tyres, ABS and traction control.
+        drivetrain = {
+            gears = { 3.8, 2.4, 1.7, 1.3, 1.05 },
+            final_drive = 3.4,
+            rear_tire = { d = 0.85 },
+            anti_roll_front = 6000,
+            anti_roll_rear = 4000,
+            downforce = 2,
+            abs = true,
+            traction_control = true,
         },
     })
     input.bind({ left = { "a" }, right = { "d" }, down = { "s" }, up = { "w" } })
@@ -60,8 +71,12 @@ function render()
             touching += 1
         end
     end
-    draw.text(string.format("speed %.1f m/s   wheels on ground: %d   (WASD drive, Space brake)", v.speed, touching), 16, 16, {
-        size = 22,
+    local gear = if v.gear < 0 then "R" elseif v.gear == 0 then "N" else tostring(v.gear)
+    draw.text(string.format("speed %.1f m/s   gear %s   rpm %.0f   wheels: %d   (WASD drive, Space brake)",
+        v.speed, gear, v.rpm, touching), 16, 16, { size = 22, shadow = true })
+    -- A rear wheel sliding sideways: the angle between its heading and its velocity.
+    draw.text(string.format("rear slip %.2f rad   slip ratio %.2f", state[3].slip_angle, state[3].slip_ratio), 16, 46, {
+        size = 18,
         shadow = true,
     })
 end

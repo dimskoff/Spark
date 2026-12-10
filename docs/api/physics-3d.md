@@ -16,10 +16,9 @@ local box = spawn(Mesh.cube(), "orange", { position = vec3(0, 4, 0), body = "dyn
 box:on("collision", function(other, info) if info.speed > 3 then sound.play("sounds/thud.wav") end end)
 ```
 
-**Mass.** Without `mass`, a body weighs its collider volume × density 1 (1 kg/m³): a 1 m cube is 1 kg, a sphere of
-radius 0.5 m is about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is therefore light. A ball needs several times
-the mass of what it should move - `mass = 8` on a 0.5 m-radius ball shoves a 1 m box (1 kg) convincingly, while the
-default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has to transfer momentum.
+**Mass.** Without `mass`, a body weighs its collider volume (1 kg/m³): a 1 m cube is 1 kg, a 0.5 m sphere about 0.5 kg.
+Everything is light: a small fast body mostly bounces off a bigger one. Set `mass` explicitly whenever a collision has to
+transfer momentum - `mass = 8` on a 0.5 m ball shoves a 1 m box (1 kg) convincingly, the default 0.5 kg barely moves it.
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
   `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`

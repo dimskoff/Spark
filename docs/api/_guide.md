@@ -1099,10 +1099,9 @@ local box = spawn(Mesh.cube(), "orange", { position = vec3(0, 4, 0), body = "dyn
 box:on("collision", function(other, info) if info.speed > 3 then sound.play("sounds/thud.wav") end end)
 ```
 
-**Mass.** Without `mass`, a body weighs its collider volume × density 1 (1 kg/m³): a 1 m cube is 1 kg, a sphere of
-radius 0.5 m is about 0.5 kg and radius 0.25 m about 0.07 kg. Everything is therefore light. A ball needs several times
-the mass of what it should move - `mass = 8` on a 0.5 m-radius ball shoves a 1 m box (1 kg) convincingly, while the
-default 0.5 kg barely moves it. Set `mass` explicitly whenever a collision has to transfer momentum.
+**Mass.** Without `mass`, a body weighs its collider volume (1 kg/m³): a 1 m cube is 1 kg, a 0.5 m sphere about 0.5 kg.
+Everything is light: a small fast body mostly bounces off a bigger one. Set `mass` explicitly whenever a collision has to
+transfer momentum - `mass = 8` on a 0.5 m ball shoves a 1 m box (1 kg) convincingly, the default 0.5 kg barely moves it.
 
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
   `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
@@ -1361,13 +1360,40 @@ v.steer = -1
 - Sideways slip is cancelled in one step but never by more than `grip * suspension load`, so a low `grip` slides like
   ice. The car's own body needs real colliders: the wheels only look for ground, they do not collide for it.
 - Inputs `throttle` (-1..1), `steer` (-1..1), `brake` (0..1) and `handbrake` are clamped on write. Read `speed` (m/s
-  along the body's local -Z, negative when reversing) and `wheels`: one `{ contact, compression, position, spin }` per
-  wheel, in attach order. `v:detach()` removes the vehicle; the handle then raises a stale-handle error.
+  along the body's local -Z, negative when reversing) and `wheels`: one
+  `{ contact, compression, position, spin, slip_ratio, slip_angle }` per wheel, in attach order. `v:detach()` removes the
+  vehicle; the handle then raises a stale-handle error.
 - `vehicle.of(obj)` returns the handle of the vehicle `obj` already has (an authored component, or one from
   `vehicle.attach`) and is an error when it has none. Inputs and per-wheel state are runtime state: a scene file saves
   the wheels and the tuning, never the driving.
 - Defaults: `radius` 0.35 m, `suspension_rest` 0.3 m, `stiffness` 25000 N/m, `damping` 3000 N·s/m, `engine_force` 8000 N,
   `brake_force` 12000 N, `max_steer` 30 degrees, `grip` 1. Attaching to an object without a dynamic body is an error.
+
+Add a `drivetrain` table for a full car: an engine torque curve, gearbox with reverse and automatic or manual shifting,
+a clutch, an open or limited-slip differential, one Pacejka tyre per axle, wheel inertia (wheels spin up and lock),
+anti-roll bars, downforce, ABS and traction control. Without the table the simple force model above runs unchanged, so
+existing cars keep their handling.
+
+```luau
+local v = vehicle.attach(car, {
+    wheels = { ... }, -- the four wheels above
+    drivetrain = {
+        torque = { { rpm = 1000, torque = 220 }, { rpm = 6000, torque = 330 } },
+        gears = { 3.8, 2.4, 1.7, 1.3 },
+        final_drive = 3.4,
+        rear_tire = { d = 0.7 }, -- less rear grip: the tail slides
+        differential = "limited_slip",
+        abs = true,
+        traction_control = true,
+        anti_roll_front = 8000,
+        downforce = 4,
+    },
+})
+v.throttle = 1
+-- Telemetry: engine speed, engaged gear and slip at each wheel.
+print(v.rpm, v.gear, v.wheels[3].slip_angle)
+v:shift(2) -- an explicit shift makes the gearbox manual
+```
 
 ## Cloth
 

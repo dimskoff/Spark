@@ -343,9 +343,18 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "vehicles",
         title: "Vehicles",
-        summary: "Raycast-wheel cars: wheel mounts and springs, engine and brake force, steering, grip and per-wheel state.",
+        summary: "Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.",
         sections: &[section("Vehicles", "`vehicle.attach` puts a raycast-wheel car on a dynamic body and reads its wheel state.")],
-        items: &["table:vehicle", "class:Vehicle", "type:VehicleSpec", "type:WheelSpec", "type:WheelState"],
+        items: &[
+            "table:vehicle",
+            "class:Vehicle",
+            "type:VehicleSpec",
+            "type:WheelSpec",
+            "type:WheelState",
+            "type:DrivetrainSpec",
+            "type:TireSpec",
+            "type:TorquePointSpec",
+        ],
     },
     Page {
         id: "cloth",

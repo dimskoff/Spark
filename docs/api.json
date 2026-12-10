@@ -1747,7 +1747,7 @@
     },
     {
       "name": "WheelState",
-      "def": "{ contact: boolean, compression: number, position: vector, spin: number, }",
+      "def": "{ contact: boolean, compression: number, position: vector, spin: number, slip_ratio: number, slip_angle: number, }",
       "doc": "What one wheel found in the last fixed step (read through `Vehicle.wheels`).",
       "fields": [
         {
@@ -1768,13 +1768,184 @@
         {
           "name": "spin",
           "ty": "number",
-          "doc": "Visual spin angle in radians, accumulated while the wheel rolls."
+          "doc": "Visual spin angle in radians, accumulated from the wheel's angular velocity."
+        },
+        {
+          "name": "slip_ratio",
+          "ty": "number",
+          "doc": "Longitudinal slip ratio: positive spins, negative locks under braking. Read-only."
+        },
+        {
+          "name": "slip_angle",
+          "ty": "number",
+          "doc": "Slip angle in radians: the angle between the wheel's heading and its velocity. Read-only."
+        }
+      ]
+    },
+    {
+      "name": "TorquePointSpec",
+      "def": "{ rpm: number?, torque: number?, }",
+      "doc": "One engine torque curve point: torque in N*m at an engine speed.",
+      "fields": [
+        {
+          "name": "rpm",
+          "ty": "number?",
+          "doc": "Engine speed in rpm. Default 1000."
+        },
+        {
+          "name": "torque",
+          "ty": "number?",
+          "doc": "Crank torque at that speed in N*m. Default 220."
+        }
+      ]
+    },
+    {
+      "name": "TireSpec",
+      "def": "{ b: number?, c: number?, d: number?, e: number?, longitudinal_b: number?, load_sensitivity: number?, }",
+      "doc": "A simplified Pacejka tyre for one axle. Peak grip is `d` times the wheel load; the shape is `b`, `c`, `e`.",
+      "fields": [
+        {
+          "name": "b",
+          "ty": "number?",
+          "doc": "Lateral stiffness: how fast side force builds with slip angle. Default 10."
+        },
+        {
+          "name": "c",
+          "ty": "number?",
+          "doc": "Shape factor: the force peaks near 15 degrees and keeps most grip past it. Default 1.3."
+        },
+        {
+          "name": "d",
+          "ty": "number?",
+          "doc": "Peak friction coefficient (times the load gives peak force). Lower on the rear drifts. Default 1."
+        },
+        {
+          "name": "e",
+          "ty": "number?",
+          "doc": "Curvature: 1 keeps the curve flat past the peak, lower falls off faster. Default 0.97."
+        },
+        {
+          "name": "longitudinal_b",
+          "ty": "number?",
+          "doc": "Longitudinal stiffness: how fast drive/brake force builds with slip ratio. Default 12."
+        },
+        {
+          "name": "load_sensitivity",
+          "ty": "number?",
+          "doc": "Peak grip lost per unit of load above the wheel's nominal load. Default 0.12."
+        }
+      ]
+    },
+    {
+      "name": "DrivetrainSpec",
+      "def": "{ torque: { TorquePointSpec }?, idle_rpm: number?, redline_rpm: number?, gears: { number }?, reverse: number?, final_drive: number?, up_rpm: number?, down_rpm: number?, manual: boolean?, clutch: number?, differential: (\"open\" | \"limited_slip\")?, limited_slip_bias: number?, wheel_inertia: number?, front_tire: TireSpec?, rear_tire: TireSpec?, anti_roll_front: number?, anti_roll_rear: number?, downforce: number?, abs: boolean?, traction_control: boolean?, }",
+      "doc": "Engine, gearbox, differential, tyres and aero. A vehicle without this table keeps the simple force model.",
+      "fields": [
+        {
+          "name": "torque",
+          "ty": "{ TorquePointSpec }?",
+          "doc": "Engine torque curve, sorted by rpm. Default: 220 N*m at 1000 rpm up to 220 at 7000 rpm."
+        },
+        {
+          "name": "idle_rpm",
+          "ty": "number?",
+          "doc": "Idle engine speed in rpm. Default 850."
+        },
+        {
+          "name": "redline_rpm",
+          "ty": "number?",
+          "doc": "The rev limiter cuts fuel above this engine speed in rpm. Default 7000."
+        },
+        {
+          "name": "gears",
+          "ty": "{ number }?",
+          "doc": "Forward gear ratios, first (shortest) first. Default { 3.8, 2.4, 1.7, 1.3, 1.05, 0.85 }."
+        },
+        {
+          "name": "reverse",
+          "ty": "number?",
+          "doc": "Reverse gear ratio. Default 3.5."
+        },
+        {
+          "name": "final_drive",
+          "ty": "number?",
+          "doc": "Final-drive ratio between the gearbox and the wheels. Default 3.4."
+        },
+        {
+          "name": "up_rpm",
+          "ty": "number?",
+          "doc": "An automatic upshifts above this engine speed. Default 6200."
+        },
+        {
+          "name": "down_rpm",
+          "ty": "number?",
+          "doc": "An automatic downshifts below this engine speed. Default 2400."
+        },
+        {
+          "name": "manual",
+          "ty": "boolean?",
+          "doc": "`Vehicle:shift` is the only way to change gear. Default false (automatic)."
+        },
+        {
+          "name": "clutch",
+          "ty": "number?",
+          "doc": "How much engine torque reaches the gearbox, 0..1. Default 1."
+        },
+        {
+          "name": "differential",
+          "ty": "(\"open\" | \"limited_slip\")?",
+          "doc": "`\"open\"` splits axle torque equally; `\"limited_slip\"` sends more to the slower wheel. Default \"open\"."
+        },
+        {
+          "name": "limited_slip_bias",
+          "ty": "number?",
+          "doc": "Share of the axle torque a limited slip may move to the slower wheel, 0..0.5. Default 0.4."
+        },
+        {
+          "name": "wheel_inertia",
+          "ty": "number?",
+          "doc": "Wheel moment of inertia in kg*m^2: a heavier wheel spins up and locks slower. Default 2.5."
+        },
+        {
+          "name": "front_tire",
+          "ty": "TireSpec?",
+          "doc": "Tyre of the front axle. Omitted keys keep the default tyre."
+        },
+        {
+          "name": "rear_tire",
+          "ty": "TireSpec?",
+          "doc": "Tyre of the rear axle: a low `d` here makes the car drift. Omitted keys keep the default tyre."
+        },
+        {
+          "name": "anti_roll_front",
+          "ty": "number?",
+          "doc": "Anti-roll bar stiffness of the front axle in N per unit compression difference. Default 0."
+        },
+        {
+          "name": "anti_roll_rear",
+          "ty": "number?",
+          "doc": "Anti-roll bar stiffness of the rear axle in N per unit compression difference. Default 0."
+        },
+        {
+          "name": "downforce",
+          "ty": "number?",
+          "doc": "Downforce in N per (m/s)^2 of forward speed, applied down the body's -Y. Default 0."
+        },
+        {
+          "name": "abs",
+          "ty": "boolean?",
+          "doc": "ABS keeps a braking wheel at its peak-grip slip instead of locking. Default false."
+        },
+        {
+          "name": "traction_control",
+          "ty": "boolean?",
+          "doc": "Traction control cuts engine torque when a driven wheel spins. Default false."
         }
       ]
     },
     {
       "name": "VehicleSpec",
-      "def": "{ wheels: { WheelSpec }, engine_force: number?, brake_force: number?, max_steer: number?, grip: number?, }",
+      "def": "{ wheels: { WheelSpec }, engine_force: number?, brake_force: number?, max_steer: number?, grip: number?, drivetrain: DrivetrainSpec?, }",
       "doc": "Options of `vehicle.attach`. Omitted keys use the defaults below.",
       "fields": [
         {
@@ -1801,6 +1972,11 @@
           "name": "grip",
           "ty": "number?",
           "doc": "Lateral grip coefficient: the sideways force never exceeds grip * load. Default 1."
+        },
+        {
+          "name": "drivetrain",
+          "ty": "DrivetrainSpec?",
+          "doc": "Engine, gearbox, differential, tyres and aero. No table = the simple force model."
         }
       ]
     },
@@ -5864,12 +6040,35 @@
           "doc": "Forward speed in m/s from the simulated body (negative when reversing). Read-only."
         },
         {
+          "name": "rpm",
+          "ty": "number",
+          "doc": "Engine speed of the last step in rpm (0 without a drivetrain). Read-only."
+        },
+        {
+          "name": "gear",
+          "ty": "number",
+          "doc": "Engaged gear: -1 reverse, 0 neutral, 1.. forward (0 without a drivetrain). Read-only."
+        },
+        {
           "name": "wheels",
           "ty": "{ WheelState }",
           "doc": "Per-wheel state of the last fixed step, in attach order. Read-only."
         }
       ],
       "methods": [
+        {
+          "name": "shift",
+          "generics": "",
+          "params": [
+            {
+              "name": "gear",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Engages gear n and switches the gearbox to manual; out of range clamps to the gearbox."
+        },
         {
           "name": "detach",
           "generics": "",
@@ -7757,7 +7956,7 @@
           }
         }
       ],
-      "doc": "Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,\nengine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`."
+      "doc": "Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,\nengine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`. A `drivetrain` table adds\nan engine torque curve, gearbox, differential, Pacejka tyres, wheel spin, anti-roll bars, downforce, ABS and traction\ncontrol; rpm, gear and per-wheel slip are then readable."
     },
     {
       "name": "cloth",
@@ -14276,6 +14475,16 @@
               "clamp": true
             },
             "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "drivetrain",
+            "kind": "option",
+            "luau_type": "Drivetrain?",
+            "doc": "Engine, gearbox, differential, tyres and aero. Absent = the simple force model.",
+            "default": null,
             "read_only": false,
             "hidden": false,
             "transient": false

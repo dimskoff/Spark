@@ -22,6 +22,13 @@ read the entries below for your old version and the new one, fix the code, then 
   collision), jumping and a small level. Both ship render defaults (atmosphere sky, TAA, SSR on the wet-looking road,
   contact shadows) and a scenario test.
 
+### Vehicles
+
+- `vehicle.attach` takes a `drivetrain` table: an engine torque curve, gearbox with reverse and automatic or manual
+  shifting, clutch, open or limited-slip differential, a Pacejka tyre per axle with load sensitivity, wheel inertia,
+  anti-roll bars, downforce, ABS and traction control. `Vehicle.rpm`, `Vehicle.gear`, `Vehicle:shift(n)` and the wheel
+  `slip_ratio` / `slip_angle` expose the telemetry. A car without the table keeps the simple force model unchanged.
+
 ### Rendering
 
 - Dense point lights no longer break the lit pool into rectangular cluster blocks: a cluster keeps its 128 most

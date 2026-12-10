@@ -78,7 +78,7 @@ fn the_inputs_and_wheel_state_are_runtime_state() {
     let id = world.find_node(&file.nodes[0].id).unwrap();
     let car = world.scene[id].vehicle.as_mut().expect("the file gave the object a vehicle");
     car.input = VehicleInput { throttle: 1.0, steer: -0.5, brake: 0.25, handbrake: true };
-    car.state[0] = WheelState { contact: true, compression: 0.5, point: spark_core::glam::Vec3::Y, spin: 3.0 };
+    car.state[0] = WheelState { contact: true, compression: 0.5, point: spark_core::glam::Vec3::Y, spin: 3.0, ..WheelState::default() };
 
     // The captured document describes the same car, and the value has no `input` or `state` keys at all.
     let saved = capture(&mut world);
@@ -112,6 +112,25 @@ fn car_with_defaults() -> Vehicle {
         ],
         VehicleTuning { engine_force: 9000.0, brake_force: 13000.0, max_steer: 35f32.to_radians(), grip: 0.9 },
     )
+}
+
+#[test]
+fn a_drivetrain_round_trips_through_a_scene_file() {
+    let text = vehicle(
+        "wheels = [{ position = [0, 0, 0] }]\ndrivetrain = { gears = [3.0, 2.0], rear_tire = { d = 0.7 }, abs = true, anti_roll_front = 5000.0 }\n",
+    );
+    let file = parse(&text).unwrap().file;
+    let car = vehicle_of(&file.nodes[0]);
+    let drivetrain = car.drivetrain.expect("the file's drivetrain");
+    assert_eq!(drivetrain.gears, vec![3.0, 2.0]);
+    assert_eq!(drivetrain.rear_tire.d, 0.7);
+    assert!((drivetrain.front_tire.d - spark_core::vehicle::DEFAULT_TIRE_D).abs() < 1e-6, "an omitted tyre key keeps its default");
+    assert!(drivetrain.abs && drivetrain.anti_roll_front == 5000.0);
+
+    let saved = to_string(&file).unwrap();
+    let again = parse(&saved).unwrap().file;
+    assert_eq!(again, file, "saving and loading a drivetrain is stable:\n{saved}");
+    assert_eq!(to_string(&again).unwrap(), saved);
 }
 
 #[test]

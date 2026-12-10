@@ -1228,8 +1228,80 @@ export type WheelState = {
     compression: number,
     -- World-space contact point in metres (the mount point while airborne).
     position: vector,
-    -- Visual spin angle in radians, accumulated while the wheel rolls.
+    -- Visual spin angle in radians, accumulated from the wheel's angular velocity.
     spin: number,
+    -- Longitudinal slip ratio: positive spins, negative locks under braking. Read-only.
+    slip_ratio: number,
+    -- Slip angle in radians: the angle between the wheel's heading and its velocity. Read-only.
+    slip_angle: number,
+}
+
+-- One engine torque curve point: torque in N*m at an engine speed.
+export type TorquePointSpec = {
+    -- Engine speed in rpm. Default 1000.
+    rpm: number?,
+    -- Crank torque at that speed in N*m. Default 220.
+    torque: number?,
+}
+
+-- A simplified Pacejka tyre for one axle. Peak grip is `d` times the wheel load; the shape is `b`, `c`, `e`.
+export type TireSpec = {
+    -- Lateral stiffness: how fast side force builds with slip angle. Default 10.
+    b: number?,
+    -- Shape factor: the force peaks near 15 degrees and keeps most grip past it. Default 1.3.
+    c: number?,
+    -- Peak friction coefficient (times the load gives peak force). Lower on the rear drifts. Default 1.
+    d: number?,
+    -- Curvature: 1 keeps the curve flat past the peak, lower falls off faster. Default 0.97.
+    e: number?,
+    -- Longitudinal stiffness: how fast drive/brake force builds with slip ratio. Default 12.
+    longitudinal_b: number?,
+    -- Peak grip lost per unit of load above the wheel's nominal load. Default 0.12.
+    load_sensitivity: number?,
+}
+
+-- Engine, gearbox, differential, tyres and aero. A vehicle without this table keeps the simple force model.
+export type DrivetrainSpec = {
+    -- Engine torque curve, sorted by rpm. Default: 220 N*m at 1000 rpm up to 220 at 7000 rpm.
+    torque: { TorquePointSpec }?,
+    -- Idle engine speed in rpm. Default 850.
+    idle_rpm: number?,
+    -- The rev limiter cuts fuel above this engine speed in rpm. Default 7000.
+    redline_rpm: number?,
+    -- Forward gear ratios, first (shortest) first. Default { 3.8, 2.4, 1.7, 1.3, 1.05, 0.85 }.
+    gears: { number }?,
+    -- Reverse gear ratio. Default 3.5.
+    reverse: number?,
+    -- Final-drive ratio between the gearbox and the wheels. Default 3.4.
+    final_drive: number?,
+    -- An automatic upshifts above this engine speed. Default 6200.
+    up_rpm: number?,
+    -- An automatic downshifts below this engine speed. Default 2400.
+    down_rpm: number?,
+    -- `Vehicle:shift` is the only way to change gear. Default false (automatic).
+    manual: boolean?,
+    -- How much engine torque reaches the gearbox, 0..1. Default 1.
+    clutch: number?,
+    -- `"open"` splits axle torque equally; `"limited_slip"` sends more to the slower wheel. Default "open".
+    differential: ("open" | "limited_slip")?,
+    -- Share of the axle torque a limited slip may move to the slower wheel, 0..0.5. Default 0.4.
+    limited_slip_bias: number?,
+    -- Wheel moment of inertia in kg*m^2: a heavier wheel spins up and locks slower. Default 2.5.
+    wheel_inertia: number?,
+    -- Tyre of the front axle. Omitted keys keep the default tyre.
+    front_tire: TireSpec?,
+    -- Tyre of the rear axle: a low `d` here makes the car drift. Omitted keys keep the default tyre.
+    rear_tire: TireSpec?,
+    -- Anti-roll bar stiffness of the front axle in N per unit compression difference. Default 0.
+    anti_roll_front: number?,
+    -- Anti-roll bar stiffness of the rear axle in N per unit compression difference. Default 0.
+    anti_roll_rear: number?,
+    -- Downforce in N per (m/s)^2 of forward speed, applied down the body's -Y. Default 0.
+    downforce: number?,
+    -- ABS keeps a braking wheel at its peak-grip slip instead of locking. Default false.
+    abs: boolean?,
+    -- Traction control cuts engine torque when a driven wheel spins. Default false.
+    traction_control: boolean?,
 }
 
 -- Options of `vehicle.attach`. Omitted keys use the defaults below.
@@ -1244,6 +1316,8 @@ export type VehicleSpec = {
     max_steer: number?,
     -- Lateral grip coefficient: the sideways force never exceeds grip * load. Default 1.
     grip: number?,
+    -- Engine, gearbox, differential, tyres and aero. No table = the simple force model.
+    drivetrain: DrivetrainSpec?,
 }
 
 -- A vehicle returned by `vehicle.attach` or `vehicle.of`. Set the input fields; the physics step applies the forces and
@@ -1259,8 +1333,14 @@ declare extern type Vehicle with
     handbrake: boolean
     -- Forward speed in m/s from the simulated body (negative when reversing). Read-only.
     speed: number
+    -- Engine speed of the last step in rpm (0 without a drivetrain). Read-only.
+    rpm: number
+    -- Engaged gear: -1 reverse, 0 neutral, 1.. forward (0 without a drivetrain). Read-only.
+    gear: number
     -- Per-wheel state of the last fixed step, in attach order. Read-only.
     wheels: { WheelState }
+    -- Engages gear n and switches the gearbox to manual; out of range clamps to the gearbox.
+    function shift(self, gear: number): ()
     -- Removes the vehicle from its object; a later read or write through this handle is a stale-handle error.
     function detach(self): ()
 end
@@ -1668,7 +1748,9 @@ declare physics2d: {
 }
 
 -- Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,
--- engine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`.
+-- engine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`. A `drivetrain` table adds
+-- an engine torque curve, gearbox, differential, Pacejka tyres, wheel spin, anti-roll bars, downforce, ABS and traction
+-- control; rpm, gear and per-wheel slip are then readable.
 declare vehicle: {
     -- Puts a vehicle on `obj` (a dynamic body) and returns its handle. Unknown keys are errors.
     attach: (obj: Object, spec: VehicleSpec) -> Vehicle,
