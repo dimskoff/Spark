@@ -429,9 +429,20 @@ fn fog_lights(ray: vec3<f32>) -> vec3<f32> {
         let window = (1.0 - x * x) * (1.0 - x * x);
         var cone = 1.0;
         if (li.color.w > 0.5) {
-            let along = origin + dir * clamp(t0, 0.0, ray_length);
-            let to_air = normalize(along - li.position.xyz + vec3<f32>(1e-5));
-            cone = smoothstep(li.direction.w, li.params.x, dot(to_air, li.direction.xyz));
+            // The cone has to be tested on the lit side of the lamp. The point of the ray closest to the lamp is
+            // perpendicular to the spot axis when the camera looks straight down the beam (a searchlight aimed away),
+            // where the cone weight is zero. Test the closest point and both ends of the segment inside the lamp's
+            // reach, and keep the best alignment: a ray down the beam is lit at its far end.
+            let half_chord = sqrt(max(range * range - miss * miss, 0.0));
+            let near = origin + dir * clamp(t0 - half_chord, 0.0, ray_length);
+            let far = origin + dir * clamp(t0 + half_chord, 0.0, ray_length);
+            let foot = origin + dir * clamp(t0, 0.0, ray_length);
+            let axis = li.direction.xyz;
+            let near_align = dot(normalize(near - li.position.xyz + vec3<f32>(1e-5)), axis);
+            let far_align = dot(normalize(far - li.position.xyz + vec3<f32>(1e-5)), axis);
+            let foot_align = dot(normalize(foot - li.position.xyz + vec3<f32>(1e-5)), axis);
+            let best = max(far_align, max(near_align, foot_align));
+            cone = smoothstep(li.direction.w, li.params.x, best);
         }
         sum = sum + li.color.rgb * (integral * window * cone);
     }
