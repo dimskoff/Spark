@@ -158,12 +158,40 @@ fn braking_from_reverse_stops_and_forward_throttle_drives_forward() {
     assert!(forward > 1.0, "forward throttle after reversing drives forward, speed {forward}");
 }
 
+/// A handbrake is a full brake on every wheel and ignores the throttle: a car with brakes on the rear axle only
+/// must still shed half its speed from the handbrake alone.
+#[test]
+fn the_handbrake_brakes_every_wheel_and_ignores_throttle() {
+    let (mut world, car) = drivetrain_setup();
+    // The repro's car: every wheel drives, only the rear axle has brake=true.
+    {
+        world.scene[car].transform.position = Vec3::new(0.0, 1.0, 0.0);
+        world.scene[car].transform.scale = Vec3::new(1.8, 0.5, 4.0);
+        let vehicle = world.scene[car].vehicle.as_mut().expect("vehicle");
+        for wheel in vehicle.wheels.iter_mut() {
+            wheel.drive = true;
+        }
+        vehicle.wheels[0].brake = false;
+        vehicle.wheels[1].brake = false;
+    }
+    step(&mut world, 120);
+    apply(&mut world, car, 1.0, 0.0, 0.0);
+    step(&mut world, 180);
+    let before = forward_speed(&world, car);
+    assert!(before > 12.0, "the car builds speed before the handbrake, {before}");
+
+    // Keep the throttle on: the handbrake must ignore it rather than drive through the rear lock.
+    world.scene[car].vehicle.as_mut().unwrap().input.handbrake = true;
+    step(&mut world, 90);
+    let after = forward_speed(&world, car);
+    assert!(after < before * 0.5, "the handbrake halves the speed in 1.5 s: {before} -> {after}");
+}
+
 /// What one braking run measured: the distance to slow from 18 to 8 m/s, and frames with a locked wheel.
 struct Braking {
     distance: f32,
     locked_frames: usize,
 }
-
 /// Brakes from 18 m/s on low-grip tyres until the car is down to 8 m/s, with ABS on or off.
 fn braking_run(abs: bool) -> Braking {
     let (mut world, car) = drivetrain_setup();

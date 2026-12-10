@@ -197,10 +197,11 @@ fn drive_drivetrain(
 ) {
     // A clone per step keeps the borrow of the component simple; the struct is small (two dozen floats and three lists).
     let Some(drivetrain) = vehicle.drivetrain.clone() else { return };
-    let throttle = vehicle.input.throttle.clamp(-1.0, 1.0);
-    let steer_input = vehicle.input.steer.clamp(-1.0, 1.0);
-    let brake_input = vehicle.input.brake.clamp(0.0, 1.0);
     let handbrake = vehicle.input.handbrake;
+    // A handbrake is a full brake and ignores the throttle, so holding it can never drive through the rear lock.
+    let throttle = if handbrake { 0.0 } else { vehicle.input.throttle.clamp(-1.0, 1.0) };
+    let steer_input = vehicle.input.steer.clamp(-1.0, 1.0);
+    let brake_input = if handbrake { 1.0 } else { vehicle.input.brake.clamp(0.0, 1.0) };
     let steer_angle = steer_input * vehicle.tuning.max_steer.max(0.0);
     let base_forward = rotation * Vec3::NEG_Z;
     let forward_speed = linear.dot(base_forward);
@@ -303,7 +304,7 @@ fn drive_drivetrain(
     // 5. Per wheel: the brake first, then tyre force from the resulting slip, then drive and tyre reaction.
     let nominal_load = mass * STANDARD_GRAVITY / wheel_count as f32;
     let inertia = drivetrain.wheel_inertia.max(EPS);
-    let braked = vehicle.wheels.iter().filter(|w| w.brake || (handbrake && w.position.z > 0.0)).count().max(1) as f32;
+    let braked = if handbrake { wheel_count.max(1) as f32 } else { vehicle.wheels.iter().filter(|w| w.brake).count().max(1) as f32 };
     let brake_force = vehicle.tuning.brake_force / braked;
     for index in 0..wheel_count {
         let wheel = vehicle.wheels[index];
