@@ -141,6 +141,13 @@ impl Workspace {
                         let _ = reply.send(self.editor_tool(&name, &input));
                     }
                 }
+                Event::Idle => {
+                    // The answer is over: its scene edits become one undo step.
+                    if let Some(doc) = &mut self.scene {
+                        doc.end_group();
+                    }
+                    self.assistant.event(ctx, Event::Idle);
+                }
                 other => self.assistant.event(ctx, other),
             }
         }
@@ -196,6 +203,10 @@ impl Workspace {
                     Ok(c) => c,
                     Err(e) => return ToolOutput::error(format!("bad command: {e}")),
                 };
+                // All edits of one answer are one undo step (closed when the answer ends).
+                if !doc.in_group() {
+                    doc.begin_group(crate::i18n::t("ai.undo_label"));
+                }
                 // JSON has one number type: `5` is an integer, and a float field rejects it. Retry with floats.
                 let result = match doc.apply(cmd.clone()) {
                     Err(e) => match widen_ints(&cmd) {
@@ -205,7 +216,7 @@ impl Workspace {
                     ok => ok,
                 };
                 if result.is_ok() {
-                    self.assistant.scene_steps += 1;
+                    self.assistant.scene_steps = 1;
                 }
                 match result {
                     Ok(changed) => ToolOutput::ok(

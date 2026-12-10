@@ -3074,6 +3074,7 @@ mod tests {
         assert_eq!(state["scene"]["path"], "scenes/main.scene");
         assert!(ws.editor_tool("scene_read", &serde_json::json!({})).text.contains("a1"));
 
+        // Two edits of one answer: one undo step once the answer is over.
         let before = ws.scene.as_ref().unwrap().node_count();
         let spawn = serde_json::json!({ "commands": [
             { "op": "spawn", "node": { "id": "lamp", "name": "Red cube", "components": { "transform": { "position": [0, 0.5, 0] }, "mesh": "cube", "material": { "color": [1, 0, 0, 1] } } } }
@@ -3084,13 +3085,12 @@ mod tests {
         let as_text =
             serde_json::json!({ "commands": "[{\"op\":\"set\",\"node\":\"lamp\",\"path\":\"transform.position\",\"value\":[0,1,0]}]" });
         assert!(!ws.editor_tool("scene_apply", &as_text).is_error, "commands sent as a JSON string are accepted");
+        ws.scene.as_mut().unwrap().end_group();
         ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), before, "one Ctrl+Z takes back the spawn and the move together");
         let bad = ws.editor_tool("scene_apply", &serde_json::json!({ "commands": [{ "op": "fly" }] }));
         assert!(bad.is_error, "a bad command is reported to the model");
-        assert!(!ws.editor_tool("select", &serde_json::json!({ "ids": ["lamp"] })).is_error);
-        assert_eq!(ws.scene.as_ref().unwrap().selection()[0].to_string(), "lamp");
-        ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
-        assert_eq!(ws.scene.as_ref().unwrap().node_count(), before, "one Ctrl+Z takes the assistant's edit back");
+        assert!(ws.editor_tool("select", &serde_json::json!({ "ids": ["lamp"] })).is_error, "the lamp is gone after the undo");
 
         // Files: read freely, write only through an approved change, never outside the project.
         assert_eq!(ws.editor_tool("read_file", &serde_json::json!({ "path": "main.luau" })).text, "-- one\n");
