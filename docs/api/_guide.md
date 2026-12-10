@@ -1110,7 +1110,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   surfaces trilinearly sample the result. A red wall keeps tinting the floor after the camera turns away from it. The
   table: `min` / `max` (volume corners in meters), `spacing` (meters between probes, 0.25..16, default 2), `strength`
   (0..1, how much of the bounce is added to the sky's indirect light, default 1) and `auto` (default false: use
-  `min` / `max`; true follows the camera with a 32 m cube snapped to the grid and ignores them). Each probe also stores
+  `min` / `max`; true follows the camera with a 32 m cube snapped to the grid and ignores them). A value outside those
+  ranges is an error, as is a `min` that is not below `max` on every axis. Each probe also stores
   the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
@@ -1242,7 +1243,8 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
   defaults chosen by their name). Bodies start with the last two poses' velocity. The returned Ragdoll
   has `root`, `bodies`, `joints` and `settled`. `rag:drive(strength)` powers the joints back to rest (`0` limp, `1` full):
   the doll stiffens toward the pose but does not stand up by itself. `rag:recover(seconds)` removes the bodies and
-  blends the bones back to the animation pose, then the clips resume. Both error once recovery starts.
+  joints (so `rag.bodies` and `rag.joints` become empty; the bone objects stay under the model) and blends the bones
+  back to the animation pose, then the clips resume. Both error once recovery starts.
 - `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
   of every visible mesh object - no bodies needed. Use it for interaction and mouse picking:
   `pick(camera.position, camera:forward(), 2.5)`. `ignore` skips an object and all its
@@ -1458,15 +1460,17 @@ v.steer = -1
   `{ contact, compression, position, spin, slip_ratio, slip_angle }` per wheel, in attach order. `v:detach()` removes the
   vehicle; the handle then raises a stale-handle error.
 - `vehicle.of(obj)` returns the handle of the vehicle `obj` already has (an authored component, or one from
-  `vehicle.attach`) and is an error when it has none. Inputs and per-wheel state are runtime state: a scene file saves
+  `vehicle.attach`) and is an error when it has none. `vehicle.attach` on an object that already has a vehicle is an
+  error (detach it first). Inputs and per-wheel state are runtime state: a scene file saves
   the wheels and the tuning, never the driving.
 - Defaults: `radius` 0.35 m, `suspension_rest` 0.3 m, `stiffness` 25000 N/m, `damping` 3000 N·s/m, `engine_force` 8000 N,
   `brake_force` 12000 N, `max_steer` 30 degrees, `grip` 1. Attaching to an object without a dynamic body is an error.
 
 Add a `drivetrain` table for a full car: an engine torque curve, gearbox with reverse and automatic or manual shifting,
 a clutch, an open or limited-slip differential, one Pacejka tyre per axle, wheel inertia (wheels spin up and lock),
-anti-roll bars, downforce, ABS and traction control. Without the table the simple force model above runs unchanged, so
-existing cars keep their handling.
+anti-roll bars, downforce, ABS and traction control. With the throttle closed a car in gear engine-brakes (about 30% of
+the engine torque at that speed, fading out below 2 m/s), so it slows instead of coasting forever. Without the table the
+simple force model above runs unchanged, so existing cars keep their handling.
 
 ```luau
 local v = vehicle.attach(car, {
@@ -1501,7 +1505,7 @@ local cloth_handle = cloth.attach(flag, {
     width = 2, height = 1.2,
     columns = 20, rows = 12,
     pin = "left",
-    wind = vec3(6, 0, 0),
+    wind = vec3(0, 0, 6),
     gust = 0.4,
 })
 ```
@@ -1514,8 +1518,9 @@ local cloth_handle = cloth.attach(flag, {
 - Every fixed step the grid is written back into the object's mesh (positions, normals and UVs), so it is drawn and
   picked like any other mesh. The ground plane `y = 0` always collides. `colliders` adds spheres: pass an object (its
   radius comes from its mesh bounds, or 0.5 m when it has none) or `{ center = vec3(...), radius = ... }`.
-- `wind` (m/s) pushes the cloth at 4 m/s² per m/s of wind; `gust` adds deterministic noise so a still flag ripples.
-  Both are writable on the handle. `particles` is a read-only list of world-space positions, row-major.
+- `wind` (m/s) pushes every particle along its world-space direction at 4 m/s² per m/s; `gust` adds deterministic
+  noise so a still flag ripples. A flag pinned along one edge cannot stretch along that edge, so give the wind a
+  component across the sheet (a +Z wind on an XY flag) to make it billow. Both are writable on the handle. `particles` is a read-only list of world-space positions, row-major.
 - `h:pin(col, row, on)` pins or unpins one particle (false outside the grid), `h:reset()` returns to the rest pose in
   the object's current space, and `h:detach()` removes the simulation. The mesh keeps its last pose; the handle then
   raises a stale-handle error.
@@ -1751,9 +1756,11 @@ function update(dt) brain:tick(guard, dt) end
 
 Behavior trees (`ai.tree(node) -> BehaviorTree`):
 
-- A node is a table whose first entry names its type. Composites: `{ "selector", ... }` tries children until one runs
-  or succeeds, `{ "sequence", ... }` runs them in order until one fails, `{ "parallel", ... }` ticks every child and
-  succeeds when all have. Decorators take one child: `{ "inverter", child }`, `{ "succeeder", child }` (never fails),
+- A node is a table whose first entry names its type. Composites: `{ "selector", ... }` tries children from the first
+  on every tick until one runs or succeeds (a running child below is skipped, so a higher-priority branch interrupts
+  it), `{ "sequence", ... }` runs them in order until one fails (a running action resumes; the condition children above
+  it are re-checked each tick, so a `sees` gate ends the branch when it turns false), `{ "parallel", ... }` ticks every
+  child and succeeds when all have. Decorators take one child: `{ "inverter", child }`, `{ "succeeder", child }` (never fails),
   `{ "repeat", n, child }` (n passes, one per tick; 0 = forever), `{ "cooldown", seconds, child }` (returns failure
   while cooling down; the cooldown starts when the child finishes), `{ "wait", seconds, child? }` (running until the
   time passes, then ticks the child; without one it succeeds).

@@ -218,10 +218,10 @@ export type LightSpec = {
     -- Light color.
     -- Default rgba(1, 1, 1, 1).
     color: ColorLike?,
-    -- Brightness multiplier (0 = off). Negative values are clamped to 0.
+    -- Brightness multiplier (0 = off). Must be 0 or more.
     -- At least 0. Default 1.
     intensity: number?,
-    -- Distance in meters where the light has faded out completely. Values below 0.01 are clamped.
+    -- Distance in meters where the light has faded out completely. Must be 0.01 or more.
     -- At least 0.01 m. Default 10.
     range: number?,
     -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
@@ -775,7 +775,9 @@ end
 -- A dynamic body per skin joint and a cone joint between each bone and its parent bone.
 declare extern type Ragdoll with
     root: Object
+    -- The bodies still simulated, in skin order; empty after recover() (the bones return to the animation).
     bodies: { Object }
+    -- The joints still holding the bones; empty after recover().
     joints: { Joint }
     settled: boolean
     -- 0 = limp, 1 = full torque; drives bones toward the animation pose (stiffens a fall; it cannot stand the doll up).
@@ -882,10 +884,10 @@ declare extern type LightRef with
     type: "point" | "spot"
     -- Light color.
     color: Color
-    -- Brightness multiplier (0 = off). Negative values are clamped to 0.
+    -- Brightness multiplier (0 = off). Must be 0 or more.
     -- At least 0.
     intensity: number
-    -- Distance in meters where the light has faded out completely. Values below 0.01 are clamped.
+    -- Distance in meters where the light has faded out completely. Must be 0.01 or more.
     -- At least 0.01 m.
     range: number
     -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
@@ -2466,6 +2468,7 @@ export type NavLink = { from: vector, to: vector, bidirectional: boolean?, cost:
 -- `{ "inverter", child }`, `{ "succeeder", child }`, `{ "repeat", n, child }`, `{ "cooldown", seconds, child }`,
 -- `{ "wait", seconds, child? }`; a leaf is `{ "condition", fn }` or `{ "action", fn }` (a bare function is an action).
 -- Actions return "running", "success" or "failure"; conditions return true/false (or the same strings).
+-- A selector re-tests from its first child each tick; a running sequence resumes its action and re-checks the condition children above it.
 export type BehaviorNode = any
 
 export type PerceptionSight = {

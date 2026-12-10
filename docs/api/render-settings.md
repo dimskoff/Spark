@@ -62,7 +62,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   surfaces trilinearly sample the result. A red wall keeps tinting the floor after the camera turns away from it. The
   table: `min` / `max` (volume corners in meters), `spacing` (meters between probes, 0.25..16, default 2), `strength`
   (0..1, how much of the bounce is added to the sky's indirect light, default 1) and `auto` (default false: use
-  `min` / `max`; true follows the camera with a 32 m cube snapped to the grid and ignores them). Each probe also stores
+  `min` / `max`; true follows the camera with a 32 m cube snapped to the grid and ignores them). A value outside those
+  ranges is an error, as is a `min` that is not below `max` on every axis. Each probe also stores
   the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.

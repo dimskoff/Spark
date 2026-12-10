@@ -37,9 +37,11 @@ function update(dt) brain:tick(guard, dt) end
 
 Behavior trees (`ai.tree(node) -> BehaviorTree`):
 
-- A node is a table whose first entry names its type. Composites: `{ "selector", ... }` tries children until one runs
-  or succeeds, `{ "sequence", ... }` runs them in order until one fails, `{ "parallel", ... }` ticks every child and
-  succeeds when all have. Decorators take one child: `{ "inverter", child }`, `{ "succeeder", child }` (never fails),
+- A node is a table whose first entry names its type. Composites: `{ "selector", ... }` tries children from the first
+  on every tick until one runs or succeeds (a running child below is skipped, so a higher-priority branch interrupts
+  it), `{ "sequence", ... }` runs them in order until one fails (a running action resumes; the condition children above
+  it are re-checked each tick, so a `sees` gate ends the branch when it turns false), `{ "parallel", ... }` ticks every
+  child and succeeds when all have. Decorators take one child: `{ "inverter", child }`, `{ "succeeder", child }` (never fails),
   `{ "repeat", n, child }` (n passes, one per tick; 0 = forever), `{ "cooldown", seconds, child }` (returns failure
   while cooling down; the cooldown starts when the child finishes), `{ "wait", seconds, child? }` (running until the
   time passes, then ticks the child; without one it succeeds).
@@ -141,6 +143,7 @@ One node of a behavior tree. A node is a table whose first entry names it:
 `{ "inverter", child }`, `{ "succeeder", child }`, `{ "repeat", n, child }`, `{ "cooldown", seconds, child }`,
 `{ "wait", seconds, child? }`; a leaf is `{ "condition", fn }` or `{ "action", fn }` (a bare function is an action).
 Actions return "running", "success" or "failure"; conditions return true/false (or the same strings).
+A selector re-tests from its first child each tick; a running sequence resumes its action and re-checks the condition children above it.
 
 ### `PerceptionSpec` (type)
 

@@ -315,8 +315,8 @@ lightRef.softness: number
 
 - `type`: Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
 - `color`: Light color.
-- `intensity`: Brightness multiplier (0 = off). Negative values are clamped to 0. At least 0.
-- `range`: Distance in meters where the light has faded out completely. Values below 0.01 are clamped. At least 0.01 m.
+- `intensity`: Brightness multiplier (0 = off). Must be 0 or more. At least 0.
+- `range`: Distance in meters where the light has faded out completely. Must be 0.01 or more. At least 0.01 m.
 - `shadows`: Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
 - `angle`: Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
 - `softness`: 0..1 = blurry edge. Range 0 to 1. Used by "spot".
@@ -352,8 +352,8 @@ type LightSpec = { type: ("point" | "spot")?, color: ColorLike?, intensity: numb
 
 - `type`: `("point" | "spot")?` - Point or spot (Luau: `light.type`, `"point"` / `"spot"`). Default "point".
 - `color`: `ColorLike?` - Light color. Default rgba(1, 1, 1, 1).
-- `intensity`: `number?` - Brightness multiplier (0 = off). Negative values are clamped to 0. At least 0. Default 1.
-- `range`: `number?` - Distance in meters where the light has faded out completely. Values below 0.01 are clamped. At least 0.01 m. Default 10.
+- `intensity`: `number?` - Brightness multiplier (0 = off). Must be 0 or more. At least 0. Default 1.
+- `range`: `number?` - Distance in meters where the light has faded out completely. Must be 0.01 or more. At least 0.01 m. Default 10.
 - `shadows`: `boolean?` - Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`). Default false.
 - `angle`: `number?` - Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
 - `softness`: `number?` - 0..1 = blurry edge. Range 0 to 1. Default 0.3. Used by "spot".

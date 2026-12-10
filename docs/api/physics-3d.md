@@ -66,7 +66,8 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
   defaults chosen by their name). Bodies start with the last two poses' velocity. The returned Ragdoll
   has `root`, `bodies`, `joints` and `settled`. `rag:drive(strength)` powers the joints back to rest (`0` limp, `1` full):
   the doll stiffens toward the pose but does not stand up by itself. `rag:recover(seconds)` removes the bodies and
-  blends the bones back to the animation pose, then the clips resume. Both error once recovery starts.
+  joints (so `rag.bodies` and `rag.joints` become empty; the bone objects stay under the model) and blends the bones
+  back to the animation pose, then the clips resume. Both error once recovery starts.
 - `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
   of every visible mesh object - no bodies needed. Use it for interaction and mouse picking:
   `pick(camera.position, camera:forward(), 2.5)`. `ignore` skips an object and all its
@@ -253,6 +254,8 @@ ragdoll:drive(strength: number)
 ragdoll:recover(seconds: number)
 ```
 
-- `drive`: 0 = limp, 1 = full torque; drives bones toward the animation pose (stiffens a fall; it cannot stand the doll up).
-- `recover`: Removes the bodies and blends to the pose over `seconds`; clips resume afterwards.
+- `bodies`: The bodies still simulated, in skin order; empty after recover() (the bones return to the animation).
+- `joints`: The joints still holding the bones; empty after recover().
+- `drive`: 0 = limp, 1 = full torque; powers the bones toward the animation pose (stiffens a fall; it does not stand the doll up: use recover).
+- `recover`: Removes the bodies and blends back to the animation pose over `seconds`; the clips resume afterwards.
 

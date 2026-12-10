@@ -331,12 +331,12 @@
         {
           "name": "intensity",
           "ty": "number?",
-          "doc": "Brightness multiplier (0 = off). Negative values are clamped to 0.\nAt least 0. Default 1."
+          "doc": "Brightness multiplier (0 = off). Must be 0 or more.\nAt least 0. Default 1."
         },
         {
           "name": "range",
           "ty": "number?",
-          "doc": "Distance in meters where the light has faded out completely. Values below 0.01 are clamped.\nAt least 0.01 m. Default 10."
+          "doc": "Distance in meters where the light has faded out completely. Must be 0.01 or more.\nAt least 0.01 m. Default 10."
         },
         {
           "name": "shadows",
@@ -3078,7 +3078,7 @@
     {
       "name": "BehaviorNode",
       "def": "any",
-      "doc": "One node of a behavior tree. A node is a table whose first entry names it:\n`{ \"selector\", child1, child2, ... }`, `{ \"sequence\", ... }`, `{ \"parallel\", ... }`; a decorator has one child:\n`{ \"inverter\", child }`, `{ \"succeeder\", child }`, `{ \"repeat\", n, child }`, `{ \"cooldown\", seconds, child }`,\n`{ \"wait\", seconds, child? }`; a leaf is `{ \"condition\", fn }` or `{ \"action\", fn }` (a bare function is an action).\nActions return \"running\", \"success\" or \"failure\"; conditions return true/false (or the same strings)."
+      "doc": "One node of a behavior tree. A node is a table whose first entry names it:\n`{ \"selector\", child1, child2, ... }`, `{ \"sequence\", ... }`, `{ \"parallel\", ... }`; a decorator has one child:\n`{ \"inverter\", child }`, `{ \"succeeder\", child }`, `{ \"repeat\", n, child }`, `{ \"cooldown\", seconds, child }`,\n`{ \"wait\", seconds, child? }`; a leaf is `{ \"condition\", fn }` or `{ \"action\", fn }` (a bare function is an action).\nActions return \"running\", \"success\" or \"failure\"; conditions return true/false (or the same strings).\nA selector re-tests from its first child each tick; a running sequence resumes its action and re-checks the condition children above it."
     },
     {
       "name": "PerceptionSight",
@@ -4576,12 +4576,12 @@
         {
           "name": "bodies",
           "ty": "{ Object }",
-          "doc": ""
+          "doc": "The bodies still simulated, in skin order; empty after recover() (the bones return to the animation)."
         },
         {
           "name": "joints",
           "ty": "{ Joint }",
-          "doc": ""
+          "doc": "The joints still holding the bones; empty after recover()."
         },
         {
           "name": "settled",
@@ -5115,12 +5115,12 @@
         {
           "name": "intensity",
           "ty": "number",
-          "doc": "Brightness multiplier (0 = off). Negative values are clamped to 0.\nAt least 0."
+          "doc": "Brightness multiplier (0 = off). Must be 0 or more.\nAt least 0."
         },
         {
           "name": "range",
           "ty": "number",
-          "doc": "Distance in meters where the light has faded out completely. Values below 0.01 are clamped.\nAt least 0.01 m."
+          "doc": "Distance in meters where the light has faded out completely. Must be 0.01 or more.\nAt least 0.01 m."
         },
         {
           "name": "shadows",
@@ -16139,7 +16139,7 @@
             "lua": "intensity",
             "kind": "float",
             "luau_type": "number",
-            "doc": "Brightness multiplier (0 = off). Negative values are clamped to 0.",
+            "doc": "Brightness multiplier (0 = off). Must be 0 or more.",
             "default": 1.0,
             "range": {
               "min": 0.0,
@@ -16155,7 +16155,7 @@
             "lua": "range",
             "kind": "float",
             "luau_type": "number",
-            "doc": "Distance in meters where the light has faded out completely. Values below 0.01 are clamped.",
+            "doc": "Distance in meters where the light has faded out completely. Must be 0.01 or more.",
             "default": 10.0,
             "range": {
               "min": 0.01,

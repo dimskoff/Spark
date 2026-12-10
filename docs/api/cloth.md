@@ -18,7 +18,7 @@ local cloth_handle = cloth.attach(flag, {
     width = 2, height = 1.2,
     columns = 20, rows = 12,
     pin = "left",
-    wind = vec3(6, 0, 0),
+    wind = vec3(0, 0, 6),
     gust = 0.4,
 })
 ```
@@ -31,8 +31,9 @@ local cloth_handle = cloth.attach(flag, {
 - Every fixed step the grid is written back into the object's mesh (positions, normals and UVs), so it is drawn and
   picked like any other mesh. The ground plane `y = 0` always collides. `colliders` adds spheres: pass an object (its
   radius comes from its mesh bounds, or 0.5 m when it has none) or `{ center = vec3(...), radius = ... }`.
-- `wind` (m/s) pushes the cloth at 4 m/s² per m/s of wind; `gust` adds deterministic noise so a still flag ripples.
-  Both are writable on the handle. `particles` is a read-only list of world-space positions, row-major.
+- `wind` (m/s) pushes every particle along its world-space direction at 4 m/s² per m/s; `gust` adds deterministic
+  noise so a still flag ripples. A flag pinned along one edge cannot stretch along that edge, so give the wind a
+  component across the sheet (a +Z wind on an XY flag) to make it billow. Both are writable on the handle. `particles` is a read-only list of world-space positions, row-major.
 - `h:pin(col, row, on)` pins or unpins one particle (false outside the grid), `h:reset()` returns to the rest pose in
   the object's current space, and `h:detach()` removes the simulation. The mesh keeps its last pose; the handle then
   raises a stale-handle error.
