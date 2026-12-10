@@ -81,6 +81,31 @@ fn a_thirty_link_chain_does_not_stretch_under_a_load() {
 }
 
 #[test]
+fn a_short_rope_pulls_the_load_to_its_length() {
+    let mut world = setup();
+    let anchor = Vec3::new(0.0, 6.0, 0.0);
+    let load = ball(&mut world, Vec3::ZERO, 20.0);
+    let options = RopeOptions { length: Some(3.0), ..RopeOptions::default() };
+    let handle = rope(&mut world, RopeEnd::Point(anchor), RopeEnd::Object(load), &options);
+    assert!((world.physics().rope(handle).unwrap().length - 3.0).abs() < 1e-5);
+
+    // The rope is shorter than the gap, so it is taut straight away: the load is pulled up until its tie point
+    // (the top of the ball) is one rope length below the anchor. A joint pinned to a point that far from the
+    // load instead would freeze it in mid-air and a later winch would move it by the wrong amount.
+    let top = world.scene[load].transform.position.y + 0.4;
+    assert!((anchor.y - top - 3.0).abs() < 0.01, "the load is pulled to the rope length, its top is {top:.2} m up");
+
+    // Winching that rope in pulls it further, from the true tie point.
+    let before = world.scene[load].transform.position.y;
+    spark_core::rope::set_length(&mut world, handle, 2.0).expect("winch it in");
+    run(&mut world, 2.0);
+    let after = world.scene[load].transform.position.y;
+    assert!(after > before + 0.8, "winching raises the load: {before:.2} -> {after:.2}");
+    let below = anchor.y - after;
+    assert!((below - 2.4).abs() < 0.15, "the load hangs one rope length plus the radius below, it is {below:.2}");
+}
+
+#[test]
 fn a_slack_rope_sags_between_its_ends() {
     let mut world = setup();
     let a = Vec3::new(0.0, 5.0, 0.0);

@@ -443,18 +443,37 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
             return Err("rope: an anchor point is not finite".into());
         }
     }
-    let a_point = match a_real {
+    let mut a_point = match a_real {
         Some(id) => tie_point(world, id, b_center, options.anchor_a),
         None => a_center,
     };
-    let b_point = match b_real {
+    let mut b_point = match b_real {
         Some(id) => tie_point(world, id, a_center, options.anchor_b),
         None => b_center,
     };
     let distance = a_point.distance(b_point);
-    let length = options.length.unwrap_or(distance);
+    let mut length = options.length.unwrap_or(distance);
     if !length.is_finite() || length < MIN_LENGTH {
         return Err("rope: the ends are too close for a rope".into());
+    }
+    // A rope shorter than the gap is taut: its load end has to move in now, or the last joint would start with a
+    // gap of `distance - length` and close it with one huge impulse (the chain flies off). This is the same move a
+    // winch makes, so a later `length` write starts from the true tie point.
+    if length < distance - MIN_LENGTH {
+        let dynamic_b = b_real.is_some_and(|id| is_dynamic(world, id));
+        let dynamic_a = a_real.is_some_and(|id| is_dynamic(world, id));
+        if dynamic_b {
+            let target = a_point + (b_point - a_point).normalize_or(Vec3::NEG_Y) * length;
+            world.scene.translate_world(b_real.expect("a dynamic end is an object"), target - b_point);
+            b_point = target;
+        } else if dynamic_a {
+            let target = b_point + (a_point - b_point).normalize_or(Vec3::NEG_Y) * length;
+            world.scene.translate_world(a_real.expect("a dynamic end is an object"), target - a_point);
+            a_point = target;
+        } else {
+            // Two fixed ends cannot come closer: the only stable rope is one stretched across the whole gap.
+            length = distance;
+        }
     }
     let layer = if options.layer.trim().is_empty() { DEFAULT_LAYER } else { options.layer.as_str() };
     world.physics_mut().claim_layer(layer).map_err(|e| format!("rope: {e}"))?;
