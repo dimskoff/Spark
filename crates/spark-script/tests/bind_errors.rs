@@ -50,6 +50,17 @@ fn failing(stmt: &str) -> String {
     message(&e)
 }
 
+/// The first value a script writes to a method is argument #1, not mlua's #2 (which counts `self`).
+#[test]
+fn method_arguments_are_numbered_without_self() {
+    let e =
+        run("local t = terrain.create({ size = vec3(32, 0, 32), layers = { { texture = Texture.checker(\"#5b8c3e\", \"#2f4d22\") } } })\n\
+         t:set_height(0/0, 0, 5, 1)\n")
+        .expect("a NaN x is an error");
+    let m = message(&e);
+    assert!(m.contains("bad argument #1 to `LuaTerrain.set_height`"), "{m}");
+}
+
 #[test]
 fn print_snapshot() {
     if std::env::var("SPARK_PRINT_SNAPSHOT").is_err() {
@@ -202,15 +213,15 @@ const SNAPSHOT: &[(&str, &str)] = &[
     ("o.blend = \"bogus\"", "blend: unknown blend mode 'bogus' (allowed: auto, opaque, alpha, additive)"),
     ("o.blend = 5", "blend: expected a string, got integer"),
     ("o.blend = nil", "blend: expected a string, got nil"),
-    ("o.metallic = \"x\"", "bad argument #2 to `Obj.metallic`: runtime error: argument: expected a number, got string"),
-    ("o.metallic = nil", "bad argument #2 to `Obj.metallic`: runtime error: argument: expected a number, got nil"),
+    ("o.metallic = \"x\"", "bad argument #1 to `Obj.metallic`: runtime error: argument: expected a number, got string"),
+    ("o.metallic = nil", "bad argument #1 to `Obj.metallic`: runtime error: argument: expected a number, got nil"),
     (
         "o.metallic = 0/0",
-        "bad argument #2 to `Obj.metallic`: runtime error: argument: expected a finite number, got NaN (0/0 or math.sqrt(-1) somewhere?)",
+        "bad argument #1 to `Obj.metallic`: runtime error: argument: expected a finite number, got NaN (0/0 or math.sqrt(-1) somewhere?)",
     ),
-    ("o.metallic = 1e300", "bad argument #2 to `Obj.metallic`: runtime error: argument: number is too large (max about 3.4e38)"),
-    ("o.roughness = {}", "bad argument #2 to `Obj.roughness`: runtime error: argument: expected a number, got table"),
-    ("o.roughness = \"rough\"", "bad argument #2 to `Obj.roughness`: runtime error: argument: expected a number, got string"),
+    ("o.metallic = 1e300", "bad argument #1 to `Obj.metallic`: runtime error: argument: number is too large (max about 3.4e38)"),
+    ("o.roughness = {}", "bad argument #1 to `Obj.roughness`: runtime error: argument: expected a number, got table"),
+    ("o.roughness = \"rough\"", "bad argument #1 to `Obj.roughness`: runtime error: argument: expected a number, got string"),
     (
         "o.emissive = \"nope\"",
         "emissive: unknown color 'nope' (use \"#rrggbb\", 0xrrggbb or a name: white, black, gray, grey, red, green, blue, yellow, orange, purple, pink, brown, sky)",
@@ -235,9 +246,9 @@ const SNAPSHOT: &[(&str, &str)] = &[
     ("o.mass = 5", "obj.mass: object has no body (add one with obj:add_body() or spawn(..., { body = \"dynamic\" }))"),
     ("b.mass = -1", "obj.mass: must be greater than 0, got -1"),
     ("b.mass = 0", "obj.mass: must be greater than 0, got 0"),
-    ("b.mass = \"x\"", "bad argument #2 to `Obj.mass`: runtime error: argument: expected a number, got string"),
+    ("b.mass = \"x\"", "bad argument #1 to `Obj.mass`: runtime error: argument: expected a number, got string"),
     ("o.gravity_scale = 2", "obj.gravity_scale: object has no body (add one with obj:add_body() or spawn(..., { body = \"dynamic\" }))"),
-    ("b.gravity_scale = \"x\"", "bad argument #2 to `Obj.gravity_scale`: runtime error: argument: expected a number, got string"),
+    ("b.gravity_scale = \"x\"", "bad argument #1 to `Obj.gravity_scale`: runtime error: argument: expected a number, got string"),
     ("o.sensor = true", "obj.sensor: object has no body (add one with obj:add_body() or spawn(..., { body = \"dynamic\" }))"),
     ("l.light.intensity = \"x\"", "light.intensity: expected a number, got string"),
     ("l.light.range = {}", "light.range: expected a number, got table"),

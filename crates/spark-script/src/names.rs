@@ -206,7 +206,37 @@ pub fn clean_error(msg: &str) -> String {
     while out.last().is_some_and(|l| l.trim() == "stack traceback:" || l.trim().is_empty()) {
         out.pop();
     }
-    out.join("\n").replace(READONLY, READONLY_EXPLAINED)
+    user_arguments(out.join("\n")).replace(READONLY, READONLY_EXPLAINED)
+}
+
+/// mlua counts the `self` of a userdata method or property setter as the first argument, so `t:set_height(x)` reports
+/// `bad argument #2` for the first value the script wrote. The `to` field is only set for userdata bindings (a plain
+/// callback converts with no name), so a numbered argument that names a `Type.member` loses the hidden `self`.
+fn user_arguments(msg: String) -> String {
+    const HEAD: &str = "bad argument #";
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg.as_str();
+    while let Some(at) = rest.find(HEAD) {
+        let (before, tail) = rest.split_at(at);
+        out.push_str(before);
+        let after_hash = &tail[HEAD.len()..];
+        let digits: String = after_hash.chars().take_while(char::is_ascii_digit).collect();
+        let after_digits = &after_hash[digits.len()..];
+        if let Some(named) = after_digits.strip_prefix(" to `")
+            && let Some((member, _)) = named.split_once('`')
+            && member.contains('.')
+            && let Ok(n) = digits.parse::<u32>()
+            && n > 1
+        {
+            out.push_str(&format!("{HEAD}{}", n - 1));
+            rest = after_digits;
+            continue;
+        }
+        out.push_str(HEAD);
+        rest = after_hash;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Luau's message for a write into a table that `lua.sandbox` made read-only.
@@ -309,6 +339,13 @@ mod tests {
         assert_eq!(classify("object was destroyed"), "SPK-1006");
         assert_eq!(classify("attempt to modify a readonly table"), "SPK-1007");
         assert_eq!(classify(&clean_error("x: attempt to modify a readonly table")), "SPK-1007");
+        // A userdata binding counts `self`, a plain callback does not: only a named member loses one.
+        assert_eq!(
+            user_arguments("bad argument #2 to `LuaTerrain.set_height`: expected a finite number".into()),
+            "bad argument #1 to `LuaTerrain.set_height`: expected a finite number"
+        );
+        assert_eq!(user_arguments("bad argument #1: expected a number".into()), "bad argument #1: expected a number");
+        assert_eq!(user_arguments("bad argument #1 to `vec3`: wrong".into()), "bad argument #1 to `vec3`: wrong");
         assert_eq!(classify("boom"), "SPK-1000");
         assert_eq!(hint("unknown global 'mth' (did you mean 'math'?)").as_deref(), Some("use 'math'"));
         assert_eq!(hint("boom"), None);
