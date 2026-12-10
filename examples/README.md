@@ -24,6 +24,8 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `destruction-demo` | a pre-fractured brick wall that breaks into debris when shot |
 | `desktop-task-board` | desktop reference app with a responsive layout, 5,000 virtual rows, Russian and English, text editing and saved tasks |
 | `showcase/pbr-gallery`, `showcase/night-lights` | graphics showcases |
+| `showcase/auto-exposure` | eye adaptation in a dusk scene (`graphics.auto_exposure`) |
+| `showcase/temporal-upscale` | TAA reconstruction at `graphics.render_scale = 0.67` |
 | `showcase/playground` | physics playground with the game's own WGSL shaders (toon, outline, pixel) |
 | `rust-hello` | the same idea in pure Rust (a workspace crate) |
 | `motion-matching` | a box character whose pose comes from a motion matching database (a Rust workspace crate) |

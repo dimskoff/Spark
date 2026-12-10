@@ -351,6 +351,7 @@ pub(crate) fn stage_pass_name(stage: &Stage) -> &'static str {
         StageEntry::BloomPrefilter => "fx:bloom:prefilter",
         StageEntry::BloomBlur => "fx:bloom:blur",
         StageEntry::SsaoAo => "fx:ssao:ao",
+        StageEntry::TaaSharpen => "fx:taa:sharpen",
         StageEntry::Spark => match stage.shader {
             ShaderRef::Fx(PostFxKind::Bloom) => "fx:bloom:composite",
             ShaderRef::Fx(PostFxKind::Ssao) => "fx:ssao:composite",
@@ -377,6 +378,7 @@ pub(crate) fn fx_prefix(kind: PostFxKind) -> &'static str {
         PostFxKind::FilmGrain => "fx:film_grain",
         PostFxKind::Vignette => "fx:vignette",
         PostFxKind::Taa => "fx:taa",
+        PostFxKind::AutoExposure => "fx:auto_exposure",
     }
 }
 
@@ -614,7 +616,7 @@ mod tests {
 
     fn post_chain(kinds: &[PostFxKind]) -> Vec<Stage> {
         let chain: Vec<(ShaderRef, (u32, u32))> = kinds.iter().map(|k| (ShaderRef::Fx(*k), (1280, 720))).collect();
-        Plan::build(&chain, GpuProfile::Desktop).stages
+        Plan::build(&chain, GpuProfile::Desktop, (1280, 720), false).stages
     }
 
     /// The 3D passes are declared in the order the frame runs them, and the graph is internally consistent.

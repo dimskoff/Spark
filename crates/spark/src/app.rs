@@ -598,7 +598,9 @@ impl FrameCounters {
 fn finish(world: &World, renderer: &mut Renderer, args: &RunArgs, always_render: bool) -> Result<(), String> {
     let mut errors = Vec::new();
     if args.screenshot.is_some() || always_render {
-        match renderer.screenshot(world) {
+        // A headless run draws one still, not a frame: `still` settles eye adaptation first (see `Renderer::still`).
+        let shot = if always_render { renderer.still(world) } else { renderer.screenshot(world) };
+        match shot {
             Ok(image) => {
                 if let Some(path) = &args.screenshot {
                     match image.save_png(path) {

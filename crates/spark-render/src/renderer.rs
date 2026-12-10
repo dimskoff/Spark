@@ -135,6 +135,8 @@ pub struct Renderer {
     /// The previous frame's depth as a Hi-Z grid, with the GPU reduce and the readback that keep it current
     /// (see `occlusion.rs`, culling phase 2).
     pub(crate) occlusion: crate::occlusion::Occlusion,
+    /// Automatic exposure: this frame's GPU meter and the CPU adaptation (see `exposure.rs`).
+    pub(crate) exposure: crate::exposure::Exposure,
     pub(crate) meshes: Vec<Option<GpuMesh>>,
     pub(crate) textures: Vec<GpuTexture>,
     /// `Assets::*_uid` of the entries above and of `cubemaps` (what a reload keeps).

@@ -53,6 +53,9 @@ impl Renderer {
         self.skin_models(encoder, world);
         self.sync_shaders(&world.assets);
         let rs = &world.render;
+        // Automatic exposure: poll last frame's meter and adapt before this frame's numbers are written. The result
+        // reaches the shaders through the frame block (`fog_height.z`) and the `auto_exposure` post pass.
+        self.exposure_begin(rs.postfx.auto_exposure.as_ref(), world.time.dt);
         let samples = self.supported_samples(rs.msaa.max(1));
         self.ensure_scene_target(rs.internal_size(self.width, self.height), samples);
         let internal = self.scene_target.as_ref().expect("scene target").size; // ensure_scene_target() was called
@@ -324,7 +327,7 @@ impl Renderer {
                 if self.ssr.ready() { rs.contact_shadows.clamp(0.0, 1.0) } else { 0.0 },
                 rs.contact_shadow_length.max(0.01),
             ],
-            fog_height: [rs.fog_falloff.max(0.0), rs.fog_height, 0.0, 0.0],
+            fog_height: [rs.fog_falloff.max(0.0), rs.fog_height, self.exposure.multiplier(), 0.0],
             probes,
             probes_info,
         };
@@ -698,6 +701,9 @@ impl Renderer {
             }
             self.graph_pass_end(encoder, index, pass.name);
         }
+        // Meter this frame's resolved scene for the next frame's exposure. The readback never blocks (see
+        // `exposure.rs`); the pass reads the single-sample color, which the scene pass resolved above.
+        self.exposure_record(encoder, rs.postfx.auto_exposure.as_ref());
         // The resolved image and depth of this frame become the next frame's reflection history.
         if let Some(target) = self.scene_target.as_ref() {
             self.ssr.record(encoder, &target._color, &target._depth, target.size);

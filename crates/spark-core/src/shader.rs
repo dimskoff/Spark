@@ -400,6 +400,8 @@ pub const MOTION_BLUR_POST: &str = include_str!("shaders/postfx/motion_blur.wgsl
 pub const DOF_POST: &str = include_str!("shaders/postfx/dof.wgsl");
 /// Color grading (exposure, contrast, saturation, temperature, lift/gamma/gain).
 pub const COLOR_GRADE_POST: &str = include_str!("shaders/postfx/color_grade.wgsl");
+/// Automatic exposure: multiplies the linear scene by the metered `2^EV` (`frame.fog_height.z`).
+pub const AUTO_EXPOSURE_POST: &str = include_str!("shaders/postfx/auto_exposure.wgsl");
 /// FXAA antialiasing (Lottes console variant).
 pub const FXAA_POST: &str = include_str!("shaders/postfx/fxaa.wgsl");
 /// Chromatic aberration (RGB channel offset).
@@ -413,7 +415,7 @@ pub const VIGNETTE_POST: &str = include_str!("shaders/postfx/vignette.wgsl");
 pub const TAA_POST: &str = include_str!("shaders/postfx/taa.wgsl");
 
 /// All built-in post effect shader sources, indexed by [`PostFxKind`].
-pub const ALL_POSTFX: [(&str, &str); 11] = [
+pub const ALL_POSTFX: [(&str, &str); 12] = [
     ("spark tonemap", TONEMAP_POST),
     ("spark bloom", BLOOM_POST),
     ("spark ssao", SSAO_POST),
@@ -425,6 +427,7 @@ pub const ALL_POSTFX: [(&str, &str); 11] = [
     ("spark film grain", FILM_GRAIN_POST),
     ("spark vignette", VIGNETTE_POST),
     ("spark taa", TAA_POST),
+    ("spark auto exposure", AUTO_EXPOSURE_POST),
 ];
 
 /// Identifies a built-in post-processing effect.
@@ -441,11 +444,12 @@ pub enum PostFxKind {
     FilmGrain = 8,
     Vignette = 9,
     Taa = 10,
+    AutoExposure = 11,
 }
 
 impl PostFxKind {
-    pub const COUNT: usize = 11;
-    pub const ALL: [Self; 11] = [
+    pub const COUNT: usize = 12;
+    pub const ALL: [Self; 12] = [
         Self::Tonemap,
         Self::Bloom,
         Self::Ssao,
@@ -457,6 +461,7 @@ impl PostFxKind {
         Self::FilmGrain,
         Self::Vignette,
         Self::Taa,
+        Self::AutoExposure,
     ];
 
     pub fn shader_source(self) -> &'static str {

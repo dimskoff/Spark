@@ -38,7 +38,8 @@ struct Frame {
     shadow_count: vec4<u32>, // x = cascades
     ibl: vec4<f32>,         // x = prefiltered specular mip count (0 = no image-based lighting maps), y = SSR strength, z = SSR march distance (m), w = debug view (DebugView index, 0 = off)
     gi: vec4<f32>,          // x = screen-space GI strength (0 = off), y = GI ray length (m), z = contact shadows, w = their length (m)
-    fog_height: vec4<f32>,  // x = height fog falloff per metre (0 = uniform fog), y = height of full fog (m)
+    fog_height: vec4<f32>,  // x = height fog falloff per metre (0 = uniform fog), y = height of full fog (m),
+                            // z = automatic-exposure multiplier (2^EV, 1 when off)
     probes: vec4<f32>,      // xyz = min corner of the irradiance probe grid (m), w = its strength (0 = off)
     probes_info: vec4<f32>, // xyz = number of probes per axis, w = distance between probes (m)
 };

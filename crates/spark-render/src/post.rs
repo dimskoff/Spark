@@ -31,6 +31,7 @@ const VARIANT_VELOCITY: u8 = 0x81;
 const VARIANT_BLOOM_PREFILTER: u8 = 0x82;
 const VARIANT_BLOOM_BLUR: u8 = 0x83;
 const VARIANT_SSAO_AO: u8 = 0x84;
+const VARIANT_TAA_SHARPEN: u8 = 0x85;
 
 /// A source or destination image of a post stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +69,8 @@ pub(crate) enum StageEntry {
     BloomBlur,
     /// `ssao.wgsl`: hemisphere AO at half resolution.
     SsaoAo,
+    /// `taa.wgsl`: unsharp mask after the temporal upscale resolve.
+    TaaSharpen,
 }
 
 impl StageEntry {
@@ -78,6 +81,7 @@ impl StageEntry {
             Self::BloomPrefilter => "bloom_prefilter",
             Self::BloomBlur => "bloom_blur",
             Self::SsaoAo => "ssao_ao",
+            Self::TaaSharpen => "sharpen_fs",
         }
     }
 
@@ -89,6 +93,7 @@ impl StageEntry {
             Self::BloomPrefilter => VARIANT_BLOOM_PREFILTER,
             Self::BloomBlur => VARIANT_BLOOM_BLUR,
             Self::SsaoAo => VARIANT_SSAO_AO,
+            Self::TaaSharpen => VARIANT_TAA_SHARPEN,
         }
     }
 }
@@ -142,8 +147,9 @@ impl Plan {
     /// Expands the chain (built-in effects, then game passes, then the final upscale) into stages.
     ///
     /// Pure: it reads only its arguments, so the pass order, the sizes and the profile-dependent
-    /// quality can be tested on the CPU.
-    pub(crate) fn build(chain: &[(ShaderRef, (u32, u32))], profile: GpuProfile) -> Self {
+    /// quality can be tested on the CPU. `output` is the window / screenshot size and `upscale` says
+    /// whether the TAA link reconstructs its low-resolution input at `output` (temporal upscaling).
+    pub(crate) fn build(chain: &[(ShaderRef, (u32, u32))], profile: GpuProfile, output: (u32, u32), upscale: bool) -> Self {
         let links = chain.len().max(1);
         let mut stages = Vec::new();
         let mut targets = Vec::new();
@@ -158,8 +164,12 @@ impl Plan {
             let prev = if i == 0 { TexRef::Scene } else { TexRef::Chain(i - 1) };
             let out = if i + 1 == links { TexRef::Output } else { TexRef::Chain(i) };
             let is_last = i + 1 == links;
+            // A temporally upscaled TAA link writes a full-resolution image: the next link (the final copy to the
+            // screen) and the game passes after it read it at that size.
+            let upscaled_taa = upscale && shader == ShaderRef::Fx(PostFxKind::Taa);
+            let out_size = if upscaled_taa { output } else { size };
             if !is_last {
-                targets.push((i, size));
+                targets.push((i, out_size));
             }
             match shader {
                 ShaderRef::Fx(PostFxKind::Bloom) => {
@@ -267,17 +277,46 @@ impl Plan {
                         output: TexRef::Pool(slot),
                         aux: [0.0; 4],
                     });
-                    stages.push(Stage {
-                        shader,
-                        entry: StageEntry::Spark,
-                        link: i,
-                        link_end: true,
-                        size,
-                        input: prev,
-                        aux_view: None,
-                        output: out,
-                        aux: [0.0; 4],
-                    });
+                    if upscaled_taa {
+                        // Temporal upscaling: reconstruct the low-resolution input at the output size inside the
+                        // resolve, then sharpen there. The resolve's image is the new history (it is copied after
+                        // the stage runs); the 2D scene layer is drawn over the sharpened image.
+                        let resolved = pool_slot(&mut pool, &mut targets, output);
+                        stages.push(Stage {
+                            shader,
+                            entry: StageEntry::Spark,
+                            link: i,
+                            link_end: false,
+                            size: output,
+                            input: prev,
+                            aux_view: None,
+                            output: TexRef::Pool(resolved),
+                            aux: [0.0; 4],
+                        });
+                        stages.push(Stage {
+                            shader,
+                            entry: StageEntry::TaaSharpen,
+                            link: i,
+                            link_end: true,
+                            size: output,
+                            input: TexRef::Pool(resolved),
+                            aux_view: None,
+                            output: out,
+                            aux: [0.0; 4],
+                        });
+                    } else {
+                        stages.push(Stage {
+                            shader,
+                            entry: StageEntry::Spark,
+                            link: i,
+                            link_end: true,
+                            size,
+                            input: prev,
+                            aux_view: None,
+                            output: out,
+                            aux: [0.0; 4],
+                        });
+                    }
                 }
                 _ => stages.push(Stage {
                     shader,
@@ -367,12 +406,26 @@ impl Renderer {
     ) -> u32 {
         let output = (self.width, self.height);
         let scene_size = self.scene_target.as_ref().expect("scene target").size; // ensure_scene_target() was called
+        // Temporal upscaling: TAA is on and `graphics.render_scale` (the same knob as `graphics.scale`) renders the
+        // 3D image between half and full output size. `graphics.height` keeps its own pixel-art path; values below
+        // 0.5 are pixel art too and are stretched by the plain final copy.
+        let taa_on = world.render.postfx.taa && self.pass_enabled(fx_prefix(PostFxKind::Taa));
+        // A debug toggle that drops the sharpen stage would leave the link's output unwritten, so it falls back to
+        // plain TAA at the scene size and the final copy stretches the picture.
+        let upscale = taa_on
+            && self.pass_enabled("fx:taa:sharpen")
+            && world.render.height.is_none()
+            && (0.5..1.0).contains(&world.render.scale)
+            && scene_size != output;
+        // Every effect after TAA runs on the full-resolution reconstructed image when upscaling; only the TAA link
+        // itself reads and writes the low-resolution scene through its own stages.
+        let effect_size = if upscale { output } else { scene_size };
         let mut chain: Vec<(ShaderRef, (u32, u32))> = Vec::new();
 
-        // Built-in post effects (run before user passes, at scene resolution). The list comes from the settings, so
-        // an effect a debug toggle names (`set_pass_enabled`, keyed by its `fx:` prefix) leaves the chain here and
-        // never reaches the pass graph.
-        // A debug view shows raw values: no tonemapping, grading, bloom or dither between the shader and the screen.
+        // Built-in post effects (run before user passes). The list comes from the settings, so an effect a debug
+        // toggle names (`set_pass_enabled`, keyed by its `fx:` prefix) leaves the chain here and never reaches the
+        // pass graph. A debug view shows raw values: no tonemapping, grading, bloom or dither between the shader
+        // and the screen.
         let debug_view = world.render.debug_view != spark_core::render::DebugView::Off;
         let mut passes = if debug_view { Vec::new() } else { world.render.postfx.passes() };
         let dither = world.render.postfx.dither && !debug_view;
@@ -382,11 +435,12 @@ impl Renderer {
             if !self.pass_enabled(prefix) {
                 continue;
             }
-            chain.push((ShaderRef::Fx(*kind), scene_size));
+            let size = if *kind == PostFxKind::Taa { scene_size } else { effect_size };
+            chain.push((ShaderRef::Fx(*kind), size));
             // The copy a debug toggle inserts after the effect (see `Renderer::insert_copy_after`) is one more link
             // at this position: it copies the image the effect just wrote, so the picture does not change.
             if self.copy_after(prefix) {
-                chain.push((ShaderRef::Copy, scene_size));
+                chain.push((ShaderRef::Copy, effect_size));
             }
         }
 
@@ -409,7 +463,7 @@ impl Renderer {
         // The multi-stage effects use named entry points of their module. They are preflighted here,
         // so a module that cannot build one loses the whole effect instead of half of it reading a
         // stale pool image (the failure is logged by `ensure_named_pipeline`).
-        let mut chain: Vec<_> = chain.into_iter().filter(|e| self.effect_ready(e.0)).collect();
+        let mut chain: Vec<_> = chain.into_iter().filter(|e| self.effect_ready(e.0, upscale)).collect();
         if chain
             .last()
             .is_none_or(|l| l.1 != output || l.0 == taa || !self.shader(l.0).pipelines.get(&(format, 0, 1)).is_some_and(|p| p.is_some()))
@@ -417,14 +471,16 @@ impl Renderer {
             self.ensure_shader_pipeline(ShaderRef::Copy, (format, 0, 1));
             chain.push((ShaderRef::Copy, output));
         }
-        let plan = Plan::build(&chain, self.gpu_profile);
+        let plan = Plan::build(&chain, self.gpu_profile, output, upscale);
         // Pool targets are created in ascending slot order; the velocity image (slot
         // `plan.velocity`) is one of them and must exist before `prepare_taa` binds it.
         for (slot, size) in &plan.targets {
             self.ensure_post_target(*slot, *size);
         }
         if let Some(velocity) = plan.velocity {
-            self.prepare_taa(&mut passes, scene_size, world.time.frame, velocity);
+            // The history of an upscaled frame is at the output size: the resolve reconstructs into it.
+            let history_size = if upscale { output } else { scene_size };
+            self.prepare_taa(&mut passes, history_size, world.time.frame, velocity);
         } else {
             self.taa = None;
         }
@@ -582,8 +638,10 @@ impl Renderer {
                 }
                 drop(pass);
                 self.graph_pass_stamp_end(encoder, slot);
-                if st.link_end
-                    && st.shader == taa
+                // The TAA resolve image is the new history. With temporal upscaling the resolve is not the link's
+                // last stage (the sharpen pass follows), so the copy is tied to the resolve entry, not to `link_end`.
+                if st.shader == taa
+                    && st.entry == StageEntry::Spark
                     && st.output != TexRef::Output
                     && let Some(slot) = st.output.slot()
                 {
@@ -593,7 +651,14 @@ impl Renderer {
                         encoder.copy_texture_to_texture(taa_target.as_image_copy(), history.as_image_copy(), extent(h.size));
                         h.frame = Some(world.time.frame);
                     }
-                    // The history holds the 3D image only; the 2D layer is drawn over it for the passes that follow.
+                }
+                // The history holds the 3D image only; the 2D layer is drawn over the link's output for the passes
+                // that follow. With upscaling that is the sharpened image, so 2D art is never sharpened.
+                if st.link_end
+                    && st.shader == taa
+                    && st.output != TexRef::Output
+                    && let Some(slot) = st.output.slot()
+                {
                     self.draw_scene_layer_into(encoder, world, &self.post_targets[slot].view);
                 }
                 true
@@ -647,7 +712,7 @@ impl Renderer {
 
     /// Preflights the named entry points of a multi-stage effect. `false` means the whole effect
     /// must leave the chain: a partially built bloom / AO / TAA would read a stale pool image.
-    fn effect_ready(&mut self, r: ShaderRef) -> bool {
+    fn effect_ready(&mut self, r: ShaderRef, upscale: bool) -> bool {
         let face = self.scene_format;
         match r {
             ShaderRef::Fx(PostFxKind::Bloom) => [StageEntry::BloomPrefilter, StageEntry::BloomBlur]
@@ -657,7 +722,17 @@ impl Renderer {
                 self.ensure_named_pipeline(PostFxKind::Ssao, (face, StageEntry::SsaoAo.variant(), 1), StageEntry::SsaoAo.name())
             }
             ShaderRef::Fx(PostFxKind::Taa) => {
-                self.ensure_named_pipeline(PostFxKind::Taa, (face, StageEntry::Velocity.variant(), 1), StageEntry::Velocity.name())
+                let velocity =
+                    self.ensure_named_pipeline(PostFxKind::Taa, (face, StageEntry::Velocity.variant(), 1), StageEntry::Velocity.name());
+                // The sharpen entry exists only on the temporal-upscale path: a device that cannot build it loses TAA
+                // (and with it the reconstruction, falling back to a plain stretched copy), never half of the link.
+                velocity
+                    && (!upscale
+                        || self.ensure_named_pipeline(
+                            PostFxKind::Taa,
+                            (face, StageEntry::TaaSharpen.variant(), 1),
+                            StageEntry::TaaSharpen.name(),
+                        ))
             }
             _ => true,
         }
@@ -827,6 +902,7 @@ mod tests {
         PostProcessing {
             tonemap: Tonemap::Aces,
             bloom: Some(Bloom::default()),
+            auto_exposure: Some(spark_core::render::AutoExposure::default()),
             ssao: Some(Ssao::default()),
             motion_blur: Some(spark_core::render::MotionBlur::default()),
             dof: Some(spark_core::render::DepthOfField::default()),
@@ -902,6 +978,7 @@ mod tests {
                 PostFxKind::MotionBlur,
                 PostFxKind::Dof,
                 PostFxKind::Bloom,
+                PostFxKind::AutoExposure,
                 PostFxKind::ColorGrade,
                 PostFxKind::Tonemap,
                 PostFxKind::Fxaa,
@@ -911,7 +988,7 @@ mod tests {
             ]
         );
         let chain = chain_of(&p, (1280, 720));
-        let plan = Plan::build(&chain, GpuProfile::Desktop);
+        let plan = Plan::build(&chain, GpuProfile::Desktop, (1280, 720), false);
         // The links keep their order; the last stage of each link writes that link's image.
         let mut seen = Vec::new();
         for st in &plan.stages {
@@ -952,12 +1029,44 @@ mod tests {
         }
     }
 
+    /// Temporal upscaling: the TAA link reconstructs its low-resolution input at the output size and sharpens there.
+    /// The velocity buffer stays at the scene size the scene pass wrote, and the final copy reads the sharpened image.
+    #[test]
+    fn taa_upscale_resolves_at_output_size() {
+        let scene = (853, 480);
+        let output = (1280, 720);
+        let chain = [(ShaderRef::Fx(PostFxKind::Taa), scene), (ShaderRef::Copy, output)];
+        let plan = Plan::build(&chain, GpuProfile::Desktop, output, true);
+        let taa: Vec<&Stage> = plan.stages.iter().filter(|s| s.shader == ShaderRef::Fx(PostFxKind::Taa)).collect();
+        assert_eq!(taa.len(), 3);
+        assert_eq!(taa[0].entry, StageEntry::Velocity);
+        assert_eq!(taa[0].size, scene);
+        assert_eq!(taa[1].entry, StageEntry::Spark);
+        assert_eq!(taa[1].size, output);
+        assert!(!taa[1].link_end);
+        assert_eq!(taa[2].entry, StageEntry::TaaSharpen);
+        assert_eq!(taa[2].size, output);
+        assert!(taa[2].link_end);
+        assert_eq!(taa[2].input, taa[1].output);
+        let resolved = taa[1].output.slot().expect("the resolve writes a pool image");
+        assert_eq!(plan.targets.iter().find(|(s, _)| *s == resolved).unwrap().1, output);
+        assert_eq!(plan.velocity, taa[0].output.slot());
+        assert_eq!(plan.stages.last().unwrap().input, taa[2].output);
+        // Without the upscale the resolve is the last stage of its link, at the scene size.
+        let native = Plan::build(&chain, GpuProfile::Desktop, output, false);
+        let taa: Vec<&Stage> = native.stages.iter().filter(|s| s.shader == ShaderRef::Fx(PostFxKind::Taa)).collect();
+        assert_eq!(taa.len(), 2);
+        assert!(taa[1].link_end);
+        assert_eq!(taa[1].size, scene);
+        assert!(native.stages.iter().all(|s| s.entry != StageEntry::TaaSharpen));
+    }
+
     /// The downlevel profile keeps bloom and AO but with fewer passes and less work per pass.
     #[test]
     fn downlevel_plan_degrades_instead_of_disabling() {
         let chain = chain_of(&all_on(), (1920, 1080));
-        let desktop = Plan::build(&chain, GpuProfile::Desktop);
-        let down = Plan::build(&chain, GpuProfile::Downlevel);
+        let desktop = Plan::build(&chain, GpuProfile::Desktop, (1920, 1080), false);
+        let down = Plan::build(&chain, GpuProfile::Downlevel, (1920, 1080), false);
         let count = |plan: &Plan, k: PostFxKind| plan.stages.iter().filter(|s| s.shader == ShaderRef::Fx(k)).count();
         assert_eq!(count(&desktop, PostFxKind::Bloom), 4);
         assert_eq!(count(&down, PostFxKind::Bloom), 3, "no second separable pass");

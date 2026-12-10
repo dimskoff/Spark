@@ -1046,6 +1046,12 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 ```
 
 - `graphics.height` (nil or pixels), `graphics.scale` (0.05..2, multiplies the internal resolution), `graphics.upscale`, `graphics.filter`
+- `graphics.render_scale` (0.5..1, default 1): temporal upscaling. With `graphics.taa` on, the 3D scene renders at this
+  fraction of the window and TAA reconstructs it at full size (Catmull-Rom history + a light sharpen). 0.67 renders about
+  45% of the pixels and looks close to native; 0.5 is the softest usable setting. It is the same knob as `graphics.scale`
+  in that range; below 0.5 (`graphics.scale` pixel-art path) TAA does not run the reconstruction. The reconstruction is
+  not free: measured at 1280x720 (GTX 1660 SUPER) a shading-bound frame costs 3.62 ms of GPU time at 1.0 and 2.25 ms at
+  0.67, while a scene where the post chain dominates pays about 0.2 ms more than native.
 - `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)
 - `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
   `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
@@ -1115,11 +1121,13 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 Each effect is `nil` / `false` (off, default), `true` (default settings) or a table: missing keys keep their defaults,
 unknown keys and wrong types are errors. Reading an effect gives its current settings table (or `nil`).
 They run before your `graphics.post` passes, in this fixed order:
-TAA -> SSAO -> motion blur -> depth of field -> bloom -> color grading -> tonemap -> FXAA -> chromatic aberration -> film grain -> vignette.
+TAA -> SSAO -> motion blur -> depth of field -> bloom -> auto exposure -> color grading -> tonemap -> FXAA -> chromatic aberration -> film grain -> vignette.
 
 ```lua
 graphics.tonemap = "aces"                          -- "off" (default) | "aces" | "reinhard" | "hejl"
 graphics.bloom = { strength = 0.6 }                -- glow around bright pixels
+graphics.auto_exposure = true                      -- eye adaptation, defaults
+graphics.render_scale = 0.67                       -- temporal upscale with graphics.taa = true
 graphics.vignette = true                           -- defaults
 graphics.color_grading = { saturation = 1.2, gain = vec3(1, 0.95, 0.9) }
 graphics.fxaa = true
@@ -1130,6 +1138,7 @@ graphics.bloom = nil                               -- off again
 |---|---|
 | `tonemap` | `"off"` / `"aces"` / `"reinhard"` / `"hejl"` - maps bright (HDR) colors into the screen range |
 | `bloom` | `threshold` 0.8 (brightness where glow starts), `knee` 0.2, `strength` 0.4, `radius` 8 (pixels) |
+| `auto_exposure` | `min_ev` -4 / `max_ev` 4 (stops the meter may reach), `speed_up` 2 / `speed_down` 0.5 (EV per second when the frame gets brighter / darker), `compensation` 0 (stops added to the metered exposure); off by default, one frame of lag (a still settles it before saving, see `spark screenshot`) |
 | `ssao` | `radius` 0.5 (meters), `samples` 16 (1-64), `strength` 1, `bias` 0.05 (meters) |
 | `motion_blur` | `strength` 1 (fraction of the frame the shutter is open), `samples` 8 (1-32); camera motion only |
 | `dof` | `focus` 10 (meters), `aperture` 2, `focal_range` 3 (meters in focus around `focus`), `samples` 16 |

@@ -35,6 +35,7 @@ mod clusters;
 mod consts;
 mod culling;
 mod decals;
+mod exposure;
 mod gi_probes;
 mod gpu_util;
 mod ibl;

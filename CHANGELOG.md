@@ -75,6 +75,17 @@ read the entries below for your old version and the new one, fix the code, then 
   skin, wax, marble and back-lit leaves. The diffuse wraps past the terminator, and light from behind the surface
   shines through thin parts (a leaf, a candle) tinted by `color`, with `radius` as the mean free path inside the
   material. glTF `KHR_materials_diffuse_transmission` / `KHR_materials_volume` import into it.
+- `graphics.auto_exposure` (`min_ev` -4, `max_ev` 4, `speed_up` 2, `speed_down` 0.5 EV/s, `compensation` 0):
+  automatic exposure (eye adaptation). The GPU meters the frame as the geometric mean of its log2 luminance, the CPU
+  adapts the EV at a frame-rate-independent speed and the linear scene is scaled by `2^EV` before color grading and
+  tonemapping. Off by default; one frame of lag (the meter is read back without ever blocking the frame).
+  Showcase: `examples/showcase/auto-exposure`.
+- `graphics.render_scale` (0.5..1, same knob as `graphics.scale` in that range): temporal upscaling with
+  `graphics.taa`. The 3D scene renders at the fraction, TAA reconstructs it at window size with a Catmull-Rom history
+  and a light unsharp mask, and everything after TAA (SSAO, bloom, 2D layer) runs at full size. 0.67 renders 45% of
+  the pixels and stays close to native; `spark-render`'s `taa_upscale_bench` (GTX 1660 SUPER, 1280x720) reports
+  3.62 ms GPU at 1.0 versus 2.25 ms at 0.67 for a shading-bound scene, while a scene where the post chain dominates
+  pays the ~0.2 ms of the reconstruction instead. Showcase: `examples/showcase/temporal-upscale`.
 - Dense point lights no longer break the lit pool into rectangular cluster blocks: a cluster keeps its 128 most
   important lights (brightness at the cell) instead of the first 32, 256 lights of moderate range fit without a cut,
   `lights_dropped` counts distinct lights drawn nowhere (never more than the light count) and the new

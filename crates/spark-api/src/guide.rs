@@ -205,6 +205,7 @@ pub const PAGES: &[Page] = &[
             "table:graphics",
             "type:SkySpec",
             "type:BloomSettings",
+            "type:AutoExposureSettings",
             "type:SsaoSettings",
             "type:GiProbesSettings",
             "type:MotionBlurSettings",

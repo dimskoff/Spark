@@ -1751,6 +1751,12 @@ export type SkySpec = {
 declare function sky(spec: (SkySpec | boolean)?): ()
 
 export type BloomSettings = { threshold: number?, knee: number?, strength: number?, radius: number? } | boolean
+-- Automatic exposure (eye adaptation): meters the frame and scales linear light before tonemapping.
+-- min_ev / max_ev clamp the metered exposure (default -4..4 stops), speed_up / speed_down are EV per second
+-- for brightening / darkening, compensation is a manual offset in stops. nil / false = off (default).
+export type AutoExposureSettings = {
+    min_ev: number?, max_ev: number?, speed_up: number?, speed_down: number?, compensation: number?,
+} | boolean
 export type SsaoSettings = { radius: number?, samples: number?, strength: number?, bias: number? } | boolean
 -- Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
 -- `true` = defaults, a table = settings). `min` / `max` are the volume corners in meters, `spacing` is the distance
@@ -1772,6 +1778,8 @@ export type VignetteSettings = { strength: number?, inner: number?, outer: numbe
 declare graphics: {
     height: number?,
     scale: number,
+    -- temporal upscale ratio 0.5..1: TAA reconstructs a smaller 3D image at window resolution (same knob as scale)
+    render_scale: number,
     upscale: "linear" | "nearest",
     filter: "linear" | "nearest",
     msaa: number,
@@ -1818,6 +1826,7 @@ declare graphics: {
     -- temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
     taa: boolean,
     bloom: BloomSettings?,
+    auto_exposure: AutoExposureSettings?,
     ssao: SsaoSettings?,
     motion_blur: MotionBlurSettings?,
     dof: DofSettings?,

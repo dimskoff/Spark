@@ -239,6 +239,13 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("render_scale", |lua, _| with(lua, |w| Ok(w.render.render_scale())));
+        f.add_field_method_set("render_scale", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.set_render_scale(v);
+                Ok(())
+            })
+        });
         f.add_field_method_get("upscale", |lua, _| with(lua, |w| Ok(filter_name(w.render.upscale))));
         f.add_field_method_set("upscale", |lua, _, v: Value| {
             let f = to_filter(&v, "graphics.upscale")?;
@@ -523,6 +530,7 @@ impl UserData for LuaRender {
             };
         }
         fx_field!("bloom", bloom);
+        fx_field!("auto_exposure", auto_exposure);
         fx_field!("ssao", ssao);
         fx_field!("motion_blur", motion_blur);
         fx_field!("dof", dof);
@@ -623,8 +631,13 @@ macro_rules! fx_settings {
     };
 }
 
-use spark_core::render::{Bloom, ChromaticAberration, ColorGrading, DepthOfField, FilmGrain, GiProbes, MotionBlur, Ssao, Vignette};
+use spark_core::render::{
+    AutoExposure, Bloom, ChromaticAberration, ColorGrading, DepthOfField, FilmGrain, GiProbes, MotionBlur, Ssao, Vignette,
+};
 fx_settings!(Bloom, "bloom", { threshold: num, knee: num, strength: num, radius: num });
+fx_settings!(AutoExposure, "auto_exposure", {
+    min_ev: num, max_ev: num, speed_up: num, speed_down: num, compensation: num,
+});
 fx_settings!(Ssao, "ssao", { radius: num, samples: count, strength: num, bias: num });
 fx_settings!(MotionBlur, "motion_blur", { strength: num, samples: count });
 fx_settings!(DepthOfField, "dof", { focus: num, aperture: num, focal_range: num, samples: count });

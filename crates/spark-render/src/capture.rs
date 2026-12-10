@@ -43,6 +43,17 @@ impl Renderer {
 
     /// Draws the world and returns the final image (same as what the window shows).
     pub fn screenshot(&mut self, world: &World) -> Result<ImageData, String> {
+        self.capture_frame(world, false)
+    }
+
+    /// Draws a still image: like [`Self::screenshot`], but eye adaptation settles first (see `Exposure::settle`), so the
+    /// picture shows the exposure the scene adapts to instead of the 0 EV of its first frame. A still may wait for the
+    /// GPU; the extra post pass only runs while auto exposure is on and changes the EV.
+    pub fn still(&mut self, world: &World) -> Result<ImageData, String> {
+        self.capture_frame(world, true)
+    }
+
+    fn capture_frame(&mut self, world: &World, settle: bool) -> Result<ImageData, String> {
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
@@ -57,6 +68,18 @@ impl Renderer {
         self.resolve_pass_timings(&mut encoder);
         self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
+        self.capture = Some(capture);
+        let image = self.read_capture(encoder)?;
+        // A still is not a game frame: the read above waited for the GPU, so this frame's meter has landed, and the
+        // picture can show the exposure the scene adapts to. The post chain is drawn again from the same scene image.
+        if !settle || !self.exposure.settle(&self.device, world.render.postfx.auto_exposure.as_ref()) {
+            return Ok(image);
+        }
+        self.rewrite_exposure_multiplier();
+        self.rewind_post_graph();
+        let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark still") });
+        self.draw_post(&mut encoder, &capture.view, COLOR_FORMAT, world);
         self.capture = Some(capture);
         self.read_capture(encoder)
     }

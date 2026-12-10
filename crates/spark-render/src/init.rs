@@ -650,6 +650,7 @@ impl Renderer {
             scene_target: None,
             capture: None,
             occlusion: crate::occlusion::Occlusion::default(),
+            exposure: crate::exposure::Exposure::probe(adapter),
             meshes: Vec::new(),
             mesh_uids: Vec::new(),
             texture_uids: Vec::new(),

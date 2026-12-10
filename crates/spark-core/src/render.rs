@@ -222,6 +222,19 @@ impl Default for RenderSettings {
 }
 
 impl RenderSettings {
+    /// Temporal upscaling ratio: the same value as [`Self::scale`] when it lies in 0.5..1, the range where TAA
+    /// reconstructs a smaller frame instead of stretching it. Outside that range the alias reports the nearest bound.
+    pub fn render_scale(&self) -> f32 {
+        self.scale.clamp(0.5, 1.0)
+    }
+
+    /// Sets [`Self::scale`] from the temporal upscaling knob, clamped to 0.5..1.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        if scale.is_finite() {
+            self.scale = scale.clamp(0.5, 1.0);
+        }
+    }
+
     /// Internal render size for an output of `width` x `height`.
     pub fn internal_size(&self, width: u32, height: u32) -> (u32, u32) {
         let (w, h) = (width.max(1) as f32, height.max(1) as f32);
@@ -259,6 +272,23 @@ mod tests {
         let r = RenderSettings { scale: 0.01, ..Default::default() }; // below minimum 0.05
         let (w, h) = r.internal_size(1280, 720);
         assert!(w >= 1 && h >= 1); // clamped, not zero
+    }
+
+    /// The temporal upscaling knob is the internal scale clamped to 0.5..1: it never brings back pixel art below
+    /// half resolution and never renders above native.
+    #[test]
+    fn render_scale_is_the_upscale_range_of_scale() {
+        let mut r = RenderSettings::default();
+        r.set_render_scale(0.67);
+        assert!((r.scale - 0.67).abs() < 1e-6);
+        assert!((r.render_scale() - 0.67).abs() < 1e-6);
+        r.set_render_scale(0.1);
+        assert_eq!((r.scale, r.render_scale()), (0.5, 0.5));
+        r.set_render_scale(3.0);
+        assert_eq!((r.scale, r.render_scale()), (1.0, 1.0));
+        // A game that sets the wider `scale` still sees the alias at its nearest bound.
+        r.scale = 0.25;
+        assert_eq!(r.render_scale(), 0.5);
     }
 
     #[test]
@@ -445,13 +475,90 @@ impl Default for ChromaticAberration {
     }
 }
 
+/// Automatic exposure ("eye adaptation") settings.
+///
+/// The renderer meters the frame on the GPU as the geometric mean of its luminance (`exposure.wgsl`: 16 x 16
+/// stratified taps, mean of log2), adapts the EV on the CPU at the speeds below and multiplies the linear scene by
+/// `2^EV` before tonemapping. Off by default: with no settings the image is exactly as the lights made it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoExposure {
+    /// Darkest exposure the meter may reach, EV (stops from the metered target). A night scene cannot go below it.
+    pub min_ev: f32,
+    /// Brightest exposure the meter may reach, EV.
+    pub max_ev: f32,
+    /// How fast the exposure follows a brighter frame, EV per second.
+    pub speed_up: f32,
+    /// How fast it follows a darker frame, EV per second (usually slower, so a bright flash does not darken everything).
+    pub speed_down: f32,
+    /// Manual offset in stops added to the metered exposure (a positive value brightens the whole game).
+    pub compensation: f32,
+}
+
+impl Default for AutoExposure {
+    fn default() -> Self {
+        Self { min_ev: -4.0, max_ev: 4.0, speed_up: 2.0, speed_down: 0.5, compensation: 0.0 }
+    }
+}
+
+impl AutoExposure {
+    /// Linear luminance an 18 % grey card reflects: the average the meter tries to expose to.
+    pub const MIDDLE_GREY: f32 = 0.18;
+    /// Largest |EV| the shader multiplier may reach. `2^20` saturates any HDR image the lights can make and keeps
+    /// `2^EV` finite even for absurd settings.
+    const MAX_EV_MAGNITUDE: f32 = 20.0;
+
+    /// Exposure the meter asks for, given the mean of log2 luminance of the frame (the geometric mean luminance).
+    /// A NaN (no measurement) falls back to the manual compensation; the result is clamped to `min_ev..max_ev`.
+    pub fn target_ev(&self, average_log2_luminance: f32) -> f32 {
+        let (lo, hi) = self.range();
+        let compensation = if self.compensation.is_finite() { self.compensation } else { 0.0 };
+        let raw = if average_log2_luminance.is_nan() {
+            compensation
+        } else {
+            // `2^EV` turns the metered average into middle grey: a frame brighter than 0.18 gets a negative EV.
+            Self::MIDDLE_GREY.log2() - average_log2_luminance + compensation
+        };
+        // `clamp` maps both infinities to the range; a NaN (a broken setting) falls back to no adaptation.
+        if raw.is_nan() { compensation.clamp(lo, hi) } else { raw.clamp(lo, hi) }
+    }
+
+    /// Moves `ev` toward `target_ev` over `dt` seconds: at most `speed_up` EV/s when brightening and `speed_down`
+    /// EV/s when darkening. A non-finite or negative `dt` changes nothing, so a paused frame cannot jump.
+    pub fn adapt(&self, ev: f32, target_ev: f32, dt: f32) -> f32 {
+        let (lo, hi) = self.range();
+        if !ev.is_finite() {
+            return if target_ev.is_finite() { target_ev.clamp(lo, hi) } else { 0.0 };
+        }
+        if !dt.is_finite() || dt <= 0.0 || !target_ev.is_finite() {
+            return ev.clamp(lo, hi);
+        }
+        let rate = if target_ev > ev { self.speed_up.max(0.0) } else { self.speed_down.max(0.0) };
+        let step = (target_ev - ev).clamp(-rate * dt, rate * dt);
+        (ev + step).clamp(lo, hi)
+    }
+
+    /// Linear multiplier of an exposure value: `2^EV`, clamped to a finite range.
+    pub fn multiplier(ev: f32) -> f32 {
+        ev.clamp(-Self::MAX_EV_MAGNITUDE, Self::MAX_EV_MAGNITUDE).exp2()
+    }
+
+    /// `(min_ev, max_ev)` in ascending order, so a game that swaps them still gets a usable range.
+    fn range(&self) -> (f32, f32) {
+        let lo = if self.min_ev.is_finite() { self.min_ev } else { -Self::MAX_EV_MAGNITUDE };
+        let hi = if self.max_ev.is_finite() { self.max_ev } else { Self::MAX_EV_MAGNITUDE };
+        if lo <= hi { (lo, hi) } else { (hi, lo) }
+    }
+}
+
 /// All built-in post-processing effects. Effects run in this order:
-/// TAA → SSAO → Motion blur → DoF → Bloom → Color grading → Tonemap → FXAA →
+/// TAA → SSAO → Motion blur → DoF → Bloom → Auto exposure → Color grading → Tonemap → FXAA →
 /// Chromatic aberration → Film grain → Vignette.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PostProcessing {
     pub tonemap: Tonemap,
     pub bloom: Option<Bloom>,
+    /// Automatic exposure: meters the frame and scales it before color grading and tonemapping.
+    pub auto_exposure: Option<AutoExposure>,
     pub ssao: Option<Ssao>,
     pub motion_blur: Option<MotionBlur>,
     pub dof: Option<DepthOfField>,
@@ -475,6 +582,7 @@ impl Default for PostProcessing {
         Self {
             tonemap: Tonemap::default(),
             bloom: None,
+            auto_exposure: None,
             ssao: None,
             motion_blur: None,
             dof: None,
@@ -531,6 +639,10 @@ impl PostProcessing {
                 PostFxKind::Bloom,
                 vec![("threshold", vec![b.threshold]), ("knee", vec![b.knee]), ("strength", vec![b.strength]), ("radius", vec![b.radius])],
             ));
+        }
+        if self.auto_exposure.is_some() {
+            // The multiplier lives in the frame block (`frame.fog_height.z`): the renderer adapts it on the CPU.
+            out.push((PostFxKind::AutoExposure, Vec::new()));
         }
         if let Some(c) = &self.color_grading {
             out.push((
@@ -597,6 +709,7 @@ mod postfx_tests {
         PostProcessing {
             tonemap: Tonemap::Aces,
             bloom: Some(Bloom::default()),
+            auto_exposure: Some(AutoExposure::default()),
             ssao: Some(Ssao::default()),
             motion_blur: Some(MotionBlur::default()),
             dof: Some(DepthOfField::default()),
@@ -622,7 +735,10 @@ mod postfx_tests {
     fn passes_follow_the_documented_order() {
         let kinds: Vec<PostFxKind> = everything_on().passes().into_iter().map(|(k, _)| k).collect();
         use PostFxKind::*;
-        assert_eq!(kinds, [Taa, Ssao, MotionBlur, Dof, Bloom, ColorGrade, Tonemap, Fxaa, ChromaticAberration, FilmGrain, Vignette]);
+        assert_eq!(
+            kinds,
+            [Taa, Ssao, MotionBlur, Dof, Bloom, AutoExposure, ColorGrade, Tonemap, Fxaa, ChromaticAberration, FilmGrain, Vignette]
+        );
     }
 
     /// Every value the engine sends exists in the effect's `struct Params` with the right size,
@@ -646,5 +762,44 @@ mod postfx_tests {
         let c = ColorGrading::default();
         assert_eq!((c.exposure, c.contrast, c.saturation, c.temperature, c.tint), (1.0, 1.0, 1.0, 0.0, 0.0));
         assert_eq!((c.lift, c.gamma, c.gain), ([0.0; 3], [1.0; 3], [1.0; 3]));
+    }
+
+    /// The meter targets middle grey: a frame at 0.18 luminance asks for 0 EV, one 4x brighter asks for -2 EV (it is
+    /// scaled down), one 4x darker for +2 EV, and `compensation` shifts the whole curve. The limits clamp it.
+    #[test]
+    fn auto_exposure_targets_middle_grey() {
+        let a = AutoExposure::default();
+        assert!((a.target_ev(0.18f32.log2()) - 0.0).abs() < 1e-6);
+        assert!((a.target_ev((0.18f32 * 4.0).log2()) + 2.0).abs() < 1e-5);
+        assert!((a.target_ev((0.18f32 * 0.25).log2()) - 2.0).abs() < 1e-5);
+        let compensated = AutoExposure { compensation: 1.0, ..AutoExposure::default() };
+        assert!((compensated.target_ev(0.18f32.log2()) - 1.0).abs() < 1e-6);
+        let clamped = AutoExposure { min_ev: -1.0, max_ev: 1.0, ..AutoExposure::default() };
+        assert_eq!(clamped.target_ev((0.18f32 * 100.0).log2()), -1.0);
+        assert_eq!(clamped.target_ev((0.18f32 * 0.01).log2()), 1.0);
+        // Swapped limits still form a usable range, and a NaN measurement is only the manual offset.
+        let swapped = AutoExposure { min_ev: 2.0, max_ev: -2.0, compensation: 0.5, ..AutoExposure::default() };
+        assert!((swapped.target_ev(f32::NAN) - 0.5).abs() < 1e-6);
+        assert_eq!(swapped.target_ev(f32::INFINITY), -2.0);
+    }
+
+    /// Adaptation is the clamped move toward the target, frame-rate independent: twice the time is twice the move
+    /// (until it arrives), a paused frame does nothing, and it never overshoots or leaves the range.
+    #[test]
+    fn auto_exposure_adapts_over_time() {
+        let a = AutoExposure { speed_up: 2.0, speed_down: 0.5, ..AutoExposure::default() };
+        assert!((a.adapt(0.0, 4.0, 0.5) - 1.0).abs() < 1e-6, "2 EV/s for half a second");
+        assert!((a.adapt(0.0, 4.0, 1.0 / 60.0) - 2.0 / 60.0).abs() < 1e-6);
+        assert!((a.adapt(0.0, 4.0, 0.0) - 0.0).abs() < 1e-6, "a paused frame does not adapt");
+        assert!((a.adapt(0.0, -4.0, 10.0) + 4.0).abs() < 1e-6, "down is 0.5 EV/s, no overshoot");
+        assert!((a.adapt(3.9, 4.0, 10.0) - 4.0).abs() < 1e-6, "never overshoots the target");
+        assert_eq!(AutoExposure::multiplier(0.0), 1.0);
+        assert!((AutoExposure::multiplier(1.0) - 2.0).abs() < 1e-6);
+        assert!(AutoExposure::multiplier(f32::INFINITY).is_finite());
+        // A broken setting (a game can pass 0/0 from Luau) must not panic or poison the exposure.
+        let broken = AutoExposure { min_ev: f32::NAN, max_ev: f32::NAN, speed_up: f32::NAN, compensation: f32::NAN, ..Default::default() };
+        assert!(broken.target_ev(0.0).is_finite());
+        assert!(broken.adapt(1.0, f32::NAN, 0.016).is_finite());
+        assert!(AutoExposure::multiplier(broken.adapt(1.0, f32::NAN, 0.016)).is_finite());
     }
 }

@@ -389,7 +389,7 @@ fn test_world() -> World {
     world
 }
 
-/// All ten built-in effects together render without GPU validation errors.
+/// All twelve built-in effects together render without GPU validation errors.
 #[test]
 fn builtin_effects_render() {
     use spark_core::render::*;
@@ -399,6 +399,7 @@ fn builtin_effects_render() {
     world.render.postfx = PostProcessing {
         tonemap: Tonemap::Aces,
         bloom: Some(Bloom::default()),
+        auto_exposure: Some(AutoExposure::default()),
         ssao: Some(Ssao::default()),
         motion_blur: Some(MotionBlur::default()),
         dof: Some(DepthOfField::default()),
@@ -418,7 +419,7 @@ fn builtin_effects_render() {
     }
     let error = pollster::block_on(scope.pop());
     assert!(error.is_none(), "GPU validation error: {error:?}");
-    assert_eq!(r.last_stats().post_passes, 11);
+    assert_eq!(r.last_stats().post_passes, 12);
 }
 
 /// PBR (metal + rough dielectric), normal maps, emissive and mesh LOD render without GPU
@@ -1321,6 +1322,7 @@ fn all_postfx() -> spark_core::render::PostProcessing {
     PostProcessing {
         tonemap: Tonemap::Aces,
         bloom: Some(Bloom::default()),
+        auto_exposure: Some(AutoExposure::default()),
         ssao: Some(Ssao::default()),
         motion_blur: Some(MotionBlur::default()),
         dof: Some(DepthOfField::default()),
@@ -1334,7 +1336,7 @@ fn all_postfx() -> spark_core::render::PostProcessing {
     }
 }
 
-/// The graph declares every pass that runs today - the 3D passes and all 11 built-in post effects - and the order the
+/// The graph declares every pass that runs today - the 3D passes and all 12 built-in post effects - and the order the
 /// frame executed is exactly the declared order, including the per-pass GPU timings the debug flag asks for.
 #[test]
 fn executed_pass_order_matches_the_declared_graph() {
@@ -1476,6 +1478,139 @@ fn debug_views_show_raw_values_through_the_post_chain() {
     world.render.debug_view = DebugView::Metallic;
     let metal = r.screenshot(&world).expect("screenshot").pixel(32, 32);
     assert!((metal[0] as i32 - 153).abs() <= 2, "metallic 0.6 should read 153, got {metal:?}");
+}
+
+/// Auto exposure points the right way: a bright frame lowers the EV (the next frame is scaled down) and a dark one
+/// raises it, and the multiplier the post pass applies follows the EV.
+#[test]
+fn auto_exposure_adapts_toward_middle_grey() {
+    use spark_core::render::{AutoExposure, Tonemap};
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(32, 32) else { return };
+    let mut world = World::default();
+    world.render.postfx.tonemap = Tonemap::Aces;
+    world.render.postfx.auto_exposure = Some(AutoExposure { speed_up: 50.0, speed_down: 50.0, ..AutoExposure::default() });
+    for _ in 0..8 {
+        world.scene.background = Color::WHITE;
+        world.time.advance(1.0 / 60.0);
+        r.screenshot(&world).expect("screenshot");
+    }
+    let bright = r.exposure.ev();
+    let bright_average = r.exposure.average().expect("the meter landed");
+    assert!(bright < -1.0, "a bright frame is scaled down: EV {bright}");
+    assert!(r.exposure.multiplier() < 0.5, "2^EV follows the EV: {}", r.exposure.multiplier());
+    for _ in 0..10 {
+        world.scene.background = Color::BLACK;
+        world.time.advance(1.0 / 60.0);
+        r.screenshot(&world).expect("screenshot");
+    }
+    let dark = r.exposure.ev();
+    let dark_average = r.exposure.average().expect("the meter landed");
+    assert!(dark_average < bright_average, "the meter sees the darker frame: {dark_average} after {bright_average}");
+    assert!(dark > bright + 2.0, "a dark frame is scaled up: EV {dark} after {bright}");
+    assert!(r.exposure.multiplier() > 1.0);
+}
+
+/// A still settles the exposure before it is saved, so `spark screenshot` and a golden show the scene the way a player
+/// sees it once eye adaptation finished, not the 0 EV of the first rendered frame.
+#[test]
+fn still_settles_auto_exposure() {
+    use spark_core::render::{AutoExposure, Tonemap};
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(32, 32) else { return };
+    let mut world = World::default();
+    world.render.postfx.tonemap = Tonemap::Aces;
+    world.scene.background = Color::rgb(0.2, 0.2, 0.2);
+    world.render.postfx.auto_exposure = Some(AutoExposure::default());
+    let dark = r.screenshot(&world).expect("screenshot");
+    assert_eq!(r.exposure.ev(), 0.0, "the first frame is drawn at 0 EV");
+    let settled = r.still(&world).expect("still");
+    let settings = world.render.postfx.auto_exposure.as_ref().expect("settings");
+    let expected = settings.target_ev(r.exposure.average().expect("the meter landed"));
+    assert!((r.exposure.ev() - expected).abs() < 1e-3, "a still settles at the metered EV: {} vs {expected}", r.exposure.ev());
+    assert!(r.exposure.ev() > 1.0, "a dim frame is lifted: EV {}", r.exposure.ev());
+    let (before, after) = (dark.pixel(16, 16)[0], settled.pixel(16, 16)[0]);
+    assert!(after > before + 40, "the saved still is brighter: {after} vs {before}");
+}
+
+/// Temporal upscaling at two thirds reconstructs to the output instead of stretching a smaller image: the frame is
+/// close to native, and the 3D scene really is rendered smaller.
+#[test]
+fn taa_upscale_at_two_thirds_is_close_to_native() {
+    use spark_core::render::Tonemap;
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(192, 108) else { return };
+    let mut world = test_world();
+    world.render.postfx.taa = true;
+    world.render.postfx.tonemap = Tonemap::Aces;
+    world.render.postfx.dither = false;
+    world.render.scale = 1.0;
+    for _ in 0..8 {
+        world.time.advance(1.0 / 60.0);
+        r.screenshot(&world).expect("screenshot");
+    }
+    let native = r.screenshot(&world).expect("screenshot");
+    world.render.scale = 2.0 / 3.0;
+    let mut upscaled = native.clone();
+    for _ in 0..8 {
+        world.time.advance(1.0 / 60.0);
+        upscaled = r.screenshot(&world).expect("screenshot");
+    }
+    let scene = r.scene_target.as_ref().expect("scene target").size;
+    assert_eq!(scene, (128, 72), "the 3D image is two thirds of the output");
+    let error = mean_channel_error(&native, &upscaled);
+    assert!(error < 6.0, "0.67 upscale differs from native by {error:.2} channel steps (0..255)");
+}
+
+/// Frame time at native and at 0.67 render scale, for the docs' quality / perf trade-off. Needs a real GPU and a
+/// release build: `cargo test -p spark-render --release taa_upscale_bench -- --ignored --nocapture`.
+///
+/// Two scenes, because the trade-off is not one number. A *light* scene (one cube: the post chain is the frame) pays
+/// the reconstruction and saves almost nothing. A *shading-bound* scene (a wall of lit boxes that fills the view)
+/// saves the 3D fill, which is what render_scale is for.
+#[test]
+#[ignore = "benchmark: needs a real GPU and a release build"]
+fn taa_upscale_bench() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(1280, 720) else { return };
+    let measure = |r: &mut Renderer, world: &World| {
+        for _ in 0..10 {
+            r.draw_timed(world).expect("warmup");
+        }
+        let (mut cpu, mut gpu) = (0.0, 0.0);
+        for _ in 0..60 {
+            let (c, g) = r.draw_timed(world).expect("frame");
+            cpu += c.as_secs_f64() * 1e3;
+            gpu += g.as_secs_f64() * 1e3;
+        }
+        (cpu / 60.0, gpu / 60.0)
+    };
+    let bench = |r: &mut Renderer, name: &str, world: &mut World| {
+        world.render.postfx.taa = true;
+        world.render.postfx.tonemap = spark_core::render::Tonemap::Aces;
+        world.render.scale = 1.0;
+        let (cpu_native, gpu_native) = measure(r, world);
+        world.render.scale = 2.0 / 3.0;
+        let (cpu_scaled, gpu_scaled) = measure(r, world);
+        println!(
+            "taa 1280x720 {name}: native {cpu_native:.2} ms CPU + {gpu_native:.2} ms GPU; 0.67 {cpu_scaled:.2} ms CPU + \
+             {gpu_scaled:.2} ms GPU"
+        );
+    };
+    bench(&mut r, "light scene (one cube)", &mut test_world());
+    // A wall of lit boxes covers the frame: this is the fill render_scale actually saves.
+    let mut heavy = test_world();
+    heavy.scene.sun.intensity = 3.0;
+    let cube = heavy.add_mesh(MeshData::cube(2.0));
+    let material = Material::pbr(Color::rgb(0.7, 0.66, 0.6), 0.2, 0.5);
+    for row in 0..8 {
+        for col in 0..16 {
+            let id = heavy.spawn(cube, material);
+            let o = &mut heavy.scene[id];
+            o.transform.position = Vec3::new((col as f32 - 7.5) * 1.1, (row as f32 - 3.5) * 0.9, -2.0 - row as f32 * 0.1);
+        }
+    }
+    bench(&mut r, "shading-bound (128 lit boxes)", &mut heavy);
 }
 
 /// A sky that keeps changing (an atmosphere following the sun) is prefiltered at the cheaper live size, and once it

@@ -130,6 +130,7 @@ spark-api`. `spark api show <name>` prints one item.
 - `graphics` (table)
 - `SkySpec` (type) - atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
 - `BloomSettings` (type)
+- `AutoExposureSettings` (type) - Automatic exposure (eye adaptation): meters the frame and scales linear light before tonemapping.
 - `SsaoSettings` (type)
 - `GiProbesSettings` (type) - Diffuse irradiance probes: the bounce light of nearby geometry, including what is off screen (`nil` / `false` = off,
 - `MotionBlurSettings` (type)
