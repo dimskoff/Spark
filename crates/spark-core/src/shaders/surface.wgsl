@@ -10,6 +10,8 @@ struct Object {
     coat: vec4<f32>,     // clear coat amount (0 = none), clear coat roughness, sheen amount (0 = none), sheen roughness
     glass: vec4<f32>,    // transmission amount (0 = opaque), index of refraction, thickness (m), spare
     glass_tint: vec4<f32>, // Beer-Lambert absorption per metre (rgb), a = spare
+    subsurface: vec4<f32>,      // subsurface amount (0 = none), mean free path in metres, thickness in metres, unused
+    subsurface_tint: vec4<f32>, // rgb of the light that scatters through, linear; a unused
 };
 
 // Per-object instance data of every drawn object (instanced draws). `object` = the one being drawn.
@@ -342,22 +344,49 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
 // lights a white diffuse surface to its full color (the BRDF is scaled by PI).
 fn pbr_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
     let n_dot_l = max(dot(n, l), 0.0);
-    if (n_dot_l <= 0.0) {
-        return vec3<f32>(0.0);
-    }
     let n_dot_v = max(dot(n, v), 1e-4);
-    let h = normalize(v + l);
-    let n_dot_h = max(dot(n, h), 0.0);
-    let v_dot_h = clamp(dot(v, h), 0.0, 1.0);
-    let alpha = max(roughness * roughness, 1e-4);
+    let sss = clamp(object.subsurface.x, 0.0, 1.0);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
-    let f = fresnel_schlick(v_dot_h, f0);
-    let specular = distribution_ggx(n_dot_h, alpha) * visibility_smith(n_dot_v, n_dot_l, alpha) * f;
     // Diffuse loses the light reflected at the view angle (Fresnel transmittance), not the
     // direction-dependent highlight's Fresnel: keeping the two fractions complementary here is
     // what keeps the whole lobe at or below unit reflectance at grazing angles.
     let diffuse = (vec3<f32>(1.0) - fresnel_schlick(n_dot_v, f0)) * (1.0 - metallic) * base;
-    return (diffuse + specular * PI) * radiance * n_dot_l;
+    // Subsurface scattering wraps the diffuse lobe past the terminator (half Lambert at full amount) and tints it
+    // with the colour of the light that travels inside the material. Without it the lobe is plain Lambert.
+    let wrap = clamp((dot(n, l) + SPARK_SUBSURFACE_WRAP) / (1.0 + SPARK_SUBSURFACE_WRAP), 0.0, 1.0);
+    let diffuse_rgb = mix(diffuse, diffuse * object.subsurface_tint.rgb, sss);
+    var rgb = diffuse_rgb * radiance * mix(n_dot_l, wrap, sss);
+    if (n_dot_l <= 0.0) {
+        return rgb;
+    }
+    let h = normalize(v + l);
+    let n_dot_h = max(dot(n, h), 0.0);
+    let v_dot_h = clamp(dot(v, h), 0.0, 1.0);
+    let alpha = max(roughness * roughness, 1e-4);
+    let f = fresnel_schlick(v_dot_h, f0);
+    let specular = distribution_ggx(n_dot_h, alpha) * visibility_smith(n_dot_v, n_dot_l, alpha) * f;
+    rgb = rgb + specular * PI * radiance * n_dot_l;
+    return rgb;
+}
+
+// How far the diffuse lobe wraps past the terminator at full subsurface amount: 0 = plain Lambert, 1 = half lambert.
+const SPARK_SUBSURFACE_WRAP: f32 = 0.5;
+// Floor on the exit cosine of the transmission path, so a grazing back-light never divides by zero.
+const SPARK_SUBSURFACE_MIN_EXIT: f32 = 0.05;
+
+// Light that entered the far side of a thin material and left towards the camera (a leaf, wax, a thin ear). The path
+// inside is the thickness over the exit cosine, and Beer-Lambert `exp(-path / radius)` is the share that survives;
+// the amount, the scatter colour and the base colour say how much of it shows.
+fn subsurface_transmission(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let amount = clamp(object.subsurface.x, 0.0, 1.0);
+    let back = dot(-n, l);
+    if (amount <= 0.0 || back <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let exit = max(dot(v, -l), SPARK_SUBSURFACE_MIN_EXIT);
+    let path = max(object.subsurface.z, 0.0) / exit;
+    let transmit = exp(-path / max(object.subsurface.y, 1e-3));
+    return base * object.subsurface_tint.rgb * radiance * (amount * back * transmit);
 }
 
 // Ambient light on a PBR surface: the split-sum of the prefiltered sky (diffuse irradiance and
@@ -415,10 +444,15 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
     }
     var coat_direct = vec3<f32>(0.0);
     let sun_l = normalize(-frame.sun_dir.xyz);
-    if (dot(n, sun_l) > 0.0) {
+    // A scattering surface also needs the light coming from behind it, so past the terminator it still pays for the
+    // shadow lookup; every other back-facing surface skips it.
+    if (dot(n, sun_l) > 0.0 || object.subsurface.x > 0.0) {
         let radiance = frame.sun_color.rgb * sun_shadow(world_pos, n) * contact_shadow(world_pos, n, sun_l);
         rgb = rgb + pbr_direct(n, v, sun_l, radiance, base, m, r);
-        coat_direct = clearcoat_direct(n, v, sun_l, radiance) + sheen_direct(n, v, sun_l, radiance, base);
+        rgb = rgb + subsurface_transmission(n, v, sun_l, radiance, base);
+        if (dot(n, sun_l) > 0.0) {
+            coat_direct = clearcoat_direct(n, v, sun_l, radiance) + sheen_direct(n, v, sun_l, radiance, base);
+        }
     }
     // Only the lights listed in this point's cluster: clusters.rs already culled every other one out of it.
     let cluster = cluster_light_range(world_pos);
@@ -438,12 +472,17 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
         if (li.color.w > 0.5) {
             att = att * smoothstep(li.direction.w, li.params.x, dot(-ldir, li.direction.xyz));
         }
-        if (att <= 0.0 || dot(n, ldir) <= 0.0) {
+        let lit = dot(n, ldir) > 0.0;
+        // A scattering surface keeps a light behind it for the transmission term; nothing else needs it.
+        if (att <= 0.0 || (!lit && object.subsurface.x <= 0.0)) {
             continue;
         }
         let radiance = li.color.rgb * att * light_shadow(i, world_pos, n);
         rgb = rgb + pbr_direct(n, v, ldir, radiance, base, m, r);
-        coat_direct = coat_direct + clearcoat_direct(n, v, ldir, radiance) + sheen_direct(n, v, ldir, radiance, base);
+        rgb = rgb + subsurface_transmission(n, v, ldir, radiance, base);
+        if (lit) {
+            coat_direct = coat_direct + clearcoat_direct(n, v, ldir, radiance) + sheen_direct(n, v, ldir, radiance, base);
+        }
     }
     return clearcoat_layer(rgb + sheen_ambient(n, v, base), coat_direct, world_pos, n, v);
 }

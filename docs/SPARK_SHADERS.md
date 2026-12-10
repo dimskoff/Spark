@@ -85,6 +85,8 @@ struct Fragment {
 }
 object.model, object.normal_matrix, object.color (linear), object.data, object.info (tiling x, tiling y, unlit 0/1, pbr 0/1)
 object.pbr (metallic, roughness, has normal map 0/1, maps 1 = orm | 2 = emissive), object.emissive (linear rgb, a = alpha cutoff)
+object.coat (clear coat amount, clear coat roughness, sheen amount, sheen roughness)
+object.subsurface (amount 0/1, mean free path, thickness, unused), object.subsurface_tint (linear rgb of the scattered light)
 base_texture, base_sampler                 // material texture (white if none), sampled with graphics.filter
 normal_texture                             // material normal map (flat if none), sampled with base_sampler; linear data
 orm_texture                                // occlusion, roughness, metallic (white if none); linear data

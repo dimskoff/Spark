@@ -31,6 +31,10 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Rendering
 
+- `Material:with_subsurface(amount, color, radius)` and `:with_subsurface_thickness(metres)`: subsurface scattering for
+  skin, wax, marble and back-lit leaves. The diffuse wraps past the terminator, and light from behind the surface
+  shines through thin parts (a leaf, a candle) tinted by `color`, with `radius` as the mean free path inside the
+  material. glTF `KHR_materials_diffuse_transmission` / `KHR_materials_volume` import into it.
 - Dense point lights no longer break the lit pool into rectangular cluster blocks: a cluster keeps its 128 most
   important lights (brightness at the cell) instead of the first 32, 256 lights of moderate range fit without a cut,
   `lights_dropped` counts distinct lights drawn nowhere (never more than the light count) and the new

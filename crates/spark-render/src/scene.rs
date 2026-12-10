@@ -431,6 +431,8 @@ impl Renderer {
                         let a = m.transmission_absorption();
                         [a[0], a[1], a[2], 0.0]
                     },
+                    subsurface: [m.subsurface, m.subsurface_radius, m.subsurface_thickness, 0.0],
+                    subsurface_tint: m.subsurface_color.to_linear(),
                 },
                 shader: self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback),
                 variant,

@@ -81,9 +81,9 @@ pub(crate) fn gpu_guard() -> GpuGuard {
 fn uniforms_are_16_byte_aligned() {
     assert_eq!(size_of::<FrameUniform>() % 16, 0);
     assert_eq!(size_of::<ObjectUniform>() % 16, 0);
-    // The instance record is read by the shader and split into draws by this size: 256 bytes is the ABI, not a
+    // The instance record is read by the shader and split into draws by this size: 288 bytes is the ABI, not a
     // private detail. (The instance buffer is a storage buffer; there is no 64-record uniform window.)
-    assert_eq!(size_of::<ObjectUniform>(), 256);
+    assert_eq!(size_of::<ObjectUniform>(), 288);
 }
 
 #[test]
@@ -1459,4 +1459,36 @@ fn a_changing_sky_is_prefiltered_small_then_at_full_size_once_still() {
     world.time.frame = 400;
     r.screenshot(&world).expect("screenshot");
     assert_eq!(r.ibl.specular_size, IBL_SPECULAR_SIZE, "a still sky is redone at full size");
+}
+
+/// A thin slab with its light behind it glows through with subsurface scattering; the same PBR material without it
+/// stays black. This is the whole point of the feature (leaves, wax, skin), and it only shows on the GPU.
+#[test]
+fn a_back_lit_slab_scatters_light_through() {
+    let _gpu = gpu_guard();
+    let Some(mut r) = gpu_renderer(64, 64) else { return };
+    let mut shot = |material: Material| {
+        let mut world = World::default();
+        world.scene.background = Color::BLACK;
+        world.scene.ambient = Color::BLACK;
+        // The sun sits behind the slab (light travels towards +z, the camera is at +z): only light that crosses the
+        // material and leaves on the camera side can reach the eye.
+        world.scene.sun.direction = Vec3::new(0.0, 0.0, 1.0);
+        world.scene.sun.color = Color::WHITE;
+        world.scene.sun.intensity = 4.0;
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 3.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        let mesh = world.add_mesh(MeshData::plane(4.0, 4.0));
+        let id = world.spawn(mesh, material.with_double_sided(true));
+        // The plane lies in XZ; stand it up with its normal towards the camera.
+        world.scene[id].transform.rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        r.screenshot(&world).expect("screenshot")
+    };
+    let plain = shot(Material::pbr(Color::WHITE, 0.0, 0.8)).pixel(32, 32);
+    let scattered =
+        shot(Material::pbr(Color::WHITE, 0.0, 0.8).with_subsurface(1.0, Color::rgb(0.0, 1.0, 0.0), 0.1).with_subsurface_thickness(0.01))
+            .pixel(32, 32);
+    assert!(plain[1] < 12, "a back-lit PBR slab without scattering stays dark: {plain:?}");
+    assert!(scattered[1] > plain[1] + 40, "the light comes through the slab, tinted green: {scattered:?}");
+    assert!(scattered[1] > scattered[0] + 40, "the scatter colour wins over the base colour: {scattered:?}");
 }

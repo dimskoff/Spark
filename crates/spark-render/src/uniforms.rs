@@ -161,6 +161,10 @@ pub(crate) struct ObjectUniform {
     pub(crate) glass: [f32; 4],
     /// rgb = per-metre Beer-Lambert absorption of the transmission tint, a = reserved
     pub(crate) glass_tint: [f32; 4],
+    /// subsurface amount (0 = none), its mean free path, the thickness light crosses, unused
+    pub(crate) subsurface: [f32; 4],
+    /// rgb of the scattered light (linear), unused alpha
+    pub(crate) subsurface_tint: [f32; 4],
 }
 
 /// Matches `struct PassInfo` in spark-core/src/shaders/post.wgsl.

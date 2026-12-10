@@ -581,6 +581,10 @@ impl UserData for LuaMaterial {
         f.add_field_method_get("ior", |_, this| Ok(this.0.ior));
         f.add_field_method_get("thickness", |_, this| Ok(this.0.thickness));
         f.add_field_method_get("transmission_tint", |_, this| Ok(LuaColor(this.0.transmission_tint)));
+        f.add_field_method_get("subsurface", |_, this| Ok(this.0.subsurface));
+        f.add_field_method_get("subsurface_color", |_, this| Ok(LuaColor(this.0.subsurface_color)));
+        f.add_field_method_get("subsurface_radius", |_, this| Ok(this.0.subsurface_radius));
+        f.add_field_method_get("subsurface_thickness", |_, this| Ok(this.0.subsurface_thickness));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("tiling", |_, this, (Num(x), ONum(y)): (Num, ONum)| Ok(LuaMaterial(this.0.with_tiling(x, y.unwrap_or(x)))));
@@ -620,6 +624,16 @@ impl UserData for LuaMaterial {
                 None => Color::WHITE,
             };
             Ok(LuaMaterial(this.0.with_transmission(amount, ior.unwrap_or(1.5), thickness.unwrap_or(0.05), tint)))
+        });
+        m.add_method("with_subsurface", |_, this, (Num(amount), color, ONum(radius)): (Num, Value, ONum)| {
+            Ok(LuaMaterial(this.0.with_subsurface(
+                amount,
+                to_color(&color, "with_subsurface")?,
+                radius.unwrap_or(spark_core::material::DEFAULT_SUBSURFACE_RADIUS),
+            )))
+        });
+        m.add_method("with_subsurface_thickness", |_, this, Num(thickness): Num| {
+            Ok(LuaMaterial(this.0.with_subsurface_thickness(thickness)))
         });
         m.add_method("with_alpha_cutoff", |_, this, Num(v): Num| {
             let mut m = this.0;

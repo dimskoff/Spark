@@ -632,6 +632,44 @@ impl ModelData {
                         unsupported("a transmission texture (KHR_materials_transmission)", transmission.transmission_texture().is_some());
                     }
                 }
+                // KHR_materials_diffuse_transmission + KHR_materials_volume (translucent sheets: leaves, wax, skin):
+                // the transmission factor is how much light scatters through, its colour the tint, and the volume
+                // gives the thickness the light crosses and the distance over which it is absorbed. Textures are not
+                // read, like the clear coat ones; the factors carry the look.
+                let mut scattered = 0.0;
+                let mut tint = None;
+                if let Some(dt) = m.extensions().and_then(|e| e.get("KHR_materials_diffuse_transmission")) {
+                    scattered = dt.get("diffuseTransmissionFactor").and_then(|v| v.as_f64()).map_or(0.0, |v| v as f32).clamp(0.0, 1.0);
+                    if let Some(c) = dt.get("diffuseTransmissionColorFactor").and_then(|v| v.as_array()).filter(|c| c.len() >= 3) {
+                        let channel = |i: usize| c.get(i).and_then(|v| v.as_f64()).map_or(1.0, |v| v as f32);
+                        tint = Some(Color::rgb(to_srgb(channel(0)), to_srgb(channel(1)), to_srgb(channel(2))));
+                    }
+                    unsupported(
+                        "a diffuse transmission texture (KHR_materials_diffuse_transmission)",
+                        ["diffuseTransmissionTexture", "diffuseTransmissionColorTexture"].iter().any(|k| dt.get(*k).is_some()),
+                    );
+                }
+                let mut thickness = material.subsurface_thickness;
+                let mut radius = material.subsurface_radius;
+                // The volume is parsed by the gltf crate (the `KHR_materials_volume` feature the glass import turned
+                // on), so it is read through `m.volume()`: it no longer appears among the raw extensions.
+                if let Some(vol) = m.volume() {
+                    thickness = vol.thickness_factor();
+                    let d = vol.attenuation_distance();
+                    if d.is_finite() && d > 0.0 {
+                        radius = d;
+                    }
+                    let c = vol.attenuation_color();
+                    if c != [1.0, 1.0, 1.0] {
+                        tint = Some(Color::rgb(to_srgb(c[0]), to_srgb(c[1]), to_srgb(c[2])));
+                    }
+                }
+                if scattered > 0.0 {
+                    // A scattering material is shaded with PBR: the wrapped diffuse and the transmission term live
+                    // there, like clear coat and sheen.
+                    let color = tint.unwrap_or(material.subsurface_color);
+                    material = material.with_subsurface(scattered, color, radius).with_subsurface_thickness(thickness);
+                }
                 if let Some(info) = m.normal_texture() {
                     match image(info.texture().source().index(), assets) {
                         Ok(id) => material.normal_map = Some(id),

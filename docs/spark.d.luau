@@ -589,6 +589,10 @@ declare extern type Material with
     thickness: number
     -- color the volume keeps after 5 cm (the tint of `with_transmission`)
     transmission_tint: Color
+    subsurface: number
+    subsurface_color: Color
+    subsurface_radius: number
+    subsurface_thickness: number
     function with_metallic(self, metallic: number): Material
     function with_roughness(self, roughness: number): Material
     function with_emissive(self, color: ColorLike): Material
@@ -602,6 +606,10 @@ declare extern type Material with
     function with_sheen(self, amount: number, roughness: number?): Material
     -- glass / water / ice: amount 0..1 of the opaque scene shows through, bent by ior (default 1.5, water 1.33), tinted by thickness metres of the volume; tint is the color kept after 5 cm. Draws transparent and PBR.
     function with_transmission(self, amount: number, ior: number?, thickness: number?, tint: ColorLike?): Material
+    -- light that scatters inside skin, wax, marble or a back-lit leaf: amount 0..1, the color it glows with, and the mean free path in metres (default 0.1); turns PBR on
+    function with_subsurface(self, amount: number, color: ColorLike, radius: number?): Material
+    -- how much material the light crosses on its way out, in metres (default 0.05): a leaf is thin, a candle a few centimetres
+    function with_subsurface_thickness(self, thickness: number): Material
     function with_shader(self, shader: Shader?): Material
     function with_data(self, a: number, b: number?, c: number?, d: number?): Material
 end

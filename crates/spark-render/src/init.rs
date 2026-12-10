@@ -846,7 +846,7 @@ mod backend_tests {
     fn storage_requirement_needs_three_buffers_and_the_cluster_block() {
         let required = storage_requirement();
         assert_eq!(required, CLUSTER_BUFFER_SIZE, "the cluster block is the bigger binding");
-        assert_eq!(std::mem::size_of::<ObjectUniform>(), 256);
+        assert_eq!(std::mem::size_of::<ObjectUniform>(), 288);
         const { assert!(CLUSTER_BUFFER_SIZE > LIGHTS_BUFFER_SIZE, "the cluster block dominates the light list") };
         assert_eq!(STORAGE_BUFFERS, 3, "the gate promises three storage buffers");
 

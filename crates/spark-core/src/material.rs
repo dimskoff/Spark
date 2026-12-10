@@ -138,10 +138,48 @@ pub struct Material {
     #[serde(default = "default_transmission_tint")]
     #[reflect(no_lua)]
     pub transmission_tint: Color,
+    /// Subsurface scattering (skin, wax, marble, leaves): 0 = none, 1 = full. Light wraps past the terminator and
+    /// shines through thin parts; the tint and the mean free path are set by [`Self::with_subsurface`]. Used when `pbr`
+    /// is on.
+    #[serde(default)]
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01, no_lua)]
+    pub subsurface: f32,
+    /// Colour of the light that scatters through the material: the red rim of an ear, the green of a back-lit leaf.
+    #[serde(default)]
+    #[reflect(no_lua)]
+    pub subsurface_color: Color,
+    /// How far light travels inside the material before it is absorbed (metres): small = marble, large = wax.
+    #[serde(default = "default_subsurface_radius")]
+    #[reflect(step = 0.001, no_lua)]
+    pub subsurface_radius: f32,
+    /// How much material the light crosses on its way out (metres): a leaf is a fraction of a millimetre, a candle a
+    /// few centimetres, a statue too thick to glow. A thin part transmits more.
+    #[serde(default = "default_subsurface_thickness")]
+    #[reflect(step = 0.001, no_lua)]
+    pub subsurface_thickness: f32,
 }
+
+/// Mean free path of light inside a scattering material, metres (skin, wax: a few centimetres).
+pub const DEFAULT_SUBSURFACE_RADIUS: f32 = 0.1;
+/// Thickness of a material that scatters, metres: a sheet or a small volume rather than a solid block.
+pub const DEFAULT_SUBSURFACE_THICKNESS: f32 = 0.05;
+/// Below this the surface stops being a volume and the transmission term turns to noise.
+const MIN_SUBSURFACE_RADIUS: f32 = 0.001;
+/// Above this every material would glow through like a leaf; the shader clamps to the same range.
+const MAX_SUBSURFACE_RADIUS: f32 = 1.0;
+/// Thickest material whose back-light transmission is still modelled, metres.
+const MAX_SUBSURFACE_THICKNESS: f32 = 1.0;
 
 fn default_sheen_roughness() -> f32 {
     0.5
+}
+
+fn default_subsurface_radius() -> f32 {
+    DEFAULT_SUBSURFACE_RADIUS
+}
+
+fn default_subsurface_thickness() -> f32 {
+    DEFAULT_SUBSURFACE_THICKNESS
 }
 
 fn default_clearcoat_roughness() -> f32 {
@@ -203,6 +241,10 @@ impl Default for Material {
             ior: default_ior(),
             thickness: default_transmission_thickness(),
             transmission_tint: default_transmission_tint(),
+            subsurface: 0.0,
+            subsurface_color: Color::WHITE,
+            subsurface_radius: DEFAULT_SUBSURFACE_RADIUS,
+            subsurface_thickness: DEFAULT_SUBSURFACE_THICKNESS,
         }
     }
 }
@@ -300,7 +342,6 @@ impl Material {
         self
     }
 
-    /// Adds a clear coat layer (`amount` and its `roughness`, both clamped to 0..1) and turns PBR shading on.
     /// Adds fabric sheen (`amount` and its `roughness`, both clamped to 0..1) and turns PBR shading on.
     pub fn with_sheen(mut self, amount: f32, roughness: f32) -> Self {
         self.sheen = amount.clamp(0.0, 1.0);
@@ -309,6 +350,7 @@ impl Material {
         self
     }
 
+    /// Adds a clear coat layer (`amount` and its `roughness`, both clamped to 0..1) and turns PBR shading on.
     pub fn with_clearcoat(mut self, amount: f32, roughness: f32) -> Self {
         self.clearcoat = amount.clamp(0.0, 1.0);
         self.clearcoat_roughness = roughness.clamp(0.0, 1.0);
@@ -341,6 +383,27 @@ impl Material {
         let tint = self.transmission_tint.to_linear();
         let per_metre = |v: f32| -(v.clamp(TRANSMISSION_TINT_FLOOR, 1.0).ln()) / TRANSMISSION_TINT_DISTANCE;
         [per_metre(tint[0]), per_metre(tint[1]), per_metre(tint[2])]
+    }
+
+    /// Subsurface scattering (`amount` clamped to 0..1) for skin, wax, marble and back-lit leaves, and turns PBR
+    /// shading on. `color` tints the light that scatters through the material; `radius` is its mean free path in
+    /// metres (0.001..1), a few centimetres for skin and wax. The thickness the light crosses is
+    /// [`Self::subsurface_thickness`] ([`Self::with_subsurface_thickness`]).
+    pub fn with_subsurface(mut self, amount: f32, color: Color, radius: f32) -> Self {
+        self.subsurface = unit(amount);
+        self.subsurface_color = color;
+        self.subsurface_radius =
+            if radius.is_nan() { MIN_SUBSURFACE_RADIUS } else { radius.clamp(MIN_SUBSURFACE_RADIUS, MAX_SUBSURFACE_RADIUS) };
+        self.pbr = true;
+        self
+    }
+
+    /// How much material light crosses on its way out, in metres (clamped to 0..1): a leaf is a fraction of a
+    /// millimetre, a wax candle a few centimetres. [`Self::with_subsurface`] keeps the default
+    /// [`DEFAULT_SUBSURFACE_THICKNESS`].
+    pub fn with_subsurface_thickness(mut self, thickness: f32) -> Self {
+        self.subsurface_thickness = if thickness.is_nan() { 0.0 } else { thickness.clamp(0.0, MAX_SUBSURFACE_THICKNESS) };
+        self
     }
 
     pub fn with_emissive(mut self, emissive: Color) -> Self {
@@ -454,5 +517,26 @@ mod tests {
         // A black tint is floored to a large but finite coefficient.
         let black = Material::default().with_transmission(1.0, 1.5, 0.05, Color::BLACK);
         assert!(black.transmission_absorption().iter().all(|v| v.is_finite() && *v > 1.0));
+    }
+
+    #[test]
+    fn subsurface_builder_clamps_and_turns_pbr_on() {
+        let m = Material::default().with_subsurface(2.0, Color::hex(0xe08a70), 0.0);
+        assert!(m.pbr, "scattering is part of the PBR path");
+        assert_eq!(m.subsurface, 1.0);
+        assert_eq!(m.subsurface_color, Color::hex(0xe08a70));
+        assert_eq!((m.subsurface_radius, m.subsurface_thickness), (MIN_SUBSURFACE_RADIUS, DEFAULT_SUBSURFACE_THICKNESS));
+        assert_eq!(Material::default().with_subsurface(-1.0, Color::WHITE, 9.0).subsurface_radius, MAX_SUBSURFACE_RADIUS);
+        // NaN never reaches the shader.
+        let n = Material::default().with_subsurface(f32::NAN, Color::WHITE, f32::NAN).with_subsurface_thickness(f32::NAN);
+        assert_eq!((n.subsurface, n.subsurface_radius, n.subsurface_thickness), (0.0, MIN_SUBSURFACE_RADIUS, 0.0));
+    }
+
+    #[test]
+    fn subsurface_is_off_by_default() {
+        let m = Material::default();
+        assert_eq!(m.subsurface, 0.0);
+        assert_eq!(m.subsurface_color, Color::WHITE);
+        assert_eq!((m.subsurface_radius, m.subsurface_thickness), (DEFAULT_SUBSURFACE_RADIUS, DEFAULT_SUBSURFACE_THICKNESS));
     }
 }
