@@ -92,7 +92,6 @@ spark-api`. `spark api show <name>` prints one item.
 - `Color` (table)
 - `Shader` (table)
 - `Font` (table)
-- `graphics` (table)
 - `sun(direction: vector, color: ColorLike?, intensity: number?)` - global function
 - `ambient(color: ColorLike)` - global function
 - `background(color: ColorLike)` - global function
@@ -114,6 +113,7 @@ spark-api`. `spark api show <name>` prints one item.
 
 [Render settings, post effects and shaders](api/render-settings.md) - Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
 
+- `graphics` (table)
 - `SkySpec` (type) - atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
 - `BloomSettings` (type)
 - `SsaoSettings` (type)

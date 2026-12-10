@@ -161,7 +161,6 @@ pub const PAGES: &[Page] = &[
             "table:Color",
             "table:Shader",
             "table:Font",
-            "table:graphics",
             "fn:sun",
             "fn:ambient",
             "fn:background",
@@ -186,6 +185,7 @@ pub const PAGES: &[Page] = &[
         summary: "Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.",
         sections: &[section("Render settings and shaders", "Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL.")],
         items: &[
+            "table:graphics",
             "type:SkySpec",
             "type:BloomSettings",
             "type:SsaoSettings",
