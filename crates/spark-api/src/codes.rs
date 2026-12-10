@@ -362,8 +362,8 @@ define_codes! {
 
     CameraOutside => "SPK-CAM-OUTSIDE", Diagnose,
         "Outside the camera view",
-        "The object is visible and drawable but outside the camera frustum.",
-        "Move it in front of the camera, or aim the camera at it (`spark inspect . --json` shows both transforms).";
+        "The object is visible and drawable but outside this frame's camera frustum, which is normal for a pickup or a door the player has not reached yet.",
+        "Nothing to do when the player will reach it; aim the camera at it only if it should be on screen (`spark inspect . --json` shows both transforms).";
 
     DiagUnknownObject => "SPK-DIAG-UNKNOWN-OBJECT", Diagnose,
         "Diagnose asked about an unknown or ambiguous object",

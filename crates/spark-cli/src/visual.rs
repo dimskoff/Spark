@@ -667,12 +667,14 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
                     }
                     _ => String::new(),
                 };
+                // A pickup, patrol point or door ahead of the player is normally off this frame's camera: being
+                // outside the frustum is a state, not a defect. `info`, with no advice to move gameplay.
                 issues.push(note(
                     "SPK-CAM-OUTSIDE",
-                    "warn",
+                    "info",
                     o,
                     format!("visible and drawable, but outside the camera frustum{distance}"),
-                    "move it in front of the camera, or aim the camera at it (spark inspect . --json shows both)".into(),
+                    "nothing to do when the player will reach it; aim the camera at it only if it should be on screen".into(),
                 ));
             }
         }
@@ -1199,8 +1201,8 @@ mod tests {
             assert!(got.contains(&code.to_string()), "{code} missing from {got:?}");
         }
         assert_eq!(report["summary"]["error"], 3, "hidden drawable, collapsed and orphan are errors");
-        assert_eq!(report["summary"]["warn"], 2, "outside frustum and empty object are warnings");
-        assert!(report["issues"].as_array().unwrap().iter().all(|i| i["severity"] == "error" || i["severity"] == "warn"));
+        assert_eq!(report["summary"]["warn"], 1, "only the empty object is a warning; outside the frustum is info");
+        assert!(report["issues"].as_array().unwrap().iter().all(|i| ["error", "warn", "info"].contains(&i["severity"].as_str().unwrap())));
     }
 
     #[test]
@@ -1243,11 +1245,11 @@ mod tests {
         let outside: Vec<&Value> = report["issues"].as_array().unwrap().iter().filter(|i| i["code"] == "SPK-CAM-OUTSIDE").collect();
         assert_eq!(outside.len(), 2, "the named door warns, the five unnamed walls are one note: {outside:?}");
         let door = outside.iter().find(|i| i["object"] == "Door").expect("the named object keeps its own entry");
-        assert_eq!(door["severity"], "warn");
+        assert_eq!(door["severity"], "info");
         let walls = outside.iter().find(|i| i["object"] == "").expect("one summary for the unnamed ones");
         assert_eq!(walls["severity"], "info");
         assert_eq!(walls["ids"].as_array().map(Vec::len), Some(5));
-        assert_eq!(report["summary"]["warn"], 1);
+        assert_eq!(report["summary"]["warn"], 0);
     }
 
     #[test]

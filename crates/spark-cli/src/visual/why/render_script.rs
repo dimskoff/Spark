@@ -111,7 +111,7 @@ pub fn render(dump: &Value, object: &Value) -> Option<Issue> {
             Issue::new("SPK-RENDER-CULLED", Severity::Warn, "in_view", json!(false), problem, "spark inspect . --json")
         } else {
             let problem = "the object is visible and drawable but outside the camera frustum, so it is not drawn".to_string();
-            Issue::new("SPK-CAM-OUTSIDE", Severity::Warn, "in_view", json!(false), problem, "spark inspect . --json")
+            Issue::new("SPK-CAM-OUTSIDE", Severity::Info, "in_view", json!(false), problem, "spark inspect . --json")
         };
         return Some(issue);
     }
