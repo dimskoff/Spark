@@ -56,6 +56,12 @@ function start()
     gp = graphics.gi_probes
     assert(gp.auto == true and gp.spacing == 3 and gp.strength == 0.5 and gp.min.z == -2)
     fails(function() graphics.gi_probes = { spacing = "big" } end, "graphics.gi_probes.spacing")
+    fails(function() graphics.gi_probes = { spacing = 0 } end, "graphics.gi_probes.spacing")
+    fails(function() graphics.gi_probes = { spacing = 100 } end, "graphics.gi_probes.spacing")
+    fails(function() graphics.gi_probes = { strength = -1 } end, "graphics.gi_probes.strength")
+    fails(function() graphics.gi_probes = { strength = 2 } end, "graphics.gi_probes.strength")
+    fails(function() graphics.gi_probes = { min = vec3(4, 6, 4), max = vec3(-4, -1, -4) } end, "graphics.gi_probes: min")
+    assert(graphics.gi_probes.auto == true, "a rejected setting leaves the old one in place")
     graphics.gi_probes = false
     assert(graphics.gi_probes == nil)
     local coat = Material.pbr("red"):with_clearcoat(2)

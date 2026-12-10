@@ -336,7 +336,13 @@ impl UserData for LuaRender {
         });
         f.add_field_method_get("gi_probes", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.gi_probes)));
         f.add_field_method_set("gi_probes", |lua, _, v: Value| {
-            let settings = fx_from_lua(&v)?;
+            let settings: Option<GiProbes> = fx_from_lua(&v)?;
+            if let Some(g) = settings
+                && !g.auto
+                && (g.min.x >= g.max.x || g.min.y >= g.max.y || g.min.z >= g.max.z)
+            {
+                return Err(rt("graphics.gi_probes: min must be below max on every axis (or set auto = true)"));
+            }
             with(lua, |w| {
                 w.render.gi_probes = settings;
                 Ok(())
@@ -647,7 +653,44 @@ fx_settings!(ColorGrading, "color_grading", {
 fx_settings!(Vignette, "vignette", { strength: num, inner: num, outer: num, color: color });
 fx_settings!(FilmGrain, "film_grain", { strength: num, size: num });
 fx_settings!(ChromaticAberration, "chromatic_aberration", { amount: num, radial: flag });
-fx_settings!(GiProbes, "gi_probes", { min: point, max: point, spacing: num, strength: num, auto: flag });
+
+impl FxSettings for GiProbes {
+    const NAME: &'static str = "gi_probes";
+    const KEYS: &'static [&'static str] = &["min", "max", "spacing", "strength", "auto"];
+
+    fn read(&mut self, key: &str, v: &Value, what: &str) -> LuaResult<()> {
+        match key {
+            "min" => self.min = fx_kind::point::read(v, what)?,
+            "max" => self.max = fx_kind::point::read(v, what)?,
+            "spacing" => {
+                let spacing = fx_kind::num::read(v, what)?;
+                if !(0.25..=16.0).contains(&spacing) {
+                    return Err(rt(format!("{what}: must be 0.25 .. 16 meters, got {spacing}")));
+                }
+                self.spacing = spacing;
+            }
+            "strength" => {
+                let strength = fx_kind::num::read(v, what)?;
+                if !(0.0..=1.0).contains(&strength) {
+                    return Err(rt(format!("{what}: must be 0 .. 1, got {strength}")));
+                }
+                self.strength = strength;
+            }
+            "auto" => self.auto = fx_kind::flag::read(v, what)?,
+            _ => unreachable!("key checked against KEYS"),
+        }
+        Ok(())
+    }
+
+    fn write(&self, lua: &Lua, t: &Table) -> LuaResult<()> {
+        t.set("min", fx_kind::point::write(lua, &self.min)?)?;
+        t.set("max", fx_kind::point::write(lua, &self.max)?)?;
+        t.set("spacing", fx_kind::num::write(lua, &self.spacing)?)?;
+        t.set("strength", fx_kind::num::write(lua, &self.strength)?)?;
+        t.set("auto", fx_kind::flag::write(lua, &self.auto)?)?;
+        Ok(())
+    }
+}
 
 /// `nil` / `false` -> off, `true` -> defaults, table -> defaults overridden by its keys.
 fn fx_from_lua<T: FxSettings>(v: &Value) -> LuaResult<Option<T>> {
