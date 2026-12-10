@@ -64,6 +64,17 @@ function fixed_update(dt)
     elseif frame == 236 then
         assert(control:crouch(false), "stands up in the open")
         assert(math.abs(control.height - 1.8) < 0.01, "back to the standing height: " .. control.height)
+    elseif frame >= 237 and frame <= 239 then
+        direction = vec3(-1, 0, 0) -- step back into the open
+    elseif frame == 240 then
+        direction = vec3(-1, 0, 0)
+        assert(control:crouch(true), "crouches while walking")
+    elseif frame == 241 then
+        direction = vec3(-1, 0, 0)
+        assert(control:crouch(false), "stands while walking in the open")
+        assert(math.abs(control.height - 1.8) < 0.01, "standing height while moving: " .. control.height)
+    elseif frame >= 242 and frame <= 260 then
+        direction = vec3(1, 0, 0) -- walk back towards the course
     end
     control:move(direction, dt)
 end

@@ -307,3 +307,16 @@ fn crouches_under_a_ceiling_and_refuses_to_stand_up() {
     assert!(character.crouch(&mut world, false).expect("stand"), "stands in the open");
     assert!((character.height() - 1.8).abs() < 0.01);
 }
+
+#[test]
+fn stands_up_in_the_open_while_walking() {
+    let mut world = setup();
+    let mut character = character_at(&mut world, Vec3::new(0.0, 0.9, 0.0), CharacterOptions::default());
+    run(&mut world, &mut character, Vec3::ZERO, 5);
+    assert!(character.crouch(&mut world, true).expect("crouch"), "crouches in the open");
+    // Walking leaves the feet within the controller's skin of the floor: the floor already overlaps the crouched
+    // capsule, so it must not count as a ceiling.
+    run(&mut world, &mut character, Vec3::X, 30);
+    assert!(character.crouch(&mut world, false).expect("stand"), "stands in the open while walking");
+    assert!((character.height() - 1.8).abs() < 0.01);
+}

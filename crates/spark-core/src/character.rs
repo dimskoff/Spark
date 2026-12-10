@@ -441,16 +441,21 @@ impl Character {
         Ok(())
     }
 
-    /// A standing capsule above the crouched one would overlap something.
+    /// A standing capsule above the crouched one would overlap something new.
     fn ceiling_blocks(&self, world: &mut World) -> bool {
         let up = self.config.up;
-        // The probe sits at the centre of the standing capsule: the feet stay where they are.
-        let shift = (self.standing_height - self.height) * 0.5;
-        let at = world.scene.world_position(self.object) + up * shift;
+        let position = world.scene.world_position(self.object);
         let rotation = world.scene.rigid_rotation(self.object);
         let opts = crate::QueryOptions { ignore: Some(self.object), ..Default::default() };
-        let standing = Shape::Capsule { radius: self.radius, height: self.standing_height };
-        !world.physics().overlap(standing, at, rotation, &opts).is_empty()
+        // Probe only the volume that standing up adds. The crouched capsule already occupies everything up to its
+        // top, so a full standing probe would also report the floor under the feet (within the controller's skin,
+        // where an overlap query is numerically unreliable while walking). The added volume is the crouched top
+        // sphere swept up to the standing one: a capsule with the same radius, centred `radius` below the standing
+        // capsule's centre.
+        let extra = self.standing_height - self.height;
+        let headroom = Shape::Capsule { radius: self.radius, height: extra + self.radius * 2.0 };
+        let at = position + up * (self.standing_height * 0.5 - self.radius);
+        !world.physics().overlap(headroom, at, rotation, &opts).is_empty()
     }
 
     /// The platform motion this step: the shift added to `desired` (the controller turns rapier's own carry off) and
