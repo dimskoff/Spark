@@ -126,6 +126,38 @@ fn apply(world: &mut World, car: ObjectId, throttle: f32, brake: f32, steer: f32
     input.steer = steer;
 }
 
+/// Reversing, stopping and then driving forward must work: a car stuck in reverse cannot be driven out.
+#[test]
+fn braking_from_reverse_stops_and_forward_throttle_drives_forward() {
+    let (mut world, car) = drivetrain_setup();
+    // The repro's car: a 1.8 x 0.5 x 4 box at y = 1, every wheel drives, only the rear axle brakes.
+    {
+        world.scene[car].transform.position = Vec3::new(0.0, 1.0, 0.0);
+        world.scene[car].transform.scale = Vec3::new(1.8, 0.5, 4.0);
+        let vehicle = world.scene[car].vehicle.as_mut().expect("vehicle");
+        for wheel in vehicle.wheels.iter_mut() {
+            wheel.drive = true;
+        }
+        vehicle.wheels[0].brake = false;
+        vehicle.wheels[1].brake = false;
+    }
+    step(&mut world, 120);
+    apply(&mut world, car, -1.0, 0.0, 0.0);
+    step(&mut world, 240);
+    let reverse = forward_speed(&world, car);
+    assert!(reverse < -5.0, "full reverse throttle backs the car up, speed {reverse}");
+
+    apply(&mut world, car, 0.0, 1.0, 0.0);
+    step(&mut world, 240);
+    let stopped = forward_speed(&world, car);
+    assert!(stopped.abs() < 0.2, "full brake stops the car from reverse, speed {stopped}");
+
+    apply(&mut world, car, 1.0, 0.0, 0.0);
+    step(&mut world, 180);
+    let forward = forward_speed(&world, car);
+    assert!(forward > 1.0, "forward throttle after reversing drives forward, speed {forward}");
+}
+
 /// What one braking run measured: the distance to slow from 18 to 8 m/s, and frames with a locked wheel.
 struct Braking {
     distance: f32,

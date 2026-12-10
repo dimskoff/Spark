@@ -300,7 +300,7 @@ fn drive_drivetrain(
     let total_torque = engine_torque * gear_ratio * drivetrain.final_drive * if reverse { -1.0 } else { 1.0 };
     let drive_torque = split_torque(vehicle, &drivetrain, total_torque);
 
-    // 5. Per wheel: tyre force from slip, then wheel angular velocity from drive, brake and tyre reaction.
+    // 5. Per wheel: the brake first, then tyre force from the resulting slip, then drive and tyre reaction.
     let nominal_load = mass * STANDARD_GRAVITY / wheel_count as f32;
     let inertia = drivetrain.wheel_inertia.max(EPS);
     let braked = vehicle.wheels.iter().filter(|w| w.brake || (handbrake && w.position.z > 0.0)).count().max(1) as f32;
@@ -314,7 +314,15 @@ fn drive_drivetrain(
         let right = contact.forward.cross(contact.normal).normalize_or_zero();
         let v_long = contact.velocity.dot(contact.forward);
         let v_lat = contact.velocity.dot(right);
+        let brake_torque = if locked { 0.0 } else { brake_input * brake_force * wheel.radius };
         let mut omega = if locked { 0.0 } else { vehicle.wheel_velocity[index] };
+        // The brake acts before the tyre reads the wheel speed. A locked wheel must slip from zero in this step, not
+        // from the free-spinning speed it had at the start: a hard brake otherwise alternates lock / release every
+        // frame, and the backward force of the release cancels the forward force of the lock, so the car creeps on.
+        if brake_torque > 0.0 && omega.abs() > MIN_SPIN {
+            let stop = brake_torque / inertia * dt;
+            omega = if stop >= omega.abs() { 0.0 } else { omega - omega.signum() * stop };
+        }
         let denominator = v_long.abs().max(LOW_SPEED_SLIP);
         let slip_ratio = (omega * wheel.radius - v_long) / denominator;
         let slip_angle = if contact.hit { v_lat.atan2(denominator) } else { 0.0 };
@@ -348,14 +356,7 @@ fn drive_drivetrain(
         }
 
         if !locked {
-            let brake_torque = brake_input * brake_force * wheel.radius;
-            let brake_signed = if brake_torque > 0.0 && omega.abs() > MIN_SPIN { -omega.signum() * brake_torque } else { 0.0 };
-            let previous = omega;
-            omega += (drive_torque[index] + brake_signed - tyre_fx * wheel.radius) / inertia * dt;
-            // A brake stops the wheel; it never spins it the other way.
-            if brake_signed != 0.0 && previous != 0.0 && omega.signum() != previous.signum() {
-                omega = 0.0;
-            }
+            omega += (drive_torque[index] - tyre_fx * wheel.radius) / inertia * dt;
             // ABS lets a locking wheel back up to the slip ratio where the tyre grips best.
             if drivetrain.abs && brake_torque > 0.0 && v_long.abs() > MIN_ABS_SPEED {
                 let target = v_long * (1.0 - ABS_TARGET_SLIP) / wheel.radius.max(EPS);
