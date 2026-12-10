@@ -30,6 +30,8 @@ function start()
 
     -- Runtime link: refuse a degenerate one, then join the islands and report the crossing.
     expect(not pcall(function() return nav.link(vec3(-1, 0, 0), vec3(-1, 0, 0)) end), "a zero-length link errors")
+    expect(not pcall(function() return nav.link(vec3(100, 100, 100), vec3(0, 0.2, 0)) end),
+        "an anchor off the baked surface errors")
     local crossed = nil
     local link = nav.link(vec3(-1, 0, 0), vec3(1, 0, 0), {
         bidirectional = true,

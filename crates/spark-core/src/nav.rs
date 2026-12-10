@@ -755,6 +755,11 @@ impl Nav {
         if !link.from.is_finite() || !link.to.is_finite() || link.from == link.to || !cost_ok {
             return Err("nav.link: endpoints must be distinct and finite, cost in [0.01, 1000]".into());
         }
+        // A link joins two places on the baked surface; an anchor in the air (or outside the bake) would never be
+        // reachable. The mesh surface has the same check in `NavMesh::add_link`.
+        if self.mode == NavMode::Grid && (self.grid.nearest(link.from, 2.0).is_none() || self.grid.nearest(link.to, 2.0).is_none()) {
+            return Err("nav.link: both endpoints must be on the baked surface".into());
+        }
         let id = self.next_link.max(1);
         if let Some(mesh) = &mut self.mesh {
             mesh.add_link(id, link)?;
