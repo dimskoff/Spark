@@ -144,6 +144,35 @@ function update() if input.pressed("q") then net.close() end end
 }
 
 #[test]
+fn a_kicked_client_has_no_peer_number() {
+    let _net = net_lock();
+    let port = free_port();
+    let mut host = Run::new(
+        "Net Test",
+        &format!(
+            "net.host({{ port = {port} }})\n\
+             net.on('join', function(peer) spawn(Mesh.cube(), 'red', {{ name = 'joined' .. peer }}) end)\n\
+             function update() if input.pressed('k') then net.kick(2) end end\n"
+        ),
+    );
+    let mut client = Run::new(
+        "Net Test",
+        &format!(
+            "net.join('127.0.0.1:{port}')\n\
+             net.on('leave', function(peer, why)\n\
+                 if why == 'kicked' then\n\
+                     assert(net.id == nil, 'net.id after a kick: ' .. tostring(net.id))\n\
+                     spawn(Mesh.cube(), 'red', {{ name = 'kicked' }})\n\
+                 end\n\
+             end)\n"
+        ),
+    );
+    until(&mut host, &mut client, |h, _| h.has("joined2"));
+    host.world.input.key_event(spark_core::Key::K, true);
+    until(&mut host, &mut client, |_, c| c.has("kicked"));
+}
+
+#[test]
 fn another_game_is_refused() {
     let _net = net_lock();
     let port = free_port();

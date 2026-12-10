@@ -56,7 +56,9 @@ struct NetRef;
 
 impl UserData for NetRef {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        f.add_field_method_get("id", |lua, _| Ok(state(lua)?.borrow().net.as_ref().map(Net::id)));
+        // After a kick, a timeout or `net.close` the session object stays until the next frame clears it, but the peer
+        // number is gone: the docs promise nil when not connected.
+        f.add_field_method_get("id", |lua, _| Ok(state(lua)?.borrow().net.as_ref().filter(|n| !n.is_closed()).map(Net::id)));
         f.add_field_method_get("is_host", |lua, _| Ok(state(lua)?.borrow().net.as_ref().is_some_and(Net::is_host)));
         f.add_field_method_get("connected", |lua, _| {
             Ok(state(lua)?.borrow().net.as_ref().is_some_and(|n| !n.is_closed() && !n.is_joining()))
