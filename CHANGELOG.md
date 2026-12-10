@@ -32,6 +32,8 @@ read the entries below for your old version and the new one, fix the code, then 
   surface, `nav.unlink` removes one, and `on_traverse(object, link)` reports each crossing.
 - Painted areas: `nav.mark(name, min, max)` and `nav.area(name, cost)` set distance multipliers that change grid and
   mesh routes; `examples/crowd-demo` shows 30 agents with avoidance, a carving crate and a link.
+- A runtime link on the grid must have both endpoints within 2 m of the baked surface (the mesh surface already
+  refused an anchor in the air); an unreachable link is an error instead of a link that silently never walks.
 
 ### 2D
 
@@ -46,6 +48,11 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Tooling
 
+- `spark diagnose` reports a named gameplay object that is outside this frame's frustum as `info`, with no "move it"
+  advice: a pickup, patrol point or door ahead of the player is normally off camera. The `--why` verdict and the
+  `SPK-CAM-OUTSIDE` registry text agree.
+- `spark bench`, `spark inspect` and `spark report` print `culled`: the instances frustum culling removed before drawing,
+  next to `instances` and `occluded`, so an off-screen object is visible to an agent.
 - `spark lint path/to/game [--json]`: a warning-only static scan for traps that compile and start but do nothing - an
   action name passed to a key function (`SPK-1105`), a handle used after `destroy()` (`SPK-1106`), `game.toml` without
   `spark =` (`SPK-1107`), SSGI or volumetric light without TAA (`SPK-1108`), a decal without depth (`SPK-1109`), an
@@ -81,6 +88,13 @@ read the entries below for your old version and the new one, fix the code, then 
   shifting, clutch, open or limited-slip differential, a Pacejka tyre per axle with load sensitivity, wheel inertia,
   anti-roll bars, downforce, ABS and traction control. `Vehicle.rpm`, `Vehicle.gear`, `Vehicle:shift(n)` and the wheel
   `slip_ratio` / `slip_angle` expose the telemetry. A car without the table keeps the simple force model unchanged.
+- A drivetrain car engine-brakes in gear when the throttle is released (about 30 % of the engine torque at the current
+  rpm, fading out below 2 m/s), so it slows instead of coasting at a constant speed.
+- The handbrake brakes all four wheels and ignores the throttle, as documented; it used to lock the rears only while
+  the engine still drove the fronts. Brake torque is applied before the tyre reads the wheel speed, so a car braking
+  out of reverse reaches zero instead of alternating locked and rolling.
+- `vehicle.attach` on an object that already has a vehicle is an error (use `vehicle.of` and `detach` first) instead of
+  silently replacing the first handle; a `gearbox` with no gear is rejected at parse time.
 
 ### Trails and paths
 
@@ -145,6 +159,14 @@ read the entries below for your old version and the new one, fix the code, then 
 - `graphics.gi_probes`: diffuse irradiance probes (`min`, `max`, `spacing`, `strength`, `auto`), the bounce light of the
   whole scene including geometry off screen, gathered by 64 probes per frame against a coarse voxelization; each probe
   stores its mean hit distance so light does not leak through a thin wall. `graphics.debug_view = "probes"` shows it.
+  A `spacing` outside 0.25..16 m, a `strength` outside 0..1, or a `min` that is not below `max` on every axis (when
+  `auto` is off) is an error instead of GI silently doing nothing.
+- A spot light lights the volumetric fog along its cone, including the searchlight case where the camera looks straight
+  down the beam; the fog used to sample the cone at a point perpendicular to the spot axis and render nothing.
+- A glass tint keeps exactly the channels it names: absorption multiplies the volume's ambient term too, so a black tint
+  no longer renders as white ambient and a red tint as cyan.
+- The light API docs now match the runtime: `intensity` must be 0 or more and `range` 0.01 or more; an out-of-range value
+  is an error, not a silent clamp.
 - `sky({ atmosphere = true })` now follows the sun: moving it re-bakes the sky and its lighting (time of day);
   `follow_sun = false` keeps the first bake. Calling `sky` again is no longer needed.
 - `graphics.contact_shadows` (0..1) and `graphics.contact_shadow_length`: small sun shadows where objects touch the
@@ -214,18 +236,22 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Physics
 
+- `ground:set_height` lifts the dynamic bodies resting on the terrain as the surface rises under them. A heightfield
+  is one-sided, so a body left below the new surface got no contact and fell out of the world.
 - Water buoyancy no longer adds energy: a still volume is simulated with one physics substep per fixed step, so a body
   dropped into it bobs down to its waterline instead of climbing out, and `drag` is now a true 1/s rate (not scaled by
   the submerged share). The default `drag` is 2/s so a 100 kg or 500 kg cube settles in a few seconds.
 - `physics.character(obj, opts)` returns a stateful `Character` handle: it keeps velocity, ground state, coyote time,
   jump buffering, air control, gravity scale and terminal velocity, climbs steps up to `max_step`, snaps down, slides on
   slopes steeper than `slide_slope`, rides kinematic and dynamic platforms (translation and turn), pushes dynamic bodies
-  up to `push_mass` with `push_force`, and crouches with a shorter capsule that refuses to stand under a ceiling.
-  `obj:move` keeps its stateless behaviour.
+  up to `push_mass` with `push_force`, and crouches with a shorter capsule that refuses to stand under a ceiling and
+  stands up again in the open while walking. `obj:move` keeps its stateless behaviour.
 - `physics.ragdoll` now makes cone-and-twist joints with limits chosen by bone name (`spine`, `upper_arm`, `thigh`,
   `shin`, `head`, ...), overridable with `limits = { [bone] = { swing, twist } }` in radians. Bodies start with the
   velocity of the last two animation poses; the returned Ragdoll has `drive(strength)` (0 limp, 1 full torque) to power
   the bones back up, `recover(seconds)` to blend back to the animation and resume its clips, and `settled`.
+  `rag.bodies` and `rag.joints` list only what is still simulated, so both are empty after `recover`; the bone objects
+  stay under the model.
 - `physics.rope(a, b, opts?)`: a physical rope of 2..128 capsule segments joined by ball joints and drawn as one smooth
   tube between two objects or world points. It replaces the visual "rope" joint for cables, winches and chains: the
   segments collide, a shorter `length` pulls the load and a longer one sags. `stiffness` (0 springy .. 1 rigid,
@@ -234,7 +260,9 @@ read the entries below for your old version and the new one, fix the code, then 
   winch), `tension` in newtons, `alive`, `cut(index?)` and `remove()`. The rope's joints are articulated
   (`multibody`), so a long chain carries a heavy load without stretching, and links of one articulation do not
   collide with each other; `physics.joint(..., { multibody = true })` does the same for one joint, and `softness`
-  (0 rigid .. 1 springy) softens any joint.
+  (0 rigid .. 1 springy) softens any joint. A rope spawned closer than its length pulls the load taut at spawn, a
+  heavy load no longer gains energy on every swing (a rope world uses four solver iterations), a slack rope reports
+  tension 0, and a `bounciness` outside 0..1 is an error.
 
 ### Destruction
 
@@ -250,6 +278,9 @@ read the entries below for your old version and the new one, fix the code, then 
   `"running"` / `"success"` / `"failure"`, a blackboard per agent), perception (`ai.perceive` with a sight cone and
   raycast line of sight, hearing through `ai.noise`, decaying last-known positions) and steering helpers on top of `nav`
   (`ai.move_to`, `ai.flee`, `ai.patrol`, `ai.separate`). See the `ai` docs page and `examples/stealth-demo`.
+- A selector re-tests its children from the first every tick, so a higher-priority chase interrupts a running patrol,
+  and a sequence re-checks the condition children above its resumed action, so a `sees` gate ends the branch when it
+  turns false.
 
 - `physics.water({ min, max, level, density, drag, angular_drag, flow, waves })` makes a water volume. Dynamic bodies
   inside get buoyancy from their submerged volume, so light bodies float, heavy ones sink and a low keel rights a boat;
@@ -287,8 +318,19 @@ read the entries below for your old version and the new one, fix the code, then 
   `errors` (`code`, `message`, `object`, `node`), and `diagnose` names it. `--input` accepts `DOWN|UP` and `PRESS|RELEASE`
   in any case, `spark api show Mesh.cubee` suggests `Mesh.cube`, and `spark api search` exits 1 when nothing matches.
 
+### Scripting
+
+- An argument error in a method or property setter now numbers the values a script passes from 1
+  (`bad argument #1 to \`Type.member\``): mlua counted the hidden self as argument one, so the first value read #2.
+  Plain function callbacks keep their numbering.
+- `sound:set_position` is a no-op with no audio device, like every other sound call, even for a 3D handle queued on an
+  earlier frame (its spatial entry has aged out, but the call must not error).
+
 ### Networking
 
+- `net.id` is nil once the session is closed (after a kick, `net.close` or a timeout), as documented, instead of the
+  stale peer number until the next frame. `net.stats(peer).loss` reports the loopback link's loss; it used to be
+  always 0 because the sender decides which unreliable packets to drop.
 - A player's own object is now predicted on that player's client and reconciled by the host. The owner moves it on the
   frame of its input and sends the move with a move number; the host (authoritative, after `validate`) acknowledges the
   newest move it applied together with the pose it has there, and the client drops the moves the host confirmed. A
