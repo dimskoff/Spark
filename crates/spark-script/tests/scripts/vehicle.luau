@@ -20,6 +20,9 @@ function start()
             { position = vec3(0.8, 0, 1.4), brake = true },
         },
     })
+    expect(not pcall(function()
+        return vehicle.attach(car, { wheels = { { position = vec3(0, 0, 0) } } })
+    end), "attaching a second vehicle to the same object is rejected")
     wait(2)
     expect(#v.wheels == 4, "one state per wheel, got " .. #v.wheels)
     for _, wheel in ipairs(v.wheels) do

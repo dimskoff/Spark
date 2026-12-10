@@ -303,6 +303,10 @@ fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaVehicle> {
     let spec = parse(&opts, "vehicle.attach")?;
     with(lua, |w| {
         let o = w.scene.get(id).ok_or_else(dead)?;
+        if o.vehicle.is_some() {
+            let name = if o.name.is_empty() { "object" } else { o.name.as_str() };
+            return Err(rt(format!("vehicle.attach: '{name}' already has a vehicle; read it with vehicle.of(obj) or detach it first")));
+        }
         match &o.body {
             Some(body) if body.kind == BodyKind::Dynamic => {}
             Some(body) => {
