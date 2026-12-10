@@ -1438,6 +1438,48 @@
       ]
     },
     {
+      "name": "MotionMatchingSpec",
+      "def": "{ clips: { string }, features: { string }, trajectory: { number }, root: string?, sample: number?, search: number?, blend: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "clips",
+          "ty": "{ string }",
+          "doc": "clips the pose database is built from (animation names)"
+        },
+        {
+          "name": "features",
+          "ty": "{ string }",
+          "doc": "bones whose places and speeds are compared (model node names, e.g. the feet and the hips)"
+        },
+        {
+          "name": "trajectory",
+          "ty": "{ number }",
+          "doc": "seconds ahead where the future path is compared (ascending, e.g. { 0.33, 0.66, 1 })"
+        },
+        {
+          "name": "root",
+          "ty": "string?",
+          "doc": "bone whose movement is the path (default: \"root\", then \"hips\", then the first bone a clip moves)"
+        },
+        {
+          "name": "sample",
+          "ty": "number?",
+          "doc": "seconds between database poses (default 1/30)"
+        },
+        {
+          "name": "search",
+          "ty": "number?",
+          "doc": "seconds between searches (default 0.1)"
+        },
+        {
+          "name": "blend",
+          "ty": "number?",
+          "doc": "seconds to blend to a matched pose (default 0.15)"
+        }
+      ]
+    },
+    {
       "name": "IkSpec",
       "def": "{ target: vector | Object, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, }",
       "doc": "",
@@ -5669,6 +5711,37 @@
           ],
           "ret": "()",
           "doc": "plants the feet on uneven ground every frame after the clips; nil removes it"
+        },
+        {
+          "name": "motion_matching",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "MotionMatchingSpec?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "builds a motion matching database from clips (nil stops matching); obj:motion_target steers it every frame"
+        },
+        {
+          "name": "motion_target",
+          "generics": "",
+          "params": [
+            {
+              "name": "velocity",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "facing",
+              "ty": "vector?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "desired world-space velocity (m/s) and the direction to face at the end of the trajectory (nil keeps it)"
         },
         {
           "name": "animations",

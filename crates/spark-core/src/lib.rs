@@ -38,6 +38,7 @@ pub mod mesh;
 pub mod mesh_source;
 pub mod model;
 pub mod model_import;
+pub mod motion;
 pub mod names;
 pub mod nav;
 pub mod node_id;
@@ -96,6 +97,7 @@ pub use math::look_rotation;
 pub use mesh::{Aabb, MeshData, ShapeHint, SurfaceOpts, Vertex};
 pub use mesh_source::MeshSource;
 pub use model::{ModelData, ModelId};
+pub use motion::{MotionDatabase, MotionMatch, MotionMatchingSpec, MotionTarget};
 pub use node_id::{InvalidNodeId, NodeId};
 pub use phases::{FramePhase, PhaseLog, PhaseOwner, frame_phases, frame_schedule};
 pub use physics::{

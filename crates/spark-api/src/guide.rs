@@ -123,6 +123,16 @@ pub const PAGES: &[Page] = &[
         items: &["type:IkSpec", "type:FootIkSpec", "type:FootChain"],
     },
     Page {
+        id: "motion-matching",
+        title: "Motion matching",
+        summary: "A pose database built from the clips, searched for the desired trajectory and blended to the best pose.",
+        sections: &[section(
+            "Motion matching",
+            "`obj:motion_matching` builds the pose database; `obj:motion_target(velocity, facing)` steers the search every frame.",
+        )],
+        items: &["type:MotionMatchingSpec"],
+    },
+    Page {
         id: "camera-rigs",
         title: "Camera rigs",
         summary: "Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.",

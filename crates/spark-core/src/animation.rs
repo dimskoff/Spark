@@ -2,6 +2,7 @@
 //! clips and CPU skinning. [`update`] runs every frame between `update` and `late_update`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
@@ -11,6 +12,7 @@ use crate::material::Material;
 use crate::mesh::MeshData;
 use crate::mesh_source::MeshSource;
 use crate::model::{Clip, ModelData, ModelId, Primitive, Property};
+use crate::motion::{MotionDatabase, MotionMatchingSpec, MotionTarget};
 use crate::physics::{QueryOptions, RayHit};
 use crate::scene::{Object, ObjectId};
 use crate::world::World;
@@ -181,6 +183,8 @@ pub struct Instance {
     root_motion: Option<RootMotion>,
     /// What the root motion moved in the last update (world space).
     motion: Vec3,
+    /// Motion matching: a pose database and the trajectory a game asks for.
+    matching: Option<MotionState>,
     markers: BTreeMap<usize, Vec<ClipMarker>>,
     /// The `animator` component the machine was built from: a changed component restarts the machine.
     authored: Option<AnimMachine>,
@@ -214,6 +218,22 @@ struct RootMotion {
     node: usize,
     /// The object is moved by it.
     apply: bool,
+}
+
+/// A match within this many seconds of the playing time keeps the track (restarting it would only pop).
+const MOTION_SAME_TIME: f32 = 1.0 / 60.0;
+
+/// Motion matching of one instance: the database, the desired trajectory and the search timer.
+#[derive(Clone, Debug)]
+struct MotionState {
+    database: Arc<MotionDatabase>,
+    target: MotionTarget,
+    /// Seconds until the next search.
+    timer: f32,
+    search: f32,
+    blend: f32,
+    /// The first update searches at once; later ones wait for the interval.
+    searched: bool,
 }
 
 /// All model instances of the world.
@@ -503,6 +523,7 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
     })?;
     let inst = world.animator.instances.get_mut(&root).expect("checked above");
     inst.machine = None;
+    inst.matching = None;
     let fade = p.fade.max(0.0);
     let existing = inst.tracks.iter().position(|t| t.clip == index);
     if let Some(i) = existing {
@@ -635,6 +656,7 @@ pub fn stop(world: &mut World, root: ObjectId, fade: f32) {
     attach(world, root);
     if let Some(inst) = world.animator.instances.get_mut(&root) {
         inst.machine = None;
+        inst.matching = None;
         for t in &mut inst.tracks {
             t.target = 0.0;
             t.rate = if fade > 0.0 { 1.0 / fade } else { f32::INFINITY };
@@ -779,10 +801,15 @@ pub fn update(world: &mut World, dt: f32) {
     let roots: Vec<ObjectId> = world.animator.instances.keys().copied().collect();
     let mut fired = Vec::new();
     for root in roots {
+        // Motion matching gives the desired path in world space; the database works in the model's frame.
+        let object_rotation = world.scene.world_matrix(root).to_scale_rotation_translation().1;
         let Some(inst) = world.animator.instances.get_mut(&root) else { continue };
         let Some(model) = world.assets.model(inst.model) else { continue };
         let speed = inst.speed;
-        inst.run_machine(model, dt);
+        inst.run_motion(model, dt, object_rotation);
+        if inst.matching.is_none() {
+            inst.run_machine(model, dt);
+        }
         // Before this step: does any clip still move the pose? A one-shot that ended at full weight does not, so it is
         // not posed and skinned again every frame (the step that reaches its end still poses it).
         let changing = inst.machine.is_some()
@@ -1229,6 +1256,7 @@ impl Instance {
             foot_ik_state: FootIkState::default(),
             root_motion: None,
             motion: Vec3::ZERO,
+            matching: None,
             markers: BTreeMap::new(),
             authored: None,
             previous_pose: BTreeMap::new(),
@@ -1238,6 +1266,69 @@ impl Instance {
 
     pub fn machine(&self) -> Option<&Machine> {
         self.machine.as_ref()
+    }
+
+    /// Runs motion matching: at the search interval, compares the desired path (and the pose that plays) with every
+    /// database sample and blends to the best one.
+    fn run_motion(&mut self, model: &ModelData, dt: f32, object_rotation: Quat) {
+        {
+            let Some(state) = self.matching.as_mut() else { return };
+            if dt > 0.0 {
+                state.timer += dt;
+            }
+            if state.searched && state.timer < state.search {
+                return;
+            }
+            state.timer = 0.0;
+            state.searched = true;
+        }
+        let Some(state) = self.matching.as_ref() else { return };
+        let database = state.database.clone();
+        let blend = state.blend;
+        // World space to the model's frame: the database stores every pose relative to the model root.
+        let inverse = object_rotation.inverse();
+        let target = MotionTarget { velocity: inverse * state.target.velocity, facing: state.target.facing.map(|facing| inverse * facing) };
+        let active = self
+            .tracks
+            .iter()
+            .filter(|track| track.target > 0.0)
+            .max_by(|a, b| a.weight.total_cmp(&b.weight))
+            .map(|track| (track.clip, track.time));
+        let current = active.and_then(|(clip, time)| database.pose(model, clip, time));
+        let found = database.search(&database.query(target, current));
+        self.apply_motion_match(model, found.clip, found.time, blend);
+    }
+
+    /// Fades the playing tracks to a matched clip and time. A nearby time of the same clip keeps its track; anything
+    /// else starts a second track so the cross-fade hides the jump.
+    fn apply_motion_match(&mut self, model: &ModelData, clip: usize, time: f32, blend: f32) {
+        let fade = blend.max(0.0);
+        let rate = fade_rate(0.0, 1.0, fade);
+        let same = self.tracks.iter().position(|track| track.clip == clip && (track.time - time).abs() <= MOTION_SAME_TIME);
+        for (i, track) in self.tracks.iter_mut().enumerate() {
+            if Some(i) == same {
+                track.target = 1.0;
+                track.rate = fade_rate(track.weight, 1.0, fade);
+                track.speed = 1.0;
+                track.looping = true;
+            } else {
+                track.target = 0.0;
+                track.rate = fade_rate(track.weight, 0.0, fade);
+            }
+        }
+        if same.is_none() {
+            let first = self.tracks.is_empty();
+            self.tracks.push(Track {
+                clip,
+                time: time.clamp(0.0, model.clips[clip].duration),
+                speed: 1.0,
+                looping: true,
+                weight: if fade > 0.0 && !first { 0.0 } else { 1.0 },
+                target: 1.0,
+                rate,
+                played: 0.0,
+            });
+        }
     }
 
     /// Takes the state machine one step and sets what plays.
@@ -1598,6 +1689,7 @@ pub fn set_machine(
         return Err("a blend needs at least one clip".into());
     }
     inst.machine = Some(Machine::new(states, transitions, triggers, initial));
+    inst.matching = None;
     inst.tracks.clear();
     Ok(())
 }
@@ -1631,6 +1723,7 @@ pub fn apply_animator(world: &mut World, root: ObjectId) -> Result<(), String> {
     }
     let inst = world.animator.instances.get_mut(&root).expect("attached above");
     inst.machine = Some(Machine::new(built.states, built.transitions, built.triggers, built.initial));
+    inst.matching = None;
     inst.markers = markers;
     inst.tracks.clear();
     Ok(())
@@ -1755,6 +1848,46 @@ pub fn set_root_motion(world: &mut World, root: ObjectId, node: Option<usize>, a
 /// World-space root motion of the last frame.
 pub fn root_motion_delta(world: &World, root: ObjectId) -> Vec3 {
     world.animator.instances.get(&root).map_or(Vec3::ZERO, |i| i.motion)
+}
+
+/// Builds the motion matching database of an instance from its clips (`obj:motion_matching`); `None` stops matching.
+/// Building happens here, once, so a bad clip or bone name is an error the caller sees rather than a bad pose later.
+pub fn set_motion_matching(world: &mut World, root: ObjectId, spec: Option<MotionMatchingSpec>) -> Result<(), String> {
+    attach(world, root);
+    let model_id = world.animator.instances.get(&root).ok_or(NOT_A_MODEL)?.model;
+    let Some(spec) = spec else {
+        if let Some(inst) = world.animator.instances.get_mut(&root) {
+            inst.matching = None;
+        }
+        return Ok(());
+    };
+    let search = crate::motion::search_interval(spec.search)?;
+    let blend = crate::motion::blend_time(spec.blend)?;
+    let database = {
+        let model = world.assets.model(model_id).ok_or("model was unloaded")?;
+        Arc::new(MotionDatabase::build(model, &spec)?)
+    };
+    let inst = world.animator.instances.get_mut(&root).expect("checked above");
+    inst.machine = None;
+    inst.matching = Some(MotionState { database, target: MotionTarget::default(), timer: search, search, blend, searched: false });
+    inst.skinned_once = false;
+    Ok(())
+}
+
+/// Sets the path a motion matched instance wants: a velocity and (optionally) the direction to face at the end of the
+/// trajectory (`obj:motion_target`). The next search compares this with every pose of the database.
+pub fn set_motion_target(world: &mut World, root: ObjectId, velocity: Vec3, facing: Option<Vec3>) -> Result<(), String> {
+    if !velocity.is_finite() || facing.is_some_and(|f| !f.is_finite()) {
+        return Err("motion_target: velocity and facing must be finite vectors".into());
+    }
+    let state = world
+        .animator
+        .instances
+        .get_mut(&root)
+        .and_then(|inst| inst.matching.as_mut())
+        .ok_or("motion_target: the object has no motion matching (call obj:motion_matching first)")?;
+    state.target = MotionTarget { velocity, facing };
+    Ok(())
 }
 
 /// Matrix for normals: the cofactor matrix (inverse transpose times the determinant), which stays right under uneven

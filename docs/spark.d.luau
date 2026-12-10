@@ -854,6 +854,22 @@ export type FootIkSpec = {
     -- collision layer(s) that count as ground (default all)
     layers: (string | { string })?,
 }
+export type MotionMatchingSpec = {
+    -- clips the pose database is built from (animation names)
+    clips: { string },
+    -- bones whose places and speeds are compared (model node names, e.g. the feet and the hips)
+    features: { string },
+    -- seconds ahead where the future path is compared (ascending, e.g. { 0.33, 0.66, 1 })
+    trajectory: { number },
+    -- bone whose movement is the path (default: "root", then "hips", then the first bone a clip moves)
+    root: string?,
+    -- seconds between database poses (default 1/30)
+    sample: number?,
+    -- seconds between searches (default 0.1)
+    search: number?,
+    -- seconds to blend to a matched pose (default 0.15)
+    blend: number?,
+}
 export type IkSpec = {
     target: vector | Object, weight: number?,
     upper: string?, lower: string?, tip: string?, pole: (vector | Object)?,
@@ -1095,6 +1111,10 @@ declare extern type Object with
     function ik(self, name: string, spec: IkSpec?): ()
     -- plants the feet on uneven ground every frame after the clips; nil removes it
     function foot_ik(self, spec: FootIkSpec?): ()
+    -- builds a motion matching database from clips (nil stops matching); obj:motion_target steers it every frame
+    function motion_matching(self, spec: MotionMatchingSpec?): ()
+    -- desired world-space velocity (m/s) and the direction to face at the end of the trajectory (nil keeps it)
+    function motion_target(self, velocity: vector, facing: vector?): ()
     function animations(self): { string }
     -- Events are delivered to obj:on("animation_event", fn) after animation advances, as
     -- fn(name: string, clip: string, time: number, payload: { [string]: number | string | boolean | vector }).

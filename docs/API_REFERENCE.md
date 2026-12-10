@@ -63,6 +63,12 @@ spark-api`. `spark api show <name>` prints one item.
 - `FootIkSpec` (type) - Automatic foot placement: rays from each animated foot find the ground; feet are planted on it (foot_height above),
 - `FootChain` (type)
 
+## Motion matching
+
+[Motion matching](api/motion-matching.md) - A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
+
+- `MotionMatchingSpec` (type)
+
 ## Camera rigs
 
 [Camera rigs](api/camera-rigs.md) - Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.

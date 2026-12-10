@@ -11,6 +11,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Game structure, time and events](api/game-structure.md) - The game folder and modules; timers, tasks and waits; events; vectors and math.
 - [Objects and the camera](api/objects.md) - Spawning, grouping, transforms, tags, finding objects and the camera.
 - [IK and foot placement](api/ik.md) - Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
+- [Motion matching](api/motion-matching.md) - A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
 - [Camera rigs](api/camera-rigs.md) - Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.
 - [Decals](api/decals.md) - Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
 - [Object scripts and type checking](api/object-scripts.md) - Per-object scripts with props and callbacks; static type checking with luau-lsp.
@@ -148,6 +149,12 @@ Loading glTF models, clips, cross-fades, bones, IK and animation state.
 `obj:ik` bends a limb or turns a bone; `obj:foot_ik` plants the feet.
 
 [Read IK and foot placement](api/ik.md#ik-and-foot-placement).
+
+## Motion matching
+
+`obj:motion_matching` builds the pose database; `obj:motion_target(velocity, facing)` steers the search every frame.
+
+[Read Motion matching](api/motion-matching.md#motion-matching).
 
 ## FBX models
 

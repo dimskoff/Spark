@@ -218,6 +218,14 @@ read the entries below for your old version and the new one, fix the code, then 
   the object, the ground plane `y = 0` always collides, and `colliders` accepts objects or `{ center, radius }`
   spheres. Flags, capes and curtains are the same call with different pins.
 
+### Animation
+
+- `obj:motion_matching({ clips, features, trajectory, root, sample, search, blend })` and
+  `obj:motion_target(velocity, facing?)`: a pose database built from the clips, searched every `search` seconds for the
+  pose that best continues the requested path, and cross-faded to over `blend` seconds. The path is the root's future
+  places and directions at the `trajectory` times; the features are the places and speeds of the named bones relative to
+  the root. The search is deterministic and bounded, and `obj:play` / `obj:stop` end matching.
+
 ### Rendering
 
 - `spark import` bakes block-compressed texture caches by role: a normal map (a file name ending in one of the words

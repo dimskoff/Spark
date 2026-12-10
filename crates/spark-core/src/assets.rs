@@ -791,6 +791,13 @@ impl Assets {
         self.models.len()
     }
 
+    /// Adds a model built in code (a procedural rig, a test model) and returns its handle. It has no file path, so it
+    /// lives until it is freed or the assets are restarted; meshes added to it are ordinary runtime meshes.
+    pub fn add_model(&mut self, model: ModelData) -> ModelId {
+        self.models.push(Some(model));
+        ModelId(self.models.len() as u32 - 1)
+    }
+
     /// Adds a retargeted clip to a loaded model after validating the complete conversion.
     pub fn retarget_animation(
         &mut self,

@@ -807,6 +807,38 @@ if input.action_pressed("jump") then hero:trigger("jump") end
   far leg reaches. A foot with no ground within `max_step` (0.5 m) stays as animated; changes ease in at any frame rate.
   `hero:foot_ik(nil)` removes it.
 
+## Motion matching
+
+Motion matching picks the next pose from the clips themselves instead of a state machine: it builds a database of poses
+and each search finds the one that best continues the path the game wants.
+
+```lua
+hero:motion_matching({
+    clips = { "walk_forward", "walk_left", "walk_right", "turn_left", "turn_right", "stop", "idle" },
+    features = { "foot.L", "foot.R", "pelvis" },   -- places and speeds, relative to the root
+    trajectory = { 0.33, 0.66, 1.0 },                -- compare the path 1/3, 2/3 and 1 s ahead
+})
+
+function update(dt)
+    local move = input.vector("left", "right", "down", "up")   -- -1..1
+    local forward = camera:forward()                           -- where the character should go
+    local right = camera:right()
+    local velocity = (right * move.x + forward * -move.y) * walk_speed
+    hero:motion_target(velocity, forward)
+end
+```
+
+- `obj:motion_matching(spec)` samples every clip (`sample`, default 1/30 s) and keeps, for each sample, the places and
+  speeds of the `features` bones relative to `root` plus the root's future places and directions at the `trajectory`
+  times. Build it once when the clips are loaded; `obj:motion_matching(nil)` stops matching.
+- `obj:motion_target(velocity, facing?)` is the desired velocity in world units per second. `facing` is where the
+  character should face at the end of the trajectory window: pass the camera forward and the path curves towards it; a
+  zero velocity asks for a stop. `root` defaults to a node named `root` or `hips`, else the first bone a clip moves.
+- Every `search` seconds (default 0.1) the engine compares the desired path (and the pose that plays now) with every
+  sample and cross-fades to the best one over `blend` seconds (default 0.15). Clips must loop. The search is
+  deterministic and visits at most `MAX_MOTION_SAMPLES` poses, so its cost is fixed by the database size.
+- `obj:play` and `obj:stop` end motion matching, like they end a state machine. Root motion and IK still apply.
+
 ## FBX models
 
 `Model.load("x.fbx")` / `spawn("x.fbx")` read Autodesk FBX 7.x (binary and ASCII; FBX 6.x ASCII is not supported): node

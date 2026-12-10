@@ -4,6 +4,7 @@
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
 use spark_core::anim_graph::{Condition, EventArg, Ik, Motion, State, Transition};
 use spark_core::animation::{self, AnimParams, FootChain, FootIk};
+use spark_core::motion::MotionMatchingSpec;
 use spark_core::{Material, ModelId, ObjectId, Vec3, World};
 
 use crate::convert::*;
@@ -469,6 +470,33 @@ fn event_payload(values: &Table, marker: &str) -> LuaResult<Vec<EventArg>> {
     Ok(out)
 }
 
+/// `{ clips = {...}, features = {...}, trajectory = {...}, root, sample, search, blend }`.
+fn motion_matching_spec(t: &Table) -> LuaResult<MotionMatchingSpec> {
+    let mut spec = MotionMatchingSpec::default();
+    let names = |v: &Value, what: &str| -> LuaResult<Vec<String>> {
+        let Value::Table(list) = v else { return Err(rt(format!("{what}: expected a list of names"))) };
+        list.sequence_values::<String>().collect()
+    };
+    for pair in t.pairs::<String, Value>() {
+        let (key, value) = pair?;
+        let at = format!("motion_matching: {key}");
+        match key.as_str() {
+            "clips" => spec.clips = names(&value, &at)?,
+            "features" => spec.features = names(&value, &at)?,
+            "trajectory" => {
+                let Value::Table(list) = value else { return Err(rt(format!("{at}: expected a list of seconds"))) };
+                spec.trajectory = list.sequence_values::<Value>().map(|v| to_num(&v?, &at)).collect::<LuaResult<Vec<_>>>()?;
+            }
+            "root" => spec.root = Some(to_str(&value, &at)?),
+            "sample" => spec.sample = to_num(&value, &at)?,
+            "search" => spec.search = to_num(&value, &at)?,
+            "blend" => spec.blend = to_num(&value, &at)?,
+            _ => return Err(unknown_key("motion_matching", &key, "clips, features, trajectory, root, sample, search, blend")),
+        }
+    }
+    Ok(spec)
+}
+
 pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
     m.add_method("morph_weights", |lua, this, (node, values): (String, Option<Table>)| {
         must_exist(lua, this.0)?;
@@ -624,6 +652,23 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             };
             animation::set_foot_ik(w, this.0, ik).map_err(|e| rt(format!("foot_ik: {e}")))
         })
+    });
+    m.add_method("motion_matching", |lua, this, spec: Option<Table>| {
+        with(lua, |w| {
+            let spec = match &spec {
+                Some(t) => Some(motion_matching_spec(t)?),
+                None => None,
+            };
+            animation::set_motion_matching(w, this.0, spec).map_err(rt)
+        })
+    });
+    m.add_method("motion_target", |lua, this, (velocity, facing): (Value, Option<Value>)| {
+        let velocity = to_vec3(&velocity, "motion_target")?;
+        let facing = match facing {
+            Some(Value::Nil) | None => None,
+            Some(value) => Some(to_vec3(&value, "motion_target: facing")?),
+        };
+        with(lua, |w| animation::set_motion_target(w, this.0, velocity, facing).map_err(rt))
     });
     m.add_method("animations", |lua, this, ()| {
         must_exist(lua, this.0)?;

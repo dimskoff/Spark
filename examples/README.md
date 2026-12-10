@@ -25,6 +25,7 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `showcase/pbr-gallery`, `showcase/night-lights` | graphics showcases |
 | `showcase/playground` | physics playground with the game's own WGSL shaders (toon, outline, pixel) |
 | `rust-hello` | the same idea in pure Rust (a workspace crate) |
+| `motion-matching` | a box character whose pose comes from a motion matching database (a Rust workspace crate) |
 # Physics rigs
 
 `physics-rigs` demonstrates motorized wheel hinges and a ragdoll made from dynamic bodies and ball joints.

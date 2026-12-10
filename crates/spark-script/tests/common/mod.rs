@@ -73,6 +73,10 @@ fn quat_x(angle: f32) -> [f32; 4] {
     [(angle / 2.0).sin(), 0.0, 0.0, (angle / 2.0).cos()]
 }
 
+fn quat_y(angle: f32) -> [f32; 4] {
+    [0.0, (angle / 2.0).sin(), 0.0, (angle / 2.0).cos()]
+}
+
 /// Writes a small skinned humanoid as a binary glTF (GLB): one skinned mesh node `body` (torso, head, right arm, left
 /// foot as boxes), five joints (`root`, `foot.L`, `spine`, `head`, `hand.R`), inverse bind matrices and three clips:
 /// `idle` (2 s, the spine bobs), `walk` (1.2 s, the left foot swings), `reach` (1 s, the right hand moves 1 unit forward, -Z).
@@ -215,8 +219,9 @@ const FOOT_JOINTS: [(&str, [f32; 3]); 10] = [
 const FOOT_PARENT: [Option<usize>; 10] = [None, Some(0), Some(1), Some(2), Some(1), Some(4), Some(5), Some(1), Some(7), Some(8)];
 
 /// Writes a two-legged skinned humanoid as a binary glTF (GLB): ten joints (see [`FOOT_JOINTS`]) with thighs, shins and
-/// ankles at y = 0.08 so a foot rests on the ground with the default `foot_height`. Clips: `idle` (2 s, the bind pose)
-/// and `walk` (1 s, the legs swing around X and the pelvis bobs).
+/// ankles at y = 0.08 so a foot rests on the ground with the default `foot_height`. Clips: `idle` (2 s, the bind pose),
+/// `walk` (1 s, the legs swing around X and the pelvis bobs), and the locomotion set `walk_forward`, `turn_left`,
+/// `turn_right` and `stop` (1 s each, root translation and yaw for motion matching).
 #[allow(dead_code)] // only tests/foot_ik.rs builds this rig; every test binary compiles this module
 pub fn write_foot_rig(path: &Path) {
     let mut b = Builder::default();
@@ -280,6 +285,23 @@ pub fn write_foot_rig(path: &Path) {
                 (1, "translation", vec![0.0, 0.5, 1.0], vec![0.0, 0.9, 0.0, 0.0, 0.88, 0.0, 0.0, 0.9, 0.0]),
             ],
         ),
+        // Locomotion clips for motion matching: the root moves forward and yaws, so the pose database has a future path.
+        ("walk_forward", vec![(0, "translation", vec![0.0, 1.0], vec![0.0, 0.0, 0.0, 0.0, 0.0, -1.5])]),
+        (
+            "turn_left",
+            vec![
+                (0, "translation", vec![0.0, 1.0], vec![0.0, 0.0, 0.0, 0.0, 0.0, -0.8]),
+                (0, "rotation", vec![0.0, 1.0], [quat_y(0.0), quat_y(1.5)].concat()),
+            ],
+        ),
+        (
+            "turn_right",
+            vec![
+                (0, "translation", vec![0.0, 1.0], vec![0.0, 0.0, 0.0, 0.0, 0.0, -0.8]),
+                (0, "rotation", vec![0.0, 1.0], [quat_y(0.0), quat_y(-1.5)].concat()),
+            ],
+        ),
+        ("stop", vec![(0, "translation", vec![0.0, 1.0], vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0])]),
     ];
     let mut animations = Vec::new();
     for (name, chans) in &clips {
