@@ -232,8 +232,21 @@ fn reflect_err(at: &str, e: spark_reflect::ReflectError) -> JsonError {
 }
 
 fn mesh_doc(j: &Json, at: &str) -> Res<MeshDoc> {
-    let v = value_at(j, at)?;
+    let v = file_form_mesh(value_at(j, at)?);
     MeshSource::from_value(&v).map(MeshDoc::from_source).map_err(|e| reflect_err(at, e))
+}
+
+/// A mesh written the way a `.scene` file writes it, `{"primitive": "box", "size": [1, 1, 1]}`, as the enum the registry
+/// reads (`{"$variant": "box", "size": ...}`). Agents copy what `scene_read` and the files show, so both forms work. An
+/// `asset` mesh keeps its own `primitive` field (the part of a model), so only the built-in shapes are rewritten.
+fn file_form_mesh(v: Value) -> Value {
+    let Value::Map(pairs) = &v else { return v };
+    let Some(Value::Str(variant)) = pairs.iter().find(|(k, _)| k == "primitive").map(|(_, v)| v) else { return v };
+    if variant == "asset" || pairs.iter().any(|(k, _)| k == "path") {
+        return v;
+    }
+    let fields = pairs.iter().filter(|(k, _)| k != "primitive").cloned().collect();
+    Value::Enum { variant: variant.clone(), fields }
 }
 
 fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
@@ -672,6 +685,34 @@ mod tests {
             // maps are sorted by key in JSON; these are already sorted
             assert_eq!(back, v, "{j}");
         }
+    }
+
+    /// An agent in the editor copied what `scene_read` and the `.scene` files show: a mesh table with `primitive`, a hex
+    /// colour string. Both used to fail ("expected enum, got map", "expected color, got string") and took it 7-9 tries.
+    #[test]
+    fn the_scene_file_forms_of_a_mesh_and_a_colour_are_accepted() {
+        let cmd = |s: &str| command_from_json(&serde_json::from_str(s).unwrap(), &none).unwrap();
+        let bad = |s: &str| command_from_json(&serde_json::from_str(s).unwrap(), &none).unwrap_err().to_string();
+        let spawn = cmd(
+            r##"{"op":"spawn","node":{"id":"c1","name":"Red","components":{"transform":{"position":[0,1,0]},"mesh":{"primitive":"box","size":[1,2,1]},"material":{"color":"#ff0000"}}}}"##,
+        );
+        let mut w = spark_core::World::new();
+        w.apply(&spawn).expect("the file forms apply");
+        let id = w.scene.find("Red").expect("spawned");
+        let o = &w.scene[id];
+        assert_eq!(o.material.color, spark_core::Color::rgb(1.0, 0.0, 0.0));
+        assert!(o.mesh.is_some());
+        // The one-key form of an enum works too, and a wrong shape lists the variants.
+        cmd(r#"{"op":"spawn","node":{"id":"c2","components":{"mesh":{"cube":{"size":2.0}}}}}"#);
+        let e = bad(r#"{"op":"spawn","node":{"components":{"mesh":[1,2]}}}"#);
+        assert!(e.contains("cube") && e.contains("box") && e.contains("sphere"), "{e}");
+        // The spawn example in the `scene_apply` tool description (crates/spark-cli/src/mcp_scene.rs) is what agents
+        // copy: it must apply as written.
+        let example = cmd(
+            r##"{"op":"spawn","node":{"id":"crate1","name":"Crate","components":{"transform":{"position":[0,1,0]},"mesh":{"primitive":"box","size":[1,1,1]},"material":{"color":"#d8a45a"},"body":{"kind":"dynamic"}}},"parent":null}"##,
+        );
+        w.apply(&example).expect("the documented example applies");
+        w.apply(&cmd(r#"{"op":"set","node":"crate1","path":"transform.position","value":[0,2,0]}"#)).expect("and the set example");
     }
 
     #[test]

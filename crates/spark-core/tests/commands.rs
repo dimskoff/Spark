@@ -1143,3 +1143,34 @@ fn an_animator_from_a_file_plays_when_the_level_loads() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An assistant's answer (or any tool) applies many commands; a group makes them one undo step, so Ctrl+Z takes back the
+/// whole answer and redo puts it all back. The editor used to undo such an answer step by step.
+#[test]
+fn a_group_of_commands_is_one_undo_step() {
+    let mut w = fixture();
+    let before = dump(&w);
+    let (_, a, ..) = ids(&w);
+    let mut h = History::default();
+    h.begin_group("Assistant: rename and move");
+    h.apply(&mut w, set_n(&a, "name", Value::Str("renamed".into()))).unwrap();
+    h.apply(&mut w, set_n(&a, "transform.position", Value::Vec3([1.0, 2.0, 3.0]))).unwrap();
+    h.apply(&mut w, set_n(&a, "name", Value::Str("renamed again".into()))).unwrap();
+    assert!(h.in_group());
+    h.end_group();
+    assert_eq!(h.len(), 1, "three commands, one step");
+    assert_eq!(h.undo_label(), Some("Assistant: rename and move"));
+    let after = dump(&w);
+    h.undo(&mut w).unwrap();
+    assert_eq!(dump(&w), before, "one undo takes back the whole group");
+    h.redo(&mut w).unwrap();
+    assert_eq!(dump(&w), after, "one redo puts it all back");
+    // An empty group leaves no step; a group of one keeps the group's label.
+    h.begin_group("nothing");
+    h.end_group();
+    assert_eq!(h.len(), 1);
+    h.begin_group("one");
+    h.apply(&mut w, set_n(&a, "name", Value::Str("x".into()))).unwrap();
+    h.end_group();
+    assert_eq!((h.len(), h.undo_label()), (2, Some("one")));
+}

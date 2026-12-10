@@ -35,10 +35,15 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "scene_apply",
-            "Apply commands to a .scene file (path given; saved only if all apply) or to the attached game (no path). A command is \
-             {\"op\":\"set\",\"node\":ID,\"path\":\"transform.position\",\"value\":[0,1,0]} or spawn, delete, reparent, add_component, \
-             remove_component, batch. All-or-nothing. Pass the file's last read `revision` as `expected_revision` to reject stale edits. \
-             Success returns `inverse` (the undo command) and the file revision. On `changed_on_disk`, review the current file before retrying.",
+            "Apply commands to a .scene file (path given; saved only if all apply) or to the attached game (no path). All-or-nothing. Commands: \
+             {\"op\":\"spawn\",\"node\":{\"id\":\"crate1\",\"name\":\"Crate\",\"components\":{\"transform\":{\"position\":[0,1,0]},\"mesh\":{\"primitive\":\"box\",\"size\":[1,1,1]},\"material\":{\"color\":\"#d8a45a\"},\"body\":{\"kind\":\"dynamic\"}}},\"parent\":null} | \
+             {\"op\":\"set\",\"node\":\"crate1\",\"path\":\"transform.position\",\"value\":[0,2,0]} | {\"op\":\"delete\",\"node\":ID} | \
+             {\"op\":\"reparent\",\"node\":ID,\"parent\":ID_or_null} | {\"op\":\"add_component\",\"node\":ID,\"component\":\"light\",\"value\":{...}} | \
+             {\"op\":\"remove_component\",\"node\":ID,\"component\":\"light\"} | {\"op\":\"batch\",\"commands\":[...]}. \
+             Values take the forms scene_read shows: vectors [x,y,z], colours \"#rrggbb\" or [r,g,b,a] (0..1), a mesh {\"primitive\":\"cube\"|\"box\"|\"sphere\"|\"cylinder\"|\"plane\",...fields} \
+             or {\"box\":{\"size\":[1,1,1]}}; an error names the field and the accepted variants. Pass the file's last read `revision` as \
+             `expected_revision` to reject stale edits. Success returns `inverse` (the undo command) and the file revision. \
+             On `changed_on_disk`, review the current file before retrying.",
             json!({
                 "path": { "type": "string", "description": ".scene file; omit to edit the attached game" },
                 "root": { "type": "string", "description": "game folder for prefabs and assets (default: the game the scene lies in)" },

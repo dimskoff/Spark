@@ -199,7 +199,7 @@ fn base_tools() -> Vec<Value> {
         ),
         tool(
             "spark_guide",
-            "Read Spark documentation. Use pages to list the API pages, then page with a page id to read one; use contents to list the guide sections, then guide with a section title to read one. agents is the short AI guide, recipes complete working examples, reference the index of every name and shaders custom WGSL.",
+            "Read Spark documentation. BEFORE writing a game, read topic recipes: complete working examples to copy (a third-person character with jump, enemies walking to the player, menu/pause/saved settings, pick-ups with effects and a score HUD, a 2D platformer, a scenario test). Use pages to list the API pages, then page with a page id to read one; contents lists the guide sections, then guide with a section title reads one. agents is the short AI guide, reference the index of every name, shaders custom WGSL. For a single name use spark_api_show; to find names by what they do use spark_api_search with a short phrase.",
             json!({
                 "topic": { "type": "string", "enum": ["agents", "guide", "contents", "pages", "page", "reference", "shaders", "recipes"] },
                 "section": { "type": "string", "description": "guide section title (topic guide only)" },

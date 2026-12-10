@@ -41,34 +41,70 @@ pub struct Hit {
     pub score: u32,
 }
 
+/// Words a question is made of that say nothing about the API ("how do I get the distance between two objects").
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "of", "to", "in", "on", "at", "by", "for", "with", "from", "and", "or", "is", "are", "be", "how", "do", "does", "i",
+    "my", "me", "what", "which", "when", "can", "get", "set", "make", "use", "using", "between", "into", "it", "its", "this", "that",
+    "two", "some", "any",
+];
+
+/// The stem a word is matched by: "objects" finds `Object`, "touching" finds `touch`, "collides" finds `collide`.
+fn stem(word: &str) -> &str {
+    for suffix in ["ing", "es", "ed", "s"] {
+        if let Some(stem) = word.strip_suffix(suffix)
+            && stem.len() >= 3
+        {
+            return stem;
+        }
+    }
+    word
+}
+
+/// How well one API item matches the words of a query. A phrase does not need every word: an item scores when at
+/// least half of the words hit it (an agent asks "distance between objects overlap touch", not one exact name), and
+/// one that matches more words ranks above one that matches fewer.
 fn score(query: &[String], name: &str, owner: &str, doc: &str) -> u32 {
     let name_l = name.to_lowercase();
     let owner_l = owner.to_lowercase();
     let doc_l = doc.to_lowercase();
     let mut total = 0;
+    let mut matched: u32 = 0;
+    let mut exact = false;
     for q in query {
+        let st = stem(q);
         let s = if name_l == *q {
-            100
-        } else if name_l.starts_with(q.as_str()) {
+            exact = true;
+            200
+        } else if name_l.starts_with(q.as_str()) || name_l.starts_with(st) {
             60
-        } else if name_l.contains(q.as_str()) {
+        } else if name_l.contains(st) {
             40
-        } else if owner_l == *q {
+        } else if owner_l == *q || owner_l.starts_with(st) {
             30
-        } else if doc_l.contains(q.as_str()) {
+        } else if doc_l.contains(st) {
             10
         } else {
-            return 0; // every word must match somewhere
+            0
         };
-        total += s;
+        if s > 0 {
+            matched += 1;
+            total += s;
+        }
     }
-    total
+    // An item named exactly like one of the words always counts ("... overlap touch" finds `physics.overlap`).
+    if matched == 0 || (!exact && (matched as usize) * 2 < query.len()) {
+        return 0;
+    }
+    total + 50 * matched
 }
 
 /// Words of `query` (any case) against names, owners and doc comments. Best hits first.
 pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
-    let words: Vec<String> =
+    let all: Vec<String> =
         query.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    // Stop words only count when the query is nothing else ("get" alone still finds `get`).
+    let meaningful: Vec<String> = all.iter().filter(|w| !STOP_WORDS.contains(&w.as_str())).cloned().collect();
+    let words = if meaningful.is_empty() { all } else { meaningful };
     if words.is_empty() {
         return Vec::new();
     }
@@ -84,8 +120,7 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
     let mut push = |kind, name: &str, owner: &str, sig: String, doc: &str| {
         let full = if owner.is_empty() { name.to_string() } else { format!("{owner}.{name}") };
         let s = score(&words, name, owner, doc);
-        let s =
-            aliases.iter().position(|alias| *alias == full).map_or(s, |index| 100 * words.len() as u32 + (aliases.len() - index) as u32);
+        let s = aliases.iter().position(|alias| *alias == full).map_or(s, |index| 10_000 + (aliases.len() - index) as u32);
         if s > 0 {
             hits.push(Hit { kind, name: full, signature: sig, doc: doc.to_string(), score: s });
         }
@@ -140,6 +175,21 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phrase_finds_items_that_match_most_of_its_words() {
+        let api = crate::api();
+        let names = |q: &str| search(&api, q, 10).into_iter().map(|h| h.name).collect::<Vec<_>>();
+        // From an agent building a game in the editor: no API item contains "between" or "touch", and that used to
+        // return nothing at all.
+        let hits = names("distance between objects overlap touch");
+        assert!(hits.iter().any(|n| n == "physics.overlap"), "{hits:?}");
+        let hits = names("how do I detect objects touching");
+        assert!(!hits.is_empty(), "a question still finds something: {hits:?}");
+        // A one-word query still puts the items named exactly like it on top (`raycast`, `physics.raycast`, ...).
+        let top: Vec<String> = names("raycast").into_iter().take(3).collect();
+        assert!(top.iter().any(|n| n == "raycast"), "{top:?}");
+    }
 
     #[test]
     fn search_finds_gameplay_terms() {
