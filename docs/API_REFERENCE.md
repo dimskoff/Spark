@@ -38,9 +38,9 @@ spark-api`. `spark api show <name>` prints one item.
 - `Listener` (class)
 - `ListenerOptions` (type)
 
-## Objects and the camera
+## Objects
 
-[Objects and the camera](api/objects.md) - Spawning, grouping, transforms, tags, finding objects and the camera.
+[Objects](api/objects.md) - Spawning, grouping, transforms, tags and finding objects (the camera is on the camera page).
 
 - `spawn(what: Mesh | Model | string, material: (Material | Texture | ColorLike | SpawnProps)?, props: SpawnProps?) -> Object` - global function
 - `group(props: SpawnProps?) -> Object` - global function
@@ -51,8 +51,6 @@ spark-api`. `spark api show <name>` prints one item.
 - `destroy(obj: Object)` - global function
 - `dump_scene() -> string` - global function
 - `Object` (class)
-- `Camera` (class)
-- `camera: Camera` (value) - The scene's camera. A loaded scene can contain an object with a `camera` component (`[node.camera]`); then this camera
 - `SpawnProps` (type)
 
 ## IK and foot placement
@@ -69,10 +67,12 @@ spark-api`. `spark api show <name>` prints one item.
 
 - `MotionMatchingSpec` (type)
 
-## Camera rigs
+## Camera and camera rigs
 
-[Camera rigs](api/camera-rigs.md) - Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.
+[Camera and camera rigs](api/camera-rigs.md) - The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
 
+- `Camera` (class)
+- `camera: Camera` (value) - The scene's camera. A loaded scene can contain an object with a `camera` component (`[node.camera]`); then this camera
 - `CameraRig` (class) - A camera rig returned by `camera.rig`. It updates once per frame after `late_update`, then writes the scene camera.
 - `CameraRigSpec` (type) - Options of `camera.rig` and `rig:set`. Omitted keys keep the current value (and the defaults below on a new rig).
 
@@ -159,12 +159,11 @@ spark-api`. `spark api show <name>` prints one item.
 
 [Animation machines in a scene](api/animation-machine.md) - A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
 
-## 3D physics and navigation
+## 3D physics
 
-[3D physics and navigation](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.
+[3D physics](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries and layers.
 
 - `physics` (table)
-- `nav` (table) - Walkable places of the level (made from its physics bodies), paths and walking objects.
 - `raycast(origin: vector, dir: vector, max: number?, opts: QueryOptions?) -> Hit?` - global function
 - `pick(origin: vector, dir: vector, max: number?, opts: { ignore: Object? }?) -> Hit?` - global function
 - `BodyType` (type)
@@ -177,6 +176,12 @@ spark-api`. `spark api show <name>` prints one item.
 - `QueryShape` (type) - A sphere radius, a box size or a shape with its keys.
 - `RagdollOptions` (type)
 - `Ragdoll` (class) - A dynamic body per skin joint and a cone joint between each bone and its parent bone.
+
+## Navigation and agents
+
+[Navigation and agents](api/navigation.md) - Bake grids and meshes, find paths, steer walkers, mark areas and cross runtime links.
+
+- `nav` (table) - Walkable places of the level (made from its physics bodies), paths and walking objects.
 - `NavMode` (type)
 - `NavArea` (type)
 - `NavLink` (type)

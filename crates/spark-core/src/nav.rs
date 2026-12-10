@@ -3,6 +3,7 @@
 //! The grid has several floors: every column keeps all heights an agent can stand at. It is made by casting rays and
 //! testing the agent's capsule, so it needs a physics backend and bodies; bake it again when the level changes.
 
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 
@@ -18,6 +19,52 @@ pub use mesh::{NavArea, NavLink, NavMesh, NavPolygon, bake_mesh};
 
 /// Largest grid (cells in one floor).
 pub const MAX_CELLS: usize = 1_000_000;
+
+/// Height above a floor that a carving obstacle has to reach into to cut it: a body stands through
+/// this much of a column, so a beam higher than an agent does not cut the floor under it (m).
+const CARVE_HEADROOM: f32 = 2.0;
+
+/// Most runtime links one world can hold: a script that adds links every frame cannot grow the list
+/// without end (the same cap as the authored links of a mesh bake).
+const MAX_RUNTIME_LINKS: usize = 4_096;
+
+/// Seconds ahead that local avoidance looks for contacts: enough to turn, short enough to keep the
+/// agents on their routes.
+const AVOID_HORIZON: f32 = 0.7;
+
+/// Headings tried around the wanted one (radians); a fan is deterministic and needs no solver.
+const AVOID_ANGLES: [f32; 13] = [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0, 2.5, -2.5, 3.0, -3.0];
+
+/// Speed fractions of the wanted speed tried for every heading: full tilt down to a stop.
+const AVOID_SPEEDS: [f32; 5] = [1.0, 0.75, 0.5, 0.25, 0.0];
+
+/// Contacts closer than this in Y belong to the same floor for avoidance (m).
+const AVOID_FLOOR: f32 = 2.0;
+
+/// A link traversal waiting for the script host: which agent crossed which runtime link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Traversal {
+    pub agent: ObjectId,
+    /// Handle returned by [`Nav::link`].
+    pub link: u32,
+}
+
+/// One step of an agent's route.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Step {
+    /// Walk the ground to the next corner.
+    #[default]
+    Walk,
+    /// Travel straight to the next corner without a ground snap (an authored link). The handle names
+    /// the runtime link when it has one; links baked with `bake_mesh` carry none.
+    Link(Option<u32>),
+}
+
+impl Step {
+    pub fn is_link(self) -> bool {
+        matches!(self, Step::Link(_))
+    }
+}
 
 /// What to bake.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,9 +107,14 @@ pub struct NavGrid {
     size: (usize, usize),
     /// Heights of every column, lowest first.
     columns: Vec<Vec<f32>>,
+    /// Parallel to `columns`: a place a dynamic obstacle carved out (see [`Nav::obstacle`]).
+    blocked: Vec<Vec<bool>>,
+    /// Painted volumes and their distance multipliers (see [`Nav::mark`]); later volumes win.
+    areas: Vec<NavArea>,
     /// The connected part ("island") of every place, same shape as `columns`; made on the first path search. A target on
-    /// another island is refused at once instead of searching the whole island of the start.
-    islands: std::sync::OnceLock<Vec<Vec<u32>>>,
+    /// another island is refused at once instead of searching the whole island of the start. Dropped when a carve
+    /// changes which places touch.
+    islands: OnceCell<Vec<Vec<u32>>>,
 }
 
 /// A place: column x, z and floor.
@@ -85,10 +137,35 @@ impl Ord for Open {
 
 const AROUND: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
 
+/// A runtime link as seen by the grid search: endpoint places and authored points.
+#[derive(Clone, Copy)]
+struct Jump {
+    id: u32,
+    a: Spot,
+    b: Spot,
+    from: Vec3,
+    to: Vec3,
+    cost: f32,
+    both: bool,
+}
+
+/// A link the route takes into one place.
+#[derive(Clone, Copy)]
+struct Taken {
+    id: u32,
+    entry: Vec3,
+    exit: Vec3,
+}
+
 impl NavGrid {
-    /// Number of places to stand.
+    /// Number of places to stand (carved ones are not places).
     pub fn len(&self) -> usize {
-        self.columns.iter().map(Vec::len).sum()
+        let width = self.size.0;
+        self.columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| c.iter().enumerate().filter(|(f, _)| !self.is_blocked(i % width, i / width, *f)).count())
+            .sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -104,12 +181,21 @@ impl NavGrid {
         Vec3::new(self.min.x + (s.0 as f32 + 0.5) * self.cell, y, self.min.z + (s.1 as f32 + 0.5) * self.cell)
     }
 
+    fn is_blocked(&self, x: usize, z: usize, f: usize) -> bool {
+        self.blocked.get(z * self.size.0 + x).and_then(|b| b.get(f)).copied().unwrap_or(false)
+    }
+
+    /// The distance multiplier of a place: the last painted volume that contains it wins.
+    pub fn cost(&self, at: Vec3) -> f32 {
+        self.areas.iter().rfind(|a| at.cmpge(a.min).all() && at.cmple(a.max).all()).map_or(1.0, |a| a.cost)
+    }
+
     /// The neighbour in a direction, if one can walk there.
     fn next(&self, s: Spot, d: (i32, i32)) -> Option<Spot> {
         let x = s.0.checked_add_signed(d.0 as isize).filter(|x| *x < self.size.0)?;
         let z = s.1.checked_add_signed(d.1 as isize).filter(|z| *z < self.size.1)?;
         let y = self.column(s.0, s.1)[s.2];
-        let floor = self.column(x, z).iter().position(|h| (h - y).abs() <= self.step)?;
+        let floor = self.column(x, z).iter().enumerate().position(|(f, h)| (h - y).abs() <= self.step && !self.is_blocked(x, z, f))?;
         // No cutting of corners.
         if d.0 != 0 && d.1 != 0 {
             self.next(s, (d.0, 0))?;
@@ -134,6 +220,9 @@ impl NavGrid {
                     continue;
                 }
                 for f in 0..self.column(x, z).len() {
+                    if self.is_blocked(x, z, f) {
+                        continue;
+                    }
                     let d = self.at((x, z, f)).distance(p);
                     if d <= reach + self.cell && best.is_none_or(|b| d < b.0) {
                         best = Some((d, (x, z, f)));
@@ -157,53 +246,148 @@ impl NavGrid {
             return None;
         }
         let goal = self.at(b);
+        let (spots, taken) = self.search(a, b, goal, &[])?;
+        Some(self.corners(&spots, &taken, goal, to))
+    }
+
+    /// A walk that may use runtime links, for example to cross a gap or a ladder between two islands.
+    /// Returns the corners and, per corner, whether it is entered over a link and with which handle.
+    pub fn path_with_links(&self, from: Vec3, to: Vec3, links: &[(u32, NavLink)]) -> Option<(Vec<Vec3>, Vec<Step>)> {
+        let (a, b) = (self.spot(from, 2.0)?, self.spot(to, 2.0)?);
+        let jumps: Vec<Jump> = links
+            .iter()
+            .filter_map(|&(id, link)| {
+                let (x, y) = (self.spot(link.from, 2.0)?, self.spot(link.to, 2.0)?);
+                (x != y).then_some(Jump { id, a: x, b: y, from: link.from, to: link.to, cost: link.cost, both: link.bidirectional })
+            })
+            .collect();
+        if jumps.is_empty() {
+            return self.path(from, to).map(|path| {
+                let steps = vec![Step::Walk; path.len()];
+                (path, steps)
+            });
+        }
+        let goal = self.at(b);
+        let (spots, taken) = self.search(a, b, goal, &jumps)?;
+        let mut points: Vec<Vec3> = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
+        for i in self.kept(&spots, &taken).into_iter().skip(1) {
+            match taken[i] {
+                Some(jump) => {
+                    // Walk to the authored start, then travel the link as one exact 3D segment.
+                    if points.last() != Some(&jump.entry) {
+                        points.push(jump.entry);
+                        steps.push(Step::Walk);
+                    }
+                    points.push(jump.exit);
+                    steps.push(Step::Link(Some(jump.id)));
+                }
+                None => {
+                    points.push(self.at(spots[i]));
+                    steps.push(Step::Walk);
+                }
+            }
+        }
+        // The very point, if it lies in the last cell and no link ends there.
+        let close = (to.x - goal.x).abs().max((to.z - goal.z).abs()) <= self.cell * 0.5;
+        if close && (points.is_empty() || steps.last() == Some(&Step::Walk)) {
+            if !points.is_empty() {
+                points.pop();
+            }
+            points.push(Vec3::new(to.x, goal.y, to.z));
+            if steps.last() != Some(&Step::Walk) {
+                steps.push(Step::Walk);
+            }
+        }
+        Some((points, steps))
+    }
+
+    /// A* over the places; link endpoints become extra edges. Returns the places along the route and,
+    /// for each of them, the link (handle, authored start and exit point) it was entered over.
+    fn search(&self, a: Spot, b: Spot, goal: Vec3, jumps: &[Jump]) -> Option<(Vec<Spot>, Vec<Option<Taken>>)> {
+        // Cheap refusal first: a jump may join two islands, so only islands decide when there are none.
+        if jumps.is_empty() && a != b && self.island(a) != self.island(b) {
+            return None;
+        }
+        let min_cost = 0.01; // the smallest area multiplier, so the heuristic never overestimates
         let mut cost: HashMap<Spot, f32> = HashMap::from([(a, 0.0)]);
-        let mut came: HashMap<Spot, Spot> = HashMap::new();
+        let mut came: HashMap<Spot, (Spot, Option<Taken>)> = HashMap::new();
         let mut open = BinaryHeap::from([Open(0.0, a)]);
         let mut closed = std::collections::HashSet::new();
-        while let Some(Open(_, s)) = open.pop() {
+        while let Some(Open(f, s)) = open.pop() {
             if s == b {
                 break;
             }
             if !closed.insert(s) {
                 continue;
             }
-            for d in AROUND {
-                let Some(n) = self.next(s, d) else { continue };
-                let c = cost[&s] + self.at(s).distance(self.at(n));
+            let base = cost[&s];
+            if f > base + self.at(s).distance(goal) * min_cost {
+                continue;
+            }
+            let mut relax = |n: Spot, c: f32, jump: Option<Taken>| {
                 if cost.get(&n).is_none_or(|old| c < *old) {
                     cost.insert(n, c);
-                    came.insert(n, s);
-                    open.push(Open(c + self.at(n).distance(goal), n));
+                    came.insert(n, (s, jump));
+                    open.push(Open(c + self.at(n).distance(goal) * min_cost, n));
                 }
+            };
+            for d in AROUND {
+                let Some(n) = self.next(s, d) else { continue };
+                relax(n, base + self.at(s).distance(self.at(n)) * self.cost(self.at(n)), None);
+            }
+            // A link can be entered from its own endpoint place only: the walk to it is a normal path.
+            for jump in jumps {
+                let (target, entry, exit) = if jump.a == s {
+                    (jump.b, jump.from, jump.to)
+                } else if jump.both && jump.b == s {
+                    (jump.a, jump.to, jump.from)
+                } else {
+                    continue;
+                };
+                let length = entry.distance(exit);
+                relax(target, base + length * jump.cost, Some(Taken { id: jump.id, entry, exit }));
             }
         }
         if a != b && !came.contains_key(&b) {
             return None;
         }
-        let mut spots = vec![b];
-        while let Some(p) = came.get(spots.last().expect("not empty")) {
-            if spots.last() == Some(&a) {
-                break;
-            }
-            spots.push(*p);
+        let mut chain = vec![b];
+        while *chain.last()? != a {
+            chain.push(came.get(chain.last()?)?.0);
         }
-        spots.reverse();
-        // Corners only: keep a spot when the next one cannot be seen from the last kept one.
-        let mut out = Vec::new();
+        chain.reverse();
+        let mut taken = vec![None];
+        for pair in chain.windows(2) {
+            taken.push(came.get(&pair[1]).and_then(|(_, jump)| *jump));
+        }
+        Some((chain, taken))
+    }
+
+    /// The places that survive corner smoothing. The ends of a link are always kept so the straight
+    /// 3D segment is not smoothed away.
+    fn kept(&self, spots: &[Spot], taken: &[Option<Taken>]) -> Vec<usize> {
+        let mut keep = vec![0];
         let mut last = 0;
         for i in 1..spots.len() {
-            if i + 1 == spots.len() || !self.straight(spots[last], spots[i + 1]) {
-                out.push(self.at(spots[i]));
+            let boundary = taken[i].is_some() || taken.get(i + 1).is_some_and(Option::is_some) || i + 1 == spots.len();
+            if boundary || !self.straight(spots[last], spots[i + 1]) {
+                keep.push(i);
                 last = i;
             }
         }
+        keep
+    }
+
+    /// The places along a route as corner points; without links this is [`NavGrid::path`].
+    fn corners(&self, spots: &[Spot], taken: &[Option<Taken>], goal: Vec3, to: Vec3) -> Vec<Vec3> {
+        let mut out: Vec<Vec3> = self.kept(spots, taken).into_iter().skip(1).map(|i| self.at(spots[i])).collect();
         // The very point, if it lies in the last cell.
         if (to.x - goal.x).abs().max((to.z - goal.z).abs()) <= self.cell * 0.5 {
             out.pop();
             out.push(Vec3::new(to.x, goal.y, to.z));
         }
-        Some(out)
+        out
     }
 
     fn island(&self, s: Spot) -> u32 {
@@ -234,6 +418,9 @@ impl NavGrid {
         for z in 0..self.size.1 {
             for x in 0..self.size.0 {
                 for f in 0..self.column(x, z).len() {
+                    if self.is_blocked(x, z, f) {
+                        continue;
+                    }
                     let s = (x, z, f);
                     for d in AROUND {
                         if let Some(m) = self.next(s, d) {
@@ -249,13 +436,69 @@ impl NavGrid {
         self.columns.iter().enumerate().map(|(ci, c)| (0..c.len()).map(|f| root(&mut parent, first[ci] + f as u32)).collect()).collect()
     }
 
+    /// Paints a volume: places inside it cost `area.cost` times the walked distance.
+    pub fn paint(&mut self, area: NavArea) {
+        self.areas.push(area);
+    }
+
+    /// Reprices every painted volume with this name (the price is used by later [`NavGrid::paint`] calls too).
+    /// Returns true when at least one volume carries the name.
+    pub fn price(&mut self, name: &str, cost: f32) -> bool {
+        let mut hit = false;
+        for area in &mut self.areas {
+            if area.name == name {
+                area.cost = cost;
+                hit = true;
+            }
+        }
+        hit
+    }
+
+    /// Cuts (or restores) the places covered by the carving obstacles. Only the columns in `dirty` are
+    /// recomputed: callers pass the union of the volumes that were added and removed.
+    pub fn apply_carves(&mut self, carves: &[(Vec3, Vec3)], dirty: (Vec3, Vec3)) -> bool {
+        if self.cell <= 0.0 || self.size.0 == 0 || self.size.1 == 0 || !dirty.0.is_finite() || !dirty.1.is_finite() {
+            return false;
+        }
+        self.blocked.resize_with(self.columns.len(), Vec::new);
+        for (b, c) in self.blocked.iter_mut().zip(&self.columns) {
+            b.resize(c.len(), false);
+        }
+        let x0 = (((dirty.0.x - self.min.x) / self.cell).floor().max(0.0) as usize).min(self.size.0 - 1);
+        let x1 = (((dirty.1.x - self.min.x) / self.cell).ceil().max(0.0) as usize).min(self.size.0 - 1);
+        let z0 = (((dirty.0.z - self.min.z) / self.cell).floor().max(0.0) as usize).min(self.size.1 - 1);
+        let z1 = (((dirty.1.z - self.min.z) / self.cell).ceil().max(0.0) as usize).min(self.size.1 - 1);
+        let mut changed = false;
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                for f in 0..self.column(x, z).len() {
+                    let at = self.at((x, z, f));
+                    let cut = carves.iter().any(|&(min, max)| {
+                        at.x >= min.x && at.x < max.x && at.z >= min.z && at.z < max.z && at.y < max.y && at.y + CARVE_HEADROOM > min.y
+                    });
+                    changed |= self.blocked[z * self.size.0 + x][f] != cut;
+                    self.blocked[z * self.size.0 + x][f] = cut;
+                }
+            }
+        }
+        if changed {
+            self.islands.take();
+        }
+        changed
+    }
+
     /// One can walk straight from one spot to another.
     fn straight(&self, a: Spot, b: Spot) -> bool {
         let (p, q) = (self.at(a), self.at(b));
+        // Do not smooth a detour around an expensive area back through it.
+        let cheap = self.cost(p).min(self.cost(q)) + 1e-4;
         let steps = ((p.distance(q) / self.cell) * 4.0).ceil().max(1.0) as usize;
         let mut s = a;
         for i in 1..=steps {
             let t = p.lerp(q, i as f32 / steps as f32);
+            if self.cost(t) > cheap {
+                return false;
+            }
             let x = ((t.x - self.min.x) / self.cell) as i32;
             let z = ((t.z - self.min.z) / self.cell) as i32;
             let d = (x - s.0 as i32, z - s.1 as i32);
@@ -326,7 +569,16 @@ pub fn bake(world: &mut World, spec: &NavSpec) -> Result<NavGrid, String> {
             columns.push(floors);
         }
     }
-    Ok(NavGrid { min: spec.min, cell: spec.cell, step: spec.step, size, columns, islands: Default::default() })
+    Ok(NavGrid {
+        min: spec.min,
+        cell: spec.cell,
+        step: spec.step,
+        size,
+        columns,
+        blocked: Vec::new(),
+        areas: Vec::new(),
+        islands: Default::default(),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -345,15 +597,22 @@ pub struct Agent {
     pub stop: f32,
     /// Turns the object along its way.
     pub turn: bool,
+    /// 0..1: how much of the way this agent keeps when two of them meet. Higher values hold their
+    /// line and react later; lower values give way (default 0.5).
+    pub priority: f32,
     mode: NavMode,
     path: Vec<Vec3>,
-    /// Empty on a grid. A true entry denotes a separately traversed 3D connection.
-    links: Vec<bool>,
+    /// One entry per corner: how it is entered (walking or over a link).
+    steps: Vec<Step>,
     next: usize,
+    /// Planar velocity of the last step, what local avoidance reasons about.
+    velocity: Vec3,
     target: Vec3,
     stuck: f32,
     /// Seconds without progress before the next search for another way (grows while none helps).
     patience: f32,
+    /// The surface changed under it (a carve): plan again before the next move.
+    replan: bool,
     arrived: bool,
 }
 
@@ -366,15 +625,40 @@ impl Agent {
     pub fn ahead(&self) -> &[Vec3] {
         &self.path[self.next.min(self.path.len())..]
     }
+
+    /// The steps still ahead: walking or over an authored link.
+    pub fn steps(&self) -> &[Step] {
+        &self.steps[self.next.min(self.steps.len())..]
+    }
 }
 
-/// Baked surfaces and agents. Rebaking one representation does not discard the other.
+/// A dynamic obstacle: an object other agents steer around, or one that cuts the walkable surface.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Obstacle {
+    /// Cut the navmesh (only the covered tiles) instead of only steering around it.
+    pub carve: bool,
+    /// Extra clearance around the object's bounds, for both carving and local avoidance (m).
+    pub radius: f32,
+}
+
+/// Baked surfaces, agents, runtime links, painted areas and dynamic obstacles. Rebaking one
+/// representation does not discard the other.
 #[derive(Debug, Default)]
 pub struct Nav {
     pub grid: NavGrid,
     mesh: Option<NavMesh>,
     mode: NavMode,
     agents: BTreeMap<ObjectId, Agent>,
+    obstacles: BTreeMap<ObjectId, Obstacle>,
+    /// The world bounds of the carving obstacles applied to the surfaces now.
+    carves: Vec<(ObjectId, Vec3, Vec3)>,
+    /// Runtime links (`nav.link`), by handle, used by both surfaces.
+    links: Vec<(u32, NavLink)>,
+    next_link: u32,
+    /// Painted area prices by name; `nav.area` before `nav.mark` still applies.
+    prices: BTreeMap<String, f32>,
+    /// Link traversals since the script host last asked (`Nav::take_traversals`).
+    traversals: Vec<Traversal>,
 }
 
 impl Nav {
@@ -390,16 +674,29 @@ impl Nav {
         self.grid = grid;
         self.mode = NavMode::Grid;
         self.agents.retain(|_, a| a.mode != NavMode::Grid);
+        let regions = self.carve_regions();
+        self.grid.apply_carves(&regions, carve_span(&regions));
     }
 
     pub fn set_mesh(&mut self, mesh: NavMesh) {
         self.mesh = Some(mesh);
         self.mode = NavMode::Mesh;
         self.agents.retain(|_, a| a.mode != NavMode::Mesh);
+        let regions = self.carve_regions();
+        let span = carve_span(&regions);
+        if let Some(mesh) = &mut self.mesh {
+            for &(id, link) in &self.links {
+                if let Err(e) = mesh.add_link(id, link) {
+                    log::warn!("nav: a runtime link does not land on the new mesh: {e}");
+                }
+            }
+            mesh.apply_carves(&regions, span);
+        }
     }
 
     pub fn path(&self, from: Vec3, to: Vec3, mode: NavMode) -> Option<Vec<Vec3>> {
         match mode {
+            NavMode::Grid if !self.links.is_empty() => self.grid.path_with_links(from, to, &self.links).map(|(p, _)| p),
             NavMode::Grid => self.grid.path(from, to),
             NavMode::Mesh => self.mesh.as_ref()?.path(from, to),
         }
@@ -412,10 +709,14 @@ impl Nav {
         }
     }
 
-    fn route(&self, from: Vec3, to: Vec3, mode: NavMode) -> Option<(Vec<Vec3>, Vec<bool>)> {
+    fn route(&self, from: Vec3, to: Vec3, mode: NavMode) -> Option<(Vec<Vec3>, Vec<Step>)> {
         match mode {
-            NavMode::Grid => self.grid.path(from, to).map(|p| (p, Vec::new())),
-            NavMode::Mesh => Some(self.mesh.as_ref()?.route(from, to)?.into_iter().map(|w| (w.point, w.link)).unzip()),
+            NavMode::Grid if !self.links.is_empty() => self.grid.path_with_links(from, to, &self.links),
+            NavMode::Grid => self.grid.path(from, to).map(|path| {
+                let steps = vec![Step::Walk; path.len()];
+                (path, steps)
+            }),
+            NavMode::Mesh => Some(self.mesh.as_ref()?.route(from, to)?.into_iter().map(|w| (w.point, w.step)).unzip()),
         }
     }
 
@@ -427,28 +728,201 @@ impl Nav {
         self.agents.remove(&id).is_some()
     }
 
+    /// Registers (or updates) a dynamic obstacle around an object. `carve` cuts the surface where the
+    /// object stands; without it agents only steer around it. The object's bounds are re-read every
+    /// step, so moving it moves the obstacle.
+    pub fn obstacle(&mut self, id: ObjectId, obstacle: Obstacle) {
+        self.obstacles.insert(id, obstacle);
+    }
+
+    /// Stops treating the object as an obstacle; a carved surface is restored.
+    pub fn remove_obstacle(&mut self, id: ObjectId) -> bool {
+        self.obstacles.remove(&id).is_some()
+    }
+
+    /// The obstacle registered on an object, if any.
+    pub fn obstacle_of(&self, id: ObjectId) -> Option<&Obstacle> {
+        self.obstacles.get(&id)
+    }
+
+    /// Adds a runtime link between two points and returns its handle. Both surfaces use it: the grid
+    /// through its search, the mesh as an extra edge.
+    pub fn add_link(&mut self, link: NavLink) -> Result<u32, String> {
+        if self.links.len() >= MAX_RUNTIME_LINKS {
+            return Err(format!("nav.link: at most {MAX_RUNTIME_LINKS} runtime links"));
+        }
+        let cost_ok = (0.01..=1000.0).contains(&link.cost);
+        if !link.from.is_finite() || !link.to.is_finite() || link.from == link.to || !cost_ok {
+            return Err("nav.link: endpoints must be distinct and finite, cost in [0.01, 1000]".into());
+        }
+        let id = self.next_link.max(1);
+        if let Some(mesh) = &mut self.mesh {
+            mesh.add_link(id, link)?;
+        }
+        self.next_link = id + 1;
+        self.links.push((id, link));
+        Ok(id)
+    }
+
+    /// Removes a runtime link by handle; false when it was already gone.
+    pub fn remove_link(&mut self, id: u32) -> bool {
+        let before = self.links.len();
+        self.links.retain(|&(handle, _)| handle != id);
+        if self.links.len() == before {
+            return false;
+        }
+        if let Some(mesh) = &mut self.mesh {
+            mesh.remove_link(id);
+        }
+        true
+    }
+
+    /// The runtime links, by handle.
+    pub fn links(&self) -> &[(u32, NavLink)] {
+        &self.links
+    }
+
+    /// Paints a volume with an area name; the path search multiplies distance inside it by the price
+    /// of the name (see [`Nav::price`]). Later volumes win where they overlap.
+    pub fn mark(&mut self, name: &str, min: Vec3, max: Vec3) -> bool {
+        if name.is_empty() || !min.is_finite() || !max.is_finite() || !min.cmple(max).all() {
+            return false;
+        }
+        let cost = self.price_of(name);
+        let area = NavArea { name: name.to_owned(), min, max, cost };
+        self.grid.paint(area.clone());
+        if let Some(mesh) = &mut self.mesh {
+            mesh.paint(area);
+        }
+        true
+    }
+
+    /// Sets the distance multiplier of an area name (`1` is the default road). Returns true when a
+    /// painted volume or a mesh area carries the name.
+    pub fn price(&mut self, name: &str, cost: f32) -> bool {
+        if name.is_empty() || !(0.01..=1000.0).contains(&cost) {
+            return false;
+        }
+        self.prices.insert(name.to_owned(), cost);
+        let in_grid = self.grid.price(name, cost);
+        let in_mesh = self.mesh.as_mut().is_some_and(|m| m.price(name, cost));
+        in_grid || in_mesh
+    }
+
+    fn price_of(&self, name: &str) -> f32 {
+        self.prices.get(name).copied().unwrap_or(1.0)
+    }
+
+    /// The link traversals since the last call, oldest first.
+    pub fn take_traversals(&mut self) -> Vec<Traversal> {
+        std::mem::take(&mut self.traversals)
+    }
+
+    fn push_traversal(&mut self, agent: ObjectId, link: u32) {
+        const MAX_PENDING: usize = 4_096; // a bounded queue: a game that never reads them cannot grow it without end
+        if self.traversals.len() < MAX_PENDING {
+            self.traversals.push(Traversal { agent, link });
+        }
+    }
+
+    /// The carve volumes as AABBs, for the surfaces.
+    fn carve_regions(&self) -> Vec<(Vec3, Vec3)> {
+        self.carves.iter().map(|&(_, min, max)| (min, max)).collect()
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }
 }
 
-/// Sends an object to a point. False: there is no way (the object stays where it is).
-pub fn go(world: &mut World, id: ObjectId, target: Vec3, speed: f32, radius: f32, stop: f32, turn: bool) -> bool {
-    go_on(world, id, target, speed, radius, stop, turn, world.nav.mode())
+/// Reads the carving obstacles off the scene and re-cuts the surfaces only when one moved.
+fn refresh_carves(world: &mut World) {
+    let wanted: Vec<(ObjectId, Vec3, Vec3)> = world
+        .nav
+        .obstacles
+        .iter()
+        .filter(|&(&id, o)| o.carve && world.scene.contains(id))
+        .filter_map(|(&id, o)| {
+            let bounds = world.scene.world_bounds(id);
+            let pad = Vec3::splat(o.radius);
+            let (min, max) = if bounds.is_empty() {
+                let p = world.scene.world_position(id);
+                (p - pad - Vec3::splat(0.5), p + pad + Vec3::splat(0.5))
+            } else {
+                (bounds.min - pad, bounds.max + pad)
+            };
+            (min.x < max.x && min.z < max.z && min.y < max.y).then_some((id, min, max))
+        })
+        .collect();
+    if wanted == world.nav.carves {
+        return;
+    }
+    let regions: Vec<(Vec3, Vec3)> = wanted.iter().map(|&(_, min, max)| (min, max)).collect();
+    let span = union_span(carve_span(&regions), carve_span(&world.nav.carve_regions()));
+    world.nav.carves = wanted;
+    let grid_changed = world.nav.grid.apply_carves(&regions, span);
+    let mesh_changed = world.nav.mesh.as_mut().is_some_and(|m| m.apply_carves(&regions, span));
+    if grid_changed || mesh_changed {
+        for agent in world.nav.agents.values_mut() {
+            agent.replan = true;
+        }
+    }
 }
 
+/// The AABB that contains every carve volume; empty when there is none.
+fn carve_span(regions: &[(Vec3, Vec3)]) -> (Vec3, Vec3) {
+    regions.iter().fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), |(lo, hi), &(min, max)| (lo.min(min), hi.max(max)))
+}
+
+/// The AABB that contains both spans.
+fn union_span(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> (Vec3, Vec3) {
+    (a.0.min(b.0), a.1.max(b.1))
+}
+
+/// Sends an object to a point. False: there is no way (the object stays where it is).
+pub fn go(world: &mut World, id: ObjectId, target: Vec3, speed: f32, radius: f32, stop: f32, turn: bool) -> bool {
+    go_on(world, id, target, speed, radius, stop, turn, world.nav.mode(), 0.5)
+}
+
+/// Like [`go`], with the avoidance priority (0 gives way, 1 keeps its line) and an explicit surface.
 #[allow(clippy::too_many_arguments)]
-pub fn go_on(world: &mut World, id: ObjectId, target: Vec3, speed: f32, radius: f32, stop: f32, turn: bool, mode: NavMode) -> bool {
+pub fn go_on(
+    world: &mut World,
+    id: ObjectId,
+    target: Vec3,
+    speed: f32,
+    radius: f32,
+    stop: f32,
+    turn: bool,
+    mode: NavMode,
+    priority: f32,
+) -> bool {
     let Some(obj) = world.scene.get(id) else { return false };
     if mode == NavMode::Mesh && (obj.body2d.is_some() || obj.body.as_ref().is_some_and(|b| b.kind != crate::BodyKind::Kinematic)) {
         return false;
     }
     let from = feet(world, id);
     match world.nav.route(from, target, mode) {
-        Some((path, links)) => {
+        Some((path, steps)) => {
             world.nav.agents.insert(
                 id,
-                Agent { speed, radius, stop, turn, mode, path, links, next: 0, target, stuck: 0.0, patience: 1.0, arrived: false },
+                Agent {
+                    speed,
+                    radius,
+                    stop,
+                    turn,
+                    priority: priority.clamp(0.0, 1.0),
+                    mode,
+                    path,
+                    steps,
+                    next: 0,
+                    velocity: Vec3::ZERO,
+                    target,
+                    stuck: 0.0,
+                    patience: 1.0,
+                    replan: false,
+                    arrived: false,
+                },
             );
             true
         }
@@ -475,25 +949,143 @@ fn feet(world: &World, id: ObjectId) -> Vec3 {
     Vec3::new(p.x, y, p.z)
 }
 
+/// Another body that local avoidance sees: an agent, or a dynamic obstacle that does not carve.
+#[derive(Clone, Copy)]
+struct Body {
+    at: Vec3,
+    vel: Vec3,
+    radius: f32,
+}
+
+/// Time until two discs touch when both keep their velocity, if that happens within `horizon`.
+fn hit_time(here: Vec3, vel: Vec3, body: Body, room: f32, horizon: f32) -> Option<f32> {
+    let rel = Vec3::new(body.at.x - here.x, 0.0, body.at.z - here.z);
+    let rv = Vec3::new(body.vel.x - vel.x, 0.0, body.vel.z - vel.z);
+    let c = rel.length_squared() - room * room;
+    let a = rv.length_squared();
+    if a < 1e-8 {
+        return (c < 0.0).then_some(0.0);
+    }
+    if c < 0.0 {
+        // Already touching: only a velocity that separates them is safe.
+        return (rel.dot(rv) <= 0.0).then_some(0.0);
+    }
+    let b = rel.dot(rv);
+    if b >= 0.0 {
+        return None;
+    }
+    let disc = b * b - a * c;
+    if disc < 0.0 {
+        return None;
+    }
+    let t = (-b - disc.sqrt()) / a;
+    (0.0..=horizon).contains(&t).then_some(t)
+}
+
+/// ORCA-lite: tries a fixed fan of headings and speeds and keeps the one closest to the wanted
+/// velocity that is collision free for `horizon` seconds. Deterministic: a fixed order, no clock,
+/// no random numbers.
+fn choose_velocity(preferred: Vec3, here: Vec3, agents: &[Body], horizon: f32) -> Vec3 {
+    let speed = preferred.length();
+    if speed < 1e-6 {
+        return Vec3::ZERO;
+    }
+    let base = preferred / speed;
+    let mut best: Option<(f32, Vec3)> = None;
+    let mut fallback: Option<(f32, Vec3)> = None;
+    for &fraction in &AVOID_SPEEDS {
+        for &angle in &AVOID_ANGLES {
+            let (sin, cos) = angle.sin_cos();
+            let dir = Vec3::new(base.x * cos - base.z * sin, 0.0, base.x * sin + base.z * cos);
+            let velocity = dir * (speed * fraction);
+            let mut free = true;
+            let mut nearest = f32::INFINITY;
+            for &body in agents {
+                let room = body.radius;
+                if (body.at.y - here.y).abs() > AVOID_FLOOR {
+                    continue;
+                }
+                if let Some(t) = hit_time(here, velocity, body, room, horizon) {
+                    free = false;
+                    nearest = nearest.min(t);
+                }
+            }
+            if free {
+                let score = (velocity - preferred).length();
+                if best.is_none_or(|b| score < b.0) {
+                    best = Some((score, velocity));
+                }
+            } else if fallback.is_none_or(|f| nearest > f.0) {
+                fallback = Some((nearest, velocity));
+            }
+        }
+    }
+    best.or(fallback).map_or(Vec3::ZERO, |b| b.1)
+}
+
 /// Moves the agents by one fixed step.
 pub fn update(world: &mut World, dt: f32) {
-    if world.nav.agents.is_empty() || dt <= 0.0 {
+    if dt <= 0.0 {
+        return;
+    }
+    world.nav.obstacles.retain(|id, _| world.scene.contains(*id));
+    // Re-cut the tiles a moved carving obstacle covers before the agents look at their routes.
+    refresh_carves(world);
+    if world.nav.agents.is_empty() {
         return;
     }
     let mut agents = std::mem::take(&mut world.nav.agents);
     agents.retain(|id, _| world.scene.contains(*id));
     let places: Vec<(ObjectId, Vec3, f32)> = agents.iter().map(|(id, a)| (*id, feet(world, *id), a.radius)).collect();
+    let velocities: Vec<Vec3> = agents.values().map(|a| a.velocity).collect();
     let near = Near::new(&places);
+    let obstacles: Vec<(Vec3, f32)> = world
+        .nav
+        .obstacles
+        .iter()
+        .filter(|(_, o)| !o.carve)
+        .filter_map(|(&id, o)| {
+            if !world.scene.contains(id) {
+                return None;
+            }
+            let b = world.scene.world_bounds(id);
+            if b.is_empty() {
+                let p = world.scene.world_position(id);
+                return Some((p - Vec3::Y, o.radius.max(0.05)));
+            }
+            let c = (b.min + b.max) * 0.5;
+            Some((Vec3::new(c.x, b.min.y, c.z), (b.max.x - b.min.x).max(b.max.z - b.min.z) * 0.5 + o.radius))
+        })
+        .collect();
     for (i, (id, a)) in agents.iter_mut().enumerate() {
         let here = places[i].1;
+        if a.replan {
+            a.replan = false;
+            match world.nav.route(here, a.target, a.mode) {
+                Some((path, steps)) => {
+                    a.path = path;
+                    a.steps = steps;
+                }
+                None => {
+                    a.path.clear();
+                    a.steps.clear();
+                }
+            }
+            a.next = 0;
+        }
         while let Some(corner) = a.path.get(a.next) {
             let last = a.next + 1 == a.path.len();
             let d = Vec3::new(corner.x - here.x, 0.0, corner.z - here.z).length();
-            let exact = a.links.get(a.next).copied().unwrap_or(false) || a.links.get(a.next + 1).copied().unwrap_or(false);
+            let step = a.steps.get(a.next).copied().unwrap_or(Step::Walk);
+            let next_step = a.steps.get(a.next + 1).copied().unwrap_or(Step::Walk);
+            let exact = step.is_link() || next_step.is_link();
             if (exact && corner.distance(here) > 0.002)
                 || (!exact && d > if last { a.stop.max(a.speed * dt) } else { (a.speed * dt).max(0.15) })
             {
                 break;
+            }
+            if let Step::Link(Some(link)) = step {
+                world.nav.push_traversal(*id, link);
             }
             a.next += 1;
         }
@@ -502,36 +1094,41 @@ pub fn update(world: &mut World, dt: f32) {
             continue;
         };
         a.arrived = false;
-        if a.links.get(a.next).copied().unwrap_or(false) {
-            world.scene.translate_world(*id, (*corner - here).clamp_length_max(a.speed * dt));
+        let step = a.steps.get(a.next).copied().unwrap_or(Step::Walk);
+        if step.is_link() {
+            let moved = (*corner - here).clamp_length_max(a.speed * dt);
+            world.scene.translate_world(*id, moved);
+            a.velocity = Vec3::new(moved.x, 0.0, moved.z) / dt;
             a.stuck = 0.0;
             continue;
         }
         let to = Vec3::new(corner.x - here.x, 0.0, corner.z - here.z);
-        let mut dir = to.normalize_or_zero();
-        // Away from other agents that are too near.
-        for (other, p, r) in near.around(here).into_iter().map(|j| &places[j]) {
-            let off = Vec3::new(here.x - p.x, 0.0, here.z - p.z);
-            let (d, room) = (off.length(), a.radius + r);
-            if other != id && d < room && (here.y - p.y).abs() < 2.0 {
-                // Exactly on top of each other: the order of the objects decides.
-                let push = if d > 1e-3 {
-                    off / d
-                } else if *id < *other {
-                    Vec3::X
-                } else {
-                    Vec3::NEG_X
-                };
-                dir += (push + Vec3::new(-push.z, 0.0, push.x) * 0.5) * (1.0 - d / room) * 1.5;
-            }
-        }
-        let entering_link = a.links.get(a.next + 1).copied().unwrap_or(false);
-        let wish = if entering_link { to.clamp_length_max(a.speed * dt) } else { dir.clamp_length_max(1.0) * a.speed * dt };
+        let entering_link = a.steps.get(a.next + 1).is_some_and(|s| s.is_link());
         if entering_link && to.length_squared() < 0.000004 {
             // A heightfield clearance test or an authored anchor has already admitted this traversal.
-            world.scene.translate_world(*id, (*corner - here).clamp_length_max(a.speed * dt));
+            let moved = (*corner - here).clamp_length_max(a.speed * dt);
+            world.scene.translate_world(*id, moved);
+            a.velocity = Vec3::new(moved.x, 0.0, moved.z) / dt;
             continue;
         }
+        // Local avoidance: the agents near this one and the dynamic obstacles that do not carve.
+        let mut bodies: Vec<Body> = Vec::new();
+        for j in near.around(here) {
+            if j == i {
+                continue;
+            }
+            let (_, p, r) = places[j];
+            bodies.push(Body { at: p, vel: velocities[j], radius: a.radius + r });
+        }
+        for &(at, radius) in &obstacles {
+            bodies.push(Body { at, vel: Vec3::ZERO, radius: a.radius + radius });
+        }
+        let horizon = AVOID_HORIZON * (1.0 - 0.5 * a.priority);
+        let wish = if entering_link {
+            to.clamp_length_max(a.speed * dt)
+        } else {
+            choose_velocity(to.normalize_or_zero() * a.speed, here, &bodies, horizon) * dt
+        };
         let has_body = world.scene.get(*id).is_some_and(|o| o.body.is_some());
         let moved = if has_body {
             let (rot, pos) = (world.scene.rigid_rotation(*id), world.scene.world_position(*id));
@@ -544,6 +1141,7 @@ pub fn update(world: &mut World, dt: f32) {
             wish + Vec3::Y * (corner.y - here.y) * (wish.length() / flat).min(1.0)
         };
         world.scene.translate_world(*id, moved);
+        a.velocity = Vec3::new(moved.x, 0.0, moved.z) / dt;
         if a.turn && wish.length_squared() > 1e-8 {
             // The way is in world space; the rotation of an object is in its parent's.
             let look = Quat::from_rotation_arc(Vec3::NEG_Z, wish.normalize());
@@ -564,9 +1162,9 @@ pub fn update(world: &mut World, dt: f32) {
         if a.stuck > a.patience {
             a.stuck = 0.0;
             a.patience = (a.patience * 2.0).min(8.0);
-            if let Some((path, links)) = world.nav.route(here, a.target, a.mode) {
+            if let Some((path, steps)) = world.nav.route(here, a.target, a.mode) {
                 a.path = path;
-                a.links = links;
+                a.steps = steps;
                 a.next = 0;
             }
         }
@@ -621,7 +1219,16 @@ mod tests {
             .flat_map(|r| r.chars())
             .map(|c| if c == '#' { vec![] } else { vec![c.to_digit(10).unwrap_or(0) as f32 * 0.5] })
             .collect();
-        NavGrid { min: Vec3::ZERO, cell: 1.0, step: 0.5, size: (rows[0].len(), rows.len()), columns, islands: Default::default() }
+        NavGrid {
+            min: Vec3::ZERO,
+            cell: 1.0,
+            step: 0.5,
+            size: (rows[0].len(), rows.len()),
+            columns,
+            blocked: Vec::new(),
+            areas: Vec::new(),
+            islands: Default::default(),
+        }
     }
 
     fn p(x: f32, z: f32) -> Vec3 {
@@ -706,5 +1313,83 @@ mod tests {
         // Forward (-Z of the object) in the world is +X, the way it walks.
         let forward = w.scene.world_parts(a).1 * Vec3::NEG_Z;
         assert!(forward.x > 0.95, "{forward}");
+    }
+
+    #[test]
+    fn crossing_agents_keep_their_distance_and_arrive() {
+        let mut w = World::new();
+        w.nav.grid = grid(&[".........", ".........", ".........", ".........", ".........", ".........", "........."]);
+        let a = w.spawn_empty();
+        let b = w.spawn_empty();
+        w.scene[a].transform.position = p(0.5, 3.5);
+        w.scene[b].transform.position = p(4.5, 0.5);
+        assert!(go(&mut w, a, p(8.5, 3.5), 2.0, 0.4, 0.1, true) && go(&mut w, b, p(4.5, 6.5), 2.0, 0.4, 0.1, true));
+        let mut nearest = f32::MAX;
+        for _ in 0..600 {
+            update(&mut w, 1.0 / 60.0);
+            nearest = nearest.min(w.scene.world_position(a).distance(w.scene.world_position(b)));
+        }
+        assert!(w.nav.agent(a).unwrap().arrived() && w.nav.agent(b).unwrap().arrived());
+        assert!(nearest > 0.7, "the discs overlapped: {nearest}");
+    }
+
+    #[test]
+    fn a_carved_place_is_cut_and_restored() {
+        let mut g = grid(&[".......", ".......", "......."]);
+        let span = (Vec3::new(2.0, -2.0, -1.0), Vec3::new(5.0, 2.0, 3.0));
+        // x = 3, z = 0 and 1: the straight walk along z = 0.5 has to go around it.
+        assert!(g.apply_carves(&[(Vec3::new(3.0, -1.0, 0.0), Vec3::new(4.0, 1.0, 2.0))], span));
+        assert_eq!(g.len(), 21 - 2);
+        let path = g.path(p(0.5, 0.5), p(6.5, 0.5)).unwrap();
+        assert!(path.iter().all(|c| !(c.x > 2.5 && c.x < 3.5 && c.z < 2.0)), "the path still crosses the carve: {path:?}");
+        assert!(g.apply_carves(&[], span));
+        assert_eq!(g.len(), 21);
+        assert_eq!(g.path(p(0.5, 0.5), p(6.5, 0.5)).unwrap(), [p(6.5, 0.5)]);
+        assert!(!g.apply_carves(&[], span), "nothing left to restore");
+    }
+
+    #[test]
+    fn a_runtime_link_joins_two_islands_and_reports_the_traversal() {
+        let mut w = World::new();
+        w.nav.grid = grid(&["....#....."]);
+        assert!(w.nav.grid.path(p(0.5, 0.5), p(6.5, 0.5)).is_none());
+        let link = w.nav.add_link(NavLink { from: p(3.5, 0.5), to: p(5.5, 0.5), bidirectional: true, cost: 1.0 }).unwrap();
+        let a = w.spawn_empty();
+        w.scene[a].transform.position = p(0.5, 0.5);
+        assert!(go(&mut w, a, p(6.5, 0.5), 2.0, 0.3, 0.1, true));
+        assert!(w.nav.agent(a).unwrap().steps().contains(&Step::Link(Some(link))));
+        for _ in 0..200 {
+            update(&mut w, 1.0 / 60.0);
+        }
+        let events = w.nav.take_traversals();
+        assert!(events.iter().any(|e| e.agent == a && e.link == link), "{events:?}");
+        assert!(w.nav.agent(a).unwrap().arrived());
+        assert!(w.scene.world_position(a).distance(p(6.5, 0.5)) < 0.2);
+        assert!(w.nav.remove_link(link));
+        assert!(w.nav.grid.path_with_links(p(0.5, 0.5), p(6.5, 0.5), &[]).is_none());
+    }
+
+    #[test]
+    fn a_painted_area_changes_the_route_and_its_price() {
+        let mut g = grid(&[".......", ".......", "......."]);
+        assert_eq!(g.path(p(0.5, 1.5), p(6.5, 1.5)).unwrap(), [p(6.5, 1.5)]);
+        g.paint(NavArea { name: "mud".into(), min: Vec3::new(1.0, 0.0, 1.0), max: Vec3::new(6.0, 1.0, 2.0), cost: 50.0 });
+        let path = g.path(p(0.5, 1.5), p(6.5, 1.5)).unwrap();
+        assert!(path.iter().any(|c| c.z < 1.0 || c.z >= 2.0), "the path stayed in the mud: {path:?}");
+        assert_eq!(g.cost(Vec3::new(2.5, 0.0, 1.5)), 50.0);
+        assert!(g.price("mud", 0.5));
+        assert_eq!(g.cost(Vec3::new(2.5, 0.0, 1.5)), 0.5);
+        assert!(!g.price("lava", 2.0));
+    }
+
+    #[test]
+    fn marks_and_prices_apply_to_the_grid_surface() {
+        let mut w = World::new();
+        w.nav.grid = grid(&[".....", ".....", "....."]);
+        assert!(w.nav.mark("mud", Vec3::new(1.0, -1.0, 0.0), Vec3::new(4.0, 1.0, 3.0)));
+        assert_eq!(w.nav.grid.cost(p(2.5, 0.5)), 1.0);
+        assert!(w.nav.price("mud", 20.0));
+        assert_eq!(w.nav.grid.cost(p(2.5, 0.5)), 20.0);
+        assert!(!w.nav.price("lava", 2.0));
     }
 }

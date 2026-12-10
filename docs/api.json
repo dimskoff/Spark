@@ -11479,7 +11479,7 @@
               },
               {
                 "name": "opts",
-                "ty": "{ speed: number?, radius: number?, stop: number?, turn: boolean?, mode: NavMode? }?",
+                "ty": "{ speed: number?, max_speed: number?, radius: number?, stop: number?, turn: boolean?, avoidance_priority: number?, mode: NavMode?, }?",
                 "optional": true
               }
             ],
@@ -11545,6 +11545,126 @@
             ],
             "ret": "boolean",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "obstacle",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ carve: boolean?, radius: number?, pad: number? }?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": "A dynamic obstacle: agents steer around it; `carve` also cuts the baked surface where it stands (moving the object\nmoves the cut). `radius`/`pad` add clearance around its bounds (m)."
+          }
+        },
+        {
+          "Function": {
+            "name": "unobstacle",
+            "generics": "",
+            "params": [
+              {
+                "name": "object",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "Stops treating the object as an obstacle; a carved surface is restored. False when it was not one."
+          }
+        },
+        {
+          "Function": {
+            "name": "link",
+            "generics": "",
+            "params": [
+              {
+                "name": "from",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "to",
+                "ty": "vector | Object",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ bidirectional: boolean?, cost: number?, on_traverse: ((object: Object, link: number) -> ())?, }?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": "A runtime link between two points; works on both surfaces and joins islands. `on_traverse(object, link)` runs once\nper crossing, on the next fixed step. Returns the handle, or errors when a point is off the surface."
+          }
+        },
+        {
+          "Function": {
+            "name": "unlink",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "Removes a runtime link by handle; false when it was already gone."
+          }
+        },
+        {
+          "Function": {
+            "name": "area",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "cost",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "Sets the distance multiplier (0.01 to 1000) of a painted area name; false when no painted area has that name yet."
+          }
+        },
+        {
+          "Function": {
+            "name": "mark",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "min",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "max",
+                "ty": "vector",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "Paints a world-space volume with an area name: paths pay its price inside it. Later volumes win overlaps."
           }
         }
       ],

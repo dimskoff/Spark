@@ -15,6 +15,7 @@ Reference pictures for `spark golden <dir> --golden examples/_golden/<name>.png`
 | `08-scenes` | `.scene` level, `.prefab` instances, `scene.load` / `scene.save` |
 | `open-world` | streamed cells that load around a fly camera and unload behind it |
 | `strategy-navmesh` | a group of units using navigation around a wall |
+| `crowd-demo` | thirty walkers with local avoidance, a carving crate, priced mud and a runtime link |
 | `stealth-demo` | a guard behavior tree: patrol, sight, chase, search the last known position |
 | `cutscene` | camera movement, an opening door and a timed event |
 | `vehicle-demo` | a raycast-wheel car with WASD driving over ramps |

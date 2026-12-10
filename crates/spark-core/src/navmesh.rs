@@ -1,13 +1,19 @@
 //! Polygon navigation over a layered walkable-height bake. Only cleared cell edges become portals;
 //! coplanar cells of the same area merge into convex rectangles. A route searches the polygon graph,
 //! then pulls a string through the chosen portals. Steps and authored links break the planar corridor.
+//!
+//! The bake source (the grid, its clearance-tested edges and the painted areas) stays in the mesh, so a
+//! dynamic obstacle can cut the tiles it covers and re-tile the polygons without asking physics again.
 
 use std::collections::{BTreeMap, BinaryHeap};
 
 use glam::{Quat, Vec3};
 
-use super::{NavGrid, NavSpec, Spot, bake};
+use super::{NavGrid, NavSpec, Spot, Step, bake};
 use crate::{Shape, World};
+
+/// A sample that is not a portal.
+const NONE: usize = usize::MAX;
 
 /// Paint the walkable samples in this world-space volume. Later volumes win overlaps.
 #[derive(Clone, Debug)]
@@ -50,12 +56,19 @@ impl NavPolygon {
     }
 }
 
+/// A link as an edge: its cost multiplier and the runtime handle callbacks hear about.
+#[derive(Clone, Copy, Debug)]
+struct Link {
+    cost: f32,
+    event: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Edge {
     to: usize,
     portal: [Vec3; 2], // left then right, looking in the direction of travel
     exit: Vec3,        // used when crossing to another elevation or taking a link
-    link: Option<f32>,
+    link: Option<Link>,
 }
 
 impl Edge {
@@ -67,8 +80,16 @@ impl Edge {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Waypoint {
     pub(super) point: Vec3,
-    /// Travel this segment in 3D without a ground snap (authored link).
-    pub(super) link: bool,
+    /// Walking, or the handle of the runtime link this corner ends.
+    pub(super) step: Step,
+}
+
+/// One walkable sample: its place, point and painted area.
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    spot: Spot,
+    point: Vec3,
+    area: usize,
 }
 
 #[derive(Debug)]
@@ -78,6 +99,14 @@ pub struct NavMesh {
     areas: Vec<(String, f32)>,
     index: Vec<Region>,
     order: Vec<usize>,
+    /// The bake source: samples and the portal each one has along +x and +z (`NONE` when blocked by
+    /// a wall, a step or a carve). A carve marks places in `grid` and only re-tiles, never re-bakes.
+    grid: NavGrid,
+    starts: Vec<usize>,
+    samples: Vec<Sample>,
+    clear: Vec<[usize; 2]>,
+    authored: Vec<NavLink>,
+    runtime: Vec<(u32, NavLink)>,
 }
 
 /// A small BVH for repeated endpoint projection, without allocating a search buffer per query.
@@ -145,57 +174,45 @@ pub fn bake_mesh(world: &mut World, spec: &NavSpec, areas: &[NavArea], links: &[
 impl NavMesh {
     fn from_grid(grid: &NavGrid, areas: &[NavArea], links: &[NavLink], clear: impl Fn(Vec3, Vec3) -> bool) -> Result<Self, String> {
         const MAX_SAMPLES: usize = 1_000_000;
-        const NONE: usize = usize::MAX;
         let count = grid.len();
         if count > MAX_SAMPLES {
             return Err(format!("nav.bake_mesh: too many walkable samples ({count}, limit {MAX_SAMPLES})"));
         }
-        let (width, depth) = grid.size;
-        let mut starts = Vec::with_capacity(grid.columns.len() + 1);
-        let mut samples = Vec::with_capacity(count);
-        for (column, floors) in grid.columns.iter().enumerate() {
-            starts.push(samples.len());
-            for f in 0..floors.len() {
-                let s = (column % width, column / width, f);
-                let p = grid.at(s);
-                let area = areas.iter().rposition(|a| p.cmpge(a.min).all() && p.cmple(a.max).all()).map_or(0, |a| a + 1);
-                samples.push((s, p, area));
-            }
-        }
-        let sample_id = |(x, z, f): Spot| starts[z * width + x] + f;
-        // A layer has at most one portal in a cardinal direction. Consider the closest adjacent
-        // floor first and do not bridge to another deck simply because a wall blocks that floor.
-        let mut edges = vec![[NONE; 2]; count];
-        for (i, &((x, z, _), at, _)) in samples.iter().enumerate() {
-            for (axis, nx, nz) in [(0, x + 1, z), (1, x, z + 1)] {
-                if nx >= width || nz >= depth {
-                    continue;
-                }
-                let floors = grid.column(nx, nz);
-                let f = floors.partition_point(|&y| y < at.y);
-                if let Some((f, _)) = [f, f.wrapping_sub(1)]
-                    .into_iter()
-                    .filter_map(|f| Some((f, (floors.get(f)? - at.y).abs())))
-                    .filter(|&(_, dy)| dy <= grid.step)
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                {
-                    let j = sample_id((nx, nz, f));
-                    if clear(at, samples[j].1) {
-                        edges[i][axis] = j;
-                    }
-                }
-            }
-        }
+        let (starts, samples) = samples_of(grid, areas);
+        let clear = clearance(grid, &starts, &samples, clear);
+        let palette = std::iter::once(("default".to_owned(), 1.0)).chain(areas.iter().map(|a| (a.name.clone(), a.cost))).collect();
+        Self::assemble(grid.clone(), starts, samples, clear, palette, links.to_vec(), Vec::new())
+    }
+
+    /// Builds the polygons and portals from samples and their already-tested cell edges. This is the
+    /// only step a carve repeats: no physics query is made again.
+    fn assemble(
+        grid: NavGrid,
+        starts: Vec<usize>,
+        samples: Vec<Sample>,
+        clear: Vec<[usize; 2]>,
+        areas: Vec<(String, f32)>,
+        authored: Vec<NavLink>,
+        runtime: Vec<(u32, NavLink)>,
+    ) -> Result<Self, String> {
+        let count = samples.len();
+        let edges = &clear;
+        let blocked = |i: usize| grid.is_blocked(samples[i].spot.0, samples[i].spot.1, samples[i].spot.2);
 
         let mut polygons = Vec::new();
         let mut owner = vec![NONE; count];
-        for (i, &(s, at, area)) in samples.iter().enumerate() {
-            if owner[i] != NONE {
+        for (i, &Sample { spot: s, point: at, area }) in samples.iter().enumerate() {
+            if owner[i] != NONE || blocked(i) {
                 continue;
             }
             let mut row = vec![i];
-            let fits =
-                |j: usize, owner: &[usize]| j != NONE && owner[j] == NONE && samples[j].2 == area && (samples[j].1.y - at.y).abs() < 1e-4;
+            let fits = |j: usize, owner: &[usize]| {
+                j != NONE
+                    && owner[j] == NONE
+                    && !grid.is_blocked(samples[j].spot.0, samples[j].spot.1, samples[j].spot.2)
+                    && samples[j].area == area
+                    && (samples[j].point.y - at.y).abs() < 1e-4
+            };
             while let Some(&j) = row.last() {
                 let next = edges[j][0];
                 if !fits(next, &owner) {
@@ -228,16 +245,30 @@ impl NavMesh {
         }
 
         let mut portals: BTreeMap<(usize, usize, usize), Vec<usize>> = BTreeMap::new();
-        for (i, &(s, _, _)) in samples.iter().enumerate() {
+        for (i, &Sample { spot: s, .. }) in samples.iter().enumerate() {
+            if owner[i] == NONE {
+                continue;
+            }
             for (axis, &j) in edges[i].iter().enumerate() {
-                if j != NONE && owner[i] != owner[j] {
+                if j != NONE && owner[j] != NONE && owner[i] != owner[j] {
                     portals.entry((owner[i], owner[j], axis)).or_default().push(if axis == 0 { s.1 } else { s.0 });
                 }
             }
         }
-        let areas = std::iter::once(("default".to_owned(), 1.0)).chain(areas.iter().map(|a| (a.name.clone(), a.cost))).collect();
         let order = (0..polygons.len()).collect();
-        let mut mesh = Self { edges: vec![Vec::new(); polygons.len()], polygons, areas, index: Vec::new(), order };
+        let mut mesh = Self {
+            edges: vec![Vec::new(); polygons.len()],
+            polygons,
+            areas,
+            index: Vec::new(),
+            order,
+            grid,
+            starts,
+            samples,
+            clear,
+            authored,
+            runtime,
+        };
         if !mesh.order.is_empty() {
             index_regions(&mesh.polygons, &mut mesh.order, &mut mesh.index, 0);
         }
@@ -246,40 +277,140 @@ impl NavMesh {
             line.dedup();
             let p = mesh.polygons[a];
             for span in line.chunk_by(|&a, &b| a + 1 == b) {
-                let lo = (span[0] as f32 + 0.025) * grid.cell;
-                let hi = (span[span.len() - 1] as f32 + 0.975) * grid.cell;
+                let lo = (span[0] as f32 + 0.025) * mesh.grid.cell;
+                let hi = (span[span.len() - 1] as f32 + 0.975) * mesh.grid.cell;
                 let [left, right] = if axis == 0 {
-                    [Vec3::new(p.max.x, p.min.y, grid.min.z + hi), Vec3::new(p.max.x, p.min.y, grid.min.z + lo)]
+                    [Vec3::new(p.max.x, p.min.y, mesh.grid.min.z + hi), Vec3::new(p.max.x, p.min.y, mesh.grid.min.z + lo)]
                 } else {
-                    [Vec3::new(grid.min.x + lo, p.min.y, p.max.z), Vec3::new(grid.min.x + hi, p.min.y, p.max.z)]
+                    [Vec3::new(mesh.grid.min.x + lo, p.min.y, p.max.z), Vec3::new(mesh.grid.min.x + hi, p.min.y, p.max.z)]
                 };
                 mesh.connect(a, b, [left, right], None, true);
             }
         }
-        for (i, link) in links.iter().enumerate() {
-            let Some((a, from)) = mesh.project(link.from, grid.cell * 1.5) else {
+        let authored = mesh.authored.clone();
+        for (i, link) in authored.iter().enumerate() {
+            let Some((a, from)) = mesh.project(link.from, mesh.grid.cell * 1.5) else {
                 return Err(format!("nav.bake_mesh: link {} start is not near a polygon", i + 1));
             };
-            let Some((b, to)) = mesh.project(link.to, grid.cell * 1.5) else {
+            let Some((b, to)) = mesh.project(link.to, mesh.grid.cell * 1.5) else {
                 return Err(format!("nav.bake_mesh: link {} end is not near a polygon", i + 1));
             };
             if a == b {
                 return Err(format!("nav.bake_mesh: link {} endpoints are on the same polygon", i + 1));
             }
-            mesh.connect(a, b, [from; 2], Some((to, link.cost)), link.bidirectional);
+            mesh.connect(a, b, [from; 2], Some((to, link.cost, None)), link.bidirectional);
+        }
+        let runtime = mesh.runtime.clone();
+        for (id, link) in runtime {
+            if let Err(e) = mesh.connect_runtime(id, link) {
+                log::warn!("nav: a runtime link was dropped (it no longer lands on the surface): {e}");
+            }
         }
         Ok(mesh)
     }
 
-    fn connect(&mut self, a: usize, b: usize, portal: [Vec3; 2], link: Option<(Vec3, f32)>, reverse: bool) {
+    /// Re-tiles the polygons from the stored samples after a carve moved a place in or out.
+    fn rebuild(&mut self) -> Result<(), String> {
+        let fresh = Self::assemble(
+            self.grid.clone(),
+            self.starts.clone(),
+            self.samples.clone(),
+            self.clear.clone(),
+            self.areas.clone(),
+            self.authored.clone(),
+            self.runtime.clone(),
+        )?;
+        *self = fresh;
+        Ok(())
+    }
+
+    fn connect(&mut self, a: usize, b: usize, portal: [Vec3; 2], link: Option<(Vec3, f32, Option<u32>)>, reverse: bool) {
         let entry = portal[0] * 0.5 + portal[1] * 0.5;
-        let exit = link.map_or(entry.with_y(self.polygons[b].min.y), |(to, _)| to);
-        let link = link.map(|(_, cost)| cost);
+        let exit = link.map_or(entry.with_y(self.polygons[b].min.y), |(to, _, _)| to);
+        let link = link.map(|(_, cost, event)| Link { cost, event });
         self.edges[a].push(Edge { to: b, portal, exit, link });
         if reverse {
             let back = if link.is_some() { [exit; 2] } else { [portal[1].with_y(exit.y), portal[0].with_y(exit.y)] };
             self.edges[b].push(Edge { to: a, portal: back, exit: entry, link });
         }
+    }
+
+    fn connect_runtime(&mut self, id: u32, link: NavLink) -> Result<(), String> {
+        let OnMesh { a, b, from, to } = self.link_ends(link)?;
+        self.connect(a, b, [from; 2], Some((to, link.cost, Some(id))), link.bidirectional);
+        Ok(())
+    }
+
+    fn link_ends(&self, link: NavLink) -> Result<OnMesh, String> {
+        let Some((a, from)) = self.project(link.from, self.grid.cell * 1.5) else {
+            return Err("the start is not near a polygon".into());
+        };
+        let Some((b, to)) = self.project(link.to, self.grid.cell * 1.5) else {
+            return Err("the end is not near a polygon".into());
+        };
+        if a == b {
+            return Err("both endpoints are on the same polygon".into());
+        }
+        Ok(OnMesh { a, b, from, to })
+    }
+
+    /// Adds a runtime link edge (see [`super::Nav::add_link`]); the handle rides along for callbacks.
+    pub fn add_link(&mut self, id: u32, link: NavLink) -> Result<(), String> {
+        if !link.from.is_finite() || !link.to.is_finite() || link.from == link.to || !(0.01..=1000.0).contains(&link.cost) {
+            return Err("nav.link: endpoints must be distinct and finite, cost in [0.01, 1000]".into());
+        }
+        self.link_ends(link)?;
+        self.runtime.push((id, link));
+        self.connect_runtime(id, link)
+    }
+
+    /// Removes a runtime link; the polygon graph is rebuilt so no edge keeps pointing at it.
+    pub fn remove_link(&mut self, id: u32) {
+        self.runtime.retain(|&(handle, _)| handle != id);
+        if let Err(e) = self.rebuild() {
+            log::warn!("nav: rebuilding the mesh after nav.unlink failed: {e}");
+        }
+    }
+
+    /// Cuts (or restores) the tiles a dynamic obstacle covers and re-tiles the polygons. Only the
+    /// samples in `dirty` change; the polygons are rebuilt from the stored samples, not from physics.
+    pub fn apply_carves(&mut self, carves: &[(Vec3, Vec3)], dirty: (Vec3, Vec3)) -> bool {
+        let changed = self.grid.apply_carves(carves, dirty);
+        if changed && let Err(e) = self.rebuild() {
+            log::warn!("nav: re-tiling the mesh after a carve failed: {e}");
+        }
+        changed
+    }
+
+    /// Paints a volume with an area name; later volumes win, as in the bake.
+    pub fn paint(&mut self, area: NavArea) {
+        let index = match self.areas.iter().position(|(name, _)| name == &area.name) {
+            Some(i) => i,
+            None => {
+                self.areas.push((area.name.clone(), area.cost));
+                self.areas.len() - 1
+            }
+        };
+        for sample in &mut self.samples {
+            if sample.point.cmpge(area.min).all() && sample.point.cmple(area.max).all() {
+                sample.area = index;
+            }
+        }
+        if let Err(e) = self.rebuild() {
+            log::warn!("nav: re-tiling the mesh after painting an area failed: {e}");
+        }
+    }
+
+    /// Sets the distance multiplier of an area name. Returns true when the mesh has that area.
+    pub fn price(&mut self, name: &str, cost: f32) -> bool {
+        let mut hit = false;
+        for (area, current) in &mut self.areas {
+            if area == name {
+                *current = cost;
+                hit = true;
+            }
+        }
+        hit
     }
 
     pub fn polygons(&self) -> &[NavPolygon] {
@@ -349,7 +480,7 @@ impl NavMesh {
                 let j = edge.to;
                 let entry = edge.entry();
                 let dist = center(i).distance(entry) * weight(i)
-                    + entry.distance(edge.exit) * edge.link.unwrap_or((weight(i) + weight(j)) * 0.5)
+                    + entry.distance(edge.exit) * edge.link.map_or((weight(i) + weight(j)) * 0.5, |l| l.cost)
                     + edge.exit.distance(center(j)) * weight(j);
                 if best[i] + dist < best[j] {
                     best[j] = best[i] + dist;
@@ -369,12 +500,16 @@ impl NavMesh {
         let mut portals = Vec::new();
         let mut cur = start;
         if start.distance_squared(from) > 1e-6 {
-            out.push(Waypoint { point: start, link: false });
+            out.push(Waypoint { point: start, step: Step::Walk });
         }
         for edge in corridor.into_iter().rev() {
-            if edge.link.is_some() || edge.entry().y != edge.exit.y {
+            if edge.link.is_some() {
                 pull(cur, edge.entry(), &mut portals, &mut out);
-                out.push(Waypoint { point: edge.exit, link: true });
+                out.push(Waypoint { point: edge.exit, step: Step::Link(edge.link.and_then(|l| l.event)) });
+                cur = edge.exit;
+            } else if edge.entry().y != edge.exit.y {
+                pull(cur, edge.entry(), &mut portals, &mut out);
+                out.push(Waypoint { point: edge.exit, step: Step::Link(None) });
                 cur = edge.exit;
             } else {
                 portals.push(edge.portal);
@@ -385,12 +520,71 @@ impl NavMesh {
     }
 }
 
+/// The two ends of a link, both projected onto their polygons.
+struct OnMesh {
+    a: usize,
+    b: usize,
+    from: Vec3,
+    to: Vec3,
+}
+
+/// Every place of the grid as a sample, with the painted area it falls in (later volumes win).
+fn samples_of(grid: &NavGrid, areas: &[NavArea]) -> (Vec<usize>, Vec<Sample>) {
+    let (width, _) = grid.size;
+    let mut starts = Vec::with_capacity(grid.columns.len() + 1);
+    let mut samples = Vec::with_capacity(grid.len());
+    for (column, floors) in grid.columns.iter().enumerate() {
+        starts.push(samples.len());
+        for f in 0..floors.len() {
+            let s = (column % width, column / width, f);
+            let p = grid.at(s);
+            let area = areas.iter().rposition(|a| p.cmpge(a.min).all() && p.cmple(a.max).all()).map_or(0, |a| a + 1);
+            samples.push(Sample { spot: s, point: p, area });
+        }
+    }
+    (starts, samples)
+}
+
+/// The sampled place each cell has along +x and +z, when a body fits through (`NONE` otherwise).
+fn clearance(grid: &NavGrid, _starts: &[usize], samples: &[Sample], clear: impl Fn(Vec3, Vec3) -> bool) -> Vec<[usize; 2]> {
+    let (width, depth) = grid.size;
+    let mut starts = vec![0; grid.columns.len() + 1];
+    for (column, floors) in grid.columns.iter().enumerate() {
+        starts[column + 1] = starts[column] + floors.len();
+    }
+    let sample_id = |(x, z, f): Spot| starts[z * width + x] + f;
+    // A layer has at most one portal in a cardinal direction. Consider the closest adjacent
+    // floor first and do not bridge to another deck simply because a wall blocks that floor.
+    let mut edges = vec![[NONE; 2]; samples.len()];
+    for (i, &Sample { spot: (x, z, _), point: at, .. }) in samples.iter().enumerate() {
+        for (axis, nx, nz) in [(0, x + 1, z), (1, x, z + 1)] {
+            if nx >= width || nz >= depth {
+                continue;
+            }
+            let floors = grid.column(nx, nz);
+            let f = floors.partition_point(|&y| y < at.y);
+            if let Some((f, _)) = [f, f.wrapping_sub(1)]
+                .into_iter()
+                .filter_map(|f| Some((f, (floors.get(f)? - at.y).abs())))
+                .filter(|&(_, dy)| dy <= grid.step)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                let j = sample_id((nx, nz, f));
+                if clear(at, samples[j].point) {
+                    edges[i][axis] = j;
+                }
+            }
+        }
+    }
+    edges
+}
+
 /// Planar funnel (negative signed area = counterclockwise in XZ). A degenerate final portal is the goal.
 fn pull(start: Vec3, end: Vec3, portals: &mut Vec<[Vec3; 2]>, out: &mut Vec<Waypoint>) {
     let cross = |a: Vec3, b: Vec3, c: Vec3| (c.x - a.x) * (b.z - a.z) - (b.x - a.x) * (c.z - a.z);
     let mut append = |point| {
         if out.last().is_none_or(|w| w.point != point) {
-            out.push(Waypoint { point, link: false });
+            out.push(Waypoint { point, step: Step::Walk });
         }
     };
     portals.push([end; 2]);
@@ -441,7 +635,16 @@ mod tests {
                 _ => vec![0.0],
             })
             .collect();
-        NavGrid { min: Vec3::ZERO, cell: 1.0, step: 0.4, size: (rows[0].len(), rows.len()), columns, islands: Default::default() }
+        NavGrid {
+            min: Vec3::ZERO,
+            cell: 1.0,
+            step: 0.4,
+            size: (rows[0].len(), rows.len()),
+            columns,
+            blocked: Vec::new(),
+            areas: Vec::new(),
+            islands: Default::default(),
+        }
     }
 
     #[test]
@@ -500,5 +703,29 @@ mod tests {
         }
         assert!(w.nav.agent(id).unwrap().arrived());
         assert!(w.scene.world_position(id).distance(p(6.4, 0.5)) < 0.05);
+    }
+
+    #[test]
+    fn carving_a_tile_cuts_the_mesh_and_restoring_it_brings_the_route_back() {
+        let g = grid(&[".....", ".....", "....."]);
+        let mut m = NavMesh::from_grid(&g, &[], &[], |_, _| true).unwrap();
+        assert!(m.path(p(0.5, 0.5), p(4.5, 0.5)).is_some());
+        let span = (Vec3::new(1.0, -2.0, -1.0), Vec3::new(4.0, 2.0, 4.0));
+        assert!(m.apply_carves(&[(Vec3::new(2.0, -1.0, -1.0), Vec3::new(3.0, 1.0, 4.0))], span));
+        assert!(m.path(p(0.5, 0.5), p(4.5, 0.5)).is_none(), "the carved column still connects the sides");
+        assert!(m.apply_carves(&[], span));
+        assert!(m.path(p(0.5, 0.5), p(4.5, 0.5)).is_some());
+    }
+
+    #[test]
+    fn painting_after_a_bake_changes_the_route() {
+        let g = grid(&[".......", ".......", "......."]);
+        let mut m = NavMesh::from_grid(&g, &[], &[], |_, _| true).unwrap();
+        assert_eq!(m.path(p(0.5, 1.5), p(6.5, 1.5)).unwrap(), [p(6.5, 1.5)]);
+        m.paint(NavArea { name: "mud".into(), min: p(1.0, 1.0), max: p(6.0, 2.0), cost: 50.0 });
+        let path = m.path(p(0.5, 1.5), p(6.5, 1.5)).unwrap();
+        assert!(path.iter().any(|c| c.z <= 1.0 || c.z >= 2.0), "the path stayed in the mud: {path:?}");
+        assert!(m.price("mud", 0.5));
+        assert!(!m.price("lava", 2.0));
     }
 }

@@ -22,6 +22,17 @@ read the entries below for your old version and the new one, fix the code, then 
 - The editor's GPU device now asks for the adapter's limits, like the game: the scene view and the in-editor game no
   longer fail with "pipeline ensured" on the current surface shader.
 
+### Navigation
+
+- Local avoidance: walkers steer around each other with a deterministic ORCA-lite heading fan, and
+  `nav.go` takes `avoidance_priority` (0 gives way, 1 keeps its line) and `max_speed` (an alias of `speed`).
+- `nav.obstacle(obj, { carve, radius })` registers dynamic obstacles; `carve` cuts the grid or mesh around the
+  object's current bounds without a rebake, and `nav.unobstacle` restores it.
+- Runtime links: `nav.link(from, to, { bidirectional, cost, on_traverse })` joins two places (and islands) on either
+  surface, `nav.unlink` removes one, and `on_traverse(object, link)` reports each crossing.
+- Painted areas: `nav.mark(name, min, max)` and `nav.area(name, cost)` set distance multipliers that change grid and
+  mesh routes; `examples/crowd-demo` shows 30 agents with avoidance, a carving crate and a link.
+
 ### Tooling
 
 - `spark lint path/to/game [--json]`: a warning-only static scan for traps that compile and start but do nothing - an

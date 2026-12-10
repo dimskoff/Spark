@@ -2240,12 +2240,31 @@ declare nav: {
     polygons: (first: number?, count: number?) -> { { vertices: { vector }, area: string } },
     path: (from: vector | Object, to: vector | Object, mode: NavMode?) -> { vector }?,
     nearest: (point: vector | Object, reach: number?, mode: NavMode?) -> vector?,
-    go: (object: Object, target: vector | Object, opts: { speed: number?, radius: number?, stop: number?, turn: boolean?, mode: NavMode? }?) -> boolean,
+    go: (object: Object, target: vector | Object, opts: {
+        speed: number?, max_speed: number?, radius: number?, stop: number?, turn: boolean?,
+        avoidance_priority: number?, mode: NavMode?,
+    }?) -> boolean,
     -- Remaining world-space waypoints of the object's trip; nil if it has no agent.
     route: (object: Object) -> { vector }?,
     stop: (object: Object) -> boolean,
     arrived: (object: Object) -> boolean,
     walking: (object: Object) -> boolean,
+    -- A dynamic obstacle: agents steer around it; `carve` also cuts the baked surface where it stands (moving the object
+    -- moves the cut). `radius`/`pad` add clearance around its bounds (m).
+    obstacle: (object: Object, opts: { carve: boolean?, radius: number?, pad: number? }?) -> boolean,
+    -- Stops treating the object as an obstacle; a carved surface is restored. False when it was not one.
+    unobstacle: (object: Object) -> boolean,
+    -- A runtime link between two points; works on both surfaces and joins islands. `on_traverse(object, link)` runs once
+    -- per crossing, on the next fixed step. Returns the handle, or errors when a point is off the surface.
+    link: (from: vector | Object, to: vector | Object, opts: {
+        bidirectional: boolean?, cost: number?, on_traverse: ((object: Object, link: number) -> ())?,
+    }?) -> number,
+    -- Removes a runtime link by handle; false when it was already gone.
+    unlink: (id: number) -> boolean,
+    -- Sets the distance multiplier (0.01 to 1000) of a painted area name; false when no painted area has that name yet.
+    area: (name: string, cost: number) -> boolean,
+    -- Paints a world-space volume with an area name: paths pay its price inside it. Later volumes win overlaps.
+    mark: (name: string, min: vector, max: vector) -> boolean,
 }
 
 -- Behavior trees, perception and steering for game agents.

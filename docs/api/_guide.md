@@ -1567,8 +1567,9 @@ nav.go(enemy, player, { speed = 3 })
   `layers` / `ignore` as in physics queries: leave characters and things that move out. Bodies spawned, moved or
   destroyed in the same frame count. Bake again when the level changes.
 - `nav.path(from, to)` -> corners (points) or nil; `nav.nearest(point, reach=5)` -> walkable point or nil
-- `nav.go(obj, target, { speed = 3, radius = 0.4, stop = 0.1, turn = true })` -> false when there is no way. The object walks in
-  `fixed_update`, keeps away from other walkers; with a (kinematic) body it moves like `obj:move`. `nav.walking(obj)`,
+- `nav.go(obj, target, { speed = 3, radius = 0.4, stop = 0.1, turn = true, avoidance_priority = 0.5 })` -> false when
+  there is no way. `max_speed` is another name for `speed`. The object walks in `fixed_update`, keeps away from other
+  walkers; 0 gives way, 1 keeps its line. With a (kinematic) body it moves like `obj:move`. `nav.walking(obj)`,
   `nav.arrived(obj)`, `nav.stop(obj)`. Call `nav.go` again for a target that moves (a few times per second).
 
 `nav.bake_mesh(opts)` uses the same bounds, clearance, slope, layers and vertical step settings, but returns a
@@ -1588,6 +1589,18 @@ surface traversal. Re-bake if the static level changes. The previous mesh remain
   both surface types. Give groups separate goals instead of ordering them all to stand at one point.
 - `nav.polygons(first?, count?)` gives polygon vertices and area labels for debug overlays; `nav.route(obj)`
   gives the corners still ahead. See the enemies recipe for agents that follow a moving target.
+- `nav.obstacle(obj, { carve = false, radius = 0 })` makes a dynamic obstacle: other agents steer around its current
+  bounds. `carve` also cuts the baked surface where it stands, so a crate or a closing door removes walkable places
+  without a rebake; moving the object moves the cut. `nav.unobstacle(obj)` restores the surface. This is local repair,
+  not a bake: bake again when the static level changes.
+- `nav.link(from, to, { bidirectional = true, cost = 1, on_traverse })` adds a runtime connection between two points,
+  for example a gap, a ladder or a lift. It joins the grid or mesh search and returns a handle; `nav.unlink(handle)`
+  removes it. The agent crosses the straight 3D segment without a ground snap, so only link places where that motion is
+  allowed. `on_traverse(object, link)` runs once per crossing, on the next fixed step, after the object has left the
+  link's exit corner. Handles survive a rebake of the same surface.
+- `nav.mark(name, min, max)` paints a world-space volume; `nav.area(name, cost)` sets its distance multiplier (0.01 to
+  1000, 1 is the default road). Paths avoid expensive areas and prefer cheap ones; later volumes win overlaps. Both
+  surfaces use the mark; call `nav.mark` again after a rebake.
 
 ## AI (behavior trees, perception, steering)
 

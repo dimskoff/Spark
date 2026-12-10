@@ -9,10 +9,10 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 
 - [Getting started](api/getting-started.md) - Create, run, check and build a game; conventions; script callbacks; a complete example.
 - [Game structure, time and events](api/game-structure.md) - The game folder and modules; timers, tasks and waits; events; vectors and math.
-- [Objects and the camera](api/objects.md) - Spawning, grouping, transforms, tags, finding objects and the camera.
+- [Objects](api/objects.md) - Spawning, grouping, transforms, tags and finding objects (the camera is on the camera page).
 - [IK and foot placement](api/ik.md) - Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
 - [Motion matching](api/motion-matching.md) - A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
-- [Camera rigs](api/camera-rigs.md) - Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.
+- [Camera and camera rigs](api/camera-rigs.md) - The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
 - [Decals](api/decals.md) - Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
 - [Object scripts and type checking](api/object-scripts.md) - Per-object scripts with props and callbacks; static type checking with luau-lsp.
 - [Meshes, materials, camera and lights](api/rendering.md) - Meshes, textures, materials, colors, the camera, lights and graphics settings.
@@ -20,7 +20,8 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Models, animation, particles and tweens](api/animation.md) - glTF models and clips, particles, cut-scene timelines and tweens.
 - [FBX models](api/fbx.md) - Loading Autodesk FBX 7.x: nodes, meshes, skins, animation stacks and PBR sets found by name.
 - [Animation machines in a scene](api/animation-machine.md) - A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
-- [3D physics and navigation](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.
+- [3D physics](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries and layers.
+- [Navigation and agents](api/navigation.md) - Bake grids and meshes, find paths, steer walkers, mark areas and cross runtime links.
 - [Destruction](api/destruction.md) - Pre-fractured objects that break into physical debris when a hit is strong enough.
 - [Character controller](api/character.md) - Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.
 - [Game AI](api/ai.md) - Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
@@ -94,25 +95,25 @@ Primitive meshes, shared instances, textures, materials and colors.
 
 `spawn`, `group`, transforms, hierarchy, visibility and finding objects by name.
 
-[Read Objects and the camera](api/objects.md#objects).
+[Read Objects](api/objects.md#objects).
 
 ## Tags
 
 Free labels on objects, saved in scenes and prefabs and queryable with `find_all_tagged`.
 
-[Read Objects and the camera](api/objects.md#tags).
+[Read Objects](api/objects.md#tags).
 
 ## The camera and camera objects
 
 The `camera` global and scene objects with a camera component stay in step.
 
-[Read Objects and the camera](api/objects.md#the-camera-and-camera-objects).
+[Read Camera and camera rigs](api/camera-rigs.md#the-camera-and-camera-objects).
 
 ## Camera rigs
 
 `camera.rig` follows or orbits an object, frame-rate independent and seeded.
 
-[Read Camera rigs](api/camera-rigs.md#camera-rigs).
+[Read Camera and camera rigs](api/camera-rigs.md#camera-rigs).
 
 ## Decals
 
@@ -202,7 +203,7 @@ Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL.
 
 rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fixed ticks.
 
-[Read 3D physics and navigation](api/physics-3d.md#physics).
+[Read 3D physics](api/physics-3d.md#physics).
 
 ## Destruction
 
@@ -254,9 +255,9 @@ The independent XY solver: Y-down gravity, bodies, joints, queries and layers.
 
 ## Navigation (nav)
 
-Bake a navigation mesh, find paths and move agents with `nav.go`.
+Bake a navigation grid or mesh, find paths, move agents, mark areas and cross runtime links.
 
-[Read 3D physics and navigation](api/physics-3d.md#navigation-nav).
+[Read Navigation and agents](api/navigation.md#navigation-nav).
 
 ## AI (behavior trees, perception, steering)
 

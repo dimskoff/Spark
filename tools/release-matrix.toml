@@ -112,3 +112,4 @@ physics-rigs = {}
 ragdoll-demo = {}
 strategy-navmesh = { scenario = "route" }
 terrain-demo = { golden = "terrain-demo", scenario = "drive" }
+crowd-demo = { scenario = "crowd" }

@@ -16,10 +16,10 @@
 
 - [Getting started](docs/api/getting-started.md): Create, run, check and build a game; conventions; script callbacks; a complete example.
 - [Game structure, time and events](docs/api/game-structure.md): The game folder and modules; timers, tasks and waits; events; vectors and math.
-- [Objects and the camera](docs/api/objects.md): Spawning, grouping, transforms, tags, finding objects and the camera.
+- [Objects](docs/api/objects.md): Spawning, grouping, transforms, tags and finding objects (the camera is on the camera page).
 - [IK and foot placement](docs/api/ik.md): Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
 - [Motion matching](docs/api/motion-matching.md): A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
-- [Camera rigs](docs/api/camera-rigs.md): Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.
+- [Camera and camera rigs](docs/api/camera-rigs.md): The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
 - [Decals](docs/api/decals.md): Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
 - [Object scripts and type checking](docs/api/object-scripts.md): Per-object scripts with props and callbacks; static type checking with luau-lsp.
 - [Meshes, materials, camera and lights](docs/api/rendering.md): Meshes, textures, materials, colors, the camera, lights and graphics settings.
@@ -27,7 +27,8 @@
 - [Models, animation, particles and tweens](docs/api/animation.md): glTF models and clips, particles, cut-scene timelines and tweens.
 - [FBX models](docs/api/fbx.md): Loading Autodesk FBX 7.x: nodes, meshes, skins, animation stacks and PBR sets found by name.
 - [Animation machines in a scene](docs/api/animation-machine.md): A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
-- [3D physics and navigation](docs/api/physics-3d.md): Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.
+- [3D physics](docs/api/physics-3d.md): Rigid bodies, colliders, joints, raycasts, queries and layers.
+- [Navigation and agents](docs/api/navigation.md): Bake grids and meshes, find paths, steer walkers, mark areas and cross runtime links.
 - [Destruction](docs/api/destruction.md): Pre-fractured objects that break into physical debris when a hit is strong enough.
 - [Character controller](docs/api/character.md): Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.
 - [Game AI](docs/api/ai.md): Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.

@@ -712,12 +712,12 @@ Example call:
 | `shaders` | The whole [shader guide](SPARK_SHADERS.md). |
 | `recipes` | The whole [recipe book](GAME_RECIPES.md) - complete working examples to copy. |
 
-The `docs/api/` pages are generated from `docs/api/_guide.md` and `docs/spark.d.luau`; the 17 ids below are exactly
+The `docs/api/` pages are generated from `docs/api/_guide.md` and `docs/spark.d.luau`; the ids below are exactly
 the ones `spark_api::pages()` routes, one page per id under `docs/api/`:
 
 ```text
 getting-started, game-structure, objects, object-scripts, rendering, render-settings, animation,
-physics-3d, physics-2d, drawing, ui, ui-layout, input-audio, networking, assets, save-misc, tooling
+physics-3d, navigation, physics-2d, drawing, ui, ui-layout, input-audio, networking, assets, save-misc, tooling
 ```
 
 Read them by topic instead of by shell - a game folder has the same files, so the answer is the page the game was

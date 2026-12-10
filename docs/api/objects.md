@@ -1,6 +1,6 @@
-# Objects and the camera
+# Objects
 
-> Spawning, grouping, transforms, tags, finding objects and the camera.
+> Spawning, grouping, transforms, tags and finding objects (the camera is on the camera page).
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
@@ -62,16 +62,6 @@ boss.tags = { "enemy", "elite" }     -- replaces; reading `boss.tags` gives a ne
 - A tag is a non-empty string of at most 64 bytes without control characters; case matters; duplicates are dropped.
 - In a prefab instance the instance's `tags` replace the prefab root's tags; for another node of the prefab write
   `"leaf/node.tags" = ["a", "b"]` under `[node.overrides]`. `scene.save` writes the difference by itself.
-
-## The camera and camera objects
-
-`camera` is the scene's one render camera. A scene file can also hold an object with a `camera` component
-(`[node.camera]`: `fov`, `near`, `far`, `ortho`, `active`; the position and rotation are the object's transform). When there
-is one, the `camera` global and the object stay in step: loading the scene moves `camera` to the object, and
-`camera.position = ...`, `camera.fov = ...`, `camera:look_at(...)` change the object, so `scene.save` writes them. Moving the
-object itself (`find("Cam").position = ...`) moves `camera` at the end of `update` and of `late_update`. With several camera
-objects the first **active** one (in the order they were created / loaded) is used; `active = false` hands over to the next.
-A scene with no camera object behaves exactly as before. There is no `obj.fov`: scripts use the `camera` global.
 
 ## API reference
 
@@ -291,40 +281,6 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `shatter`: Breaks the object when `force` is above its strength and returns whether it broke now. `point` is the world-space hit point (default: the object's position), or pass the force alone as `obj:shatter(force)`. Delivered to `obj:on("broken", fn)` as a table `{ point = vector, force = number }`.
 - `torque2d`: Angular impulse about Z.
 - `move2d`: Moves a solid kinematic XY body and returns the actual world delta and grounded state. Call in fixed_update.
-
-### `Camera` (class)
-
-```luau
-camera.position: vector
-camera.x: number
-camera.y: number
-camera.z: number
-camera.rotation: vector
-camera.fov: number
-camera.near: number
-camera.far: number
-camera.ortho: number?
-camera:look_at(target: vector | Object)
-camera:world_to_screen(pos: vector | Object) -> (number?, number?, number?)
-camera:screen_to_ray(x: number?, y: number?) -> (vector, vector)
-camera:translate(delta: vector)
-camera:forward() -> vector
-camera:right() -> vector
-camera:up() -> vector
-camera:rig(opts: CameraRigSpec) -> CameraRig
-```
-
-- `rig`: Makes a camera rig the one that drives the camera and returns its handle. A new call replaces the old rig.
-
-### `camera` (value)
-
-```luau
-camera: Camera
-```
-
-The scene's camera. A loaded scene can contain an object with a `camera` component (`[node.camera]`); then this camera
-follows the first active one and writing to it (`camera.position = ...`, `camera.fov = ...`) moves/changes that object,
-so `scene.save` writes the new values. Without a camera object it is the free camera it always was.
 
 ### `SpawnProps` (type)
 

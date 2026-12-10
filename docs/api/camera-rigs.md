@@ -1,10 +1,20 @@
-# Camera rigs
+# Camera and camera rigs
 
-> Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.
+> The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
+
+## The camera and camera objects
+
+`camera` is the scene's one render camera. A scene file can also hold an object with a `camera` component
+(`[node.camera]`: `fov`, `near`, `far`, `ortho`, `active`; the position and rotation are the object's transform). When there
+is one, the `camera` global and the object stay in step: loading the scene moves `camera` to the object, and
+`camera.position = ...`, `camera.fov = ...`, `camera:look_at(...)` change the object, so `scene.save` writes them. Moving the
+object itself (`find("Cam").position = ...`) moves `camera` at the end of `update` and of `late_update`. With several camera
+objects the first **active** one (in the order they were created / loaded) is used; `active = false` hands over to the next.
+A scene with no camera object behaves exactly as before. There is no `obj.fov`: scripts use the `camera` global.
 
 ## Camera rigs
 
@@ -35,6 +45,40 @@ the final position of the frame, and it wins over an active camera object. `rig:
 
 Signatures, field names, defaults and units for the items on this page. The full declarations are in
 [`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+
+### `Camera` (class)
+
+```luau
+camera.position: vector
+camera.x: number
+camera.y: number
+camera.z: number
+camera.rotation: vector
+camera.fov: number
+camera.near: number
+camera.far: number
+camera.ortho: number?
+camera:look_at(target: vector | Object)
+camera:world_to_screen(pos: vector | Object) -> (number?, number?, number?)
+camera:screen_to_ray(x: number?, y: number?) -> (vector, vector)
+camera:translate(delta: vector)
+camera:forward() -> vector
+camera:right() -> vector
+camera:up() -> vector
+camera:rig(opts: CameraRigSpec) -> CameraRig
+```
+
+- `rig`: Makes a camera rig the one that drives the camera and returns its handle. A new call replaces the old rig.
+
+### `camera` (value)
+
+```luau
+camera: Camera
+```
+
+The scene's camera. A loaded scene can contain an object with a `camera` component (`[node.camera]`); then this camera
+follows the first active one and writing to it (`camera.position = ...`, `camera.fov = ...`) moves/changes that object,
+so `scene.save` writes the new values. Without a camera object it is the free camera it always was.
 
 ### `CameraRig` (class)
 

@@ -93,12 +93,11 @@ pub const PAGES: &[Page] = &[
     },
     Page {
         id: "objects",
-        title: "Objects and the camera",
-        summary: "Spawning, grouping, transforms, tags, finding objects and the camera.",
+        title: "Objects",
+        summary: "Spawning, grouping, transforms, tags and finding objects (the camera is on the camera page).",
         sections: &[
             section("Objects", "`spawn`, `group`, transforms, hierarchy, visibility and finding objects by name."),
             section("Tags", "Free labels on objects, saved in scenes and prefabs and queryable with `find_all_tagged`."),
-            section("The camera and camera objects", "The `camera` global and scene objects with a camera component stay in step."),
         ],
         items: &[
             "fn:spawn",
@@ -110,8 +109,6 @@ pub const PAGES: &[Page] = &[
             "fn:destroy",
             "fn:dump_scene",
             "class:Object",
-            "class:Camera",
-            "value:camera",
             "type:SpawnProps",
         ],
     },
@@ -134,10 +131,13 @@ pub const PAGES: &[Page] = &[
     },
     Page {
         id: "camera-rigs",
-        title: "Camera rigs",
-        summary: "Follow and orbit rigs with damping, look-ahead, collision, transitions and deterministic shake.",
-        sections: &[section("Camera rigs", "`camera.rig` follows or orbits an object, frame-rate independent and seeded.")],
-        items: &["class:CameraRig", "type:CameraRigSpec"],
+        title: "Camera and camera rigs",
+        summary: "The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.",
+        sections: &[
+            section("The camera and camera objects", "The `camera` global and scene objects with a camera component stay in step."),
+            section("Camera rigs", "`camera.rig` follows or orbits an object, frame-rate independent and seeded."),
+        ],
+        items: &["class:Camera", "value:camera", "class:CameraRig", "type:CameraRigSpec"],
     },
     Page {
         id: "decals",
@@ -258,15 +258,11 @@ pub const PAGES: &[Page] = &[
     },
     Page {
         id: "physics-3d",
-        title: "3D physics and navigation",
-        summary: "Rigid bodies, colliders, joints, raycasts, queries, layers and navigation.",
-        sections: &[
-            section("Physics", "rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fixed ticks."),
-            section("Navigation (nav)", "Bake a navigation mesh, find paths and move agents with `nav.go`."),
-        ],
+        title: "3D physics",
+        summary: "Rigid bodies, colliders, joints, raycasts, queries and layers.",
+        sections: &[section("Physics", "rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fixed ticks.")],
         items: &[
             "table:physics",
-            "table:nav",
             "fn:raycast",
             "fn:pick",
             "type:BodyType",
@@ -279,10 +275,17 @@ pub const PAGES: &[Page] = &[
             "type:QueryShape",
             "type:RagdollOptions",
             "class:Ragdoll",
-            "type:NavMode",
-            "type:NavArea",
-            "type:NavLink",
         ],
+    },
+    Page {
+        id: "navigation",
+        title: "Navigation and agents",
+        summary: "Bake grids and meshes, find paths, steer walkers, mark areas and cross runtime links.",
+        sections: &[section(
+            "Navigation (nav)",
+            "Bake a navigation grid or mesh, find paths, move agents, mark areas and cross runtime links.",
+        )],
+        items: &["table:nav", "type:NavMode", "type:NavArea", "type:NavLink"],
     },
     Page {
         id: "destruction",
