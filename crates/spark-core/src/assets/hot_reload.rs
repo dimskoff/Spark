@@ -42,7 +42,8 @@ impl Assets {
         let meshes =
             if let Some(&id) = self.model_paths.get(path) { self.refresh_document_model(id, &relative, &mut fresh)? } else { Vec::new() };
         if let Some(id) = texture {
-            self.replace_texture_image(id, fresh.textures.pop().expect("decoded texture"));
+            let image = fresh.textures.pop().ok_or_else(|| "hot reload: missing decoded texture".to_string())?;
+            self.replace_texture_image(id, image);
             self.texture_mips.remove(&id);
             if let Some(mips) = fresh.texture_mips.remove(&TextureId(0)) {
                 self.texture_mips.insert(id, mips);
@@ -50,7 +51,8 @@ impl Assets {
             self.cache_stamps.insert(id, fresh.cache_stamps.get(&TextureId(0)).copied().flatten());
         }
         if let Some(id) = cube {
-            self.cubemaps[id.0 as usize] = fresh.cubemaps.pop().expect("decoded cubemap");
+            let faces = fresh.cubemaps.pop().ok_or_else(|| "hot reload: missing decoded cubemap".to_string())?;
+            self.cubemaps[id.0 as usize] = faces;
             self.cubemap_uids[id.0 as usize] = self.uid();
             // Cubemap bind groups cache the handle. The other GPU assets keep their data by UID.
             self.generation += 1;
@@ -75,8 +77,8 @@ impl Assets {
                 stable[decoded.0 as usize].push(MeshId(i as u32));
             }
         }
-        let mut spare: BTreeSet<_> =
-            self.model(id).expect("loaded model").mesh_ids().filter(|&mesh| self.mesh_source(mesh) == &MeshSource::RuntimeOnly).collect();
+        let existing = self.model(id).ok_or_else(|| "hot reload: model slot is empty".to_string())?;
+        let mut spare: BTreeSet<_> = existing.mesh_ids().filter(|&mesh| self.mesh_source(mesh) == &MeshSource::RuntimeOnly).collect();
         let mut embedded = vec![None; fresh.textures.len()];
         for (key, &old_id) in self.embedded.iter().filter(|(key, _)| embedded_in(key, relative)) {
             let new_id = fresh.embedded.get(key).ok_or_else(|| format!("the new model no longer supplies '{key}'"))?;
@@ -84,7 +86,11 @@ impl Assets {
         }
 
         // No more fallible work: refresh the existing slots and map the new model to the live asset arrays.
-        let mut model = fresh.models[decoded.0 as usize].take().expect("decoded model");
+        let mut model = fresh
+            .models
+            .get_mut(decoded.0 as usize)
+            .and_then(Option::take)
+            .ok_or_else(|| "hot reload: missing decoded model".to_string())?;
         let mut mesh_ids = Vec::new();
         let mut updated = Vec::new();
         for (((mesh, bounds), source), mut slots) in
