@@ -40,6 +40,54 @@ jobs:
           python -c 'import json,sys; m=json.loads(sys.argv[1]); assert m["include"], "the matrix is empty: nothing would be verified"; print("platforms: " + ", ".join(e["name"] for e in m["include"]))' "$matrix"
           echo "desktop=$matrix" >> "$GITHUB_OUTPUT"
 
+  # Native build and test on the two non-Windows hosts. The desktop gate below is still the release
+  # verdict; this job catches a cfg(target_os) break in minutes and exercises the suite on lavapipe
+  # (a software Vulkan device), so a machine without a GPU still reaches the renderer tests.
+  crossplat:
+    name: Cross-platform cargo (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux audio, input and desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config mesa-vulkan-drivers xvfb xauth
+      - name: Point Vulkan at lavapipe
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          icd="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -n "$icd"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          echo "using $icd"
+      - name: Build the workspace
+        run: cargo build --workspace --locked -j 2
+      - name: Linux tests (Xvfb + lavapipe)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a cargo test --workspace --locked --no-fail-fast -j 2
+      - name: macOS tests
+        if: runner.os == 'macOS'
+        run: cargo test --workspace --locked --no-fail-fast -j 2
+      # A compile check is not a runtime check: open a generated game headlessly so the software
+      # Vulkan device actually creates an instance, a surface and a frame.
+      - name: Linux headless smoke
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./target/debug/spark --version
+          ./target/debug/spark new "$RUNNER_TEMP/xplat-smoke" --template 3d
+          xvfb-run -a ./target/debug/spark check "$RUNNER_TEMP/xplat-smoke" --json
+
   # The hosted job adds only runner provisioning and artifact upload around the local gate. Every
   # step that decides pass or fail is tools/verify.ps1 on Windows and tools/verify.sh elsewhere.
   desktop:
