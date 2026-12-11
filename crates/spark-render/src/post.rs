@@ -605,7 +605,13 @@ impl Renderer {
                         };
                         pipeline
                     }
-                    r => self.pipeline(r, key),
+                    r => {
+                        let Some(pipeline) = self.try_pipeline(r, key) else {
+                            log::error!("post: shader {:?} has no pipeline for this target; skipping the stage", r);
+                            break 'stage false;
+                        };
+                        pipeline
+                    }
                 };
                 let out = match st.output {
                     TexRef::Output => view,

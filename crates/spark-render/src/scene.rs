@@ -902,8 +902,14 @@ impl Renderer {
             let mut last_skin: Option<ObjectId> = None;
             // Without a split this one pass draws both halves; with one, each phase draws only its own.
             for b in batches.iter().filter(|b| !split || blended(b) != opaque) {
+                let pipe_key = (self.scene_format, b.variant, samples);
                 if last_pipe != Some((b.shader, b.variant)) {
-                    pass.set_pipeline(self.pipeline(b.shader, (self.scene_format, b.variant, samples)));
+                    let Some(pipe) = self.try_pipeline(b.shader, pipe_key).or_else(|| self.try_pipeline(ShaderRef::Default, pipe_key))
+                    else {
+                        log::error!("scene: missing pipeline for shader {:?} variant {}; skipping batch", b.shader, b.variant);
+                        continue;
+                    };
+                    pass.set_pipeline(pipe);
                     last_pipe = Some((b.shader, b.variant));
                 }
                 if last_shader != Some(b.shader) {
@@ -911,7 +917,9 @@ impl Renderer {
                     last_shader = Some(b.shader);
                 }
                 pass.set_bind_group(1, &self.object_bind_group, &[]);
-                let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
+                let Some(mesh) = self.meshes.get(b.mesh).and_then(|m| m.as_ref()) else {
+                    continue;
+                };
                 let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, nearest);
                 if last_texture != Some(textures) {
                     let group = match b.maps(nearest) {
@@ -1150,13 +1158,9 @@ impl Renderer {
         for b in self.batches.iter().filter(|b| b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) == 0) {
             if last_pipe != Some((b.shader, b.variant)) {
                 let key = (self.scene_format, b.variant, 1);
-                let pipe = self
-                    .shader(b.shader)
-                    .pipelines
-                    .get(&key)
-                    .and_then(|p| p.as_ref())
-                    // `capture_probe` ensured the default pipeline for a variant whose shader the GPU rejected.
-                    .unwrap_or_else(|| self.pipeline(ShaderRef::Default, key));
+                let Some(pipe) = self.try_pipeline(b.shader, key).or_else(|| self.try_pipeline(ShaderRef::Default, key)) else {
+                    continue;
+                };
                 pass.set_pipeline(pipe);
                 last_pipe = Some((b.shader, b.variant));
             }
@@ -1165,7 +1169,9 @@ impl Renderer {
                 last_shader = Some(b.shader);
             }
             pass.set_bind_group(1, &self.object_bind_group, &[]);
-            let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
+            let Some(mesh) = self.meshes.get(b.mesh).and_then(|m| m.as_ref()) else {
+                continue;
+            };
             let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, nearest);
             if last_texture != Some(textures) {
                 let group = match b.maps(nearest) {

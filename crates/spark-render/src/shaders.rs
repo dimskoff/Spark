@@ -86,9 +86,8 @@ impl Renderer {
         s.pipelines.get(&key).is_some_and(|p| p.is_some())
     }
 
-    pub(crate) fn pipeline(&self, r: ShaderRef, key: PipelineKey) -> &wgpu::RenderPipeline {
-        // caller must ensure_shader_pipeline() before calling pipeline().
-        self.shader(r).pipelines[&key].as_ref().expect("pipeline ensured")
+    pub(crate) fn try_pipeline(&self, r: ShaderRef, key: PipelineKey) -> Option<&wgpu::RenderPipeline> {
+        self.shader(r).pipelines.get(&key).and_then(|p| p.as_ref())
     }
 }
 
