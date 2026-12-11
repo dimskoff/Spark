@@ -249,10 +249,9 @@ pub(crate) fn coded(code: &str, message: impl std::fmt::Display) -> String {
     format!("{code}: {message}")
 }
 
-/// The code of a tool error: the leading MCP code of the message, or [`MCP_BAD_ARGS`] when it has none.
+/// The code of a tool error: any leading registered `SPK-*` code of the message, or [`MCP_BAD_ARGS`] when it has none.
 pub(crate) fn tool_error_code(message: &str) -> &'static str {
-    let head = message.trim_start();
-    [MCP_BAD_ARGS, MCP_NOT_FOUND, MCP_RUNTIME].into_iter().find(|code| head.starts_with(code)).unwrap_or(MCP_BAD_ARGS)
+    crate::util::extract_registered_code(message).unwrap_or(MCP_BAD_ARGS)
 }
 
 /// The arguments of a call checked against the tool's own `inputSchema`, so a value the schema rules out (a string
@@ -1134,6 +1133,8 @@ mod tests {
         assert_eq!(body["code"], MCP_RUNTIME);
         assert_eq!(tool_error_code(&format!("{MCP_RUNTIME}: boom")), MCP_RUNTIME);
         assert_eq!(tool_error_code("plain text"), MCP_BAD_ARGS, "an unclassified message is still a tool error with a code");
+        assert_eq!(tool_error_code("SPK-1403: not a game folder"), "SPK-1403");
+        assert_eq!(tool_error_code("SPK-VIS-HIDDEN: invisible"), "SPK-VIS-HIDDEN");
         // An exit-2 child that printed human text instead of a coded JSON envelope is wrapped, never left without a code.
         let usage = child_out(&Child { code: EXIT_USAGE, stdout: "spark: bad flag".into(), stderr: String::new(), timed_out: false });
         let body: Value = serde_json::from_str(&usage.text).unwrap();

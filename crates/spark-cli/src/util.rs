@@ -45,13 +45,17 @@ pub fn json_error(command: &str, message: &str) -> Value {
     json!({ "command": command, "ok": false, "exit_code": EXIT_USAGE, "code": error_code(message), "error": message })
 }
 
-/// The leading `SPK-NNNN` of a message, or [`CLI_USAGE_CODE`].
-pub fn error_code(message: &str) -> &str {
+/// The leading registered `SPK-*` code of a message (numbered or named), or `None`.
+pub fn extract_registered_code(message: &str) -> Option<&'static str> {
     let head = message.trim_start();
     let end = head.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(head.len());
     let token = &head[..end];
-    let numbered = token.strip_prefix("SPK-").is_some_and(|n| n.len() == 4 && n.bytes().all(|b| b.is_ascii_digit()));
-    if numbered { token } else { CLI_USAGE_CODE }
+    spark_api::lookup(token).map(spark_api::SpkCode::code)
+}
+
+/// The leading registered `SPK-*` code of a message, or [`CLI_USAGE_CODE`].
+pub fn error_code(message: &str) -> &'static str {
+    extract_registered_code(message).unwrap_or(CLI_USAGE_CODE)
 }
 
 #[cfg(test)]
@@ -63,6 +67,8 @@ mod code_tests {
         let plain = super::json_error("check", "--frames needs a value");
         assert_eq!(plain["code"], super::CLI_USAGE_CODE);
         assert_eq!(super::error_code("SPK-12: short"), super::CLI_USAGE_CODE);
+        assert_eq!(super::error_code("SPK-VIS-PARENT-HIDDEN: ancestor is hidden"), "SPK-VIS-PARENT-HIDDEN");
+        assert_eq!(super::error_code("SPK-9999: unregistered"), super::CLI_USAGE_CODE);
     }
 }
 
