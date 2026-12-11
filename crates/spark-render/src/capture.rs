@@ -90,7 +90,7 @@ impl Renderer {
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
-        let start = std::time::Instant::now();
+        let start = spark_core::clock::Instant::now();
         self.ensure_capture();
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark bench") });
@@ -102,7 +102,7 @@ impl Renderer {
         self.capture = Some(capture);
         self.last_stats = stats;
         let commands = encoder.finish();
-        let recorded = std::time::Instant::now();
+        let recorded = spark_core::clock::Instant::now();
         self.queue.submit([commands]);
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU wait failed: {e}"))?;
         Ok((recorded - start, recorded.elapsed()))

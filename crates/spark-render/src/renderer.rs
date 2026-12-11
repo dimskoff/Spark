@@ -245,6 +245,7 @@ fn lost_flag_in(list: &mut SharedDevices, device: &wgpu::Device) -> Arc<AtomicBo
 
 impl Renderer {
     /// Renderer that presents to a window.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new_windowed<W>(window: Arc<W>, width: u32, height: u32, vsync: bool) -> Result<Self, String>
     where
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
@@ -281,11 +282,41 @@ impl Renderer {
     }
 
     /// Renderer without a window (tests, CI, AI screenshots).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new_headless(width: u32, height: u32) -> Result<Self, String> {
         let instance = wgpu::Instance::new(with_backend_env(wgpu::InstanceDescriptor::new_without_display_handle_from_env()));
         let adapter = request_adapter(&instance, None)?;
         let (device, queue) = request_device(&adapter)?;
         Self::build(&instance, &adapter, device, queue, width, height)
+    }
+
+    /// Renderer for a browser canvas. The caller creates the WebGPU instance and its canvas surface and awaits this,
+    /// because the browser grants an adapter and a device only asynchronously.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn new_web(instance: wgpu::Instance, surface: wgpu::Surface<'static>, width: u32, height: u32) -> Result<Self, String> {
+        let adapter = request_adapter_async(&instance, Some(&surface)).await?;
+        let (device, queue) = request_device_async(&adapter).await?;
+        let caps = surface.get_capabilities(&adapter);
+        let Some(&first) = caps.formats.first() else {
+            return Err("the GPU cannot present to this canvas".into());
+        };
+        let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(first);
+        let view_format = format.add_srgb_suffix();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            view_formats: if view_format != format { vec![view_format] } else { vec![] },
+            alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
+            width: width.max(1),
+            height: height.max(1),
+            desired_maximum_frame_latency: 2,
+            present_mode: wgpu::PresentMode::AutoVsync,
+        };
+        surface.configure(&device, &config);
+        let mut renderer = Self::build(&instance, &adapter, device, queue, width, height)?;
+        renderer.surface = Some(SurfaceState { surface, config, view_format });
+        Ok(renderer)
     }
 
     /// Renderer on a GPU device owned by someone else (the editor shares egui's device so the
@@ -405,6 +436,7 @@ impl Renderer {
 
     /// Recreates device, queue and GPU resources after a device loss (the window surface is
     /// reconfigured). Assets are re-uploaded on the next frame.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn recover(&mut self) -> Result<(), String> {
         log::info!("attempting GPU device recovery...");
         // Nothing is taken out of the renderer before the new device and the new renderer exist: a failed attempt (the
@@ -431,6 +463,12 @@ impl Renderer {
         self.device_lost.store(false, std::sync::atomic::Ordering::SeqCst);
         *self = new;
         Ok(())
+    }
+
+    /// The browser cannot block on a new adapter and device; a lost device means reloading the page.
+    #[cfg(target_arch = "wasm32")]
+    pub fn recover(&mut self) -> Result<(), String> {
+        Err("GPU device lost: reload the page to restart the game (the browser build cannot recreate it in place)".into())
     }
 
     /// Draws the world to the window.

@@ -748,7 +748,7 @@ impl Renderer {
             self.built_in_post[kind as usize].pipelines.insert(key, None);
             return false;
         };
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = crate::gpu_util::validation_scope(&self.device);
         let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
             layout: Some(&layout),
@@ -770,7 +770,7 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let pipeline = match pollster::block_on(scope.pop()) {
+        let pipeline = match crate::gpu_util::scope_error(scope) {
             None => Some(pipeline),
             Some(e) => {
                 log::error!("post stage {entry}: cannot build its pipeline: {e}");

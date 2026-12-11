@@ -772,16 +772,14 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
     if (base.a < object.emissive.a) {
         discard;
     }
+    // Sampled before the branch: `textureSample` uses implicit derivatives, which WGSL only allows in uniform control
+    // flow, and `object` (a module-scope private read per instance) is not uniform: Chrome rejects the sample inside
+    // `if (has_orm)`. Sampling the 1x1 map of a material without ORM costs nothing and the branch only picks the value.
+    let orm_sample = textureSample(orm_texture, base_sampler, f.uv).rgb;
     let has_orm = (u32(object.pbr.w + 0.5) & 1u) == 1u;
-    var metal = object.pbr.x;
-    var rough = object.pbr.y;
-    var occlusion = 1.0;
-    if (has_orm) {
-        let orm = textureSample(orm_texture, base_sampler, f.uv).rgb;
-        occlusion = orm.r;
-        rough = rough * orm.g;
-        metal = metal * orm.b;
-    }
+    var metal = select(object.pbr.x, object.pbr.x * orm_sample.b, has_orm);
+    var rough = select(object.pbr.y, object.pbr.y * orm_sample.g, has_orm);
+    let occlusion = select(1.0, orm_sample.r, has_orm);
     let debug = u32(frame.ibl.w + 0.5);
     if (debug != 0u) {
         return vec4<f32>(debug_view(debug, f.world_pos, n, base.rgb, metal, rough), base.a);

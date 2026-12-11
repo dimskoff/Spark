@@ -5,6 +5,35 @@ use std::num::NonZeroU64;
 use spark_core::Mat4;
 
 use crate::uniforms::*;
+
+/// Opens the validation error scope that wraps shader and pipeline creation.
+///
+/// Desktop resolves it synchronously in [`scope_error`]. The browser resolves error scopes only asynchronously, and
+/// dropping the guard would swallow the message, so the web build opens no scope at all: a rejected shader or
+/// pipeline surfaces through the device's uncaptured-error callback (`init::watch_device`) instead of replacing it
+/// with the default.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn validation_scope(device: &wgpu::Device) -> Option<wgpu::ErrorScopeGuard> {
+    Some(device.push_error_scope(wgpu::ErrorFilter::Validation))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn validation_scope(_device: &wgpu::Device) -> Option<wgpu::ErrorScopeGuard> {
+    None
+}
+
+/// Closes a scope opened by [`validation_scope`]. Desktop blocks on the result; the web build has no scope and
+/// returns `None` (the device callback reports the error).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn scope_error(scope: Option<wgpu::ErrorScopeGuard>) -> Option<wgpu::Error> {
+    pollster::block_on(scope?.pop())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn scope_error(_scope: Option<wgpu::ErrorScopeGuard>) -> Option<wgpu::Error> {
+    None
+}
+
 pub(crate) fn bind_group_layout(device: &wgpu::Device, label: &str, entries: &[wgpu::BindGroupLayoutEntry]) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
 }

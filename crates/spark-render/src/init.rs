@@ -819,7 +819,7 @@ pub(crate) fn watch_device(device: &wgpu::Device) -> Arc<AtomicBool> {
     device_lost
 }
 
-pub(crate) fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+pub(crate) async fn request_adapter_async(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
     let mut tried: Vec<&str> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
 
@@ -829,12 +829,15 @@ pub(crate) fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::
         (wgpu::PowerPreference::None, true, "force_fallback_adapter"),
     ] {
         tried.push(label);
-        match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: pref,
-            force_fallback_adapter: fallback,
-            compatible_surface: surface,
-            ..Default::default()
-        })) {
+        match instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: pref,
+                force_fallback_adapter: fallback,
+                compatible_surface: surface,
+                ..Default::default()
+            })
+            .await
+        {
             Ok(adapter) => {
                 let info = adapter.get_info();
                 log::info!("GPU adapter selected via {label}: {} ({:?})", info.name, info.backend);
@@ -847,7 +850,9 @@ pub(crate) fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::
         }
     }
 
-    let available: Vec<String> = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+    let available: Vec<String> = instance
+        .enumerate_adapters(wgpu::Backends::all())
+        .await
         .iter()
         .map(|a| {
             let info = a.get_info();
@@ -872,7 +877,7 @@ pub(crate) fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::
 /// intersected with the adapter's and every limit is clamped to it, so the device is never asked for more than the
 /// adapter reports. The granted limits are then checked with [`check_storage`], so a device that cannot run the
 /// storage-based 3D pass is refused here instead of at its first frame.
-pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
+pub(crate) async fn request_device_async(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
     let request = limits::select(&AdapterCaps::of(adapter));
     limits::log_request(&request);
     let desc = wgpu::DeviceDescriptor {
@@ -882,10 +887,22 @@ pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, w
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&desc)).map_err(|e| format!("cannot open GPU device: {e}"))?;
+    let (device, queue) = adapter.request_device(&desc).await.map_err(|e| format!("cannot open GPU device: {e}"))?;
     // Check the limits the device actually granted, not the ones that were requested.
     check_storage(&device.limits())?;
     Ok((device, queue))
+}
+
+/// Blocking [`request_adapter_async`] for desktop callers.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+    pollster::block_on(request_adapter_async(instance, surface))
+}
+
+/// Blocking [`request_device_async`] for desktop callers.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    pollster::block_on(request_device_async(adapter))
 }
 
 /// Proposed stable code for a device Spark refuses: it cannot grant the storage buffers the 3D pass needs.
@@ -946,6 +963,7 @@ pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
 
 /// Backends chosen by a `WGPU_BACKEND` value: `None` (unset or blank) means "all backends";
 /// otherwise the comma list (`dx12`, `vulkan,gl`, ...). Pure, so it needs no environment access.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn backends_from_value(value: Option<&std::ffi::OsStr>) -> wgpu::Backends {
     match value.map(|v| v.to_string_lossy()) {
         Some(v) if !v.trim().is_empty() => wgpu::Backends::from_comma_list(&v),
@@ -955,6 +973,7 @@ pub(crate) fn backends_from_value(value: Option<&std::ffi::OsStr>) -> wgpu::Back
 
 /// Applies the `WGPU_BACKEND` env var to `desc` (read once, never modified). wgpu itself would treat a
 /// blank value as "no backend at all", so a blank value is handled here as "unset".
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn with_backend_env(mut desc: wgpu::InstanceDescriptor) -> wgpu::InstanceDescriptor {
     desc.backends = backends_from_value(std::env::var_os("WGPU_BACKEND").as_deref());
     desc
