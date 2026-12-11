@@ -1,4 +1,4 @@
--- Buoyancy on a wavy sea: a compound boat, a crate that floats and a heavy ball that sinks.
+-- Buoyancy on a wavy sea: a compound boat, a crate that floats and a heavy ball that sinks out of sight.
 -- The water surface is drawn as plane tiles moved by `water:height(x, z)`. Esc quits.
 local water
 local boat
@@ -9,7 +9,9 @@ local events = {}
 function start()
     sun(vec3(-0.5, -1, -0.3), "white", 1.2)
     sky(true)
-    spawn(Mesh.plane(120), "#c9b07a", { position = vec3(0, -5, 0), body = "static" })
+    -- The sea floor only catches the sinking ball; the opaque water hides it. Without it, the sky shows through the
+    -- hairline gaps between wave tiles, where a tan floor would read as a hole in the sea.
+    spawn(Mesh.plane(120), "#c9b07a", { position = vec3(0, -5, 0), body = "static", visible = false })
 
     water = physics.water({
         min = vec3(-30, -6, -30),
