@@ -28,6 +28,7 @@ struct RecentRow {
 struct NewProject {
     name: String,
     location: String,
+    template: spark_project::template::Template,
     error: Option<String>,
     /// Focus the name field once when the dialog opens.
     focus: bool,
@@ -145,6 +146,7 @@ impl WelcomeScreen {
                     self.new_project = Some(NewProject {
                         name: unique_name(settings),
                         location: settings.projects_dir().display().to_string(),
+                        template: spark_project::template::Template::Scene,
                         error: None,
                         focus: true,
                     });
@@ -156,15 +158,30 @@ impl WelcomeScreen {
         // Quick-start templates row so the Project Hub is actionable even with few or no recent projects.
         theme::caption(ui, t("editor_ui.welcome_templates"));
         ui.add_space(4.0);
+        use spark_project::template::Template;
         let templates = [
-            (icon::CUBE, theme::ACCENT, t("editor_ui.welcome_tpl_empty"), t("editor_ui.welcome_tpl_empty_hint"), "my_3d_game"),
-            (icon::SCENE, theme::INFO, t("editor_ui.welcome_tpl_arena"), t("editor_ui.welcome_tpl_arena_hint"), "arena_game"),
-            (icon::SQUARES, theme::OK, t("editor_ui.welcome_tpl_2d"), t("editor_ui.welcome_tpl_2d_hint"), "my_2d_game"),
+            (
+                icon::CUBE,
+                theme::ACCENT,
+                t("editor_ui.welcome_tpl_empty"),
+                t("editor_ui.welcome_tpl_empty_hint"),
+                "my_3d_game",
+                Template::Empty,
+            ),
+            (
+                icon::SCENE,
+                theme::INFO,
+                t("editor_ui.welcome_tpl_arena"),
+                t("editor_ui.welcome_tpl_arena_hint"),
+                "arena_game",
+                Template::Scene,
+            ),
+            (icon::SQUARES, theme::OK, t("editor_ui.welcome_tpl_2d"), t("editor_ui.welcome_tpl_2d_hint"), "my_2d_game", Template::D2),
         ];
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let card_w = ((ui.available_width() - 20.0) / 3.0).clamp(150.0, 240.0);
-            for (glyph, color, title, hint, default_slug) in templates {
+            for (glyph, color, title, hint, default_slug, template) in templates {
                 let (rect, resp) = ui.allocate_exact_size(vec2(card_w, 72.0), Sense::click());
                 let painter = ui.painter_at(rect);
                 let fill = if resp.hovered() { theme::RAISED } else { theme::SURFACE };
@@ -193,6 +210,7 @@ impl WelcomeScreen {
                     self.new_project = Some(NewProject {
                         name: default_slug.to_string(),
                         location: settings.projects_dir().display().to_string(),
+                        template,
                         error: None,
                         focus: true,
                     });
@@ -277,7 +295,11 @@ impl WelcomeScreen {
                     } else if target.exists() && std::fs::read_dir(&target).map(|mut d| d.next().is_some()).unwrap_or(true) {
                         np.error = Some(tf("welcome.exists", &[("path", &target.display())]));
                     } else {
-                        result = Some(AppAction::CreateProject { dir: target.clone(), title: np.name.trim().to_string() });
+                        result = Some(AppAction::CreateProject {
+                            dir: target.clone(),
+                            title: np.name.trim().to_string(),
+                            template: np.template,
+                        });
                     }
                 }
                 if ui.button(t("common.cancel")).clicked() {

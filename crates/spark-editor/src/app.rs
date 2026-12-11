@@ -21,6 +21,7 @@ pub enum AppAction {
     CreateProject {
         dir: PathBuf,
         title: String,
+        template: spark_project::template::Template,
     },
     CloseProject,
     /// Language / scale / ... changed: apply and save.
@@ -108,8 +109,8 @@ impl EditorApp {
         }
     }
 
-    fn create_project(&mut self, dir: PathBuf, title: String) {
-        match spark_project::create_from(&dir, &title, spark_project::template::Template::Scene) {
+    fn create_project(&mut self, dir: PathBuf, title: String, template: spark_project::template::Template) {
+        match spark_project::create_from(&dir, &title, template) {
             Ok(dir) => {
                 if let Some(parent) = dir.parent() {
                     self.settings.projects_dir = Some(parent.to_path_buf());
@@ -290,7 +291,7 @@ impl eframe::App for EditorApp {
         };
         match action {
             Some(AppAction::OpenProject(p)) => self.open_project(&p),
-            Some(AppAction::CreateProject { dir, title }) => self.create_project(dir, title),
+            Some(AppAction::CreateProject { dir, title, template }) => self.create_project(dir, title, template),
             Some(AppAction::CloseProject) => self.close_project(),
             Some(AppAction::SettingsChanged) => self.apply_settings(&ctx),
             Some(AppAction::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
