@@ -23,13 +23,7 @@ fn mode(mode: Option<&str>, default: NavMode) -> LuaResult<NavMode> {
 }
 
 fn check_keys(t: &Table, keys: &[&str], what: &str) -> LuaResult<()> {
-    for entry in t.pairs::<String, Value>() {
-        let (k, _) = entry?;
-        if !keys.contains(&k.as_str()) {
-            return Err(rt(format!("{what}: unknown key '{k}' (allowed: {})", keys.join(", "))));
-        }
-    }
-    Ok(())
+    crate::convert::check_table_keys(t, what, keys)
 }
 
 fn area(t: Table) -> LuaResult<NavArea> {

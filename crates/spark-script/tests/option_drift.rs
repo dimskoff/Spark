@@ -127,3 +127,122 @@ fn every_documented_spec_key_reaches_a_typed_converter() {
     }
     assert!(quit, "the option-drift script did not finish");
 }
+
+/// Subsystem option tables documented in `docs/spark.d.luau` (beyond the 6 reflected spec tables):
+/// every documented key must be recognized by the runtime parser (never rejected as `unknown`), and
+/// an undocumented key (`frobnicate`) must be rejected.
+const SUBSYSTEM_CALLS: &[(&str, &str, &str)] = &[
+    ("particles", "ParticleSpec", "spawn(Mesh.cube()):particles({ {key} = function() end })"),
+    ("trail", "TrailSpec", "spawn(Mesh.cube()):trail({ {key} = function() end })"),
+    ("line", "LineSpec", "line.create({ vec3(0, 0, 0), vec3(1, 0, 0) }, { {key} = function() end })"),
+    ("decal", "DecalSpec", "decals.add({ position = vec3(0, 0, 0), {key} = function() end })"),
+    ("sky", "SkySpec", "sky({ {key} = function() end })"),
+    ("camera_rig", "CameraRigSpec", "camera.rig({ target = spawn(Mesh.cube()), {key} = function() end })"),
+    ("reverb_zone", "ReverbZoneOptions", "sound.reverb_zone({ position = vec3(0, 0, 0), {key} = function() end })"),
+    ("tween", "TweenOptions", "tween(spawn(Mesh.cube()), { position = vec3(1, 0, 0) }, 1, { {key} = function() end })"),
+    ("reflection_probe", "ReflectionProbeSpec", "reflection_probe({ {key} = function() end })"),
+    ("water", "WaterSpec", "physics.water({ min = vec3(-2, -2, -2), max = vec3(2, 2, 2), {key} = function() end })"),
+    (
+        "character",
+        "CharacterOptions",
+        "(function() local o = spawn(Mesh.cube()) o:add_body({ type = 'kinematic', shape = 'capsule', radius = 0.35, height = 1.8 }) return physics.character(o, { {key} = function() end }) end)()",
+    ),
+    ("cloth", "ClothSpec", "cloth.attach(spawn(Mesh.plane(1, 1)), { {key} = function() end })"),
+    (
+        "vehicle",
+        "VehicleSpec",
+        "(function() local o = spawn(Mesh.cube()) o:add_body() return vehicle.attach(o, { wheels = { { position = vec3(0.8, 0, -1.4) } }, {key} = function() end }) end)()",
+    ),
+    (
+        "terrain",
+        "TerrainSpec",
+        "terrain.create({ size = vec3(8, 0, 8), resolution = 9, max_height = 5, layers = { { texture = Texture.solid('green') } }, {key} = function() end })",
+    ),
+];
+
+fn subsystem_script() -> String {
+    let api = spark_api::api();
+    let mut s = String::from(
+        r#"
+local failures = {}
+local function fail(message) failures[#failures + 1] = message end
+local function check_known(label, f)
+    local ok, err = pcall(f)
+    if not ok then
+        local text = tostring(err)
+        if text:find('unknown', 1, true) then
+            fail(label .. ': ' .. text)
+        end
+    end
+end
+local function rejected(label, key, f)
+    local ok, err = pcall(f)
+    if ok then
+        fail(label .. ': an undocumented key was accepted')
+    elseif not tostring(err):find('unknown', 1, true) or not tostring(err):find(key, 1, true) then
+        fail(label .. ': ' .. tostring(err))
+    end
+end
+"#,
+    );
+    let mut checked = 0usize;
+    for (call, table, template) in SUBSYSTEM_CALLS {
+        let ty = api.aliases.iter().find(|t| t.name == *table).unwrap_or_else(|| panic!("missing type {table} in spark.d.luau"));
+        let fields = ty.fields.as_ref().unwrap_or_else(|| panic!("type {table} has no table fields"));
+        for field in fields {
+            // Skip keys that are already supplied as required fixtures in the call template.
+            if ((*call == "decal" || *call == "reverb_zone") && field.name == "position")
+                || (*call == "camera_rig" && field.name == "target")
+                || (*call == "water" && matches!(field.name.as_str(), "min" | "max"))
+                || (*call == "vehicle" && field.name == "wheels")
+                || (*call == "terrain" && matches!(field.name.as_str(), "size" | "resolution" | "max_height" | "layers"))
+            {
+                continue;
+            }
+            let expr = template.replace("{key}", &field.name);
+            let _ = writeln!(s, "check_known('{} ({}): {}', function() {} end)", field.name, table, call, expr);
+            checked += 1;
+        }
+        let expr = template.replace("{key}", "frobnicate");
+        let _ = writeln!(s, "rejected('{call}: frobnicate', 'frobnicate', function() {expr} end)");
+    }
+    assert!(checked >= 80, "expected >= 80 subsystem spec keys checked, got {checked}");
+    s.push_str(
+        r#"
+function start()
+    if #failures > 0 then
+        table.sort(failures)
+        error('subsystem option drift (' .. #failures .. '):\n  ' .. table.concat(failures, '\n  '))
+    end
+    quit()
+end
+"#,
+    );
+    s
+}
+
+#[test]
+fn every_documented_subsystem_option_key_is_recognized_and_unknowns_rejected() {
+    let dir = std::env::temp_dir().join(format!("spark-subsystem-option-drift-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.luau");
+    std::fs::write(&main, subsystem_script()).unwrap();
+
+    let mut game = ScriptGame::new(main).hot_reload(false);
+    let mut world = World::new();
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
+    game.start(&mut world);
+    for _ in 0..5 {
+        if world.quit_requested() || game.error().is_some() {
+            break;
+        }
+        run_frame(&mut game, &mut world, 1.0 / 60.0);
+    }
+    let err = game.error().map(str::to_string);
+    let quit = world.quit_requested();
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Some(e) = err {
+        panic!("{e}");
+    }
+    assert!(quit, "the subsystem option-drift script did not finish");
+}

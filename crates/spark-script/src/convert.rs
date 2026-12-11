@@ -23,6 +23,27 @@ pub(crate) fn with<R>(lua: &Lua, f: impl FnOnce(&mut World) -> LuaResult<R>) -> 
     f(&mut w)
 }
 
+/// Error for an unknown key in an options table, with a closest-name suggestion and the allowed key list.
+pub(crate) fn unknown_table_key(what: &str, key: &str, allowed: &[&str]) -> mlua::Error {
+    let hint = crate::names::suggestion(key, allowed.iter().copied());
+    rt(format!("{what}: unknown key '{key}'{hint} (allowed: {})", allowed.join(", ")))
+}
+
+/// Validates that every key in `table` is a string present in `allowed`.
+pub(crate) fn check_table_keys(table: &mlua::Table, what: &str, allowed: &[&str]) -> LuaResult<()> {
+    for pair in table.pairs::<Value, Value>() {
+        let (k, _) = pair?;
+        let key = match k {
+            Value::String(s) => s.to_str()?.to_owned(),
+            other => return Err(rt(format!("{what}: option keys must be strings, got {}", other.type_name()))),
+        };
+        if !allowed.contains(&key.as_str()) {
+            return Err(unknown_table_key(what, &key, allowed));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn dead() -> mlua::Error {
     rt("object was destroyed (check obj:exists() before using it)")
 }

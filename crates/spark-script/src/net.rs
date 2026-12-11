@@ -385,14 +385,7 @@ fn whole(v: f64, lo: u32, hi: u32, what: &str) -> LuaResult<u32> {
 
 /// Unknown option keys are errors with a suggestion.
 fn check_keys(t: &Table, what: &str, allowed: &[&str]) -> LuaResult<()> {
-    for pair in t.clone().pairs::<Value, Value>() {
-        let (k, _) = pair?;
-        let k = k.to_string()?;
-        if !allowed.contains(&k.as_str()) {
-            return Err(rt(format!("{what}: unknown option '{k}'{} (allowed: {})", hint(&k, allowed), allowed.join(", "))));
-        }
-    }
-    Ok(())
+    crate::convert::check_table_keys(t, what, allowed)
 }
 
 /// The name clients must match: `title` of game.toml, else the name of the game folder.
