@@ -3,7 +3,7 @@
 //! Only BC7 mode 6 is implemented. Mode 6 is the one mode that carries colour and alpha in a single entity at
 //! 8 bits per channel, so it needs no subset partition search, no rotation or index-mode bits and no separate
 //! alpha index set: a correct encoder fits in a few hundred lines, which keeps spark-core free of a compression
-//! dependency. The importer writes these blocks to the cache through `crate::texture_import::BlockEncoder`,
+//! dependency. The importer writes these blocks to the cache through `texture_import::BlockEncoder`,
 //! so a stronger third-party encoder can be dropped in behind that function pointer later without touching the
 //! cache format or the decoder here.
 //!
@@ -69,7 +69,7 @@ struct Candidate {
 }
 
 /// Encodes one RGBA8 level as BC7 mode-6 blocks, appending to `out`. This is the
-/// `crate::texture_import::BlockEncoder` the mip cache is written with.
+/// `texture_import::BlockEncoder` the mip cache is written with.
 pub fn encode(data: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
     if width == 0 || height == 0 {
         return;
@@ -91,9 +91,6 @@ pub fn encode(data: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
         }
     }
 }
-
-/// The compile-time proof that this encoder plugs into the importer as is.
-const _: crate::texture_import::BlockEncoder = encode;
 
 /// Decodes BC7 blocks back to RGBA8: the oracle the tests and the docs use. The GPU decodes at runtime; a block
 /// that is not mode 6, and any block past the end of `blocks`, decodes to transparent black.

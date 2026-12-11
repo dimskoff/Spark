@@ -10,6 +10,7 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
+spark-codecs = { workspace = true }
 glam.workspace = true
 spark-video.workspace = true
 # Component reflection (ADR 0004); `glam` = reflected Vec2/Vec3/Vec4/Quat fields.

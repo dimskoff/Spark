@@ -4316,6 +4316,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-codecs"
+version = "1.0.0"
+
+[[package]]
 name = "spark-core"
 version = "1.0.0"
 dependencies = [
@@ -4331,6 +4335,7 @@ dependencies = [
  "rustybuzz",
  "serde",
  "serde_json",
+ "spark-codecs",
  "spark-reflect",
  "spark-video",
  "unicode-bidi",

@@ -13,7 +13,6 @@ pub mod animation;
 pub mod assets;
 pub mod atmosphere;
 pub mod audio;
-pub mod bc7;
 pub mod branding;
 pub mod camera;
 pub mod camera_rig;
@@ -59,7 +58,6 @@ pub mod render;
 pub mod rope;
 pub mod scene;
 pub mod schedule;
-pub mod sha256;
 pub mod shader;
 pub mod skeleton2d;
 pub mod snapshot;
@@ -77,6 +75,7 @@ pub mod video;
 pub mod world;
 
 pub use glam::{self, EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, vec2, vec3, vec4};
+pub use spark_codecs::{bc7, sha256};
 
 pub use animation::{AnimParams, Animator};
 pub use assets::{
