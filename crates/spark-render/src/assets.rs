@@ -687,7 +687,7 @@ mod mip_tests {
 mod texture_upload_tests {
     use super::*;
     use crate::resources::MapRole;
-    use crate::tests::{gpu_guard, gpu_renderer, unavailable};
+    use crate::test_support::{gpu_guard, gpu_renderer, unavailable};
     use spark_core::texture_import::Format;
     use spark_core::{Light, Material, MeshData, ObjectId, Vec3, World};
 

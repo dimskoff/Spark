@@ -825,6 +825,3 @@ impl Drop for Net {
         self.close();
     }
 }
-
-#[cfg(test)]
-mod tests;

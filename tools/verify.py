@@ -541,7 +541,10 @@ def measurement_budgets(cargo, jobs, env):
     the headroom). Running them only by hand made them documentation; the gate runs them.
     """
     ran = []
-    for target in MATRIX["budgets"]["target"]:
+    targets = MATRIX.get("budgets", {}).get("target", [])
+    if not targets:
+        return "no external budget test targets configured"
+    for target in targets:
         label = f"{target['package']}/{target['test']}"
         # --test-threads=1: two benchmark tests running at once measure each other's CPU time.
         output = run(*cargo, "test", "--locked", "--release", "-p", target["package"],

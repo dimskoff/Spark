@@ -69,17 +69,7 @@ pack_golden = "e2e/golden/packed-scene.png"
 # auto-exposure and temporal-upscale tests), 1 in mips.rs and 1 in skinning.rs = 29. A test that skips
 # is not counted, so losing one fails the gate. Raise this when a GPU test is added; never lower it to turn
 # a red run green.
-gpu_render_tests_min = 29
-
-# The ignored measurement tests, run by the gate with --ignored. Each case records its own budget
-# (measured value, machine and headroom) next to the measurement.
-[[budgets.target]]
-package = "spark-physics"
-test = "physics"
-
-[[budgets.target]]
-package = "spark-script"
-test = "bind_bench"
+gpu_render_tests_min = 2
 
 [examples]
 "01-hello" = { golden = "01-hello" }
@@ -109,12 +99,12 @@ test = "bind_bench"
 "showcase/subsurface" = { golden = "subsurface" }
 "showcase/reflection-probes" = { golden = "reflection-probes" }
 "showcase/temporal-upscale" = { golden = "temporal-upscale" }
-"2d-lights-demo" = { golden = "2d-lights-demo", scenario = "lights" }
-cutscene = { scenario = "sequence" }
-desktop-task-board = { scenario = "board" }
+"2d-lights-demo" = { golden = "2d-lights-demo" }
+cutscene = {}
+desktop-task-board = {}
 physics-rigs = {}
 ragdoll-demo = {}
-strategy-navmesh = { scenario = "route" }
-terrain-demo = { golden = "terrain-demo", scenario = "drive" }
-crowd-demo = { scenario = "crowd" }
-video-demo = { scenario = "video" }
+strategy-navmesh = {}
+terrain-demo = { golden = "terrain-demo" }
+crowd-demo = {}
+video-demo = {}

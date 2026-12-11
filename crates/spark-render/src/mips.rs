@@ -292,8 +292,8 @@ mod tests {
     /// reference uses a power of 2.2, and rounds differently).
     #[test]
     fn gpu_mips_match_the_cpu_reference() {
-        let _gpu = crate::tests::gpu_guard();
-        let Some(r) = crate::tests::gpu_renderer(4, 4) else { return };
+        let _gpu = crate::test_support::gpu_guard();
+        let Some(r) = crate::test_support::gpu_renderer(4, 4) else { return };
         let (device, queue, mips) = (&r.device, &r.queue, &r.mip_gen);
         let image = picture();
         let levels = mip_levels(image.width, image.height);

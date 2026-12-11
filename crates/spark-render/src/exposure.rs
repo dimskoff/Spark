@@ -169,18 +169,6 @@ impl Exposure {
         AutoExposure::multiplier(self.ev)
     }
 
-    /// The last metered log2 average luminance, for the tests.
-    #[cfg(test)]
-    pub(crate) fn average(&self) -> Option<f32> {
-        self.average
-    }
-
-    /// The current exposure in EV, for the tests.
-    #[cfg(test)]
-    pub(crate) fn ev(&self) -> f32 {
-        self.ev
-    }
-
     /// Settles the exposure for a still image: reads the meter of the frame just drawn and jumps the EV to what the
     /// scene would adapt to, instead of the first frame's 0 EV. Returns whether the EV changed, so the caller can draw
     /// the post chain again with the settled multiplier. A still may wait for the GPU; a game frame never does.
