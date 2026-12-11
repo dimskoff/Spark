@@ -12,6 +12,7 @@ struct Object {
     glass_tint: vec4<f32>, // Beer-Lambert absorption per metre (rgb), a = spare
     subsurface: vec4<f32>,      // subsurface amount (0 = none), mean free path in metres, thickness in metres, unused
     subsurface_tint: vec4<f32>, // rgb of the light that scatters through, linear; a unused
+    terrain: vec4<f32>,         // layer count (0 = not terrain), max height, has splat, has normal atlas
 };
 
 // Per-object instance data of every drawn object (instanced draws). `object` = the one being drawn.
@@ -74,7 +75,9 @@ fn default_vertex(v: VertexInput) -> Fragment {
     f.clip = frame.view_proj * world;
     f.world_pos = world.xyz;
     f.normal = (object.normal_matrix * vec4<f32>(v.normal, 0.0)).xyz;
-    f.uv = v.uv * object.info.xy;
+    // Terrain stores the surface height in uv.y (metres) for the layer rules; scaling that by 1 / terrain size
+    // turned every height into a few centimetres, so the height layers never fired.
+    f.uv = select(v.uv * object.info.xy, v.uv, object.terrain.x > 0.5);
     f.custom = vec4<f32>(0.0);
     let parity = sign(dot(cross(object.model[0].xyz, object.model[1].xyz), object.model[2].xyz));
     f.tangent = vec4<f32>(
@@ -752,16 +755,161 @@ fn transmission_shade(screen_uv: vec2<f32>, world_pos: vec3<f32>, normal: vec3<f
     return mix(volume, reflection, spark_schlick(max(dot(n, v), 0.0), ior));
 }
 
+// ─── Terrain layers ────────────────────────────────────────────
+// The four layers live in a 2x2 atlas bound as `base_texture`; `object.terrain` says how many are
+// used, their max height and whether the splat / normal atlas are present. `object.data` holds the
+// four metres-per-repeat values and `object.info.xy` is 1 / terrain size (centred: uv = xz / size + 0.5).
+
+// Maps a repeating layer coordinate into one atlas tile **at one mip level**. The end points sit on
+// the first and last texel centre of that level, so bilinear taps never reach a neighbouring tile.
+fn terrain_atlas_uv(dims: vec2<f32>, tile: u32, uv: vec2<f32>, level: f32) -> vec2<f32> {
+    let level_dims = max(dims / exp2(level), vec2<f32>(1.0));
+    let tile_size = level_dims * 0.5;
+    let origin = vec2<f32>(f32(tile & 1u), f32(tile >> 1u)) * tile_size;
+    let span = max(tile_size - vec2<f32>(1.0), vec2<f32>(0.0));
+    return (origin + vec2<f32>(0.5) + fract(uv) * span) / level_dims;
+}
+
+// Hardware picks a mip from the *wrapped* coordinate, and `fract` jumps by a whole tile at every
+// repeat: that sampled the coarsest mip and painted a pale line along every texture seam. Take the
+// level from the unwrapped coordinate instead.
+fn terrain_lod(dims: vec2<f32>, uv: vec2<f32>) -> f32 {
+    let footprint = max(length(dpdx(uv) * dims), length(dpdy(uv) * dims));
+    return max(0.0, log2(max(footprint, 1e-6)));
+}
+
+// Trilinear sample of one layer at a level we chose: a level's uv grid only lines up with its own
+// texel centres, so each level gets its own coordinate instead of sharing the mip-0 one.
+fn terrain_sample(tex: texture_2d<f32>, tile: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(tex));
+    let last = log2(dims.x);
+    let level = clamp(floor(lod), 0.0, last);
+    let a = textureSampleLevel(tex, base_sampler, terrain_atlas_uv(dims, tile, uv, level), level);
+    if (level >= last) {
+        return a;
+    }
+    let next = level + 1.0;
+    let b = textureSampleLevel(tex, base_sampler, terrain_atlas_uv(dims, tile, uv, next), next);
+    return mix(a, b, lod - level);
+}
+
+fn terrain_axis_weights(n: vec3<f32>) -> vec3<f32> {
+    let w = pow(abs(n), vec3<f32>(3.0));
+    return w / max(w.x + w.y + w.z, 1e-5);
+}
+
+// One layer sampled triplanar: a flat face reads its top projection (sharp, no stretching on a
+// gentle hill), a steep face blends the wall projections in so the texture keeps its scale.
+fn terrain_layer_color(tile: u32, world: vec3<f32>, n: vec3<f32>, tiling: f32) -> vec3<f32> {
+    let w = terrain_axis_weights(n);
+    let dims = vec2<f32>(textureDimensions(base_texture));
+    // The derivatives are taken here, outside the per-axis branches, where control flow is uniform.
+    let uv_x = world.zy / tiling;
+    let uv_y = world.xz / tiling;
+    let uv_z = world.xy / tiling;
+    let lod = vec3<f32>(terrain_lod(dims, uv_x), terrain_lod(dims, uv_y), terrain_lod(dims, uv_z));
+    var color = vec3<f32>(0.0);
+    if (w.x > 1e-3) { color = color + terrain_sample(base_texture, tile, uv_x, lod.x).rgb * w.x; }
+    if (w.y > 1e-3) { color = color + terrain_sample(base_texture, tile, uv_y, lod.y).rgb * w.y; }
+    if (w.z > 1e-3) { color = color + terrain_sample(base_texture, tile, uv_z, lod.z).rgb * w.z; }
+    return color;
+}
+
+// Tangent-space normal of one layer, projected back to world space on the same three axes.
+fn terrain_layer_normal(tile: u32, world: vec3<f32>, n: vec3<f32>, tiling: f32) -> vec3<f32> {
+    let w = terrain_axis_weights(n);
+    let dims = vec2<f32>(textureDimensions(normal_texture));
+    let uv_x = world.zy / tiling;
+    let uv_y = world.xz / tiling;
+    let uv_z = world.xy / tiling;
+    let lod = vec3<f32>(terrain_lod(dims, uv_x), terrain_lod(dims, uv_y), terrain_lod(dims, uv_z));
+    var cx = vec3<f32>(0.0);
+    var cy = vec3<f32>(0.0);
+    var cz = vec3<f32>(0.0);
+    if (w.x > 1e-3) { cx = terrain_sample(normal_texture, tile, uv_x, lod.x).rgb * 2.0 - 1.0; }
+    if (w.y > 1e-3) { cy = terrain_sample(normal_texture, tile, uv_y, lod.y).rgb * 2.0 - 1.0; }
+    if (w.z > 1e-3) { cz = terrain_sample(normal_texture, tile, uv_z, lod.z).rgb * 2.0 - 1.0; }
+    let x_face = vec3<f32>(cx.z, cx.y, cx.x);
+    let y_face = vec3<f32>(cy.x, cy.z, cy.y);
+    let z_face = cz;
+    return normalize(x_face * w.x + y_face * w.y + z_face * w.z);
+}
+
+// Layer weights: an RGBA splat when the terrain has one, else the slope / height recipe from the CPU
+// reference (`layer_weights` in spark-core/src/terrain.rs).
+fn terrain_weights(world: vec3<f32>, surface_y: f32, n: vec3<f32>) -> vec4<f32> {
+    let count = u32(object.terrain.x + 0.5);
+    if count <= 1u {
+        return vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    }
+    if object.terrain.z > 0.5 {
+        let uv = clamp(world.xz * object.info.xy + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+        let s = textureSample(orm_texture, base_sampler, uv);
+        var w = vec4<f32>(s.r, s.g, s.b, s.a);
+        if count < 2u { w.y = 0.0; }
+        if count < 3u { w.z = 0.0; }
+        if count < 4u { w.w = 0.0; }
+        let sum = w.x + w.y + w.z + w.w;
+        return select(vec4<f32>(1.0, 0.0, 0.0, 0.0), w / sum, sum > 1e-4);
+    }
+    let slope = 1.0 - abs(n.y);
+    let max_height = max(object.terrain.y, 0.001);
+    let height = clamp(surface_y / max_height, 0.0, 1.0);
+    var w = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    if count > 1u { w.y = 0.95 * smoothstep(0.20, 0.45, slope); }
+    if count > 2u { w.z = smoothstep(0.55, 0.80, height); }
+    if count > 3u { w.w = 1.0 - smoothstep(-0.15 * max_height, 0.0, surface_y); }
+    w.x = 1.0 - max(max(w.y, w.z), w.w);
+    return w / max(w.x + w.y + w.z + w.w, 1e-5);
+}
+
+struct TerrainShade {
+    color: vec3<f32>,
+    normal: vec3<f32>,
+};
+
+fn terrain_shade(world: vec3<f32>, surface_y: f32, normal: vec3<f32>) -> TerrainShade {
+    let n = normalize(normal);
+    let w = terrain_weights(world, surface_y, n);
+    let weights = array<f32, 4>(w.x, w.y, w.z, w.w);
+    let tilings = array<f32, 4>(object.data.x, object.data.y, object.data.z, object.data.w);
+    let has_normals = object.terrain.w > 0.5;
+    let count = u32(object.terrain.x + 0.5);
+    var color = vec3<f32>(0.0);
+    var detail = vec3<f32>(0.0);
+    // `count` is uniform per draw, so the gradients inside the samples stay in uniform control flow.
+    for (var i = 0u; i < count; i = i + 1u) {
+        color = color + terrain_layer_color(i, world, n, tilings[i]) * weights[i];
+        if (has_normals) {
+            detail = detail + terrain_layer_normal(i, world, n, tilings[i]) * weights[i];
+        }
+    }
+    var shade = TerrainShade(color, n);
+    if (has_normals && dot(detail, detail) > 1e-6) {
+        shade.normal = normalize(mix(n, normalize(detail), 0.75));
+    }
+    return shade;
+}
+
 fn default_fragment(f: Fragment) -> vec4<f32> {
-    let base_in = surface_color(f.uv);
-    var n = surface_normal(f.world_pos, f.normal, f.uv);
-    let map = sample_normal_map(f.uv);
-    let geometric = normalize(f.normal);
-    let axis = f.tangent.xyz - geometric * dot(f.tangent.xyz, geometric);
-    if object.pbr.z >= 0.5 && abs(f.tangent.w) > 0.5 && dot(axis, axis) > 1e-20 {
-        let t = normalize(axis);
-        let b = cross(geometric, t) * sign(f.tangent.w);
-        n = normalize(t * map.x + b * map.y + geometric * map.z);
+    var base_in: vec4<f32>;
+    var n: vec3<f32>;
+    if (object.terrain.x > 0.5) {
+        // The terrain mesh stores the unskirted surface height in uv.y (metres).
+        let shade = terrain_shade(f.world_pos, f.uv.y, f.normal);
+        base_in = vec4<f32>(shade.color, 1.0);
+        n = shade.normal;
+    } else {
+        base_in = surface_color(f.uv);
+        n = surface_normal(f.world_pos, f.normal, f.uv);
+        let map = sample_normal_map(f.uv);
+        let geometric = normalize(f.normal);
+        let axis = f.tangent.xyz - geometric * dot(f.tangent.xyz, geometric);
+        if object.pbr.z >= 0.5 && abs(f.tangent.w) > 0.5 && dot(axis, axis) > 1e-20 {
+            let t = normalize(axis);
+            let b = cross(geometric, t) * sign(f.tangent.w);
+            n = normalize(t * map.x + b * map.y + geometric * map.z);
+        }
     }
     let glow = object.emissive.rgb * textureSample(emissive_texture, base_sampler, f.uv).rgb;
     var base = base_in;
@@ -775,8 +923,10 @@ fn default_fragment(f: Fragment) -> vec4<f32> {
     // Sampled before the branch: `textureSample` uses implicit derivatives, which WGSL only allows in uniform control
     // flow, and `object` (a module-scope private read per instance) is not uniform: Chrome rejects the sample inside
     // `if (has_orm)`. Sampling the 1x1 map of a material without ORM costs nothing and the branch only picks the value.
+    // A terrain chunk reuses the ORM slot for its splat weights, so it must not read them as occlusion / roughness /
+    // metal.
     let orm_sample = textureSample(orm_texture, base_sampler, f.uv).rgb;
-    let has_orm = (u32(object.pbr.w + 0.5) & 1u) == 1u;
+    let has_orm = object.terrain.x < 0.5 && (u32(object.pbr.w + 0.5) & 1u) == 1u;
     var metal = select(object.pbr.x, object.pbr.x * orm_sample.b, has_orm);
     var rough = select(object.pbr.y, object.pbr.y * orm_sample.g, has_orm);
     let occlusion = select(1.0, orm_sample.r, has_orm);

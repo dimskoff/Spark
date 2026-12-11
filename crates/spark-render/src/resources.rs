@@ -435,10 +435,10 @@ mod tests {
     /// coded budget error naming the binding, the records, the maximum and the fix.
     #[test]
     fn instance_budget_boundary_is_the_last_record_that_fits() {
-        assert_eq!(size_of::<ObjectUniform>(), 288);
-        let binding = 3 * 288u64;
+        assert_eq!(size_of::<ObjectUniform>(), 304);
+        let binding = 3 * 304u64;
         assert_eq!(instance_capacity(binding), 3);
-        assert_eq!(instance_buffer_limit(binding), 3 * 288);
+        assert_eq!(instance_buffer_limit(binding), 3 * 304);
         assert!(instances_fit(3, binding));
         assert!(!instances_fit(4, binding));
         assert!(check_instance_budget(3, binding).is_ok());

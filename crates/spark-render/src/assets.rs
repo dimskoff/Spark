@@ -325,6 +325,31 @@ impl Renderer {
             self.data_textures.insert(key, texture.create_view(&Default::default()));
             return;
         }
+        // A runtime atlas (terrain layers) ships an RGBA mip tail generated per tile; drawing GPU mips
+        // would average across the tile borders and paint a pale seam at every texture repeat.
+        let imported = assets
+            .texture_mips(TextureId(t as u32))
+            .filter(|mips| mips.format == texture_import::Format::None && !mips.rgba_tail.is_empty());
+        if let Some(mips) = imported {
+            let chain = [&image.pixels[..], &mips.rgba_tail[..]].concat();
+            let texture = self.device.create_texture_with_data(
+                &self.queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("spark data texture"),
+                    size: extent((image.width, image.height)),
+                    mip_level_count: texture_import::levels(image.width, image.height).count() as u32,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: DATA_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &chain,
+            );
+            self.data_textures.insert(key, texture.create_view(&Default::default()));
+            return;
+        }
         let mode = match role {
             MapRole::Normal => crate::mips::MipMode::Normal,
             MapRole::Data => crate::mips::MipMode::Data,

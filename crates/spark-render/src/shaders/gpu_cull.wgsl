@@ -26,7 +26,7 @@ struct CullRecord {
     info: vec4<u32>,
 };
 
-// Matches `ObjectUniform` (and `struct Object` in surface.wgsl and shadow.wgsl): 288 bytes, so `objects[i]` lands on
+// Matches `ObjectUniform` (and `struct Object` in surface.wgsl and shadow.wgsl): 304 bytes, so `objects[i]` lands on
 // record i.
 struct Object {
     model: mat4x4<f32>,
@@ -41,6 +41,7 @@ struct Object {
     glass_tint: vec4<f32>,
     subsurface: vec4<f32>,
     subsurface_tint: vec4<f32>,
+    terrain: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: CullParams;

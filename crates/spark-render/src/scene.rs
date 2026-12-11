@@ -439,6 +439,20 @@ impl Renderer {
             let orm_map = m.orm_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
             let emissive_map = m.emissive_map.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
             let emissive = m.emissive.to_linear();
+            // A terrain chunk reads its shared layer atlas (base), splat (ORM slot) and normal atlas from the
+            // material; the uniforms carry the layer count, height range and per-layer tiling.
+            let terrain = obj.terrain().and_then(|id| world.terrains.get(id));
+            let (data, info, terrain_info) = match terrain {
+                Some(t) => {
+                    let size = t.size();
+                    (
+                        t.layer_tilings(),
+                        [1.0 / size.x, 1.0 / size.y, flag(m.unlit), flag(m.pbr)],
+                        [t.layers().len() as f32, t.max_height(), flag(t.splat_texture().is_some()), flag(t.normal_atlas().is_some())],
+                    )
+                }
+                None => (m.data, [m.tiling.x, m.tiling.y, flag(m.unlit), flag(m.pbr)], [0.0; 4]),
+            };
             // Blended pixels are only skipped when invisible; opaque ones are cut out below the material's cutoff.
             let cutoff = if transparent { 0.004 } else { m.alpha_cutoff };
             // A skinned instance is drawn from its own deformed vertices, which only exist for the mesh
@@ -453,8 +467,8 @@ impl Renderer {
                     model: model.to_cols_array_2d(),
                     normal_matrix: normal_matrix(&model).to_cols_array_2d(),
                     color: m.color.to_linear(),
-                    data: m.data,
-                    info: [m.tiling.x, m.tiling.y, flag(m.unlit), flag(m.pbr)],
+                    data,
+                    info,
                     pbr: [
                         m.metallic,
                         m.roughness,
@@ -470,6 +484,7 @@ impl Renderer {
                     },
                     subsurface: [m.subsurface, m.subsurface_radius, m.subsurface_thickness, 0.0],
                     subsurface_tint: m.subsurface_color.to_linear(),
+                    terrain: terrain_info,
                 },
                 shader: self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback),
                 variant,

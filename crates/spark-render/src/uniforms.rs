@@ -165,6 +165,8 @@ pub(crate) struct ObjectUniform {
     pub(crate) subsurface: [f32; 4],
     /// rgb of the scattered light (linear), unused alpha
     pub(crate) subsurface_tint: [f32; 4],
+    /// terrain layer count (0 = not a terrain chunk), max_height, has splat, has normal atlas
+    pub(crate) terrain: [f32; 4],
 }
 
 /// Matches `struct PassInfo` in spark-core/src/shaders/post.wgsl.

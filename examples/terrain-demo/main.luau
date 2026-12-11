@@ -1,12 +1,12 @@
 -- A height-grid landscape with layered materials and a car driving on it: WASD drive, Space brake.
 -- The height function makes rolling hills, a broad hill for rock and pale high ground, and a lake bed;
--- `terrain.create` builds the chunks, bakes the layers and adds the heightfield collider.
+-- `terrain.create` builds the chunks, blends the four layers per pixel and adds the heightfield collider.
 
 local function hill_height(x, z)
-    local h = math.sin(x * 0.11) * 2.5 + math.cos(z * 0.13) * 2.0 + math.sin((x + z) * 0.07) * 1.5
+    local h = 6 + math.sin(x * 0.11) * 2.5 + math.cos(z * 0.13) * 2.0 + math.sin((x + z) * 0.07) * 1.5
     -- A steep hill to the right, high enough for the rock and pale high-ground layers.
     local hx, hz = x - 55, z + 20
-    local hill = 14 * math.exp(-(hx * hx + hz * hz) / (2 * 20 * 20))
+    local hill = 20 * math.exp(-(hx * hx + hz * hz) / (2 * 8 * 8))
     -- A smooth bowl to the left: the lake bed (the lowest layer).
     local dx, dz = x + 18, z + 25
     local d = math.sqrt(dx * dx + dz * dz)
@@ -74,8 +74,8 @@ function fixed_update(dt)
 end
 
 function late_update(dt)
-    camera.position = car.position + vec3(24, 22, 30)
-    camera:look_at(car.position + vec3(-10, -4, -26))
+    camera.position = car.position + vec3(8, 30, 66)
+    camera:look_at(car.position + vec3(8, 0, -16))
 end
 
 function render()

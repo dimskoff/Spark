@@ -836,6 +836,14 @@ impl Assets {
         TextureId(self.textures.len() as u32 - 1)
     }
 
+    /// Adds a runtime image with a caller-made mip tail. A tiled atlas uses this to generate every
+    /// level per tile, so a lower mip never averages a neighbouring tile's colour.
+    pub fn add_texture_with_mips(&mut self, image: ImageData, mips: TextureMips) -> TextureId {
+        let id = self.add_texture(image);
+        self.texture_mips.insert(id, mips);
+        id
+    }
+
     /// Loads an image file once; later calls with the same path return the same id.
     /// `"model.glb#2"` is the third texture inside a model.
     ///

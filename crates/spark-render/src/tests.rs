@@ -82,9 +82,9 @@ pub(crate) fn gpu_guard() -> GpuGuard {
 fn uniforms_are_16_byte_aligned() {
     assert_eq!(size_of::<FrameUniform>() % 16, 0);
     assert_eq!(size_of::<ObjectUniform>() % 16, 0);
-    // The instance record is read by the shader and split into draws by this size: 288 bytes is the ABI, not a
+    // The instance record is read by the shader and split into draws by this size: 304 bytes is the ABI, not a
     // private detail. (The instance buffer is a storage buffer; there is no 64-record uniform window.)
-    assert_eq!(size_of::<ObjectUniform>(), 288);
+    assert_eq!(size_of::<ObjectUniform>(), 304);
     // The GPU cull records mirror `CullParams` / `CullRecord` in gpu_cull.wgsl: a drift here misreads every record.
     assert_eq!(size_of::<GpuCullParams>(), 208);
     assert_eq!(size_of::<GpuCullRecord>(), 48);

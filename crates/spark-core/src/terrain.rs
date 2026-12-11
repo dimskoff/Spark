@@ -1,10 +1,11 @@
-//! CPU terrain: a height grid, chunked LOD meshes, baked material layers and a rapier heightfield.
+//! CPU terrain: a height grid, chunked LOD meshes, layered materials and a rapier heightfield.
 //!
 //! A terrain is centred on the origin and spans `size.x` by `size.z` metres. `resolution` samples per
 //! side means `(resolution - 1)²` cells; the renderer draws it as chunks of [`CHUNK_CELLS`] cells with
 //! three LOD levels and skirts, and the physics backend turns the same grid into a heightfield. The
-//! material layers are baked per chunk on the CPU (albedo + tangent normal map) so the existing lit
-//! PBR/shadow path draws them unchanged.
+//! material layers are blended per pixel in the surface shader (splat weights or slope / height rules,
+//! triplanar on steep faces); the CPU packs one texture atlas per terrain instead of baking an image
+//! per chunk, so a sculpt only rebuilds meshes.
 
 use glam::{Vec2, Vec3};
 
@@ -14,15 +15,18 @@ use crate::material::Material;
 use crate::mesh::{MeshData, ShapeHint, Vertex};
 use crate::physics::{Body, BodyKind};
 use crate::scene::{Object, ObjectId};
+use crate::texture_import::{Format, TextureMips};
 use crate::world::World;
 
 /// Cells along one side of a render chunk (`33 x 33` vertices at LOD 0).
 pub const CHUNK_CELLS: usize = 32;
 /// LOD meshes per chunk (including the base mesh).
 pub const CHUNK_LODS: usize = 3;
-/// Albedo / normal texture side of one chunk in texels. 128 is about 0.4 m per texel on a 50 m chunk,
-/// enough to keep the blended layers sharp without a heavy CPU bake.
-pub const CHUNK_TEXTURE_SIZE: u32 = 128;
+/// Side of one layer tile in the terrain atlas, in texels. Four layers sit in a 2x2 atlas, so a 512
+/// texel tile keeps a 8 m repeat at 6 cm per texel even under the camera.
+pub const LAYER_ATLAS_TILE: u32 = 512;
+/// Side of the 2x2 layer atlas.
+const LAYER_ATLAS_SIZE: u32 = LAYER_ATLAS_TILE * 2;
 /// Largest accepted height sample grid (`513 x 513` = 263,169 floats, about 1 MiB).
 pub const MAX_RESOLUTION: usize = 513;
 /// Distance in metres at which LOD 1 and LOD 2 take over. The base mesh is LOD 0.
@@ -96,22 +100,11 @@ struct Chunk {
     cells_z: usize,
     object: Option<ObjectId>,
     meshes: [MeshId; CHUNK_LODS],
-    albedo: TextureId,
-    normal: TextureId,
 }
 
 impl Chunk {
     fn empty() -> Self {
-        Self {
-            x0: 0,
-            z0: 0,
-            cells_x: 0,
-            cells_z: 0,
-            object: None,
-            meshes: [MeshId(u32::MAX); CHUNK_LODS],
-            albedo: TextureId(u32::MAX),
-            normal: TextureId(u32::MAX),
-        }
+        Self { x0: 0, z0: 0, cells_x: 0, cells_z: 0, object: None, meshes: [MeshId(u32::MAX); CHUNK_LODS] }
     }
 
     /// World-space centre of the chunk on the XZ plane.
@@ -132,7 +125,15 @@ pub struct Terrain {
     max_height: f32,
     heights: Vec<f32>,
     layers: Vec<TerrainLayer>,
+    /// CPU copy of the splat image, kept only for the shader-recipe reference tests.
+    #[cfg(test)]
     splat: Option<ImageData>,
+    /// 2x2 albedo atlas of the four layer textures (tile 0 is the base layer).
+    albedo_atlas: TextureId,
+    /// 2x2 tangent-normal atlas, present only when a layer names a normal map.
+    normal_atlas: Option<TextureId>,
+    /// Linear RGBA splat texture; `None` means the shader uses slope / height rules.
+    splat_texture: Option<TextureId>,
     chunks: Vec<Chunk>,
     root: Option<ObjectId>,
     collider: Option<ObjectId>,
@@ -140,14 +141,18 @@ pub struct Terrain {
 }
 
 impl Terrain {
-    fn new(spec: TerrainSpec) -> Self {
+    fn new(spec: TerrainSpec, albedo_atlas: TextureId, normal_atlas: Option<TextureId>, splat_texture: Option<TextureId>) -> Self {
         Self {
             size: spec.size,
             resolution: spec.resolution,
             max_height: spec.max_height,
             heights: spec.heights,
             layers: spec.layers,
+            #[cfg(test)]
             splat: spec.splat,
+            albedo_atlas,
+            normal_atlas,
+            splat_texture,
             chunks: Vec::new(),
             root: None,
             collider: None,
@@ -172,6 +177,30 @@ impl Terrain {
 
     pub fn layers(&self) -> &[TerrainLayer] {
         &self.layers
+    }
+
+    /// 2x2 atlas of the layer albedo textures, shared by every chunk.
+    pub fn albedo_atlas(&self) -> TextureId {
+        self.albedo_atlas
+    }
+
+    /// 2x2 atlas of the layer tangent normal maps, when any layer has one.
+    pub fn normal_atlas(&self) -> Option<TextureId> {
+        self.normal_atlas
+    }
+
+    /// Linear RGBA splat weights (R, G, B, A = layers 0..3), when the spec supplied one.
+    pub fn splat_texture(&self) -> Option<TextureId> {
+        self.splat_texture
+    }
+
+    /// Layer `tiling` values packed for the surface shader; unused slots keep the default.
+    pub fn layer_tilings(&self) -> [f32; 4] {
+        let mut out = [DEFAULT_TILING; 4];
+        for (i, layer) in self.layers.iter().take(4).enumerate() {
+            out[i] = layer.tiling;
+        }
+        out
     }
 
     /// The raw height grid: `resolution²` metres, row by row (`z`, then `x`).
@@ -307,6 +336,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+#[cfg(test)]
 fn normalize_weights(mut w: [f32; 4], count: usize) -> [f32; 4] {
     for value in w.iter_mut().skip(count) {
         *value = 0.0;
@@ -360,7 +390,20 @@ impl World {
             *h = h.clamp(-limit, limit);
         }
 
-        let id = self.terrains.add(Terrain::new(spec));
+        // One atlas per terrain: the surface shader blends the four layers per pixel, so a chunk (and a
+        // sculpt) never owns a baked albedo / normal image. Each mip level is built per tile so a lower
+        // level cannot average a neighbouring tile into the picture (a pale line at every repeat).
+        let albedo = build_layer_atlas(&self.assets, &spec.layers, false);
+        let albedo_mips = layer_atlas_mips(&albedo);
+        let albedo_atlas = self.assets.add_texture_with_mips(albedo, albedo_mips);
+        let normal_atlas = spec.layers.iter().any(|layer| layer.normal_map.is_some()).then(|| {
+            let normal = build_layer_atlas(&self.assets, &spec.layers, true);
+            let normal_mips = layer_atlas_mips(&normal);
+            self.assets.add_texture_with_mips(normal, normal_mips)
+        });
+        let splat_texture = spec.splat.as_ref().map(|splat| self.assets.add_texture(splat.clone()));
+
+        let id = self.terrains.add(Terrain::new(spec, albedo_atlas, normal_atlas, splat_texture));
         let root = self.scene.add(Object { name: "Terrain".into(), transient: true, ..Object::empty() });
         let collider = {
             let mut object = Object { name: "Terrain collider".into(), transient: true, ..Object::empty() };
@@ -381,8 +424,8 @@ impl World {
     }
 
     /// Sets the height at a world XZ point (and within `radius` metres of it) by `delta`, with a smooth
-    /// falloff. Rebuilds the meshes, baked textures and (via `Terrain::version`) the collider of every
-    /// touched chunk. Returns the number of chunks rebuilt.
+    /// falloff. Rebuilds the meshes of every touched chunk and (via `Terrain::version`) the collider;
+    /// the shared layer atlas and splat are untouched. Returns the number of chunks rebuilt.
     pub fn set_terrain_height(&mut self, id: TerrainId, x: f32, z: f32, radius: f32, delta: f32) -> Result<usize, String> {
         if !x.is_finite() || !z.is_finite() {
             return Err(format!("terrain position must be finite, got ({x}, {z})"));
@@ -478,21 +521,11 @@ impl World {
         let Some(chunk) = terrain.chunks.get(index) else {
             return Err(format!("terrain has no chunk {index}"));
         };
-        let baked = bake_chunk(terrain, &self.assets, chunk);
         let meshes: Vec<MeshData> = (0..CHUNK_LODS).map(|lod| build_chunk_mesh(terrain, chunk, 1 << lod)).collect();
         let lod0_bounds = meshes[0].bounds();
-        let albedo = if create || chunk.albedo.0 == u32::MAX {
-            self.assets.add_texture(baked.albedo)
-        } else {
-            self.assets.update_texture(chunk.albedo, baked.albedo);
-            chunk.albedo
-        };
-        let normal = if create || chunk.normal.0 == u32::MAX {
-            self.assets.add_texture(baked.normal)
-        } else {
-            self.assets.update_texture(chunk.normal, baked.normal);
-            chunk.normal
-        };
+        let albedo = terrain.albedo_atlas;
+        let normal = terrain.normal_atlas;
+        let splat = terrain.splat_texture;
         let mut mesh_ids = chunk.meshes;
         for (lod, mesh) in meshes.into_iter().enumerate() {
             if create || mesh_ids[lod].0 == u32::MAX {
@@ -509,7 +542,9 @@ impl World {
             object.transform.position = Vec3::new(center.x, 0.0, center.y);
             object.mesh = Some(mesh_ids[0]);
             object.lod = [(LOD_DISTANCES[0], mesh_ids[1]), (LOD_DISTANCES[1], mesh_ids[2])].to_vec();
-            object.material = Material::color(Color::WHITE).with_texture(albedo).with_normal_map(Some(normal)).with_double_sided(true);
+            let material =
+                Material::color(Color::WHITE).with_texture(albedo).with_normal_map(normal).with_orm_map(splat).with_double_sided(true);
+            object.material = material;
             object.local_bounds = lod0_bounds;
             object.parent = root;
             object.terrain = Some(id);
@@ -519,22 +554,16 @@ impl World {
             {
                 chunk.object = Some(made);
                 chunk.meshes = mesh_ids;
-                chunk.albedo = albedo;
-                chunk.normal = normal;
             }
         } else if let Some(object_id) = object_id {
             if let Some(object) = self.scene.get_mut(object_id) {
                 object.mesh = Some(mesh_ids[0]);
                 object.local_bounds = lod0_bounds;
-                object.material.texture = Some(albedo);
-                object.material.normal_map = Some(normal);
             }
             if let Some(terrain) = self.terrains.get_mut(id)
                 && let Some(chunk) = terrain.chunks.get_mut(index)
             {
                 chunk.meshes = mesh_ids;
-                chunk.albedo = albedo;
-                chunk.normal = normal;
             }
         }
         Ok(())
@@ -557,10 +586,6 @@ fn build_chunk_mesh(terrain: &Terrain, chunk: &Chunk, step: usize) -> MeshData {
 
     let mut mesh = MeshData { shape: ShapeHint::Custom, ..MeshData::default() };
     mesh.vertices.reserve((row) * (nz + 1) + 2 * (row + nz + 1));
-    // The baked chunk texture is clamped by its edge texels, so the UVs stop half a texel short of 0 and
-    // 1: sampling the border with a repeat would otherwise blend in the opposite edge of the chunk.
-    let inset = 0.5 / CHUNK_TEXTURE_SIZE as f32;
-    let span = 1.0 - 2.0 * inset;
     let mut grid_gx = Vec::with_capacity(row);
     let mut grid_gz = Vec::with_capacity(nz + 1);
     for i in 0..=nx {
@@ -578,9 +603,10 @@ fn build_chunk_mesh(terrain: &Terrain, chunk: &Chunk, step: usize) -> MeshData {
             );
             let local = Vec3::new(world.x - center.x, world.y, world.z - center.y);
             let tu = (gx.saturating_sub(chunk.x0)) as f32 / chunk.cells_x as f32;
-            let tv = (gz.saturating_sub(chunk.z0)) as f32 / chunk.cells_z as f32;
-            let uv = [inset + tu * span, inset + tv * span];
-            mesh.vertices.push(Vertex::new(local, terrain.normal_grid(gx, gz), uv));
+            // The terrain shader ignores UVs for sampling and reads uv.y as the unskirted surface height:
+            // a skirt vertex copies its top vertex's UV, so the layer rules see the top surface instead of
+            // one metre lower down (which used to paint the skirt as a pale strip on every chunk seam).
+            mesh.vertices.push(Vertex::new(local, terrain.normal_grid(gx, gz), [tu, world.y]));
         }
     }
     for j in 0..nz {
@@ -642,65 +668,131 @@ fn add_skirts(mesh: &mut MeshData, row: usize, nz: usize, depth: f32) {
     }
 }
 
-// ------------------------------------------------------------------------- layer baking
+// ------------------------------------------------------------------------- layer atlas
 
-struct Baked {
-    albedo: ImageData,
-    normal: ImageData,
-}
-
-fn bake_chunk(terrain: &Terrain, assets: &Assets, chunk: &Chunk) -> Baked {
-    let layer_images: Vec<Option<ImageData>> = terrain.layers.iter().map(|l| assets.texture(l.texture).cloned()).collect();
-    let normal_images: Vec<Option<ImageData>> =
-        terrain.layers.iter().map(|l| l.normal_map.and_then(|t| assets.texture(t).cloned())).collect();
-    let size = CHUNK_TEXTURE_SIZE;
-    let cell = cell_size(terrain.size, terrain.resolution);
-    let x_start = -terrain.size.x * 0.5 + chunk.x0 as f32 * cell.x;
-    let z_start = -terrain.size.y * 0.5 + chunk.z0 as f32 * cell.y;
-    let width = chunk.cells_x as f32 * cell.x;
-    let depth = chunk.cells_z as f32 * cell.y;
-    let mut albedo = Vec::with_capacity((size * size * 4) as usize);
-    let mut normal = Vec::with_capacity((size * size * 4) as usize);
-    for texel_z in 0..size {
-        let v = (texel_z as f32 + 0.5) / size as f32;
-        let z = z_start + v * depth;
-        for texel_x in 0..size {
-            let u = (texel_x as f32 + 0.5) / size as f32;
-            let x = x_start + u * width;
-            let y = terrain.height(x, z);
-            let n = terrain.normal(x, z);
-            let weights = layer_weights(terrain, x, z, y, n);
-            let mut color = [0.0f32; 3];
-            let mut tangent = Vec3::ZERO;
-            for (i, weight) in weights.iter().enumerate() {
-                if *weight <= 0.0 {
-                    continue;
-                }
-                if let Some(image) = &layer_images[i] {
-                    let c = triplanar_color(image, terrain.layers[i].tiling, x, y, z, n);
-                    for k in 0..3 {
-                        color[k] += c[k] * weight;
+/// Packs the four layer textures into one 2x2 atlas. Missing layers get white (albedo) or a flat
+/// normal, so the shader can sample every tile unconditionally. The normal atlas is uploaded as data
+/// by the renderer, so it is never treated as a colour.
+fn build_layer_atlas(assets: &Assets, layers: &[TerrainLayer], normal: bool) -> ImageData {
+    const T: u32 = LAYER_ATLAS_TILE;
+    const S: usize = LAYER_ATLAS_SIZE as usize;
+    let mut pixels = vec![0u8; S * S * 4];
+    for tile in 0..4usize {
+        let image = layers
+            .get(tile)
+            .and_then(|layer| if normal { layer.normal_map } else { Some(layer.texture) })
+            .and_then(|texture| assets.texture(texture));
+        let fill = if normal { [128u8, 128, 255, 255] } else { [255u8, 255, 255, 255] };
+        let ox = (tile as u32 & 1) * T;
+        let oy = (tile as u32 >> 1) * T;
+        match image.filter(|image| image.width > 0 && image.height > 0 && image.pixels.len() >= 4) {
+            Some(image) => blit_tile(&mut pixels, ox, oy, image),
+            None => {
+                for y in 0..T {
+                    for x in 0..T {
+                        let i = (((oy + y) * LAYER_ATLAS_SIZE + ox + x) * 4) as usize;
+                        pixels[i..i + 4].copy_from_slice(&fill);
                     }
-                } else {
-                    for c in &mut color {
-                        *c += *weight;
-                    }
-                }
-                if let Some(image) = &normal_images[i] {
-                    tangent += triplanar_normal(image, terrain.layers[i].tiling, x, y, z, n) * *weight;
                 }
             }
-            albedo.extend([to_u8(color[0]), to_u8(color[1]), to_u8(color[2]), 255]);
-            let tangent = tangent.normalize_or(Vec3::Z);
-            normal.extend([to_u8(tangent.x * 0.5 + 0.5), to_u8(tangent.y * 0.5 + 0.5), to_u8(tangent.z * 0.5 + 0.5), 255]);
         }
     }
-    Baked {
-        albedo: ImageData { width: size, height: size, pixels: albedo },
-        normal: ImageData { width: size, height: size, pixels: normal },
+    ImageData { width: LAYER_ATLAS_SIZE, height: LAYER_ATLAS_SIZE, pixels }
+}
+
+/// Resamples `image` into one atlas tile with a wrapping bilinear filter (layer textures repeat).
+fn blit_tile(atlas: &mut [u8], ox: u32, oy: u32, image: &ImageData) {
+    const T: u32 = LAYER_ATLAS_TILE;
+    let w = image.width as i64;
+    let h = image.height as i64;
+    let at = |x: i64, y: i64| -> [u8; 4] {
+        let x = x.rem_euclid(w) as usize;
+        let y = y.rem_euclid(h) as usize;
+        let i = (y * image.width as usize + x) * 4;
+        [image.pixels[i], image.pixels[i + 1], image.pixels[i + 2], image.pixels[i + 3]]
+    };
+    for y in 0..T {
+        // Destination texel centres map to source texel centres (the `- 0.5`), so a same-size image is
+        // copied without the half-texel blur a plain `+ 0.5` sampling would add.
+        let v = (y as f32 + 0.5) / T as f32 * h as f32 - 0.5;
+        let y0 = v.floor() as i64;
+        let fy = v - y0 as f32;
+        for x in 0..T {
+            let u = (x as f32 + 0.5) / T as f32 * w as f32 - 0.5;
+            let x0 = u.floor() as i64;
+            let fx = u - x0 as f32;
+            let p00 = at(x0, y0);
+            let p10 = at(x0 + 1, y0);
+            let p01 = at(x0, y0 + 1);
+            let p11 = at(x0 + 1, y0 + 1);
+            let i = (((oy + y) * LAYER_ATLAS_SIZE + ox + x) * 4) as usize;
+            for k in 0..4 {
+                let top = p00[k] as f32 * (1.0 - fx) + p10[k] as f32 * fx;
+                let bottom = p01[k] as f32 * (1.0 - fx) + p11[k] as f32 * fx;
+                atlas[i + k] = to_u8((top * (1.0 - fy) + bottom * fy) / 255.0);
+            }
+        }
     }
 }
 
+/// Builds the mip tail of a 2x2 layer atlas **per tile**. A normal mip chain would average the
+/// neighbouring tile into the edge texels of a level, and the shader's repeat sampling then shows a
+/// pale seam line at every texture repeat.
+fn layer_atlas_mips(atlas: &ImageData) -> TextureMips {
+    let mut tail = Vec::new();
+    let mut prev = atlas.pixels.clone();
+    let mut prev_size = LAYER_ATLAS_SIZE;
+    while prev_size > 1 {
+        let size = prev_size / 2;
+        let mut next = vec![0u8; (size * size * 4) as usize];
+        if size == 1 {
+            // The 2x2 whole-atlas level: one blended colour for a terrain that is a few pixels wide.
+            let mut sum = [0u32; 4];
+            for i in 0..4 {
+                for k in 0..4 {
+                    sum[k] += prev[i * 4 + k] as u32;
+                }
+            }
+            for k in 0..4 {
+                next[k] = (sum[k] / 4) as u8;
+            }
+        } else {
+            let dst_tile = size / 2;
+            let prev_tile = prev_size / 2;
+            for tile_y in 0..2u32 {
+                for tile_x in 0..2u32 {
+                    let src = tile_y * prev_tile * prev_size + tile_x * prev_tile;
+                    let dst = tile_y * dst_tile * size + tile_x * dst_tile;
+                    for y in 0..dst_tile {
+                        for x in 0..dst_tile {
+                            let mut sum = [0u32; 4];
+                            for dy in 0..2u32 {
+                                for dx in 0..2u32 {
+                                    let i = ((src + (y * 2 + dy) * prev_size + x * 2 + dx) * 4) as usize;
+                                    for k in 0..4 {
+                                        sum[k] += prev[i + k] as u32;
+                                    }
+                                }
+                            }
+                            let i = ((dst + y * size + x) * 4) as usize;
+                            for k in 0..4 {
+                                next[i + k] = (sum[k] / 4) as u8;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        tail.extend_from_slice(&next);
+        prev = next;
+        prev_size = size;
+    }
+    TextureMips { format: Format::None, rgba_tail: tail, blocks: Vec::new() }
+}
+
+/// CPU reference for the slope / height rules. The surface shader mirrors this; tests keep the rule
+/// values explicit so a change to the visual recipe is deliberate.
+#[cfg(test)]
 fn layer_weights(terrain: &Terrain, x: f32, z: f32, y: f32, normal: Vec3) -> [f32; 4] {
     let count = terrain.layers.len().min(4);
     if count == 1 {
@@ -726,36 +818,7 @@ fn layer_weights(terrain: &Terrain, x: f32, z: f32, y: f32, normal: Vec3) -> [f3
     normalize_weights(w, count)
 }
 
-fn triplanar_color(image: &ImageData, tiling: f32, x: f32, y: f32, z: f32, normal: Vec3) -> [f32; 3] {
-    let mut weights = [normal.x * normal.x, normal.y * normal.y, normal.z * normal.z];
-    let sum = weights.iter().sum::<f32>().max(1e-6);
-    for w in &mut weights {
-        *w /= sum;
-    }
-    let px = sample_image(image, x / tiling, y / tiling, true);
-    let py = sample_image(image, x / tiling, z / tiling, true);
-    let pz = sample_image(image, z / tiling, y / tiling, true);
-    let mut color = [0.0; 3];
-    for k in 0..3 {
-        color[k] = px[k] * weights[0] + py[k] * weights[1] + pz[k] * weights[2];
-    }
-    color
-}
-
-fn triplanar_normal(image: &ImageData, tiling: f32, x: f32, y: f32, z: f32, normal: Vec3) -> Vec3 {
-    let mut weights = [normal.x * normal.x, normal.y * normal.y, normal.z * normal.z];
-    let sum = weights.iter().sum::<f32>().max(1e-6);
-    for w in &mut weights {
-        *w /= sum;
-    }
-    let decode = |p: [f32; 4]| Vec3::new(p[0] * 2.0 - 1.0, p[1] * 2.0 - 1.0, p[2] * 2.0 - 1.0);
-    let px = decode(sample_image(image, x / tiling, y / tiling, true));
-    let py = decode(sample_image(image, x / tiling, z / tiling, true));
-    let pz = decode(sample_image(image, z / tiling, y / tiling, true));
-    let n = px * weights[0] + py * weights[1] + pz * weights[2];
-    if n.length_squared() < 1e-8 { Vec3::Z } else { n.normalize() }
-}
-
+#[cfg(test)]
 fn sample_image(image: &ImageData, u: f32, v: f32, wrap: bool) -> [f32; 4] {
     if image.width == 0 || image.height == 0 || image.pixels.len() < 4 {
         return [1.0, 1.0, 1.0, 1.0];
@@ -918,30 +981,56 @@ mod tests {
             (p.y - t.height(p.x, p.z)).abs() < 1e-4
         });
         assert!(surface, "the LOD 1 grid samples the same height function");
-        assert!(
-            lod0.vertices.iter().all(|v| v.uv[0] > 0.0 && v.uv[0] < 1.0 && v.uv[1] > 0.0 && v.uv[1] < 1.0),
-            "chunk UVs stay half a texel inside the baked texture so the edges do not wrap"
-        );
     }
 
     #[test]
-    fn sculpting_changes_the_mesh_texture_and_version() {
+    fn sculpting_rebuilds_the_mesh_and_keeps_the_shared_atlas() {
         let mut world = World::new();
         let spec = bumpy_spec(&mut world, 65);
         let id = world.create_terrain(spec).unwrap();
         let before_version = world.terrains.get(id).unwrap().version();
         let chunk = world.terrains.get(id).unwrap().chunks[0].clone();
+        let atlas = world.terrains.get(id).unwrap().albedo_atlas();
+        let atlas_pixels = world.assets.texture(atlas).unwrap().pixels.clone();
         let before_y = world.terrains.get(id).unwrap().height(-28.0, -28.0);
         let before_vertex = world.assets.mesh(chunk.meshes[0]).unwrap().vertices[0].position;
-        let before_pixels = world.assets.texture(chunk.albedo).unwrap().pixels.clone();
         let rebuilt = world.set_terrain_height(id, -28.0, -28.0, 6.0, 3.0).unwrap();
         assert!(rebuilt >= 1);
         let after = world.terrains.get(id).unwrap();
         assert!(after.version() > before_version);
         assert!(after.height(-28.0, -28.0) > before_y);
         assert_ne!(world.assets.mesh(chunk.meshes[0]).unwrap().vertices[0].position, before_vertex);
-        assert_ne!(world.assets.texture(chunk.albedo).unwrap().pixels, before_pixels);
+        assert_eq!(after.albedo_atlas(), atlas, "every chunk shares one terrain atlas");
+        assert_eq!(world.assets.texture(atlas).unwrap().pixels, atlas_pixels, "a sculpt never re-bakes the layer atlas");
         assert!(world.scene[chunk.object.unwrap()].local_bounds.min.y < world.scene[chunk.object.unwrap()].local_bounds.max.y);
+    }
+
+    #[test]
+    fn layers_are_packed_into_one_atlas_and_bound_to_the_shader() {
+        let mut world = World::new();
+        let base = texture(&mut world, [255, 0, 0, 255]);
+        let rock = texture(&mut world, [0, 255, 0, 255]);
+        let snow = texture(&mut world, [0, 0, 255, 255]);
+        let bed = texture(&mut world, [255, 255, 0, 255]);
+        let mut spec = TerrainSpec::flat(Vec2::new(8.0, 8.0), 5, 10.0, base);
+        spec.layers = vec![TerrainLayer::new(base), TerrainLayer::new(rock), TerrainLayer::new(snow), TerrainLayer::new(bed)];
+        let id = world.create_terrain(spec).unwrap();
+        let terrain = world.terrains.get(id).unwrap();
+        let atlas = world.assets.texture(terrain.albedo_atlas()).unwrap();
+        assert_eq!((atlas.width, atlas.height), (LAYER_ATLAS_SIZE, LAYER_ATLAS_SIZE));
+        let texel = |x: u32, y: u32| {
+            let i = ((y * atlas.width + x) * 4) as usize;
+            [atlas.pixels[i], atlas.pixels[i + 1], atlas.pixels[i + 2], atlas.pixels[i + 3]]
+        };
+        let t = LAYER_ATLAS_TILE / 2;
+        assert_eq!(texel(t, t), [255, 0, 0, 255], "tile 0 keeps the base layer");
+        assert_eq!(texel(LAYER_ATLAS_TILE + t, t), [0, 255, 0, 255], "tile 1 is rock");
+        assert_eq!(texel(t, LAYER_ATLAS_TILE + t), [0, 0, 255, 255], "tile 2 is high ground");
+        assert_eq!(texel(LAYER_ATLAS_TILE + t, LAYER_ATLAS_TILE + t), [255, 255, 0, 255], "tile 3 is the lake bed");
+        assert!(terrain.normal_atlas().is_none(), "no layer names a normal map");
+        let object = world.scene[terrain.chunks[0].object.unwrap()].clone();
+        assert_eq!(object.material.texture, Some(terrain.albedo_atlas()), "the chunk samples the shared atlas");
+        assert_eq!(object.material.normal_map, None);
     }
 
     #[test]
@@ -955,6 +1044,7 @@ mod tests {
         spec.splat = Some(splat);
         let id = world.create_terrain(spec).unwrap();
         let t = world.terrains.get(id).unwrap();
+        assert!(t.splat_texture().is_some(), "the splat is uploaded once per terrain");
         assert_eq!(layer_weights(t, 0.0, 0.0, 0.0, Vec3::Y), [0.0, 0.0, 0.0, 1.0]);
     }
 
