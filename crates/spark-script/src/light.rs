@@ -6,7 +6,12 @@ use spark_core::{Color, Light, LightKind, ObjectId};
 use crate::convert::*;
 use crate::types::{Obj, apply_props};
 
-const LIGHT_KEYS: &str = "type, color, intensity, range, angle, softness, shadows";
+/// Smallest light range, as declared in the registry.
+const MIN_RANGE: f32 = 0.01;
+
+/// Light-spec keys read by `to_light`; the rest of `LightSpec` (`position`, `rotation`, `parent`, `name`) are ordinary
+/// object properties handled by `apply_props`. The list is the same as the light component's fields.
+pub(crate) const LIGHT_KEYS: &[&str] = &["type", "color", "intensity", "range", "shadows", "angle", "softness"];
 
 fn default_light(kind: &str, what: &str) -> LuaResult<Light> {
     match kind {
@@ -17,7 +22,7 @@ fn default_light(kind: &str, what: &str) -> LuaResult<Light> {
 }
 
 fn is_light_key(k: &str) -> bool {
-    matches!(k, "type" | "color" | "intensity" | "range" | "angle" | "softness" | "shadows")
+    LIGHT_KEYS.contains(&k)
 }
 
 pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()> {
@@ -31,8 +36,14 @@ pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> Lu
             *l = fresh;
         }
         "color" => l.color = to_color(v, &w)?,
-        "intensity" => l.intensity = to_num(v, &w)?.max(0.0),
-        "range" => l.range = to_num(v, &w)?.max(0.01),
+        "intensity" => l.intensity = non_negative(to_num(v, &w)?, &w)?,
+        "range" => {
+            let r = positive(to_num(v, &w)?, &w)?;
+            if r < MIN_RANGE {
+                return Err(rt(format!("{w}: must be {MIN_RANGE} or more (metres), got {r}")));
+            }
+            l.range = r;
+        }
         "shadows" => l.shadows = to_bool(v, &w)?,
         "angle" | "softness" => {
             let n = to_num(v, &w)?;
@@ -40,12 +51,13 @@ pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> Lu
                 return Err(rt(format!("{w}: only spot lights have '{k}' (set type = \"spot\")")));
             };
             if k == "angle" {
-                *angle = n.clamp(1.0, 179.0).to_radians();
+                // Degrees, like camera.fov (the cone a designer sees); radians given by mistake are below 1.
+                *angle = in_range(n, 1.0, 179.0, &w, " degrees (the full cone of the spot)")?.to_radians();
             } else {
-                *softness = n.clamp(0.0, 1.0);
+                *softness = in_range(n, 0.0, 1.0, &w, "")?;
             }
         }
-        _ => return Err(rt(format!("{what}: unknown field '{k}' (allowed: {LIGHT_KEYS})"))),
+        _ => return Err(rt(format!("{what}: unknown field '{k}' (allowed: {})", LIGHT_KEYS.join(", ")))),
     }
     Ok(())
 }
@@ -154,4 +166,18 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_keys_are_the_documented_spec_prefix() {
+        let spec = spark_api::spec_fields("LightSpec").expect("LightSpec");
+        let names: Vec<&str> = spec.iter().map(|f| f.name.as_str()).collect();
+        // `LIGHT_KEYS` is the light component's own fields; the trailing entries are object properties.
+        assert_eq!(LIGHT_KEYS, &names[..LIGHT_KEYS.len()]);
+        assert_eq!(&names[LIGHT_KEYS.len()..], ["position", "rotation", "parent", "name"]);
+    }
 }

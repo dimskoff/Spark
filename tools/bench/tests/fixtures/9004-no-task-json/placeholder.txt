@@ -1,0 +1,1 @@
+This folder has no task.json on purpose: bench.py list must skip it and say so instead of crashing.

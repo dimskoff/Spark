@@ -14,7 +14,7 @@ const ALWAYS_HIDDEN: &[&str] = &[".git", ".DS_Store", "Thumbs.db"];
 /// Generated folders: shown dimmed.
 const GENERATED: &[&str] = &["dist", "screenshots", "target"];
 const MAX_ENTRIES: usize = 20_000;
-const ROW: f32 = 22.0;
+const ROW: f32 = 23.0;
 const INDENT: f32 = 14.0;
 
 struct Node {
@@ -83,18 +83,21 @@ impl Explorer {
             self.scan();
         }
         ui.horizontal(|ui| {
+            ui.add_space(2.0);
+            ui.label(RichText::new(icon::HOME).color(theme::ACCENT));
             ui.label(RichText::new(&self.title).strong().color(Color32::WHITE));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("−").on_hover_text(t("explorer.collapse_all")).clicked() {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if theme::icon_button_sized(ui, icon::COLLAPSE, false, t("explorer.collapse_all"), 22.0).clicked() {
                     self.expanded.clear();
                 }
-                if ui.small_button(icon::RELOAD).on_hover_text(t("explorer.refresh")).clicked() {
+                if theme::icon_button_sized(ui, icon::RELOAD, false, t("explorer.refresh"), 22.0).clicked() {
                     self.needs_scan = true;
                 }
-                if ui.small_button("🗀+").on_hover_text(t("explorer.new_folder")).clicked() {
+                if theme::icon_button_sized(ui, icon::FOLDER_PLUS, false, t("explorer.new_folder"), 22.0).clicked() {
                     actions.push(Action::NewFolder(self.target_dir()));
                 }
-                if ui.small_button("🖹+").on_hover_text(t("explorer.new_file")).clicked() {
+                if theme::icon_button_sized(ui, icon::FILE_PLUS, false, t("explorer.new_file"), 22.0).clicked() {
                     actions.push(Action::NewFile(self.target_dir()));
                 }
             });
@@ -136,19 +139,20 @@ impl Explorer {
         let selected = self.selected.as_deref() == Some(node.path.as_path());
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(rect, 3.0, theme::ACCENT_DIM.gamma_multiply(0.7));
+            painter.rect_filled(rect, 4.0, theme::SELECT);
         } else if resp.hovered() {
-            painter.rect_filled(rect, 3.0, Color32::from_white_alpha(10));
+            painter.rect_filled(rect, 4.0, Color32::from_white_alpha(9));
         }
         let mut x = rect.left() + 6.0 + depth as f32 * INDENT;
         let y = rect.center().y;
         if node.dir {
-            painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, if open { "⏷" } else { "⏵" }, FontId::proportional(11.0), theme::TEXT_DIM);
+            let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+            painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, caret, FontId::proportional(11.0), theme::TEXT_FAINT);
         }
         x += 14.0;
         let (glyph, color) = file_icon(node, open);
-        painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, glyph, FontId::proportional(13.0), color);
-        x += 20.0;
+        painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, glyph, FontId::proportional(15.0), color);
+        x += 21.0;
         let text_color = if node.dimmed { theme::TEXT_DIM } else { theme::TEXT };
         painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, &node.name, FontId::proportional(13.5), text_color);
 
@@ -245,7 +249,7 @@ fn scan_dir(dir: &Path, show_hidden: bool, dimmed: bool, budget: &mut usize) -> 
             break;
         }
         let name = e.file_name().to_string_lossy().into_owned();
-        if ALWAYS_HIDDEN.contains(&name.as_str()) || (!show_hidden && name.starts_with('.')) {
+        if ALWAYS_HIDDEN.contains(&name.as_str()) || engine::file_tx::is_guard_name(&name) || (!show_hidden && name.starts_with('.')) {
             continue;
         }
         *budget -= 1;
@@ -286,16 +290,26 @@ pub fn is_text_file(path: &Path) -> bool {
 
 fn file_icon(node: &Node, open: bool) -> (&'static str, Color32) {
     if node.dir {
-        return (if open { icon::FOLDER_OPEN } else { icon::FOLDER }, Color32::from_rgb(0xd8, 0xa6, 0x4a));
+        return (if open { icon::FOLDER_OPEN } else { icon::FOLDER }, FOLDER_COLOR);
     }
-    let ext = node.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    path_icon(&node.path)
+}
+
+const FOLDER_COLOR: Color32 = Color32::from_rgb(0xe0, 0xb0, 0x52);
+
+/// The icon and its color for a file, by extension (also used by the command palette).
+pub fn path_icon(path: &Path) -> (&'static str, Color32) {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     match ext.as_str() {
-        "luau" | "lua" => (icon::SCRIPT, Color32::from_rgb(0x56, 0xa8, 0xf5)),
+        "luau" | "lua" => (icon::SCRIPT, Color32::from_rgb(0x5a, 0xa6, 0xf5)),
+        "scene" => (icon::SCENE, theme::ACCENT),
+        "prefab" => (icon::PREFAB, Color32::from_rgb(0x4a, 0xc8, 0xc8)),
         "wgsl" | "glsl" => (icon::SHADER, Color32::from_rgb(0xc6, 0x7a, 0xf0)),
-        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "hdr" | "ktx2" => (icon::IMAGE, Color32::from_rgb(0x5f, 0xb8, 0x65)),
-        "wav" | "ogg" | "mp3" | "flac" => (icon::SOUND, Color32::from_rgb(0xe0, 0x8a, 0x4a)),
+        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "hdr" | "ktx2" | "webp" | "tga" => (icon::IMAGE, Color32::from_rgb(0x5f, 0xc8, 0x7a)),
+        "wav" | "ogg" | "mp3" | "flac" => (icon::SOUND, Color32::from_rgb(0xe8, 0x8a, 0x4a)),
         "gltf" | "glb" | "obj" => (icon::MODEL, Color32::from_rgb(0x4a, 0xc0, 0xc0)),
-        "toml" => (icon::SETTINGS, theme::TEXT_DIM),
+        "toml" | "json" => (icon::SETTINGS, theme::TEXT_DIM),
+        "md" | "txt" => (icon::FILE_TEXT, theme::TEXT_DIM),
         _ => (icon::FILE, theme::TEXT_DIM),
     }
 }

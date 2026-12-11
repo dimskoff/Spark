@@ -15,14 +15,72 @@ impl std::fmt::Display for GpuInfo {
     }
 }
 
+/// Most passes one frame can report a timing for: every 3D pass plus the longest post chain with room to spare.
+pub const MAX_PASS_TIMINGS: usize = 32;
+
+/// The GPU time one pass of the frame took, filled only when per-pass timings are turned on (see
+/// [`Renderer::set_pass_timings`](crate::Renderer::set_pass_timings)); the debug flag SPARK_PASS_TIMINGS=1 turns them on
+/// for a run. `gpu_ms` is 0.0 on an adapter that cannot record timestamps, while the name still reports the pass order.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PassTiming {
+    pub name: &'static str,
+    pub gpu_ms: f32,
+}
+
 /// Numbers about the last rendered frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
     pub draw_calls: u32,
-    /// Objects skipped because they were outside the camera view.
+    /// Objects skipped because they were outside the camera view (culling phase 1). Objects the previous frame's
+    /// depth proved hidden are counted in `occluded` instead, never here.
     pub culled: u32,
+    /// Objects rejected by culling phase 2: the previous frame's depth shows every tile they cover is nearer than
+    /// them, so they were not drawn in the color pass. They keep casting into the sun cascades and the light cubes
+    /// exactly as a frustum-culled caster does. 0 on the first frame, after a camera cut and when occlusion is off.
+    pub occluded: u32,
+    /// Instance records the color pass drew this frame (visible, not occluded, opaque or blended objects). Lower than
+    /// the same scene with occlusion culling off is what phase 2 bought; the shadow passes are not counted here.
+    pub instances: u32,
+    /// Instance records the GPU cull pass rejected this frame (frustum and Hi-Z). Counted by the GPU itself and read
+    /// back a frame later, so it can lag `instances` by one frame; 0 when GPU culling is off or unavailable. The CPU
+    /// counters above stay the reference values, so a device on the fallback path reports the same frame as before.
+    pub gpu_culled: u32,
+    /// Instance records the GPU cull pass kept for the color pass: its actual instance count. Read back with
+    /// `gpu_culled` (one frame of lag); 0 when GPU culling is off or unavailable.
+    pub gpu_visible: u32,
+    /// Visible lights that were not drawn anywhere this frame: left out of the frame's light budget
+    /// (`Light::MAX_VISIBLE`) or not listed by a single cluster they reach. At most the number of visible lights.
+    /// A light cut from one full cluster but listed by another was drawn, so it is not counted here.
+    pub lights_dropped: u32,
+    /// Light-cluster pairs cut from a cluster that already held its `MAX_CLUSTER_LIGHTS` most important lights. One
+    /// light that covers several full clusters adds one per cut pair, so this can exceed the number of lights; 0 means
+    /// every cluster the grid covers listed every light that reaches it.
+    pub cluster_overflow: u32,
+    /// Clusters of the view grid that listed at least one light this frame. 0 with no visible lights, and always
+    /// below the full `GRID_X * GRID_Y * GRID_Z` when the scene is a normal one.
+    pub clusters: u32,
+    /// Total light entries across all per-cluster lists: the sum of every cluster's list length. A light that covers
+    /// several clusters is counted in each of them, so this says how much work the grid hands to the fragments.
+    pub cluster_lights: u32,
+    /// Largest number of lights one cluster listed: the per-fragment upper bound the color pass can walk. It never
+    /// exceeds `MAX_CLUSTER_LIGHTS`.
+    pub cluster_max: u32,
+    /// Triangles the 3D color pass submitted. The 2D canvas is not part of this count: see `canvas_quads`.
     pub triangles: u64,
+    /// 2D canvas batches drawn this frame, both the "scene" and "ui" layers: one draw per run of vertices that share a
+    /// texture and filter. `draw_calls`, `instances` and `triangles` describe the 3D pass only, so a game that draws
+    /// nothing but sprites, shapes and text reports 0 there and its work here.
+    pub canvas_draw_calls: u32,
+    /// 2D canvas quads drawn this frame, both layers, counted as six vertices each: a shape, a sprite and one glyph are
+    /// one quad; a circle's triangle fan contributes one per six vertices too. A 2D game with no 3D objects still moves
+    /// this and `canvas_draw_calls`, while `instances` and `triangles` stay 0.
+    pub canvas_quads: u32,
     pub internal_size: (u32, u32),
     /// Post passes run (0 = plain upscale).
     pub post_passes: u32,
+    /// Passes whose GPU time was recorded this frame, in the order they ran (0 = per-pass timings are off).
+    pub pass_count: u8,
+    /// The executed order with each pass's GPU time. Entries past `pass_count` are unused. The times are of the
+    /// previous submitted frame (the timestamps are read back a frame later); the names are this frame's order.
+    pub passes: [PassTiming; MAX_PASS_TIMINGS],
 }

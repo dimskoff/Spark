@@ -16,6 +16,7 @@ use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Tween};
 
 use super::Action;
 use crate::i18n::{t, tf};
+use crate::preview::{Blocked, asset};
 use crate::theme::{self, icon};
 
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -29,14 +30,13 @@ pub enum Kind {
     Model,
 }
 
-/// Files with a built-in preview.
+/// Files with a built-in preview. The extension table lives with the asset preview, so the panel, the explorer and
+/// the headless resolution cannot disagree about what has one.
 pub fn kind(path: &Path) -> Option<Kind> {
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)?;
-    Some(match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tga" | "webp" | "hdr" => Kind::Image,
-        "wav" | "ogg" | "mp3" | "flac" => Kind::Sound,
-        "glb" | "gltf" => Kind::Model,
-        _ => return None,
+    Some(match crate::preview::asset::kind(path)? {
+        crate::preview::asset::Kind::Image => Kind::Image,
+        crate::preview::asset::Kind::Sound => Kind::Sound,
+        crate::preview::asset::Kind::Model => Kind::Model,
     })
 }
 
@@ -64,6 +64,7 @@ pub struct AssetPreviews {
     previews: HashMap<PathBuf, Preview>,
     audio: Option<AudioManager<DefaultBackend>>,
     audio_error: Option<String>,
+    registry: Option<(PathBuf, Option<std::time::SystemTime>, spark_project::assets::Registry)>,
 }
 
 impl AssetPreviews {
@@ -98,7 +99,8 @@ impl AssetPreviews {
     pub fn rename(&mut self, from: &Path, to: &Path) {
         let moved: Vec<PathBuf> = self.previews.keys().filter(|p| p.starts_with(from)).cloned().collect();
         for old in moved {
-            let new = to.join(old.strip_prefix(from).unwrap_or(Path::new("")));
+            let suffix = old.strip_prefix(from).unwrap_or(Path::new(""));
+            let new = if suffix.as_os_str().is_empty() { to.to_path_buf() } else { to.join(suffix) };
             self.close(&old);
             self.open(&new);
         }
@@ -117,9 +119,24 @@ impl AssetPreviews {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, path: &Path, actions: &mut Vec<Action>) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Action>) {
         if !self.previews.contains_key(path) {
             self.open(path);
+        }
+        let stamp = engine::vfs::modified(&root.join(spark_project::assets::REGISTRY_FILE));
+        if self.registry.as_ref().is_none_or(|(old, modified, _)| old != root || *modified != stamp) {
+            self.registry = Some((root.to_path_buf(), stamp, spark_project::assets::Registry::load(root).unwrap_or_default()));
+        }
+        if let Ok(relative) = path.strip_prefix(root)
+            && let Some((_, _, registry)) = &self.registry
+            && let Some(id) = registry.id_of(&relative.to_string_lossy().replace('\\', "/"))
+        {
+            ui.horizontal(|ui| {
+                ui.monospace(id);
+                if ui.small_button("Copy ID").clicked() {
+                    ui.ctx().copy_text(id.to_owned());
+                }
+            });
         }
         let Self { previews, audio, audio_error, .. } = self;
         match previews.get_mut(path) {
@@ -137,6 +154,44 @@ impl AssetPreviews {
 
 fn file_size(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// The line a preview shows instead of the picture. A file that is not there is not a decode failure: the panel says
+/// the file is gone, not what the OS answered. A file that is there keeps the loader's own message, which is the
+/// honest reason it cannot be read.
+fn load_failure(path: &Path, error: impl Into<String>) -> String {
+    if path.is_file() { tf("asset.error", &[("error", &error.into())]) } else { Blocked::Missing.text() }
+}
+
+/// What the headless asset preview resolved for an open file, or why it has nothing to say about it.
+type Resolved = Option<Result<asset::AssetInfo, Blocked>>;
+
+/// The toolbar's one line: what the file is, or the honest reason it cannot be previewed. `None` before the
+/// resolution has run (the preview then keeps its own numbers).
+fn resolved_line(resolved: &Resolved) -> Option<String> {
+    match resolved {
+        Some(Ok(info)) => Some(asset_summary(info)),
+        Some(Err(blocked)) => Some(blocked.text()),
+        None => None,
+    }
+}
+
+/// One plain line about what the resolution found; matched so every field it can hold is used.
+fn asset_summary(info: &asset::AssetInfo) -> String {
+    let bytes = fmt_bytes(info.bytes);
+    match &info.state {
+        asset::AssetState::Image { size: [w, h], format } => format!("{w} × {h} px · {format} · {bytes}"),
+        asset::AssetState::Sound { duration, sample_rate, channels } => {
+            format!("{} · {sample_rate} Hz · {channels} ch · {bytes}", fmt_time(*duration))
+        }
+        asset::AssetState::Model { triangles, vertices, materials, clips } => format!(
+            "{} triangles · {} vertices · {} materials · {} clips · {bytes}",
+            fmt_count(*triangles),
+            fmt_count(*vertices),
+            fmt_count(*materials),
+            clips.len()
+        ),
+    }
 }
 
 fn fmt_bytes(n: u64) -> String {
@@ -212,6 +267,9 @@ struct ImagePreview {
     image: Option<egui::ColorImage>,
     texture: Option<egui::TextureHandle>,
     error: Option<String>,
+    /// What the headless asset preview says the file is (its size and format come from the file, not from the
+    /// decoded image, so the toolbar and the asset preview's own test assert the same numbers).
+    info: Resolved,
     size_on_disk: u64,
     /// Image pixels per screen point; `None` = fit to the panel.
     zoom: Option<f32>,
@@ -228,6 +286,7 @@ impl ImagePreview {
             image: None,
             texture: None,
             error: None,
+            info: None,
             size_on_disk: 0,
             zoom: None,
             pan: Vec2::ZERO,
@@ -241,6 +300,8 @@ impl ImagePreview {
     fn reload(&mut self) {
         let path = self.path.clone();
         self.size_on_disk = file_size(&path);
+        // Reading an image's size is a header read: it needs no thread, and the toolbar has it immediately.
+        self.info = Some(asset::inspect(&path));
         self.job = Some(std::thread::spawn(move || {
             let img = image::open(&path).map_err(|e| e.to_string())?.to_rgba8();
             let size = [img.width() as usize, img.height() as usize];
@@ -270,8 +331,8 @@ impl ImagePreview {
                     self.image = Some(image);
                     self.error = None;
                 }
-                Some(Ok(Err(e))) => self.error = Some(e),
-                _ => self.error = Some("loader crashed".into()),
+                Some(Ok(Err(e))) => self.error = Some(load_failure(&self.path, e)),
+                _ => self.error = Some(load_failure(&self.path, "loader crashed")),
             }
         } else if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
@@ -311,13 +372,15 @@ impl ImagePreview {
             if ui.button(t("explorer.open_external")).clicked() {
                 actions.push(Action::OpenExternal(self.path.clone()));
             }
-            if let Some([w, h]) = dims {
-                info_right(ui, format!("{w} × {h} px · {}", fmt_bytes(self.size_on_disk)));
-            }
+            let line = resolved_line(&self.info).unwrap_or_else(|| match dims {
+                Some([w, h]) => format!("{w} × {h} px · {}", fmt_bytes(self.size_on_disk)),
+                None => fmt_bytes(self.size_on_disk),
+            });
+            info_right(ui, line);
         });
 
         if let Some(e) = &self.error {
-            centered(ui, RichText::new(tf("asset.error", &[("error", e)])).color(theme::ERROR));
+            centered(ui, RichText::new(e).color(theme::ERROR));
             return;
         }
         let (Some(tex), Some([w, h])) = (&self.texture, dims) else {
@@ -402,11 +465,17 @@ struct LoadedSound {
     stereo: bool,
 }
 
+/// What a sound's loader thread found: the decoded sound (or the decoder's error) and the headless resolution of
+/// the same file, so the toolbar's numbers and the waveform come from one read.
+type SoundLoad = (Result<LoadedSound, String>, Resolved);
+
 struct SoundPreview {
     path: PathBuf,
-    job: Option<JoinHandle<Result<LoadedSound, String>>>,
+    job: Option<JoinHandle<SoundLoad>>,
     sound: Option<LoadedSound>,
     error: Option<String>,
+    /// What the headless asset preview says the file is (duration, sample rate, channels).
+    info: Resolved,
     size_on_disk: u64,
     handle: Option<StaticSoundHandle>,
     looping: bool,
@@ -418,8 +487,18 @@ struct SoundPreview {
 
 impl SoundPreview {
     fn new(path: PathBuf) -> Self {
-        let mut p =
-            Self { path, job: None, sound: None, error: None, size_on_disk: 0, handle: None, looping: false, volume: 0.8, cursor: 0.0 };
+        let mut p = Self {
+            path,
+            job: None,
+            sound: None,
+            error: None,
+            info: None,
+            size_on_disk: 0,
+            handle: None,
+            looping: false,
+            volume: 0.8,
+            cursor: 0.0,
+        };
         p.reload();
         p
     }
@@ -429,23 +508,28 @@ impl SoundPreview {
         let path = self.path.clone();
         self.size_on_disk = file_size(&path);
         self.job = Some(std::thread::spawn(move || {
-            let data = StaticSoundData::from_file(&path).map_err(|e| e.to_string())?;
-            let frames = &data.frames;
-            let stereo = frames.iter().any(|f| (f.left - f.right).abs() > 1e-6);
-            let n = frames.len();
-            let buckets = PEAKS.min(n.max(1));
-            let mut peaks = Vec::with_capacity(buckets);
-            for b in 0..buckets {
-                let (s, e) = (b * n / buckets, ((b + 1) * n / buckets).max(b * n / buckets + 1).min(n));
-                let (mut lo, mut hi) = (0.0f32, 0.0f32);
-                for f in &frames[s.min(n)..e] {
-                    let v = (f.left + f.right) * 0.5;
-                    lo = lo.min(v);
-                    hi = hi.max(v);
+            // Decoding is off the UI thread; the resolution is the same read again, so it is done here too.
+            let info = Some(asset::inspect(&path));
+            let loaded = (|| {
+                let data = StaticSoundData::from_file(&path).map_err(|e| e.to_string())?;
+                let frames = &data.frames;
+                let stereo = frames.iter().any(|f| (f.left - f.right).abs() > 1e-6);
+                let n = frames.len();
+                let buckets = PEAKS.min(n.max(1));
+                let mut peaks = Vec::with_capacity(buckets);
+                for b in 0..buckets {
+                    let (s, e) = (b * n / buckets, ((b + 1) * n / buckets).max(b * n / buckets + 1).min(n));
+                    let (mut lo, mut hi) = (0.0f32, 0.0f32);
+                    for f in &frames[s.min(n)..e] {
+                        let v = (f.left + f.right) * 0.5;
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                    peaks.push((lo, hi));
                 }
-                peaks.push((lo, hi));
-            }
-            Ok(LoadedSound { data, peaks, stereo })
+                Ok(LoadedSound { data, peaks, stereo })
+            })();
+            (loaded, info)
         }));
     }
 
@@ -503,13 +587,17 @@ impl SoundPreview {
     fn poll(&mut self, ctx: &egui::Context) {
         if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
             match self.job.take().map(JoinHandle::join) {
-                Some(Ok(Ok(s))) => {
+                Some(Ok((Ok(s), info))) => {
                     self.sound = Some(s);
+                    self.info = info;
                     self.error = None;
                     self.cursor = self.cursor.min(self.duration());
                 }
-                Some(Ok(Err(e))) => self.error = Some(e),
-                _ => self.error = Some("loader crashed".into()),
+                Some(Ok((Err(e), info))) => {
+                    self.info = info;
+                    self.error = Some(load_failure(&self.path, e));
+                }
+                _ => self.error = Some(load_failure(&self.path, "loader crashed")),
             }
         } else if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
@@ -551,13 +639,14 @@ impl SoundPreview {
                 self.stop();
                 self.cursor = 0.0;
             }
-            if ui.selectable_label(self.looping, "🔁").on_hover_text(t("asset.loop_hint")).clicked() {
+            if ui.selectable_label(self.looping, crate::theme::icon::LOOP).on_hover_text(t("asset.loop_hint")).clicked() {
                 self.looping = !self.looping;
                 if let Some(h) = &mut self.handle {
                     if self.looping { h.set_loop_region(0.0..) } else { h.set_loop_region(None::<Region>) }
                 }
             }
-            ui.label(if self.volume <= 0.001 { "🔇" } else { "🔊" }).on_hover_text(t("asset.volume"));
+            ui.label(if self.volume <= 0.001 { crate::theme::icon::MUTE } else { crate::theme::icon::VOLUME })
+                .on_hover_text(t("asset.volume"));
             if ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false)).changed() {
                 let db = self.decibels();
                 if let Some(h) = &mut self.handle {
@@ -569,9 +658,15 @@ impl SoundPreview {
             if ui.button(t("explorer.open_external")).clicked() {
                 actions.push(Action::OpenExternal(self.path.clone()));
             }
-            if let Some(s) = &self.sound {
+            // The resolution answers with duration, sample rate and channels; while it has not run yet, the
+            // decoded sound's own rate and its mono / stereo split stand in.
+            let line = resolved_line(&self.info).or_else(|| {
+                let s = self.sound.as_ref()?;
                 let ch = if s.stereo { t("asset.stereo") } else { t("asset.mono") };
-                info_right(ui, format!("{} Hz · {ch} · {}", s.data.sample_rate, fmt_bytes(self.size_on_disk)));
+                Some(format!("{} Hz · {ch} · {}", s.data.sample_rate, fmt_bytes(self.size_on_disk)))
+            });
+            if let Some(line) = line {
+                info_right(ui, line);
             }
         });
         if let Some(e) = audio_error.as_ref() {
@@ -579,7 +674,7 @@ impl SoundPreview {
         }
 
         if let Some(e) = &self.error {
-            centered(ui, RichText::new(tf("asset.error", &[("error", e)])).color(theme::ERROR));
+            centered(ui, RichText::new(e).color(theme::ERROR));
             return;
         }
         let Some(sound) = &self.sound else {
@@ -656,6 +751,8 @@ struct ModelStats {
     meshes: usize,
     vertices: usize,
     triangles: usize,
+    /// The distinct materials the model's primitives use (the count the asset preview shows too).
+    materials: usize,
     skins: usize,
     size: Vec3,
 }
@@ -733,7 +830,7 @@ impl ModelPreview {
         let id = match world.assets.load_model(&self.path.to_string_lossy()) {
             Ok(id) => id,
             Err(e) => {
-                self.error = Some(e);
+                self.error = Some(load_failure(&self.path, e));
                 self.world = None;
                 self.root = None;
                 return;
@@ -751,6 +848,8 @@ impl ModelPreview {
                 }
             }
         }
+        // Counted by the asset preview's own measurement, so the two panels cannot report different numbers.
+        stats.materials = crate::preview::asset::model_counts(&world, id).map_or(0, |counts| counts.materials);
         let bounds = model.bounds;
         self.clips = model.clips.iter().map(|c| (c.name.clone(), c.duration)).collect();
         self.stats = stats;
@@ -800,9 +899,17 @@ impl ModelPreview {
 
     fn ensure_gpu(&mut self, size: (u32, u32)) -> bool {
         let Some(rs) = &self.gpu else { return false };
-        let renderer = self.renderer.get_or_insert_with(|| {
-            Renderer::from_device(rs.instance.clone(), &rs.adapter, rs.device.clone(), rs.queue.clone(), size.0, size.1)
-        });
+        if self.renderer.is_none() {
+            match Renderer::from_device(rs.instance.clone(), &rs.adapter, rs.device.clone(), rs.queue.clone(), size.0, size.1) {
+                Ok(r) => self.renderer = Some(r),
+                Err(e) => {
+                    log::error!("model preview: {e}");
+                    self.gpu_error = Some(e);
+                    return false;
+                }
+            }
+        }
+        let Some(renderer) = &mut self.renderer else { return false };
         if self.target.as_ref().is_some_and(|t| t.size == size) {
             return true;
         }
@@ -886,8 +993,8 @@ impl ModelPreview {
                 }
             }
             ui.separator();
-            ui.toggle_value(&mut self.spin, "⟲").on_hover_text(t("asset.spin_hint"));
-            if ui.button("🎥").on_hover_text(t("asset.frame_hint")).clicked() {
+            ui.toggle_value(&mut self.spin, crate::theme::icon::SPIN).on_hover_text(t("asset.spin_hint"));
+            if ui.button(crate::theme::icon::CAMERA_RESET).on_hover_text(t("asset.frame_hint")).clicked() {
                 self.reset_view();
             }
             if ui.button(icon::RELOAD).on_hover_text(t("asset.reload_hint")).clicked() {
@@ -903,8 +1010,24 @@ impl ModelPreview {
             info_right(ui, fmt_bytes(self.size_on_disk));
         });
 
+        if let (Some(clip), Some(world), Some(root)) = (self.clip, &mut self.world, self.root)
+            && let Some((_, duration)) = self.clips.get(clip)
+            && *duration > 0.0
+        {
+            let mut time = engine::animation::time(world, root).clamp(0.0, *duration);
+            ui.horizontal(|ui| {
+                ui.label(t("asset.animation_time"));
+                if ui.add(egui::Slider::new(&mut time, 0.0..=*duration).suffix(" s")).changed() {
+                    self.paused = true;
+                    if let Err(e) = engine::animation::seek(world, root, time) {
+                        log::warn!("cannot seek animation preview: {e}");
+                    }
+                }
+            });
+        }
+
         if let Some(e) = &self.error {
-            centered(ui, RichText::new(tf("asset.error", &[("error", e)])).color(theme::ERROR));
+            centered(ui, RichText::new(e).color(theme::ERROR));
             return;
         }
         if self.gpu.is_none() {
@@ -916,6 +1039,10 @@ impl ModelPreview {
         let ppp = ctx.pixels_per_point();
         let size = ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32);
         if rect.width() < 2.0 || rect.height() < 2.0 || !self.ensure_gpu(size) {
+            // A refused device (`SPK-1501`) builds no renderer, so the preview shows the reason instead of nothing.
+            if let Some(e) = &self.gpu_error {
+                ui.put(rect, egui::Label::new(RichText::new(e).color(theme::ERROR)).wrap());
+            }
             return;
         }
 
@@ -969,6 +1096,7 @@ impl ModelPreview {
                 ("meshes", &fmt_count(s.meshes)),
                 ("vertices", &fmt_count(s.vertices)),
                 ("triangles", &fmt_count(s.triangles)),
+                ("materials", &fmt_count(s.materials)),
             ],
         );
         text.push_str(&format!(

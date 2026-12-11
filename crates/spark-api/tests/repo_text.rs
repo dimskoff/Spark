@@ -8,7 +8,8 @@
 use std::path::{Path, PathBuf};
 
 /// Folders that are not sources (build output, version control, generated per-run files).
-const SKIP_DIRS: &[&str] = &["target", ".git", "dist", "screenshots", "node_modules"];
+/// `.claude`: worktrees and settings of coding agents, not part of the repository.
+const SKIP_DIRS: &[&str] = &["target", ".git", ".claude", "dist", "screenshots", "node_modules"];
 
 /// Extensions of the text files that are checked.
 const TEXT: &[&str] = &["rs", "toml", "md", "luau", "lua", "wgsl", "yml", "yaml", "json", "sh", "ps1", "txt", "scene", "prefab", "lock"];

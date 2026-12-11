@@ -3,14 +3,22 @@ use std::fmt::Write as _;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value};
 
+use crate::anim_graph::AnimMachine;
 use crate::assets::{CubemapId, MeshId};
 use crate::camera::{Camera, CameraNode};
+use crate::cloth::Cloth;
 use crate::color::Color;
 use crate::material::Material;
 use crate::math::look_rotation;
 use crate::mesh::Aabb;
 use crate::node_id::NodeId;
+use crate::particles::ParticleSpec;
 use crate::physics::Body;
+use crate::physics2d::Body2d;
+use crate::spline::Spline;
+use crate::terrain::TerrainId;
+use crate::trail::TrailSpec;
+use crate::vehicle::Vehicle;
 
 /// Handle to an object in a [`Scene`]. Stays valid until the object is destroyed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -165,8 +173,26 @@ pub struct Object {
     pub visible: bool,
     /// Rigid body simulated by the physics backend (`None` = not physical).
     pub body: Option<Body>,
+    /// Planar body. Use either this or `body`, not both.
+    pub body2d: Option<Body2d>,
+    /// Raycast-wheel vehicle on this object's dynamic body (`None` = none). The physics step reads it, scripts drive it.
+    pub vehicle: Option<Vehicle>,
+    /// The terrain this object belongs to (`None` = not terrain). Chunks are drawn through it; the terrain's
+    /// invisible collider object carries it so the physics backend builds a heightfield. Not saved or reflected.
+    pub(crate) terrain: Option<TerrainId>,
+    /// Verlet cloth (`None` = none): the `cloth` component, stepped by [`crate::cloth`] and drawn as this object's mesh.
+    pub cloth: Option<Cloth>,
     /// Light emitted from the object's position (spot lights shine along -Z).
     pub light: Option<Light>,
+    /// Particle emitter (`None` = none): the `particles` component, simulated by [`crate::particles`].
+    pub emitter: Option<ParticleSpec>,
+    /// Trail ribbon (`None` = none): the `trail` component, sampled by [`crate::trail`].
+    pub trail: Option<TrailSpec>,
+    /// A curve (`None` = none): the `spline` component, followed by `path.follow` or swept by `Mesh.extrude`.
+    pub spline: Option<Spline>,
+    /// Animation state machine with its blend spaces and event markers (`None` = none): the `animator` component,
+    /// played by [`crate::animation`].
+    pub animator: Option<AnimMachine>,
     /// Script attached to the object (`None` = none). Changed through [`Scene::set_script`] (or set before
     /// [`Scene::add`]) so that the scene can list the scripted objects in spawn order.
     pub(crate) script: Option<ScriptComponent>,
@@ -213,7 +239,15 @@ impl Object {
             material: Material::default(),
             visible: true,
             body: None,
+            body2d: None,
+            vehicle: None,
+            terrain: None,
+            cloth: None,
             light: None,
+            emitter: None,
+            trail: None,
+            spline: None,
+            animator: None,
             script: None,
             camera: None,
             tags: Vec::new(),
@@ -227,9 +261,20 @@ impl Object {
         }
     }
 
+    /// Made by the engine for this run (the drawn particles of an emitter): not the game's object. It is not found by
+    /// name or tag, not picked, not listed by tools and not saved.
+    pub fn is_transient(&self) -> bool {
+        self.transient
+    }
+
     /// The camera component, if the object is a camera node.
     pub fn camera(&self) -> Option<&CameraNode> {
         self.camera.as_ref()
+    }
+
+    /// The terrain this object belongs to, if any (chunks and the invisible heightfield collider).
+    pub fn terrain(&self) -> Option<TerrainId> {
+        self.terrain
     }
 
     /// The tags of the object, in the order they were added.
@@ -398,10 +443,10 @@ pub struct Light {
     /// Light color.
     #[reflect(lua = "color")]
     pub color: Color,
-    /// Brightness multiplier (0 = off). Negative values are clamped to 0.
+    /// Brightness multiplier (0 = off). Must be 0 or more.
     #[reflect(range = 0.0..=f32::MAX, clamp, step = 0.05, lua = "intensity")]
     pub intensity: f32,
-    /// Distance in meters where the light has faded out completely. Values below 0.01 are clamped.
+    /// Distance in meters where the light has faded out completely. Must be 0.01 m or more.
     #[reflect(range = 0.01..=f32::MAX, clamp, unit = "m", lua = "range")]
     pub range: f32,
     /// Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
@@ -417,7 +462,10 @@ impl Default for Light {
 }
 
 impl Light {
-    pub const MAX_VISIBLE: usize = 64;
+    /// Upper limit of point / spot lights one frame sends to the shader. This is the size of the per-frame light
+    /// storage buffer (16 KiB at 64 bytes per light); a frame with more visible lights keeps the closest and
+    /// reports the rest as dropped (see `FrameStats::lights_dropped`).
+    pub const MAX_VISIBLE: usize = 256;
     /// Upper limit of `RenderSettings::light_shadows`.
     pub const MAX_SHADOWED: usize = 8;
 
@@ -546,6 +594,16 @@ pub struct Scene {
     script_props_changed: Vec<ObjectId>,
     /// Last number given to a root object ([`Object::root_seq`]).
     root_seq: u64,
+    /// Bumped by every change that can reach an object (`get_mut`, `add`, `destroy`, ...): a reader that saw this
+    /// number knows the objects are as it left them. See [`Scene::revision`].
+    revision: u64,
+}
+
+/// Scene revisions come from one process-wide counter, so two scenes never share a number: a reader that remembered a
+/// revision cannot mistake a replaced scene for the one it saw.
+fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Default for Scene {
@@ -572,7 +630,29 @@ impl Scene {
             camera_nodes: Vec::new(),
             script_props_changed: Vec::new(),
             root_seq: 0,
+            revision: next_revision(),
         }
+    }
+
+    /// A number that changes whenever an object may have changed: any mutable access, a spawn or a destroy. Equal
+    /// numbers mean the objects (transforms, bodies, hierarchy) are untouched, so derived state such as the physics
+    /// backend's copy does not need to be rebuilt. It is conservative: a `get_mut` that writes nothing still bumps it.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Resets scene settings and objects without recycling live or previously issued handles.
+    pub(crate) fn reset(&mut self) {
+        self.clear_objects();
+        let defaults = Self::new();
+        self.camera = defaults.camera;
+        self.sun = defaults.sun;
+        self.ambient = defaults.ambient;
+        self.background = defaults.background;
+        self.fog = defaults.fog;
+        self.sky = defaults.sky;
+        self.script_props_changed.clear();
+        self.root_seq = 0;
     }
 
     fn next_root_seq(&mut self) -> u64 {
@@ -641,13 +721,35 @@ impl Scene {
         }
     }
 
+    /// World scale, rotation and position. A zero (or tiny) scale has no rotation in the matrix: it comes from the chain of
+    /// parents then, never NaN.
+    pub fn world_parts(&self, id: ObjectId) -> (Vec3, Quat, Vec3) {
+        let m = self.world_matrix(id);
+        let axes = [m.x_axis, m.y_axis, m.z_axis].map(|a| a.truncate().length());
+        if axes.iter().all(|l| *l > 1e-6) {
+            return m.to_scale_rotation_translation();
+        }
+        (Vec3::from_array(axes), self.rigid_rotation(id), m.w_axis.truncate())
+    }
+
+    /// Rotations composed through the hierarchy, without scale or shear. Compound bodies use this as their rigid frame.
+    pub fn rigid_rotation(&self, id: ObjectId) -> Quat {
+        let mut rotation = Quat::IDENTITY;
+        let mut cur = Some(id);
+        while let Some(o) = cur.and_then(|c| self.get(c)) {
+            rotation = o.transform.rotation * rotation;
+            cur = o.parent;
+        }
+        rotation.normalize()
+    }
+
     /// World position and rotation of an object (its scale is ignored).
     fn world_pose(&self, id: ObjectId) -> (Vec3, Quat) {
         let Some(o) = self.get(id) else { return (Vec3::ZERO, Quat::IDENTITY) };
         if o.parent.is_none() {
             return (o.transform.position, o.transform.rotation);
         }
-        let (_, rotation, position) = self.world_matrix(id).to_scale_rotation_translation();
+        let (_, rotation, position) = self.world_parts(id);
         (position, rotation)
     }
 
@@ -679,7 +781,7 @@ impl Scene {
             None => (cam.position, cam.rotation),
             Some(p) => {
                 let parent = self.world_matrix(p);
-                let (_, parent_rotation, _) = parent.to_scale_rotation_translation();
+                let (_, parent_rotation, _) = self.world_parts(p);
                 (parent.inverse().transform_point3(cam.position), (parent_rotation.inverse() * cam.rotation).normalize())
             }
         };
@@ -782,6 +884,14 @@ impl Scene {
 
     /// Adds an object. Prefer `World::spawn`, which also sets mesh bounds.
     pub fn add(&mut self, mut object: Object) -> ObjectId {
+        self.revision = next_revision();
+        // A handle must not accidentally resolve in a different Scene, including
+        // a freshly loaded editor document. Allocate generations process-wide.
+        static NEXT_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        #[allow(deprecated)] // `try_update` is newer than our Rust 1.89 minimum.
+        let generation = NEXT_GENERATION
+            .fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1))
+            .expect("object handle generation space exhausted");
         self.count += 1;
         object.children.clear();
         object.node_id = None; // ids are bound by `World` (a cloned object must not share one)
@@ -792,11 +902,12 @@ impl Scene {
         }
         let id = if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
+            slot.generation = generation;
             slot.object = Some(object);
             ObjectId { index, generation: slot.generation }
         } else {
-            self.slots.push(Slot { generation: 0, object: Some(object) });
-            ObjectId { index: self.slots.len() as u32 - 1, generation: 0 }
+            self.slots.push(Slot { generation, object: Some(object) });
+            ObjectId { index: self.slots.len() as u32 - 1, generation }
         };
         if let Some(p) = parent {
             self[p].children.push(id);
@@ -812,6 +923,7 @@ impl Scene {
 
     /// Removes an object and all its children. Returns false if it did not exist.
     pub fn destroy(&mut self, id: ObjectId) -> bool {
+        self.revision = next_revision();
         let Some(parent) = self.get(id).map(|o| o.parent) else { return false };
         if let Some(p) = parent.and_then(|p| self.get_mut(p)) {
             p.children.retain(|c| *c != id);
@@ -829,7 +941,6 @@ impl Scene {
                 self.camera_nodes.retain(|c| *c != cur);
             }
             stack.extend(o.children);
-            slot.generation = slot.generation.wrapping_add(1);
             self.free.push(cur.index);
             self.count -= 1;
             if scripted {
@@ -841,10 +952,10 @@ impl Scene {
 
     /// Removes all objects (camera and lighting stay). Every old [`ObjectId`] becomes invalid.
     pub fn clear_objects(&mut self) {
+        self.revision = next_revision();
         self.free.clear();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.object = None;
-            slot.generation = slot.generation.wrapping_add(1);
             self.free.push(i as u32);
         }
         self.free.reverse();
@@ -871,6 +982,7 @@ impl Scene {
     }
 
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
+        self.revision = next_revision();
         self.slots.get_mut(id.index as usize).filter(|s| s.generation == id.generation).and_then(|s| s.object.as_mut())
     }
 
@@ -889,9 +1001,15 @@ impl Scene {
             .filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId { index: i as u32, generation: s.generation }, o)))
     }
 
-    /// First object with this name.
+    /// The objects of the game: [`Scene::iter`] without the engine's own helpers ([`Object::is_transient`]). Use
+    /// it for anything a game or a tool lists, finds or picks.
+    pub fn objects(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
+        self.iter().filter(|(_, o)| !o.transient)
+    }
+
+    /// First object of the game with this name (engine helpers are not found).
     pub fn find(&self, name: &str) -> Option<ObjectId> {
-        self.iter().find(|(_, o)| o.name == name).map(|(id, _)| id)
+        self.objects().find(|(_, o)| o.name == name).map(|(id, _)| id)
     }
 
     pub fn children(&self, id: ObjectId) -> Vec<ObjectId> {
@@ -902,7 +1020,8 @@ impl Scene {
     pub fn begin_interp_step(&mut self) {
         for slot in &mut self.slots {
             let Some(o) = slot.object.as_mut() else { continue };
-            let moving = o.body.as_ref().is_some_and(|b| b.kind != crate::physics::BodyKind::Static);
+            let kind = o.body.as_ref().map(|b| b.kind).or_else(|| o.body2d.as_ref().map(|b| b.kind));
+            let moving = kind.is_some_and(|kind| kind != crate::physics::BodyKind::Static);
             o.interp = moving.then_some(Interp {
                 prev_position: o.transform.position,
                 prev_rotation: o.transform.rotation,
@@ -1088,13 +1207,30 @@ impl Scene {
         );
         let (mut mats, mut vis) = (Vec::new(), Vec::new());
         self.compute_world_transforms(1.0, &mut mats, &mut vis);
-        for (n, (id, o)) in self.iter().enumerate() {
+        let view_proj = c.projection(16.0 / 9.0) * c.view();
+        for (n, (id, o)) in self.objects().enumerate() {
             let i = id.index() as usize;
             let b = o.local_bounds.transform(&mats[i]);
             let e = o.euler();
+            let in_view = if b.is_empty() { "null".to_string() } else { (vis[i] && bounds_in_view(&view_proj, &b)).to_string() };
+            let tags = o.tags.iter().map(|t| format!("\"{}\"", esc(t))).collect::<Vec<_>>().join(",");
+            let script = o.script.as_ref().map_or("null".into(), |s| format!("\"{}\"", esc(&s.path)));
+            // The components that draw or act besides mesh, light and script, so a diagnosis does not call an emitter or
+            // a cloth "nothing to draw".
+            let components = [
+                ("particles", o.emitter.is_some()),
+                ("animator", o.animator.is_some()),
+                ("cloth", o.cloth.is_some()),
+                ("vehicle", o.vehicle.is_some()),
+            ]
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(name, _)| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(",");
             let _ = write!(
                 out,
-                "{}{{\"id\":{},\"node_id\":{},\"name\":\"{}\",\"parent\":{},\"mesh\":{},\"position\":{},\"world_position\":{},\"rotation_deg\":{},\"scale\":{},\"visible\":{},\"bounds\":{},\"body\":{},\"light\":{}}}",
+                "{}{{\"id\":{},\"node_id\":{},\"name\":\"{}\",\"parent\":{},\"mesh\":{},\"position\":{},\"world_position\":{},\"rotation_deg\":{},\"scale\":{},\"visible\":{},\"bounds\":{},\"body\":{},\"body2d\":{},\"light\":{},\"in_view\":{},\"tags\":[{}],\"script\":{},\"components\":[{}]}}",
                 if n > 0 { "," } else { "" },
                 id.index(),
                 o.node_id.as_ref().map_or("null".into(), |n| format!("\"{n}\"")),
@@ -1108,7 +1244,16 @@ impl Scene {
                 vis[i],
                 if b.is_empty() { "null".into() } else { format!("[{},{}]", v(b.min), v(b.max)) },
                 o.body.as_ref().map_or("null".into(), |b| format!("{{\"kind\":\"{}\",\"velocity\":{}}}", b.kind.name(), v(b.velocity))),
-                o.light.is_some()
+                o.body2d.as_ref().map_or("null".into(), |b| format!(
+                    "{{\"kind\":\"{}\",\"velocity\":{}}}",
+                    b.kind.name(),
+                    v(b.velocity.extend(0.0))
+                )),
+                o.light.is_some(),
+                in_view,
+                tags,
+                script,
+                components
             );
         }
         out.push_str("]}");
@@ -1167,6 +1312,18 @@ impl Scene {
     }
 }
 
+/// Whether a world-space box touches the view frustum: false when all its corners lie outside one clip plane.
+fn bounds_in_view(view_proj: &Mat4, b: &Aabb) -> bool {
+    let clip: Vec<glam::Vec4> = b.corners().iter().map(|c| *view_proj * c.extend(1.0)).collect();
+    let outside = |f: fn(glam::Vec4) -> f32| clip.iter().all(|&p| f(p) < 0.0);
+    !(outside(|p| p.x + p.w)
+        || outside(|p| p.w - p.x)
+        || outside(|p| p.y + p.w)
+        || outside(|p| p.w - p.y)
+        || outside(|p| p.z)
+        || outside(|p| p.w - p.z))
+}
+
 fn fmt_v(v: Vec3) -> String {
     format!("({:.2}, {:.2}, {:.2})", v.x, v.y, v.z)
 }
@@ -1181,6 +1338,77 @@ impl std::ops::Index<ObjectId> for Scene {
 impl std::ops::IndexMut<ObjectId> for Scene {
     fn index_mut(&mut self, id: ObjectId) -> &mut Object {
         self.get_mut(id).unwrap_or_else(|| panic!("object #{} does not exist (destroyed?)", id.index))
+    }
+}
+/// The slot bookkeeping of a Scene that no game API exposes: every slot with its generation (so an old
+/// ObjectId stays invalid after the objects are replaced), the free list, and the ordering tables behind
+/// Scene::scripted and Scene::camera_nodes. See crate::snapshot.
+#[derive(Clone, Debug)]
+pub(crate) struct SceneSlots {
+    /// One entry per slot, in slot order: the generation it holds and its object (None = free).
+    pub(crate) slots: Vec<(u32, Option<Object>)>,
+    /// Free slots in the order the next Scene::add takes them.
+    pub(crate) free: Vec<u32>,
+    pub(crate) scripted: Vec<(u64, ObjectId)>,
+    pub(crate) script_seq: u64,
+    pub(crate) script_epoch: u64,
+    pub(crate) camera_nodes: Vec<ObjectId>,
+    pub(crate) root_seq: u64,
+}
+
+impl Scene {
+    /// The slot bookkeeping a snapshot carries. The objects are cloned; the scene's camera, sun and
+    /// environment are not part of it (the caller restores those).
+    pub(crate) fn take_slots(&self) -> SceneSlots {
+        SceneSlots {
+            slots: self.slots.iter().map(|s| (s.generation, s.object.clone())).collect(),
+            free: self.free.clone(),
+            scripted: self.scripted.clone(),
+            script_seq: self.script_seq,
+            script_epoch: self.script_epoch,
+            camera_nodes: self.camera_nodes.clone(),
+            root_seq: self.root_seq,
+        }
+    }
+
+    /// Installs slot bookkeeping from a snapshot: every object goes back to its original slot and generation, so
+    /// ObjectIds taken before the snapshot resolve again and ones taken after it do not. The caller is responsible
+    /// for a consistent SceneSlots (the snapshot validates its own); the object count follows the slots. The scene's
+    /// camera, sun, ambient, background, fog and sky are left alone.
+    pub(crate) fn put_slots(&mut self, state: SceneSlots) {
+        self.revision = next_revision();
+        let count = state.slots.iter().filter(|(_, o)| o.is_some()).count();
+        self.slots = state.slots.into_iter().map(|(generation, object)| Slot { generation, object }).collect();
+        self.free = state.free;
+        self.count = count;
+        self.scripted = state.scripted;
+        self.script_seq = state.script_seq;
+        self.script_epoch = state.script_epoch;
+        self.camera_nodes = state.camera_nodes;
+        self.script_props_changed.clear();
+        self.root_seq = state.root_seq;
+    }
+
+    /// The per-object values Scene::dump_json derives from its world transform pass, indexed by ObjectId::index:
+    /// the world position, the world-space bounds, the effective visibility and in_view (None = the dump's null: no
+    /// bounds, or the object and its parents are not visible). crate::snapshot uses it so that the canonical state
+    /// text agrees with the dump byte for byte, including the interpolation the renderer sees.
+    pub(crate) fn state_rows(&self) -> Vec<(Vec3, Aabb, bool, Option<bool>)> {
+        let (mut mats, mut vis) = (Vec::new(), Vec::new());
+        self.compute_world_transforms(1.0, &mut mats, &mut vis);
+        let view_proj = self.camera.projection(16.0 / 9.0) * self.camera.view();
+        self.slots
+            .iter()
+            .enumerate()
+            .map(|(i, slot)| {
+                let Some(o) = slot.object.as_ref() else {
+                    return (Vec3::ZERO, Aabb::EMPTY, false, None);
+                };
+                let bounds = o.local_bounds.transform(&mats[i]);
+                let in_view = if bounds.is_empty() { None } else { Some(vis[i] && bounds_in_view(&view_proj, &bounds)) };
+                (mats[i].w_axis.truncate(), bounds, vis[i], in_view)
+            })
+            .collect()
     }
 }
 
@@ -1238,6 +1466,39 @@ mod tests {
         assert!(json.starts_with("{\"camera\"") && json.ends_with("]}"));
         assert!(s.destroy(other));
         assert!(s.is_empty());
+    }
+
+    /// The dump tells an agent what the camera sees: in front, behind and far to the side, plus tags and scripts.
+    #[test]
+    fn the_dump_reports_camera_visibility_tags_and_scripts() {
+        let mut s = Scene::new();
+        s.camera.position = Vec3::ZERO;
+        s.camera.rotation = Quat::IDENTITY; // looks along -Z
+        let mut add = |name: &str, at: Vec3| {
+            let mut o = Object::empty();
+            o.name = name.into();
+            o.transform.position = at;
+            o.local_bounds = Aabb { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) };
+            if name == "ahead" {
+                o.add_tag("target").unwrap();
+            }
+            s.add(o)
+        };
+        add("ahead", Vec3::new(0.0, 0.0, -5.0));
+        add("behind", Vec3::new(0.0, 0.0, 5.0));
+        add("aside", Vec3::new(-100.0, 0.0, -5.0));
+        let hidden = add("hidden", Vec3::new(0.0, 0.0, -5.0));
+        s[hidden].visible = false;
+        s.add(Object::empty());
+        let json: serde_json::Value = serde_json::from_str(&s.dump_json()).unwrap();
+        let by = |n: &str| json["objects"].as_array().unwrap().iter().find(|o| o["name"] == n).unwrap().clone();
+        assert_eq!(by("ahead")["in_view"], true);
+        assert_eq!(by("behind")["in_view"], false);
+        assert_eq!(by("aside")["in_view"], false);
+        assert_eq!(by("hidden")["in_view"], false, "an invisible object is not in view");
+        assert_eq!(by("")["in_view"], serde_json::Value::Null, "no bounds, no answer");
+        assert_eq!(by("ahead")["tags"], serde_json::json!(["target"]));
+        assert_eq!(by("behind")["script"], serde_json::Value::Null);
     }
 
     #[test]

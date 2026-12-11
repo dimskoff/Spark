@@ -13,7 +13,10 @@
 
 use serde::Serialize;
 use spark_core::registry::{LuaScope, registry};
-use spark_reflect::{EnumInfo, FieldFlags, FieldInfo, FieldType, Flavor, TypeInfo, Unit, Value, field_doc, luau_type, optional};
+use spark_core::{ColliderPart, ColliderPart2d};
+use spark_reflect::{
+    EnumInfo, FieldFlags, FieldInfo, FieldType, Flavor, Reflect, TypeInfo, Unit, Value, describe_value, field_doc, luau_type, optional,
+};
 
 pub const BEGIN: &str = "-- @generated components begin";
 pub const END: &str = "-- @generated components end";
@@ -41,6 +44,7 @@ const SPEC_TYPES: &[(&str, &str)] = &[("scale", "(number | vector)?"), ("data", 
 const SPAWN_EXTRAS: &[(&str, &str, &str)] = &[
     ("parent", "Object?", "Parent object; position, rotation and scale are then relative to it."),
     ("body", "(BodyType | boolean | BodySpec)?", "Adds a rigid body: a type name, `true` (dynamic) or a spec table."),
+    ("body2d", "(BodyType | true | Body2dSpec)?", "Adds an XY rigid body. Cannot be used together with `body`."),
     ("light", "LightSpec?", "Adds a point or spot light."),
     ("shader", "Shader?", "Custom surface shader."),
     ("normal_map", "(Texture | string | false)?", "Normal map: a texture or an image path; `false` removes it."),
@@ -91,6 +95,10 @@ struct Entry {
     name: String,
     ty: String,
     doc: Vec<String>,
+    /// The registry default as Luau text (`vec3(0, 0, 0)`, `"dynamic"`), when it has one a script can use.
+    default: Option<String>,
+    /// The registry unit symbol (`m`, `s`, `rad/s`), when it has one.
+    unit: Option<String>,
 }
 
 impl Entry {
@@ -125,7 +133,12 @@ fn entry(f: &FieldInfo, name: &str, flavor: Flavor, doc: Vec<String>) -> Entry {
             None => optional(&luau_type(&f.ty, flavor, ALIASES)),
         },
     };
-    Entry { name: name.to_string(), ty, doc }
+    // Angles are radians in the registry but their own thing in Luau: `field_doc` never states their default, so the
+    // structured default does not either (the docs of that key say what the value means).
+    let angle = matches!(f.unit, Some(Unit::Radians | Unit::Degrees));
+    let default = (flavor == Flavor::Spec && !angle).then(|| describe_value(&(f.default)())).flatten();
+    let unit = if flavor == Flavor::Spec { f.unit.map(|u| u.symbol().to_string()) } else { None };
+    Entry { name: name.to_string(), ty, doc, default, unit }
 }
 
 /// The fields of the variants of an enum field (`Shape::Box { size }`, `LightKind::Spot { angle, softness }`), one
@@ -152,9 +165,9 @@ fn enum_of(f: &FieldInfo) -> Option<&'static EnumInfo> {
     }
 }
 
-/// `type Name = { ... }`
+/// `export type Name = { ... }` (exported so a game can annotate the alias; luau-lsp hides plain ones outside the file).
 fn spec_type(name: &str, entries: &[Entry]) -> String {
-    let mut s = format!("type {name} = {{\n");
+    let mut s = format!("export type {name} = {{\n");
     for e in entries {
         s.push_str(&e.render("    ", ","));
     }
@@ -162,22 +175,39 @@ fn spec_type(name: &str, entries: &[Entry]) -> String {
     s
 }
 
-fn body_spec() -> Vec<Entry> {
-    let info = registry().component("body").expect("body component").info();
+fn body_spec(component: &str, uniform_size: bool) -> Vec<Entry> {
+    let info = registry().component(component).expect("body component").info();
     let mut out = Vec::new();
     for f in info.fields.iter().filter(|f| !f.flags.contains(FieldFlags::HIDDEN)) {
         let name = find(BODY_SPEC_NAMES, f.name).unwrap_or(f.name);
-        // The body's shape is `shape = "box"` plus the size keys of the variants.
         out.push(entry(f, name, Flavor::Spec, doc_of(f, true)));
-        if let Some(e) = enum_of(f).filter(|e| e.variants.iter().any(|v| !v.fields.is_empty())) {
-            for (vf, used) in variant_fields(e) {
-                let mut doc = doc_of(vf, true);
-                doc.push(used);
-                out.push(entry(vf, vf.name, Flavor::Spec, doc));
-            }
-        }
+        append_variant_keys(f, &mut out, uniform_size);
     }
     out
+}
+
+fn collider_part_spec(info: &'static TypeInfo, uniform_size: bool) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for f in info.fields {
+        out.push(entry(f, f.name, Flavor::Spec, doc_of(f, true)));
+        append_variant_keys(f, &mut out, uniform_size);
+    }
+    out
+}
+
+/// Shape specs use `shape = "box"` plus the size keys of the variants.
+fn append_variant_keys(f: &FieldInfo, out: &mut Vec<Entry>, uniform_size: bool) {
+    if let Some(e) = enum_of(f).filter(|e| e.variants.iter().any(|v| !v.fields.is_empty())) {
+        for (vf, used) in variant_fields(e) {
+            let mut doc = doc_of(vf, true);
+            doc.push(used);
+            let mut key = entry(vf, vf.name, Flavor::Spec, doc);
+            if uniform_size && vf.name == "size" {
+                key.ty = "(number | vector)?".into();
+            }
+            out.push(key);
+        }
+    }
 }
 
 fn light_entries(flavor: Flavor) -> Vec<Entry> {
@@ -210,18 +240,60 @@ fn spawn_props() -> Vec<Entry> {
         out.push(entry(f, f.lua.unwrap_or(f.name), Flavor::Spec, doc_of(f, true)));
     }
     for (name, ty, doc) in SPAWN_EXTRAS {
-        out.push(Entry { name: name.to_string(), ty: ty.to_string(), doc: vec![doc.to_string()] });
+        out.push(Entry { name: name.to_string(), ty: ty.to_string(), doc: vec![doc.to_string()], default: None, unit: None });
     }
     out
 }
 
-fn spec_types_block() -> String {
+/// One key of a generated spec table, as `spark.d.luau` declares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecField {
+    pub name: String,
+    /// Luau type text, e.g. `"(number | vector)?"`.
+    pub ty: String,
+    /// Registry default as Luau text (`vec3(1, 1, 1)`), when the key has a default.
+    pub default: Option<String>,
+    /// Registry unit symbol (`m`, `s`, `rad/s`), when the key has one.
+    pub unit: Option<String>,
+    /// The doc lines written above the key, including `Default` / `Unit` / `Range`.
+    pub doc: String,
+}
+
+/// The generated spec tables, in the order they appear in `spark.d.luau`.
+fn spec_tables() -> Vec<(&'static str, Vec<Entry>)> {
     let mut light = light_entries(Flavor::Spec);
     for (name, ty, doc) in LIGHT_EXTRAS {
-        light.push(Entry { name: name.to_string(), ty: ty.to_string(), doc: vec![doc.to_string()] });
+        light.push(Entry { name: name.to_string(), ty: ty.to_string(), doc: vec![doc.to_string()], default: None, unit: None });
     }
-    // BodySpec, LightSpec and SpawnProps are separated by single blank lines.
-    [spec_type("BodySpec", &body_spec()), spec_type("LightSpec", &light), spec_type("SpawnProps", &spawn_props())].join("\n")
+    vec![
+        ("ColliderPart", collider_part_spec(ColliderPart::type_info(), true)),
+        ("BodySpec", body_spec("body", true)),
+        ("ColliderPart2d", collider_part_spec(ColliderPart2d::type_info(), false)),
+        ("Body2dSpec", body_spec("body2d", false)),
+        ("LightSpec", light),
+        ("SpawnProps", spawn_props()),
+    ]
+}
+
+/// The keys and Luau types of a generated spec table (`SpawnProps`, `BodySpec`, `ColliderPart`, `Body2dSpec`,
+/// `ColliderPart2d`, `LightSpec`); `None` for any other name. This is what the parsers are checked against.
+pub fn spec_fields(name: &str) -> Option<Vec<SpecField>> {
+    let (_, entries) = spec_tables().into_iter().find(|(n, _)| *n == name)?;
+    Some(
+        entries
+            .into_iter()
+            .map(|e| SpecField { name: e.name, ty: e.ty, default: e.default, unit: e.unit, doc: e.doc.join("\n") })
+            .collect(),
+    )
+}
+
+/// Names of the generated spec tables.
+pub fn spec_table_names() -> Vec<&'static str> {
+    spec_tables().into_iter().map(|(n, _)| n).collect()
+}
+
+fn spec_types_block() -> String {
+    spec_tables().into_iter().map(|(name, entries)| spec_type(name, &entries)).collect::<Vec<_>>().join("\n")
 }
 
 fn light_ref_block() -> String {

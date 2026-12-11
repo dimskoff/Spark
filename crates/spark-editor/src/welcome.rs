@@ -71,7 +71,7 @@ impl WelcomeScreen {
         egui::Panel::left("welcome-nav")
             .exact_size(232.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(Margin::same(16)))
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(Margin::same(16)).stroke(egui::Stroke::new(1.0, theme::BORDER)))
             .show(ui, |ui| self.sidebar(ui, settings, &mut action));
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(28, 22))).show(ui, |ui| {
@@ -97,20 +97,25 @@ impl WelcomeScreen {
 
     fn sidebar(&mut self, ui: &mut egui::Ui, settings: &mut Settings, action: &mut Option<AppAction>) {
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-            ui.painter().rect_filled(rect, 8.0, theme::ACCENT);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "S", FontId::proportional(20.0), Color32::WHITE);
+            let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+            ui.painter().rect_filled(rect, 9.0, theme::ACCENT.gamma_multiply(0.16));
+            let inner = egui::Rect::from_center_size(rect.center(), vec2(22.0, 22.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| crate::brand::mark(ui, 22.0, theme::ACCENT));
             ui.vertical(|ui| {
                 ui.label(RichText::new(t("app.name")).strong().size(15.0).color(Color32::WHITE));
                 ui.label(RichText::new(crate::VERSION).small().color(theme::TEXT_DIM));
             });
         });
         ui.add_space(18.0);
-        for (page, label) in
-            [(Page::Projects, t("welcome.projects")), (Page::Settings, t("welcome.customize")), (Page::About, t("welcome.about"))]
-        {
+        for (page, glyph, label) in [
+            (Page::Projects, icon::FOLDER, t("welcome.projects")),
+            (Page::Settings, icon::SETTINGS, t("welcome.customize")),
+            (Page::About, icon::INFO, t("welcome.about")),
+        ] {
             let selected = self.page == page;
-            let text = if selected { RichText::new(label).color(Color32::WHITE).strong() } else { RichText::new(label) };
+            let label = format!("{glyph}   {label}");
+            let text =
+                if selected { RichText::new(label).color(Color32::WHITE).strong() } else { RichText::new(label).color(theme::TEXT_DIM) };
             if ui.add_sized([ui.available_width(), 30.0], egui::Button::selectable(selected, text)).clicked() {
                 self.page = page;
             }
@@ -124,19 +129,15 @@ impl WelcomeScreen {
 
     fn projects(&mut self, ui: &mut egui::Ui, settings: &mut Settings, action: &mut Option<AppAction>) {
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text(format!("{}  {}", icon::SEARCH, t("welcome.search")))
-                    .desired_width(280.0),
-            );
+            theme::search_field(ui, &mut self.search, t("welcome.search"), 300.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(t("welcome.open")).on_hover_text(t("welcome.open_hint")).clicked()
+                if ui.button(format!("{}  {}", icon::FOLDER_OPEN, t("welcome.open"))).on_hover_text(t("welcome.open_hint")).clicked()
                     && let Some(dir) =
                         rfd::FileDialog::new().set_title(t("welcome.open_title")).set_directory(settings.projects_dir()).pick_folder()
                 {
                     *action = Some(AppAction::OpenProject(dir));
                 }
-                if ui.add(theme::primary_button(t("welcome.new_project"))).clicked() {
+                if ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("welcome.new_project")))).clicked() {
                     self.new_project = Some(NewProject {
                         name: unique_name(settings),
                         location: settings.projects_dir().display().to_string(),
@@ -149,12 +150,7 @@ impl WelcomeScreen {
         ui.add_space(14.0);
 
         if self.rows.is_empty() {
-            ui.add_space(60.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new(t("welcome.empty_title")).size(20.0).color(Color32::WHITE));
-                ui.add_space(6.0);
-                ui.label(RichText::new(t("welcome.empty_body")).color(theme::TEXT_DIM));
-            });
+            theme::empty_state(ui, icon::ROCKET, t("welcome.empty_title"), t("welcome.empty_body"));
             return;
         }
 
@@ -252,10 +248,11 @@ enum RowAction {
 
 fn recent_row(ui: &mut egui::Ui, row: &RecentRow) -> RowAction {
     let mut out = RowAction::None;
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
     let painter = ui.painter_at(rect);
     if resp.hovered() {
-        painter.rect_filled(rect, 6.0, theme::PANEL);
+        painter.rect_filled(rect, 8.0, theme::SURFACE);
+        painter.rect_stroke(rect.shrink(0.5), 8.0, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
     }
     let avatar = egui::Rect::from_min_size(rect.min + vec2(8.0, 9.0), vec2(36.0, 36.0));
     let color = if row.exists { theme::avatar_color(&row.title) } else { Color32::from_gray(70) };
@@ -338,15 +335,15 @@ pub fn language_picker(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
         None => format!("{} ({})", t("settings.system"), Lang::system().native_name()),
         Some(l) => l.native_name().to_string(),
     };
-    egui::ComboBox::from_id_salt("language").selected_text(format!("🌐 {current}")).width(ui.available_width().min(200.0)).show_ui(
-        ui,
-        |ui| {
+    egui::ComboBox::from_id_salt("language")
+        .selected_text(format!("{} {current}", crate::theme::icon::WORLD))
+        .width(ui.available_width().min(200.0))
+        .show_ui(ui, |ui| {
             ui.selectable_value(&mut settings.language, None, t("settings.system"));
             for l in Lang::ALL {
                 ui.selectable_value(&mut settings.language, Some(l), l.native_name());
             }
-        },
-    );
+        });
     before != settings.language
 }
 
@@ -409,7 +406,8 @@ pub fn settings_page(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
 }
 
 fn about_page(ui: &mut egui::Ui) {
-    ui.heading(t("app.name"));
+    crate::brand::wordmark(ui, 34.0, Color32::WHITE);
+    ui.add_space(6.0);
     ui.label(RichText::new(tf("about.version", &[("version", &crate::VERSION)])).color(theme::TEXT_DIM));
     ui.add_space(12.0);
     ui.label(t("about.body"));

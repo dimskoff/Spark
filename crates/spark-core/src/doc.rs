@@ -26,7 +26,7 @@
 //!
 //! Nothing here parses or prints text and there is no serde: that is `spark-scene`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use spark_reflect::{FieldFlags, FieldType, Reflect, ReflectEnum, ReflectError, TypeInfo, Unit, Value, did_you_mean};
@@ -36,6 +36,7 @@ use crate::command::{Command, CommandError, MeshDoc, MeshState, NodeDoc, SceneDo
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh_source::MeshSource;
 use crate::node_id::NodeId;
+use crate::particles::ParticleSpec;
 use crate::registry::registry;
 use crate::scene::{Fog, Object, ObjectId, Scene, ScriptComponent, Sky, Sun};
 use crate::world::World;
@@ -120,19 +121,24 @@ pub struct FileNode {
     /// components and `overrides` are what differs from the prefab; after expanding (`spark_scene::expand`) it is the
     /// root of the instance with everything applied, and its [`FileNode::member`] is set.
     pub prefab: Option<String>,
-    /// A child added in a scene that attaches inside a prefab instance: `parent` is the instance and this is the id of
-    /// the node of the prefab (`parent = "door1/leaf"` in the file). `None` = attaches to `parent` itself.
+    /// A child added in a scene that attaches inside a prefab instance: `parent` is the instance and this is the key of
+    /// the node of the prefab (`parent = "door1/leaf"` in the file; a path of ids through nested instances,
+    /// `"door1/handle/knob"`, for a node of a nested prefab, see [`NodeId::path`]). `None` = attaches to `parent` itself.
     pub parent_in: Option<NodeId>,
     /// Set on the nodes of an expanded prefab instance (and by [`capture`] on the live ones): which instance and which
     /// node of the prefab this is. Never written to a file.
     pub member: Option<PrefabMember>,
+    /// Components explicitly replaced as a whole on this instance member, not inherited field by field.
+    /// Carried only on expanded or captured nodes.
+    pub replaced_components: Vec<String>,
     /// The `tags` list (the `tags` component of the object).
     pub tags: Vec<String>,
     /// Present components by registry name (`transform`, `mesh`, `material`, `body`, `light`) or reserved name, as
     /// complete values (every field there), in canonical order ([`component_rank`]). The mesh is a recipe:
     /// a [`MeshSource`] value that may carry a `lod` list (see [`mesh_to_value`]).
     pub components: Vec<(String, Value)>,
-    /// Prefab overrides: `"<node in the prefab>/<component>.<field>"` -> value in the same form as the component's
+    /// Prefab overrides: `"<node in the prefab>/<component>.<field>"` (the node is an id of the prefab, or a path of
+    /// ids through nested instances: `"handle/knob/material.color"`) -> value in the same form as the component's
     /// fields (a color is a `Color`, a rotation is in degrees, ...), or `"<node>/<component>"` -> the whole component.
     /// `<component>` may be `node` for the `name` and `visible` of a prefab node. Applied by `spark_scene::expand`.
     pub overrides: Vec<(String, Value)>,
@@ -143,7 +149,8 @@ pub struct FileNode {
 pub struct PrefabMember {
     /// Id (in the document or the world) of the instance's root node.
     pub instance: NodeId,
-    /// Id of the node inside the prefab file.
+    /// Key of the node inside the prefab: its id in the prefab file, or for a node that belongs to a nested instance the
+    /// path of ids through the instances (`"handle/knob"`, see [`NodeId::path`]). The prefab's root is its own id.
     pub node: NodeId,
 }
 
@@ -154,6 +161,8 @@ pub struct PrefabInstance {
     pub path: String,
     /// `(node id in the prefab, node id in the world)` for every node of the instance, the root first.
     pub members: Vec<(NodeId, NodeId)>,
+    /// Explicit whole-component replacements, keyed by world node ID.
+    pub replaced_components: HashMap<NodeId, Vec<String>>,
 }
 
 /// The prefab instances of a [`World`], by the world id of their root. Entries are validated against the scene on every
@@ -210,6 +219,7 @@ impl FileNode {
             prefab: None,
             parent_in: None,
             member: None,
+            replaced_components: Vec::new(),
             tags: Vec::new(),
             components,
             overrides: Vec::new(),
@@ -388,12 +398,32 @@ impl fmt::Display for ComponentError {
 
 impl std::error::Error for ComponentError {}
 
-/// The project path an asset value names; `None` for a runtime handle (`runtime:texture/3`) and for anything else.
+/// The reference an asset value carries: a project path (`tex/wall.png`, the alias) or a stable asset id
+/// (`guid:<32 hex>`, see [`crate::AssetGuid::reference`]); `None` for a runtime handle (`runtime:texture/3`) and for
+/// anything else. Both spellings are asset values: loading resolves the reference, so a renamed file keeps working.
 pub fn asset_path(v: &Value) -> Option<&str> {
     match v {
         Value::Asset(s) if !s.is_empty() && !s.starts_with("runtime:") => Some(s),
         _ => None,
     }
+}
+
+/// Takes one asset field of a component value out as a project path: the typed value holds a handle. A plain string
+/// counts as a path. `None` when the field is absent or names a runtime handle.
+fn take_asset_path(v: &mut Value, field: &str) -> Option<String> {
+    let Value::Map(pairs) = v else { return None };
+    let mut path = None;
+    pairs.retain(|(k, val)| {
+        if k != field {
+            return true;
+        }
+        path = match val {
+            Value::Str(s) if !s.is_empty() => Some(s.clone()),
+            other => asset_path(other).map(str::to_string),
+        };
+        path.is_none()
+    });
+    path
 }
 
 /// Takes the assets given as paths ([`MATERIAL_ASSETS`]) out of a material value: the typed [`Material`] holds handles.
@@ -416,13 +446,14 @@ fn take_material_paths(v: &mut Value) -> Vec<(&'static str, String)> {
 }
 
 impl World {
-    /// Sets one asset field of a material ([`MATERIAL_ASSETS`]) from a project path, loading the file. `None` clears it.
+    /// Sets one asset field of a material ([`MATERIAL_ASSETS`]) from an asset reference (a project path or
+    /// `guid:<hex>`), loading the file. `None` clears it.
     pub fn set_material_asset(&mut self, material: &mut Material, field: &str, path: Option<&str>) -> Result<(), String> {
         if field == "shader" {
-            material.shader = path.map(|p| self.assets.load_shader(p)).transpose()?;
+            material.shader = path.map(|p| self.assets.load_shader_ref(p)).transpose()?;
             return Ok(());
         }
-        let texture = path.map(|p| self.assets.load_texture(p)).transpose()?;
+        let texture = path.map(|p| self.assets.load_texture_ref(p)).transpose()?;
         match field {
             "texture" => material.texture = texture,
             "normal_map" => material.normal_map = texture,
@@ -445,12 +476,80 @@ impl World {
         }
     }
 
-    /// A material as a document holds it: assets as project paths where they have one.
+    /// The reference a saved material should carry for one asset field: `guid:<hex>` when the persisted import cache
+    /// knows the file, else its project path, else `None`. This is what makes a save keep writing paths until the
+    /// project has run `spark assets --update`.
+    pub fn material_asset_ref(&self, material: &Material, field: &str) -> Option<String> {
+        match field {
+            "shader" => material.shader.and_then(|s| self.assets.shader_ref(s)),
+            "texture" => material.texture.and_then(|t| self.assets.texture_ref(t)),
+            "normal_map" => material.normal_map.and_then(|t| self.assets.texture_ref(t)),
+            "orm_map" => material.orm_map.and_then(|t| self.assets.texture_ref(t)),
+            "emissive_map" => material.emissive_map.and_then(|t| self.assets.texture_ref(t)),
+            _ => None,
+        }
+    }
+
+    /// A material as a document holds it: assets as their reference where they have one.
     pub fn material_value(&self, material: &Material) -> Value {
         let mut v = material.to_value();
         if let Value::Map(pairs) = &mut v {
             for (k, val) in pairs.iter_mut().filter(|(k, _)| MATERIAL_ASSETS.contains(&k.as_str())) {
-                if let Some(p) = self.material_asset(material, k) {
+                if let Some(p) = self.material_asset_ref(material, k) {
+                    *val = Value::Asset(p);
+                }
+            }
+        }
+        v
+    }
+
+    /// Sets the texture of a particle emitter from a project path, loading the file. `None` clears it.
+    pub fn set_emitter_asset(&mut self, spec: &mut ParticleSpec, field: &str, path: Option<&str>) -> Result<(), String> {
+        if field != "texture" {
+            return Err(format!("a particle emitter has no asset field '{field}'"));
+        }
+        spec.texture = path.map(|p| self.assets.load_texture(p)).transpose()?;
+        Ok(())
+    }
+
+    /// The project path of the texture of an emitter; `None` when it has none or it was made by code.
+    pub fn emitter_asset(&self, spec: &ParticleSpec, field: &str) -> Option<String> {
+        (field == "texture").then(|| spec.texture.and_then(|t| self.assets.texture_path(t))).flatten()
+    }
+
+    /// An emitter as a document holds it: the texture as its project path where it has one.
+    pub fn emitter_value(&self, spec: &ParticleSpec) -> Value {
+        let mut v = spec.to_value();
+        if let Value::Map(pairs) = &mut v {
+            for (k, val) in pairs.iter_mut().filter(|(k, _)| *k == "texture") {
+                if let Some(p) = self.emitter_asset(spec, k) {
+                    *val = Value::Asset(p);
+                }
+            }
+        }
+        v
+    }
+
+    /// Sets the texture of a trail from a project path, loading the file. `None` clears it.
+    pub fn set_trail_asset(&mut self, spec: &mut crate::trail::TrailSpec, field: &str, path: Option<&str>) -> Result<(), String> {
+        if field != "texture" {
+            return Err(format!("a trail has no asset field '{field}'"));
+        }
+        spec.texture = path.map(|p| self.assets.load_texture(p)).transpose()?;
+        Ok(())
+    }
+
+    /// The project path of the texture of a trail; `None` when it has none or it was made by code.
+    pub fn trail_asset(&self, spec: &crate::trail::TrailSpec, field: &str) -> Option<String> {
+        if field == "texture" { spec.texture.and_then(|t| self.assets.texture_path(t)) } else { None }
+    }
+
+    /// A trail as a document holds it: the texture as its project path where it has one.
+    pub fn trail_value(&self, spec: &crate::trail::TrailSpec) -> Value {
+        let mut v = spec.to_value();
+        if let Value::Map(pairs) = &mut v {
+            for (k, val) in pairs.iter_mut().filter(|(k, _)| *k == "texture") {
+                if let Some(p) = self.trail_asset(spec, k) {
                     *val = Value::Asset(p);
                 }
             }
@@ -607,13 +706,19 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
     }
     let mut o = Object::empty();
     let mut v = v.clone();
-    let paths = if name == "material" { take_material_paths(&mut v) } else { Vec::new() };
+    let mut paths: Vec<(String, String)> = Vec::new();
+    if name == "material" {
+        paths.extend(take_material_paths(&mut v).into_iter().map(|(f, p)| (f.to_string(), p)));
+    }
+    if let Some(p) = take_asset_path(&mut v, "texture") {
+        paths.push(("texture".to_string(), p));
+    }
     let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
     res.map_err(ComponentError::Invalid)?;
     let full = (info.get)(&o).expect("the component was just stored");
     let mut out = strip_transient(info.info(), full, false);
     if let Value::Map(pairs) = &mut out {
-        pairs.extend(paths.into_iter().map(|(k, p)| (k.to_string(), Value::Asset(p))));
+        pairs.extend(paths.into_iter().map(|(k, p)| (k, Value::Asset(p))));
     }
     Ok(round_angles(info.info(), out))
 }
@@ -625,46 +730,74 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
 /// node id of each (assigned now for objects that had none). Runtime-only parts are kept as handles
 /// (`runtime:...` assets, [`MeshSource::RuntimeOnly`] meshes) so that a save can name them instead of dropping them.
 pub fn capture(world: &mut World) -> SceneFile {
-    let mut file = SceneFile::new(FileKind::Scene);
+    let roots: Vec<ObjectId> = world.scene.roots();
+    let mut file = capture_roots(world, &roots);
     file.environment = Environment::of(&world.scene);
-    file.sky_cubemap = world.scene.sky.and_then(|s| s.cubemap).and_then(|c| world.assets.cubemap_path(c));
-    // A handle that has a path is the path.
+    file.sky_cubemap = world.scene.sky.and_then(|s| s.cubemap).and_then(|c| world.assets.cubemap_ref(c));
+    // A handle that has a reference (a project path or a stable id) is the reference.
     if let (Some(_), Some(sky)) = (&file.sky_cubemap, &mut file.environment.sky) {
         sky.cubemap = None;
     }
+    file
+}
+
+/// The subtrees of `roots` as a document (no environment): what a host sends to clients when it spawns a networked
+/// object, in the same format as files. A root keeps its parent's node id (the receiver attaches it there when it has
+/// that node). Transient objects are left out, as in [`capture`].
+pub fn capture_subtrees(world: &mut World, roots: &[ObjectId]) -> SceneFile {
+    capture_roots(world, roots)
+}
+
+fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
+    let mut file = SceneFile::new(FileKind::Scene);
     // Live prefab instances: world node id -> (instance root, node in the prefab), and the path of each root.
-    let mut member_of: HashMap<NodeId, PrefabMember> = HashMap::new();
+    let mut member_of = HashMap::new();
     let mut prefab_path: HashMap<NodeId, String> = HashMap::new();
     for (root, inst) in world.prefab_instances() {
         prefab_path.insert(root.clone(), inst.path.clone());
         for (pnode, wid) in &inst.members {
             if world.find_node(wid).is_some() {
-                member_of.insert(wid.clone(), PrefabMember { instance: root.clone(), node: pnode.clone() });
+                let member = PrefabMember { instance: root.clone(), node: pnode.clone() };
+                member_of.insert(wid.clone(), (member, inst.replaced_components.get(wid).cloned().unwrap_or_default()));
             }
         }
     }
-    let roots: Vec<ObjectId> = world.scene.roots();
-    let mut stack: Vec<ObjectId> = roots.into_iter().rev().filter(|r| !world.scene[*r].transient).collect();
+    let mut stack: Vec<ObjectId> = roots.iter().rev().copied().filter(|r| world.scene.get(*r).is_some_and(|o| !o.transient)).collect();
     while let Some(oid) = stack.pop() {
         let id = world.node_id(oid).expect("the object is alive");
         let obj = world.scene[oid].clone();
         let parent = obj.parent().and_then(|p| world.node_id(p));
-        stack.extend(obj.child_ids().iter().rev().copied());
+        // What the engine made for this run is not part of the file, at any depth (with its own children).
+        stack.extend(obj.child_ids().iter().rev().copied().filter(|c| !world.scene[*c].transient));
         let mut node = FileNode::new(id);
         node.parent = parent;
         node.name = obj.name.clone();
         node.visible = obj.visible;
-        node.member = member_of.get(&node.id).cloned();
+        if let Some((member, replaced)) = member_of.remove(&node.id) {
+            node.member = Some(member);
+            node.replaced_components = replaced;
+        }
         node.prefab = prefab_path.get(&node.id).cloned();
         node.components.clear();
         for c in registry().components {
             if c.name == "mesh" {
+                // A cloth draws into a mesh it makes itself: that mesh is rebuilt from `[node.cloth]` when the scene
+                // loads, so it is not part of the document (and has no recipe to write).
+                let cloth_mesh = obj.cloth.as_ref().is_some_and(|cloth| cloth.mesh.is_some() && cloth.mesh == obj.mesh);
+                if cloth_mesh {
+                    continue;
+                }
                 if let Some(ms) = world.mesh_state(&obj) {
                     let lod: Vec<(f32, MeshSource)> = ms.lod.iter().map(|(d, m)| (*d, m.source.clone())).collect();
                     node.components.push(("mesh".into(), mesh_to_value(&ms.mesh.source, &lod)));
                 }
             } else if let Some(v) = (c.get)(&obj) {
-                let v = if c.name == "material" { world.material_value(&obj.material) } else { v };
+                let v = match c.name {
+                    "material" => world.material_value(&obj.material),
+                    "particles" => obj.emitter.map_or(v, |spec| world.emitter_value(&spec)),
+                    "trail" => obj.trail.map_or(v, |spec| world.trail_value(&spec)),
+                    _ => v,
+                };
                 let v = if RESERVED_COMPONENTS.contains(&c.name) { v } else { round_angles(c.info(), strip_transient(c.info(), v, true)) };
                 node.components.push((c.name.to_string(), v));
             }
@@ -690,6 +823,9 @@ pub struct Instantiated {
     pub warnings: Vec<String>,
     /// Removes what was created (the environment is not restored).
     pub undo: Command,
+    /// The old objects of a staged replace ([`instantiate_staged`]): still in the scene, without node ids, until
+    /// [`finish_replacing`]. Empty otherwise.
+    pub replaced: Vec<ObjectId>,
 }
 
 /// Why a document could not be instantiated. The world is unchanged.
@@ -728,14 +864,136 @@ pub fn instantiate(doc: &SceneFile, world: &mut World) -> Result<Instantiated, I
 /// same all-or-nothing step: when the document cannot be instantiated the old objects are still there. The ids of the
 /// deleted nodes are free for the document to use.
 pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[NodeId]) -> Result<Instantiated, InstantiateError> {
+    instantiate_replacing_at(doc, world, replace, None, None)
+}
+
+/// [`instantiate_replacing`] that puts the roots of `doc` under `parent` (a node of the world; `None` = the scene's
+/// roots) starting at position `first_index` among its children (`None` = at the end). This is how a reloaded prefab instance
+/// takes the place of the old one.
+pub fn instantiate_replacing_at(
+    doc: &SceneFile,
+    world: &mut World,
+    replace: &[NodeId],
+    parent: Option<&NodeId>,
+    first_index: Option<usize>,
+) -> Result<Instantiated, InstantiateError> {
+    let mut done = instantiate_staged_at(doc, world, replace, parent, first_index)?;
+    finish_replacing(world, std::mem::take(&mut done.replaced));
+    Ok(done)
+}
+
+/// [`instantiate_replacing`] in two steps: the new objects are created, the old ones stay (without node ids) in
+/// [`Instantiated::replaced`] until [`finish_replacing`]. In between, a caller can let the old objects say goodbye (the
+/// `on_destroy` of their scripts) while they still exist.
+pub fn instantiate_staged(doc: &SceneFile, world: &mut World, replace: &[NodeId]) -> Result<Instantiated, InstantiateError> {
+    instantiate_staged_at(doc, world, replace, None, None)
+}
+
+/// [`instantiate_staged`] with the place of [`instantiate_replacing_at`]. While the old objects still exist, a new root
+/// put at `first_index` comes before them, so once they are removed it stands exactly where they stood.
+pub fn instantiate_staged_at(
+    doc: &SceneFile,
+    world: &mut World,
+    replace: &[NodeId],
+    parent: Option<&NodeId>,
+    first_index: Option<usize>,
+) -> Result<Instantiated, InstantiateError> {
+    instantiate_with_placement(doc, world, replace, RootPlacement::At { parent, first_index })
+}
+
+/// Replaces disjoint subtrees of a live scene in one transaction. Every root of `doc`
+/// replaces the live root with the same ID and takes its place among its siblings.
+/// The environment and unrelated objects are left intact.
+pub fn instantiate_replacing_in_place(doc: &SceneFile, world: &mut World) -> Result<Instantiated, InstantiateError> {
+    if doc.kind != FileKind::Prefab {
+        return Err(InstantiateError::Spawn(CommandError::Invalid("replacing in place requires a subtree document".into())));
+    }
+    let roots: Vec<_> = doc.nodes.iter().filter(|node| node.parent.is_none()).map(|node| node.id.clone()).collect();
+    let mut done = instantiate_with_placement(doc, world, &roots, RootPlacement::InPlace)?;
+    finish_replacing(world, std::mem::take(&mut done.replaced));
+    Ok(done)
+}
+
+enum RootPlacement<'a> {
+    At { parent: Option<&'a NodeId>, first_index: Option<usize> },
+    InPlace,
+}
+
+fn instantiate_with_placement(
+    doc: &SceneFile,
+    world: &mut World,
+    replace: &[NodeId],
+    placement: RootPlacement<'_>,
+) -> Result<Instantiated, InstantiateError> {
     if let Some(issue) = doc.check_structure().into_iter().next() {
         return Err(InstantiateError::Structure(issue.error));
     }
+    // A document that fails (a bad component in its last node, a failed spawn) leaves nothing it loaded behind.
+    let mark = world.assets.mark();
+    let done = build_staged(doc, world, replace, placement);
+    match &done {
+        Err(_) => world.assets.rollback(mark),
+        // A level: what its file loaded goes with it ([`finish_replacing`] unloads the old level's).
+        Ok(d) if doc.kind == FileKind::Scene => {
+            if !d.replaced.is_empty() {
+                world.assets.retiring = Some(world.assets.take_level_assets());
+            }
+            world.assets.note_level_assets(mark);
+        }
+        Ok(_) => {}
+    }
+    // A level that carries `animator` components starts their machines now: a script's update runs before the
+    // animation step, so its first frame must already see the machine ([`crate::animation::sync`]).
+    if done.is_ok() {
+        crate::animation::sync(world);
+    }
+    done
+}
+
+/// After a level was replaced: the textures, models and cubemaps its file loaded that nothing uses any more (and game
+/// code did not load itself) are unloaded; the ones the new level or an object still uses stay with the new level.
+fn unload_old_level(world: &mut World, old: crate::assets::LevelAssets) {
+    use std::collections::HashSet;
+    let mut used: HashSet<crate::assets::TextureId> = HashSet::new();
+    for (_, o) in world.scene.iter() {
+        let m = &o.material;
+        used.extend([m.texture, m.normal_map, m.orm_map, m.emissive_map].into_iter().flatten());
+    }
+    let sky = world.scene.sky.as_ref().and_then(|s| s.cubemap);
+    let mut kept = crate::assets::LevelAssets::default();
+    // Models first: they take their own textures with them.
+    for m in old.models {
+        if crate::animation::free_model(world, m).is_err() {
+            kept.models.push(m);
+        }
+    }
+    for t in old.textures {
+        if world.assets.texture(t).is_none() {
+            continue;
+        }
+        if used.contains(&t) || !world.assets.free_texture(t) {
+            kept.textures.push(t);
+        }
+    }
+    for c in old.cubemaps {
+        if Some(c) == sky || !world.assets.free_cubemap(c) {
+            kept.cubemaps.push(c);
+        }
+    }
+    world.assets.keep_for_level(kept);
+}
+
+fn build_staged(
+    doc: &SceneFile,
+    world: &mut World,
+    replace: &[NodeId],
+    placement: RootPlacement<'_>,
+) -> Result<Instantiated, InstantiateError> {
     let cubemap = match &doc.sky_cubemap {
         Some(p) => Some(
             world
                 .assets
-                .load_cubemap(p)
+                .load_cubemap_ref(p)
                 .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("environment.sky.cubemap: {e}"))))?,
         ),
         None => None,
@@ -745,6 +1003,28 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
     for n in &doc.nodes {
         docs.push(Some(node_doc(n, world, &mut warnings)?));
     }
+    // A document may not introduce a 33rd collision layer. Check every layer it carries against the world's
+    // authoritative table before anything is spawned: a failed load leaves the world alone.
+    let mut new3d: Vec<String> = Vec::new();
+    let mut new2d: Vec<String> = Vec::new();
+    for d in docs.iter().filter_map(Option::as_ref) {
+        if let Some(body) = &d.body {
+            let name = crate::physics::layer_name(&body.layer).to_string();
+            if !new3d.contains(&name) {
+                new3d.push(name);
+            }
+        }
+        if let Some(body) = &d.body2d {
+            let name = crate::physics::layer_name(&body.layer).to_string();
+            if !new2d.contains(&name) {
+                new2d.push(name);
+            }
+        }
+    }
+    let names3d: Vec<&str> = new3d.iter().map(String::as_str).collect();
+    let names2d: Vec<&str> = new2d.iter().map(String::as_str).collect();
+    world.physics.check_new_layers(&names3d).map_err(|e| InstantiateError::Spawn(CommandError::Invalid(e)))?;
+    world.physics2d.check_new_layers(&names2d).map_err(|e| InstantiateError::Spawn(CommandError::Invalid(e)))?;
     // Tree shape: children lists in file order.
     let index: HashMap<&NodeId, usize> = doc.nodes.iter().enumerate().map(|(i, n)| (&n.id, i)).collect();
     let parent_of: Vec<Option<usize>> = doc.nodes.iter().map(|n| n.parent.as_ref().map(|p| index[p])).collect();
@@ -774,9 +1054,31 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
     }
     root_docs.reverse();
     let root_ids: Vec<NodeId> = root_docs.iter().filter_map(|d| d.id.clone()).collect();
-    let mut steps: Vec<Command> = replace.iter().map(|n| Command::Delete { node: n.clone() }).collect();
-    steps.extend(root_docs.into_iter().map(|d| Command::Spawn { subtree: SceneDoc::new(d), parent: None, index: None }));
-    let applied = world.apply(&Command::Batch(steps)).map_err(InstantiateError::Spawn)?;
+    // The old subtrees step aside instead of being deleted through commands: their node ids are released, the objects
+    // stay (with their handles and state) until the new ones exist. No capture is made, so hierarchies of any depth can
+    // be replaced, and a document that fails while being built gives the old objects back exactly as they were.
+    let old_roots: Vec<ObjectId> = replace.iter().filter_map(|n| world.find_node(n)).collect();
+    let steps = match placement {
+        RootPlacement::At { parent, first_index } => root_docs
+            .into_iter()
+            .enumerate()
+            .map(|(k, d)| Command::Spawn { subtree: SceneDoc::new(d), parent: parent.cloned(), index: first_index.map(|i| i + k) })
+            .collect(),
+        RootPlacement::InPlace => in_place_steps(world, root_docs, &old_roots).map_err(InstantiateError::Spawn)?,
+    };
+    let released = release_node_ids(world, &old_roots);
+    let applied = match world.apply(&Command::Batch(steps)) {
+        Ok(a) => a,
+        Err(e) => {
+            for (oid, id) in released {
+                world.bind_node(oid, id);
+            }
+            return Err(InstantiateError::Spawn(e));
+        }
+    };
+    // The document loaded: its layer names now belong to the world, where they stay after its bodies die.
+    world.physics.claim_layers(&names3d);
+    world.physics2d.claim_layers(&names2d);
     if doc.kind == FileKind::Scene {
         doc.environment.apply_to(&mut world.scene);
         if let (Some(c), Some(sky)) = (cubemap, &mut world.scene.sky) {
@@ -784,19 +1086,98 @@ pub fn instantiate_replacing(doc: &SceneFile, world: &mut World, replace: &[Node
         }
     }
     // Expanded prefab instances are remembered, so that a save can write them as instances again.
+    let mut member_lists = HashMap::<&NodeId, Vec<_>>::new();
+    let mut replacements = HashMap::<&NodeId, HashMap<_, _>>::new();
+    for n in &doc.nodes {
+        if let Some(member) = &n.member {
+            member_lists.entry(&member.instance).or_default().push((member.node.clone(), n.id.clone()));
+            if !n.replaced_components.is_empty() {
+                replacements.entry(&member.instance).or_default().insert(n.id.clone(), n.replaced_components.clone());
+            }
+        }
+    }
     for n in &doc.nodes {
         let Some(path) = &n.prefab else { continue };
         if !n.member.as_ref().is_some_and(|m| m.instance == n.id) {
             continue;
         }
-        let members = doc
-            .nodes
-            .iter()
-            .filter_map(|m| m.member.as_ref().filter(|mm| mm.instance == n.id).map(|mm| (mm.node.clone(), m.id.clone())))
-            .collect();
-        world.register_prefab_instance(n.id.clone(), PrefabInstance { path: path.clone(), members });
+        let members = member_lists.remove(&n.id).unwrap_or_default();
+        let replaced_components = replacements.remove(&n.id).unwrap_or_default();
+        world.register_prefab_instance(n.id.clone(), PrefabInstance { path: path.clone(), members, replaced_components });
     }
-    Ok(Instantiated { roots: root_ids, count: doc.nodes.len(), warnings, undo: applied.inverse })
+    Ok(Instantiated { roots: root_ids, count: doc.nodes.len(), warnings, undo: applied.inverse, replaced: old_roots })
+}
+
+fn in_place_steps(world: &mut World, docs: Vec<NodeDoc>, old_roots: &[ObjectId]) -> Result<Vec<Command>, CommandError> {
+    let old: HashSet<ObjectId> = old_roots.iter().copied().collect();
+    let mut placements = Vec::with_capacity(docs.len());
+    // Enumerate all sibling positions once. Replacing many instances under the same parent must not scan its
+    // children from the start for each root.
+    let positions: HashMap<_, _> = world.scene.roots().into_iter().enumerate().map(|(i, root)| (root, i)).collect();
+    let mut child_positions = HashMap::new();
+    let mut parents = HashSet::new();
+    for doc in docs {
+        let id = doc.id.as_ref().expect("document roots have IDs");
+        let root = world.find_node(id).ok_or_else(|| CommandError::NoSuchNode(id.clone()))?;
+        let parent = world.scene[root].parent();
+        let mut ancestor = parent;
+        while let Some(above) = ancestor {
+            if old.contains(&above) {
+                return Err(CommandError::Invalid(format!("replacement roots overlap at '{id}'")));
+            }
+            ancestor = world.scene[above].parent();
+        }
+        let index = if let Some(p) = parent {
+            if parents.insert(p) {
+                child_positions.extend(world.scene[p].child_ids().iter().copied().enumerate().map(|(i, child)| (child, i)));
+            }
+            child_positions[&root]
+        } else {
+            positions[&root]
+        };
+        placements.push((parent.and_then(|p| world.node_id(p)), index, doc));
+    }
+    // All old objects stay until the entire batch succeeds. Make room for earlier new siblings.
+    placements.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    let mut counts = HashMap::new();
+    Ok(placements
+        .into_iter()
+        .map(|(parent, index, doc)| {
+            let preceding = counts.entry(parent.clone()).or_insert(0usize);
+            let step = Command::Spawn { subtree: SceneDoc::new(doc), parent, index: Some(index + *preceding) };
+            *preceding += 1;
+            step
+        })
+        .collect())
+}
+
+/// Removes the old objects of a staged replace.
+pub fn finish_replacing(world: &mut World, replaced: Vec<ObjectId>) {
+    let retiring = world.assets.retiring.take();
+    if replaced.is_empty() {
+        return;
+    }
+    for oid in replaced {
+        world.scene.destroy(oid);
+    }
+    world.scene.sync_camera_from_node();
+    if let Some(old) = retiring {
+        unload_old_level(world, old);
+    }
+}
+
+/// Takes the node ids of the subtrees at `roots` away (the objects stay) and returns them, to bind again on failure.
+fn release_node_ids(world: &mut World, roots: &[ObjectId]) -> Vec<(ObjectId, NodeId)> {
+    let mut released = Vec::new();
+    let mut stack = roots.to_vec();
+    while let Some(oid) = stack.pop() {
+        let Some(o) = world.scene.get_mut(oid) else { continue };
+        if let Some(id) = o.node_id.take() {
+            released.push((oid, id));
+        }
+        stack.extend(o.children.iter().copied());
+    }
+    released
 }
 
 fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Result<NodeDoc, InstantiateError> {
@@ -826,8 +1207,41 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
         }
         let mut v = v.clone();
         let paths = if name == "material" { take_material_paths(&mut v) } else { Vec::new() };
+        let texture = if name == "particles" || name == "trail" { take_asset_path(&mut v, "texture") } else { None };
         let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
         res.map_err(|e| fail(name, ComponentError::Invalid(e)))?;
+        if let Some(path) = texture {
+            match name.as_str() {
+                "trail" => {
+                    let mut spec = o.trail.ok_or_else(|| {
+                        fail(
+                            name,
+                            ComponentError::Invalid(ReflectError::WrongType { path: "texture".into(), expected: "a trail", got: "none" }),
+                        )
+                    })?;
+                    world
+                        .set_trail_asset(&mut spec, "texture", Some(&path))
+                        .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("node '{}', trail.texture: {e}", n.id))))?;
+                    o.trail = Some(spec);
+                }
+                _ => {
+                    let mut spec = o.emitter.ok_or_else(|| {
+                        fail(
+                            name,
+                            ComponentError::Invalid(ReflectError::WrongType {
+                                path: "texture".into(),
+                                expected: "a particle emitter",
+                                got: "none",
+                            }),
+                        )
+                    })?;
+                    world
+                        .set_emitter_asset(&mut spec, "texture", Some(&path))
+                        .map_err(|e| InstantiateError::Spawn(CommandError::Invalid(format!("node '{}', particles.texture: {e}", n.id))))?;
+                    o.emitter = Some(spec);
+                }
+            }
+        }
         for (field, path) in paths {
             let mut m = o.material;
             world
@@ -839,8 +1253,17 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.transform = o.transform;
     d.material = o.material;
     d.body = o.body;
+    d.body2d = o.body2d;
+    d.vehicle = o.vehicle;
+    d.cloth = o.cloth;
     d.light = o.light;
     d.camera = o.camera;
+    d.emitter = o.emitter;
+    d.trail = o.trail;
+    d.spline = o.spline;
+    // The animator is plain data of the object (no handles), so a level with one keeps it on the way in; capture reads it
+    // back through the registry like every other component, which is what makes a save after a load write it again.
+    d.animator = o.animator;
     if let Some(s) = &d.script
         && s.path.trim().is_empty()
     {
@@ -907,6 +1330,51 @@ mod tests {
         // The undo removes what was created.
         w2.apply(&r.undo).unwrap();
         assert!(w2.scene.is_empty());
+    }
+
+    #[test]
+    fn a_document_that_fails_leaves_no_assets_loaded() {
+        let mut doc = SceneFile::new(FileKind::Scene);
+        let mut a = FileNode::new(nid("a"));
+        a.components.push(("mesh".into(), mesh_to_value(&MeshSource::Cube { size: 3.0 }, &[])));
+        let mut b = FileNode::new(nid("b"));
+        b.components.push(("bodyy".into(), Value::Map(Vec::new())));
+        doc.nodes = vec![a, b];
+        let mut w = World::new();
+        let before = w.assets.mesh_count();
+        assert!(instantiate(&doc, &mut w).is_err());
+        assert_eq!(w.assets.mesh_count(), before, "the cube of the first node went with the failed document");
+        assert!(w.scene.is_empty());
+    }
+
+    #[test]
+    fn a_scene_with_a_thirty_third_layer_fails_to_load() {
+        let mut doc = SceneFile::new(FileKind::Scene);
+        for i in 0..32 {
+            let mut n = FileNode::new(nid(&format!("n{i}")));
+            n.components.push(("body".into(), Value::Map(vec![("layer".into(), Value::Str(format!("layer{i}")))])));
+            doc.nodes.push(n);
+        }
+        let mut w = World::new();
+        let error = instantiate(&doc, &mut w).unwrap_err().to_string();
+        assert!(error.contains("32") && error.contains("collision"), "{error}");
+        assert!(w.scene.is_empty(), "nothing of the failed scene was spawned");
+        assert_eq!(w.physics.layers().len(), 1, "a failed load hands out no layer");
+        assert_eq!(w.physics.layers()[0].as_str(), "default");
+    }
+
+    #[test]
+    fn a_transient_child_is_not_saved() {
+        let mut w = World::new();
+        let a = w.spawn_empty();
+        w.scene[a].name = "A".into();
+        let helper = w.spawn_empty();
+        w.scene[helper].transient = true;
+        w.scene.set_parent(helper, Some(a)).unwrap();
+        let under = w.spawn_empty();
+        w.scene.set_parent(under, Some(helper)).unwrap();
+        let doc = capture(&mut w);
+        assert_eq!(doc.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["A"]);
     }
 
     #[test]

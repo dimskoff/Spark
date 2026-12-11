@@ -1,53 +1,82 @@
 # Spark roadmap
 
-> Written at the start of the overhaul. What is done since is in `analysis/PROGRESS.md`; the checklist below is not kept up to date.
+What gets built next, in order. One line per item; the commit that lands an item records the evidence. What already
+works is in [STATUS](STATUS.md).
 
-Order follows risk and dependency: trust and tooling first (every later phase is tested through them), then the agent
-experience (the product's reason to exist), then engine capability, then graphics and editor which both need scene
-serialization and a reflection layer. Findings are in [audit/AUDIT.md](audit/AUDIT.md). "Done" always means: a test or measurement
-exists and was run.
+Spark is an AI-first engine: an agent must be able to build, check and ship a game without a human in the loop. Every
+item below is judged by two questions: can a game author (or an agent) use it, and does it render, simulate and run at
+the quality and speed of a mainstream engine.
 
-| Phase | Goal | Depends on | Done when (measurable) |
-|---|---|---|---|
-| 0 Audit | Facts, not assumptions | - | AUDIT.md written; baseline numbers recorded |
-| 1a Hygiene | Strict CI, known bugs closed | 0 | fmt + `clippy -D warnings` (no global `-A`) green; every fixed finding has a test that failed before |
-| 1b Repo and examples | Small, true repository | 1a | 8-12 one-feature examples + 3-4 showcases, each run by `spark check` in CI; every deletion in `audit/CLEANUP.md` |
-| 2 Agent experience | An agent verifies instead of guessing | 1a | API registry generates `SPARK_API.md`, `spark.d.luau`, `llms.txt` and a drift test fails CI; `--json` on every command with stable exit codes; `SPK-xxxx` error codes; `spark mcp`; benchmark of 15-20 tasks, >= 80% pass within 3 iterations |
-| 3 Engine core | Scenes, assets, animation, UI | 2 | scene/prefab file format with migrations; asset GUIDs + import cache; async loading; animation state machine; retained UI |
-| 4 Renderer 2.0 | Modern PBR image, stable on llvmpipe | 1a, 3 (assets) | CSM, GPU skinning, linear data textures, alpha fix, IBL, tonemapping default, TAA; golden screenshots with tolerance; GPU pass timings; perf table per quality profile |
-| 5 Editor | Human and agent driven | 3 | create scene, assign materials, animate, run, debug, export without editing files; undo/redo for every action |
-| 6 Docs | Generated, executable, checked | 2 | docs site builds in CI; all doc examples executed; link check green |
-| 7 Security and release | Verifiable supply chain | 1a | signed releases + `SHA256SUMS`; installers verify signature; fuzz targets (glTF, FBX, pack, devtools, JSON, images, audio) run on a schedule; Luau sandbox + mod policy; SBOM; performance budgets in CI |
+## Rules for every change
 
-## Risks
-- **Scope.** Phases 3-5 are each months of work for a team; this plan is ordered so that stopping after any phase leaves a coherent
-  product. Phase 4 and 5 items are individually shippable.
-- **Compatibility.** Public Luau API and `game.toml` only change through deprecation + CHANGELOG + `docs/MIGRATION.md`.
-  Validation tightening (NaN, paths, unknown flags) is a deliberate behavior change recorded in the CHANGELOG.
-- **Renderer without a GPU in CI.** Golden images run on llvmpipe (Linux) and are compared with a tolerance; real-GPU
-  differences are tracked, not blocked.
-- **Reflection.** An inspector, serialization, docs generation and MCP all need one registry of the Luau API / components.
-  Phase 2 builds the API registry first; scene reflection follows in Phase 3.
-- **Tooling gaps in this environment.** `cargo-deny`, `cargo-audit`, `cargo-fuzz`, `luau-lsp` are not installed here;
-  they are wired into CI but could not be run locally.
+1. Observable behaviour first: a feature is done when a game can use it from Luau or a scene file.
+2. Determinism: same seed, input and frame count give the same state and image.
+3. One way to do a thing: one scripting language, one UI, one input system, one scene format, one frame loop.
+4. Errors explain themselves: a stable `SPK-` code, the file, the cause and the fix.
+5. `spark-core` owns simulation and knows no GPU, window, sound device or Luau VM.
 
-## Phase 1a checklist (status on branch `overhaul/phase-0-1`)
-- [x] NaN / infinity / overflow rejected at every numeric API argument; vectors and colors checked
-- [x] Asset path jail (textures, models, cubemaps, shaders, sounds, fonts), `require` drive prefixes, glTF/FBX drive prefixes
-- [x] `save`: durable atomic write, retry, cycle detection, size budget
-- [x] Pack index validation, per-file size cap; devtools line cap and bounded inbox
-- [x] Unknown run flags are errors with a suggestion; `spark check` accepts BOM files; editor log level for panics
-- [x] `cargo fmt` applied (`rustfmt.toml`, width 140); `clippy -D warnings` clean without `-A`
-- [x] CI: fmt + clippy strict
-- [ ] CI: `cargo deny` / `audit`, MSRV job, golden screenshots, fuzz smoke, API drift test
-- [ ] Range validation (fov, sizes, near/far), FBX hardening, `ImageData` invariants
-- [ ] Crash handler report file, `forbid(unsafe_code)` where possible, remove `env::remove_var` unsafe
-- [ ] Examples replacement (1b)
-- [ ] `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `ARCHITECTURE.md`, version policy
+## 1. Architecture and tooling (now)
 
-## Next steps in order
-1. Range validation + FBX/ImageData hardening with fuzz-style tests.
-2. API registry (`spark-api` data in Rust) -> generated docs, `.d.luau`, `llms.txt`, drift test.
-3. Strict globals / did-you-mean, `SPK-` error codes, `--json` everywhere, `spark doctor`, `spark inspect`.
-4. Replace examples; golden screenshots in CI.
-5. `spark mcp` over the existing devtools protocol (versioned, token-authenticated).
+| ID | Work |
+|---|---|
+| W3-WORLD | Subsystems with `ObjectId` tables (2D physics, animation, particles, navigation, audio) behind accessors, cleaned by one list of destroyed ids per frame instead of scene scans ([ADR 0014](adr/0014-world-phases.md)) |
+| AGENT-DX | One entry point for an agent (AGENTS.md → AI_GUIDE.md); `spark new` games carry everything an agent needs and nothing of the engine repo |
+
+## 2. Rendering quality
+
+Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fps on a mid-range desktop GPU.
+
+| ID | Work |
+|---|---|
+| R-DEBUG | Done: albedo, normals, roughness, metallic, lighting, SSR (`graphics.debug_view`, `spark screenshot --debug-view`). Left: wireframe, overdraw, light complexity |
+| R-GI | Screen-space GI done (`graphics.ssgi`). Left: probe volumes baked from the scene for off-screen bounce |
+| R-VOLUME | Sun shafts, height fog and point/spot lights in the fog done. Left: light shadows inside the fog |
+| R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Left: contact shadows for point lights |
+| R-MATERIAL | Clear coat (imported from glTF KHR_materials_clearcoat) and sheen done. Left: transmission, subsurface; KHR_materials_* glTF extensions mapped to them |
+| R-AA | Temporal upscaling with sharpening; MSAA path kept for low-end |
+| R-GPU | GPU-driven culling and indirect draws (cluster builder + cull pass); meshlets after it |
+| R-SKY | Physical atmosphere that follows the sun (time of day) done. Left: clouds, stars and moon at night |
+
+## 3. Animation and physics
+
+| ID | Work |
+|---|---|
+| A-LAYERS | Layered animation with bone masks and additive layers, authorable in the scene |
+| A-IK | Two-bone and look-at IK done; foot placement on uneven ground in progress. Left: full-body IK as animator nodes |
+| A-RETARGET | Retargeting between humanoid skeletons |
+| A-MOTION | Root-motion driven locomotion with blend spaces and motion warping |
+| A-TIMELINE | Timeline for cut-scenes: tracks for animation, camera, audio and events |
+| P-JOINTS | Ragdolls with cone/twist limits, powered drive and recovery to animation done. Left: a multibody solver for long chains |
+| P-CLOTH | Verlet cloth (`cloth.attach`) done. Left: soft ropes, cloth on skinned characters |
+
+## 4. Platforms
+
+| ID | Work |
+|---|---|
+| X-LINUX | Linux desktop passes `tools/verify.sh` (needs a Linux host or working CI) |
+| X-MAC | macOS desktop passes the same gate (needs a Mac or working CI) |
+| X-WEB | Experimental WebGPU export done: wasm32 runtime, browser VFS, `spark build --web` (ADR 0015). Left: browser CI gate, threads, `net.*`/`storage.*`, device recovery, mobile browsers |
+| X-MOBILE | Android, then iOS: touch input, ASTC textures, lifecycle, `spark build --android` |
+
+## 5. Ecosystem
+
+| ID | Work |
+|---|---|
+| E-PACKAGES | Package registry index (git-backed), `spark add NAME`, versioned dependencies |
+| E-ASSETS | Starter asset library: characters, props, materials, sounds, usable from templates |
+| E-TEMPLATES | racing and thirdperson added (12 templates, each with a scenario test). Left: rpg, rts, card game |
+| E-WORLD | Scene streaming in 32 m cells with a background loader; seeded level generation with a completability check |
+
+## 6. Editor (the engine side only)
+
+The editor UI is finished later. Until then, every engine feature exposes what the editor will need: a command in the
+command layer (undoable), a reflective component, and a headless preview or report.
+
+| ID | Work |
+|---|---|
+| ED-HOOKS | Vehicles and cloth are scene components with undoable commands. Left: profiler and console data, nested prefab overrides, asset browser and import settings as engine APIs; decals as components |
+
+## External blockers
+
+Hosted CI is billing-locked; Linux, macOS, fuzzing, power-loss and audio-device acceptance need hosts this workstation
+does not have.

@@ -131,7 +131,7 @@ test.expect_text("Coins:")
 
 /// The starter scenario test of the 3D template (`spark test .`): shows an agent what a test looks like.
 const TEST_3D: &str = r##"-- Scenario test: plays the game headless and checks the result. Run: spark test .
--- Add one test per fixed bug / finished feature; see "Scenario tests" in docs/SPARK_API.md.
+-- Keep one scenario per mechanic and extend it as the mechanic grows; see "Scenario tests" in docs/SPARK_API.md.
 
 test.step("the player walks right and the camera follows")
 test.wait(0.2)
@@ -141,90 +141,79 @@ test.expect(camera.position.x > start_x + 3, "the camera should follow the playe
 "##;
 
 /// Claude Code reads CLAUDE.md; the rules live in AGENTS.md.
-const CLAUDE: &str = "# CLAUDE.md\n\nRead `AGENTS.md` first: it has the layout, the check / test loop and the conventions for this game.\nThe API is in `docs/API_REFERENCE.md` (signatures) and `docs/SPARK_API.md` (guide); `spark api search <word>` finds a name.\nWorking loop: write, `spark check . --json`, `spark test . --json`, look at `spark screenshot .`, fix.\n";
+const CLAUDE: &str = "# CLAUDE.md\n\nRead AGENTS.md for the game workflow.\n";
 
-const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n";
+const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-packages.marker-tmp\n.spark-install-*/\n.spark-package-scratch-*/\n.spark-registry/\n.spark-write.guard\n.spark-write-*.tmp\n";
+const GITATTRIBUTES: &str = "# Spark's package lock records exact bytes.\n/packages/** -text\n/spark.lock -text\n";
 
-const AGENTS: &str = r##"# AGENTS.md - working on this game
+const AGENTS: &str = r#"# Working on this Spark game
 
-This is a game for **Spark Engine**: a native runtime (Rust + wgpu) where all game code is **Luau**.
-A game can be all code, or keep its levels in scene files (`*.scene`, `*.prefab`: plain TOML, see "Scenes and
-prefabs" in `docs/SPARK_API.md`) that both you and Spark Editor edit; `scene.load("scenes/main.scene")` loads one.
+Read [the short game guide](docs/AI_GUIDE.md) for the workflow. Start from the game folder, with
+`main.luau` and `game.toml`. Keep gameplay modules under `src/` and resources under `assets/`.
 
-## Read first
+1. Find real API names with `spark api search` or the [signature index](docs/API_REFERENCE.md).
+2. Make the smallest complete change to the mechanic and run `spark check . --json`.
+3. Drive the behavior with a scenario in `tests/*.luau` and run `spark test . --json`.
+4. For visual changes, render and inspect an image with `spark screenshot . --out shot.png`.
+5. Read the whole scene before restructuring it with `spark map . --json`: every object with its id, script and
+   prefab, grouped by role. `spark diagnose . --json` explains an object that is invisible, still or broken.
 
-- `docs/SPARK_API.md` - the complete Luau API of the engine version this game was made with.
-  Use only what is listed there: unknown functions, options and keys raise errors that name the allowed ones.
-- `docs/API_REFERENCE.md` - every function, table and class with its signature (generated from `docs/spark.d.luau`).
-  Look a name up from the terminal: `spark api search <word>` (`--json`).
-- `docs/SPARK_SHADERS.md` - custom WGSL surface and post-process shaders.
-- `docs/spark.d.luau` - type definitions of the same API (luau-lsp). Editors with luau-lsp show wrong
-  names / arguments as you type (`.vscode/settings.json` and `.luaurc` are set up for it).
-
-## Layout
-
-- `main.luau` - entry point. Only wires modules together in `start / update / fixed_update / late_update / render`.
-- `src/` - one module per system: `local Player = require("./src/player")`, each file returns a table.
-  Shared state lives in its own module (e.g. `src/state.luau`). Keep files under ~800 lines.
-- `assets/` - textures, sounds, models (glTF), shaders, fonts. Paths are relative to the game folder.
-- `game.toml` - title, window size, icon, build name, `spark` = the engine version the game is made for.
-  After `spark update` to a new minor version, run `spark docs .`, adapt the code to the new API, then raise `spark`.
-
-## Check your work (no window needed)
-
-```
-spark check .                    # compiles every .luau file and runs 60 frames headless (no GPU): file:line: message
-spark check . --frames 300 --json   # {"ok":false,"errors":[{"file":"src/player.luau","line":12,"message":"..."}],...}
-spark check . --types           # also type-checks every file with luau-lsp (wrong API names / arguments), if installed
-spark . --headless --frames 120 --screenshot shot.png   # render a frame, then look at shot.png
-spark . --headless --frames 60 --dump-scene            # every object: position, rotation, bounds
-```
-
-`spark check` and a headless run exit with code 1 on the first script error and print `file:line`, the message and a hint.
-Fix every error before moving on. `print(...)` goes to the log.
-
-Every command has `--json` (stable fields, exit codes: 0 ok, 1 the game or a test failed, 2 bad usage or environment).
-`spark doctor` checks the setup, `spark inspect .` dumps the scene and stats, `spark screenshot .` renders a PNG.
-Numbers must be finite (NaN / infinity are errors); asset paths cannot leave the game folder.
-
-## Scenario tests (spark test) - the main way to verify gameplay
-
-```
-spark test .                 # every tests/*.luau: PASS / FAIL file:line: message + at step + snapshot diff
-spark test . door            # only tests whose path contains "door"
-spark test . --update        # accept snapshot changes you meant
-```
-
-A test plays the game headless (fast, no GPU) with `test.tap("e")`, `test.wait(2)`, `test.find("door")`,
-`test.eq(a, b, msg)`, `test.snapshot("name", state)`; see "Scenario tests" in `docs/SPARK_API.md`.
-Any script error of the game fails the test. Snapshots catch side effects: everything named in the world is compared.
-
-Rules:
-- Do NOT play the game in a window or take screenshots to find logic bugs. Reproduce the bug in a test first
-  (it must FAIL), then fix it, then `spark check . && spark test .` must pass. Screenshots only for visual problems.
-- Every fixed bug and every finished chapter / quest step gets a test. Never delete or weaken a test to make it pass.
-- A snapshot diff you did not intend is a bug, not something to `--update`.
-- Start tests at the place you need through game helpers (e.g. `goto_chapter(3)`), not by replaying everything.
-
-## Run and ship
-
-```
-spark .            # window, the game reloads on every save
-spark build .      # dist/<Name>.exe - one file with everything packed inside
-```
-
-## Conventions
-
-Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, angles in radians (camera FOV in degrees),
-colors as `"#rrggbb"` strings or `Color`.
-"##;
+For existing patterns, use the [recipes](docs/GAME_RECIPES.md). The [game API router](docs/SPARK_API.md)
+links one page per system under `docs/api/`; open only the page you need. Keep type definitions and
+engine docs in sync with the installed version using `spark docs .`.
+"#;
 
 /// Engine docs shipped into every game, so the AI agent always has the API of this exact version.
-const DOCS: &[(&str, &str)] = &[
+/// `tests/docs.rs` checks that every entry exists and that a relative link in one of them points at another entry.
+pub const DOCS: &[(&str, &str)] = &[
+    ("docs/AI_GUIDE.md", include_str!("../../../docs/AI_GUIDE.md")),
+    ("docs/CONTRACTS.md", include_str!("../../../docs/CONTRACTS.md")),
+    ("docs/GAME_RECIPES.md", include_str!("../../../docs/GAME_RECIPES.md")),
+    ("docs/SCENE_FORMAT.md", include_str!("../../../docs/SCENE_FORMAT.md")),
     ("docs/SPARK_API.md", include_str!("../../../docs/SPARK_API.md")),
     ("docs/SPARK_SHADERS.md", include_str!("../../../docs/SPARK_SHADERS.md")),
     ("docs/spark.d.luau", include_str!("../../../docs/spark.d.luau")),
     ("docs/API_REFERENCE.md", include_str!("../../../docs/API_REFERENCE.md")),
+    ("docs/MCP.md", include_str!("../../../docs/MCP.md")),
+    ("docs/PITFALLS.md", include_str!("../../../docs/PITFALLS.md")),
+    ("docs/api/getting-started.md", include_str!("../../../docs/api/getting-started.md")),
+    ("docs/api/game-structure.md", include_str!("../../../docs/api/game-structure.md")),
+    ("docs/api/objects.md", include_str!("../../../docs/api/objects.md")),
+    ("docs/api/object-scripts.md", include_str!("../../../docs/api/object-scripts.md")),
+    ("docs/api/rendering.md", include_str!("../../../docs/api/rendering.md")),
+    ("docs/api/render-settings.md", include_str!("../../../docs/api/render-settings.md")),
+    ("docs/api/animation.md", include_str!("../../../docs/api/animation.md")),
+    ("docs/api/motion-matching.md", include_str!("../../../docs/api/motion-matching.md")),
+    ("docs/api/physics-3d.md", include_str!("../../../docs/api/physics-3d.md")),
+    ("docs/api/navigation.md", include_str!("../../../docs/api/navigation.md")),
+    ("docs/api/destruction.md", include_str!("../../../docs/api/destruction.md")),
+    ("docs/api/ai.md", include_str!("../../../docs/api/ai.md")),
+    ("docs/api/ropes-articulations.md", include_str!("../../../docs/api/ropes-articulations.md")),
+    ("docs/api/water.md", include_str!("../../../docs/api/water.md")),
+    ("docs/api/terrain.md", include_str!("../../../docs/api/terrain.md")),
+    ("docs/api/physics-2d.md", include_str!("../../../docs/api/physics-2d.md")),
+    ("docs/api/character.md", include_str!("../../../docs/api/character.md")),
+    ("docs/api/vehicles.md", include_str!("../../../docs/api/vehicles.md")),
+    ("docs/api/cloth.md", include_str!("../../../docs/api/cloth.md")),
+    ("docs/api/trails.md", include_str!("../../../docs/api/trails.md")),
+    ("docs/api/drawing.md", include_str!("../../../docs/api/drawing.md")),
+    ("docs/api/ui.md", include_str!("../../../docs/api/ui.md")),
+    ("docs/api/ui-layout.md", include_str!("../../../docs/api/ui-layout.md")),
+    ("docs/api/fbx.md", include_str!("../../../docs/api/fbx.md")),
+    ("docs/api/animation-machine.md", include_str!("../../../docs/api/animation-machine.md")),
+    ("docs/api/camera-rigs.md", include_str!("../../../docs/api/camera-rigs.md")),
+    ("docs/api/ik.md", include_str!("../../../docs/api/ik.md")),
+    ("docs/api/bench-report.md", include_str!("../../../docs/api/bench-report.md")),
+    ("docs/api/world-streaming.md", include_str!("../../../docs/api/world-streaming.md")),
+    ("docs/api/decals.md", include_str!("../../../docs/api/decals.md")),
+    ("docs/api/reflection-probes.md", include_str!("../../../docs/api/reflection-probes.md")),
+    ("docs/api/input-audio.md", include_str!("../../../docs/api/input-audio.md")),
+    ("docs/api/video.md", include_str!("../../../docs/api/video.md")),
+    ("docs/api/networking.md", include_str!("../../../docs/api/networking.md")),
+    ("docs/api/assets.md", include_str!("../../../docs/api/assets.md")),
+    ("docs/api/save-misc.md", include_str!("../../../docs/api/save-misc.md")),
+    ("docs/api/tooling.md", include_str!("../../../docs/api/tooling.md")),
+    ("docs/api/lint.md", include_str!("../../../docs/api/lint.md")),
     ("docs/api.json", include_str!("../../../docs/api.json")),
     ("llms.txt", include_str!("../../../llms.txt")),
 ];
@@ -283,7 +272,7 @@ pub fn write_docs(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// "0.1" for engine 0.1.3: the API version a new game targets.
+/// "1.0" for engine 1.0.3: the API version a new game targets.
 pub fn engine_minor() -> String {
     spark_core::VERSION.split('.').take(2).collect::<Vec<_>>().join(".")
 }
@@ -300,17 +289,45 @@ pub enum Template {
     Empty,
     /// A level in a scene file (`scenes/main.scene`, edited in Spark Editor or as text) with a script on an object.
     Scene,
+    /// A platformer using Tiled terrain and the 2D character controller.
+    Platformer,
+    /// A top-down shooter in 2D.
+    TopDown,
+    /// A Sokoban puzzle on a grid with undo.
+    Puzzle,
+    /// A first-person shooter: mouse look, WASD, ray shots.
+    Fps,
+    /// A host/client game with replicated player cubes.
+    Multiplayer,
+    /// A desktop application: ui.* widgets, a scrolling list and saved data.
+    App,
+    /// A lap race: a raycast-wheel car, checkpoints, a follow camera and a saved best lap.
+    Racing,
+    /// A third-person character: an orbit camera with collision, jumping and a small level.
+    ThirdPerson,
 }
 
 impl Template {
-    /// `3d`, `2d`, `empty` or `scene` (the values of `spark new --template`).
+    /// The values of spark new --template.
+    pub const NAMES: &[&str] =
+        &["3d", "2d", "empty", "scene", "platformer", "topdown", "puzzle", "fps", "multiplayer", "app", "racing", "thirdperson"];
+
+    /// A template name of `spark new --template` (see [`Template::NAMES`]).
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "3d" => Ok(Self::D3),
             "2d" => Ok(Self::D2),
             "empty" => Ok(Self::Empty),
             "scene" => Ok(Self::Scene),
-            other => Err(format!("unknown template '{other}' (use 3d, 2d, empty or scene)")),
+            "platformer" => Ok(Self::Platformer),
+            "topdown" => Ok(Self::TopDown),
+            "puzzle" => Ok(Self::Puzzle),
+            "fps" => Ok(Self::Fps),
+            "multiplayer" => Ok(Self::Multiplayer),
+            "app" => Ok(Self::App),
+            "racing" => Ok(Self::Racing),
+            "thirdperson" => Ok(Self::ThirdPerson),
+            other => Err(format!("unknown template '{other}' (use {})", Self::NAMES.join(", "))),
         }
     }
 }
@@ -400,7 +417,7 @@ return Spinner
 
 const MAIN_SCENE_FILE: &str = r##"# The first level. Edit it in Spark Editor (spark editor .) or as text; `spark check .` validates it.
 [scene]
-format_version = 1
+format_version = 2
 
 [environment]
 ambient = "#4a5068"
@@ -473,37 +490,55 @@ pub fn write_template(dir: &Path, title: &str) -> Result<(), String> {
 pub fn write_template_kind(dir: &Path, title: &str, kind: Template) -> Result<(), String> {
     let t = title.replace('"', "'");
     let toml = TOML.replace("{TITLE}", &t).replace("{SPARK}", &engine_minor());
-    let files: Vec<(&str, String)> = match kind {
+    let mut files: Vec<(&str, String)> = match kind {
         Template::D3 => vec![
             ("main.luau", MAIN.replace("{TITLE}", &t)),
             ("game.toml", toml),
             ("src/level.luau", LEVEL.into()),
             ("src/player.luau", PLAYER.into()),
             ("src/hud.luau", HUD.into()),
-            ("tests/smoke.luau", TEST_3D.into()),
-            (".gitignore", GITIGNORE.into()),
+            ("tests/template_smoke.luau", TEST_3D.into()),
         ],
-        Template::D2 => vec![
-            ("main.luau", MAIN_2D.replace("{TITLE}", &t)),
-            ("game.toml", toml),
-            ("tests/smoke.luau", TEST_2D.into()),
-            (".gitignore", GITIGNORE.into()),
-        ],
-        Template::Empty => vec![("main.luau", MAIN_EMPTY.replace("{TITLE}", &t)), ("game.toml", toml), (".gitignore", GITIGNORE.into())],
+        Template::D2 => {
+            vec![("main.luau", MAIN_2D.replace("{TITLE}", &t)), ("game.toml", toml), ("tests/template_smoke.luau", TEST_2D.into())]
+        }
+        Template::Empty => vec![("main.luau", MAIN_EMPTY.replace("{TITLE}", &t)), ("game.toml", toml)],
         Template::Scene => vec![
             ("main.luau", MAIN_SCENE.replace("{TITLE}", &t)),
             ("game.toml", toml),
             ("scenes/main.scene", MAIN_SCENE_FILE.into()),
             ("src/spinner.luau", SPINNER.into()),
-            ("tests/smoke.luau", TEST_SCENE.into()),
-            (".gitignore", GITIGNORE.into()),
+            ("tests/template_smoke.luau", TEST_SCENE.into()),
         ],
+        genre => {
+            let genre_files = match genre {
+                Template::Platformer => crate::genres::platformer(),
+                Template::TopDown => crate::genres::topdown(),
+                Template::Puzzle => crate::genres::puzzle(),
+                Template::Fps => crate::genres::fps(),
+                Template::Multiplayer => crate::genres::multiplayer(),
+                Template::Racing => crate::genres::racing(),
+                Template::ThirdPerson => crate::genres::thirdperson(),
+                _ => crate::genres::app(),
+            };
+            let mut v: Vec<(&str, String)> = genre_files.into_iter().map(|(p, text)| (p, text.replace("{TITLE}", &t))).collect();
+            v.push(("game.toml", toml));
+            v
+        }
     };
+    files.extend([(".gitignore", GITIGNORE.into()), (".gitattributes", GITATTRIBUTES.into())]);
     for (rel, text) in files {
         let p = dir.join(rel);
         if !p.exists() {
-            write_file(&p, &text)?;
+            if p.extension().is_some_and(|e| e == "scene" || e == "prefab") {
+                spark_core::file_tx::save(&p, None, text.as_bytes()).map_err(|e| e.to_string())?;
+            } else {
+                write_file(&p, &text)?;
+            }
         }
+    }
+    if kind == Template::Platformer {
+        crate::genres::platformer_assets(dir)?;
     }
     write_docs(dir)?;
     for d in ASSET_DIRS {

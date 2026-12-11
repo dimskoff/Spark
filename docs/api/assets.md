@@ -1,0 +1,188 @@
+# Assets, scenes and localization
+
+> Asset ids, scenes and prefabs, localization and loading.
+
+Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
+[API_REFERENCE.md](../API_REFERENCE.md).
+
+## Scenes and prefabs
+
+A level is a `.scene` file and a reusable group of objects is a `.prefab` file (plain TOML, written by hand, by an agent or
+by the editor; format in `docs/SCENE_FORMAT.md`).
+
+```lua
+local roots = scene.load("levels/arena.scene", { replace = true })   -- the level's root objects
+local door = spawn("prefabs/door.prefab", { position = vec3(4, 0, -2) })
+find("Leaf").color = "red"                                           -- a change to a prefab's object...
+scene.save("levels/arena.scene")                                     -- ...is saved as an override
+```
+
+- `scene.load(path, opts?)` -> list of root Objects. `opts.replace = true` deletes every current object first (if the file
+  cannot be loaded, nothing changes; scripts of the old objects get `on_destroy` while those still exist) and applies the file's environment (sun, ambient, background, fog, sky). Without it the
+  objects are added, the environment stays and a node id already in use is renamed. A prefab instance in the file counts as
+  one root.
+- `spawn("x.prefab", props?)` -> the instance's root Object; `props` are the usual spawn props (`position`, `name`, `parent`, ...).
+- `scene.save(path)` -> list of warnings. Writes every object and the environment; a prefab instance is written as
+  `prefab = "..."` plus only what differs from a fresh instance (`[node.overrides]`), so a property set back to the prefab's
+  value disappears from the file. Not available in a packed game (`spark build`); an object that cannot be saved (a mesh from
+  `Mesh.custom`, a texture handle) is an error that names it. The warnings list prefab changes a file cannot hold: a removed
+  or reparented prefab object, a removed component. If another Spark writer changes the destination during the call,
+  the save raises an error without replacing its bytes. The comparison is with the file at the start of `scene.save`,
+  not the file at an earlier `scene.load`.
+- Paths are relative to the game folder and cannot leave it. A missing or invalid file raises an error with the path (and the
+  line, for a file that does not parse).
+- Nested prefabs (format v2): a prefab may contain instances of other prefabs, to any depth. A node inside nested instances is
+  addressed by the path of node ids through the instances (`"d1/handle/knob/material.color"` as an override key,
+  `parent = "h1/d1/handle/knob"` for an added child). A prefab that contains itself is an error that shows the chain; instances
+  nest at most 256 deep and expand to at most 200000 nodes. `spawn` and `scene.load` errors name the file, the node and the
+  chain of instances.
+- Hot reload: when a prefab file that the game read changes on disk, every live instance that uses it, directly or inside other
+  prefabs, is rebuilt in place (same node ids; scene overrides, run-time changes and added children are kept; its objects are
+  new). A file that does not parse, or no longer has a node an override names, is logged and the instances keep running.
+
+## Assets and their ids
+
+`spark assets` lists the files of a game (textures, models, shaders, sounds, fonts, tile maps, scenes, prefabs) with a SHA-256 and a stable id
+(`a0001`) in `spark.assets.toml`; `spark assets --update` writes it, `spark assets --rename OLD NEW` moves a file and rewrites every
+ reference, `spark check` reports a string that names a missing asset (`SPK-1103`). In a script `asset("a0001")` returns the current path of
+ that id, so `Texture.load(asset("a0001"))` keeps working after the file is renamed or moved. An unknown id is an error with the closest
+ id. The registry file is packed into builds like any other game file.
+
+**Validation.** `spark assets --validate [--json]` reads the files, `spark.assets.toml` and `spark.import_cache` and reports every
+defect with a stable code, the file (and line), the cause and a repair command, in one call with a summary count:
+`SPK-1601` (an import cache row whose file is gone), `SPK-1602` (a row whose SHA-256 is not the file's, a cache in another
+format, or a missing cache while a scene names a `guid:`), `SPK-1603` (a `guid:<32 hex>` reference with no cache row),
+`SPK-1604` (two rows claiming one GUID), `SPK-1605` (a registry row whose kind is not the kind of its extension) and
+`SPK-1103` (a path reference to a file that does not exist). `spark assets . --update` is the repair for the
+cache classes; a wrong kind or a duplicate GUID is a manual row edit. A `--json` report is bounded: `items` stops at 100 findings,
+`shown` and `truncated` say so, and `findings`, `errors` and `checked` always count everything. `spark build` refuses to pack a game
+with an error-severity finding (it names the code and the file and exits non-zero); `--allow-broken` packs it anyway and says so.
+
+`Texture.load` and `Model.load` (and the async ones) take such an id wherever they take a path: `Texture.load("a0001")`.
+
+**Asset identity.** The engine keeps one 16-byte id (a GUID) per asset file in `spark.import_cache`, beside the registry;
+`spark assets --update` writes it with each asset's path and SHA-256. A `.scene` or `.prefab` may name an asset by its id —
+`guid:<32 hex>` — anywhere it may name a path, and a path is the alias that keeps working forever. Renaming or moving the
+file keeps the id: the engine finds the file again by its content hash, so a scene written against the old path or the id
+still loads. A path-based file migrates on load rather than being rewritten in a hurry: the id is recorded, and a re-save
+writes `guid:` where the cache knows the asset. Two references to one asset share one copy, and unloading an asset drops it
+(a later reference loads it again).
+
+**Loading in the background.** `Texture.load_async(path)` and `Model.load_async(path)` return a `Loading` handle with
+`ready`, `progress` (0..1), `failed`, `error`, `:cancel()` and `:get()`. The engine reads and decodes on up to four workers.
+It publishes at most one prepared model per frame. GPU uploads can still add time to that frame. The queue holds up to
+256 pending jobs. Cancelling discards the result and an active decode keeps its worker slot until it exits. Check failure as
+well as readiness when polling: `wait_until(function() return handle.ready or handle.failed end)`.
+
+`spark inspect` and `spark bench --json` report CPU vertex/index bytes, CPU texture pixels and per-path totals for
+registered textures and models. Model totals include decoded embedded textures. `spark bench` also reports timings with
+the initial frames included, counts frames over the 60 Hz budget and reports GPU mesh and texture payload bytes.
+Set `asset_memory_limit_kib` in `game.toml` to enforce a per-asset decoded CPU budget for textures, cubemaps and models.
+
+Run `spark import . --bc3 --lod` to bake PNG/JPEG mip chains and glTF/GLB geometry, tangent frames and animation data into
+`spark-import/`. `--bc3` adds compressed color mips for compatible images and GPUs; normal maps (a file whose name ends in one of the words
+`normal`, `nrm`, `norm` or `n` after `_`, `-` or `.`, like `rock_normal.png` or `rock.normal.png`) are stored as BC5 then, which keeps only x and y and lets the shader rebuild z,
+so they cost half the bytes of a four-channel codec. `--bc7` stores color as BC7 instead of BC3 (slower to bake, far closer
+to the source). `--no-bc5` leaves normal maps uncompressed, `--bc5` compresses them on their own. The cache records the
+codec it holds: `spark import` prints the choice per file (`imported (bc5)`), a second run reports `current`, and a re-run
+with other flags rebuilds the entry. A GPU without BC texture support, and an image whose size is not a multiple of 4,
+load the uncompressed chain (the second one is printed as `(none: size not a multiple of 4)`). `--lod` simplifies eligible
+static meshes.
+`--check` checks the same options and source/dependency hashes without writing. `--force` rebuilds the artifacts.
+The loader uses matching artifacts in both directory projects and packed builds. It falls back to original sources when a
+cache entry is missing or stale. `spark build` emits stable archive order, timestamps and permissions.
+
+## Localization
+
+- `locale.load("locales/texts.csv")`: first line `key,en,ru`, one text per row; plural forms are rows `coins#one`, `coins#few`, `coins#other`
+- `locale.load("locales/ru.json")`: one language (the file name); groups nest (`{ "menu": { "play": "..." } }` = `menu.play`), an object
+  with `other` holds plural forms
+- `locale.language = "ru"`; a missing text comes from the base language (`pt` for `pt-BR`), then `locale.fallback` (`"en"`), then the key itself
+  (logged once and reported as a `spark check` note if the key is reached during the check)
+- `tr("coins", { count = 3 })`: `{count}` in the text is replaced, `count` picks the plural form; `{{` is a brace
+- `locale.languages()`, `locale.has(key)`
+
+## API reference
+
+Signatures, field names, defaults and units for the items on this page. The full declarations are in
+[`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+
+### `asset` (function)
+
+```luau
+asset(id: string) -> string
+```
+
+The path of an asset by its stable id in spark.assets.toml (written by `spark assets --update`), e.g. `Texture.load(asset("a0001"))`.
+Renaming the file keeps the id, so the game does not break. Raises an error for an unknown id.
+
+### `tr` (function)
+
+```luau
+tr(key: string, params: { [string]: any }?) -> string
+```
+
+The text of a key in the current language; `{name}` is replaced by `params.name`, `params.count` picks the plural form.
+
+### `scene` (table)
+
+```luau
+scene.load(path: string, opts: SceneLoadOptions?) -> { Object }
+scene.save(path: string) -> { string }
+scene.snapshot() -> string
+scene.restore(text: string) -> { Object }
+```
+
+- `load`: Creates the objects of a `.scene` and returns its root objects. `replace = true` deletes the current objects first and applies the file's sun / ambient / background / fog / sky; the default adds to the scene.
+- `save`: Writes every object and the environment to a `.scene` (not in a packed game). Returns warnings about changes to prefab instances that a file cannot hold (empty when there are none); anything else that cannot be saved is an error. Refuses to overwrite a concurrent Spark save; compares with the destination at the start of this call, not at scene.load.
+- `snapshot`: The current scene as text, e.g. for `save.set("slot1", scene.snapshot())`; `restore` replaces the scene with it.
+
+### `locale` (table)
+
+Texts of the game in several languages.
+
+```luau
+locale.language: string
+locale.fallback: string
+locale.load(path: string, language: string?)
+locale.languages() -> { string }
+locale.has(key: string) -> boolean
+```
+
+- `language`: "en" until changed; "pt-BR" falls back to "pt", then to `fallback`
+- `load`: A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
+
+### `Loading` (class)
+
+A texture or model that is loading in the background (`Texture.load_async`, `Model.load_async`).
+
+```luau
+loading.ready: boolean
+loading.progress: number
+loading.failed: boolean
+loading.cancelled: boolean
+loading.error: string?
+loading.path: string
+loading.kind: "texture" | "model" | "text" | "compute" | "https" | "storage" | "dialog"
+loading:cancel() -> boolean
+loading:get() -> any
+```
+
+- `ready`: true when `get()` returns the asset
+- `progress`: 0 when queued, 1 when ready
+- `error`: why it failed (also "cancelled")
+- `cancel`: stops a job that has not finished; true when it was stopped
+- `get`: the loaded Texture or Model; an error while it is loading or after it failed
+
+### `SceneLoadOptions` (type)
+
+```luau
+type SceneLoadOptions = { replace: boolean? }
+```
+
+Levels and prefabs (`.scene` / `.prefab` files, see docs/SCENE_FORMAT.md). `spawn("prefabs/door.prefab", props)` makes
+an instance of a prefab: the second argument is the props table.
+
+- `replace`: `boolean?`
+

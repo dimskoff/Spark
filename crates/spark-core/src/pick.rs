@@ -75,7 +75,7 @@ impl World {
         // World matrices + visibility of everything in one O(n) pass.
         let (mut mats, mut vis) = (Vec::new(), Vec::new());
         self.scene.compute_world_transforms(1.0, &mut mats, &mut vis);
-        for (id, o) in self.scene.iter() {
+        for (id, o) in self.scene.objects() {
             if o.mesh.is_none() || !vis[id.index() as usize] {
                 continue;
             }
@@ -103,7 +103,12 @@ impl World {
             if tbox > limit {
                 break;
             }
-            let Some(mesh) = self.scene.get(id).and_then(|o| o.mesh).and_then(|m| self.assets.mesh(m)) else { continue };
+            let Some(mesh_id) = self.scene.get(id).and_then(|o| o.mesh) else { continue };
+            let Some(mesh) = self.assets.mesh(mesh_id) else { continue };
+            let gpu_skin = self.animator.gpu_job(id).filter(|job| job.mesh == mesh_id).and_then(|job| {
+                let prim = self.assets.model(job.model)?.meshes.get(job.mesh_index)?.get(job.primitive)?;
+                Some((job, self.assets.mesh(prim.mesh)?, prim.skin.as_ref()?))
+            });
             let m = mats[id.index() as usize];
             if m.determinant().abs() < 1e-12 {
                 continue;
@@ -112,7 +117,24 @@ impl World {
             let lo = inv.transform_point3(origin);
             let ld = inv.transform_vector3(d);
             let mut local_best: Option<(f32, Vec3)> = None;
-            let pos = |i: u32| mesh.vertices.get(i as usize).map(|v| Vec3::from(v.position));
+            let pos = |i: u32| {
+                if let Some((job, source, skin)) = gpu_skin {
+                    let vertex = source.vertices.get(i as usize)?;
+                    let joints = skin.joints.get(i as usize)?;
+                    let weights = skin.weights.get(i as usize)?;
+                    let point = Vec3::from(vertex.position);
+                    let mut out = Vec3::ZERO;
+                    for k in 0..4 {
+                        if weights[k] > 0.0 {
+                            out += job.joints.get(joints[k] as usize).copied().unwrap_or(glam::Mat4::IDENTITY).transform_point3(point)
+                                * weights[k];
+                        }
+                    }
+                    Some(out)
+                } else {
+                    mesh.vertices.get(i as usize).map(|v| Vec3::from(v.position))
+                }
+            };
             for tri in mesh.indices.as_chunks::<3>().0 {
                 let (Some(a), Some(b), Some(c)) = (pos(tri[0]), pos(tri[1]), pos(tri[2])) else { continue };
                 if let Some(t) = ray_tri(lo, ld, a, b, c) {

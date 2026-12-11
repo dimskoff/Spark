@@ -26,19 +26,60 @@ impl Renderer {
         }
     }
 
+    /// Draws one throwaway frame and waits for it when culling phase 2 has no depth yet. Phase 2 tests a frame against
+    /// the depth of the frame before it, and a screenshot is often the only frame a headless run ever draws: without
+    /// this, the numbers an agent reads from `spark inspect --json` could never show a rejected object. The picture does
+    /// not change - the captured frame is drawn again from the same world state, with the same jitter and history.
+    fn warm_occlusion(&mut self, world: &World) -> Result<(), String> {
+        if !self.occlusion_enabled() || self.occlusion.has_pyramid() {
+            return Ok(());
+        }
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark occlusion warm") });
+        self.draw_scene(&mut encoder, world)?;
+        self.queue.submit([encoder.finish()]);
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU wait failed: {e}"))?;
+        Ok(())
+    }
+
     /// Draws the world and returns the final image (same as what the window shows).
     pub fn screenshot(&mut self, world: &World) -> Result<ImageData, String> {
+        self.capture_frame(world, false)
+    }
+
+    /// Draws a still image: like [`Self::screenshot`], but eye adaptation settles first (see `Exposure::settle`), so the
+    /// picture shows the exposure the scene adapts to instead of the 0 EV of its first frame. A still may wait for the
+    /// GPU; the extra post pass only runs while auto exposure is on and changes the EV.
+    pub fn still(&mut self, world: &World) -> Result<ImageData, String> {
+        self.capture_frame(world, true)
+    }
+
+    fn capture_frame(&mut self, world: &World, settle: bool) -> Result<ImageData, String> {
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
+        self.warm_occlusion(world)?;
         self.ensure_capture();
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark screenshot") });
-        let mut stats = self.draw_scene(&mut encoder, world);
+        let mut stats = self.draw_scene(&mut encoder, world)?;
         // ensure_capture() was just called, so self.capture is Some.
         let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
         stats.post_passes = self.draw_post(&mut encoder, &capture.view, COLOR_FORMAT, world);
+        self.resolve_pass_timings(&mut encoder);
+        self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
+        self.capture = Some(capture);
+        let image = self.read_capture(encoder)?;
+        // A still is not a game frame: the read above waited for the GPU, so this frame's meter has landed, and the
+        // picture can show the exposure the scene adapts to. The post chain is drawn again from the same scene image.
+        if !settle || !self.exposure.settle(&self.device, world.render.postfx.auto_exposure.as_ref()) {
+            return Ok(image);
+        }
+        self.rewrite_exposure_multiplier();
+        self.rewind_post_graph();
+        let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark still") });
+        self.draw_post(&mut encoder, &capture.view, COLOR_FORMAT, world);
         self.capture = Some(capture);
         self.read_capture(encoder)
     }
@@ -49,17 +90,19 @@ impl Renderer {
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
-        let start = std::time::Instant::now();
+        let start = spark_core::clock::Instant::now();
         self.ensure_capture();
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark bench") });
-        let mut stats = self.draw_scene(&mut encoder, world);
+        let mut stats = self.draw_scene(&mut encoder, world)?;
         let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
         stats.post_passes = self.draw_post(&mut encoder, &capture.view, COLOR_FORMAT, world);
+        self.resolve_pass_timings(&mut encoder);
+        self.finish_pass_stats(&mut stats);
         self.capture = Some(capture);
         self.last_stats = stats;
         let commands = encoder.finish();
-        let recorded = std::time::Instant::now();
+        let recorded = spark_core::clock::Instant::now();
         self.queue.submit([commands]);
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU wait failed: {e}"))?;
         Ok((recorded - start, recorded.elapsed()))

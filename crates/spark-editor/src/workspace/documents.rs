@@ -1,5 +1,6 @@
 //! Open files and the code editor widget (syntax highlighting, line numbers, go-to-line).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -7,8 +8,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use eframe::egui::{self, Color32, FontId, RichText, TextBuffer, text::LayoutJob};
+use engine::file_tx::{self, Revision};
 
+use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
 use crate::i18n::{t, tf};
+use crate::scene::document::is_scene_file;
 use crate::syntax::{self, Lang};
 use crate::theme;
 
@@ -22,16 +26,24 @@ pub struct Document {
     pub lang: Lang,
     /// The file used `\r\n`: kept on save (the editor works with `\n`).
     crlf: bool,
+    saved_crlf: bool,
     disk_mtime: Option<SystemTime>,
+    /// Exact bytes last loaded or saved, including when a text file is later renamed to `.scene` or `.prefab`.
+    disk_revision: Option<Revision>,
     /// Changed on disk while it had unsaved edits: ask what to keep.
     pub conflict: bool,
     /// Unsaved text of an earlier session that ended without saving: offered above the editor.
-    pub draft: Option<String>,
+    draft: Option<Draft>,
     /// Scroll to / put the cursor on this line (1-based) on the next frame.
     pub goto: Option<u32>,
     /// 1-based cursor line / column (status bar).
     pub cursor: (usize, usize),
     highlight: Option<(u64, Arc<egui::Galley>)>,
+}
+
+enum Draft {
+    Text(String),
+    Scene(SceneDraft),
 }
 
 impl Document {
@@ -41,6 +53,7 @@ impl Document {
             return Err(tf("editor.too_big", &[("size", &(meta.len() / 1024 / 1024))]));
         }
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let disk_revision = Some(Revision::of(&bytes));
         let raw = String::from_utf8(bytes).map_err(|_| t("editor.not_text").to_string())?;
         let crlf = raw.contains("\r\n");
         let text = if crlf { raw.replace("\r\n", "\n") } else { raw };
@@ -50,7 +63,9 @@ impl Document {
             text,
             lang: Lang::from_path(path),
             crlf,
+            saved_crlf: crlf,
             disk_mtime: meta.modified().ok(),
+            disk_revision,
             conflict: false,
             draft: None,
             goto: None,
@@ -60,23 +75,98 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.text != self.saved
+        self.text != self.saved || self.crlf != self.saved_crlf
+    }
+
+    fn text_for_disk(&self) -> Cow<'_, str> {
+        if self.crlf { Cow::Owned(self.text.replace('\n', "\r\n")) } else { Cow::Borrowed(&self.text) }
+    }
+
+    pub fn offer_draft(&mut self, drafts: &Drafts) {
+        if !self.is_dirty() && self.draft.is_none() {
+            self.draft = if is_scene_file(&self.path) {
+                drafts.read_scene(&self.path, SceneDraftKind::Text, self.disk_revision).map(Draft::Scene)
+            } else {
+                drafts.read(&self.path).filter(|d| *d != self.text).map(Draft::Text)
+            };
+        }
+    }
+
+    pub fn restore_draft(&mut self, drafts: &Drafts) {
+        match self.draft.take() {
+            Some(Draft::Scene(draft)) => {
+                self.conflict = draft.base != self.disk_revision;
+                self.disk_revision = draft.base;
+                self.crlf = draft.text.contains("\r\n");
+                self.text = draft.text.replace("\r\n", "\n");
+                drafts.mark_restored(&self.path, SceneDraftKind::Text, &draft);
+            }
+            Some(Draft::Text(text)) => self.text = text,
+            None => {}
+        }
+    }
+
+    pub fn write_draft(&self, drafts: &Drafts, now: bool) -> Result<(), String> {
+        if is_scene_file(&self.path) {
+            drafts.write_scene(&self.path, SceneDraftKind::Text, &self.text_for_disk(), self.disk_revision, now)?;
+        } else {
+            drafts.write(&self.path, &self.text);
+        }
+        Ok(())
+    }
+
+    pub fn remove_draft(&self, drafts: &Drafts) {
+        if is_scene_file(&self.path) {
+            drafts.remove_scene(&self.path, SceneDraftKind::Text);
+        } else {
+            drafts.remove(&self.path);
+        }
+    }
+
+    pub fn save_with_recovery(&mut self, drafts: &Drafts) -> Result<(), String> {
+        match self.save() {
+            Ok(()) => {
+                self.remove_draft(drafts);
+                Ok(())
+            }
+            Err(error) => {
+                if is_scene_file(&self.path)
+                    && self.is_dirty()
+                    && let Err(draft_error) = self.write_draft(drafts, true)
+                {
+                    return Err(format!("{error}; cannot keep a recovery draft: {draft_error}"));
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Writes the file. A file that changed on disk since it was read is not replaced: `conflict` is set and the user
     /// decides ("keep mine" clears it).
     pub fn save(&mut self) -> Result<(), String> {
-        let out = if self.crlf { self.text.replace('\n', "\r\n") } else { self.text.clone() };
-        let mtime = std::fs::metadata(&self.path).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
-        if mtime.is_some() && mtime != self.disk_mtime {
-            self.conflict = true;
-            self.disk_mtime = mtime;
+        if is_scene_file(&self.path) {
+            self.disk_revision = match file_tx::save(&self.path, self.disk_revision, self.text_for_disk().as_bytes()) {
+                Ok(revision) => Some(revision),
+                Err(e) => {
+                    self.conflict |= e.needs_review();
+                    return Err(e.to_string());
+                }
+            };
+        } else {
+            let mtime = std::fs::metadata(&self.path).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
+            if mtime.is_some() && mtime != self.disk_mtime {
+                self.conflict = true;
+                self.disk_mtime = mtime;
+            }
+            if self.conflict {
+                return Err(format!("{}: {}", self.path.display(), t("editor.conflict")));
+            }
+            let text = self.text_for_disk();
+            crate::scene::document::write_atomic(&self.path, &text)?;
+            self.disk_revision = Some(Revision::of(text.as_bytes()));
         }
-        if self.conflict {
-            return Err(format!("{}: {}", self.path.display(), t("editor.conflict")));
-        }
-        crate::scene::document::write_atomic(&self.path, &out)?;
         self.saved = self.text.clone();
+        self.saved_crlf = self.crlf;
         self.disk_mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         self.conflict = false;
         Ok(())
@@ -85,6 +175,17 @@ impl Document {
     /// Called when the file changed on disk: reloads clean documents, flags a conflict for dirty ones.
     /// Returns false when the file is gone.
     pub fn on_disk_change(&mut self) -> bool {
+        if is_scene_file(&self.path) {
+            if self.is_dirty() {
+                self.conflict = file_tx::read_revision(&self.path).map_or(true, |now| now != self.disk_revision);
+                return true;
+            }
+            if self.path.exists() {
+                self.reload();
+                return true;
+            }
+            return false;
+        }
         let Ok(meta) = std::fs::metadata(&self.path) else { return false };
         let mtime = meta.modified().ok();
         if mtime == self.disk_mtime {
@@ -99,13 +200,24 @@ impl Document {
         true
     }
 
-    pub fn reload(&mut self) {
+    pub fn reload(&mut self) -> bool {
         if let Ok(fresh) = Self::load(&self.path) {
             let (goto, cursor) = (self.goto, self.cursor);
             *self = fresh;
             self.goto = goto;
             self.cursor = cursor;
+            true
+        } else {
+            false
         }
+    }
+
+    pub fn keep_mine(&mut self) -> std::io::Result<()> {
+        if is_scene_file(&self.path) {
+            self.disk_revision = file_tx::read_revision(&self.path)?;
+        }
+        self.conflict = false;
+        Ok(())
     }
 }
 
@@ -171,16 +283,18 @@ pub enum EditorEvent {
 }
 
 /// The code editor for one document.
-pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, font_size: f32) -> EditorEvent {
+pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, drafts: &Drafts, font_size: f32) -> EditorEvent {
     if doc.conflict {
         egui::Frame::new().fill(Color32::from_rgb(0x4a, 0x3a, 0x16)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{} {}", theme::icon::WARN, t("editor.conflict"))).color(theme::WARN));
-                if ui.button(t("editor.reload_disk")).clicked() {
-                    doc.reload();
+                if ui.button(t("editor.reload_disk")).clicked() && doc.reload() {
+                    doc.remove_draft(drafts);
                 }
-                if ui.button(t("editor.keep_mine")).clicked() {
-                    doc.conflict = false;
+                if ui.button(t("editor.keep_mine")).clicked()
+                    && let Err(e) = doc.keep_mine()
+                {
+                    log::warn!("cannot read '{}': {e}", doc.path.display());
                 }
             });
         });
@@ -190,13 +304,13 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, font_size: f32) -> Edito
         egui::Frame::new().fill(Color32::from_rgb(0x1e, 0x33, 0x4a)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(t("draft.found")).color(theme::TEXT));
-                if ui.button(t("draft.restore")).clicked()
-                    && let Some(text) = doc.draft.take()
-                {
-                    doc.text = text;
+                if ui.button(t("draft.restore")).clicked() {
+                    doc.restore_draft(drafts);
                 }
-                if ui.button(t("draft.discard")).clicked() {
-                    doc.draft = None;
+                if ui.button(t("draft.discard")).clicked()
+                    && let Some(Draft::Scene(draft)) = doc.draft.take()
+                {
+                    drafts.discard_scene_draft(&draft);
                 }
             });
         });

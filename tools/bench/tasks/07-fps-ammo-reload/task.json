@@ -1,0 +1,20 @@
+{
+  "id": 7,
+  "title": "FPS: ammo counter and reload on R",
+  "template": "fps",
+  "prepared": false,
+  "prompt": "FPS: ammo counter and reload on R. Contract: the HUD shows 'Ammo: 30', each shot shows one fewer round, pressing R shows 'Ammo: 30' again.",
+  "time_limit_s": 1800,
+  "tool_call_limit": 40,
+  "accept": {
+    "commands": [
+      "{bin} test {game} bench_accept --max-time 600 --json"
+    ],
+    "why": "The evaluator reads the HUD through four shots and a reload: 'Ammo: 30' -> 29 -> 28 -> reload -> 30 -> one more shot 29, so a hardcoded HUD string cannot pass."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": true,
+    "reference": "reference/"
+  }
+}

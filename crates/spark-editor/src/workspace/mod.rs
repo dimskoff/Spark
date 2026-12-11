@@ -1,15 +1,19 @@
-//! An open project: menu, run toolbar, dockable panels (explorer, code tabs, console, problems, debug, scene),
+//! An open project: menu, run toolbar, dockable panels (explorer, code tabs, console, problems, debug, profiler, scene),
 //! status bar, shortcuts and file dialogs.
 //!
 //! Panels never act directly: they push [`Action`]s, the workspace applies them after drawing. That keeps
 //! borrowing simple and gives one place for every command (menu, shortcut, button, context menu).
 
 mod assets;
+mod assistant;
+mod chrome;
 mod console;
 mod documents;
 mod explorer;
 mod game;
+mod palette;
 mod problems;
+mod profiler;
 mod viewport;
 mod watcher;
 
@@ -24,10 +28,11 @@ use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use spark_project::Project;
 
 use crate::app::AppAction;
-use crate::drafts::Drafts;
+use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
 use crate::i18n::{self, Lang, t, tf};
+use crate::preview;
 use crate::process::{self, JobKind, Level, editor_line};
-use crate::scene::document::{NewNode, SceneDocument, is_scene_file};
+use crate::scene::document::{DiskChange, NewNode, SceneDocument, is_scene_file};
 use crate::scene::hierarchy::HierarchyPanel;
 use crate::scene::inspector::InspectorPanel;
 use crate::scene::view::SceneView;
@@ -41,7 +46,9 @@ use console::Console;
 use documents::{Documents, EditorEvent};
 use explorer::Explorer;
 use game::{GameSession, GameState, SessionEvent};
+use palette::{Group, Palette};
 use problems::Problems;
+use profiler::{GameRun, ProfilerPanel};
 use viewport::{Viewport, ViewportEvent};
 use watcher::Watcher;
 
@@ -76,6 +83,12 @@ pub enum Action {
     TogglePause,
     Step,
     Reload,
+    /// Play the scene in the in-editor Viewport (saves the dirty scene first).
+    TogglePlay,
+    /// Rebuild the in-editor Viewport from the files on disk after saving the dirty scene.
+    ReloadViewport,
+    /// Clear the frame counters the Profiler panel shows.
+    ResetProfile,
     Check,
     Build,
     ShowTab(Tab),
@@ -91,6 +104,10 @@ pub enum Action {
     SceneCreate(NewNode),
     SceneDelete,
     SceneDuplicate,
+    /// Ask for the prefab path, then create it from this node.
+    MakePrefab(engine::NodeId),
+    /// Create the prefab file at this game path from the node (the path was chosen).
+    CreatePrefab(engine::NodeId, String),
     /// Close the scene document without asking (after the unsaved dialog).
     ForceOpenScene(PathBuf),
     /// Save the open scene, then open another one; a failed save keeps it.
@@ -100,12 +117,20 @@ pub enum Action {
     /// The open scene changed on disk: the next save replaces the disk version.
     SceneKeepMine,
     /// Continue with the unsaved edits of the last session, or drop them.
-    RestoreSceneDraft(String),
-    DiscardSceneDraft,
+    RestoreSceneDraft(SceneDraft),
+    DiscardSceneDraft(SceneDraft),
     ResetLayout,
     Settings,
     CloseProject,
     Quit,
+    /// Open the command palette (Ctrl+K) or the "Insert object" picker (Ctrl+Shift+A).
+    OpenPalette(palette::Mode),
+    /// Select a node of the open scene and look at it.
+    SceneSelect(engine::NodeId),
+    /// Place an instance of this prefab (game path) where the scene view looks.
+    ScenePrefab(String),
+    /// Show the code area: the last code tab, else the start page.
+    ShowScript,
 }
 
 /// A dockable panel.
@@ -120,6 +145,8 @@ pub enum Tab {
     Console,
     Problems,
     Debug,
+    /// Per-phase CPU time of the in-editor game (the same frame report `spark profile` exports).
+    Profiler,
     Scene,
     /// The game drawn inside the editor: fly camera + Play mode.
     Viewport,
@@ -129,6 +156,14 @@ pub enum Tab {
     Inspector,
     /// The scene document in 3D: select and transform nodes.
     SceneView,
+    /// The selected node's material on a sphere or a quad, lit by the scene's own sky and sun.
+    MaterialPreview,
+    /// The selected node's model clips (or its saved animator), scrubbed on a timeline.
+    AnimationPreview,
+    /// The selected node's emitter, simulated off the game loop.
+    ParticlePreview,
+    /// The AI assistant: a chat that uses the engine's MCP tools and edits the open scene with undo.
+    Assistant,
 }
 
 enum Dialog {
@@ -166,12 +201,24 @@ enum Dialog {
     SwitchScene {
         path: PathBuf,
     },
+    /// Choosing the file a node is saved as.
+    MakePrefab {
+        node: engine::NodeId,
+        path: String,
+        error: Option<String>,
+    },
     /// The open scene changed on disk while it had unsaved edits.
     SceneConflict,
     /// The last session ended with unsaved edits of the scene.
     SceneDraft {
-        text: String,
+        draft: SceneDraft,
     },
+}
+
+/// Whether Escape or a click outside may close the dialog. The draft question must be answered: closed without a choice,
+/// the next edit would overwrite the only copy of the draft.
+fn dismissable(d: &Dialog) -> bool {
+    !matches!(d, Dialog::SceneDraft { .. })
 }
 
 pub struct Workspace {
@@ -182,6 +229,7 @@ pub struct Workspace {
     explorer: Explorer,
     console: Console,
     problems: Problems,
+    profiler: ProfilerPanel,
     game: GameSession,
     viewport: Viewport,
     assets: AssetPreviews,
@@ -196,6 +244,10 @@ pub struct Workspace {
     hierarchy: HierarchyPanel,
     inspector: InspectorPanel,
     scene_view: SceneView,
+    /// The material, animation and particle previews: each one reads the open document and draws without a game.
+    material_preview: preview::material::MaterialPreview,
+    animation_preview: preview::anim::AnimationPreview,
+    particle_preview: preview::particles::ParticlePreview,
     /// Nodes whose object script failed in the running game (marked in the hierarchy).
     failed_nodes: std::collections::HashSet<engine::NodeId>,
     /// A scene panel had the focus last: Ctrl+S / Ctrl+Z / Delete belong to the scene, not to a code tab.
@@ -206,18 +258,42 @@ pub struct Workspace {
     drafts: Drafts,
     /// The scene revision the last draft was made of.
     drafted: u64,
+    /// The command palette and the insert picker.
+    palette: Palette,
+    /// The AI assistant panel and its conversation.
+    assistant: crate::ai::panel::AssistantPanel,
+    /// Credentials of the assistant, looked up when the panel is first shown.
+    ai_auth: Option<Result<crate::ai::claude::Auth, String>>,
+    /// The provider and endpoint the assistant's conversation runs on.
+    ai_agent_for: Option<(usize, crate::ai::openai::Endpoint)>,
+    /// A question for the assistant from the screenshot mode, sent on the next frame.
+    pub(crate) shot_ask: Option<String>,
+    shot_asked: bool,
 }
 
-/// The layout of scene editors: hierarchy (and files) on the left, the scene / game / code in the middle, the
-/// inspector on the right, console and problems below.
+/// The layout of scene editors (Godot / Roblox Studio style): the scene tree with the project files below it on the
+/// left, the scene / game / code in the middle, the inspector (and the previews of the selection) on the right, and
+/// one bottom dock for everything about the running game: console, problems, debugger, profiler, live scene.
 fn default_layout() -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::SceneView, Tab::Viewport, Tab::Start]);
     let tree = dock.main_surface_mut();
-    let [center, left] = tree.split_left(NodeIndex::root(), 0.18, vec![Tab::Hierarchy]);
-    let [_hierarchy, _explorer] = tree.split_below(left, 0.5, vec![Tab::Explorer]);
-    let [center, _right] = tree.split_right(center, 0.76, vec![Tab::Inspector, Tab::Debug, Tab::Scene]);
-    let [_center, _bottom] = tree.split_below(center, 0.72, vec![Tab::Console, Tab::Problems]);
+    let [center, left] = tree.split_left(NodeIndex::root(), 0.17, vec![Tab::Hierarchy]);
+    let [_hierarchy, _explorer] = tree.split_below(left, 0.55, vec![Tab::Explorer]);
+    let [center, _right] = tree.split_right(
+        center,
+        0.75,
+        vec![Tab::Inspector, Tab::Assistant, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview],
+    );
+    let [_center, _bottom] = tree.split_below(center, 0.72, vec![Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene]);
     dock
+}
+
+/// Whether a tab is the visible one of its leaf. A tab behind another (or in a collapsed leaf) is not drawn, and a
+/// panel that is not drawn must not cost anything.
+fn tab_visible(dock: &DockState<Tab>, tab: &Tab) -> bool {
+    let Some(path) = dock.find_tab(tab) else { return false };
+    let Some(surface) = dock.get_surface(path.surface) else { return false };
+    surface[path.node].get_leaf().is_some_and(|leaf| leaf.active == path.tab && !leaf.collapsed)
 }
 
 /// The scene a project opens with: `scenes/main.scene`, else the first `.scene` found near the top of the game.
@@ -258,6 +334,7 @@ impl Workspace {
             docs: Documents::default(),
             console: Console::default(),
             problems: Problems::default(),
+            profiler: ProfilerPanel::new(),
             watcher: None,
             dialog: None,
             focus_dialog: false,
@@ -268,13 +345,33 @@ impl Workspace {
             hierarchy: HierarchyPanel::default(),
             inspector: InspectorPanel::default(),
             scene_view: SceneView::new(),
+            material_preview: preview::material::MaterialPreview::default(),
+            animation_preview: preview::anim::AnimationPreview::default(),
+            particle_preview: preview::particles::ParticlePreview::default(),
             failed_nodes: std::collections::HashSet::new(),
             scene_focus: false,
             live_behind: false,
-            drafts: Drafts::new(),
+            // Screenshot runs keep their drafts apart: a review must not offer to restore the last run's edits.
+            drafts: if std::env::var_os("SPARK_EDITOR_SCREENSHOT").is_some() {
+                Drafts::at(Some(std::env::temp_dir().join(format!("spark-editor-shot-drafts-{}", std::process::id()))))
+            } else {
+                Drafts::new()
+            },
             drafted: 0,
+            palette: Palette::default(),
+            assistant: Default::default(),
+            ai_auth: None,
+            ai_agent_for: None,
+            shot_ask: None,
+            shot_asked: false,
             project,
         };
+        if let Some(endpoint) = &settings.ai_endpoint {
+            ws.assistant.endpoint = endpoint.clone();
+            if endpoint.key().is_some() && ws.assistant.provider == 0 && std::env::var("ANTHROPIC_API_KEY").is_err() {
+                ws.assistant.provider = 1;
+            }
+        }
         // Files of the last session, else the entry script.
         let root = ws.project.root.clone();
         let recent = settings.recent(&root).cloned().unwrap_or_default();
@@ -299,8 +396,46 @@ impl Workspace {
         ws
     }
 
+    /// Sets the window up for a screenshot (`SPARK_EDITOR_SHOT_STATE`).
+    pub(crate) fn prepare_shot(&mut self, step: &str) {
+        match step {
+            "palette" => self.palette.open(palette::Mode::Commands),
+            "insert" => self.palette.open(palette::Mode::Insert),
+            "game" => self.show_tab(Tab::Viewport),
+            "assistant" => self.show_tab(Tab::Assistant),
+            "assistant_demo" => {
+                self.show_tab(Tab::Assistant);
+                self.assistant.demo();
+            }
+            "undo" => self.undo_assistant_turn(),
+            "script" => {
+                let tab = self.active_doc.clone().map(Tab::Doc).unwrap_or(Tab::Start);
+                self.show_tab(tab);
+            }
+            "select" => {
+                if let Some(doc) = &mut self.scene {
+                    let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);
+                    let mesh = rows.iter().find(|r| doc.node_kind(&r.id) == crate::scene::document::NodeKind::Mesh);
+                    if let Some(row) = mesh.or(rows.first()) {
+                        doc.select(row.id.clone());
+                    }
+                }
+            }
+            other => log::warn!("unknown screenshot step '{other}'"),
+        }
+    }
+
+    /// The screenshot mode waits while a question is pending or being answered.
+    pub(crate) fn shot_waiting(&self) -> bool {
+        self.shot_ask.is_some() || (self.shot_asked && (self.assistant.is_busy() || self.assistant.has_pending()))
+    }
+
     pub fn title(&self) -> &str {
         &self.project.title
+    }
+
+    pub(crate) fn has_open_scene(&self) -> bool {
+        self.scene.is_some()
     }
 
     pub fn has_unsaved(&self) -> bool {
@@ -315,12 +450,20 @@ impl Workspace {
                 for w in doc.warnings.clone() {
                     toasts.warning(w);
                 }
-                self.drafts.remove(doc.path());
+                self.drafts.remove_scene(doc.path(), SceneDraftKind::Visual);
                 true
             }
             Err(e) => {
                 let conflict = doc.conflict;
                 toasts.error(tf("scene.save_failed", &[("error", &e)]));
+                if doc.is_dirty()
+                    && let Ok((text, _)) = doc.file_text()
+                {
+                    match self.drafts.write_scene(doc.path(), SceneDraftKind::Visual, &text, doc.disk_revision(), true) {
+                        Ok(()) => self.drafted = doc.revision(),
+                        Err(e) => toasts.error(format!("Cannot keep a recovery draft: {e}")),
+                    }
+                }
                 if conflict {
                     self.open_dialog(Dialog::SceneConflict);
                 }
@@ -332,23 +475,25 @@ impl Workspace {
     /// Opens a `.scene` / `.prefab` as the scene document (the caller dealt with unsaved changes of the old one).
     fn open_scene(&mut self, path: &Path, toasts: &mut Toasts) {
         match SceneDocument::open(&self.project.root, path) {
-            Ok(doc) => {
-                for w in &doc.warnings {
-                    toasts.warning(w.clone());
-                }
-                let draft = self.drafts.read(path).filter(|d| !doc.same_text(d));
-                self.drafted = doc.revision();
-                self.scene = Some(doc);
-                if let Some(text) = draft {
-                    self.open_dialog(Dialog::SceneDraft { text });
-                }
-                self.hierarchy = HierarchyPanel::default();
-                self.inspector = InspectorPanel::default();
-                self.failed_nodes.clear();
-                self.show_tab(Tab::SceneView);
-            }
+            Ok(doc) => self.show_scene(doc, toasts),
             Err(e) => toasts.error(e),
         }
+    }
+
+    fn show_scene(&mut self, doc: SceneDocument, toasts: &mut Toasts) {
+        for w in &doc.warnings {
+            toasts.warning(w.clone());
+        }
+        let draft = self.drafts.read_scene(doc.path(), SceneDraftKind::Visual, doc.disk_revision());
+        self.drafted = doc.revision();
+        self.scene = Some(doc);
+        if let Some(draft) = draft {
+            self.open_dialog(Dialog::SceneDraft { draft });
+        }
+        self.hierarchy = HierarchyPanel::default();
+        self.inspector = InspectorPanel::default();
+        self.failed_nodes.clear();
+        self.show_tab(Tab::SceneView);
     }
 
     /// Saves the scene and every code file. `false` when something could not be written: whatever wanted to go on
@@ -356,12 +501,9 @@ impl Workspace {
     pub fn save_all(&mut self, toasts: &mut Toasts) -> bool {
         let mut ok = self.scene.as_ref().is_none_or(|d| !d.is_dirty()) || self.save_scene(toasts);
         for doc in self.docs.iter_mut().filter(|d| d.is_dirty()) {
-            match doc.save() {
-                Ok(()) => self.drafts.remove(&doc.path),
-                Err(e) => {
-                    toasts.error(e);
-                    ok = false;
-                }
+            if let Err(e) = doc.save_with_recovery(&self.drafts) {
+                toasts.error(e);
+                ok = false;
             }
         }
         ok
@@ -370,12 +512,16 @@ impl Workspace {
     /// Writes what is unsaved as drafts (for the case that the editor does not get to ask).
     fn write_drafts(&mut self) {
         for doc in self.docs.iter().filter(|d| d.is_dirty()) {
-            self.drafts.write(&doc.path, &doc.text);
+            if let Err(e) = doc.write_draft(&self.drafts, false) {
+                log::warn!("draft: {e}");
+            }
         }
-        if let Some(doc) = self.scene.as_mut().filter(|d| d.is_dirty() && d.revision() != self.drafted) {
-            self.drafted = doc.revision();
-            if let Ok((text, _)) = doc.file_text() {
-                self.drafts.write(doc.path(), &text);
+        if let Some(doc) = self.scene.as_mut().filter(|d| d.is_dirty() && d.revision() != self.drafted)
+            && let Ok((text, _)) = doc.file_text()
+        {
+            match self.drafts.write_scene(doc.path(), SceneDraftKind::Visual, &text, doc.disk_revision(), false) {
+                Ok(()) => self.drafted = doc.revision(),
+                Err(e) => log::warn!("draft: {e}"),
             }
         }
     }
@@ -383,10 +529,10 @@ impl Workspace {
     /// The user chose not to save: nothing is offered next time.
     pub fn discard_drafts(&self) {
         for doc in self.docs.iter() {
-            self.drafts.remove(&doc.path);
+            doc.remove_draft(&self.drafts);
         }
         if let Some(doc) = &self.scene {
-            self.drafts.remove(doc.path());
+            self.drafts.remove_scene(doc.path(), SceneDraftKind::Visual);
         }
     }
 
@@ -416,9 +562,19 @@ impl Workspace {
         toasts: &mut Toasts,
     ) -> Option<AppAction> {
         let ctx = ui.ctx().clone();
+        // The assistant's endpoint lives in the editor settings (URL, model, key variable; never the key).
+        if self.assistant.provider == 1 && settings.ai_endpoint.as_ref() != Some(&self.assistant.endpoint) {
+            settings.ai_endpoint = Some(self.assistant.endpoint.clone());
+        }
         self.viewport.set_gpu(gpu);
         self.scene_view.set_gpu(gpu);
         self.assets.set_gpu(gpu);
+        self.material_preview.set_gpu(gpu);
+        self.animation_preview.set_gpu(gpu);
+        self.particle_preview.set_gpu(gpu);
+        // The Profiler panel is the only reason the in-editor game pays for frame timing (a disabled profile reads no
+        // clock). Do this before the panels draw: the game may advance in this very frame.
+        self.sync_profiler();
         if !self.watcher_started {
             self.watcher_started = true;
             match Watcher::new(&self.project.root, &ctx) {
@@ -427,31 +583,42 @@ impl Workspace {
             }
         }
         self.poll(toasts);
+        self.poll_assistant(&ctx);
+        if let Some(text) = self.shot_ask.take() {
+            self.show_tab(Tab::Assistant);
+            self.assistant_send(text, settings);
+            self.shot_asked = true;
+        }
 
         let mut actions = Vec::new();
         self.shortcuts(ui, &mut actions);
 
-        egui::Panel::top("ws-menu").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(6, 2))).show(
-            ui,
-            |ui| {
-                self.menu_bar(ui, &mut actions);
-            },
-        );
-        egui::Panel::top("ws-toolbar").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(8, 4))).show(
-            ui,
-            |ui| {
-                self.toolbar(ui, &mut actions);
-            },
-        );
-        egui::Panel::bottom("ws-status").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(8, 3))).show(
-            ui,
-            |ui| {
-                self.status_bar(ui);
-            },
-        );
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+        egui::Panel::top("ws-topbar")
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 4 }))
+            .show_separator_line(false)
+            .show(ui, |ui| self.top_bar(ui, &mut actions));
+        egui::Panel::top("ws-ribbon")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .inner_margin(egui::Margin { left: 8, right: 8, top: 2, bottom: 5 })
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER)),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| self.ribbon(ui, &mut actions));
+        egui::Panel::bottom("ws-status")
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(10, 3)))
+            .show_separator_line(false)
+            .show(ui, |ui| self.status_bar(ui, &mut actions));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(4))).show(ui, |ui| {
             self.dock_ui(ui, settings, &mut actions);
         });
+        if self.palette.mode().is_some() {
+            let entries = self.palette_entries(&ctx);
+            if let Some(action) = self.palette.ui(&ctx, &entries) {
+                actions.push(action);
+            }
+        }
 
         let mut result = self.dialogs(&ctx, settings, toasts, &mut actions);
         for action in actions {
@@ -587,74 +754,67 @@ impl Workspace {
         }
     }
 
-    /// Files changed on disk (an agent, git, another editor): a scene without edits follows the disk, one with edits
-    /// asks. A changed prefab reloads a clean scene too, because its instances were expanded from the old file.
+    /// Files changed on disk (an agent, git, another editor): see [`SceneDocument::disk_change`].
     fn scene_files_changed(&mut self, changes: &std::collections::HashSet<PathBuf>, toasts: &mut Toasts) {
         let Some(doc) = &mut self.scene else { return };
-        let own = changes.iter().any(|c| c == doc.path());
-        let prefab = changes.iter().any(|c| c != doc.path() && c.extension().is_some_and(|e| e.eq_ignore_ascii_case("prefab")));
-        if !prefab && !(own && doc.changed_on_disk()) {
-            return;
-        }
-        if !doc.is_dirty() {
-            if own && !doc.path().is_file() {
-                return; // removed: the document stays open and can be saved again
-            }
-            match doc.reload() {
-                Ok(()) => toasts.info(tf("scene.reloaded", &[("name", &doc.file_name())])),
+        let change = doc.disk_change(changes);
+        match change {
+            DiskChange::Nothing => {}
+            DiskChange::Reload => match doc.reload() {
+                Ok(()) => {
+                    toasts.info(tf("scene.reloaded", &[("name", &doc.file_name())]));
+                    return;
+                }
                 Err(e) => toasts.error(e),
-            }
-        } else if own {
-            doc.conflict = true;
-            if self.dialog.is_none() {
-                self.open_dialog(Dialog::SceneConflict);
-            }
-        } else {
-            toasts.warning(t("scene.prefab_changed"));
+            },
+            DiskChange::Conflict => doc.conflict = true,
+        }
+        for error in doc.refresh_render_assets(changes) {
+            toasts.error(error);
+        }
+        let report = doc.reload_prefab_dependencies(changes);
+        if !report.instances.is_empty() {
+            toasts.info(t("scene.prefab_reloaded"));
+        }
+        for w in report.warnings {
+            toasts.warning(w);
+        }
+        for e in report.errors {
+            toasts.error(e);
+        }
+        if change == DiskChange::Conflict && self.dialog.is_none() {
+            self.open_dialog(Dialog::SceneConflict);
         }
     }
 
     fn shortcuts(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let none = Modifiers::NONE;
         let ctrl = Modifiers::COMMAND;
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        let table = [
-            (KeyboardShortcut::new(ctrl_shift, Key::S), Action::SaveAll),
-            (KeyboardShortcut::new(ctrl, Key::S), Action::SaveActive),
-            (KeyboardShortcut::new(ctrl, Key::W), Action::CloseActive),
-            (KeyboardShortcut::new(Modifiers::SHIFT, Key::F5), Action::Stop),
-            (KeyboardShortcut::new(ctrl, Key::F5), Action::Restart),
-            (KeyboardShortcut::new(none, Key::F5), Action::Run),
-            (KeyboardShortcut::new(none, Key::F6), Action::TogglePause),
-            (KeyboardShortcut::new(none, Key::F7), Action::Step),
-            (KeyboardShortcut::new(ctrl, Key::R), Action::Reload),
-            (KeyboardShortcut::new(none, Key::F8), Action::Check),
-            (KeyboardShortcut::new(ctrl, Key::Comma), Action::Settings),
-        ];
-        // A dialog is open, or the game in the viewport has the keyboard (F5 is its key then).
-        if self.dialog.is_some() || self.viewport.wants_keyboard() {
-            return;
-        }
-        // While a scene panel has the focus, save / undo / redo belong to the scene document. A text field that is
-        // being edited (a name in the inspector) keeps its own undo.
+        // A dialog is open, or the game in the viewport has the keyboard (F5 is its key then). While a text field is
+        // being edited, editor-wide keys still work; only undoing the scene would steal the field's own undo.
+        let dialog = self.dialog.is_some() || self.palette.mode().is_some();
+        let game = self.viewport.wants_keyboard();
         let typing = ui.ctx().egui_wants_keyboard_input();
         if self.scene.is_some() && !self.scene_view.wants_keyboard() {
             let scene_keys = [
-                (KeyboardShortcut::new(ctrl_shift, Key::Z), Action::SceneRedo, !typing),
-                (KeyboardShortcut::new(ctrl, Key::Z), Action::SceneUndo, !typing),
-                (KeyboardShortcut::new(ctrl, Key::Y), Action::SceneRedo, !typing),
+                (KeyboardShortcut::new(ctrl_shift, Key::Z), Action::SceneRedo),
+                (KeyboardShortcut::new(ctrl, Key::Z), Action::SceneUndo),
+                (KeyboardShortcut::new(ctrl, Key::Y), Action::SceneRedo),
             ];
+            let on = shortcut_fires(ShortcutScope::Scene, dialog, game, typing);
             ui.input_mut(|i| {
-                for (shortcut, action, on) in scene_keys {
+                for (shortcut, action) in scene_keys {
                     if on && i.consume_shortcut(&shortcut) {
                         actions.push(action);
                     }
                 }
             });
         }
+        let table = global_shortcuts();
+        let on = shortcut_fires(ShortcutScope::Global, dialog, game, typing);
         ui.input_mut(|i| {
             for (shortcut, action) in table {
-                if i.consume_shortcut(&shortcut) {
+                if on && i.consume_shortcut(&shortcut) {
                     actions.push(action);
                 }
             }
@@ -732,12 +892,12 @@ impl Workspace {
                 let undo = self
                     .scene
                     .as_ref()
-                    .and_then(|d| d.history().undo_label())
+                    .and_then(|d| d.undo_label())
                     .map_or(t("scene.undo").to_string(), |l| format!("{}: {l}", t("scene.undo")));
                 let redo = self
                     .scene
                     .as_ref()
-                    .and_then(|d| d.history().redo_label())
+                    .and_then(|d| d.redo_label())
                     .map_or(t("scene.redo").to_string(), |l| format!("{}: {l}", t("scene.redo")));
                 if item(ui, &undo, &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)), can_undo) {
                     actions.push(Action::SceneUndo);
@@ -746,12 +906,18 @@ impl Workspace {
                     actions.push(Action::SceneRedo);
                 }
                 ui.separator();
-                ui.menu_button(t("hierarchy.create"), |ui| {
-                    for (label, what) in create_menu() {
-                        if ui.add_enabled(open, egui::Button::new(t(label))).clicked() {
-                            actions.push(Action::SceneCreate(what));
+                ui.menu_button(format!("{}  {}", icon::PLUS, t("hierarchy.create")), |ui| {
+                    for p in insert_presets() {
+                        let text = RichText::new(format!("{}  {}", p.icon, t(p.label)));
+                        if ui.add_enabled(open, egui::Button::new(text)).clicked() {
+                            actions.push(Action::SceneCreate(p.node));
                             ui.close();
                         }
+                    }
+                    ui.separator();
+                    if ui.add_enabled(open, egui::Button::new(format!("{}  {}", icon::SEARCH, t("insert.more")))).clicked() {
+                        actions.push(Action::OpenPalette(palette::Mode::Insert));
+                        ui.close();
                     }
                 });
                 if item(ui, t("hierarchy.duplicate"), &fmt(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D)), open) {
@@ -762,21 +928,26 @@ impl Workspace {
                 }
             });
             ui.menu_button(t("menu.game"), |ui| {
-                if item(ui, &format!("{} {}", icon::RUN, t("game.run")), "F5", !running) {
+                let viewport_idle = self.viewport.is_edit();
+                if item(ui, &format!("{} {}", icon::RUN, t("game.run")), "F5", viewport_idle) {
+                    actions.push(Action::TogglePlay);
+                }
+                if item(ui, &format!("{} {}", icon::RUN, t("game.run_devtools")), "", !running) {
                     actions.push(Action::Run);
                 }
-                if item(ui, &format!("{} {}", icon::STOP, t("game.stop")), "Shift+F5", running) {
+                if item(ui, &format!("{} {}", icon::STOP, t("game.stop")), "Shift+F5", running || !viewport_idle) {
                     actions.push(Action::Stop);
                 }
                 if item(ui, &format!("{} {}", icon::RELOAD, t("game.restart")), &sc_restart, running) {
                     actions.push(Action::Restart);
                 }
                 ui.separator();
-                let pause = if state == GameState::Paused { t("game.resume") } else { t("game.pause") };
-                if item(ui, pause, "F6", live) {
+                let paused = state == GameState::Paused || self.viewport.is_paused();
+                let pause = if paused { t("game.resume") } else { t("game.pause") };
+                if item(ui, pause, "F6", live || !viewport_idle) {
                     actions.push(Action::TogglePause);
                 }
-                if item(ui, t("game.step"), "F7", live) {
+                if item(ui, t("game.step"), "F7", live || !viewport_idle) {
                     actions.push(Action::Step);
                 }
                 if item(ui, t("game.reload"), &sc_reload, live) {
@@ -798,10 +969,15 @@ impl Workspace {
                     (Tab::SceneView, t("tab.scene_view")),
                     (Tab::Hierarchy, t("tab.hierarchy")),
                     (Tab::Inspector, t("tab.inspector")),
+                    (Tab::MaterialPreview, t("tab.material_preview")),
+                    (Tab::AnimationPreview, t("tab.animation_preview")),
+                    (Tab::ParticlePreview, t("tab.particle_preview")),
+                    (Tab::Assistant, t("tab.assistant")),
                     (Tab::Explorer, t("tab.explorer")),
                     (Tab::Console, t("tab.console")),
                     (Tab::Problems, t("tab.problems")),
                     (Tab::Debug, t("tab.debug")),
+                    (Tab::Profiler, t("tab.profiler")),
                     (Tab::Scene, t("tab.scene")),
                     (Tab::Viewport, t("tab.viewport")),
                 ] {
@@ -829,109 +1005,6 @@ impl Workspace {
         });
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let state = self.game.state();
-        let running = state != GameState::Stopped;
-        let live = self.game.is_connected();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&self.project.title).strong().color(egui::Color32::WHITE));
-            ui.separator();
-            if running {
-                if ui.button(format!("{} {}", icon::STOP, t("game.stop"))).on_hover_text("Shift+F5").clicked() {
-                    actions.push(Action::Stop);
-                }
-                if ui.button(icon::RELOAD).on_hover_text(t("game.restart")).clicked() {
-                    actions.push(Action::Restart);
-                }
-            } else if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run")))).on_hover_text("F5").clicked() {
-                actions.push(Action::Run);
-            }
-            let pause = if state == GameState::Paused { icon::RUN } else { icon::PAUSE };
-            let pause_hint = if state == GameState::Paused { t("game.resume") } else { t("game.pause") };
-            if ui.add_enabled(live, egui::Button::new(pause)).on_hover_text(format!("{pause_hint} (F6)")).clicked() {
-                actions.push(Action::TogglePause);
-            }
-            if ui.add_enabled(live, egui::Button::new(icon::STEP)).on_hover_text(format!("{} (F7)", t("game.step"))).clicked() {
-                actions.push(Action::Step);
-            }
-            ui.separator();
-            let checking = self.game.is_checking();
-            if ui
-                .add_enabled(!checking, egui::Button::new(format!("{} {}", icon::CHECK, t("game.check"))))
-                .on_hover_text(format!("{} (F8)", t("game.check_hint")))
-                .clicked()
-            {
-                actions.push(Action::Check);
-            }
-            let building = self.game.is_building();
-            if ui
-                .add_enabled(!building, egui::Button::new(format!("{} {}", icon::BUILD, t("game.build"))))
-                .on_hover_text(t("game.build_hint"))
-                .clicked()
-            {
-                actions.push(Action::Build);
-            }
-            if checking || building {
-                ui.spinner();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(icon::SETTINGS).on_hover_text(t("menu.settings")).clicked() {
-                    actions.push(Action::Settings);
-                }
-                let (color, label) = game::state_label(state);
-                let text = match self.game.fps() {
-                    Some(fps) if running => format!("{} {label} · {fps:.0} FPS", icon::DOT),
-                    _ => format!("{} {label}", icon::DOT),
-                };
-                if ui
-                    .add(egui::Label::new(RichText::new(text).color(color)).sense(egui::Sense::click()))
-                    .on_hover_text(t("tab.debug"))
-                    .clicked()
-                {
-                    actions.push(Action::ShowTab(Tab::Debug));
-                }
-            });
-        });
-    }
-
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            ui.label(RichText::new(format!("{} {}", icon::FOLDER, self.project.root.display())).small().color(theme::TEXT_DIM));
-            if let Some(doc) = &self.scene {
-                let mark = if doc.is_dirty() { " *" } else { "" };
-                let text = format!("{} {}{mark} ({})", icon::SCENE, doc.game_path(), doc.node_count());
-                ui.label(RichText::new(text).small().color(if doc.is_dirty() { theme::WARN } else { theme::TEXT_DIM }));
-            }
-            let (warnings, errors) = self.console.counts();
-            let problems = self.problems.count();
-            if problems > 0 {
-                ui.label(
-                    RichText::new(format!("{} {}", icon::ERROR, tf("status.problems", &[("count", &problems)])))
-                        .small()
-                        .color(theme::ERROR),
-                );
-            }
-            if warnings + errors > 0 {
-                ui.label(RichText::new(tf("status.log", &[("warnings", &warnings), ("errors", &errors)])).small().color(theme::TEXT_DIM));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(doc) = self.active_doc.as_deref().and_then(|p| self.docs.get(p)) {
-                    ui.label(RichText::new(doc.lang.name()).small().color(theme::TEXT_DIM));
-                    ui.label(RichText::new("UTF-8").small().color(theme::TEXT_DIM));
-                    ui.label(
-                        RichText::new(tf("status.cursor", &[("line", &doc.cursor.0), ("col", &doc.cursor.1)]))
-                            .small()
-                            .color(theme::TEXT_DIM),
-                    );
-                    if doc.is_dirty() {
-                        ui.label(RichText::new(t("status.unsaved")).small().color(theme::WARN));
-                    }
-                }
-            });
-        });
-    }
-
     fn localize_dock(&mut self) {
         let lang = i18n::lang();
         if self.dock_lang == Some(lang) {
@@ -950,26 +1023,55 @@ impl Workspace {
 
     fn dock_ui(&mut self, ui: &mut egui::Ui, settings: &Settings, actions: &mut Vec<Action>) {
         self.localize_dock();
+        // Every leaf is a rounded card on the dark window background; the gaps between them are the separators.
         let mut style = egui_dock::Style::from_egui(ui.style());
+        let top = egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
+        let bottom = egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 };
+        style.main_surface_border_stroke = egui::Stroke::NONE;
         style.tab_bar.bg_fill = theme::PANEL;
         style.tab_bar.hline_color = theme::BORDER;
-        style.separator.width = 1.0;
-        style.separator.color_idle = theme::BORDER;
+        style.tab_bar.height = 30.0;
+        style.tab_bar.corner_radius = top;
+        style.separator.width = 4.0;
+        style.separator.extra_interact_width = 4.0;
+        style.separator.color_idle = theme::BG;
         style.separator.color_hovered = theme::ACCENT_DIM;
         style.separator.color_dragged = theme::ACCENT;
-        style.tab.tab_body.bg_fill = theme::BG;
+        style.tab.tab_body.bg_fill = theme::PANEL;
         style.tab.tab_body.stroke = egui::Stroke::NONE;
-        style.tab.focused.bg_fill = theme::BG;
-        style.tab.active.bg_fill = theme::BG;
-        style.tab.inactive.bg_fill = theme::PANEL;
-        style.tab.hovered.bg_fill = theme::SURFACE;
+        style.tab.tab_body.corner_radius = bottom;
+        style.tab.tab_body.inner_margin = egui::Margin::same(5);
+        style.tab.spacing = 2.0;
+        style.tab.minimum_width = Some(64.0);
+        let tab_style = |bg: egui::Color32, text: egui::Color32| egui_dock::TabInteractionStyle {
+            outline_color: egui::Color32::TRANSPARENT,
+            corner_radius: egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 },
+            bg_fill: bg,
+            text_color: text,
+        };
+        style.tab.active = tab_style(theme::SURFACE, theme::TEXT);
+        style.tab.focused = tab_style(theme::RAISED, egui::Color32::WHITE);
+        style.tab.inactive = tab_style(theme::PANEL, theme::TEXT_DIM);
+        style.tab.hovered = tab_style(theme::SURFACE, theme::TEXT);
+        style.tab.active_with_kb_focus = style.tab.active.clone();
+        style.tab.focused_with_kb_focus = style.tab.focused.clone();
+        style.tab.inactive_with_kb_focus = style.tab.inactive.clone();
+        style.tab.hline_below_active_tab_name = false;
+        style.buttons.close_tab_color = theme::TEXT_FAINT;
+        style.buttons.close_tab_active_color = theme::TEXT;
+        style.buttons.close_tab_bg_fill = theme::RAISED;
+        style.overlay.selection_color = theme::ACCENT.gamma_multiply(0.35);
 
+        // The `ant` CLI is asked for credentials only once the assistant is actually shown.
+        let ai_ready = if tab_visible(&self.dock, &Tab::Assistant) { self.assistant_ready() } else { Ok(()) };
         let mut viewer = Viewer {
             root: &self.project.root,
             docs: &mut self.docs,
+            drafts: &self.drafts,
             explorer: &mut self.explorer,
             console: &mut self.console,
             problems: &mut self.problems,
+            profiler: &mut self.profiler,
             game: &mut self.game,
             viewport: &mut self.viewport,
             assets: &mut self.assets,
@@ -977,6 +1079,12 @@ impl Workspace {
             hierarchy: &mut self.hierarchy,
             inspector: &mut self.inspector,
             scene_view: &mut self.scene_view,
+            material_preview: &mut self.material_preview,
+            animation_preview: &mut self.animation_preview,
+            particle_preview: &mut self.particle_preview,
+            assistant: &mut self.assistant,
+            ai_ready,
+            assistant_action: None,
             failed_nodes: &self.failed_nodes,
             scene_events: Vec::new(),
             clicked_scene: None,
@@ -990,6 +1098,10 @@ impl Workspace {
             .show_inside(ui, &mut viewer);
         let scene_events = std::mem::take(&mut viewer.scene_events);
         let clicked_scene = viewer.clicked_scene;
+        let assistant_action = viewer.assistant_action.take();
+        if let Some(action) = assistant_action {
+            self.assistant_action(action, settings);
+        }
         if let Some((_, Tab::Doc(path))) = self.dock.find_active_focused() {
             self.active_doc = Some(path.clone());
         }
@@ -1009,6 +1121,7 @@ impl Workspace {
                     }
                 }
                 SceneEvent::OpenFile(path) => actions.push(Action::OpenFile(path)),
+                SceneEvent::MakePrefab(id) => actions.push(Action::MakePrefab(id)),
             }
         }
         // The active document was closed by its tab button.
@@ -1089,10 +1202,30 @@ impl Workspace {
                             *error = Some(t("dialog.bad_name").into());
                         } else if target == *path {
                             close = true;
-                        } else if target.exists() {
+                        } else if name_taken(path, &target) {
                             *error = Some(tf("dialog.exists", &[("name", &name.trim())]));
                         } else {
-                            match std::fs::rename(&*path, &target) {
+                            let root = &self.project.root;
+                            let rename = (|| {
+                                let old = path.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+                                if let Some(old) = old.filter(|old| path.is_file() && spark_project::assets::kind_of(old).is_some()) {
+                                    let new = target.strip_prefix(root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+                                    let preview = spark_project::assets::rename(root, &old, &new, true)?;
+                                    for (file, _, _, _) in &preview.edits {
+                                        let full = root.join(file);
+                                        let changed = self.docs.get(&full).is_some_and(|doc| doc.is_dirty())
+                                            || self.scene.as_ref().is_some_and(|doc| doc.path() == full && doc.is_dirty());
+                                        if changed {
+                                            return Err(format!("Save changes in '{file}' before renaming this asset."));
+                                        }
+                                    }
+                                    spark_project::assets::rename(root, &old, &new, false)?;
+                                } else {
+                                    rename_plain(path, &target)?;
+                                }
+                                Ok(())
+                            })();
+                            match rename {
                                 Ok(()) => {
                                     self.docs.rename(path, &target);
                                     self.assets.rename(path, &target);
@@ -1112,7 +1245,7 @@ impl Workspace {
                                     self.explorer.reveal(&target);
                                     close = true;
                                 }
-                                Err(e) => *error = Some(e.to_string()),
+                                Err(e) => *error = Some(e),
                             }
                         }
                     }
@@ -1224,6 +1357,31 @@ impl Workspace {
                     }
                     close |= cancel;
                 }
+                Dialog::MakePrefab { node, path, error } => {
+                    ui.heading(t("dialog.make_prefab"));
+                    ui.label(RichText::new(t("dialog.make_prefab_body")).small().color(theme::TEXT_DIM));
+                    ui.add_space(6.0);
+                    let r = ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY));
+                    if focus {
+                        r.request_focus();
+                    }
+                    if let Some(e) = error {
+                        ui.colored_label(theme::ERROR, e.as_str());
+                    }
+                    ui.add_space(8.0);
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let (ok, cancel) = buttons(ui, t("dialog.create"));
+                    if ok || enter {
+                        match prefab_game_path(&self.project.root, path.as_str()) {
+                            Ok(game_path) => {
+                                actions.push(Action::CreatePrefab(node.clone(), game_path));
+                                close = true;
+                            }
+                            Err(e) => *error = Some(e),
+                        }
+                    }
+                    close |= cancel;
+                }
                 Dialog::SwitchScene { path } => {
                     ui.heading(t("dialog.unsaved_title"));
                     ui.label(tf("dialog.unsaved_body", &[("name", &scene_name)]));
@@ -1242,17 +1400,17 @@ impl Workspace {
                         }
                     });
                 }
-                Dialog::SceneDraft { text } => {
+                Dialog::SceneDraft { draft } => {
                     ui.heading(tf("draft.scene_title", &[("name", &scene_name)]));
                     ui.label(t("draft.found"));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.add(theme::primary_button(t("draft.restore"))).clicked() {
-                            actions.push(Action::RestoreSceneDraft(text.clone()));
+                            actions.push(Action::RestoreSceneDraft(draft.clone()));
                             close = true;
                         }
                         if ui.button(t("draft.discard")).clicked() {
-                            actions.push(Action::DiscardSceneDraft);
+                            actions.push(Action::DiscardSceneDraft(draft.clone()));
                             close = true;
                         }
                     });
@@ -1288,7 +1446,7 @@ impl Workspace {
                 }
             }
         });
-        if modal.should_close() || close {
+        if (modal.should_close() && self.dialog.as_ref().is_none_or(dismissable)) || close {
             self.dialog = None;
         }
         result
@@ -1363,7 +1521,9 @@ impl Workspace {
                 }
             }
             Action::ForceClose(path) => {
-                self.drafts.remove(&path);
+                if let Some(doc) = self.docs.get(&path) {
+                    doc.remove_draft(&self.drafts);
+                }
                 self.close_doc(&path);
             }
             Action::NewFile(dir) => self.open_dialog(Dialog::NewFile { dir, name: "new.luau".into(), error: None }),
@@ -1380,9 +1540,60 @@ impl Workspace {
             Action::Reveal(path) => crate::os::reveal(&path),
             Action::OpenExternal(path) => crate::os::open_path(&path),
             Action::Run | Action::Restart => self.run_game(settings, toasts),
-            Action::Stop => self.game.stop(),
-            Action::TogglePause => self.game.toggle_pause(),
-            Action::Step => self.game.step(),
+            Action::TogglePlay => {
+                if self.viewport.is_edit() {
+                    if !self.prepare_play(settings, toasts) {
+                        return None;
+                    }
+                    // One Play at a time: the in-editor game replaces a devtools run.
+                    if self.game.is_running() {
+                        self.game.stop();
+                    }
+                    // A new run measures from zero; the last run's report is not this one's.
+                    self.profiler.on_play();
+                    self.viewport.play();
+                    self.show_tab(Tab::Viewport);
+                } else {
+                    self.viewport.stop();
+                }
+            }
+            Action::ReloadViewport => {
+                if !self.prepare_play(settings, toasts) {
+                    return None;
+                }
+                // Reloading a played game starts a new run: the profiler shows it from its first frame.
+                if !self.viewport.is_edit() {
+                    self.profiler.on_play();
+                }
+                self.viewport.reload();
+                self.show_tab(Tab::Viewport);
+            }
+            Action::ResetProfile => {
+                self.viewport.reset_profile();
+                self.profiler.on_reset();
+            }
+            // Play, pause and step follow the game the user is watching: the panel while it plays, the process otherwise.
+            Action::Stop => {
+                if self.viewport.is_edit() {
+                    self.game.stop();
+                } else {
+                    self.viewport.stop();
+                }
+            }
+            Action::TogglePause => {
+                if self.viewport.is_edit() {
+                    self.game.toggle_pause();
+                } else {
+                    self.viewport.toggle_pause();
+                }
+            }
+            Action::Step => {
+                if self.viewport.is_edit() {
+                    self.game.step();
+                } else {
+                    self.viewport.step();
+                }
+            }
             Action::Reload => {
                 if settings.save_before_run && !self.save_all(toasts) {
                     return None;
@@ -1403,6 +1614,36 @@ impl Workspace {
                 }
             }
             Action::ShowTab(tab) => self.show_tab(tab),
+            Action::ShowScript => {
+                let tab = self.active_doc.clone().map(Tab::Doc).filter(|t| self.dock.find_tab(t).is_some()).unwrap_or(Tab::Start);
+                self.show_tab(tab);
+            }
+            Action::OpenPalette(mode) => {
+                if mode == palette::Mode::Insert && self.scene.is_none() {
+                    toasts.info(t("scene.none_open"));
+                } else {
+                    self.palette.open(mode);
+                }
+            }
+            Action::SceneSelect(id) => {
+                if let Some(doc) = &mut self.scene {
+                    doc.select(id.clone());
+                    self.scene_view.focus(doc, &id);
+                    self.hierarchy.reveal(doc, &id);
+                    self.show_tab(Tab::SceneView);
+                }
+            }
+            Action::ScenePrefab(path) => {
+                let at = self.scene_view.spawn_point();
+                match &mut self.scene {
+                    Some(doc) => {
+                        if let Err(e) = doc.instantiate_prefab(&path, None, at) {
+                            toasts.error(e);
+                        }
+                    }
+                    None => toasts.info(t("scene.none_open")),
+                }
+            }
             Action::Toast(true, m) => toasts.error(m),
             Action::Toast(false, m) => toasts.info(m),
             Action::SaveScene => {
@@ -1439,30 +1680,67 @@ impl Workspace {
                     toasts.error(e);
                 }
             }
-            Action::ForceOpenScene(path) => self.open_scene(&path, toasts),
+            Action::MakePrefab(id) => {
+                let Some(doc) = &self.scene else {
+                    toasts.info(t("scene.none_open"));
+                    return None;
+                };
+                let path = doc.suggest_prefab_path(&id);
+                self.open_dialog(Dialog::MakePrefab { node: id, path, error: None });
+            }
+            Action::CreatePrefab(id, path) => {
+                let Some(doc) = &mut self.scene else {
+                    toasts.info(t("scene.none_open"));
+                    return None;
+                };
+                match doc.make_prefab(&id, &path) {
+                    Ok(()) => toasts.success(tf("hierarchy.prefab_made", &[("path", &path)])),
+                    Err(e) => toasts.error(e),
+                }
+            }
+            Action::ForceOpenScene(path) => match SceneDocument::open(&self.project.root, &path) {
+                Ok(next) => {
+                    // Throw away the old draft only once there is a document to switch to.
+                    if let Some(doc) = &self.scene {
+                        self.drafts.remove_scene(doc.path(), SceneDraftKind::Visual);
+                    }
+                    self.show_scene(next, toasts);
+                }
+                Err(e) => toasts.error(e),
+            },
             Action::SaveAndOpenScene(path) => {
                 if self.save_scene(toasts) {
                     self.open_scene(&path, toasts);
                 }
             }
             Action::SceneReload => {
-                if let Some(Err(e)) = self.scene.as_mut().map(SceneDocument::reload) {
-                    toasts.error(e);
-                }
-            }
-            Action::RestoreSceneDraft(text) => {
-                if let Some(Err(e)) = self.scene.as_mut().map(|d| d.restore_draft(&text)) {
-                    toasts.error(e);
-                }
-            }
-            Action::DiscardSceneDraft => {
-                if let Some(doc) = &self.scene {
-                    self.drafts.remove(doc.path());
-                }
-            }
-            Action::SceneKeepMine => {
                 if let Some(doc) = &mut self.scene {
-                    doc.keep_mine();
+                    match doc.reload() {
+                        Ok(()) => self.drafts.remove_scene(doc.path(), SceneDraftKind::Visual),
+                        Err(e) => {
+                            toasts.error(e);
+                            if doc.conflict {
+                                self.open_dialog(Dialog::SceneConflict);
+                            }
+                        }
+                    }
+                }
+            }
+            Action::RestoreSceneDraft(draft) => {
+                if let Some(doc) = &mut self.scene {
+                    match doc.restore_draft(&draft.text, draft.base) {
+                        Ok(()) => self.drafts.mark_restored(doc.path(), SceneDraftKind::Visual, &draft),
+                        Err(e) => toasts.error(e),
+                    }
+                }
+            }
+            Action::DiscardSceneDraft(draft) => self.drafts.discard_scene_draft(&draft),
+            Action::SceneKeepMine => {
+                if let Some(doc) = &mut self.scene
+                    && let Err(e) = doc.keep_mine()
+                {
+                    toasts.error(e);
+                    self.open_dialog(Dialog::SceneConflict);
                 }
             }
             Action::ResetLayout => {
@@ -1531,9 +1809,7 @@ impl Workspace {
                 if line.is_some() {
                     doc.goto = line;
                 }
-                if !doc.is_dirty() && doc.draft.is_none() {
-                    doc.draft = self.drafts.read(path).filter(|d| *d != doc.text);
-                }
+                doc.offer_draft(&self.drafts);
             }
             Err(e) => {
                 toasts.error(format!("{}: {e}", path.display()));
@@ -1580,18 +1856,28 @@ impl Workspace {
         }
     }
 
+    /// The Profiler panel is the visible tab: the in-editor game times its phases only then. Called every frame; it is
+    /// the whole on/off switch, so a game nobody profiles reads no clock.
+    fn sync_profiler(&mut self) {
+        self.profiler.set_visible(tab_visible(&self.dock, &Tab::Profiler));
+        self.viewport.set_profiling(self.profiler.wants_profiling());
+    }
+
     fn show_tab(&mut self, tab: Tab) {
         match self.dock.find_tab(&tab) {
             Some(at) => {
                 let _ = self.dock.set_active_tab(at);
             }
             None => match &tab {
-                Tab::Console | Tab::Problems => {
-                    let near = self.dock.find_tab(&Tab::Console).or_else(|| self.dock.find_tab(&Tab::Problems));
+                Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
+                    let near =
+                        [Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene].iter().find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
-                Tab::Debug | Tab::Scene | Tab::Inspector => {
-                    let near = [Tab::Inspector, Tab::Debug, Tab::Scene].iter().find_map(|t| self.dock.find_tab(t));
+                Tab::Inspector | Tab::Assistant | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => {
+                    let near = [Tab::Inspector, Tab::Assistant, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview]
+                        .iter()
+                        .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
                 Tab::Hierarchy => {
@@ -1613,9 +1899,8 @@ impl Workspace {
     /// Saves one code file. `false` when it could not be written (the reason is shown).
     fn save(&mut self, path: &Path, settings: &Settings, toasts: &mut Toasts) -> bool {
         let Some(doc) = self.docs.get_mut(path) else { return true };
-        match doc.save() {
+        match doc.save_with_recovery(&self.drafts) {
             Ok(()) => {
-                self.drafts.remove(path);
                 let script = matches!(doc.lang, crate::syntax::Lang::Luau);
                 if script && settings.check_on_save && !self.game.is_running() {
                     self.check(settings, toasts, false);
@@ -1635,6 +1920,15 @@ impl Workspace {
             toasts.error(t("game.no_spark"));
         }
         found
+    }
+
+    /// Saves what the in-editor Play builds from disk: the scene always (its edits would otherwise be missing), the
+    /// code files too when "save before run" is on. `false` keeps the game from starting.
+    fn prepare_play(&mut self, settings: &Settings, toasts: &mut Toasts) -> bool {
+        if self.scene.as_ref().is_some_and(SceneDocument::is_dirty) && !self.save_scene(toasts) {
+            return false;
+        }
+        !settings.save_before_run || self.save_all(toasts)
     }
 
     fn run_game(&mut self, settings: &Settings, toasts: &mut Toasts) {
@@ -1682,9 +1976,11 @@ impl Workspace {
 struct Viewer<'a> {
     root: &'a Path,
     docs: &'a mut Documents,
+    drafts: &'a Drafts,
     explorer: &'a mut Explorer,
     console: &'a mut Console,
     problems: &'a mut Problems,
+    profiler: &'a mut ProfilerPanel,
     game: &'a mut GameSession,
     viewport: &'a mut Viewport,
     assets: &'a mut AssetPreviews,
@@ -1692,6 +1988,12 @@ struct Viewer<'a> {
     hierarchy: &'a mut HierarchyPanel,
     inspector: &'a mut InspectorPanel,
     scene_view: &'a mut SceneView,
+    material_preview: &'a mut preview::material::MaterialPreview,
+    animation_preview: &'a mut preview::anim::AnimationPreview,
+    particle_preview: &'a mut preview::particles::ParticlePreview,
+    assistant: &'a mut crate::ai::panel::AssistantPanel,
+    ai_ready: Result<(), String>,
+    assistant_action: Option<crate::ai::panel::PanelAction>,
     failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
     scene_events: Vec<SceneEvent>,
     /// A panel was clicked this frame: `Some(true)` = a scene panel, `Some(false)` = any other.
@@ -1706,27 +2008,82 @@ enum ActionKind {
     Other,
 }
 
-/// The entries of the "Create" menus: locale key and what it makes.
-fn create_menu() -> Vec<(&'static str, NewNode)> {
+/// Who may take a shortcut key this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortcutScope {
+    /// Works from any panel, also while a text field is edited (save, play, stop).
+    Global,
+    /// Belongs to the scene document and leaves the key to a text field that has focus (its undo).
+    Scene,
+}
+
+/// Whether a shortcut may take its key. A dialog or the playing game owns the keyboard; only scene keys give way to a
+/// text field being edited.
+fn shortcut_fires(scope: ShortcutScope, dialog_open: bool, game_has_keyboard: bool, typing: bool) -> bool {
+    !dialog_open && !game_has_keyboard && (scope == ShortcutScope::Global || !typing)
+}
+
+/// The editor-wide keys, drawn from the central table so closing or docking a panel cannot disable them.
+fn global_shortcuts() -> Vec<(KeyboardShortcut, Action)> {
+    let none = Modifiers::NONE;
+    let ctrl = Modifiers::COMMAND;
+    let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     vec![
-        ("hierarchy.empty", NewNode::Empty),
-        ("hierarchy.cube", NewNode::cube()),
-        ("hierarchy.sphere", NewNode::sphere()),
-        ("hierarchy.cylinder", NewNode::cylinder()),
-        ("hierarchy.plane", NewNode::plane()),
-        ("hierarchy.point_light", NewNode::PointLight),
-        ("hierarchy.spot_light", NewNode::SpotLight),
-        ("hierarchy.camera", NewNode::Camera),
+        (KeyboardShortcut::new(ctrl_shift, Key::S), Action::SaveAll),
+        (KeyboardShortcut::new(ctrl, Key::S), Action::SaveActive),
+        (KeyboardShortcut::new(ctrl, Key::W), Action::CloseActive),
+        (KeyboardShortcut::new(Modifiers::SHIFT, Key::F5), Action::Stop),
+        (KeyboardShortcut::new(ctrl, Key::F5), Action::Restart),
+        (KeyboardShortcut::new(none, Key::F5), Action::TogglePlay),
+        (KeyboardShortcut::new(ctrl, Key::P), Action::TogglePlay),
+        (KeyboardShortcut::new(none, Key::F6), Action::TogglePause),
+        (KeyboardShortcut::new(ctrl_shift, Key::P), Action::TogglePause),
+        (KeyboardShortcut::new(none, Key::F7), Action::Step),
+        (KeyboardShortcut::new(ctrl, Key::R), Action::Reload),
+        (KeyboardShortcut::new(none, Key::F8), Action::Check),
+        (KeyboardShortcut::new(ctrl, Key::Comma), Action::Settings),
+        (KeyboardShortcut::new(ctrl, Key::K), Action::OpenPalette(palette::Mode::Commands)),
+        (KeyboardShortcut::new(ctrl, Key::L), Action::ShowTab(Tab::Assistant)),
+        (KeyboardShortcut::new(ctrl_shift, Key::A), Action::OpenPalette(palette::Mode::Insert)),
+    ]
+}
+
+/// Something the "Insert" ribbon and picker can add to the scene.
+pub(crate) struct InsertPreset {
+    pub icon: &'static str,
+    pub color: egui::Color32,
+    /// Locale keys of the name and of the one-line description.
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub group: Group,
+    pub node: NewNode,
+    /// Shown as a button on the ribbon (the rest are one Ctrl+Shift+A away).
+    pub ribbon: bool,
+}
+
+/// Every object the editor can create, in menu order.
+pub(crate) fn insert_presets() -> Vec<InsertPreset> {
+    let shape = egui::Color32::from_rgb(0xd8, 0x7a, 0xd0);
+    let preset = |icon, color, label, hint, group, node, ribbon| InsertPreset { icon, color, label, hint, group, node, ribbon };
+    vec![
+        preset(icon::CUBE, shape, "hierarchy.cube", "insert.cube_hint", Group::Shape, NewNode::cube(), true),
+        preset(icon::SPHERE, shape, "hierarchy.sphere", "insert.sphere_hint", Group::Shape, NewNode::sphere(), true),
+        preset(icon::CYLINDER, shape, "hierarchy.cylinder", "insert.cylinder_hint", Group::Shape, NewNode::cylinder(), true),
+        preset(icon::PLANE, shape, "hierarchy.plane", "insert.plane_hint", Group::Shape, NewNode::plane(), true),
+        preset(icon::QUAD, shape, "hierarchy.quad", "insert.quad_hint", Group::Shape, NewNode::quad(), false),
+        preset(icon::POINT_LIGHT, theme::WARN, "hierarchy.point_light", "insert.point_light_hint", Group::Light, NewNode::PointLight, true),
+        preset(icon::SPOT_LIGHT, theme::WARN, "hierarchy.spot_light", "insert.spot_light_hint", Group::Light, NewNode::SpotLight, false),
+        preset(icon::CAMERA, theme::INFO, "hierarchy.camera", "insert.camera_hint", Group::Other, NewNode::Camera, true),
+        preset(icon::EMPTY, theme::TEXT_DIM, "hierarchy.empty", "insert.empty_hint", Group::Other, NewNode::Empty, true),
     ]
 }
 
 /// What the scene panels show when no scene is open.
 fn no_scene(ui: &mut egui::Ui, root: &Path, actions: &mut Vec<Action>) {
-    ui.add_space(16.0);
+    theme::empty_state(ui, icon::SCENE, t("scene.none_open"), "");
+    ui.add_space(10.0);
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new(t("scene.none_open")).color(theme::TEXT_DIM));
-        ui.add_space(8.0);
-        if ui.button(t("scene.new")).clicked() {
+        if ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("scene.new")))).clicked() {
             actions.push(Action::NewScene(root.join("scenes")));
         }
     });
@@ -1740,45 +2097,54 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
+        let plain = |glyph: &str, label: &str| -> egui::WidgetText { format!("{glyph}  {label}").into() };
         match tab {
-            Tab::Start => format!("{} {}", icon::INFO, t("tab.start")).into(),
-            Tab::Explorer => format!("{} {}", icon::FOLDER, t("tab.explorer")).into(),
+            Tab::Start => plain(icon::HOME, t("tab.start")),
+            Tab::Explorer => plain(icon::FOLDER, t("tab.explorer")),
             Tab::Doc(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let (glyph, _) = explorer::path_icon(path);
                 match self.docs.get(path) {
-                    Some(d) if d.is_dirty() => RichText::new(format!("{name} {}", icon::DOT)).into(),
-                    _ => name.into(),
+                    Some(d) if d.is_dirty() => RichText::new(format!("{glyph}  {name} {}", icon::DOT)).color(theme::WARN).into(),
+                    _ => plain(glyph, &name),
                 }
             }
             Tab::Asset(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                format!("{} {name}", assets::icon_for(path)).into()
+                plain(assets::icon_for(path), &name)
             }
             Tab::Console => {
                 let (_, errors) = self.console.counts();
                 if errors > 0 {
-                    RichText::new(format!("{} {} ({errors})", icon::CONSOLE, t("tab.console"))).color(theme::ERROR).into()
+                    RichText::new(format!("{}  {} ({errors})", icon::CONSOLE, t("tab.console"))).color(theme::ERROR).into()
                 } else {
-                    format!("{} {}", icon::CONSOLE, t("tab.console")).into()
+                    plain(icon::CONSOLE, t("tab.console"))
                 }
             }
             Tab::Problems => {
                 let n = self.problems.count();
                 if n > 0 {
-                    RichText::new(format!("{} {} ({n})", icon::WARN, t("tab.problems"))).color(theme::ERROR).into()
+                    RichText::new(format!("{}  {} ({n})", icon::WARN, t("tab.problems"))).color(theme::ERROR).into()
                 } else {
-                    format!("{} {}", icon::WARN, t("tab.problems")).into()
+                    plain(icon::WARN, t("tab.problems"))
                 }
             }
-            Tab::Debug => format!("{} {}", icon::BUG, t("tab.debug")).into(),
-            Tab::Scene => format!("{} {}", icon::SCENE, t("tab.scene")).into(),
-            Tab::Viewport => format!("{} {}", icon::VIEWPORT, t("tab.viewport")).into(),
-            Tab::Hierarchy => format!("{} {}", icon::SCENE, t("tab.hierarchy")).into(),
-            Tab::Inspector => format!("{} {}", icon::INFO, t("tab.inspector")).into(),
+            Tab::Debug => plain(icon::BUG, t("tab.debug")),
+            Tab::Profiler => plain(icon::PROFILER, t("tab.profiler")),
+            Tab::Scene => plain(icon::LIVE, t("tab.scene")),
+            Tab::Viewport => plain(icon::VIEWPORT, t("tab.viewport")),
+            Tab::Hierarchy => plain(icon::SCENE, t("tab.hierarchy")),
+            Tab::Inspector => plain(icon::INSPECTOR, t("tab.inspector")),
+            Tab::MaterialPreview => plain(icon::MATERIAL, t("tab.material_preview")),
+            Tab::AnimationPreview => plain(icon::ANIMATOR, t("tab.animation_preview")),
+            Tab::ParticlePreview => plain(icon::PARTICLES, t("tab.particle_preview")),
+            Tab::Assistant => plain(icon::ASSISTANT, t("tab.assistant")),
             Tab::SceneView => match self.scene.as_ref() {
-                Some(d) if d.is_dirty() => format!("{} {} {}", icon::SCENE, d.file_name(), icon::DOT).into(),
-                Some(d) => format!("{} {}", icon::SCENE, d.file_name()).into(),
-                None => format!("{} {}", icon::SCENE, t("tab.scene_view")).into(),
+                Some(d) if d.is_dirty() => {
+                    RichText::new(format!("{}  {} {}", icon::CUBE, d.file_name(), icon::DOT)).color(theme::WARN).into()
+                }
+                Some(d) => plain(icon::CUBE, &d.file_name()),
+                None => plain(icon::CUBE, t("tab.scene_view")),
             },
         }
     }
@@ -1792,7 +2158,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Explorer => self.explorer.ui(ui, self.settings.show_hidden_files, self.actions),
             Tab::Doc(path) => match self.docs.get_mut(path) {
                 Some(doc) => {
-                    if let EditorEvent::Save = documents::editor_ui(ui, doc, self.settings.editor_font_size) {
+                    if let EditorEvent::Save = documents::editor_ui(ui, doc, self.drafts, self.settings.editor_font_size) {
                         self.actions.push(Action::Save(path.clone()));
                     }
                 }
@@ -1800,14 +2166,24 @@ impl TabViewer for Viewer<'_> {
                     ui.label(RichText::new(t("editor.closed")).color(theme::TEXT_DIM));
                 }
             },
-            Tab::Asset(path) => self.assets.ui(ui, path, self.actions),
+            Tab::Asset(path) => self.assets.ui(ui, self.root, path, self.actions),
             Tab::Console => self.console.ui(ui, self.actions),
             Tab::Problems => self.problems.ui(ui, self.actions),
             Tab::Debug => {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.game.debug_ui(ui, self.actions));
             }
+            Tab::Profiler => {
+                let run = if self.viewport.is_edit() {
+                    GameRun::Stopped
+                } else if self.viewport.is_paused() {
+                    GameRun::Paused
+                } else {
+                    GameRun::Playing
+                };
+                self.profiler.ui(ui, self.viewport.profile(), run, self.actions);
+            }
             Tab::Scene => self.game.scene_ui(ui),
-            Tab::Viewport => self.viewport.ui(ui),
+            Tab::Viewport => self.viewport.ui(ui, &mut *self.actions),
             Tab::Hierarchy => match self.scene.as_mut() {
                 Some(doc) => self.hierarchy.ui(ui, doc, self.failed_nodes, &mut self.scene_events),
                 None => no_scene(ui, self.root, self.actions),
@@ -1824,6 +2200,13 @@ impl TabViewer for Viewer<'_> {
                 Some(doc) => self.scene_view.ui(ui, doc, &mut self.scene_events),
                 None => no_scene(ui, self.root, self.actions),
             },
+            Tab::MaterialPreview => self.material_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::AnimationPreview => self.animation_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::ParticlePreview => self.particle_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::Assistant => {
+                let ready = self.ai_ready.as_ref().map(|_| ()).map_err(String::as_str);
+                self.assistant_action = self.assistant.ui(ui, ready);
+            }
         }
     }
 
@@ -1875,32 +2258,48 @@ impl TabViewer for Viewer<'_> {
 
 /// The code area when no file is open: what to do next.
 fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-    ui.add_space(ui.available_height() * 0.18);
+    ui.add_space(ui.available_height() * 0.14);
     ui.vertical_centered(|ui| {
+        crate::brand::mark(ui, 42.0, theme::ACCENT);
+        ui.add_space(8.0);
         ui.label(RichText::new(t("start.title")).size(22.0).color(egui::Color32::WHITE));
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.label(RichText::new(t("start.body")).color(theme::TEXT_DIM));
         ui.add_space(16.0);
-        if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run")))).clicked() {
-            actions.push(Action::Run);
-        }
-        ui.add_space(20.0);
-        egui::Grid::new("start-shortcuts").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-            for (keys, what) in [
-                ("F5", t("game.run")),
-                ("Shift+F5", t("game.stop")),
-                ("F6", t("game.pause")),
-                ("F7", t("game.step")),
-                ("F8", t("game.check")),
-                ("Ctrl+R", t("game.reload")),
-                ("Ctrl+S", t("menu.save")),
-                ("Ctrl+W", t("menu.close_tab")),
-            ] {
-                ui.label(RichText::new(keys).monospace().color(theme::ACCENT));
-                ui.label(RichText::new(what).color(theme::TEXT_DIM));
-                ui.end_row();
+        ui.horizontal(|ui| {
+            let width = 360.0_f32.min(ui.available_width());
+            ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
+            if ui.add(theme::primary_button(format!("{}  {}", icon::RUN, t("game.run")))).clicked() {
+                actions.push(Action::TogglePlay);
+            }
+            if ui.button(format!("{}  {}", icon::COMMAND, t("palette.title"))).clicked() {
+                actions.push(Action::OpenPalette(palette::Mode::Commands));
             }
         });
+        ui.add_space(22.0);
+        egui::Frame::new()
+            .fill(theme::PANEL)
+            .stroke(egui::Stroke::new(1.0, theme::BORDER))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                egui::Grid::new("start-shortcuts").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                    for (keys, what) in [
+                        ("Ctrl+K", t("palette.title")),
+                        ("Ctrl+Shift+A", t("insert.title")),
+                        ("F5", t("game.run")),
+                        ("Shift+F5", t("game.stop")),
+                        ("F6", t("game.pause")),
+                        ("F8", t("game.check")),
+                        ("Ctrl+S", t("menu.save")),
+                        ("Ctrl+W", t("menu.close_tab")),
+                    ] {
+                        theme::key_chip(ui, keys);
+                        ui.label(RichText::new(what).color(theme::TEXT_DIM));
+                        ui.end_row();
+                    }
+                });
+            });
     });
 }
 
@@ -1918,7 +2317,39 @@ fn valid_file_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
+        // Windows may strip trailing dots and spaces, turning `level.scene.` into `level.scene`.
+        && !(cfg!(windows) && name.ends_with(['.', ' ']))
+        && !engine::file_tx::is_guard_name(name)
         && !name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
+}
+
+/// A typed prefab path -> the game path written into the scene. Only a relative `.prefab` path inside the project is
+/// accepted; the file must not exist yet.
+fn prefab_game_path(root: &Path, typed: &str) -> Result<String, String> {
+    let path = typed.trim().replace('\\', "/");
+    let mut parts = path.split('/');
+    let file = parts.next_back().unwrap_or_default();
+    let ok_folder = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && !engine::file_tx::is_guard_name(part)
+            && !part.chars().any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
+    };
+    if !path.ends_with(".prefab")
+        || file == ".prefab"
+        || file.ends_with(['.', ' '])
+        || !file.chars().all(|c| !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control())
+    {
+        return Err(t("dialog.prefab_name").into());
+    }
+    if !parts.all(ok_folder) || engine::file_tx::is_guard_name(file) {
+        return Err(t("dialog.bad_name").into());
+    }
+    if root.join(&path).exists() {
+        return Err(tf("dialog.exists", &[("name", &path)]));
+    }
+    Ok(path)
 }
 
 fn create_entry(target: &Path, name: &str, file: bool) -> Result<(), String> {
@@ -1932,9 +2363,35 @@ fn create_entry(target: &Path, name: &str, file: bool) -> Result<(), String> {
         if let Some(dir) = target.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        std::fs::write(target, "").map_err(|e| e.to_string())
+        if is_scene_file(target) {
+            engine::file_tx::save(target, None, b"").map(|_| ()).map_err(|e| e.to_string())
+        } else {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(target).map(|_| ()).map_err(|e| e.to_string())
+        }
     } else {
         std::fs::create_dir_all(target).map_err(|e| e.to_string())
+    }
+}
+
+/// A plain file can be renamed into a scene. Recheck the destination under the same lock as scene saves.
+fn rename_plain(from: &Path, target: &Path) -> Result<(), String> {
+    let dir = target.parent().ok_or("rename target has no parent")?;
+    let _guard = engine::file_tx::DirectoryGuard::acquire(dir).map_err(|e| e.to_string())?;
+    if name_taken(from, target) {
+        return Err(format!("'{}' already exists or is inaccessible", target.display()));
+    }
+    std::fs::rename(from, target).map_err(|error| error.to_string())
+}
+
+/// Whether renaming `from` to `target` would replace another entry. A case-only rename may name the same entry twice.
+fn name_taken(from: &Path, target: &Path) -> bool {
+    match std::fs::symlink_metadata(target) {
+        Ok(meta) if !meta.is_symlink() => match (std::fs::canonicalize(from), std::fs::canonicalize(target)) {
+            (Ok(a), Ok(b)) => a != b,
+            _ => true,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        _ => true, // includes dangling links and destinations we cannot inspect
     }
 }
 
@@ -1952,11 +2409,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_rename_that_only_changes_case_is_allowed() {
+        let dir = std::env::temp_dir().join(format!("spark-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("player.luau"), "").unwrap();
+        std::fs::write(dir.join("enemy.luau"), "").unwrap();
+        assert!(name_taken(&dir.join("player.luau"), &dir.join("enemy.luau")));
+        assert!(!name_taken(&dir.join("player.luau"), &dir.join("boss.luau")));
+        // On a case-insensitive file system it is the same file; elsewhere it does not exist.
+        assert!(!name_taken(&dir.join("player.luau"), &dir.join("Player.luau")));
+        rename_plain(&dir.join("player.luau"), &dir.join("Player.luau")).unwrap();
+        let target = dir.join("level.scene");
+        assert!(!name_taken(&dir.join("Player.luau"), &target));
+        engine::file_tx::save(&target, None, b"scene made while the rename dialog was open").unwrap();
+        assert!(rename_plain(&dir.join("Player.luau"), &target).is_err());
+        assert_eq!(std::fs::read(target).unwrap(), b"scene made while the rename dialog was open");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn file_names() {
         assert!(valid_file_name("player.luau"));
         assert!(!valid_file_name("a/b"));
         assert!(!valid_file_name(".."));
         assert!(!valid_file_name(""));
+        assert!(!valid_file_name(".SPARK-WRITE.GUARD"));
+        #[cfg(windows)]
+        assert!(!valid_file_name("level.scene.") && !valid_file_name("level.prefab "));
     }
 
     #[test]
@@ -1971,9 +2451,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("spark-editor-ws-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("scenes")).unwrap();
-        std::fs::write(root.join("game.toml"), "title = \"T\"\nspark = \"0.1\"\n").unwrap();
+        std::fs::write(root.join("game.toml"), "title = \"T\"\nspark = \"1.0\"\n").unwrap();
         std::fs::write(root.join("main.luau"), "-- one\n").unwrap();
-        std::fs::write(root.join("scenes/main.scene"), "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a1\"\nname = \"A\"\n").unwrap();
+        std::fs::write(root.join("scenes/main.scene"), "[scene]\nformat_version = 2\n\n[[node]]\nid = \"a1\"\nname = \"A\"\n").unwrap();
         let project = spark_project::detect(&root).unwrap();
         let root = project.root.clone();
         let (mut settings, mut toasts) = (Settings::default(), Toasts::default());
@@ -2058,7 +2538,7 @@ mod tests {
         edit_both(&mut ws, &root);
         let path = root.join("scenes/main.scene");
         let second = root.join("scenes/two.scene");
-        std::fs::write(&second, "[scene]\nformat_version = 1\n").unwrap();
+        std::fs::write(&second, "[scene]\nformat_version = 2\n").unwrap();
         block(&path);
         ws.handle(Action::SaveAndOpenScene(second.clone()), &mut settings, &mut toasts);
         let doc = ws.scene.as_ref().unwrap();
@@ -2081,14 +2561,112 @@ mod tests {
         again.open_file(&code, None, &mut toasts);
         again.open_scene(&scene, &mut toasts);
         assert_eq!(on_disk(&root), before);
-        assert_eq!(again.docs.get(&code).unwrap().draft.as_deref(), Some("-- two\n"));
-        let Some(Dialog::SceneDraft { text }) = &again.dialog else { panic!("the scene draft is offered") };
-        let text = text.clone();
-        again.handle(Action::RestoreSceneDraft(text), &mut settings, &mut toasts);
+        again.docs.get_mut(&code).unwrap().restore_draft(&again.drafts);
+        assert_eq!(again.docs.get(&code).unwrap().text, "-- two\n");
+        let Some(Dialog::SceneDraft { draft }) = &again.dialog else { panic!("the scene draft is offered") };
+        assert!(!dismissable(again.dialog.as_ref().unwrap()), "the draft question cannot be closed without an answer");
+        assert!(dismissable(&Dialog::SceneConflict));
+        again.handle(Action::RestoreSceneDraft(draft.clone()), &mut settings, &mut toasts);
         assert!(again.scene.as_ref().unwrap().is_dirty() && again.scene.as_ref().unwrap().node_count() == 2);
         again.handle(Action::SaveScene, &mut settings, &mut toasts);
         assert!(on_disk(&root).0.contains("Cube"));
-        assert!(drafts().read(&scene).is_none() && drafts().read(&code).is_some());
+        assert!(drafts().read_scene(&scene, SceneDraftKind::Visual, None).is_none() && drafts().read(&code).is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn thrown_away_scene_edits_leave_no_draft() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("discard");
+        ws.drafts = Drafts::at(Some(root.join("drafts-of-the-test")));
+        let scene = root.join("scenes/main.scene");
+        let second = root.join("scenes/two.scene");
+        std::fs::write(&second, "[scene]\nformat_version = 1\n").unwrap();
+        // "Discard" while switching scenes.
+        edit_both(&mut ws, &root);
+        ws.write_drafts();
+        assert!(ws.drafts.read_scene(&scene, SceneDraftKind::Visual, None).is_some());
+        ws.handle(Action::ForceOpenScene(second.clone()), &mut settings, &mut toasts);
+        assert!(ws.drafts.read_scene(&scene, SceneDraftKind::Visual, None).is_none(), "the discarded edits are not offered again");
+        // "Reload from disk" in a conflict.
+        ws.handle(Action::ForceOpenScene(scene.clone()), &mut settings, &mut toasts);
+        edit_both(&mut ws, &root);
+        ws.write_drafts();
+        assert!(ws.drafts.read_scene(&scene, SceneDraftKind::Visual, None).is_some());
+        ws.handle(Action::SceneReload, &mut settings, &mut toasts);
+        assert!(ws.drafts.read_scene(&scene, SceneDraftKind::Visual, None).is_none() && !ws.scene.as_ref().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_loads_keep_the_scene_history_and_draft_until_a_retry_succeeds() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("failed-load");
+        let scene = root.join("scenes/main.scene");
+        let other = root.join("scenes/broken.scene");
+        edit_both(&mut ws, &root);
+        ws.write_drafts();
+        let original = std::fs::read(&scene).unwrap();
+        let draft = ws.drafts.read_scene(&scene, SceneDraftKind::Visual, None).expect("unsaved edits have a draft");
+        let state = ws.scene.as_ref().unwrap().history().state_id();
+        std::fs::write(&other, "broken target").unwrap();
+        ws.handle(Action::ForceOpenScene(other), &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().path(), scene);
+        assert_eq!(ws.drafts.read_scene(&scene, SceneDraftKind::Visual, None).unwrap().text, draft.text);
+
+        std::fs::write(&scene, [0xff]).unwrap();
+        ws.handle(Action::SaveScene, &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::SceneConflict)));
+        ws.handle(Action::SceneReload, &mut settings, &mut toasts);
+        let doc = ws.scene.as_ref().unwrap();
+        assert_eq!(doc.history().state_id(), state);
+        assert!(doc.is_dirty() && doc.can_undo() && doc.conflict);
+        assert_eq!(ws.drafts.read_scene(&scene, SceneDraftKind::Visual, None).unwrap().text, draft.text);
+        assert_eq!(std::fs::read(&scene).unwrap(), [0xff]);
+
+        std::fs::write(&scene, original).unwrap();
+        ws.handle(Action::SceneReload, &mut settings, &mut toasts);
+        assert!(ws.drafts.read_scene(&scene, SceneDraftKind::Visual, None).is_none() && !ws.scene.as_ref().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_watcher_batch_with_a_prefab_and_texture_keeps_both_history_branches() {
+        let (root, mut ws, _, mut toasts) = workspace("prefab-and-texture");
+        let level = root.join("scenes/main.scene");
+        let prefab = root.join("p.prefab");
+        let texture = root.join("wood.png");
+        let p = "[prefab]\nformat_version = 2\n[[node]]\nid = 'root'\n[[node]]\nid = 'leaf'\nparent = 'root'\nname = 'Leaf'\n";
+        std::fs::write(&prefab, p).unwrap();
+        let image = engine::assets::ImageData::solid;
+        image(engine::Color::RED).save_png(&texture).unwrap();
+        std::fs::write(&level, "[scene]\nformat_version = 2\n[[node]]\nid = 'p'\nprefab = 'p.prefab'\n[[node]]\nid = 'box'\n[node.mesh]\nprimitive = 'box'\n[node.material]\ntexture = 'wood.png'\n").unwrap();
+        ws.open_scene(&level, &mut toasts);
+        let doc = ws.scene.as_mut().unwrap();
+        let p_id = engine::NodeId::new("p").unwrap();
+        let box_id = engine::NodeId::new("box").unwrap();
+        let leaf = doc.children(&p_id)[0].clone();
+        let old = doc.object(&leaf).unwrap();
+        let untouched = doc.object(&box_id).unwrap();
+        let tex = doc.world.scene[untouched].material.texture.unwrap();
+        doc.rename(&box_id, "Saved box").unwrap();
+        doc.save().unwrap();
+        doc.rename(&leaf, "From redo").unwrap();
+        doc.undo().unwrap();
+        assert!(!doc.is_dirty());
+        let blue = image(engine::Color::BLUE);
+        blue.save_png(&texture).unwrap();
+        std::fs::write(&prefab, p.replace("Leaf", "New prefab leaf")).unwrap();
+        ws.scene_files_changed(&[level, prefab, texture].into(), &mut toasts);
+
+        let doc = ws.scene.as_mut().unwrap();
+        assert!(doc.can_undo() && doc.can_redo() && !doc.is_dirty());
+        assert_eq!(doc.name(&leaf), "New prefab leaf");
+        assert!(!doc.world.scene.contains(old));
+        assert_eq!(doc.object(&box_id), Some(untouched));
+        assert_eq!(doc.world.assets.texture(tex), Some(&blue));
+        doc.redo().unwrap();
+        assert_eq!(doc.name(&leaf), "From redo");
+        doc.undo().unwrap();
+        assert_eq!(doc.name(&leaf), "New prefab leaf");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2096,21 +2674,177 @@ mod tests {
     fn outside_edits_of_the_scene_are_followed_or_asked_about() {
         let (root, mut ws, mut settings, mut toasts) = workspace("outside");
         let path = root.join("scenes/main.scene");
-        let outside = "[scene]\nformat_version = 1\n\n[[node]]\nid = \"b1\"\nname = \"Outside\"\n";
+        let outside = "[scene]\nformat_version = 2\n\n[[node]]\nid = \"b1\"\nname = \"Outside\"\n";
         // Clean: follows the disk.
         std::fs::write(&path, outside).unwrap();
         ws.scene_files_changed(&[path.clone()].into(), &mut toasts);
         assert_eq!(ws.scene.as_ref().unwrap().node_count(), 1);
         assert!(ws.scene.as_ref().unwrap().object(&engine::NodeId::new("b1").unwrap()).is_some());
-        // Dirty: neither side is lost, even without a watcher event.
+        // Two Spark writers start from the same bytes. No watcher event is needed to protect the winner.
         edit_both(&mut ws, &root);
-        std::fs::write(&path, outside.replace("Outside", "Agent")).unwrap();
+        let id = engine::NodeId::new("b1").unwrap();
+        let mut other_writer = SceneDocument::open(&root, &path).unwrap();
+        assert_eq!(ws.scene.as_ref().unwrap().disk_revision(), other_writer.disk_revision());
+        other_writer.rename(&id, "Agent").unwrap();
+        other_writer.save().unwrap();
+        let winning = std::fs::read(&path).unwrap();
+        assert_eq!(winning, outside.replace("Outside", "Agent").as_bytes());
         ws.handle(Action::SaveScene, &mut settings, &mut toasts);
-        assert!(on_disk(&root).0.contains("Agent") && ws.scene.as_ref().unwrap().is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), winning);
+        let doc = ws.scene.as_mut().unwrap();
+        assert!(doc.is_dirty() && doc.can_undo());
+        let pending = doc.file_text().unwrap().0;
+        let draft = ws
+            .drafts
+            .read_scene(&path, SceneDraftKind::Visual, doc.disk_revision())
+            .expect("the losing edit has a draft without waiting for autosave");
+        assert_eq!(draft.text, pending);
         assert!(matches!(ws.dialog, Some(Dialog::SceneConflict)));
-        ws.handle(Action::SceneKeepMine, &mut settings, &mut toasts);
+        ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
+        ws.handle(Action::SceneRedo, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_mut().unwrap().file_text().unwrap().0, pending);
+
+        // Another successful writer cannot clear the losing editor's draft. A restart recovers it with its old base.
+        let mut reopened = Workspace::open(spark_project::detect(&root).unwrap(), &settings, &mut toasts);
+        reopened.drafts = Drafts::at(Some(root.join("drafts-of-the-test")));
+        reopened.handle(Action::SaveScene, &mut settings, &mut toasts);
+        assert_eq!(SceneDocument::open(&root, &path).unwrap().name(&id), "Agent");
+        reopened.open_scene(&path, &mut toasts);
+        let Some(Dialog::SceneDraft { draft }) = &reopened.dialog else { panic!("the losing draft is offered after reopening") };
+        reopened.handle(Action::RestoreSceneDraft(draft.clone()), &mut settings, &mut toasts);
+        reopened.handle(Action::SaveScene, &mut settings, &mut toasts);
+        assert_eq!(std::fs::read(&path).unwrap(), winning);
+        assert!(matches!(reopened.dialog, Some(Dialog::SceneConflict)));
+        reopened.handle(Action::SceneKeepMine, &mut settings, &mut toasts);
+        reopened.handle(Action::SaveScene, &mut settings, &mut toasts);
+        assert_eq!(std::fs::read(&path).unwrap(), pending.as_bytes());
+        assert!(!reopened.scene.as_ref().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_rejected_text_scene_save_recovers_without_replacing_the_winner() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("text-conflict");
+        let path = root.join("scenes/main.scene");
+        let original = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, original.replace('\n', "\r\n")).unwrap();
+        ws.handle(Action::OpenText(path.clone()), &mut settings, &mut toasts);
+        let edited = original.replace("\"A\"", "\"Text edit\"");
+        ws.docs.get_mut(&path).unwrap().text = edited.clone();
+
+        let mut win = SceneDocument::open(&root, &path).unwrap();
+        win.rename(&engine::NodeId::new("a1").unwrap(), "Winner").unwrap();
+        win.save().unwrap();
+        let winning = std::fs::read(&path).unwrap();
+        assert!(!ws.save_all(&mut toasts));
+        assert!(ws.docs.get(&path).unwrap().conflict);
+        assert_eq!(std::fs::read(&path).unwrap(), winning);
+        drop(ws);
+
+        let mut again = Workspace::open(spark_project::detect(&root).unwrap(), &settings, &mut toasts);
+        again.drafts = Drafts::at(Some(root.join("drafts-of-the-test")));
+        again.handle(Action::OpenText(path.clone()), &mut settings, &mut toasts);
+        let doc = again.docs.get_mut(&path).unwrap();
+        doc.restore_draft(&again.drafts);
+        assert_eq!(doc.text, edited);
+        assert!(doc.is_dirty() && doc.conflict);
+        assert!(!again.save(&path, &settings, &mut toasts));
+        assert_eq!(std::fs::read(&path).unwrap(), winning);
+        again.docs.get_mut(&path).unwrap().keep_mine().unwrap();
+        assert!(again.save(&path, &settings, &mut toasts));
+        assert_eq!(std::fs::read(&path).unwrap(), edited.replace('\n', "\r\n").as_bytes());
+        assert!(again.drafts.read_scene(&path, SceneDraftKind::Text, None).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn file_commands_open_save_close_and_ask_before_losing_edits() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("file-family");
+        let code = root.join("main.luau");
+        ws.handle(Action::OpenFile(code.clone()), &mut settings, &mut toasts);
+        assert_eq!(ws.active_doc.as_deref(), Some(code.as_path()));
+
+        ws.docs.get_mut(&code).unwrap().text = "-- edited\n".into();
+        ws.handle(Action::Save(code.clone()), &mut settings, &mut toasts);
+        assert_eq!(std::fs::read_to_string(&code).unwrap(), "-- edited\n");
+        assert!(!ws.docs.get(&code).unwrap().is_dirty());
+
+        // A clean tab closes immediately; a dirty one asks, and "close without saving" leaves no draft.
+        ws.handle(Action::CloseActive, &mut settings, &mut toasts);
+        assert!(ws.docs.get(&code).is_none());
+        ws.handle(Action::OpenFile(code.clone()), &mut settings, &mut toasts);
+        ws.docs.get_mut(&code).unwrap().text = "-- unsaved\n".into();
+        ws.handle(Action::CloseActive, &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::CloseUnsaved { .. })), "a dirty tab asks first");
+        ws.handle(Action::ForceClose(code.clone()), &mut settings, &mut toasts);
+        assert!(ws.docs.get(&code).is_none());
+        assert!(ws.drafts.read(&code).is_none());
+
+        // The dialogs behind the menu entries; the workspace owns the work, not the widgets.
+        ws.handle(Action::NewFile(root.clone()), &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::NewFile { .. })));
+        ws.dialog = None;
+        ws.handle(Action::NewFolder(root.clone()), &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::NewFolder { .. })));
+        ws.dialog = None;
+        ws.handle(Action::Rename(code.clone()), &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::Rename { .. })));
+        ws.dialog = None;
+        let other = root.join("other.luau");
+        std::fs::write(&other, "-- x\n").unwrap();
+        ws.handle(Action::Delete(other), &mut settings, &mut toasts);
+        assert!(matches!(ws.dialog, Some(Dialog::Delete { .. })));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scene_commands_create_duplicate_delete_and_undo_through_actions() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("scene-family");
+        assert!(ws.scene.is_some(), "the default scene is open");
+        ws.handle(Action::SceneCreate(NewNode::cube()), &mut settings, &mut toasts);
+        let cube = ws.scene.as_ref().unwrap().selection()[0].clone();
+        assert_eq!(ws.scene.as_ref().unwrap().name(&cube), "Cube");
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 2);
+        assert!(ws.scene.as_ref().unwrap().is_dirty());
+
+        // Undo and redo go through the same command path the menu uses.
+        ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 1);
+        ws.handle(Action::SceneRedo, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 2);
+        ws.scene.as_mut().unwrap().select(cube.clone());
+
+        ws.handle(Action::SceneDuplicate, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 3);
+        ws.handle(Action::SceneDelete, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), 2);
+
         ws.handle(Action::SaveScene, &mut settings, &mut toasts);
-        assert!(on_disk(&root).0.contains("Cube") && !ws.scene.as_ref().unwrap().is_dirty());
+        assert!(!ws.scene.as_ref().unwrap().is_dirty());
+        assert!(std::fs::read_to_string(root.join("scenes/main.scene")).unwrap().contains("Cube"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn view_and_project_commands_show_tabs_reset_layout_and_leave() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("view-family");
+        let code = root.join("main.luau");
+        ws.handle(Action::OpenFile(code.clone()), &mut settings, &mut toasts);
+        for tab in [Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene, Tab::Hierarchy, Tab::Inspector] {
+            ws.handle(Action::ShowTab(tab.clone()), &mut settings, &mut toasts);
+            assert!(ws.dock.find_tab(&tab).is_some(), "{tab:?}");
+        }
+
+        // A reset keeps the documents that are open.
+        ws.handle(Action::ResetLayout, &mut settings, &mut toasts);
+        assert!(ws.dock.iter_all_tabs().any(|(_, t)| matches!(t, Tab::Doc(p) if p == &code)));
+
+        // Leaving with unsaved work asks first; discarding is an explicit answer.
+        edit_both(&mut ws, &root);
+        assert!(ws.handle(Action::CloseProject, &mut settings, &mut toasts).is_none());
+        assert!(matches!(ws.dialog, Some(Dialog::CloseProject)));
+        assert!(matches!(ws.handle(Action::DiscardAndCloseProject, &mut settings, &mut toasts), Some(AppAction::CloseProject)));
+        assert!(matches!(ws.handle(Action::Quit, &mut settings, &mut toasts), Some(AppAction::Quit)));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2123,13 +2857,257 @@ mod tests {
             Tab::Console,
             Tab::Problems,
             Tab::Debug,
+            Tab::Profiler,
             Tab::Scene,
             Tab::Viewport,
             Tab::Hierarchy,
             Tab::Inspector,
             Tab::SceneView,
+            Tab::MaterialPreview,
+            Tab::AnimationPreview,
+            Tab::ParticlePreview,
         ] {
             assert!(dock.find_tab(&tab).is_some(), "{tab:?}");
         }
+    }
+
+    /// The in-editor game pays for frame timing only while the Profiler tab is the one showing.
+    #[test]
+    fn the_profiler_times_the_game_only_while_its_tab_is_visible() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("profiler-tab");
+        assert!(!tab_visible(&ws.dock, &Tab::Profiler), "behind the other tabs by default");
+        ws.sync_profiler();
+        assert!(!ws.profiler.wants_profiling(), "a closed panel turns timing off");
+
+        ws.handle(Action::ShowTab(Tab::Profiler), &mut settings, &mut toasts);
+        ws.sync_profiler();
+        assert!(ws.profiler.wants_profiling(), "the open panel turns timing on");
+
+        ws.handle(Action::ShowTab(Tab::Debug), &mut settings, &mut toasts);
+        ws.sync_profiler();
+        assert!(!ws.profiler.wants_profiling(), "hidden again: no clock reads");
+
+        ws.handle(Action::ResetProfile, &mut settings, &mut toasts);
+        assert!(ws.profiler.report().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The material, animation and particle previews are docked next to the inspector and open on demand.
+    #[test]
+    fn the_preview_panels_are_in_the_layout() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("preview-tabs");
+        for tab in [Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview] {
+            assert!(ws.dock.find_tab(&tab).is_some(), "{tab:?} is docked");
+            assert!(!tab_visible(&ws.dock, &tab), "{tab:?} sits behind the inspector by default");
+        }
+
+        ws.handle(Action::ShowTab(Tab::AnimationPreview), &mut settings, &mut toasts);
+        assert!(tab_visible(&ws.dock, &Tab::AnimationPreview), "the panel opens where it is docked");
+        assert!(!tab_visible(&ws.dock, &Tab::MaterialPreview), "the inspector and the other previews stay behind");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_play_keys_are_editor_wide_and_scene_undo_yields_to_text() {
+        let keys = global_shortcuts();
+        let action_for = |modifiers, key| keys.iter().find(|(s, _)| s.modifiers == modifiers && s.logical_key == key).map(|(_, a)| a);
+        assert!(matches!(action_for(Modifiers::NONE, Key::F5), Some(a) if matches!(a, Action::TogglePlay)));
+        assert!(matches!(action_for(Modifiers::COMMAND, Key::P), Some(a) if matches!(a, Action::TogglePlay)));
+        assert!(matches!(action_for(Modifiers::COMMAND | Modifiers::SHIFT, Key::P), Some(a) if matches!(a, Action::TogglePause)));
+        assert!(matches!(action_for(Modifiers::NONE, Key::F7), Some(a) if matches!(a, Action::Step)));
+        // A text field keeps its own undo, but editor-wide keys still work.
+        assert!(!shortcut_fires(ShortcutScope::Scene, false, false, true));
+        assert!(shortcut_fires(ShortcutScope::Global, false, false, true));
+        assert!(!shortcut_fires(ShortcutScope::Global, true, false, false), "a dialog owns the keyboard");
+        assert!(!shortcut_fires(ShortcutScope::Global, false, true, false), "the running game owns the keyboard");
+    }
+
+    #[test]
+    fn viewport_play_saves_the_dirty_scene_before_building() {
+        let (root, mut ws, settings, mut toasts) = workspace("prepare-play");
+        ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
+        assert!(ws.scene.as_ref().unwrap().is_dirty());
+        assert!(ws.prepare_play(&settings, &mut toasts));
+        assert!(!ws.scene.as_ref().unwrap().is_dirty());
+        assert!(std::fs::read_to_string(root.join("scenes/main.scene")).unwrap().contains("Cube"));
+
+        // A scene that cannot be written stops the play instead of building the old file.
+        ws.scene.as_mut().unwrap().create(&NewNode::sphere(), None, engine::Vec3::ZERO).unwrap();
+        block(&root.join("scenes/main.scene"));
+        assert!(!ws.prepare_play(&settings, &mut toasts));
+        assert!(ws.scene.as_ref().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prefab_paths_must_stay_inside_the_project() {
+        let root = std::env::temp_dir().join(format!("spark-prefab-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(prefab_game_path(&root, "prefabs/door.prefab").unwrap(), "prefabs/door.prefab");
+        assert_eq!(prefab_game_path(&root, "prefabs\\door.prefab").unwrap(), "prefabs/door.prefab");
+        for bad in ["", "door.scene", "/door.prefab", "../door.prefab", "prefabs/../door.prefab", "prefabs/", ".prefab", "a//b.prefab"] {
+            assert!(prefab_game_path(&root, bad).is_err(), "{bad}");
+        }
+        let exists = root.join("prefabs/door.prefab");
+        std::fs::create_dir_all(exists.parent().unwrap()).unwrap();
+        std::fs::write(&exists, "").unwrap();
+        assert!(prefab_game_path(&root, "prefabs/door.prefab").is_err(), "an existing file is never replaced");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn make_prefab_asks_for_a_path_and_creates_an_undoable_file() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("make-prefab-flow");
+        let cube = ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
+        ws.handle(Action::MakePrefab(cube.clone()), &mut settings, &mut toasts);
+        let Some(Dialog::MakePrefab { node, path, .. }) = &ws.dialog else { panic!("the path is asked for") };
+        assert_eq!(node, &cube);
+        let path = path.clone();
+        assert!(path.ends_with(".prefab") && !root.join(&path).exists(), "{path}");
+        ws.handle(Action::CreatePrefab(cube.clone(), path.clone()), &mut settings, &mut toasts);
+        assert!(root.join(&path).is_file());
+        assert!(ws.scene.as_ref().unwrap().is_dirty());
+        // The step owns the file: undo deletes it, redo writes it back.
+        ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
+        assert!(!root.join(&path).exists());
+        ws.handle(Action::SceneRedo, &mut settings, &mut toasts);
+        assert!(root.join(&path).is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// "Like in the editor": Ctrl+K finds a node by name and jumps to it; Ctrl+Shift+A inserts a prefab of the project
+    /// where the camera looks; both are single undo steps of the same scene history.
+    #[test]
+    fn the_palette_finds_commands_files_and_nodes_and_inserts_objects() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("palette-flow");
+        let ctx = egui::Context::default();
+
+        ws.handle(Action::OpenPalette(palette::Mode::Commands), &mut settings, &mut toasts);
+        assert_eq!(ws.palette.mode(), Some(palette::Mode::Commands));
+        let entries = ws.palette_entries(&ctx);
+        let has = |group: Group, label: &str| entries.iter().any(|e| e.group == group && e.label == label);
+        assert!(has(Group::Command, t("game.run")), "the play command is listed while nothing runs");
+        assert!(has(Group::Node, "A"), "the nodes of the open scene are listed");
+        assert!(has(Group::File, "main.luau"), "the files of the project are listed");
+        let node = &entries[palette::rank(&entries, "A")[0]];
+        let Action::SceneSelect(id) = node.action.clone() else { panic!("{:?}", node.action) };
+        ws.palette.close();
+        ws.handle(Action::SceneSelect(id.clone()), &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().selection(), std::slice::from_ref(&id));
+        assert!(tab_visible(&ws.dock, &Tab::SceneView), "picking a node shows the scene");
+
+        // A prefab of the project shows up in the insert picker and lands in the scene as one undo step.
+        let crate_id = ws.scene.as_mut().unwrap().create(&NewNode::cube(), None, engine::Vec3::ZERO).unwrap();
+        ws.handle(Action::CreatePrefab(crate_id, "prefabs/crate.prefab".into()), &mut settings, &mut toasts);
+        assert!(root.join("prefabs/crate.prefab").is_file());
+        ws.handle(Action::OpenPalette(palette::Mode::Insert), &mut settings, &mut toasts);
+        let entries = ws.palette_entries(&ctx);
+        assert!(entries.iter().any(|e| e.group == Group::Shape), "the built-in shapes are offered");
+        let prefab = entries.iter().find(|e| e.group == Group::Prefab).expect("the project's prefab is offered");
+        assert!(matches!(&prefab.action, Action::ScenePrefab(p) if p == "prefabs/crate.prefab"), "{:?}", prefab.action);
+        let before = ws.scene.as_ref().unwrap().node_count();
+        ws.handle(prefab.action.clone(), &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), before + 1);
+        ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn every_insert_preset_creates_a_node_and_the_ribbon_has_the_common_ones() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("insert-presets");
+        let presets = insert_presets();
+        assert!(presets.iter().filter(|p| p.ribbon).count() >= 5, "the ribbon shows the common objects");
+        for p in presets {
+            let before = ws.scene.as_ref().unwrap().node_count();
+            ws.handle(Action::SceneCreate(p.node), &mut settings, &mut toasts);
+            assert_eq!(ws.scene.as_ref().unwrap().node_count(), before + 1, "{}", p.label);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_insert_picker_needs_an_open_scene_and_the_work_areas_switch_the_middle() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("work-areas");
+        ws.handle(Action::ShowTab(Tab::Viewport), &mut settings, &mut toasts);
+        assert_eq!(ws.work_area(), chrome::WorkArea::Game);
+        ws.handle(Action::ShowScript, &mut settings, &mut toasts);
+        assert_eq!(ws.work_area(), chrome::WorkArea::Script);
+        assert!(ws.active_doc.as_ref().is_none_or(|p| tab_visible(&ws.dock, &Tab::Doc(p.clone()))), "the code tab is in front");
+        ws.handle(Action::ShowTab(Tab::SceneView), &mut settings, &mut toasts);
+        assert_eq!(ws.work_area(), chrome::WorkArea::Scene);
+
+        ws.scene = None;
+        ws.handle(Action::OpenPalette(palette::Mode::Insert), &mut settings, &mut toasts);
+        assert_eq!(ws.palette.mode(), None, "nothing to insert into");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_palette_keys_are_editor_wide() {
+        let keys = global_shortcuts();
+        let action_for = |modifiers, key| keys.iter().find(|(s, _)| s.modifiers == modifiers && s.logical_key == key).map(|(_, a)| a);
+        assert!(matches!(action_for(Modifiers::COMMAND, Key::K), Some(Action::OpenPalette(palette::Mode::Commands))));
+        assert!(matches!(action_for(Modifiers::COMMAND | Modifiers::SHIFT, Key::A), Some(Action::OpenPalette(palette::Mode::Insert))));
+    }
+
+    /// Everything about the running game shares one bottom dock; the right side is the inspector and its previews.
+    #[test]
+    fn the_game_panels_share_the_bottom_dock() {
+        let dock = default_layout();
+        let leaf_of = |tab: &Tab| dock.find_tab(tab).map(|p| p.node_path());
+        for tab in [Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene] {
+            assert_eq!(leaf_of(&tab), leaf_of(&Tab::Console), "{tab:?}");
+        }
+        for tab in [Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview] {
+            assert_eq!(leaf_of(&tab), leaf_of(&Tab::Inspector), "{tab:?}");
+        }
+    }
+
+    /// "Like in the editor": the assistant reads the open scene, adds a light as one undo step, selects it, and a code
+    /// change is written only after the user approved it.
+    #[test]
+    fn the_assistant_edits_the_open_scene_with_undo_and_writes_files_only_when_approved() {
+        let (root, mut ws, mut settings, mut toasts) = workspace("assistant-tools");
+        let state: serde_json::Value = serde_json::from_str(&ws.editor_tool("editor_state", &serde_json::json!({})).text).unwrap();
+        assert_eq!(state["scene"]["path"], "scenes/main.scene");
+        assert!(ws.editor_tool("scene_read", &serde_json::json!({})).text.contains("a1"));
+
+        // Two edits of one answer: one undo step once the answer is over.
+        let before = ws.scene.as_ref().unwrap().node_count();
+        let spawn = serde_json::json!({ "commands": [
+            { "op": "spawn", "node": { "id": "lamp", "name": "Red cube", "components": { "transform": { "position": [0, 0.5, 0] }, "mesh": "cube", "material": { "color": [1, 0, 0, 1] } } } }
+        ]});
+        let out = ws.editor_tool("scene_apply", &spawn);
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), before + 1);
+        let as_text =
+            serde_json::json!({ "commands": "[{\"op\":\"set\",\"node\":\"lamp\",\"path\":\"transform.position\",\"value\":[0,1,0]}]" });
+        assert!(!ws.editor_tool("scene_apply", &as_text).is_error, "commands sent as a JSON string are accepted");
+        ws.scene.as_mut().unwrap().end_group();
+        ws.handle(Action::SceneUndo, &mut settings, &mut toasts);
+        assert_eq!(ws.scene.as_ref().unwrap().node_count(), before, "one Ctrl+Z takes back the spawn and the move together");
+        let bad = ws.editor_tool("scene_apply", &serde_json::json!({ "commands": [{ "op": "fly" }] }));
+        assert!(bad.is_error, "a bad command is reported to the model");
+        assert!(ws.editor_tool("select", &serde_json::json!({ "ids": ["lamp"] })).is_error, "the lamp is gone after the undo");
+
+        // Files: read freely, write only through an approved change, never outside the project.
+        assert_eq!(ws.editor_tool("read_file", &serde_json::json!({ "path": "main.luau" })).text, "-- one\n");
+        assert!(ws.editor_tool("read_file", &serde_json::json!({ "path": "../x" })).is_error);
+        assert!(ws.editor_tool("list_files", &serde_json::json!({})).text.contains("main.luau"));
+        assert!(
+            ws.editor_tool("write_file", &serde_json::json!({ "path": "a.luau", "content": "x" })).is_error,
+            "no write without approval"
+        );
+        assert!(
+            ws.prepare_write(&serde_json::json!({ "path": "scenes/main.scene", "content": "x" })).is_err(),
+            "the open scene is edited with commands"
+        );
+        let (path, content, old) = ws.prepare_write(&serde_json::json!({ "path": "src/door.luau", "content": "-- door\n" })).unwrap();
+        assert_eq!(old, None);
+        assert!(!ws.write_project_file(&path, &content).is_error);
+        assert_eq!(std::fs::read_to_string(root.join("src/door.luau")).unwrap(), "-- door\n");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

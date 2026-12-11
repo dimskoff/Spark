@@ -11,7 +11,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AcelateOrg/Spark/actions/workflows/ci.yml"><img src="https://github.com/AcelateOrg/Spark/actions/workflows/ci.yml/badge.svg" alt="Build"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-blue" alt="License: MPL-2.0"></a>
 </p>
 
@@ -20,7 +19,7 @@
 </p>
 
 ---
-> Внимание: SPARK находится в активной разработке. Он имеет множество багов которые могут сломать вашу игру. Мы предоставляем движок "как-есть"
+> Spark 1.0.0 — предварительная версия для десктопа: поддерживаемая платформа — Windows 10/11 x64, движок поставляется «как есть». Проверенной сборки для Linux и macOS пока нет — см. [Платформы](#платформы) и [Статус](#статус).
 
 ## Зачем
 
@@ -42,19 +41,19 @@ SPARK не пытается тягаться с Unity, Unreal Engine или Godo
 
 ## Сделан под ИИ-агентов
 
-- **Маленький прямолинейный API, один способ сделать вещь.** Весь Luau API — один файл:
-  [docs/SPARK_API.md](docs/SPARK_API.md). Отдай его модели.
+- **Маленький прямолинейный API, один способ сделать вещь.** [docs/AI_GUIDE.md](docs/AI_GUIDE.md) — короткое начало для модели
+  с рабочим циклом. [Руководство по API](docs/SPARK_API.md) описывает подсистемы, а [рецепты](docs/GAME_RECIPES.md) показывают готовые примеры.
 - **Документация живёт в каждом проекте.** `spark new` кладёт в папку игры `AGENTS.md` и справку по API именно
   этой версии движка — любой агент (Claude Code, Codex, Cursor, ...) сразу знает правила игры.
 - **Агент видит, что наделал.** Headless-запуск рендерит кадры в PNG и выгружает сцену текстом
   (`--headless --frames N --screenshot shot.png --dump-scene`) — без окна и без человека.
 - **Ошибки сразу говорят, как чинить.** Неизвестные ключи, опции и имена падают с `file:line`, списком допустимых
   значений и подсказкой. Headless-запуск с ошибкой завершается с кодом 1.
-- **Горячая перезагрузка.** Сохранил `.luau` или шейдер — игра тут же перезапускается.
+- **Горячая перезагрузка.** Сохранил модуль или шейдер — он подменяется в запущенной игре; сохранение `main.luau` перезапускает игру.
 - **Сценарные тесты.** `spark test` проигрывает игру headless со скриптовым вводом (`test.tap`, `test.wait`,
   `test.find`, снимки мира) — агент доказывает баг и его исправление, а не гадает.
-- **Code-first.** Никакого редактора сцен, файлов сцен и скрытого состояния: сцена, логика, UI и ассеты описываются кодом.
-  Необязательный [Spark Editor](#spark-editor) — менеджер проектов, редактор кода, запуск и живой отладчик; сценой он не владеет.
+- **Код или сцены.** Игра может быть целиком кодом или держать уровни в текстовых файлах (`.scene`, `.prefab`), которые одинаково читают
+  и пишут агент, git и [Spark Editor](#spark-editor).
 
 ## Возможности
 
@@ -68,65 +67,77 @@ SPARK не пытается тягаться с Unity, Unreal Engine или Godo
 | **Events** | события с приоритетами, одноразовые подписчики, события объектов, отложенные события, столкновения |
 | **Physics** | rapier3d: динамические / кинематические / статические тела, слои столкновений, соединения, контроллер персонажа, рейкасты, запросы перекрытия и протягивания формы, события столкновений, пикинг по отрисованным мешам, навигация (сетка проходимости, пути, агенты) |
 | **Ship** | `spark build` упаковывает игру в **один exe** (+ zip). Сохранения, полноэкранный режим, иконка окна, сплэш |
-| **Tools** | `spark check` (headless-отчёт об ошибках, `--json`), `spark test` (сценарные тесты со снимками), `spark new --template 3d\|2d\|empty`, `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
+| **Tools** | `spark check` (headless-отчёт об ошибках, `--json`), `spark test` (сценарные тесты со снимками), `spark new --template 3d\|2d\|empty\|scene\|platformer\|topdown\|puzzle\|fps\|multiplayer\|app`, `spark screenshot / inspect / diagnose / map / logs / profile / bench / golden / diff / state-diff / replay / assets / import / schema`, `spark mcp` (инструменты для ИИ-агентов), `spark docs`, [Spark Editor](#spark-editor), Discord Rich Presence |
 
 ## Установка
 
-**Windows** (PowerShell):
+Опубликованного архива для 1.0.0 пока нет: desktop-гейт собирает по одному архиву на платформу и кладёт его вместе с
+`.sha256` в `target/release-gate/` ([docs/dev/RELEASING.md](docs/dev/RELEASING.md)), а hosted CI заблокирован по оплате,
+поэтому release-workflow не запускается и ничего не выкладывает. В самом свежем релизе на GitHub лежит архив 0.1.0 для
+Windows без контрольной суммы. Остаётся собрать из исходников ([Сборка из исходников](#сборка-из-исходников)) или взять
+`spark-windows-x64.zip` из прогона desktop-гейта на своей машине и проверить его в PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.ps1 | iex
+Get-FileHash .\spark-windows-x64.zip -Algorithm SHA256
 ```
 
-Скрипт скачает последний релиз в `%LOCALAPPDATA%\Spark\bin` и добавит его в `PATH` (права администратора не нужны).
+Сравни результат с первым полем в `spark-windows-x64.zip.sha256`. Если контрольной суммы нет или она отличается,
+не устанавливай архив. Та же проверка на Linux — `sha256sum <архив>`, на macOS — `shasum -a 256 <архив>`.
+Проверенного архива для Linux и macOS пока нет; для них — сборка из исходников ([Платформы](#платформы)).
 
-**Linux / macOS** (терминал):
+Распакуй архив, например в `%LOCALAPPDATA%\Spark\bin` (на Windows) или `~/.local/bin`, если собрал его на Linux или
+macOS, и добавь папку
+в свой `PATH`. `spark` и `spark-editor` (на Windows оба с расширением `.exe`) должны лежать в ней вместе.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.sh | sh
-```
-
-Ставит в `~/.local/bin` (другая папка: `SPARK_BIN=/usr/local/bin`) и подскажет, если папки нет в `PATH`.
+В предварительной версии `spark update` отключён. Для обновления проверь и распакуй новый архив в отдельную
+папку, затем поменяй `PATH`. Так прежняя версия останется доступной. Контрольная сумма выявляет повреждение
+архива, но не подмену релиза. Бинарники не подписаны, поэтому система может предупредить о неизвестном издателе.
 
 Открой новый терминал:
 
 ```
 spark new mygame          # рабочая игра в рекомендуемой структуре (--template 3d|2d|empty)
 spark mygame              # запуск; правишь любой файл — игра перезагружается
-spark check mygame        # найти ошибки в скриптах без окна (CI / ИИ-агенты; --json)
+spark check mygame        # найти ошибки в скриптах без окна (скрипты / ИИ-агенты; --json)
 spark test mygame         # сценарные тесты tests/*.luau, headless
 spark build mygame        # dist/mygame(.exe) — один файл, всё внутри
-spark update              # потом: поставить свежую версию Spark
+spark editor              # открыть Spark Editor
 ```
 
-Релизные архивы и установочные скрипты кладут `spark` и `spark-editor` рядом; установщики проверяют SHA-256,
-опубликованный рядом с каждым архивом. `spark editor` запускает [Spark Editor](#spark-editor).
-
-Или скачай архив для своей системы со страницы [Releases](https://github.com/AcelateOrg/Spark/releases) и положи
-`spark` / `spark.exe` куда угодно. Бинарники пока не подписаны: Windows SmartScreen может написать «Неизвестный
-издатель»; на macOS скачанному браузером файлу нужен `xattr -d com.apple.quarantine spark` (установщику — нет).
+`spark --version` печатает точную версию движка (`spark 1.0.0` в этой предварительной версии).
+О работе в редакторе см. [Spark Editor](#spark-editor).
 
 ### Платформы
 
-| ОС | Готовый релиз | Графика | Примечания |
+| ОС | Статус | Графика | Примечания |
 |---|---|---|---|
-| Windows 10/11 x64 | `spark-windows-x64.zip` | DirectX 12 / Vulkan | сборки для игроков без окна консоли |
-| Linux x64 (X11 и Wayland) | `spark-linux-x64.tar.gz` | Vulkan (запасной OpenGL) | нужны ALSA и libudev (есть в десктопных дистрибутивах) |
-| macOS 11+ Apple Silicon | `spark-macos-arm64.tar.gz` | Metal | `spark build --app` дополнительно делает `.app` |
-| остальные (Linux arm64, Intel Mac, ...) | - | | сборка из исходников |
+| Windows 10/11 x64 | поддерживаемая цель для десктопа; для этого коммита в репозитории нет записанного прогона desktop-гейта (см. [Статус](#статус)) | DirectX 12 / Vulkan | сборки для игроков без окна консоли |
+| Linux x64 (X11 и Wayland) | не проверено, не поставляется | Vulkan (запасной OpenGL) | сборка из исходников; нужны ALSA и libudev (есть в десктопных дистрибутивах) |
+| macOS 11+ Apple Silicon | не проверено, не поставляется | Metal | сборка из исходников; `spark build --app` дополнительно делает `.app` |
+| остальные (Linux arm64, Intel Mac, ...) | не поставляется | | сборка из исходников |
 
 `spark build` собирает исполняемый файл для той ОС, на которой запущен: `Name.exe` + `Name.zip` на Windows, `Name`
 (с флагом исполнения) + `Name.tar.gz` на Linux, `Name` + `Name.zip` (и по желанию `Name.app`) на macOS. Чтобы выпустить
-игру на все три системы, запусти `spark build` на каждой (или в CI). CI собирает и тестирует каждый коммит на всех трёх.
+игру на все три системы, запусти `spark build` на каждой.
+
+Desktop-гейт собирает и проверяет по одному архиву на платформу ([tools/release-matrix.toml](tools/release-matrix.toml)),
+и запускается локально (`python tools/verify.py`); hosted CI у репозитория нет. Linux и macOS собираются с Windows
+кросс-компиляцией через `tools/check-crossplat.ps1` (Linux линкуется, macOS проходит `cargo check`), а docs/dev/WSL.md
+описывает прогон тестов под Linux. Автоматической гарантии для других платформ при пуше нет. Отчёт гейта лежит в
+`target/` и не входит в репозиторий, поэтому ни одна платформа не имеет записанного прохождения для этого коммита:
+Windows остаётся поддерживаемой целью, а Linux и macOS — «не проверенными», пока их гейт не пройдёт там.
+Открытый пункт по платформам — XPLAT-01 в [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); внешний блокер — в
+[docs/dev/ROADMAP.md](docs/dev/ROADMAP.md#external-blockers), а что именно доказал гейт — в
+[docs/dev/STATUS.md](docs/dev/STATUS.md).
 
 ### Сборка из исходников
 
 Для движка и команды `spark` нужен [Rust](https://rustup.rs) 1.89+ (для Spark Editor — 1.95+, см. ниже).
-На Linux ещё dev-пакеты для звука, геймпадов и клавиатуры:
+На Linux ещё dev-пакеты для звука, геймпадов и клавиатуры, плюс инструменты headless-проверки:
 
 ```sh
-sudo apt install libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config   # Debian / Ubuntu
-sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel             # Fedora
+sudo apt install libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev pkg-config mesa-vulkan-drivers xvfb xauth   # Debian / Ubuntu
+sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel mesa-vulkan-drivers xorg-x11-server-Xvfb   # Fedora
 ```
 
 ```
@@ -138,9 +149,12 @@ target/release/spark new mygame
 
 ## Spark Editor
 
-Необязательное десктопное приложение для работы над игрой (egui). Это **не** редактор сцен: игра остаётся обычным
-кодом, редактор лишь помогает с ней работать.
+Необязательное десктопное приложение для работы над игрой (egui).
 
+![Редактор сцен](docs/assets/scene-editor.png)
+
+- редактор сцен `.scene` / `.prefab`: иерархия, гизмо, инспектор, префабы с переопределениями, отмена, черновики после сбоя; правки
+  доходят до запущенной игры ([crates/spark-editor/README.md](crates/spark-editor/README.md))
 - менеджер проектов (недавние проекты, новая игра из шаблона, открыть папку), интерфейс на русском и английском
 - стыкуемые панели: проводник, редактор кода с подсветкой Luau, консоль, проблемы (`spark check`), отладчик,
   дерево сцены и вьюпорт, который рисует игру на GPU редактора (свободная камера, Play / Pause / Step / Stop)
@@ -174,48 +188,106 @@ function update(dt)
 end
 ```
 
-Примеры в репозитории:
+Примеры в репозитории (см. [examples/README.md](examples/README.md); агентам: `spark api search <слово>`, `spark mcp`, `spark doctor`):
 
 ```
-target/release/spark examples/demo        # 3D: физика, свои шейдеры, звук
+target/release/spark examples/showcase/playground        # 3D: физика, свои шейдеры
 cargo run -p hello                        # то же самое на чистом Rust
 ```
 
 ## Как работать с ИИ-агентом
 
 1. `spark new mygame` и открыть папку в своём агенте.
-2. Описать игру. Агент читает `AGENTS.md` и `docs/SPARK_API.md` (внутри папки игры; в этом репозитории тот же файл лежит как
-   [docs/SPARK_API.md](docs/SPARK_API.md)) и пишет код.
+2. Описать игру. Агент начинает с `AGENTS.md` и короткого руководства внутри папки игры, затем ищет нужный API.
+   См. [оглавление документации](docs/README.md). По MCP `spark mcp` отдаёт все инструменты, нужные для этого цикла:
+   [docs/MCP.md](docs/MCP.md) описывает каждый с аргументами и рабочим вызовом. Ошибки, которые стоят агенту больше
+   всего времени, и команда, которая каждую из них показывает, — в [docs/PITFALLS.md](docs/PITFALLS.md).
 3. Он сам проверяет себя: `spark check . --json` (ошибки как `file:line`), `spark test .` (сценарные тесты: сначала
    воспроизвести баг, потом чинить) и `spark . --headless --frames 120 --screenshot shot.png` — и смотрит на картинку.
    Редакторы с luau-lsp проверяют типы по `docs/spark.d.luau`.
-4. Ты играешь через `spark .` — каждое сохранение перезагружает игру.
+4. Ты играешь через `spark .` — сохранение перезагружает игру.
 5. `spark build .` — и у тебя один `.exe`, который можно скинуть друзьям или залить на itch.io.
 
 После обновления движка `spark docs mygame` обновит справку по API внутри игры.
 
 ## Командная строка
 
+`spark --help` печатает этот обзор со всеми флагами. Запуск, разработка, сборка:
+
 ```
-spark path/to/game [флаги]          запустить игру (папка с main.luau)
-spark editor [path/to/game]          открыть Spark Editor (отдельная программа, см. выше)
-spark new path/to/game [--template 3d|2d|empty]   новая игра: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
-spark docs path/to/game              обновить docs/ (справка по API, spark.d.luau) и AGENTS.md
-spark check path/to/game [--frames N] [--json] [--types]   проверка ошибок без окна и GPU; код выхода 1 при ошибках
-spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   сценарные тесты (tests/*.luau)
-spark build path/to/game [--out DIR] [--loose] [--no-zip] [--app]
-spark update [VERSION]               поставить последний (или указанный) релиз поверх этого spark.exe
+spark path/to/game [флаги]              запустить игру (папка с main.luau или файл .luau)
+spark editor [path/to/game]             открыть Spark Editor (игру или экран приветствия)
+spark new path/to/game                  новая игра в рекомендуемой структуре: main.luau, src/, assets/, game.toml, AGENTS.md, docs/
+      [--template 3d|2d|empty|scene|platformer|topdown|puzzle|fps|multiplayer|app]   шаблон (по умолчанию 3d)
+spark docs path/to/game                 записать справку по API + AGENTS.md (для ИИ-агентов) в игру
+spark serve path/to/game [--port N] [--public]   запустить игру выделенным сервером (без окна и GPU)
+spark build path/to/game [--out DIR] [--loose] [--no-zip] [--json]   один исполняемый файл, всё внутри (+ .zip / .tar.gz)
+      [--app] [--skip-check] [--allow-broken] [--check-frames N]     .app для macOS; упаковать без проверки; упаковать с ошибками; проверить N кадров
+spark build --web path/to/game [--out DIR] [--json]   экспериментальный экспорт под WebGPU: папка для раздачи по HTTP (нужен исходник движка)
+```
+
+Проверка и измерения:
+
+```
+spark check path/to/game [--frames N] [--seed N] [--json] [--replay FILE] [--types]   ошибки в скриптах без окна и GPU
+spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]   сценарные тесты (tests/*.luau), снимки в tests/snapshots/
+spark diagnose path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]   почему объект невидим, стоит или сломан (коды SPK-)
+spark profile path/to/game [--frames N] [--json]   время CPU по системам за headless-запуск (по умолчанию 60 кадров)
+spark bench path/to/game [--frames N] [--size WxH] [--json]   время кадра на многих кадрах, p50 / p95 / max
+spark golden path/to/game [--update] [--tolerance T] [--json]   сравнить рендер с tests/golden.png
+spark diff a.png b.png [--tolerance T] [--out diff.png] [--json]   сравнить две картинки
+```
+
+Посмотреть на запуск:
+
+```
+spark screenshot path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--out FILE] [--json] [--replay FILE]   отрендерить PNG без окна
+spark inspect path/to/game [--frames N] [--seed N] [--input FILE] [--size WxH] [--screenshot FILE] [--json] [--replay FILE]   выгрузить сцену после N кадров
+spark map path/to/game [--frames N] [--json]   сцена для агента: объекты по ролям, скрипты, префабы
+spark logs path/to/game [--tail N] [--json]   что записал последний запуск: error.log и другие *.log, от новых к старым
+spark state-diff a.json b.json [--json]   что изменилось между двумя отчётами "spark inspect --json" (код выхода 1, если отличаются)
+spark replay record path/to/game --out FILE [--frames N] [--seed N] [--size WxH] [--input FILE] [--screenshot FILE] [--fixed-dt S] [--json]
+spark replay verify FILE [--game DIR] [--json]   повторить запуск и сравнить хеши состояния и картинки (0 — воспроизведено, 1 — отличается, 2 — это не файл повтора)
+```
+
+Справка и поддержка файлов в актуальном состоянии:
+
+```
+spark api search <слова> | show <имя> | list [--json]   поиск по API Luau
+spark schema [--json]                   машиночитаемый контракт: компоненты (тип, единица, по умолчанию), события, глобальные функции
+spark doctor [path/to/game] [--json]    проверить машину (GPU, редактор, luau-lsp) и документацию игры
+spark migrate <путь>... [--check] [--json]   привести файлы .scene / .prefab (или папку с ними) к текущему формату
+spark world split <сцена> [--cell МЕТРЫ] [--out ПАПКА] [--json]   разбить сцену на cell_X_Z.scene + world.toml
+spark assets [path/to/game] [--update] [--check] [--json]   id ассетов, SHA-256, кто что использует, битые ссылки
+spark import [path/to/game] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]   офлайн-подготовка текстур и glTF
+```
+
+Пакеты, агенты, лицензии:
+
+```
+spark add <имя> --path DIR | --git URL   добавить пакет (общий код Luau) в packages/; require("@pkg/<имя>")
+spark remove <имя>                        удалить пакет
+spark install [--locked | --recover]      разложить пакеты из game.toml или восстановить, не обновляя источник
+spark packages [--json]                   список пакетов и совпадают ли они со spark.lock
+spark mcp                                 сервер Model Context Protocol (stdio) для ИИ-агентов
+spark licenses                            уведомления о сторонних лицензиях
+spark update [version]                    самообновление отключено в предварительной версии; ставь релиз вручную
 spark --version
 ```
 
-`spark = "0.1"` в `game.toml` игры — версия движка, под которую она сделана; при другой минорной версии
-(до 1.0) движок предупредит и подскажет, что делать.
+`spark <команда> --help` печатает использование одной команды (`new`, `docs`, `api`, `migrate`, `update`).
+
+`spark = "1.0"` в `game.toml` игры — версия движка, под которую она сделана; при другой мажорной версии
+или если движок старше, чем просит игра, движок предупредит и подскажет, что делать (`spark check` пишет это
+в разделе `notes`, `spark doctor` тоже сообщает).
 
 Флаги любой игры: `--headless`, `--frames N`, `--screenshot PATH`, `--screenshot-every N`, `--dump-scene`,
-`--dump-scene-json PATH`, `--input FILE`, `--timeout S`, `--size WxH`, `--fixed-dt S`, `--max-fps N`, `--mute`, `--seed N`,
-`--no-vsync`, `--splash` / `--no-splash`, `--fullscreen`, `--windowed`, `--devtools ADDR` (ставит Spark Editor),
-`--help`.
-В окне: F1 — отладочный оверлей, F12 — скриншот, F11 / Alt+Enter — полный экран. Переменные окружения: `RUST_LOG=debug`, `WGPU_BACKEND=dx12|vulkan|metal|gl`.
+`--dump-scene-json PATH`, `--input FILE`, `--bench` (время кадров как JSON при выходе), `--timeout S`, `--size WxH`,
+`--fixed-dt S`, `--max-fps N`, `--mute`, `--seed N`, `--no-vsync`, `--splash` / `--no-splash`, `--fullscreen`,
+`--windowed`, `--serve` (выделенный сервер: без окна, GPU и звука; вместе с `--port N`, `--public`),
+`--devtools ADDR` (ставит Spark Editor), `--licenses`, `--help`.
+В окне: F1 — отладочный оверлей, F12 — скриншот, F11 / Alt+Enter — полный экран. Переменные окружения: `RUST_LOG=debug`, `WGPU_BACKEND=dx12|vulkan|gl`.
+Коды выхода: 0 — штатное завершение (quit, закрытие окна, `--frames`), 1 — ошибка или `--timeout`, 2 — неверные флаги, 124 — зависший кадр, убитый сторожевым таймером.
 
 ## Архитектура
 
@@ -228,20 +300,33 @@ spark --version
 | `spark-audio` | звук на kira |
 | `spark-physics` | физика на rapier3d |
 | `spark-script` | Luau API, модули, горячая перезагрузка (`ScriptGame`), рантайм сценарных тестов `spark test` |
+| `spark-scene` | файлы `.scene` / `.prefab`: чтение, каноническая запись, префабы с переопределениями, миграции |
+| `spark-reflect`, `spark-reflect-derive` | реестр типов: на нём построены инспектор, файлы сцен, команды и генерируемая документация |
+| `spark-api` | реестр Luau API: читает `docs/spark.d.luau`, генерирует справку, `api.json`, `llms.txt`, поиск |
 | `spark-discord` | Discord Rich Presence через локальный IPC в отдельном потоке (опциональная фича `discord` у `spark-script`, включена по умолчанию) |
 | `spark-project` | проекты игр, общие для CLI и редактора: манифест `game.toml`, определение «это игра Spark?», шаблоны `spark new` и документация, которая кладётся в каждую игру |
 | `spark-devtools` | живая связь запущенной игры со Spark Editor: JSON-строки по TCP на localhost, версионируемый протокол |
 | `spark-editor` | Spark Editor, исполняемый файл `spark-editor` (egui / eframe; Rust 1.95+) |
-| `spark-cli` | исполняемый файл `spark`: run, editor (запуск), new, docs, check, test, build, update |
+| `spark-cli` | исполняемый файл `spark`: всё из раздела «Командная строка» и MCP-сервер |
+
+Подробнее: [docs/dev/ARCHITECTURE.md](docs/dev/ARCHITECTURE.md). Планы и известные проблемы: [docs/dev/](docs/dev/README.md).
 
 Соглашения: Y вверх, правая система координат, 1 единица = 1 метр, объекты смотрят вдоль -Z, радианы (FOV в градусах),
 цвета в sRGB.
 
 ## Статус
 
-Ранняя версия (0.1). Основная платформа — Windows 10/11 x64; Linux (X11 / Wayland) и macOS собираются и проходят
-тесты в CI на каждом коммите (headless), но в реальной игре проверены меньше. API ещё может меняться между версиями — `spark docs` держит документацию
-игры в актуальном состоянии, [CHANGELOG.md](CHANGELOG.md) перечисляет изменения, а `spark check` предупреждает о несовпадении версий.
+Движок сообщает версию **1.0.0** (`spark --version`). 1.0 — первая стабильная линейка: внутри 1.x API Luau
+остаётся обратно совместимым, а ломающее изменение повышает мажорную версию ([CHANGELOG.md](CHANGELOG.md)). `spark docs`
+держит справку по API и `AGENTS.md` игры в актуальном состоянии, а `spark check` сообщает о несовпадении версии в
+`game.toml` в разделе `notes` (`spark doctor` тоже).
+
+Зрелость: предварительная версия для десктопа на Windows 10/11 x64 — единственная поддерживаемая цель релиза.
+Desktop-гейт собирает и проверяет по одному архиву на платформу, но отчёт остаётся в `target/`, поэтому ни один
+релиз не несёт записанного прохождения гейта для коммита, который называет. Linux (X11 / Wayland) и macOS не
+проверены, готовых архивов для них нет — см. [Платформы](#платформы) и
+[docs/dev/STATUS.md](docs/dev/STATUS.md). Открытые риски, включая пункт XPLAT-01, — в
+[docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks).
 
 ## Лицензия
 

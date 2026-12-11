@@ -149,6 +149,10 @@ impl Writer {
         let mut comps: Vec<&(String, Value)> = n.components.iter().collect();
         comps.sort_by_key(|(name, _)| component_rank(name));
         for (name, v) in comps {
+            if name == "body2d" && n.component("body").is_some() {
+                self.issue(Some(n), name, "a node cannot have both `body` and `body2d`; the 2D body was left out");
+                continue;
+            }
             self.component(n, name, v);
         }
         if !n.overrides.is_empty() {

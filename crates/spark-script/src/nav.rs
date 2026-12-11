@@ -1,65 +1,235 @@
-//! `nav`: a walkable grid of the level, paths and walking objects (see `spark_core::nav`).
+//! `nav`: bake a layered grid or polygon mesh; query it or let objects follow its routes.
 
-use mlua::{Lua, Table, Value};
-use spark_core::nav::{self, NavSpec};
+use mlua::{Function, Lua, Table, Value};
+use spark_core::nav::{self, NavArea, NavLink, NavMode, NavSpec, Obstacle};
 
 use crate::convert::*;
+use crate::types::Obj;
+
+/// Named registry table: link handle -> the script's `on_traverse` function.
+const LINK_CALLBACKS: &str = "spark.nav.link_callbacks";
 
 fn object(v: &Value, what: &str) -> LuaResult<spark_core::ObjectId> {
     crate::types::to_parent(v, what)?.ok_or_else(|| rt(format!("{what}: expected an object")))
 }
 
-pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
-    let t = lua.create_table()?;
-    t.set(
-        "bake",
-        lua.create_function(|lua, opts: Table| {
-            let mut s = NavSpec::default();
-            for pair in opts.pairs::<String, Value>() {
-                let (k, v) = pair?;
-                let at = format!("nav.bake: {k}");
-                match k.as_str() {
-                    "min" => s.min = to_vec3(&v, &at)?,
-                    "max" => s.max = to_vec3(&v, &at)?,
-                    "cell" => s.cell = positive(to_num(&v, &at)?, &at)?,
-                    "radius" => s.radius = positive(to_num(&v, &at)?, &at)?,
-                    "height" => s.height = positive(to_num(&v, &at)?, &at)?,
-                    "step" => s.step = non_negative(to_num(&v, &at)?, &at)?,
-                    "slope" => s.slope = non_negative(to_num(&v, &at)?, &at)?,
-                    "ignore" => s.query.ignore = crate::types::to_parent(&v, &at)?,
-                    "layers" => match &v {
-                        Value::Table(l) => s.query.layers = l.clone().sequence_values::<String>().collect::<LuaResult<_>>()?,
-                        v => s.query.layers = vec![to_str(v, &at)?],
-                    },
-                    _ => {
-                        return Err(rt(format!(
-                            "nav.bake: unknown option '{k}' (allowed: min, max, cell, radius, height, step, slope, ignore, layers)"
-                        )));
+fn mode(mode: Option<&str>, default: NavMode) -> LuaResult<NavMode> {
+    match mode {
+        None => Ok(default),
+        Some("grid") => Ok(NavMode::Grid),
+        Some("mesh") => Ok(NavMode::Mesh),
+        Some(s) => Err(rt(format!("nav: expected mode 'grid' or 'mesh', got '{s}'"))),
+    }
+}
+
+fn check_keys(t: &Table, keys: &[&str], what: &str) -> LuaResult<()> {
+    for entry in t.pairs::<String, Value>() {
+        let (k, _) = entry?;
+        if !keys.contains(&k.as_str()) {
+            return Err(rt(format!("{what}: unknown key '{k}' (allowed: {})", keys.join(", "))));
+        }
+    }
+    Ok(())
+}
+
+fn area(t: Table) -> LuaResult<NavArea> {
+    let at = "nav.bake_mesh: area";
+    check_keys(&t, &["name", "min", "max", "cost"], at)?;
+    Ok(NavArea {
+        name: to_str(&t.get("name")?, at)?,
+        min: to_vec3(&t.get("min")?, at)?,
+        max: to_vec3(&t.get("max")?, at)?,
+        cost: t.get::<ONum>("cost")?.0.unwrap_or(1.0),
+    })
+}
+
+fn link(t: Table) -> LuaResult<NavLink> {
+    let at = "nav.bake_mesh: link";
+    check_keys(&t, &["from", "to", "bidirectional", "cost"], at)?;
+    Ok(NavLink {
+        from: to_vec3(&t.get("from")?, at)?,
+        to: to_vec3(&t.get("to")?, at)?,
+        bidirectional: match t.get::<Value>("bidirectional")? {
+            Value::Nil => true,
+            v => to_bool(&v, at)?,
+        },
+        cost: t.get::<ONum>("cost")?.0.unwrap_or(1.0),
+    })
+}
+
+fn bake_surface(lua: &Lua, opts: Table, mesh: bool) -> LuaResult<usize> {
+    let mut s = NavSpec::default();
+    let (mut areas, mut links) = (Vec::new(), Vec::new());
+    let name = if mesh { "nav.bake_mesh" } else { "nav.bake" };
+    for pair in opts.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let at = format!("{name}: {k}");
+        match k.as_str() {
+            "min" => s.min = to_vec3(&v, &at)?,
+            "max" => s.max = to_vec3(&v, &at)?,
+            "cell" => s.cell = positive(to_num(&v, &at)?, &at)?,
+            "radius" => s.radius = positive(to_num(&v, &at)?, &at)?,
+            "height" => s.height = positive(to_num(&v, &at)?, &at)?,
+            "step" => s.step = non_negative(to_num(&v, &at)?, &at)?,
+            "slope" => s.slope = radians(to_num(&v, &at)?, std::f32::consts::FRAC_PI_2, &at)?,
+            "ignore" => s.query.ignore = crate::types::to_parent(&v, &at)?,
+            "layers" => match &v {
+                Value::Table(l) => s.query.layers = l.clone().sequence_values::<String>().collect::<LuaResult<_>>()?,
+                v => s.query.layers = vec![to_str(v, &at)?],
+            },
+            "areas" | "links" if mesh => {
+                let Value::Table(t) = v else { return Err(rt(format!("{at}: expected a list"))) };
+                let max = if k == "areas" { 128 } else { 4096 };
+                if t.raw_len() > max {
+                    return Err(rt(format!("{at}: at most {max} entries")));
+                }
+                for item in t.sequence_values::<Table>() {
+                    if k == "areas" {
+                        areas.push(area(item?)?);
+                    } else {
+                        links.push(link(item?)?);
                     }
                 }
             }
+            _ => {
+                let extra = if mesh { ", areas, links" } else { "" };
+                return Err(rt(format!(
+                    "{name}: unknown option '{k}' (allowed: min, max, cell, radius, height, step, slope, ignore, layers{extra})"
+                )));
+            }
+        }
+    }
+    with(lua, |w| {
+        // Large bakes are engine work, not a script that hangs.
+        if mesh {
+            let mesh = crate::untimed(|| nav::bake_mesh(w, &s, &areas, &links)).map_err(rt)?;
+            let n = mesh.polygons().len();
+            w.nav.set_mesh(mesh);
+            Ok(n)
+        } else {
+            let grid = crate::untimed(|| nav::bake(w, &s)).map_err(rt)?;
+            let n = grid.len();
+            w.nav.set_grid(grid);
+            Ok(n)
+        }
+    })
+}
+
+/// `nav.obstacle(obj, opts)`: the object is steered around, and with `carve` it cuts the surface.
+fn obstacle(lua: &Lua, obj: Value, opts: Option<Table>) -> LuaResult<bool> {
+    let id = object(&obj, "nav.obstacle")?;
+    let mut spec = Obstacle::default();
+    if let Some(t) = opts {
+        check_keys(&t, &["carve", "radius", "pad"], "nav.obstacle")?;
+        for pair in t.pairs::<String, Value>() {
+            let (k, v) = pair?;
+            let at = format!("nav.obstacle: {k}");
+            match k.as_str() {
+                "carve" => spec.carve = to_bool(&v, &at)?,
+                // `pad` is the older spelling of the same clearance.
+                "radius" | "pad" => spec.radius = non_negative(to_num(&v, &at)?, &at)?,
+                _ => return Err(rt(format!("nav.obstacle: unknown option '{k}' (allowed: carve, radius, pad)"))),
+            }
+        }
+    }
+    with(lua, |w| {
+        if !w.scene.contains(id) {
+            return Err(dead());
+        }
+        w.nav.obstacle(id, spec);
+        Ok(true)
+    })
+}
+
+fn runtime_link(lua: &Lua, from: Value, to: Value, opts: Option<Table>) -> LuaResult<u32> {
+    let (mut bidirectional, mut cost) = (true, 1.0);
+    let mut callback: Option<Function> = None;
+    if let Some(t) = opts {
+        check_keys(&t, &["bidirectional", "cost", "on_traverse"], "nav.link")?;
+        for pair in t.pairs::<String, Value>() {
+            let (k, v) = pair?;
+            let at = format!("nav.link: {k}");
+            match k.as_str() {
+                "bidirectional" => bidirectional = to_bool(&v, &at)?,
+                "cost" => cost = to_num(&v, &at)?,
+                "on_traverse" => {
+                    let Value::Function(f) = v else { return Err(rt(format!("{at}: expected a function"))) };
+                    callback = Some(f);
+                }
+                _ => return Err(rt(format!("nav.link: unknown option '{k}' (allowed: bidirectional, cost, on_traverse)"))),
+            }
+        }
+    }
+    let (id, callback) = with(lua, |w| {
+        let link = NavLink { from: to_point(w, &from, "nav.link: from")?, to: to_point(w, &to, "nav.link: to")?, bidirectional, cost };
+        let id = w.nav.add_link(link).map_err(rt)?;
+        Ok((id, callback))
+    })?;
+    if let Some(f) = callback {
+        let callbacks: Table = lua.named_registry_value(LINK_CALLBACKS)?;
+        callbacks.raw_set(id, f)?;
+    }
+    Ok(id)
+}
+
+/// Delivers the link traversals of the last navigation step: `on_traverse(object, link)`.
+pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
+    let events = with(lua, |w| Ok(w.nav.take_traversals()))?;
+    if events.is_empty() {
+        return Ok(());
+    }
+    let callbacks: Table = lua.named_registry_value(LINK_CALLBACKS)?;
+    for event in events {
+        // The agent may have been destroyed in the frame between crossing and this dispatch.
+        if !with(lua, |w| Ok(w.scene.contains(event.agent)))? {
+            continue;
+        }
+        if let Some(f) = callbacks.get::<Option<Function>>(event.link)? {
+            f.call::<()>((Obj(event.agent), event.link))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
+    lua.set_named_registry_value(LINK_CALLBACKS, lua.create_table()?)?;
+    let t = lua.create_table()?;
+    t.set("bake", lua.create_function(|lua, opts: Table| bake_surface(lua, opts, false))?)?;
+    t.set("bake_mesh", lua.create_function(|lua, opts: Table| bake_surface(lua, opts, true))?)?;
+    t.set(
+        "polygons",
+        lua.create_function(|lua, (first, count): (Option<usize>, Option<usize>)| {
+            let first = first.unwrap_or(1).checked_sub(1).ok_or_else(|| rt("nav.polygons: first is 1-based"))?;
+            let count = count.unwrap_or(1024).min(4096);
             with(lua, |w| {
-                // A large level takes a while; that is not a script that hangs.
-                w.nav.grid = crate::untimed(|| nav::bake(w, &s)).map_err(rt)?;
-                Ok(w.nav.grid.len())
+                let mut out = Vec::new();
+                if let Some(m) = w.nav.mesh() {
+                    for &p in m.polygons().iter().skip(first).take(count) {
+                        let info = lua.create_table()?;
+                        info.set("vertices", lua.create_sequence_from(p.vertices().map(vv))?)?;
+                        info.set("area", m.area_name(p))?;
+                        out.push(info);
+                    }
+                }
+                lua.create_sequence_from(out)
             })
         })?,
     )?;
     t.set(
         "path",
-        lua.create_function(|lua, (from, to): (Value, Value)| {
+        lua.create_function(|lua, (from, to, surface): (Value, Value, Option<String>)| {
             with(lua, |w| {
                 let (a, b) = (to_point(w, &from, "nav.path: from")?, to_point(w, &to, "nav.path: to")?);
-                Ok(w.nav.grid.path(a, b).map(|p| p.into_iter().map(vv).collect::<Vec<_>>()))
+                Ok(w.nav.path(a, b, mode(surface.as_deref(), w.nav.mode())?).map(|p| p.into_iter().map(vv).collect::<Vec<_>>()))
             })
         })?,
     )?;
     t.set(
         "nearest",
-        lua.create_function(|lua, (p, ONum(reach)): (Value, ONum)| {
+        lua.create_function(|lua, (p, ONum(reach), surface): (Value, ONum, Option<String>)| {
             with(lua, |w| {
                 let p = to_point(w, &p, "nav.nearest")?;
-                Ok(w.nav.grid.nearest(p, reach.unwrap_or(5.0).clamp(0.0, 100.0)).map(vv))
+                Ok(w.nav.nearest(p, reach.unwrap_or(5.0).clamp(0.0, 100.0), mode(surface.as_deref(), w.nav.mode())?).map(vv))
             })
         })?,
     )?;
@@ -68,15 +238,23 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (obj, to, opts): (Value, Value, Option<Table>)| {
             let id = object(&obj, "nav.go")?;
             let (mut speed, mut radius, mut stop, mut turn) = (3.0, 0.4, 0.1, true);
+            let mut priority = 0.5;
+            let mut surface = None;
             for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
                 let (k, v) = pair?;
                 let at = format!("nav.go: {k}");
                 match k.as_str() {
-                    "speed" => speed = positive(to_num(&v, &at)?, &at)?,
+                    "speed" | "max_speed" => speed = positive(to_num(&v, &at)?, &at)?,
                     "radius" => radius = non_negative(to_num(&v, &at)?, &at)?,
                     "stop" => stop = non_negative(to_num(&v, &at)?, &at)?,
                     "turn" => turn = to_bool(&v, &at)?,
-                    _ => return Err(rt(format!("nav.go: unknown option '{k}' (allowed: speed, radius, stop, turn)"))),
+                    "avoidance_priority" => priority = to_num(&v, &at)?,
+                    "mode" => surface = Some(to_str(&v, &at)?),
+                    _ => {
+                        return Err(rt(format!(
+                            "nav.go: unknown option '{k}' (allowed: speed, max_speed, radius, stop, turn, avoidance_priority, mode)"
+                        )));
+                    }
                 }
             }
             with(lua, |w| {
@@ -84,8 +262,16 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                     return Err(dead());
                 }
                 let to = to_point(w, &to, "nav.go: target")?;
-                Ok(nav::go(w, id, to, speed, radius, stop, turn))
+                let mode = mode(surface.as_deref(), w.nav.mode())?;
+                Ok(nav::go_on(w, id, to, speed, radius, stop, turn, mode, priority))
             })
+        })?,
+    )?;
+    t.set(
+        "route",
+        lua.create_function(|lua, obj: Value| {
+            let id = object(&obj, "nav.route")?;
+            with(lua, |w| Ok(w.nav.agent(id).map(|a| a.ahead().iter().copied().map(vv).collect::<Vec<_>>())))
         })?,
     )?;
     t.set(
@@ -107,6 +293,48 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, obj: Value| {
             let id = object(&obj, "nav.walking")?;
             with(lua, |w| Ok(w.nav.agent(id).is_some_and(|a| !a.arrived())))
+        })?,
+    )?;
+    t.set("obstacle", lua.create_function(|lua, (obj, opts): (Value, Option<Table>)| obstacle(lua, obj, opts))?)?;
+    t.set(
+        "unobstacle",
+        lua.create_function(|lua, obj: Value| {
+            let id = object(&obj, "nav.unobstacle")?;
+            with(lua, |w| Ok(w.nav.remove_obstacle(id)))
+        })?,
+    )?;
+    t.set("link", lua.create_function(|lua, (from, to, opts): (Value, Value, Option<Table>)| runtime_link(lua, from, to, opts))?)?;
+    t.set(
+        "unlink",
+        lua.create_function(|lua, id: u32| {
+            let removed = with(lua, |w| Ok(w.nav.remove_link(id)))?;
+            if removed {
+                let callbacks: Table = lua.named_registry_value(LINK_CALLBACKS)?;
+                callbacks.raw_set(id, Value::Nil)?;
+            }
+            Ok(removed)
+        })?,
+    )?;
+    t.set(
+        "area",
+        lua.create_function(|lua, (name, ONum(cost)): (String, ONum)| {
+            let cost = cost.unwrap_or(1.0);
+            // Both "no such area" and "bad cost" used to return false, so a script could not tell a typo in the name
+            // from a price the grid would never use. The range is an error; an unknown name stays the documented false.
+            if !(0.01..=1000.0).contains(&cost) {
+                return Err(rt(format!("nav.area: cost must be 0.01 .. 1000, got {cost}")));
+            }
+            with(lua, |w| Ok(w.nav.price(&name, cost)))
+        })?,
+    )?;
+    t.set(
+        "mark",
+        lua.create_function(|lua, (name, min, max): (String, Value, Value)| {
+            with(lua, |w| {
+                let a = to_point(w, &min, "nav.mark: min")?;
+                let b = to_point(w, &max, "nav.mark: max")?;
+                Ok(w.nav.mark(&name, a, b))
+            })
         })?,
     )?;
     g.set("nav", t)

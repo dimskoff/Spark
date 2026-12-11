@@ -8,12 +8,13 @@ use spark_scene::{ErrorKind, FORMAT_VERSION, parse, read_version, to_string, to_
 
 const ARENA: &str = include_str!("data/arena.scene");
 const DOOR: &str = include_str!("data/door.prefab");
+const ARENA_V1: &str = include_str!("data/arena_v1.scene");
 const LEGACY: &str = include_str!("data/legacy_v0.scene");
 const LEGACY_MIGRATED: &str = include_str!("data/legacy_v0.migrated.scene");
 
 /// A scene with the three header lines, so the first line of `body` is line 4.
 fn scene(body: &str) -> String {
-    format!("[scene]\nformat_version = 1\n\n{body}")
+    format!("[scene]\nformat_version = {FORMAT_VERSION}\n\n{body}")
 }
 
 fn err(text: &str) -> spark_scene::SceneError {
@@ -194,6 +195,44 @@ fn ids_are_kept_through_a_round_trip() {
     assert!(w2.find_node(&id).is_some());
 }
 
+#[test]
+fn planar_body_round_trips_parts_and_degrees_without_runtime_state() {
+    let text = scene(
+        r#"[[node]]
+id = "platform"
+
+[node.body2d]
+kind = "static"
+layer = "terrain"
+shape = { type = "circle", radius = 2 }
+colliders = [{ shape = { type = "box", size = [8, 2] }, position = [4, 1], rotation = 90 }]
+"#,
+    );
+    let file = parse(&text).unwrap().file;
+    let mut w = World::new();
+    let result = instantiate(&file, &mut w).unwrap();
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    let old_id = file.nodes[0].id.clone();
+    let id = w.find_node(&old_id).unwrap();
+    let b = w.scene[id].body2d.as_mut().unwrap();
+    assert_eq!(b.kind, spark_core::BodyKind::Static);
+    assert_eq!(b.colliders[0].rotation, std::f32::consts::FRAC_PI_2);
+    b.velocity = spark_core::Vec2::X;
+    let saved = to_string(&capture(&mut w)).unwrap();
+    assert!(saved.contains("rotation = 90") && !saved.contains("velocity"), "{saved}");
+    assert_eq!(parse(&saved).unwrap().file, file);
+}
+
+#[test]
+fn scene_rejects_mixed_solvers_on_one_node_and_invalid_capsules() {
+    for body in ["[node.body]\n[node.body2d]", "[node.body2d]\n[node.body]"] {
+        let e = err(&scene(&format!("[[node]]\nid = \"a\"\n{body}\n")));
+        assert!(e.message.contains("cannot have both") && e.line.is_some(), "{e}");
+    }
+    let e = err(&scene("[[node]]\nid = \"a\"\n[node.body2d]\nshape = { type = \"capsule\", radius = 2, height = 1 }\n"));
+    assert!(e.message.contains("height") && e.line.is_some(), "{e}");
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // What cannot be saved
 
@@ -278,7 +317,7 @@ fn unknown_components_and_keys_come_with_a_suggestion() {
     assert!(e.message.contains("did you mean `box`") && e.line == Some(8), "{e}");
     let e = err(&scene("[[node]]\nid = \"a\"\n\n[node.body]\nkind = \"dynamc\"\n"));
     assert!(e.message.contains("did you mean `dynamic`") && e.line == Some(8), "{e}");
-    let e = err("[scene]\nformat_version = 1\n[nodes]\n");
+    let e = err("[scene]\nformat_version = 2\n[nodes]\n");
     assert!(e.message.contains("did you mean `node`") && e.line == Some(3), "{e}");
 }
 
@@ -295,6 +334,18 @@ fn wrong_types_name_the_line() {
     assert!(e.message.contains("#rrggbb"), "{e}");
     let e = err(&scene("[[node]]\nid = \"a\"\nvisible = 1\n"));
     assert_eq!(e.line, Some(6));
+}
+
+#[test]
+fn overrides_are_refused_on_a_node_that_is_not_an_instance() {
+    let e = err(&scene("[[node]]\nid = \"bench\"\n\n[node.overrides]\n\"knob/material.color\" = \"#ff0000\"\n"));
+    assert_eq!((e.kind, e.line), (ErrorKind::Invalid, Some(7)), "{e}");
+    assert!(e.message.contains("only applies to a prefab instance") && e.message.contains("prefab"), "{e}");
+    // A real instance still takes overrides: the table names a node inside the prefab.
+    let ok = parse(&scene(
+        "[[node]]\nid = \"door1\"\nprefab = \"prefabs/door.prefab\"\n\n[node.overrides]\n\"handle/material.color\" = \"#ff0000\"\n",
+    ));
+    assert!(ok.is_ok(), "{:?}", ok.err());
 }
 
 #[test]
@@ -357,8 +408,29 @@ fn migrate_text_rewrites_old_files_and_leaves_current_ones() {
     assert_eq!((again.from, again.to), (FORMAT_VERSION, FORMAT_VERSION));
     assert_eq!(again.text, m.text);
     // A current file that is not canonical is not rewritten either.
-    let messy = "[scene]\nformat_version=1\n[[node]]\nid='a'\n";
+    let messy = "[scene]\nformat_version=2\n[[node]]\nid='a'\n";
     assert_eq!(spark_scene::migrate_text(messy).unwrap().text, messy);
+}
+
+/// Format v2 only adds (instances inside prefabs, paths in override keys and parents): a v1 file is a v2 file with another
+/// version number, and `spark migrate` changes nothing else.
+#[test]
+fn a_v1_file_migrates_to_v2_without_losing_anything() {
+    assert_eq!(read_version(ARENA_V1).unwrap(), 1);
+    let loaded = parse(ARENA_V1).unwrap();
+    assert!(loaded.migrated() && loaded.version == 1);
+    // The same document as the v2 file: nothing was lost or reinterpreted.
+    assert_eq!(loaded.file, parse(ARENA).unwrap().file);
+    let m = spark_scene::migrate_text(ARENA_V1).unwrap();
+    assert_eq!((m.from, m.to), (1, 2));
+    assert_eq!(m.text, ARENA, "the canonical v2 text of the file");
+    assert_eq!(m.text.replacen("format_version = 2", "format_version = 1", 1), ARENA_V1, "only the version differs");
+    // A v1 prefab with overrides keeps them.
+    let v1 = "[prefab]\nformat_version = 1\n\n[[node]]\nid = \"root\"\n\n[[node]]\nid = \"a\"\nparent = \"root\"\nprefab = \"x.prefab\"\n\n[node.overrides]\n\"leaf/material.color\" = \"#ff0000\"\n";
+    let m = spark_scene::migrate_text(v1).unwrap();
+    assert_eq!(m.text, v1.replace("format_version = 1", "format_version = 2"));
+    assert_eq!(parse(&m.text).unwrap().file, parse(v1).unwrap().file);
+    assert_eq!(spark_scene::migrate_text(&m.text).unwrap().text, m.text, "migrating twice changes nothing");
 }
 
 #[test]
@@ -368,7 +440,7 @@ fn a_file_from_the_future_is_rejected_with_a_clear_message() {
         assert_eq!(e.kind, ErrorKind::TooNew);
         assert_eq!(e.line, Some(2));
         let m = e.to_string();
-        assert!(m.contains(&format!("format_version {}", FORMAT_VERSION + 1)) && m.contains("update Spark"), "{m}");
+        assert!(m.contains(&format!("format_version {}", FORMAT_VERSION + 1)) && m.contains("install a newer Spark release"), "{m}");
     }
 }
 
@@ -402,7 +474,7 @@ fn spellings_are_accepted_and_written_canonically() {
     let canon = to_string(&doc).unwrap();
     assert_eq!(
         canon,
-        "[scene]\nformat_version = 1\n\n[[node]]\nid = \"door_leaf-2\"\nname = \"Z\"\n\n[node.transform]\nposition = [100, 0, 0.5]\n\
+        "[scene]\nformat_version = 2\n\n[[node]]\nid = \"door_leaf-2\"\nname = \"Z\"\n\n[node.transform]\nposition = [100, 0, 0.5]\n\
          rotation = [0, 90, 0]\n\n[node.material]\ncolor = [0.25, 0.5, 1, 1]\npbr = true\nroughness = 1.0\n"
     );
     assert_eq!(to_string(&parse(&canon).unwrap().file).unwrap(), canon);
@@ -449,7 +521,7 @@ fn the_guid_form_of_an_asset_reference_is_read() {
 
 #[test]
 fn material_files_and_the_sky_cubemap_round_trip() {
-    let text = "[scene]\nformat_version = 1\n\n[environment.sky]\ncubemap = \"sky.png\"\n\n[[node]]\nid = \"a1\"\nname = \"Wall\"\n\n[node.material]\ncolor = \"#ff0000\"\ntexture = \"tex/wall.png\"\nnormal_map = \"tex/wall_n.png\"\norm_map = \"robot.glb#2\"\nalpha_cutoff = 0.5\n";
+    let text = "[scene]\nformat_version = 2\n\n[environment.sky]\ncubemap = \"sky.png\"\n\n[[node]]\nid = \"a1\"\nname = \"Wall\"\n\n[node.material]\ncolor = \"#ff0000\"\ntexture = \"tex/wall.png\"\nnormal_map = \"tex/wall_n.png\"\norm_map = \"robot.glb#2\"\nalpha_cutoff = 0.5\n";
     let file = spark_scene::parse(text).unwrap().file;
     assert_eq!(file.sky_cubemap.as_deref(), Some("sky.png"));
     assert_eq!(spark_scene::to_string(&file).unwrap(), text);

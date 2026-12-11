@@ -3,7 +3,8 @@
 //! mode: the game runs in-process and gets the panel's keyboard and mouse.
 //!
 //! Edit mode builds the game (`start` + one frame) and freezes it; the fly camera replaces the
-//! game camera while drawing. Play builds a fresh game and runs it every editor frame; Stop
+//! game camera while drawing. Every build runs on a worker thread: a heavy game (big assets, a slow `start`) never
+//! freezes the editor, the old picture stays until the new game is ready. Play builds a fresh game and runs it every editor frame; Stop
 //! throws the played state away (like Unity). Saved files rebuild the frozen preview; while
 //! playing, the game's own hot reload picks them up.
 
@@ -14,22 +15,21 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Pos2, Rect, RichText};
 use eframe::egui_wgpu::{self, wgpu};
 use engine::script::ScriptGame;
-use engine::{Camera, Game, Key as SKey, MouseButton as SButton, Quat, Renderer, Vec2, Vec3, World, run_frame};
+use engine::{Camera, FrameProfile, Game, Key as SKey, MouseButton as SButton, Quat, Renderer, Vec2, Vec3, World, run_frame};
 
 use crate::i18n::{t, tf};
 use crate::process::{JobKind, Level, LogLine, editor_line};
 use crate::theme::{self, icon};
+
+use super::Action;
 
 /// The view the engine draws into (same as a window surface: sRGB).
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const EDIT_DT: f32 = 1.0 / 60.0;
 /// Saved files are applied to the frozen preview after this pause (editors save in bursts).
 const RELOAD_DELAY: Duration = Duration::from_millis(250);
-/// Files that change what the game shows (not error.log, not editor files).
-const GAME_FILES: &[&str] = &[
-    "luau", "lua", "toml", "json", "png", "jpg", "jpeg", "ktx2", "hdr", "glb", "gltf", "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf",
-    "otf",
-];
+/// `Instant` pairs measured once per profiled game, so the report states the profiler's own cost instead of guessing.
+const PROFILE_CALIBRATION: u32 = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -53,13 +53,7 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Runs `f`; a panic becomes `Err(message)` instead of unwinding into the editor UI.
 /// (The editor never installs the engine's MessageBox panic hook: that is only done by `App::new`.)
 pub(crate) fn run_guarded<T>(f: impl FnOnce() -> T) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
-        payload
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown panic".to_string())
-    })
+    engine::panics::caught(f)
 }
 
 struct Target {
@@ -74,6 +68,22 @@ struct Target {
 struct Session {
     game: ScriptGame,
     world: World,
+}
+
+/// A session made on the build thread, handed to the UI thread.
+struct Built(Session);
+
+// SAFETY: `ScriptGame` is not `Send` only because of the `Rc`s and the Luau state inside it. The build thread makes the
+// whole session, keeps no reference into it (no clone of any of those `Rc`s survives the build closure) and sends it
+// as one value; afterwards only the UI thread touches it. The thread-locals of the engine hold per-call counters
+// that are reset at the start of every call. `World` itself is `Send`.
+#[allow(unsafe_code)] // the one place: see the SAFETY note above
+unsafe impl Send for Built {}
+
+/// A build running on the worker thread.
+struct Pending {
+    rx: std::sync::mpsc::Receiver<Result<Built, String>>,
+    play: bool,
 }
 
 /// Who owns the mouse cursor.
@@ -140,6 +150,8 @@ pub struct Viewport {
     renderer: Option<Renderer>,
     target: Option<Target>,
     session: Option<Session>,
+    /// A build that is still running (a newer one replaces it; the result of the older is thrown away).
+    pending: Option<Pending>,
     mode: Mode,
     cam: FlyCam,
     grab: Grab,
@@ -153,6 +165,8 @@ pub struct Viewport {
     last_frame: Instant,
     last_error: Option<String>,
     gpu_error: Option<String>,
+    /// The Profiler panel is open: the running game times its phases (a game built from now on starts with timing on).
+    profiling: bool,
     /// The game panicked: no automatic rebuild until Play / Stop / a saved file.
     crashed: bool,
     events: Vec<ViewportEvent>,
@@ -169,6 +183,7 @@ impl Viewport {
             renderer: None,
             target: None,
             session: None,
+            pending: None,
             mode: Mode::Edit,
             cam: FlyCam::default(),
             grab: Grab::None,
@@ -181,6 +196,7 @@ impl Viewport {
             last_frame: Instant::now(),
             last_error: None,
             gpu_error: None,
+            profiling: false,
             crashed: false,
             events: Vec::new(),
             fps: 0.0,
@@ -199,6 +215,43 @@ impl Viewport {
     /// The game is playing and has the keyboard: editor shortcuts must not steal its keys.
     pub fn wants_keyboard(&self) -> bool {
         self.mode == Mode::Play && self.focused
+    }
+
+    /// The frozen preview: nothing is running in the panel.
+    pub fn is_edit(&self) -> bool {
+        self.mode == Mode::Edit
+    }
+
+    /// Playing, held on the current frame.
+    pub fn is_paused(&self) -> bool {
+        self.mode == Mode::Pause
+    }
+
+    /// The Profiler panel is open: a running game times its phases. Timing starts or stops at once on the current
+    /// game (a disabled profile reads no clock, the numbers stay); a game built from now on starts with it. The frozen
+    /// preview never runs a frame, so it is left alone; a Play build applies the switch when it arrives.
+    pub fn set_profiling(&mut self, on: bool) {
+        if self.profiling == on {
+            return;
+        }
+        self.profiling = on;
+        if self.mode != Mode::Edit
+            && let Some(session) = &mut self.session
+        {
+            apply_profiling(&mut session.world.profile, on);
+        }
+    }
+
+    /// The in-editor game's frame profile: the Profiler panel reads its report (and never times anything itself).
+    pub fn profile(&self) -> Option<&FrameProfile> {
+        self.session.as_ref().map(|s| &s.world.profile)
+    }
+
+    /// Clears the counters (the Profiler panel's Reset). The enabled flag stays: timing goes on.
+    pub fn reset_profile(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.world.profile.reset();
+        }
     }
 
     pub fn take_events(&mut self) -> Vec<ViewportEvent> {
@@ -226,21 +279,16 @@ impl Viewport {
 
     /// Files changed on disk: rebuild the frozen preview soon.
     pub fn files_changed(&mut self, changes: &HashSet<PathBuf>) {
-        let relevant = changes
-            .iter()
-            .any(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| GAME_FILES.contains(&e.to_ascii_lowercase().as_str())));
-        if relevant {
+        // Files that change what the game shows (not error.log, not editor files): one list with the engine.
+        if changes.iter().any(|p| engine::vfs::is_game_file(p)) {
             self.stale_since = Some(Instant::now());
         }
     }
 
+    /// Starts a fresh game; it plays as soon as it is built. A new game starts with an empty profile (the Profiler
+    /// panel's numbers are this run's, never last run's).
     pub fn play(&mut self) {
         self.build(true);
-        if self.crashed {
-            return;
-        }
-        self.mode = Mode::Play;
-        self.focus_next = true;
     }
 
     pub fn stop(&mut self) {
@@ -248,8 +296,9 @@ impl Viewport {
         self.mode = Mode::Edit;
     }
 
-    pub fn toggle_play(&mut self) {
-        if self.mode == Mode::Edit { self.play() } else { self.stop() }
+    /// Rebuilds from the files on disk: the frozen preview in Edit mode, a fresh Play otherwise.
+    pub fn reload(&mut self) {
+        if self.mode == Mode::Edit { self.build(false) } else { self.play() }
     }
 
     pub fn toggle_pause(&mut self) {
@@ -274,50 +323,65 @@ impl Viewport {
         }
     }
 
-    /// A fresh game (Play: hot reload + sound; Edit: `start` and one frame).
-    /// A panic anywhere in the game / engine is caught (see [`run_guarded`]): the viewport stops, the editor lives.
+    /// A fresh game (Play: hot reload + sound; Edit: `start` and one frame), built on a worker thread; see
+    /// [`Self::poll_build`]. A panic anywhere in the game / engine is caught (see [`run_guarded`]): the viewport stops,
+    /// the editor lives.
     fn build(&mut self, play: bool) {
         self.crashed = false;
+        self.stale_since = None;
         crate::logcap::capture(true);
         let (entry, mute, size) = (self.entry.clone(), self.mute, self.target.as_ref().map(|t| t.size));
-        let built = run_guarded(move || {
-            // The watchdog turns `while true do end` into a script error instead of a frozen editor.
-            let mut game = ScriptGame::new(entry).hot_reload(play).timeout(Some(SCRIPT_TIMEOUT));
-            let mut world = World::new();
-            world.physics.set_backend(Box::new(engine::physics::RapierBackend::new()));
-            if play
-                && !mute
-                && let Some(audio) = engine::audio::KiraBackend::new()
-            {
-                world.audio.set_backend(Box::new(audio));
-            }
-            if let Some(size) = size {
-                world.canvas.set_output_size(size.0, size.1);
-            }
-            game.start(&mut world);
-            if !play {
-                run_frame(&mut game, &mut world, EDIT_DT);
-            }
-            Session { game, world }
+        let (tx, rx) = std::sync::mpsc::channel();
+        // The frozen preview never runs frames, so only a played game pays for timing.
+        let profile = play && self.profiling;
+        let spawned = std::thread::Builder::new().name("spark-viewport-build".into()).spawn(move || {
+            let built = run_guarded(move || build_session(entry, play, mute, size, profile)).map(Built);
+            // A newer build replaced this one: the receiver is gone and the session is dropped here.
+            let _ = tx.send(built);
         });
-        match built {
-            Ok(session) => {
+        match spawned {
+            Ok(_) => self.pending = Some(Pending { rx, play }),
+            Err(e) => self.on_panic("start", format!("cannot start the build thread: {e}")),
+        }
+    }
+
+    /// Takes the game of a finished build. True when one arrived.
+    fn poll_build(&mut self) -> bool {
+        let Some(pending) = &self.pending else { return false };
+        let result = match pending.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the build thread ended without a game".to_string()),
+        };
+        let play = pending.play;
+        self.pending = None;
+        match result {
+            Ok(Built(session)) => {
                 if !self.cam.ready {
                     self.cam = FlyCam::from_camera(&session.world.scene.camera, self.cam.speed);
                 }
-                self.session = Some(session);
+                if let Some(old) = self.session.replace(session) {
+                    let _ = run_guarded(move || drop(old));
+                }
+                // The panel may have been opened or closed while the game was building.
+                if let Some(session) = &mut self.session {
+                    apply_profiling(&mut session.world.profile, play && self.profiling);
+                }
+                if play {
+                    self.mode = Mode::Play;
+                    self.focus_next = true;
+                }
             }
             Err(message) => {
-                self.session = None;
                 self.on_panic("start", message);
-                return;
+                return true;
             }
         }
-        self.stale_since = None;
         self.last_frame = Instant::now();
         self.fps_frames = 0;
         self.fps_timer = self.last_frame;
         self.report_error();
+        true
     }
 
     fn advance(&mut self, dt: f32) {
@@ -357,11 +421,20 @@ impl Viewport {
 
     fn ensure_gpu(&mut self, size: (u32, u32)) -> bool {
         let Some(rs) = &self.gpu else { return false };
-        let renderer = self.renderer.get_or_insert_with(|| {
-            let r = Renderer::from_device(rs.instance.clone(), &rs.adapter, rs.device.clone(), rs.queue.clone(), size.0, size.1);
-            log::info!("viewport renderer on {}", r.info());
-            r
-        });
+        if self.renderer.is_none() {
+            match Renderer::from_device(rs.instance.clone(), &rs.adapter, rs.device.clone(), rs.queue.clone(), size.0, size.1) {
+                Ok(r) => {
+                    log::info!("viewport renderer on {}", r.info());
+                    self.renderer = Some(r);
+                }
+                Err(e) => {
+                    log::error!("viewport: {e}");
+                    self.gpu_error = Some(e);
+                    return false;
+                }
+            }
+        }
+        let Some(renderer) = &mut self.renderer else { return false };
         if self.target.as_ref().is_some_and(|t| t.size == size) {
             return true;
         }
@@ -433,9 +506,9 @@ impl Viewport {
 
     // ------------------------------------------------------------------ ui
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
-        self.toolbar(ui);
+        self.toolbar(ui, actions);
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         if self.gpu.is_none() {
@@ -445,17 +518,29 @@ impl Viewport {
         let ppp = ctx.pixels_per_point();
         let size = ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32);
         if rect.width() < 2.0 || rect.height() < 2.0 || !self.ensure_gpu(size) {
+            // A refused device (`SPK-1501`) builds no renderer, so the overlay never draws: show the message here.
+            if let Some(e) = &self.gpu_error {
+                ui.put(rect, egui::Label::new(RichText::new(e).color(theme::ERROR)).wrap());
+            }
             return;
         }
         // After a crash nothing is rebuilt on its own (that would crash every frame): Play, Stop or a saved file retries.
-        if self.session.is_none() && !self.crashed {
+        if self.session.is_none() && !self.crashed && self.pending.is_none() {
             self.build(false);
         }
-        if self.mode == Mode::Edit && self.stale_since.is_some_and(|s| s.elapsed() >= RELOAD_DELAY) {
+        // A saved file never replaces a running Play build (Play would silently turn into Edit).
+        if self.mode == Mode::Edit
+            && !self.pending.as_ref().is_some_and(|p| p.play)
+            && self.stale_since.is_some_and(|s| s.elapsed() >= RELOAD_DELAY)
+        {
             self.build(false);
         }
+        self.poll_build();
         if self.stale_since.is_some() {
             ctx.request_repaint_after(RELOAD_DELAY);
+        }
+        if self.pending.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(30));
         }
 
         // Focus: a click in the panel gives the game (or the fly camera) the keyboard.
@@ -530,7 +615,7 @@ impl Viewport {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
+    fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             if self.mode == Mode::Edit {
                 if ui
@@ -538,38 +623,41 @@ impl Viewport {
                     .on_hover_text(format!("{} (Ctrl+P)", t("viewport.play_hint")))
                     .clicked()
                 {
-                    self.play();
+                    actions.push(Action::TogglePlay);
                 }
-            } else if ui.button(format!("{} {}", icon::STOP, t("viewport.stop"))).on_hover_text("Ctrl+P").clicked() {
-                self.stop();
+            } else if ui.button(format!("{} {}", icon::STOP, t("viewport.stop"))).on_hover_text("Shift+F5").clicked() {
+                actions.push(Action::Stop);
             }
             let playing = self.mode != Mode::Edit;
             let (pause, hint) = if self.mode == Mode::Pause { (icon::RUN, t("game.resume")) } else { (icon::PAUSE, t("game.pause")) };
             if ui.add_enabled(playing, egui::Button::new(pause)).on_hover_text(format!("{hint} (Ctrl+Shift+P)")).clicked() {
-                self.toggle_pause();
+                actions.push(Action::TogglePause);
             }
             if ui.add_enabled(playing, egui::Button::new(icon::STEP)).on_hover_text(t("game.step_hint")).clicked() {
-                self.step();
+                actions.push(Action::Step);
             }
             if ui.button(icon::RELOAD).on_hover_text(t("viewport.reload_hint")).clicked() {
-                if self.mode == Mode::Edit { self.build(false) } else { self.play() }
+                actions.push(Action::ReloadViewport);
             }
             ui.separator();
-            if ui.button("🎥").on_hover_text(t("viewport.camera_reset")).clicked()
+            if ui.button(crate::theme::icon::CAMERA_RESET).on_hover_text(t("viewport.camera_reset")).clicked()
                 && let Some(s) = &self.session
             {
                 self.cam = FlyCam::from_camera(&s.world.scene.camera, self.cam.speed);
             }
-            let sound = if self.mute { "🔇" } else { "🔊" };
+            let sound = if self.mute { crate::theme::icon::MUTE } else { crate::theme::icon::VOLUME };
             if ui.selectable_label(!self.mute, sound).on_hover_text(t("viewport.sound_hint")).clicked() {
                 self.mute = !self.mute;
-                if self.mode != Mode::Edit {
+                if self.mode == Mode::Edit {
+                    self.build(false);
+                } else {
                     self.play();
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new("?").color(theme::TEXT_DIM)).on_hover_text(t("viewport.help"));
                 let (color, label) = match self.mode {
+                    _ if self.pending.is_some() => (theme::WARN, t("viewport.building").to_string()),
                     Mode::Edit => (theme::TEXT_DIM, t("viewport.mode_edit").to_string()),
                     Mode::Play => (theme::OK, format!("{} · {:.0} FPS", t("viewport.mode_play"), self.fps)),
                     Mode::Pause => (theme::WARN, t("viewport.mode_pause").to_string()),
@@ -577,17 +665,6 @@ impl Viewport {
                 ui.add(egui::Label::new(RichText::new(format!("{} {label}", icon::DOT)).color(color)).truncate());
             });
         });
-        // Play / pause from anywhere in the editor (Unity keys).
-        let (play, pause) = ui.input_mut(|i| {
-            let pause = i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::P));
-            (i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::P)), pause)
-        });
-        if play {
-            self.toggle_play();
-        }
-        if pause {
-            self.toggle_pause();
-        }
     }
 
     fn overlay(&self, ui: &mut egui::Ui, rect: Rect, focused: bool) {
@@ -797,6 +874,37 @@ impl Viewport {
     }
 }
 
+/// Turns timing on or off for one game. Turning it on also measures the timer's own cost once, so the report states
+/// its overhead instead of guessing.
+fn apply_profiling(profile: &mut FrameProfile, on: bool) {
+    if on && profile.timer_overhead().is_zero() {
+        profile.calibrate(PROFILE_CALIBRATION);
+    }
+    profile.set_enabled(on);
+}
+
+/// The game of a build (runs on the build thread). `profile`: the Profiler panel is open and this is a played game.
+fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)>, profile: bool) -> Session {
+    // The watchdog turns `while true do end` into a script error instead of a build that never ends.
+    let mut game = ScriptGame::new(entry).hot_reload(play).network(play).timeout(Some(SCRIPT_TIMEOUT));
+    let mut world = World::new();
+    engine::physics::install(&mut world);
+    if profile {
+        apply_profiling(&mut world.profile, true);
+    }
+    if !mute && let Some(audio) = engine::audio::KiraBackend::new() {
+        world.audio.set_backend(Box::new(audio));
+    }
+    if let Some(size) = size {
+        world.canvas.set_output_size(size.0, size.1);
+    }
+    game.start(&mut world);
+    if !play {
+        run_frame(&mut game, &mut world, EDIT_DT);
+    }
+    Session { game, world }
+}
+
 impl Drop for Viewport {
     fn drop(&mut self) {
         crate::logcap::capture(false);
@@ -876,6 +984,59 @@ mod tests {
         assert_eq!(run_guarded(|| -> u8 { std::panic::panic_any(5_u32) }), Err("unknown panic".to_string()));
         // still usable afterwards
         assert_eq!(run_guarded(|| "ok"), Ok("ok"));
+    }
+
+    /// Waits for the running build (the UI thread would poll it every frame).
+    fn finish(v: &mut Viewport) {
+        let start = Instant::now();
+        while !v.poll_build() {
+            assert!(start.elapsed() < Duration::from_secs(30), "the build never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn slow_game(name: &str, start_secs: f32) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spark-viewport-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A start() that takes a while (a heavy game loading its assets).
+        let main = format!(
+            "function start()\n  local t = os.clock()\n  while os.clock() - t < {start_secs} do end\n  spawn(Mesh.cube(), \"red\")\nend\n"
+        );
+        std::fs::write(dir.join("main.luau"), main).unwrap();
+        dir.join("main.luau")
+    }
+
+    /// A slow game is built off the UI thread: `build` returns at once and the old picture stays until the new one
+    /// is ready (it used to freeze the editor for the whole start()).
+    #[test]
+    fn a_slow_game_is_built_without_blocking_the_editor() {
+        let entry = slow_game("slow", 0.6);
+        let mut v = Viewport::new(&entry);
+        let t = Instant::now();
+        v.build(false);
+        assert!(t.elapsed() < Duration::from_millis(300), "build blocked for {:?}", t.elapsed());
+        assert!(v.session.is_none() && v.pending.is_some());
+        finish(&mut v);
+        let s = v.session.as_ref().expect("built");
+        assert_eq!(s.world.scene.len(), 1, "{:?}", s.game.error());
+        assert_eq!(v.mode, Mode::Edit);
+        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
+    }
+
+    /// Play starts playing only once its game is built; a later build replaces an earlier one.
+    #[test]
+    fn play_waits_for_its_game_and_newer_builds_win() {
+        let entry = slow_game("play", 0.2);
+        let mut v = Viewport::new(&entry);
+        v.mute = true;
+        v.build(false);
+        v.play();
+        assert_eq!(v.mode, Mode::Edit, "not playing before the game exists");
+        finish(&mut v);
+        assert_eq!(v.mode, Mode::Play);
+        assert!(v.pending.is_none(), "the replaced Edit build is not applied after Play");
+        let _ = std::fs::remove_dir_all(entry.parent().unwrap());
     }
 
     #[test]

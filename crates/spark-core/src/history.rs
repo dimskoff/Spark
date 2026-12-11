@@ -59,6 +59,8 @@ pub struct History {
     base_state: u64,
     /// Last state id handed out.
     last_state: u64,
+    /// An open group: its label and how many undo steps there were when it began (see [`History::begin_group`]).
+    group: Option<(String, usize)>,
 }
 
 impl Default for History {
@@ -70,7 +72,7 @@ impl Default for History {
 impl History {
     /// A history that keeps at most `limit` undo steps (the oldest are dropped).
     pub fn new(limit: usize) -> Self {
-        Self { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1), sealed: true, base_state: 0, last_state: 0 }
+        Self { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1), sealed: true, base_state: 0, last_state: 0, group: None }
     }
 
     fn new_state(&mut self) -> u64 {
@@ -95,6 +97,18 @@ impl History {
     /// The undone steps, the next one to redo last.
     pub fn redo_steps(&self) -> &[Entry] {
         &self.redo
+    }
+
+    /// Stages a rewrite of both stacks without recording an edit or moving the saved-state IDs. The caller
+    /// publishes the rewritten history only if the external change it describes can also be applied.
+    pub fn try_map_commands<E>(&self, mut map: impl FnMut(&mut Command, &str) -> Result<(), E>) -> Result<Self, E> {
+        let mut history = self.clone();
+        for entry in history.undo.iter_mut().chain(&mut history.redo) {
+            map(&mut entry.forward, &entry.label)?;
+            map(&mut entry.inverse, &entry.label)?;
+        }
+        history.seal();
+        Ok(history)
     }
 
     /// Applies `cmd` to the world and records it. Nothing is recorded on error.
@@ -123,7 +137,45 @@ impl History {
         if self.undo.len() > self.limit {
             // The oldest step can no longer be undone: the state after it is as far back as undo goes now.
             self.base_state = self.undo.remove(0).state;
+            if let Some((_, start)) = &mut self.group {
+                *start = start.saturating_sub(1);
+            }
         }
+    }
+
+    /// Starts a group: every step recorded until [`History::end_group`] becomes ONE undo step called `label`, so a
+    /// whole edit made of many commands (an assistant's answer, a paste, a tool that builds a level) is undone with one
+    /// undo. Groups do not nest: a second `begin_group` ends the open one first.
+    pub fn begin_group(&mut self, label: impl Into<String>) {
+        self.end_group();
+        self.sealed = true;
+        self.group = Some((label.into(), self.undo.len()));
+    }
+
+    /// Ends the open group: the steps recorded since [`History::begin_group`] fold into one (its forward is their
+    /// commands in order, its inverse their inverses in reverse order, both as a `Batch`). A group that recorded one
+    /// step keeps it with the group's label; an empty group leaves no step. No-op without an open group.
+    pub fn end_group(&mut self) {
+        let Some((label, start)) = self.group.take() else { return };
+        self.sealed = true;
+        if self.undo.len() <= start {
+            return;
+        }
+        let steps: Vec<Entry> = self.undo.drain(start..).collect();
+        let state = steps.last().map_or(self.base_state, |e| e.state);
+        let (forward, inverse) = if steps.len() == 1 {
+            let e = steps.into_iter().next().expect("one step");
+            (e.forward, e.inverse)
+        } else {
+            let inverses: Vec<Command> = steps.iter().rev().map(|e| e.inverse.clone()).collect();
+            (Command::Batch(steps.into_iter().map(|e| e.forward).collect()), Command::Batch(inverses))
+        };
+        self.undo.push(Entry { label, forward, inverse, merge_key: None, state });
+    }
+
+    /// Whether a group is open (see [`History::begin_group`]).
+    pub fn in_group(&self) -> bool {
+        self.group.is_some()
     }
 
     /// Ends the current step: the next `SetProperty` starts a new undo step even for the same node and path.
@@ -160,6 +212,7 @@ impl History {
 
     /// Forgets everything (after a scene load or a hot reload: old node ids may be gone).
     pub fn clear(&mut self) {
+        self.group = None;
         self.undo.clear();
         self.redo.clear();
         self.sealed = true;
@@ -169,6 +222,7 @@ impl History {
     /// Reverts the last step. Returns the nodes that changed (empty when there was nothing to undo). On error the
     /// step stays on the undo stack.
     pub fn undo(&mut self, world: &mut World) -> Result<Vec<NodeId>, CommandError> {
+        self.end_group();
         self.sealed = true;
         let Some(e) = self.undo.pop() else { return Ok(Vec::new()) };
         match world.apply(&e.inverse) {
@@ -185,6 +239,7 @@ impl History {
 
     /// Re-applies the last undone step. Returns the nodes that changed. On error the step stays on the redo stack.
     pub fn redo(&mut self, world: &mut World) -> Result<Vec<NodeId>, CommandError> {
+        self.end_group();
         self.sealed = true;
         let Some(e) = self.redo.pop() else { return Ok(Vec::new()) };
         match world.apply(&e.forward) {

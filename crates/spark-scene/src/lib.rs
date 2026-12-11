@@ -27,11 +27,15 @@
 //! assert_eq!(other.scene[other.scene.find("Crate").unwrap()].transform.position.y, 0.5);
 //! ```
 #![forbid(unsafe_code)]
+// `PrefabError` carries the file, line, key and chain of instances; it is built only on the error path.
+#![allow(clippy::result_large_err)]
 
 mod error;
 pub mod migrate;
 mod prefab;
 mod read;
+mod reload;
+pub mod stream;
 mod text;
 mod tree;
 mod world;
@@ -39,10 +43,15 @@ mod write;
 
 pub use error::{ErrorKind, SaveError, SaveIssue, SceneError};
 pub use migrate::{FORMAT_VERSION, STEPS, Step, migrate_table};
-pub use prefab::{Collapsed, FsLoader, PrefabError, PrefabSource, collapse, expand};
-pub use read::{Loaded, parse, read_version};
+pub use prefab::{
+    ChainLink, Collapsed, FsLoader, MAX_EXPANDED_NODES, PrefabError, PrefabSource, PreviousFiles, Refreshed, collapse, expand, expand_named,
+};
+pub use read::{Loaded, locate_node, parse, read_version};
+pub use reload::{PrefabUpdate, ReloadReport, reload_prefabs, reload_prefabs_with};
+pub use spark_core::doc::finish_replacing;
 pub use spark_core::doc::{Environment, FileKind, FileNode, SceneFile};
-pub use world::{SavedScene, SceneLoad, WorldError, load_scene, save_scene, save_scene_as, spawn_prefab};
+pub use stream::{CellGrid, DEFAULT_CELL_SIZE, PERSISTENT_SCENE, SplitWorld, WORLD_MANIFEST_FILE, WorldManifest, split_scene, write_world};
+pub use world::{SavedScene, SceneLoad, WorldError, load_scene, load_scene_staged, save_scene, save_scene_as, spawn_prefab};
 pub use write::{to_string, to_string_lossy};
 
 /// A file brought to the current format.

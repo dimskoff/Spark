@@ -127,14 +127,23 @@ fn check_keys(ty: &'static str, fields: &'static [FieldInfo], pairs: &[(String, 
     Ok(())
 }
 
+fn not_an_enum(info: &'static EnumInfo, v: &Value) -> ReflectError {
+    ReflectError::NotAnEnum { path: String::new(), ty: info.name, variants: info.variant_names().collect(), got: v.type_name() }
+}
+
 /// Splits an enum value into (variant index, its fields). A plain string names a unit variant.
 pub fn expect_enum<'a>(info: &'static EnumInfo, v: &'a Value) -> Result<(usize, &'a Pairs), ReflectError> {
     let (name, fields): (&str, &[(String, Value)]) = match v {
         Value::Enum { variant, fields } => (variant, fields),
         Value::Str(s) => (s, &[]),
-        other => {
-            return Err(ReflectError::WrongType { path: String::new(), expected: "enum", got: other.type_name() });
-        }
+        // `{"Box": {"size": [1, 1, 1]}}`: the variant as the only key, its fields as the value (how JSON and most
+        // people write a tagged union).
+        Value::Map(pairs) if pairs.len() == 1 && info.variants.iter().any(|x| x.name == pairs[0].0) => match &pairs[0].1 {
+            Value::Map(inner) => (&pairs[0].0, inner),
+            Value::None => (&pairs[0].0, &[]),
+            _ => return Err(not_an_enum(info, v)),
+        },
+        other => return Err(not_an_enum(info, other)),
     };
     let Some(idx) = info.variants.iter().position(|x| x.name == name) else {
         return Err(ReflectError::UnknownField {

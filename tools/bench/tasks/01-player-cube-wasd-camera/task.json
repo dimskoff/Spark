@@ -1,0 +1,20 @@
+{
+  "id": 1,
+  "title": "Player cube that moves with WASD and a camera that follows",
+  "template": "empty",
+  "prepared": false,
+  "prompt": "Player cube that moves with WASD and a camera that follows. Contract: the cube object is named 'player'; holding D for half a second moves it at least 0.3 units along +X; the camera moves with it.",
+  "time_limit_s": 1800,
+  "tool_call_limit": 40,
+  "accept": {
+    "commands": [
+      "{bin} test {game} bench_accept --max-time 600 --json"
+    ],
+    "why": "An evaluator scenario reads the scene object named 'player' and the camera: no input = no motion, 0.5 s of D = at least 0.3 units along +X, and the camera travels the same distance."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": true,
+    "reference": "reference/"
+  }
+}

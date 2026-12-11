@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use spark_core::texture_import::{self, TextureMips};
 use spark_core::{Assets, Color, CubemapId, ImageData, MeshId, TextureId};
 use wgpu::util::DeviceExt;
 
@@ -11,6 +12,21 @@ use crate::renderer::*;
 use crate::resources::*;
 
 impl Renderer {
+    /// GPU payload bytes currently owned for game meshes and textures, including mip levels.
+    /// Render targets, pipeline state and device allocator overhead are tracked separately.
+    pub fn asset_memory_bytes(&self) -> (u64, u64) {
+        let meshes = self.meshes.iter().flatten().map(|mesh| mesh.vertices.size() + mesh.indices.size()).sum();
+        let textures = self
+            .textures
+            .iter()
+            .map(|texture| &texture.texture)
+            .chain(self.cubemaps.iter().map(|cube| cube.view.texture()))
+            .chain(self.data_textures.values().map(wgpu::TextureView::texture))
+            .map(texture_payload)
+            .sum();
+        (meshes, textures)
+    }
+
     /// Uploads meshes/textures added to `assets` since the last frame.
     pub(crate) fn sync_assets(&mut self, assets: &Assets) {
         // After a reload the ids are new, but what was loaded from unchanged files is the same data: its GPU copy stays.
@@ -20,7 +36,7 @@ impl Renderer {
             old_textures = self.texture_uids.drain(..).zip(self.textures.drain(..)).collect();
             old_cubemaps = self.cubemap_uids.drain(..).zip(self.cubemaps.drain(..)).collect();
             // The shader bindings and the sky refer to the old numbers.
-            self.frame_group_key = (None, None, None);
+            self.frame_group_key = (None, None, None, 0, 0, 0);
             self.frame_group_stale = true;
             self.normal_mapped_groups.clear();
             self.shaders.clear();
@@ -37,35 +53,30 @@ impl Renderer {
                 continue;
             }
             self.uploads += 1;
-            let gpu = (!data.vertices.is_empty() && !data.indices.is_empty()).then(|| GpuMesh {
-                vertices: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("spark vertices"),
-                    contents: bytemuck::cast_slice(&data.vertices),
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                }),
-                indices: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("spark indices"),
-                    contents: bytemuck::cast_slice(&data.indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                }),
-                index_count: data.indices.len() as u32,
-                vertex_count: data.vertices.len(),
-                version: assets.mesh_version(MeshId(self.meshes.len() as u32)),
-            });
+            let gpu = upload_mesh(&self.device, data, assets.mesh_version(MeshId(self.meshes.len() as u32)));
             self.meshes.push(gpu);
         }
-        // Meshes edited in place (skinned models): rewrite their vertex buffers.
+        // Meshes edited in place (skinned models, procedural edits): rewrite their buffers, or make new ones when the
+        // size changed or the mesh was empty at upload.
         if assets.mesh_edits() != self.mesh_edits {
             self.mesh_edits = assets.mesh_edits();
             for (i, slot) in self.meshes.iter_mut().enumerate() {
-                let Some(gpu) = slot else { continue };
-                let version = assets.mesh_version(MeshId(i as u32));
-                if gpu.version == version {
+                let id = MeshId(i as u32);
+                let version = assets.mesh_version(id);
+                if slot.as_ref().is_some_and(|g| g.version == version) {
                     continue;
                 }
-                gpu.version = version;
-                if let Some(data) = assets.mesh(MeshId(i as u32)).filter(|d| d.vertices.len() == gpu.vertex_count) {
-                    self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
+                let Some(data) = assets.mesh(id).filter(|d| !d.vertices.is_empty() && !d.indices.is_empty()) else {
+                    *slot = None; // freed or emptied
+                    continue;
+                };
+                match slot {
+                    Some(gpu) if gpu.vertex_count == data.vertices.len() && gpu.index_count as usize == data.indices.len() => {
+                        gpu.version = version;
+                        self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
+                        self.queue.write_buffer(&gpu.indices, 0, bytemuck::cast_slice(&data.indices));
+                    }
+                    _ => *slot = upload_mesh(&self.device, data, version),
                 }
             }
         }
@@ -80,37 +91,13 @@ impl Renderer {
                 self.textures.push(gpu);
                 continue;
             }
-            self.uploads += 1;
-            let invalid = image.validate().err();
-            let gpu = if invalid.is_some() || image.width == 0 || image.height == 0 || image.width > max || image.height > max {
-                match &invalid {
-                    Some(e) => log::error!("texture is invalid ({e}); using magenta"),
-                    None => log::error!("texture {}x{} is not supported (max {max}x{max}); using magenta", image.width, image.height),
-                }
-                let magenta = ImageData::solid(Color::hex(0xff00ff));
-                upload_texture(
-                    &self.device,
-                    &self.queue,
-                    &self.texture_layout,
-                    &self.texture_samplers,
-                    &self.flat_normal,
-                    &magenta,
-                    COLOR_FORMAT,
-                    false,
-                )
-            } else {
-                upload_texture(
-                    &self.device,
-                    &self.queue,
-                    &self.texture_layout,
-                    &self.texture_samplers,
-                    &self.flat_normal,
-                    image,
-                    COLOR_FORMAT,
-                    true,
-                )
-            };
+            let path = assets.texture_path(id);
+            let gpu = self.upload_image(image, assets.texture_mips(id), path.as_deref());
             self.textures.push(gpu);
+        }
+        if assets.texture_edits() != self.texture_edits {
+            self.texture_edits = assets.texture_edits();
+            self.replace_textures(assets);
         }
         if !old_textures.is_empty() {
             let alive: std::collections::HashSet<u64> = self.texture_uids.iter().copied().collect();
@@ -133,11 +120,166 @@ impl Renderer {
                     Some(e) => log::error!("cubemap is invalid ({e}); using white"),
                     None => log::error!("cubemap faces {0}x{0} are too big (max {1}); using white", faces[0].width, max),
                 }
-                upload_cube(&self.device, &self.queue, &std::array::from_fn(|_| ImageData::solid(Color::WHITE)))
+                upload_cube(&self.device, &self.queue, &self.mip_gen, &std::array::from_fn(|_| ImageData::solid(Color::WHITE)))
             } else {
-                upload_cube(&self.device, &self.queue, faces)
+                upload_cube(&self.device, &self.queue, &self.mip_gen, faces)
             };
             self.cubemaps.push(gpu);
+        }
+    }
+}
+
+fn texture_payload(texture: &wgpu::Texture) -> u64 {
+    let format = texture.format();
+    let (bw, bh) = format.block_dimensions();
+    let bytes = u64::from(format.block_copy_size(None).unwrap_or(0));
+    let layers = u64::from(texture.depth_or_array_layers());
+    (0..texture.mip_level_count())
+        .map(|level| {
+            let w = (texture.width() >> level).max(1).div_ceil(bw);
+            let h = (texture.height() >> level).max(1).div_ceil(bh);
+            u64::from(w) * u64::from(h) * bytes * layers
+        })
+        .sum()
+}
+
+/// The GPU upload plan of one imported mip chain, and why it is not the compressed one when the device cannot
+/// sample that format.
+pub(crate) struct PackedUpload {
+    pub(crate) format: wgpu::TextureFormat,
+    /// None when the chain is uploaded as stored; otherwise why the pixels go up uncompressed.
+    pub(crate) fallback: Option<&'static str>,
+}
+
+/// Why an imported block chain is uploaded as uncompressed pixels: the device has no BC sampler at all.
+pub(crate) const NO_BC_SUPPORT: &str = "device has no BC texture support";
+
+/// The upload plan for an imported chain: its block format when the device can sample it, the uncompressed pixels
+/// otherwise. Pure, so every outcome is unit-tested without a device.
+pub(crate) fn packed_upload(format: texture_import::Format, bc_supported: bool) -> PackedUpload {
+    use texture_import::Format;
+    match (format, bc_supported) {
+        (Format::Bc3, true) => PackedUpload { format: wgpu::TextureFormat::Bc3RgbaUnormSrgb, fallback: None },
+        (Format::Bc7, true) => PackedUpload { format: wgpu::TextureFormat::Bc7RgbaUnormSrgb, fallback: None },
+        // BC5 keeps a normal's x and y: linear data, not sRGB colour.
+        (Format::Bc5, true) => PackedUpload { format: wgpu::TextureFormat::Bc5RgUnorm, fallback: None },
+        // Nothing was encoded (or no codec covers the size): the stored pixels are sRGB colour.
+        (Format::None, _) => PackedUpload { format: wgpu::TextureFormat::Rgba8UnormSrgb, fallback: None },
+        // No BC support: the uncompressed chain goes up as stored. A BC5 chain is linear, so is its fallback.
+        (Format::Bc5, false) => PackedUpload { format: wgpu::TextureFormat::Rgba8Unorm, fallback: Some(NO_BC_SUPPORT) },
+        (Format::Bc3 | Format::Bc7, false) => PackedUpload { format: wgpu::TextureFormat::Rgba8UnormSrgb, fallback: Some(NO_BC_SUPPORT) },
+    }
+}
+
+impl Renderer {
+    /// Uploads one imported chain: its blocks when the device can sample them, the uncompressed chain otherwise.
+    fn upload_image(&mut self, image: &ImageData, imported: Option<&TextureMips>, path: Option<&str>) -> GpuTexture {
+        self.uploads += 1;
+        let max = self.device.limits().max_texture_dimension_2d;
+        let invalid = image.validate().err();
+        if invalid.is_some() || image.width == 0 || image.height == 0 || image.width > max || image.height > max {
+            match &invalid {
+                Some(e) => log::error!("texture is invalid ({e}); using magenta"),
+                None => log::error!("texture {}x{} is not supported (max {max}x{max}); using magenta", image.width, image.height),
+            }
+            let magenta = ImageData::solid(Color::hex(0xff00ff));
+            upload_texture(
+                &self.device,
+                &self.queue,
+                &self.texture_layout,
+                &self.texture_samplers,
+                &self.flat_normal,
+                &magenta,
+                COLOR_FORMAT,
+                None,
+            )
+        } else if let Some(mips) = imported {
+            let packed = mips.format != texture_import::Format::None && !mips.blocks.is_empty();
+            let bc = self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+            let plan = packed_upload(if packed { mips.format } else { texture_import::Format::None }, bc);
+            if let Some(reason) = plan.fallback {
+                log::warn!(
+                    "texture '{}' is stored as {}, but the {reason}: uploading uncompressed pixels",
+                    path.unwrap_or("<runtime image>"),
+                    mips.format.label()
+                );
+            }
+            let compressed = packed && plan.fallback.is_none();
+            let rgba;
+            let format = plan.format;
+            let bytes = if compressed {
+                mips.blocks.as_slice()
+            } else {
+                rgba = [&image.pixels[..], &mips.rgba_tail[..]].concat();
+                rgba.as_slice()
+            };
+            let texture = self.device.create_texture_with_data(
+                &self.queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("spark imported texture"),
+                    size: extent((image.width, image.height)),
+                    mip_level_count: texture_import::levels(image.width, image.height).count() as u32,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                bytes,
+            );
+            let mut gpu = bind_texture(&self.device, &self.texture_layout, &self.texture_samplers, &self.flat_normal, texture);
+            gpu.fallback = plan.fallback;
+            gpu
+        } else {
+            upload_texture(
+                &self.device,
+                &self.queue,
+                &self.texture_layout,
+                &self.texture_samplers,
+                &self.flat_normal,
+                image,
+                COLOR_FORMAT,
+                Some(&self.mip_gen),
+            )
+        }
+    }
+
+    /// Textures that were freed: their GPU copy goes, with everything that holds on to it.
+    fn replace_textures(&mut self, assets: &Assets) {
+        // A replaced or freed cubemap (a re-baked atmosphere sky) is uploaded again into its own slot: the old GPU
+        // cube is dropped instead of piling up.
+        for i in 0..self.cubemaps.len() {
+            let id = CubemapId(i as u32);
+            let uid = assets.cubemap_uid(id);
+            if self.cubemap_uids.get(i) == Some(&uid) {
+                continue;
+            }
+            let Some(faces) = assets.cubemap(id) else { continue };
+            if faces.iter().any(|f| f.validate().is_err()) {
+                continue;
+            }
+            self.uploads += 1;
+            self.cubemaps[i] = upload_cube(&self.device, &self.queue, &self.mip_gen, faces);
+            self.cubemap_uids[i] = uid;
+        }
+        for i in 0..self.textures.len() {
+            let id = TextureId(i as u32);
+            let uid = assets.texture_uid(id);
+            if self.texture_uids[i] == uid {
+                continue;
+            }
+            let Some(image) = assets.texture(id) else { continue };
+            let path = assets.texture_path(id);
+            let gpu = self.upload_image(image, assets.texture_mips(id), path.as_deref());
+            self.textures[i] = gpu;
+            let old = std::mem::replace(&mut self.texture_uids[i], uid);
+            self.data_textures.retain(|(u, _), _| *u != old);
+            self.normal_mapped_groups.clear();
+            for s in self.shaders.iter_mut().filter(|s| s.textures.contains(&Some(id))) {
+                // Bound again by `sync_shaders`.
+                s.textures = [Some(TextureId(u32::MAX)); 2];
+            }
         }
     }
 }
@@ -158,27 +300,93 @@ impl Renderer {
             return;
         }
         self.uploads += 1;
-        let (levels, data) = data_mips(image, role);
-        let texture = self.device.create_texture_with_data(
+        // A BC5 normal map imports as a two-channel block chain: upload it as stored instead of drawing GPU mips
+        // from pixels whose blue channel is not part of the format (the surface shader rebuilds z from x and y).
+        let bc5 = assets
+            .texture_mips(TextureId(t as u32))
+            .filter(|mips| role == MapRole::Normal && mips.format.two_channel() && !mips.blocks.is_empty())
+            .filter(|_| self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC));
+        if let Some(mips) = bc5 {
+            let texture = self.device.create_texture_with_data(
+                &self.queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("spark data texture"),
+                    size: extent((image.width, image.height)),
+                    mip_level_count: texture_import::levels(image.width, image.height).count() as u32,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Bc5RgUnorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &mips.blocks,
+            );
+            self.data_textures.insert(key, texture.create_view(&Default::default()));
+            return;
+        }
+        // A runtime atlas (terrain layers) ships an RGBA mip tail generated per tile; drawing GPU mips
+        // would average across the tile borders and paint a pale seam at every texture repeat.
+        let imported = assets
+            .texture_mips(TextureId(t as u32))
+            .filter(|mips| mips.format == texture_import::Format::None && !mips.rgba_tail.is_empty());
+        if let Some(mips) = imported {
+            let chain = [&image.pixels[..], &mips.rgba_tail[..]].concat();
+            let texture = self.device.create_texture_with_data(
+                &self.queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("spark data texture"),
+                    size: extent((image.width, image.height)),
+                    mip_level_count: texture_import::levels(image.width, image.height).count() as u32,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: DATA_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &chain,
+            );
+            self.data_textures.insert(key, texture.create_view(&Default::default()));
+            return;
+        }
+        let mode = match role {
+            MapRole::Normal => crate::mips::MipMode::Normal,
+            MapRole::Data => crate::mips::MipMode::Data,
+        };
+        let texture = crate::mips::texture_with_mips(
+            &self.device,
             &self.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("spark data texture"),
-                size: extent((image.width, image.height)),
-                mip_level_count: levels,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DATA_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &data,
+            &self.mip_gen,
+            "spark data texture",
+            (image.width, image.height, 1),
+            DATA_FORMAT,
+            mode,
+            &image.pixels,
         );
         self.data_textures.insert(key, texture.create_view(&Default::default()));
     }
+
+    /// Textures that went up as uncompressed pixels because the device cannot sample their imported block chain:
+    /// (texture id index, reason). Tests and the import report read it.
+    pub fn uncompressed_fallbacks(&self) -> Vec<(u32, &'static str)> {
+        self.textures.iter().enumerate().filter_map(|(index, texture)| texture.fallback.map(|reason| (index as u32, reason))).collect()
+    }
+
+    /// Whether the surface shader must rebuild z for this material's normal map: its imported chain is BC5 (two
+    /// channels) and the device can sample it - the same predicate that decides the upload.
+    pub(crate) fn normal_map_is_two_channel(&self, assets: &Assets, texture: Option<usize>) -> bool {
+        let Some(t) = texture else { return false };
+        if !self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
+            return false;
+        }
+        assets.texture_mips(TextureId(t as u32)).is_some_and(|mips| mips.format.two_channel() && !mips.blocks.is_empty())
+    }
 }
 
-/// Full mip chain of a data texture: plain averages, normals as vectors.
+/// Full mip chain of a data texture on the CPU: plain averages, normals as vectors. The reference the GPU chains are
+/// tested against.
+#[cfg(test)]
 pub(crate) fn data_mips(image: &ImageData, role: MapRole) -> (u32, Vec<u8>) {
     let (mut w, mut h) = (image.width as usize, image.height as usize);
     let levels = 32 - (w.max(h) as u32).leading_zeros();
@@ -212,30 +420,20 @@ pub(crate) fn data_mips(image: &ImageData, role: MapRole) -> (u32, Vec<u8>) {
 }
 
 /// Uploads six square faces (+X, -X, +Y, -Y, +Z, -Z) with a full mip chain each.
-pub(crate) fn upload_cube(device: &wgpu::Device, queue: &wgpu::Queue, faces: &[ImageData; 6]) -> GpuCube {
+pub(crate) fn upload_cube(device: &wgpu::Device, queue: &wgpu::Queue, mip_gen: &crate::mips::MipGen, faces: &[ImageData; 6]) -> GpuCube {
     let size = faces[0].width;
-    let mut mips = 1;
-    let mut data = Vec::new();
-    for face in faces {
-        let (levels, bytes) = build_mips(face);
-        mips = levels;
-        data.extend_from_slice(&bytes);
-    }
-    let texture = device.create_texture_with_data(
+    let data: Vec<u8> = faces.iter().flat_map(|f| f.pixels.iter().copied()).collect();
+    let texture = crate::mips::texture_with_mips(
+        device,
         queue,
-        &wgpu::TextureDescriptor {
-            label: Some("spark sky cubemap"),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 },
-            mip_level_count: mips,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COLOR_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
+        mip_gen,
+        "spark sky cubemap",
+        (size, size, 6),
+        COLOR_FORMAT,
+        crate::mips::MipMode::Color,
         &data,
     );
+    let mips = texture.mip_level_count();
     let view =
         texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
     GpuCube { view, mips }
@@ -250,24 +448,46 @@ pub(crate) fn upload_texture(
     flat: &crate::resources::FlatMaps,
     image: &ImageData,
     format: wgpu::TextureFormat,
-    mipmaps: bool,
+    mips: Option<&crate::mips::MipGen>,
 ) -> GpuTexture {
-    let (levels, data) = if mipmaps { build_mips(image) } else { (1, std::borrow::Cow::Borrowed(&image.pixels[..])) };
-    let texture = device.create_texture_with_data(
-        queue,
-        &wgpu::TextureDescriptor {
-            label: Some("spark texture"),
-            size: extent((image.width, image.height)),
-            mip_level_count: levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+    let texture = match mips {
+        // A full chain is drawn on the GPU (colors only: `format` is the sRGB color format then).
+        Some(mip_gen) => crate::mips::texture_with_mips(
+            device,
+            queue,
+            mip_gen,
+            "spark texture",
+            (image.width, image.height, 1),
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        &data,
-    );
+            crate::mips::MipMode::Color,
+            &image.pixels,
+        ),
+        None => device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("spark texture"),
+                size: extent((image.width, image.height)),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &image.pixels,
+        ),
+    };
+    bind_texture(device, layout, samplers, flat, texture)
+}
+
+fn bind_texture(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    samplers: &[wgpu::Sampler; 4],
+    flat: &crate::resources::FlatMaps,
+    texture: wgpu::Texture,
+) -> GpuTexture {
     let view = texture.create_view(&Default::default());
     let bind_group = |sampler: &wgpu::Sampler| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -289,54 +509,447 @@ pub(crate) fn upload_texture(
         linear_clamp: bind_group(&samplers[3]),
         texture,
         view,
+        // The caller sets it when the upload fell back to pixels (`upload_image`).
+        fallback: None,
     }
 }
 
-/// Full mip chain (box filter in linear space, sRGB RGBA8): kills moire on distant tiled surfaces.
+/// Full mip chain on the CPU (box filter in linear space, sRGB RGBA8): the reference the GPU chains are tested against.
+///
+/// Each level is made from the 8-bit level above it, on all cores: no float copy of the image (an 8192x8192 texture used
+/// to take a gigabyte of floats and seconds of one core).
+#[cfg(test)]
 pub(crate) fn build_mips(image: &ImageData) -> (u32, std::borrow::Cow<'_, [u8]>) {
     let (mut w, mut h) = (image.width as usize, image.height as usize);
     let levels = 32 - (w.max(h) as u32).leading_zeros();
     if levels <= 1 {
         return (1, std::borrow::Cow::Borrowed(&image.pixels[..]));
     }
-    let to_lin: Vec<f32> = (0..256).map(|i| (i as f32 / 255.0).powf(2.2)).collect();
-    let mut out = image.pixels.clone();
-    let mut cur: Vec<f32> = image
-        .pixels
-        .chunks(4)
-        .flat_map(|p| [to_lin[p[0] as usize], to_lin[p[1] as usize], to_lin[p[2] as usize], p[3] as f32 / 255.0])
-        .collect();
+    let to_lin: [f32; 256] = std::array::from_fn(|i| (i as f32 / 255.0).powf(2.2));
+    let mut total = 0;
+    let (mut tw, mut th) = (w, h);
+    for _ in 0..levels {
+        total += tw * th * 4;
+        (tw, th) = ((tw / 2).max(1), (th / 2).max(1));
+    }
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&image.pixels);
+    let mut start = 0;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
     for _ in 1..levels {
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        let mut next = vec![0.0f32; nw * nh * 4];
-        for y in 0..nh {
-            for x in 0..nw {
-                let mut acc = [0.0f32; 4];
-                let mut wsum = 0.0;
-                for (sx, sy) in [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)] {
-                    let (sx, sy) = (sx.min(w - 1), sy.min(h - 1));
-                    let p = &cur[(sy * w + sx) * 4..][..4];
-                    // alpha-weighted color so transparent texels don't bleed dark fringes
-                    let a = p[3].max(1e-4);
-                    for c in 0..3 {
-                        acc[c] += p[c] * a;
-                    }
-                    acc[3] += p[3];
-                    wsum += a;
+        let next = out.len();
+        out.resize(next + nw * nh * 4, 0);
+        let (done, dst) = out.split_at_mut(next);
+        let src = &done[start..start + w * h * 4];
+        let rows = nh.div_ceil(threads).max(1);
+        let lin = &to_lin;
+        std::thread::scope(|scope| {
+            for (n, chunk) in dst.chunks_mut(rows * nw * 4).enumerate() {
+                let mut work = move || downsample_rows(src, (w, h), chunk, nw, n * rows, lin);
+                // Small levels are not worth a thread.
+                if nw * nh < 64 * 64 {
+                    work();
+                } else {
+                    scope.spawn(work);
                 }
-                let o = &mut next[(y * nw + x) * 4..][..4];
-                for c in 0..3 {
-                    o[c] = acc[c] / wsum;
-                }
-                o[3] = acc[3] / 4.0;
             }
-        }
-        out.extend(next.chunks(4).flat_map(|p| {
-            let e = |v: f32| (v.max(0.0).powf(1.0 / 2.2) * 255.0 + 0.5).min(255.0) as u8;
-            [e(p[0]), e(p[1]), e(p[2]), (p[3] * 255.0 + 0.5).min(255.0) as u8]
-        }));
-        cur = next;
+        });
+        start = next;
         (w, h) = (nw, nh);
     }
     (levels, std::borrow::Cow::Owned(out))
+}
+
+#[cfg(test)]
+/// Rows `first..` of the level below `src` (`w` x `h`, RGBA8 sRGB) into `dst` (whole rows of `nw` pixels).
+fn downsample_rows(src: &[u8], (w, h): (usize, usize), dst: &mut [u8], nw: usize, first: usize, to_lin: &[f32; 256]) {
+    let enc = |v: f32| (v.max(0.0).powf(1.0 / 2.2) * 255.0 + 0.5).min(255.0) as u8;
+    for (r, row) in dst.chunks_mut(nw * 4).enumerate() {
+        let y = first + r;
+        for x in 0..nw {
+            let mut acc = [0.0f32; 4];
+            let mut wsum = 0.0;
+            for (sx, sy) in [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)] {
+                let (sx, sy) = (sx.min(w - 1), sy.min(h - 1));
+                let p = &src[(sy * w + sx) * 4..][..4];
+                // alpha-weighted color so transparent texels don't bleed dark fringes
+                let a = (p[3] as f32 / 255.0).max(1e-4);
+                for c in 0..3 {
+                    acc[c] += to_lin[p[c] as usize] * a;
+                }
+                acc[3] += p[3] as f32 / 255.0;
+                wsum += a;
+            }
+            let o = &mut row[x * 4..][..4];
+            for c in 0..3 {
+                o[c] = enc(acc[c] / wsum);
+            }
+            o[3] = (acc[3] / 4.0 * 255.0 + 0.5).min(255.0) as u8;
+        }
+    }
+}
+
+/// GPU buffers of a mesh; `None` for an empty one.
+fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version: u64) -> Option<GpuMesh> {
+    (!data.vertices.is_empty() && !data.indices.is_empty()).then(|| GpuMesh {
+        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("spark vertices"),
+            contents: bytemuck::cast_slice(&data.vertices),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+        }),
+        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("spark indices"),
+            contents: bytemuck::cast_slice(&data.indices),
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        }),
+        index_count: data.indices.len() as u32,
+        vertex_count: data.vertices.len(),
+        version,
+    })
+}
+
+#[cfg(test)]
+mod mip_tests {
+    use super::*;
+
+    /// Full mip chain on the CPU (box filter in linear space, sRGB RGBA8): the reference the GPU chains are tested against.
+    fn reference_mips(image: &ImageData) -> (u32, std::borrow::Cow<'_, [u8]>) {
+        let (mut w, mut h) = (image.width as usize, image.height as usize);
+        let levels = 32 - (w.max(h) as u32).leading_zeros();
+        if levels <= 1 {
+            return (1, std::borrow::Cow::Borrowed(&image.pixels[..]));
+        }
+        let to_lin: Vec<f32> = (0..256).map(|i| (i as f32 / 255.0).powf(2.2)).collect();
+        let mut out = image.pixels.clone();
+        let mut cur: Vec<f32> = image
+            .pixels
+            .chunks(4)
+            .flat_map(|p| [to_lin[p[0] as usize], to_lin[p[1] as usize], to_lin[p[2] as usize], p[3] as f32 / 255.0])
+            .collect();
+        for _ in 1..levels {
+            let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+            let mut next = vec![0.0f32; nw * nh * 4];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let mut acc = [0.0f32; 4];
+                    let mut wsum = 0.0;
+                    for (sx, sy) in [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)] {
+                        let (sx, sy) = (sx.min(w - 1), sy.min(h - 1));
+                        let p = &cur[(sy * w + sx) * 4..][..4];
+                        // alpha-weighted color so transparent texels don't bleed dark fringes
+                        let a = p[3].max(1e-4);
+                        for c in 0..3 {
+                            acc[c] += p[c] * a;
+                        }
+                        acc[3] += p[3];
+                        wsum += a;
+                    }
+                    let o = &mut next[(y * nw + x) * 4..][..4];
+                    for c in 0..3 {
+                        o[c] = acc[c] / wsum;
+                    }
+                    o[3] = acc[3] / 4.0;
+                }
+            }
+            out.extend(next.chunks(4).flat_map(|p| {
+                let e = |v: f32| (v.max(0.0).powf(1.0 / 2.2) * 255.0 + 0.5).min(255.0) as u8;
+                [e(p[0]), e(p[1]), e(p[2]), (p[3] * 255.0 + 0.5).min(255.0) as u8]
+            }));
+            cur = next;
+            (w, h) = (nw, nh);
+        }
+        (levels, std::borrow::Cow::Owned(out))
+    }
+
+    #[test]
+    fn mips_from_8_bit_levels_match_the_float_chain() {
+        // A noisy, partly transparent 300x200 image (odd sizes on the way down).
+        let (w, h) = (300u32, 200u32);
+        let mut seed = 12345u32;
+        let pixels: Vec<u8> = (0..w * h * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let image = ImageData { width: w, height: h, pixels };
+        let (la, a) = build_mips(&image);
+        let (lb, b) = reference_mips(&image);
+        assert_eq!((la, a.len()), (lb, b.len()));
+        let worst = a.iter().zip(b.iter()).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap();
+        assert!(worst <= 3, "a level differs by {worst}");
+    }
+}
+/// The upload plan, and the GPU path of an imported block chain: the plan picks the format, a BC5 normal map is
+/// sampled with z rebuilt, and a device without BC still gets the uncompressed picture.
+#[cfg(test)]
+mod texture_upload_tests {
+    use super::*;
+    use crate::resources::MapRole;
+    use crate::tests::{gpu_guard, gpu_renderer, unavailable};
+    use spark_core::texture_import::Format;
+    use spark_core::{Light, Material, MeshData, ObjectId, Vec3, World};
+
+    /// Every imported format, with and without a BC sampler: the whole decision, including the reason string.
+    #[test]
+    fn the_upload_plan_names_the_format_and_the_reason_for_every_import() {
+        let table = [
+            (Format::None, true, wgpu::TextureFormat::Rgba8UnormSrgb, None),
+            (Format::None, false, wgpu::TextureFormat::Rgba8UnormSrgb, None),
+            (Format::Bc3, true, wgpu::TextureFormat::Bc3RgbaUnormSrgb, None),
+            (Format::Bc7, true, wgpu::TextureFormat::Bc7RgbaUnormSrgb, None),
+            (Format::Bc5, true, wgpu::TextureFormat::Bc5RgUnorm, None),
+            (Format::Bc3, false, wgpu::TextureFormat::Rgba8UnormSrgb, Some(NO_BC_SUPPORT)),
+            (Format::Bc7, false, wgpu::TextureFormat::Rgba8UnormSrgb, Some(NO_BC_SUPPORT)),
+            (Format::Bc5, false, wgpu::TextureFormat::Rgba8Unorm, Some(NO_BC_SUPPORT)),
+        ];
+        for (format, bc_supported, expected, reason) in table {
+            let plan = packed_upload(format, bc_supported);
+            assert_eq!(plan.format, expected, "{} with BC support {bc_supported}", format.label());
+            assert_eq!(plan.fallback, reason, "{} with BC support {bc_supported}", format.label());
+        }
+        // The string the import report and the warning carry.
+        assert_eq!(NO_BC_SUPPORT, "device has no BC texture support");
+    }
+
+    /// One BC5 tile per 4x4 block: two equal endpoints (every 3-bit index then reads a0) and six index bytes. The
+    /// red block is the normal's x, the green block its y.
+    fn constant_bc5(level: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
+        let (x, y) = (level[0], level[1]);
+        for _ in 0..width.div_ceil(4) * height.div_ceil(4) {
+            out.extend_from_slice(&[x, x, 0, 0, 0, 0, 0, 0, y, y, 0, 0, 0, 0, 0, 0]);
+        }
+    }
+
+    /// One texel of a tangent-space normal map: rgb = (x, y, z) * 0.5 + 0.5, unit length.
+    fn normal_texel(x: f32, y: f32) -> [u8; 4] {
+        let encode = |v: f32| ((v * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+        [encode(x), encode(y), encode((1.0 - x * x - y * y).max(0.0).sqrt()), 255]
+    }
+
+    /// A flat 64x64 normal map of one tilt (every texel the same, so any mip level and any block decode alike).
+    fn flat_normal_map(x: f32, y: f32) -> ImageData {
+        let texel = normal_texel(x, y);
+        ImageData::new(64, 64, texel.iter().copied().cycle().take(64 * 64 * 4).collect())
+    }
+
+    /// The image and the BC5 chain the importer writes for a flat normal map of one tilt.
+    fn bc5_normal_map(x: f32, y: f32) -> (ImageData, TextureMips) {
+        let image = flat_normal_map(x, y);
+        let source = image.encode_png().expect("the normal map encodes as a PNG");
+        let cache = texture_import::compile(&source, image, Format::Bc5, Some(constant_bc5));
+        let (image, mips) = texture_import::decode(&cache, &source).expect("the cache decodes");
+        assert_eq!(mips.format, Format::Bc5, "the import must store a normal map as BC5");
+        assert_eq!(&image.pixels[..4], &normal_texel(x, y)[..], "the base level is the source image");
+        (image, mips)
+    }
+
+    /// A white plastic cube seen face on, lit by one lamp to the camera's right: only the normal map decides how
+    /// bright the middle of its face is.
+    fn tilted_face_world() -> (World, ObjectId) {
+        let mut world = World::default();
+        world.scene.background = Color::BLACK;
+        world.scene.ambient = Color::BLACK;
+        world.scene.sun.intensity = 0.0;
+        world.render.shadows = false;
+        let cube = world.add_mesh(MeshData::cube(2.0));
+        let object = world.spawn(cube, Material::pbr(Color::WHITE, 0.0, 0.9));
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 4.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        let lamp = world.spawn_empty();
+        let light = world.scene.get_mut(lamp).expect("the lamp");
+        light.transform.position = Vec3::new(3.0, 0.0, 3.0);
+        light.light = Some(Light::point(Color::WHITE, 1.0, 20.0));
+        (world, object)
+    }
+
+    /// Red channel of the middle of the face with `normal` bound as the material's normal map.
+    fn face_shade(r: &mut Renderer, world: &mut World, object: ObjectId, normal: Option<TextureId>) -> u8 {
+        let material = Material::pbr(Color::WHITE, 0.0, 0.9).with_normal_map(normal);
+        world.scene.get_mut(object).expect("the face").material = material;
+        r.screenshot(world).expect("screenshot").pixel(32, 32)[0]
+    }
+
+    /// The BC5 blocks are what the shader samples: each tilt shades exactly like the same tilt stored as
+    /// uncompressed RGBA (which is what proves z was rebuilt from x and y - a blue channel a BC5 texture does not
+    /// have would make every normal wrong), and the face lies flat between the two opposite tilts, because one of
+    /// them faces the lamp and the other turns away from it.
+    #[test]
+    fn a_bc5_normal_map_lights_like_an_uncompressed_one() {
+        let _gpu = gpu_guard();
+        let Some(mut r) = gpu_renderer(64, 64) else { return };
+        if !r.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
+            unavailable("the adapter cannot sample BC textures");
+            return;
+        }
+        let (mut world, object) = tilted_face_world();
+        // The cube's UV frame decides which tilt faces the lamp, so neither sign is assumed: the two opposite
+        // tilts must straddle the flat map, and each of them must shade like its own RGBA twin.
+        let (right_image, right_mips) = bc5_normal_map(0.5, 0.0);
+        let right = world.assets.insert_prepared_texture("rock_normal.png", right_image, Some(right_mips)).expect("the BC5 normal map");
+        let (left_image, left_mips) = bc5_normal_map(-0.5, 0.0);
+        let left = world.assets.insert_prepared_texture("rock_normal_away.png", left_image, Some(left_mips)).expect("the BC5 normal map");
+        let right_rgba =
+            world.assets.insert_prepared_texture("rock_normal_rgba.png", flat_normal_map(0.5, 0.0), None).expect("the RGBA normal map");
+        let left_rgba = world
+            .assets
+            .insert_prepared_texture("rock_normal_rgba_away.png", flat_normal_map(-0.5, 0.0), None)
+            .expect("the RGBA normal map");
+        let flat = world.assets.insert_prepared_texture("rock_normal_flat.png", flat_normal_map(0.0, 0.0), None).expect("the flat map");
+        assert!(r.normal_map_is_two_channel(&world.assets, Some(right.0 as usize)), "a BC5 normal map is two-channel");
+        assert!(!r.normal_map_is_two_channel(&world.assets, Some(right_rgba.0 as usize)), "RGBA pixels carry z");
+        let (bc5_right, bc5_left) =
+            (face_shade(&mut r, &mut world, object, Some(right)), face_shade(&mut r, &mut world, object, Some(left)));
+        let (rgba_right, rgba_left) =
+            (face_shade(&mut r, &mut world, object, Some(right_rgba)), face_shade(&mut r, &mut world, object, Some(left_rgba)));
+        let flat_shade = face_shade(&mut r, &mut world, object, Some(flat));
+        eprintln!("BC5 normal map: tilts {bc5_right} / {bc5_left}, RGBA twins {rgba_right} / {rgba_left}, flat {flat_shade}");
+        for (bc5, rgba, tilt) in [(bc5_right, rgba_right, 0.5), (bc5_left, rgba_left, -0.5)] {
+            let error = (i32::from(bc5) - i32::from(rgba)).abs();
+            assert!(
+                error <= 3,
+                "the BC5 tilt {tilt} shaded {bc5}, the same tilt as RGBA shaded {rgba} ({error}/255 apart): z is not rebuilt from x and y"
+            );
+        }
+        let (lit, away) = (bc5_right.max(bc5_left), bc5_right.min(bc5_left));
+        assert!(
+            lit > flat_shade && flat_shade > away,
+            "the tilt towards the lamp {lit} and the one away {away} must lie either side of the flat face {flat_shade}"
+        );
+        assert!(lit - away > 30, "a normal map tilt of 0.5 must visibly change the shading: {lit} vs {away}");
+        assert_eq!(r.uncompressed_fallbacks(), Vec::new(), "a BC-capable device uploads the blocks");
+        // The picture the report points at: the same face, close enough to fill the frame.
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 2.4);
+        face_shade(&mut r, &mut world, object, Some(right));
+        let shot = r.screenshot(&world).expect("screenshot");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tex-task/bc5-normal.png");
+        shot.save_png(&path).expect("the screenshot is written");
+        eprintln!("BC5 normal map screenshot: {}", path.display());
+    }
+
+    /// A device without BC gets the uncompressed picture: the plan says so, the chain it uploads is the source
+    /// image, and that chain samples like an uncompressed normal map of the same tilt.
+    #[test]
+    fn a_bc5_chain_falls_back_to_the_uncompressed_pixels() {
+        let _gpu = gpu_guard();
+        let Some(mut r) = gpu_renderer(64, 64) else { return };
+        let (image, mips) = bc5_normal_map(0.5, 0.0);
+        let (width, height) = (image.width, image.height);
+        let (pixels, tail) = (image.pixels.clone(), mips.rgba_tail.clone());
+        let plan = packed_upload(mips.format, false);
+        assert_eq!(plan.format, wgpu::TextureFormat::Rgba8Unorm);
+        assert_eq!(plan.fallback, Some(NO_BC_SUPPORT));
+        // What that plan uploads: the chain as the import stored it, base level first.
+        let chain = [&pixels[..], &tail[..]].concat();
+        assert_eq!(&chain[..pixels.len()], &pixels[..], "level 0 is the source image itself");
+        let (mut world, object) = tilted_face_world();
+        let bc5 = world.assets.insert_prepared_texture("rock_normal.png", image, Some(mips)).expect("the BC5 normal map");
+        let flat =
+            world.assets.insert_prepared_texture("rock_normal_rgba.png", flat_normal_map(0.5, 0.0), None).expect("the RGBA normal map");
+        // This machine has BC, so the fallback texture is uploaded here the way a device without it would: with the
+        // plan's format and bytes, ahead of the material bind group that samples it.
+        let texture = r.device.create_texture_with_data(
+            &r.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("spark fallback normal map"),
+                size: extent((width, height)),
+                mip_level_count: texture_import::levels(width, height).count() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: plan.format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &chain,
+        );
+        r.data_textures.insert((world.assets.texture_uid(bc5), MapRole::Normal), texture.create_view(&Default::default()));
+        let fallback = face_shade(&mut r, &mut world, object, Some(bc5));
+        let reference = face_shade(&mut r, &mut world, object, Some(flat));
+        let error = (i32::from(fallback) - i32::from(reference)).abs();
+        assert!(
+            error <= 3,
+            "the uncompressed chain shaded {fallback}, an RGBA normal map of the same tilt {reference} ({error}/255 apart)"
+        );
+        eprintln!("uncompressed fallback: centre {fallback} (RGBA reference {reference})");
+    }
+
+    /// The BC7 block codec against the device: a colour ramp imported as BC7, uploaded as Bc7RgbaUnormSrgb and drawn
+    /// unlit stays within 8/255 per channel of the very same ramp uploaded uncompressed. Comparing the two renders
+    /// pixel by pixel needs no uv arithmetic, and it is the only check that the blocks the codec writes are valid
+    /// BC7, because only the GPU decodes them here.
+    #[test]
+    fn a_bc7_colour_texture_round_trips() {
+        let _gpu = gpu_guard();
+        let Some(mut r) = gpu_renderer(64, 64) else { return };
+        if !r.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
+            unavailable("the adapter cannot sample BC textures");
+            return;
+        }
+        // Every channel ramps, so a wrong block layout cannot hide in a flat colour. Alpha stays opaque.
+        let (w, h) = (64u32, 64u32);
+        let ramp = ImageData::new(
+            w,
+            h,
+            (0..w * h)
+                .flat_map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    [(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, ((x + y) * 255 / (w + h - 2)) as u8, 255]
+                })
+                .collect(),
+        );
+        let source = ramp.encode_png().expect("the ramp encodes as a PNG");
+        let cache = texture_import::compile(&source, ramp.clone(), Format::Bc7, Some(spark_core::bc7::encode));
+        let (image, mips) = texture_import::decode(&cache, &source).expect("the BC7 cache decodes");
+        assert_eq!(mips.format, Format::Bc7, "the import must keep the requested BC7 chain");
+        let mut world = World::default();
+        world.scene.background = Color::BLACK;
+        world.scene.camera.position = Vec3::new(0.0, 0.0, 2.0);
+        world.scene.camera.look_at(Vec3::ZERO);
+        // A quad several times the size of the view: every pixel then samples the ramp magnified, at mip level 0,
+        // so the two uploads differ only by what their blocks and texels decode to.
+        let quad = world.add_mesh(MeshData::quad(8.0, 8.0));
+        let logo = world.assets.insert_prepared_texture("logo.png", image, Some(mips)).expect("the BC7 texture");
+        let plain = world.assets.insert_prepared_texture("logo_rgba.png", ramp.clone(), None).expect("the RGBA texture");
+        let object = world.spawn(quad, Material::unlit(Color::WHITE));
+        let draw = |r: &mut Renderer, world: &mut World, texture: TextureId| -> ImageData {
+            let mut material = Material::unlit(Color::WHITE);
+            material.texture = Some(texture);
+            world.scene.get_mut(object).expect("the quad").material = material;
+            r.screenshot(world).expect("screenshot")
+        };
+        let compressed = draw(&mut r, &mut world, logo);
+        let reference = draw(&mut r, &mut world, plain);
+        // The chain went up as the plan's compressed format, not as pixels.
+        assert_eq!(
+            r.textures[logo.0 as usize].texture.format(),
+            wgpu::TextureFormat::Bc7RgbaUnormSrgb,
+            "a BC7 chain must be uploaded as BC7"
+        );
+        assert_eq!(r.uncompressed_fallbacks(), Vec::new(), "a BC-capable device uploads the blocks");
+        // The middle of the picture is the middle of the ramp (both uploads sample the same texel there).
+        let (cx, cy) = (w / 2, h / 2);
+        let middle = ramp.pixel(cx, cy);
+        for channel in 0..3 {
+            let error = (i32::from(compressed.pixel(cx, cy)[channel]) - i32::from(middle[channel])).abs();
+            assert!(error <= 8, "the drawn ramp reads {:?}, the source {middle:?} at {cx},{cy}", compressed.pixel(cx, cy));
+        }
+        // Every drawn pixel against the same pixel of the uncompressed upload: only the block codec can differ.
+        let (mut worst, mut total, mut compared) = (0, 0u64, 0u64);
+        for y in 0..compressed.height {
+            for x in 0..compressed.width {
+                let (got, want) = (compressed.pixel(x, y), reference.pixel(x, y));
+                for channel in 0..3 {
+                    let error = (i32::from(got[channel]) - i32::from(want[channel])).abs();
+                    worst = worst.max(error);
+                    total += error as u64;
+                    compared += 1;
+                }
+            }
+        }
+        let mean = total as f64 / compared as f64;
+        eprintln!("BC7 colour ramp: worst channel error {worst}/255, mean {mean:.2}/255 over {compared} channels");
+        assert!(worst <= 8, "the BC7 blocks render {worst}/255 off the same ramp uploaded uncompressed");
+    }
 }

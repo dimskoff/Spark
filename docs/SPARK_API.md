@@ -1,1159 +1,444 @@
-# Spark Engine - Luau API reference
+# Spark game API guide
 
-This file is written for humans **and** AI assistants: it is the complete list of what a Spark script can do.
-If something is not listed here, it does not exist.
+Spark 1.0.0. This is the router, not the guide: open the page for the system you need. Every page is under
+`docs/api/`. `spark api search <word>` finds a name; `spark api show <name>` prints its signature, field
+defaults and units. `spark check . --json` after an edit, `spark test . --json` for a scenario. Start with the
+[short game guide](AI_GUIDE.md); the [API index](API_REFERENCE.md) lists every global, table, class and type.
+
+**Pages**
+
+- [Getting started](api/getting-started.md) - Create, run, check and build a game; conventions; script callbacks; a complete example.
+- [Game structure, time and events](api/game-structure.md) - The game folder and modules; timers, tasks and waits; events; vectors and math.
+- [Objects](api/objects.md) - Spawning, grouping, transforms, tags and finding objects (the camera is on the camera page).
+- [IK and foot placement](api/ik.md) - Two-bone and look-at IK on a model's bones, and feet planted on uneven ground.
+- [Motion matching](api/motion-matching.md) - A pose database built from the clips, searched for the desired trajectory and blended to the best pose.
+- [Camera and camera rigs](api/camera-rigs.md) - The camera, camera objects, and follow / orbit rigs with damping, collision, transitions and shake.
+- [Decals](api/decals.md) - Images projected onto surfaces: bullet holes, footprints, scorch marks, road markings.
+- [Reflection probes](api/reflection-probes.md) - Box-shaped scene captures that make a mirror in a room reflect the room, not the sky.
+- [Object scripts and type checking](api/object-scripts.md) - Per-object scripts with props and callbacks; static type checking with luau-lsp.
+- [Meshes, materials, camera and lights](api/rendering.md) - Meshes, textures, materials, colors, the camera, lights and graphics settings.
+- [Render settings, post effects and shaders](api/render-settings.md) - Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
+- [Models, animation, particles and tweens](api/animation.md) - glTF models and clips, particles, cut-scene timelines and tweens.
+- [FBX models](api/fbx.md) - Loading Autodesk FBX 7.x: nodes, meshes, skins, animation stacks and PBR sets found by name.
+- [Animation machines in a scene](api/animation-machine.md) - A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
+- [3D physics](api/physics-3d.md) - Rigid bodies, colliders, joints, raycasts, queries and layers.
+- [Navigation and agents](api/navigation.md) - Bake grids and meshes, find paths, steer walkers, mark areas and cross runtime links.
+- [Destruction](api/destruction.md) - Pre-fractured objects that break into physical debris when a hit is strong enough.
+- [Character controller](api/character.md) - Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.
+- [Game AI](api/ai.md) - Behavior trees, perception with line of sight and memory, and movement helpers on top of nav.
+- [Ropes and articulated joints](api/ropes-articulations.md) - `physics.rope` winches and cables, and the `multibody` / `softness` joint options.
+- [Water and buoyancy](api/water.md) - Water volumes with buoyancy, drag, flow, waves, `in_water` and enter/exit events.
+- [Terrain](api/terrain.md) - `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
+- [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
+- [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+- [Trails, lines and splines](api/trails.md) - Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
+- [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
+- [2D drawing and pictures](api/drawing.md) - 2D sprites, shapes, text, tile maps, the virtual screen, screenshots and inspection.
+- [UI widgets](api/ui.md) - Immediate-mode widgets, text editing, tabs, modals, lists, tables and jobs.
+- [UI layout](api/ui-layout.md) - Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
+- [Input, time and sound](api/input-audio.md) - Keyboard, mouse, gamepad and IME input; time; sound and buses.
+- [Video playback](api/video.md) - Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.
+- [Networking and Discord](api/networking.md) - Host/join multiplayer, named messages, the dedicated server and Discord presence.
+- [Assets, scenes and localization](api/assets.md) - Asset ids, scenes and prefabs, localization and loading.
+- [Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
+- [Saving, window and platform](api/save-misc.md) - Saving, platforms, the window, the debug overlay and remaining globals.
+- [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
+- [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
+- [Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.
 
 ## Running
 
-```
-spark new path/to/game        # creates a new game in the recommended layout (see "Game structure")
-                              #   --template 3d (default) | 2d (draw.* game) | empty (only the skeleton)
-spark docs path/to/game       # (re)writes this reference into the game: docs/SPARK_API.md (+ AGENTS.md if missing)
-spark path/to/game            # runs path/to/game/main.luau in a window, hot-reloads on save
-spark game --headless --frames 120 --screenshot shot.png --dump-scene   # no window: check result as PNG + text
-spark check path/to/game      # finds script errors without a window / GPU (see "Type checking"; --json for tools, --types for luau-lsp)
-spark test path/to/game       # scenario tests in tests/*.luau, headless (see "Scenario tests")
-spark editor [path/to/game]   # opens Spark Editor (a separate program; only if it is installed next to spark)
-spark update [0.2.0]          # installs the latest (or given) Spark release over this spark executable
-spark --version
-```
+The commands that create, run, check, test, build, serve and update a game.
 
-Flags: `--headless`, `--frames N`, `--screenshot PATH`, `--dump-scene`, `--size WxH`, `--fixed-dt S`,
-`--no-vsync`, `--max-fps N`, `--mute`, `--seed N`, `--splash` / `--no-splash`, `--fullscreen`, `--windowed`, `--help`.
-Headless testing: `--dump-scene-json PATH|-` (scene as JSON), `--screenshot-every N` (`shot-00060.png`, ...),
-`--timeout S` (fail when the run takes longer), `--input FILE` (scripted input, one event per line):
-
-```
-# frame  event
-10 key down space
-14 key up space
-20 mouse 640 360
-21 mouse_button down left
-40 wheel 1
-50 text hello
-```
-
-A script callback that runs longer than 5 s (e.g. `while true do end`) is stopped with an error instead of freezing the game.
-In a window F12 saves a screenshot to `screenshots/`, F11 or Alt+Enter toggles fullscreen.
-
-### game.toml (optional, next to main.luau)
-
-```toml
-title = "My Game"        # window title, save folder name, build name (default: folder name)
-spark = "0.1"            # engine version the game is made for (warns when run by an incompatible Spark)
-width = 1280             # window size
-height = 720
-fullscreen = false       # start in borderless fullscreen
-icon = "icon.png"        # window / taskbar icon; `spark build` also makes it the exe (Windows) / .app (macOS) icon
-vsync = true
-show_fps = false         # fps in the title bar (default: only when there is no title)
-save_name = "MyGame"     # folder for save data (default: title)
-build_name = "MyGame"    # exe / folder / zip name of `spark build` (default: title)
-exclude = ["notes"]      # extra files / folders `spark build` leaves out
-splash = false           # show the "POWERED BY SPARK" splash before start() (default: off)
-```
-
-Unknown keys are errors (typos do not pass silently).
-
-`spark`: before 1.0 every minor version (0.1 -> 0.2) may change the API, so Spark 0.2 warns on a game made for
-0.1 (and an older Spark warns on a newer game). From 1.0 only the major version has to match. After updating the
-engine: `spark docs .` (new reference), adapt the code, then raise `spark` in game.toml.
-
-### Sharing a game: spark build
-
-```
-spark build path/to/game [--out dist] [--loose] [--no-zip] [--json]
-```
-
-Default: **one executable**, `dist/<Name>.exe` (+ `dist/<Name>.zip`). It is spark without a console window
-with every game file (scripts and modules, textures, sounds, models, shaders, fonts, game.toml) packed inside.
-Nothing has to lie next to it; players just double-click it. Packed games don't hot-reload (the files can't change).
-Files next to the exe are still found when the pack doesn't have them (e.g. mods).
-`--loose`: the old layout - the exe plus the game files in a folder.
-A build is put together next to its target and swapped in at the end: when anything fails (a file cannot be written, `tar`
-is missing) the previous build stays. Only what an earlier `spark build` made is replaced; the game's own folder and other
-files under the same name are refused. `--json` lists the `artifacts` (`kind`, `path`, `bytes`) that were made.
-
-Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
-`exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:
-the files can be extracted from the exe.
-
-### Errors
-
-A script error pauses the game and shows a red error screen with the message and line (also written to
-`error.log` next to `main.luau`); save the file to reload. Engine crashes write `spark-crash.log` next to the
-executable and show a message box when there is no console.
-
-Splash (opt-in: `splash = true` in game.toml or `--splash`): "POWERED BY SPARK" on a dark screen (~4 s; any key / click
-after the logo has faded in skips the pause), then `start()`. `--no-splash` turns it off for one run.
-In headless mode the first script error exits with code 1 and prints file:line + a stack trace.
-
-### Error codes
-
-Typos fail loudly, with a suggestion. Reading a global nobody assigned (`mth.sin(1)`) is an error
-(`unknown global 'mth' (did you mean 'math'?)`); writing new globals is fine and `rawget(_G, "name")` returns nil.
-A global function that looks like a misspelled callback (`function Update`, `fixedUpdate`, `draw2d`) is an error:
-callbacks are lowercase snake_case (`start`, `update`, `fixed_update`, `late_update`, `render`). `on("colision", fn)` is an
-error when the name is a near miss of a built-in event; any other name is a custom event. Unknown fields on objects
-(`cube.postion = ...`) are errors for reads and writes.
-
-Spark's libraries are read-only: Luau's own (`math`, `string`, `table`, `os`, ...) and Spark's API tables (`Mesh`, `input`, `draw`,
-`ui`, ...). `math.sin = nil`, `Mesh.cube = f` or `setmetatable(string, {})` fail with "cannot modify a built-in library"; make your
-own table instead (`local M = {}`). Your own globals (`function update(dt)`, `score = 0`, `_G.score`) work as usual and are
-shared by `main.luau`, required modules and tasks, but a global can shadow a built-in only in your own game
-(`function draw() end` is still rejected, see the callback names above).
-
-`spark check --json` gives every error a stable `code` (and a `hint` when the message has a "did you mean"):
-
-| Code | Meaning |
-| --- | --- |
-| `SPK-1000` | other runtime error |
-| `SPK-1001` | unknown global (never assigned) |
-| `SPK-1002` | misspelled callback (`Update` instead of `update`) |
-| `SPK-1003` | unknown built-in event (`colision` instead of `collision`) |
-| `SPK-1004` | unknown field on an object |
-| `SPK-1005` | script ran too long (infinite loop; use `wait()` inside `task(function() ... end)`) |
-| `SPK-1006` | destroyed object used (check `obj:exists()`) |
-| `SPK-1007` | write to a built-in library or API table (`math.sin = nil`, `Mesh.cube = f`, `setmetatable(string, {})`) |
-| `SPK-1008` | object script: a prop that is not declared, has the wrong type or is named like an Object member (see "Object scripts") |
-| `SPK-1100` | syntax error |
-| `SPK-1101` | type error from `--types` (luau-lsp) |
-| `SPK-1200` | a `.scene` / `.prefab` file that cannot be loaded (syntax, a missing prefab, model or script), used by the game or not |
+[Read Getting started](api/getting-started.md#running).
 
 ## Conventions
 
-- Y is up, right-handed, 1 unit = 1 meter. Ground is the XZ plane at y = 0.
-- Objects and the camera look along their local **-Z**.
-- Angles are **radians** (`math.rad(90)`), except `camera.fov` (degrees).
-- Rotation as a vector is Euler `vec3(pitch, yaw, roll)` = rotation around X, Y, Z (applied Y, then X, then Z).
-- Colors are sRGB 0..1. Anywhere a color is expected you can pass: `"red"`, `"#ff8800"`, `"#f80"`, `0xff8800`,
-  `Color.rgb(1, 0.5, 0)`, `vec3(1, 0.5, 0)` or `{1, 0.5, 0}`. Names: white black gray grey red green blue yellow orange purple pink brown sky.
-- Vectors are native Luau vectors: `+ - * /` work (`v * 2`, `a + b`), components `v.x v.y v.z` are read-only
-  (create a new one instead: `obj.position = vec3(obj.x, 5, obj.z)` or `obj.y = 5`).
+Y-up metres and radians in Luau, -Z forward, and the few places that use degrees or pixels.
+
+[Read Getting started](api/getting-started.md#conventions).
 
 ## Script structure
 
-```lua
-function start()        -- called once (and again after every hot reload); build the scene here
-end
+The lifecycle callbacks (`start`, `update`, `fixed_update`, `render`, ...) and the frame order.
 
-function update(dt)     -- called every frame; dt = seconds since last frame
-end
-```
-
-On reload the whole scene is cleared and `start()` runs again. Locals at file level are reset too.
+[Read Getting started](api/getting-started.md#script-structure).
 
 ## Game structure (modules)
 
-A small game can live in one `main.luau`. Anything bigger should be split into modules - one module per system.
-`spark new mygame` creates this layout (a small working game):
+The game folder, `game.toml`, `main.luau`, modules under `src/`, assets and hot reload.
 
-```text
-mygame/
-  main.luau        entry point: requires the modules and wires start/update/render to them; keep it short
-  game.toml        title, window, build name
-  src/             game code: player.luau, level.luau, hud.luau, ui/menu.luau, ...
-  assets/          textures/ sounds/ models/ shaders/ fonts/
-  AGENTS.md        rules for AI coding agents working on the game
-  docs/            this reference (SPARK_API.md) and the shader guide, for this engine version
-```
-
-```lua
--- src/player.luau
-local Player = {}
-Player.__index = Player
-
-function Player.new(pos)
-    return setmetatable({ body = spawn(Mesh.cube(), "red", { position = pos }) }, Player)
-end
-
-function Player:update(dt) ... end
-
-return Player
-
--- main.luau
-local Player = require("./src/player")
-local player
-function start() player = Player.new(vec3(0, 1, 0)) end
-function update(dt) player:update(dt) end
-```
-
-- `require("./x")` - next to the calling file; `require("../x")` - one folder up; `require("@game/x")` - from the
-  game folder (where main.luau is). `.luau` is added; `require("./src/ui")` also finds `src/ui/init.luau`.
-  A bare name (`require("player")`) is an error with a hint.
-- A module runs **once**; its return value is cached and shared by every `require` of the same file.
-- **Hot reload of modules.** Saving `main.luau` restarts the game. Saving a required module reloads only that module
-  (the scene, objects and loaded assets stay): the file runs again and its returned table is updated **in place**, so
-  every `local Player = require(...)` and every object script sees the new functions. Fields that are gone are removed.
-  A module may define `function Player.on_reload(old) ... end`; it runs after the swap with a copy of the table as it
-  was (`old.count`), the place to carry state over (for a script attached to objects it is a callback of every
-  object instead: `function Door:on_reload(old)`, see "Object scripts"). Objects you created with `setmetatable(o, Player)` keep working.
-  Local variables inside the module start fresh. A module that returns a function (not a table) restarts the game. A
-  module that fails to load keeps its old version running and shows a "Module error" banner until you save a fix.
-  Scripts attached to objects keep their `self` state (no `start` / `on_destroy` again; `on_reload(self, old)` runs);
-  an instance that had failed is recreated with its props and `start` runs.
-- Errors name the module file and line: `src/ui/hud.luau:42: ...`.
-- Cycles (`a` requires `b` requires `a` while loading) are an error that shows the chain
-  (`src/a.luau -> src/b.luau -> src/a.luau`): move the shared part into a third module or require inside a function.
-- Asset paths (`"assets/textures/wall.png"`) are always relative to the game folder, not to the module.
-
-Rules that keep games easy to change:
-
-- One module = one system (player, world, enemies, ui/menu, audio). It returns a table; no globals.
-- Pass shared state explicitly (`Hud.draw(player)`, `Enemy.new(world)`) or put it in a `src/state.luau` module.
-- `main.luau` only defines the callbacks (`start`, `update`, `render`, ...) and calls into modules.
-- If main.luau is longer than ~800 lines and requires nothing, the engine logs a one-time hint to split it.
-
-Optional callbacks: `fixed_update(dt)` (constant 1/60 s steps, for physics / deterministic logic) and
-`late_update(dt)` (after everything else, e.g. cameras that follow) and `render()` (2D drawing with `draw.*`,
-see "2D drawing"; the name `draw` is reserved for the drawing table).
-
-### Frame order (always exactly this)
-
-1. input events: `key_pressed`, `key_released`, `mouse_pressed`, `mouse_released`, `wheel`
-2. `fixed_update(dt)` 0..N times (N depends on frame time; max 8). `input.pressed/released` inside
-   `fixed_update` report every press exactly once (the first step after it), even at 144 Hz where many
-   frames run no fixed step. Physics bodies are drawn interpolated between steps: smooth on any refresh rate.
-3. `update(dt)`
-4. timers and tasks that are due (`after`, `every`, `wait`, `tween`, ...)
-5. events sent with `emit_later`
-6. model animations advance (bones posed, skinned meshes deformed)
-7. `late_update(dt)` (bone objects already have this frame's pose: attach cameras / props here)
-8. `render()` (2D draw calls; nothing is kept between frames)
-9. GPU render: 3D scene -> 2D `scene` layer -> post effects -> 2D `ui` layer
-
-`start()` runs as a task, so it may use `wait()`.
+[Read Game structure, time and events](api/game-structure.md#game-structure-modules).
 
 ## Scheduler (timers and tasks)
 
-All times are game seconds: they follow `time.scale` (0 = everything paused). Results do not depend on frame rate.
+Timers, frames, tasks and waits in game time; results do not depend on frame rate.
 
-| Function | |
-|---|---|
-| `after(seconds, fn, owner?)` -> Timer | run `fn()` once |
-| `every(seconds, fn, opts?)` -> Timer | run `fn(n)` repeatedly, `n` = 1, 2, 3...; opts: `{ times = 3, owner = obj }` or just a number of times |
-| `next_frame(fn, owner?)`, `after_frames(n, fn, owner?)` -> Timer | frame based |
-| `timer:cancel()`, `timer:pause()`, `timer:resume()`, `timer.active`, `timer.paused`, `timer.remaining` | |
-| `task(fn, ...)` -> Task | runs `fn(...)` now as a coroutine until its first `wait*` |
-| `wait(seconds)` | pauses the task, returns the real elapsed time |
-| `wait_frames(n=1)` | |
-| `wait_until(fn, timeout?)` | checks `fn()` every frame; returns `true`, or `nil` on timeout |
-| `wait_event(name, timeout?)` | returns the event arguments (`true` if it had none), or `nil` on timeout |
-| `t:cancel()`, `t.status` (`running waiting done cancelled failed`), `t.alive` | |
-
-Rules:
-- Timers due in the same frame run by due time, ties in the order they were created; frame timers after time timers.
-- A timer created inside a timer/handler never runs in the same frame (no freezes with `after(0, ...)`).
-- `every` catches up: if a frame took 0.5 s, `every(0.1)` fires 5 times in that frame.
-- `owner` = an Object: when it is destroyed, the timer is cancelled automatically.
-- `wait*` only work inside `task(fn)` or `start()`. Timer callbacks and event handlers are plain functions: start a `task` there if you need to wait.
-- An error in a timer, handler or task stops the script and shows file:line (headless: exit code 1).
-
-```lua
-task(function()
-    for i = 3, 1, -1 do
-        print(i)
-        wait(1)
-    end
-    emit("go")
-end)
-```
+[Read Game structure, time and events](api/game-structure.md#scheduler-timers-and-tasks).
 
 ## Events
 
-| Function | |
-|---|---|
-| `on(name, fn, opts?)` -> Listener | opts: `{ priority = 0, owner = obj, once = false }` |
-| `once(name, fn, opts?)` -> Listener | removed after the first call |
-| `emit(name, ...)` -> consumed | calls listeners **now**; returns `true` if one consumed it |
-| `emit_later(name, ...)` | delivered in step 5 of this frame (events sent during delivery wait for the next frame) |
-| `off(listener)`, `listener:off()`, `off(name)` (all listeners of an event), `listener.active` | |
-| `obj:on(name, fn, opts?)`, `obj:once(...)`, `obj:emit(name, ...)`, `obj:emit_later(...)` | events of one object; listeners die with the object |
-| `obj:after(seconds, fn)`, `obj:every(seconds, fn, times?)` | timers owned by the object |
+Named events with `on`, `emit`, priorities, owners and one-shot listeners.
 
-Rules:
-- Listeners run by `priority` (higher first), ties in registration order.
-- A handler that returns `true` consumes the event: lower listeners are skipped.
-- A listener added during an emit does not get that emit; one removed during an emit is skipped.
-- `once` runs exactly once, even with nested emits.
-- An emit nested more than 64 levels deep is an error (a handler re-emitting its own event).
-- Built-in events: `key_pressed(key)`, `key_released(key)`, `mouse_pressed(button, x, y)`, `mouse_released(button, x, y)`, `wheel(amount)`.
-
-```lua
-local enemy = spawn(Mesh.cube(), "red")
-enemy:on("damage", function(amount)
-    enemy.scale *= 0.8
-    if enemy.scale.x < 0.3 then
-        emit("enemy_died", enemy.position)
-        enemy:destroy()
-    end
-end)
-on("key_pressed", function(key)
-    if key == "space" and enemy:exists() then enemy:emit("damage", 10) end
-end)
-```
+[Read Game structure, time and events](api/game-structure.md#events).
 
 ## Math
 
-| Function | Result |
-|---|---|
-| `vec3(x, y, z)` / `vec3(s)` / `vec3()` | vector (missing components = 0, one argument = all three) |
-| `length(v)`, `normalize(v)` (zero-safe), `dot(a, b)`, `cross(a, b)`, `distance(a, b)` | |
-| `lerp(a, b, t)` | numbers or vectors |
-| Luau built-ins | `math.sin`, `math.clamp`, `math.random`, `math.rad`, `math.pi`, ... |
+Vectors, scalar helpers, easing and random numbers.
 
-Random numbers are reproducible with `--seed N` (restarts reseed too). Headless runs, `spark check` and `spark test` use seed 0 unless you pass `--seed`; windowed runs stay random.
+[Read Game structure, time and events](api/game-structure.md#math).
 
 ## Meshes, textures, materials, colors
 
-Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same parameters = same shared mesh, so calling `Mesh.cube()` in a loop is cheap.
+Primitive meshes, shared instances, textures, materials and colors.
 
-| Function | Notes |
-|---|---|
-| `Mesh.cube(size=1)` | |
-| `Mesh.box(w=1, h=1, d=1)` | |
-| `Mesh.plane(w=10, d=w)` | flat on XZ, facing up |
-| `Mesh.quad(w=1, h=w)` | vertical on XY, facing +Z |
-| `Mesh.box/plane/quad(..., { tile = 2, cell = 1 })` | optional last arg: `tile` = meters per texture repeat (world-scale UVs, no stretching on long walls), `cell` = subdivide faces into cells of this size (better vertex lighting, less PS1 warping) |
-| `Mesh.sphere(radius=0.5, segments=24)` | |
-| `Mesh.cylinder(radius=0.5, height=1, segments=24)` | |
-| `Mesh.triangles({p1, p2, p3, ...})` | counter-clockwise triangles, flat normals |
-| `Mesh.custom(positions, indices, uvs?, normals?)` | indexed mesh: `positions` = `{vector}`, `indices` = 1-based, 3 per counter-clockwise triangle, `uvs` = flat `{u1, v1, u2, v2, ...}`, `normals` = `{vector}` (smooth normals are computed when omitted). For swept tunnels, terrain, any generated geometry |
-| `Texture.load("img.png")` | PNG/JPEG, path relative to the game folder, cached |
-| `Texture.checker(a="white", b="gray", cells=8, size=64)` | |
-| `Texture.solid(color)` | |
-| `Material.color(c)` | lit solid color |
-| `Material.unlit(c)` | ignores lighting |
-| `Material.texture(tex_or_path, tint="white")` | |
-| `Material.checker(a, b, repeats=1)` | 2x2 checker repeated `repeats` times across the surface |
-| `mat:tiling(x, y=x)`, `mat:with_color(c)`, `mat:with_unlit(true)` | return a modified copy |
-| `mat:with_blend("alpha")` | `"auto"` (default: alpha when color alpha < 1), `"opaque"`, `"alpha"` (glass, water, fades), `"additive"` (fire, glow) |
-| `mat:with_double_sided(true)`, `mat:with_cast_shadow(false)` | draw back faces (leaves, flags); no sun shadow |
-| `mat.blend`, `mat.double_sided`, `mat.cast_shadow` | read; objects also have `obj.blend`, `obj.double_sided`, `obj.cast_shadow` (read/write, also `spawn` props) |
-| `Material.pbr(c="white", metallic=0, roughness=0.5)` (pixels with alpha < 0.3 are cut out of opaque materials: foliage, fences) | physically based (Cook-Torrance GGX): metals reflect the ambient light and have tinted highlights |
-| `mat:with_metallic(m)`, `mat:with_roughness(r)` | 0..1 (clamped); either one turns PBR shading on |
-| `mat:with_emissive(c)` | light the surface gives off by itself (screens, lava, lamps); works in every mode, pairs well with bloom |
-| `mat:with_emissive_map(tex_or_path)`, `mat.emissive_map`, `obj.emissive_map` | where the surface glows: multiplied with `emissive` (set it too, usually `"white"`); also a `spawn` prop |
-| `mat:with_alpha_cutoff(n)`, `mat.alpha_cutoff`, `obj.alpha_cutoff` | opaque surfaces cut out pixels with less alpha (default 0.3; 0 = none); also a `spawn` prop |
-| `mat:with_orm_map(tex_or_path)`, `mat.orm_map`, `obj.orm_map` | packed surface data for PBR: R = ambient occlusion, G = roughness (x `roughness`), B = metallic (x `metallic`); holds data, not colors (also a `spawn` prop `orm_map`) |
-| `mat:with_normal_map(tex_or_path)` | tangent-space normal map (OpenGL convention, green = up); `nil` removes it; works with and without PBR |
-| `mat.pbr`, `mat.metallic`, `mat.roughness`, `mat.emissive`, `mat.normal_map` | read; objects have the same names (read/write, also `spawn` props); setting `obj.metallic` / `obj.roughness` turns PBR on |
-| `obj.lod = { {20, mid}, {60, low} }` | level of detail: from 20 m away draw `mid`, from 60 m `low` (also a `spawn` prop; `{}` = off) |
-| `Color.rgb(r,g,b)`, `Color.rgba(r,g,b,a)`, `Color.hex("#ff8800")`, `Color.lerp(a,b,t)` | |
-| `Color.RED`, `Color.SKY`, ... | uppercase names of the color list above |
-| `color.r .g .b .a`, `color:lerp(c, t)`, `color:with_alpha(a)` | |
+[Read Meshes, materials, camera and lights](api/rendering.md#meshes-textures-materials-colors).
 
 ## Objects
 
-```lua
-local box = spawn(Mesh.cube(), "orange", { name = "box", position = vec3(0, 0.5, 0) })
-local pivot = group({ name = "pivot" })     -- empty object to parent things to
-```
+`spawn`, `group`, transforms, hierarchy, visibility and finding objects by name.
 
-- `spawn(mesh, material_or_color_or_texture = white, props?)` -> Object
-- `group(props?)` -> empty Object
-- props: `name, position, rotation, scale (number or vector), visible, parent, color, body` (see Physics)
-- `find(name)` -> first Object with that name or `nil`; `find_all(name)` -> list; `destroy(obj)` (also destroys children)
-- `find_all_tagged(tag)` -> list of the Objects that have the tag (see "Tags")
-
-Object fields (read/write): `name`, `position`, `x`, `y`, `z`, `rotation` (euler vector), `scale`, `visible`,
-`color`, `material`, `mesh`, `parent` (Object or nil). Read-only: `id`.
-Positions/rotations are relative to the parent.
-
-Object methods:
-
-| Method | |
-|---|---|
-| `obj:rotate_x(a)` / `rotate_y` / `rotate_z` | rotate around own axis (radians) |
-| `obj:translate(v)` | position += v |
-| `obj:look_at(target)` | target = world vector or Object; turns -Z towards it |
-| `obj:place_on(other)` | moves obj vertically so its bottom rests on top of `other` |
-| `obj:set_parent(p_or_nil)`, `obj:children()` | |
-| `obj:world_position()`, `obj:forward()`, `obj:right()`, `obj:up()` | |
-| `obj:bounds()` | world min, max vectors (nil, nil without mesh) |
-| `obj:size()` | world-space size vector |
-| `obj:distance_to(obj_or_vec)` | |
-| `obj:exists()`, `obj:destroy()` | using a destroyed object raises an error |
-| `a == b`, `tostring(obj)` | |
-| `obj.script`, `obj:attach_script(path, props?)`, `obj:detach_script()` | the object's script, see "Object scripts" |
-| `obj.tags`, `obj:has_tag(t)`, `obj:add_tag(t)`, `obj:remove_tag(t)` | labels, see "Tags" |
+[Read Objects](api/objects.md#objects).
 
 ## Tags
 
-Tags are free labels on an object, saved in scenes (`tags = ["enemy", "flying"]` on a `[[node]]`) and prefabs.
+Free labels on objects, saved in scenes and prefabs and queryable with `find_all_tagged`.
 
-```lua
-local boss = find("Boss")
-boss:add_tag("enemy")
-for _, e in ipairs(find_all_tagged("enemy")) do e.color = "red" end
-if boss:has_tag("flying") then ... end
-boss.tags = { "enemy", "elite" }     -- replaces; reading `boss.tags` gives a new list (changing it changes nothing)
-```
-
-- `obj.tags` (list of strings, read/write; `nil` = none), `obj:has_tag(t)`, `obj:add_tag(t)` (already there: nothing happens),
-  `obj:remove_tag(t)` -> whether it was there, `find_all_tagged(t)` -> list in scene order.
-- A tag is a non-empty string of at most 64 bytes without control characters; case matters; duplicates are dropped.
-- In a prefab instance the instance's `tags` replace the prefab root's tags; for another node of the prefab write
-  `"leaf/node.tags" = ["a", "b"]` under `[node.overrides]`. `scene.save` writes the difference by itself.
+[Read Objects](api/objects.md#tags).
 
 ## The camera and camera objects
 
-`camera` is the scene's one render camera. A scene file can also hold an object with a `camera` component
-(`[node.camera]`: `fov`, `near`, `far`, `ortho`, `active`; the position and rotation are the object's transform). When there
-is one, the `camera` global and the object stay in step: loading the scene moves `camera` to the object, and
-`camera.position = ...`, `camera.fov = ...`, `camera:look_at(...)` change the object, so `scene.save` writes them. Moving the
-object itself (`find("Cam").position = ...`) moves `camera` at the end of `update` and of `late_update`. With several camera
-objects the first **active** one (in the order they were created / loaded) is used; `active = false` hands over to the next.
-A scene with no camera object behaves exactly as before. There is no `obj.fov`: scripts use the `camera` global.
+The `camera` global and scene objects with a camera component stay in step.
+
+[Read Camera and camera rigs](api/camera-rigs.md#the-camera-and-camera-objects).
+
+## Camera rigs
+
+`camera.rig` follows or orbits an object, frame-rate independent and seeded.
+
+[Read Camera and camera rigs](api/camera-rigs.md#camera-rigs).
+
+## Decals
+
+`decals.add` presses an image onto the opaque surfaces inside a box.
+
+[Read Decals](api/decals.md#decals).
+
+## Reflection probes
+
+`reflection_probe` captures the scene inside a box and blends it into reflections.
+
+[Read Reflection probes](api/reflection-probes.md#reflection-probes).
 
 ## Object scripts
 
-A script can belong to one object instead of living in `main.luau`. The module returns a table with optional
-`props` (declared properties and their defaults) and callbacks; every object that uses it gets its own instance:
+One module per object with props and callbacks; every instance gets its own state.
 
-```lua
--- src/door.luau
-local Door = {}
-Door.props = { open_angle = 90, speed = 2 }          -- types come from the defaults
-function Door:start() self.closed = self.rotation end -- self.rotation is the object's rotation
-function Door:update(dt)
-    self.object:rotate_y(self.speed * dt)             -- self.object is the Object
-end
-function Door:on_collision(other, info) end
-function Door:on_destroy() end
-function Door:on_reload(old) end                      -- the file was saved while the game runs (hot reload)
-return Door
-
--- main.luau
-function start()
-    local door = spawn(Mesh.cube(), "brown", { name = "Door" })
-    door:attach_script("src/door.luau", { speed = 4 })   -- or `script = "src/door.luau"` in a .scene file
-end
-```
-
-In a `.scene` / `.prefab` file the same is `[node.script]` with `path = "src/door.luau"` and `[node.script.props]`
-(see `docs/dev/adr/0003-scene-and-prefab-format.md`); loading the scene attaches the scripts.
-
-- **Callbacks** (all optional): `start(self)`, `update(self, dt)`, `fixed_update(self, dt)`, `late_update(self, dt)`,
-  `on_collision(self, other, info)` (when a contact starts; `info` like in `obj:on("collision", ...)`), `on_destroy(self)`
-  and `on_reload(self, old)`.
-  The per-frame ones run after the global callback of the same name, one object after the other **in the order the
-  scripts were attached** (not slot order), the same on every run. `start` runs once, before the first `update` of the object,
-  at the first frame stage after the script was attached (so `door:attach_script(...)` in `start()` works).
-  `on_destroy` runs when the object is destroyed (`obj:destroy()` / `destroy(obj)`: the object still exists; any other
-  removal: it is already gone, only `self` state is usable) or the script is detached or replaced. A game restart or
-  a save of `main.luau` recreates everything without calling `on_destroy`. Saving only a script file (or any module it
-  requires) keeps the objects and their `self` state and swaps the code (see "Hot reload of modules" above); then
-  `on_reload(self, old)` runs once for every running object of that script, the place to fix up `self` for the new
-  code (`old` is the script's module table as it was before the save: `old.VERSION`, old defaults). In an object
-  script `on_reload` is this per-object callback, not the module hook `function M.on_reload(old)` of plain modules.
-- **`self`**: a table per object. `self.object` is the `Object`. Reading or writing a member of the Object on `self`
-  (`self.position`, `self.visible`, `self:rotate_y(a)`) goes to the object; any other key is your own instance state
-  (`self.closed`). Methods of the module are found on `self` too. `self.object:rotate_y(a)` skips the forwarding and is
-  slightly faster in hot loops.
-- **`props`**: values from the scene file / `attach_script` override the declared defaults and must have the same type
-  (number, string, boolean, vector, color, table). In a scene file a vector prop is `[x, y, z]` and a color prop a
-  color string (`"#ff8800"`, `"red"`) or `[r, g, b, a]`. A name the script does not declare is an error with a "did
-  you mean". A prop name that is also an Object member (`position`, `color`, `visible`, `id`, ...) or `object` is
-  rejected when the script loads. Props are the saved state of a script: `scene.save` writes the current value of every
-  declared prop the script changed (`self.speed = 5`) or the scene had set; a prop still at its declared default is
-  not written. Other fields of `self` (`self.closed`) are run-time state and are never saved.
-- **Errors are isolated**: an error in a callback of one object (including an infinite loop cut by the 5 s limit, or
-  a bad prop) marks only that object failed. It is logged once with the code, the script, the callback, the object name
-  and its node id, shown as a line at the bottom of the screen, and sent to the editor; the game and all other
-  objects keep running, and the failed object's callbacks are skipped until the game restarts. (An error in the global
-  `main.luau` callbacks still stops the game, as before.) Codes: `SPK-1002` misspelled callback in the script,
-  `SPK-1005` too long, `SPK-1008` bad prop, `SPK-1000` other.
-- Misspelled callbacks (`Update`, `on_colision`) and a `render` function in an object script are errors with a hint.
-- `obj.script` is the path (or `nil`); `obj.script = "src/x.luau"` attaches without props, `obj.script = nil` detaches.
-  Attaching again replaces the script (the old one gets `on_destroy`, the new one `start`).
-- Scripts are loaded through `require`: the module is cached per path, saving it reloads the game.
+[Read Object scripts and type checking](api/object-scripts.md#object-scripts).
 
 ## Scenes and prefabs
 
-A level is a `.scene` file and a reusable group of objects is a `.prefab` file (plain TOML, written by hand, by an agent or
-by the editor; format in `docs/SCENE_FORMAT.md`).
+`.scene` and `.prefab` files: loading, saving, instantiating and spawning a node.
 
-```lua
-local roots = scene.load("levels/arena.scene", { replace = true })   -- the level's root objects
-local door = spawn("prefabs/door.prefab", { position = vec3(4, 0, -2) })
-find("Leaf").color = "red"                                           -- a change to a prefab's object...
-scene.save("levels/arena.scene")                                     -- ...is saved as an override
-```
+[Read Assets, scenes and localization](api/assets.md#scenes-and-prefabs).
 
-- `scene.load(path, opts?)` -> list of root Objects. `opts.replace = true` deletes every current object first (if the file
-  cannot be loaded, nothing changes) and applies the file's environment (sun, ambient, background, fog, sky). Without it the
-  objects are added, the environment stays and a node id already in use is renamed. A prefab instance in the file counts as
-  one root.
-- `spawn("x.prefab", props?)` -> the instance's root Object; `props` are the usual spawn props (`position`, `name`, `parent`, ...).
-- `scene.save(path)` -> list of warnings. Writes every object and the environment; a prefab instance is written as
-  `prefab = "..."` plus only what differs from a fresh instance (`[node.overrides]`), so a property set back to the prefab's
-  value disappears from the file. Not available in a packed game (`spark build`); an object that cannot be saved (a mesh from
-  `Mesh.custom`, a texture handle) is an error that names it. The warnings list prefab changes a v1 file cannot hold: a removed
-  or reparented prefab object, a removed component.
-- Paths are relative to the game folder and cannot leave it. A missing or invalid file raises an error with the path (and the
-  line, for a file that does not parse). A prefab cannot contain another prefab yet.
+## Streamed worlds
+
+`world.stream({ folder = "world", radius = 2 })` loads cells around the camera and unloads them beyond a margin.
+
+[Read Streamed worlds](api/world-streaming.md#streamed-worlds).
 
 ## 3D models and animation (glTF)
 
-```lua
-local hero = spawn(Model.load("models/hero.glb"), { position = vec3(0, 0, 0) })
-hero:play("walk")                                   -- loops, cross-fades from the previous clip (0.2 s)
-hero:play("attack", { loop = false, fade = 0.1 })
-wait_until(function() return not hero:is_playing("attack") end)
-spawn(Mesh.box(0.1, 0.1, 0.6), "gray", { parent = hero:find("hand.R") })   -- sword follows the hand bone
-```
+Loading glTF models, clips, cross-fades, bones, IK and animation state.
 
-- Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it) and **`.fbx`** (binary or ASCII 7.x; see "FBX" below). Export from Blender: File > Export > glTF 2.0,
-  "+Y up", forward = -Z for Spark (models face -Z like every Spark object; `obj:look_at` turns -Z to the target).
-- Supported: meshes (triangles), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
-  metallic / roughness factors + texture and occlusion (packed into one ORM map; used once you set `pbr = true` on its
-  objects), alpha mask with its cutoff, `KHR_materials_unlit`,
-  skins (up to 4 bones per vertex, CPU skinning), animations of translation / rotation / scale (step, linear, cubic).
-  Not (yet): morph targets, vertex colors, a second UV set (a warning names what was ignored), cameras / lights in the file.
-- `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
-  (bind-pose size vector), `model:duration(name)`.
-- `spawn(model_or_path, material?, props?)` -> root Object (empty, named after the file); every glTF node becomes a
-  child object with the node's name, so bones can be found, moved and used as parents. `spawn("models/x.glb", props)`
-  loads and spawns in one go. A `material` replaces every part's material.
-- `obj:play(name, { loop = true, speed = 1, fade = 0.2, restart = false })` - starts / cross-fades to a clip.
-  Playing the clip that is already playing only changes its options (use `restart = true` to start over).
-  A finished one-shot clip (`loop = false`) holds its last frame.
-- `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,
-  `obj:animation_time()` -> seconds, `obj:set_animation_speed(s)` (multiplies every clip; 0 freezes the pose), `obj:animations()` -> names
-- `model.nodes` -> names of all nodes; `spawn("pack.fbx", { node = "Oak_01" })` spawns only that node and its children,
-  moved to the origin in X / Z: models that hold a whole kit (a tree pack, a prop sheet) are used one part at a time
-- `obj:find(name)` -> first descendant with that name (any depth) or nil
-- `obj:paint(material_or_color)` - sets the material of the object and all its descendants that have a mesh
-- Without playing anything a model shows the first frame of its first clip.
-- A model that came from a `.scene` animates too: `find("Hero"):play("walk")` works as long as its nodes kept their names.
+[Read Models, animation, particles and tweens](api/animation.md#3d-models-and-animation-gltf).
 
-State machine (instead of `play`):
+## IK and foot placement
 
-```lua
-hero:animate({
-    initial = "move",
-    states = {
-        move = { blend = { param = "speed", { 0, "idle" }, { 2, "walk" }, { 5, "run" } } },   -- in step with each other
-        jump = { clip = "jump", loop = false },
-    },
-    transitions = {
-        { from = "move", to = "jump", when = "jump" },
-        { from = "jump", to = "move", after = 1, fade = 0.3 },      -- when the clip has played to its end
-    },
-    triggers = { "jump" },                                          -- go back to 0 when used
-})
-hero:set_param("speed", length(velocity))
-if input.action_pressed("jump") then hero:trigger("jump") end
-```
+`obj:ik` bends a limb or turns a bone; `obj:foot_ik` plants the feet.
 
-- `when`: `"speed > 0.1"`, `"grounded"`, `"!grounded"` or a list (all must hold); a transition without `from` starts anywhere.
-  `hero:animation_state()` is the state. `play` and `stop` end the machine.
-- `hero:root_motion("hips")`: the bone's horizontal movement moves the object. `hero:root_motion("hips", false)` only reports it:
-  `hero:move(hero:root_motion_delta())` moves a character controller. `hero:root_motion(nil)` turns it off.
-- `hero:ik("foot", { upper = "thigh.L", lower = "shin.L", tip = "foot.L", target = point, pole = point?, weight = 1 })` bends a limb to a
-  target; `hero:ik("head", { bone = "head", target = enemy, axis = vec3(0, 0, -1), limit = 1.2 })` turns a bone to it. Set again to move the
-  target; `hero:ik("foot", nil)` removes it.
+[Read IK and foot placement](api/ik.md#ik-and-foot-placement).
 
-### FBX
+## Motion matching
 
-`Model.load("x.fbx")` / `spawn("x.fbx")` read Autodesk FBX 7.x (binary and ASCII; FBX 6.x ASCII is not supported): node
-hierarchy, polygon meshes (split per material), normals / UV0, unit scale and up axis (converted to meters, Y up), skins
-(4 influences per vertex) and animation stacks (translation / rotation / scale curves, one clip per stack, named like the stack).
-Pivots, blend shapes, cameras and lights are ignored. Textures are found next to the file (any folder written in the FBX is
-ignored; case, spaces vs underscores and the image extension do not matter) and PBR sets are discovered by name:
-next to `Oak_bark_Basecolor.png` the loader uses `_Normal`, `_AO`, `_Roughness`, `_Metallic`, `_Opacity` / `_alfa` when they exist
-(opacity is merged into the color alpha, AO / roughness / metallic into one ORM map). FBX materials are PBR (`mat.pbr`) by default.
-`SPARK_FBX_DEBUG=1` logs axes, skin bind-pose deviation and every mesh / material found.
+`obj:motion_matching` builds the pose database; `obj:motion_target(velocity, facing)` steers the search every frame.
+
+[Read Motion matching](api/motion-matching.md#motion-matching).
+
+## FBX models
+
+FBX 7.x binary and ASCII: hierarchy, meshes, skins, animation stacks, PBR sets discovered by file name, and what is ignored.
+
+[Read FBX models](api/fbx.md#fbx-models).
+
+## Animation machines in a scene (animator)
+
+A node's `animator` component: states, transitions, blend spaces, events with payloads, and the error a bad machine reports.
+
+[Read Animation machines in a scene](api/animation-machine.md#animation-machines-in-a-scene-animator).
 
 ## Particles
 
-```lua
-local smoke = fire:particles({ rate = 30, life = { 1, 2 }, speed = { 0.5, 1 }, size = { 0.2, 1 },
-    color = { "#ffaa33ff", "#33333300" }, gravity = vec3(0, 1, 0), texture = "assets/puff.png" })
-smoke.emitting = false
-spark:particles({ rate = 0, life = 0.4, speed = { 2, 6 }, spread = math.pi, blend = "additive", size = { 0.08, 0 } }):burst(40)
-```
+`obj:particles(spec)`: rates, life, shapes, gravity, textures, bursts and limits.
 
-- `obj:particles(spec)` gives the object an emitter (one per object; the old one is replaced). Ranges are `{ a, b }` or one number:
-  `life` (s), `speed` (m/s), `spin` (rad/s) are picked per particle; `size` and `color` go from birth to death.
-- `direction` (object space, up) and `spread` (half angle, radians), `shape` (a radius or a box size), `gravity`, `drag`,
-  `texture` + `grid = { columns, rows }` (cells play over the life), `blend` = `alpha` / `additive`, `local = true` (move with the
-  object), `max` 1000 (20000 at most), `duration` (s)
-- `p.emitting`, `p.rate`, `p.count`, `p:burst(n)`, `p:remove()`. When the object is destroyed its particles finish.
-- Simulated on the CPU, the same in every run; not part of saved scenes (set them up in an object script).
+[Read Models, animation, particles and tweens](api/animation.md#particles).
+
+## Cut-scene timeline
+
+`timeline(cues)` interpolates properties and runs callbacks in game time.
+
+[Read Models, animation, particles and tweens](api/animation.md#cut-scene-timeline).
 
 ## Tweens
 
-```lua
-tween(door, { rotation = vec3(0, math.rad(90), 0) }, 0.8, "out_back")
-tween(camera, { fov = 40 }, 0.3)
-tween(lamp, { color = "#ff3010" }, 1, { ease = "in_out_sine", loop = true, yoyo = true })
-local t = tween(ui, { alpha = 1 }, 0.5, { delay = 1, done = function() print("shown") end })
-t:cancel()
-```
+`tween(target, to, seconds, ease)`: interpolate object, camera and light properties.
 
-- `tween(target, goals, seconds, ease_or_options)` -> handle `{ active, finished, cancel() }`. `target` is an Object, `camera`,
-  a light ref or any table; goals are numbers, vectors or colors (fields are read when the tween starts, after `delay`).
-- options: `ease` (default `"out_quad"`), `delay`, `loop`, `yoyo` (there and back), `unscaled` (ignores `time.scale`, for pause menus),
-  `done` (called when finished, not when cancelled), `owner` (stop when this object is destroyed). Destroyed targets stop the tween.
-- eases: `linear in out in_out smooth in_quad out_quad in_out_quad in_cubic out_cubic in_out_cubic in_sine out_sine in_out_sine
-  in_expo out_expo in_back out_back out_elastic in_bounce out_bounce`
-- `lerp(a, b, t)` works on numbers, vectors and colors.
+[Read Models, animation, particles and tweens](api/animation.md#tweens).
 
 ## Camera, lights
 
-- `camera.position`, `camera.x/y/z`, `camera.rotation` (euler), `camera.fov` (degrees, default 60), `camera.near`, `camera.far`
-- `camera:look_at(vec_or_obj)`, `camera:translate(v)`, `camera:forward()`, `camera:right()`, `camera:up()`
-- `camera.ortho = 20` - orthographic camera showing 20 m vertically (strategy, 2.5D, editors); `nil` = perspective
-- `camera:world_to_screen(pos)` -> `x, y, depth` in window pixels (nil when behind the camera): health bars, markers
-- `camera:screen_to_ray(x?, y?)` -> `origin, direction` (default: mouse position): mouse picking with `raycast` / `pick`
-- Default camera: position (0, 3, 8) looking at the origin.
-- `sun(direction, color?, intensity?)` - direction the light travels, e.g. `vec3(-0.5, -1, -0.3)`
-- `ambient(color)`, `background(color)`, `fog(color, near=10, far=60)`, `fog(nil)` to disable
-- `sky({ top = "sky", bottom = "#40382f", cubemap = "sky.png", blend = 1, lighting = 0 })` - sky behind everything
-  instead of the flat background; every key is optional, `sky(true)` = default blue sky, `sky(nil)` to remove.
-  `top` / `bottom` = gradient colors straight up / down; `cubemap` = image path of a 6:1 horizontal strip of square
-  faces in +X, -X, +Y, -Y, +Z, -Z order (cached by path), drawn over the gradient with `blend` (0..1);
-  `lighting` = image-based lighting strength: 0 keeps `ambient()`, above 0 the sky lights objects from every
-  direction (blue from above, ground color from below) and PBR metals reflect it (rougher = blurrier)
-- Point / spot lights (up to 32 nearest visible lights per frame; any object can carry one):
-  - `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
-  - `light({ type = "spot", angle = 30, softness = 0.3, ... })` - cone along the object's forward (-Z); aim with `rotation` or `obj:look_at(...)`
-  - `shadows = true` (also `obj.light.shadows`): the light casts shadows (a cube map, PCF). Only the `graphics.light_shadows`
-    nearest such lights in view get one; `obj.cast_shadow = false` keeps an object out, and the object carrying the light
-    (a bulb mesh around it) never shadows its own light
-  - `spawn(mesh, mat, { light = { type = "point", ... } })` - glowing lamp mesh with its light
-  - `obj.light` -> light ref (`.type .color .intensity .range .angle .softness`, read/write); `obj.light = {...}` / `obj.light = nil`
-  - Flicker: change `obj.light.intensity` in `update`; flashlight: spot light that follows `camera.position/rotation`
+Camera fields and methods, sun and ambient light, point/spot lights and shadows.
+
+[Read Meshes, materials, camera and lights](api/rendering.md#camera-lights).
 
 ## Render settings and shaders
 
-The default is plain lit rendering. Built-in post effects (below) are all off by default; anything else is your own
-WGSL. Full shader reference with examples: [SPARK_SHADERS.md](SPARK_SHADERS.md).
+Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL.
 
-```lua
-graphics.height = 240                -- render the 3D scene 240 px tall (width keeps the aspect), nil = native
-graphics.upscale = "nearest"         -- how the small image is stretched to the window: "linear" (default) | "nearest"
-graphics.filter = "nearest"          -- texture sampling: "linear" (default) | "nearest"
-
-local toon = Shader.load("shaders/toon.wgsl")    -- surface shader: has `fn fragment(...)` and/or `fn vertex(...)`
-toon.bands = 4                                   -- fields of `struct Params` in the shader
-graphics.shader = toon                             -- every material without its own shader
-spawn(Mesh.cube(), Material.color("red"):with_shader(toon):with_data(1, 0, 0, 0))
-
-local vhs = Shader.load("shaders/vhs.wgsl")      -- post shader: has `fn post(p: PostInput) -> vec4<f32>`
-vhs:set({ grain = 0.4, tint = "#ffd0a0" })
-graphics.post = { vhs }                            -- chain of full-screen passes, in order
-```
-
-- `graphics.height` (nil or pixels), `graphics.scale` (0.05..2, multiplies the internal resolution), `graphics.upscale`, `graphics.filter`
-- `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)
-- `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
-  `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
-  ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
-- `graphics.light_shadows` (0..8, default 8: how many `shadows = true` lights get a shadow cube, the nearest first; 0 = off),
-  `graphics.light_shadow_size` (pixels per cube face, 64..2048, default 512), `graphics.light_shadow_updates` (how many cubes of
-  lights that did not move are re-drawn per frame, round robin; 0 = all, default). A new or moved light is always re-drawn
-  at once; with a small number, objects moving through a still light's shadow lag by a few frames.
-  `graphics.light_shadow_soft` (default true): 9 filtered taps per shadowed light; false = 4 (cheaper, slightly harder edges)
-- `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
-- `graphics.shader` = surface Shader or nil (default lit shader)
-- `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at
-  the internal resolution (cheap, pixel-exact retro effects), `"screen"` (default) at window resolution.
-- `Shader.load(path)` -> Shader (path relative to the game folder; hot-reloads on save, compile errors shown on screen),
-  `Shader.new(code, name?)` -> Shader from a string. Compile errors are Luau errors with the WGSL line.
-- `shader.<param>` read/write: number / bool (f32, i32, u32), vector (vec2 / vec3), vector / Color / `{x, y, z, w}` (vec4).
-  Colors are converted to linear. `shader:set({ a = 1, b = vec3(...) })` sets many. Unknown names error with the list of params.
-- `shader.texture1`, `shader.texture2` = Texture / image path / nil (bound as `texture1` / `texture2` in WGSL)
-- `shader.name`, `shader.kind` (`"surface"` | `"post"`), `shader.params` -> list of param names
-- `shader.vertex` (bool, default true): use the shader's own `fn vertex`. A custom vertex stage makes the engine write a
-  corrected depth per pixel (snapped / wobbling geometry keeps its true order), which turns off early depth testing for
-  everything drawn with it; `false` = the engine's vertex stage and plain depth (faster, e.g. a "PS1 wobble" option)
-- Per material / object: `mat:with_shader(s)`, `mat:with_data(a, b, c, d)`; `obj.shader`, `obj.data` (read/write);
-  spawn props `shader = s`, `data = {a, b, c, d}`. `data` arrives in WGSL as `object.data` (per-object values, e.g. a hit flash).
-
-### Built-in post effects
-
-Each effect is `nil` / `false` (off, default), `true` (default settings) or a table: missing keys keep their defaults,
-unknown keys and wrong types are errors. Reading an effect gives its current settings table (or `nil`).
-They run before your `graphics.post` passes, in this fixed order:
-TAA -> SSAO -> motion blur -> depth of field -> bloom -> color grading -> tonemap -> FXAA -> chromatic aberration -> film grain -> vignette.
-
-```lua
-graphics.tonemap = "aces"                          -- "off" (default) | "aces" | "reinhard" | "hejl"
-graphics.bloom = { strength = 0.6 }                -- glow around bright pixels
-graphics.vignette = true                           -- defaults
-graphics.color_grading = { saturation = 1.2, gain = vec3(1, 0.95, 0.9) }
-graphics.fxaa = true
-graphics.bloom = nil                               -- off again
-```
-
-| effect | settings (defaults) |
-|---|---|
-| `tonemap` | `"off"` / `"aces"` / `"reinhard"` / `"hejl"` - maps bright (HDR) colors into the screen range |
-| `bloom` | `threshold` 0.8 (brightness where glow starts), `knee` 0.2, `strength` 0.4, `radius` 8 (pixels) |
-| `ssao` | `radius` 0.5 (meters), `samples` 16 (1-64), `strength` 1, `bias` 0.05 (meters) |
-| `motion_blur` | `strength` 1 (fraction of the frame the shutter is open), `samples` 8 (1-32); camera motion only |
-| `dof` | `focus` 10 (meters), `aperture` 2, `focal_range` 3 (meters in focus around `focus`), `samples` 16 |
-| `color_grading` | `exposure` 1, `contrast` 1, `saturation` 1, `temperature` 0 (-1 warm .. 1 cool), `tint` 0 (-1 green .. 1 magenta), `lift` vec3(0) / `gamma` vec3(1) / `gain` vec3(1) (per channel, vec3 or `{r, g, b}`) |
-| `taa` | `true` / `false` - temporal antialiasing: mixes the last frames, calms thin lines and shader noise; with or without `msaa` |
-| `fxaa` | `true` / `false` - smooths edges MSAA misses (shader / alpha edges) |
-| `chromatic_aberration` | `amount` 2 (pixels at the screen edge), `radial` true (false = horizontal split) |
-| `film_grain` | `strength` 0.05, `size` 2 (pixels) |
-| `vignette` | `strength` 0.5, `inner` 0.3, `outer` 0.85 (0 = center, 1 = screen edge), `color` black |
-
-The 3D scene is rendered in HDR (16-bit float) where the GPU supports it, so lights brighter than 1 survive until
-`tonemap` / `bloom`. With `tonemap = "off"` such values are clipped, as before.
+[Read Render settings, post effects and shaders](api/render-settings.md#render-settings-and-shaders).
 
 ## Physics
 
-rapier 3D, stepped in `fixed_update` (1/60). Y up, meters, default gravity `(0, -9.81, 0)`.
+rapier 3D: bodies, colliders, joints, raycasts and `physics.sweep` queries on fixed ticks.
 
-```lua
-local ground = spawn(Mesh.plane(40), "gray", { body = "static" })
-local box = spawn(Mesh.cube(), "orange", { position = vec3(0, 4, 0), body = "dynamic" })
-box:on("collision", function(other, info) if info.speed > 3 then sound.play("sounds/thud.wav") end end)
-```
+[Read 3D physics](api/physics-3d.md#physics).
 
-- `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
-  `{ type, shape, size, radius, height, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity }`
-- `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`
-- dynamic = simulated; static = never moves; kinematic = moved by your code (`obj.position`, `obj.y += ...`), pushes dynamic bodies
-- Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`, `layer`
-- Object methods: `obj:add_body(spec?)`, `obj:remove_body()`, `obj:impulse(v)` (instant), `obj:force(v)` (this step), `obj:torque(v)`
-- Setting `obj.position` on a body teleports it.
-- Character controller: `local moved, grounded = obj:move(delta)` moves an object with a (usually kinematic capsule) body by `delta`
-  (world space, this frame - multiply by `dt`), sliding along walls, climbing steps up to 0.35 m and slopes up to 50 degrees,
-  snapping down to the ground. `grounded` = standing on something afterwards. Gravity is up to you:
-  ```lua
-  hero:add_body({ type = "kinematic", shape = "capsule", radius = 0.3, height = 1.8 })
-  function update(dt)
-      vy = if grounded then (input.pressed("space") and 5 or -1) else vy - 9.81 * dt
-      _, grounded = hero:move((wish * 4 + vec3(0, vy, 0)) * dt)
-  end
-  ```
-- Events: `obj:on("collision", fn(other, info))`, `obj:on("collision_end", fn(other, info))`, global `on("collision", fn(a, b, info))`.
-  `info.speed` = impact speed, `info.sensor` = true for sensor (trigger) contacts. Sensors detect overlap without pushing.
-- `raycast(origin, dir, max=1000, opts?)` -> `nil` or `{ object, point, normal, distance }` (hits physics colliders only)
-- Query options (`raycast`, `physics.raycast_all`, `physics.overlap`, `physics.sweep`): `ignore = obj`,
-  `layers = "enemy"` or a list (only those), `sensors = true` (sensors too; skipped otherwise)
-- `physics.raycast_all(origin, dir, max=1000, opts?)` -> every hit, nearest first
-- `physics.overlap(shape, position, opts?)` -> the objects touching a shape; `physics.sweep(shape, position, dir, max=1000, opts?)`
-  -> the first hit of a moving shape (or nil). `shape`: a number (sphere radius), a vector (box size) or
-  `{ shape = "capsule", radius = 0.3, height = 1.8 }`; `opts.rotation` = Euler angles (radians).
-- Layers: `body = { layer = "player" }` / `obj.layer` (default `"default"`, at most 32 names). Everything collides until
-  `physics.layers_collide("player", "debris", false)`; without the third argument it returns whether they collide.
-- Queries see the bodies as of the last physics step: a body spawned this frame is found from the next step on.
-- Joints: `physics.joint(a, b, { type, anchor, axis, ... })` connects two objects with bodies, where they are now:
-  `fixed` (default), `ball`, `hinge` / `slider` (`axis` in world space, default up; `limits = { min, max }` in radians / meters;
-  `motor = { speed, force = 100 }`), `rope` (`length`), `spring` (`length`, `stiffness` 50, `damping` 2). `anchor` (world point
-  or object) defaults to `b`; `rope` / `spring` connect the centers and default to the present distance. `collide = true` lets the
-  two still touch. Returns a Joint: `j:set_motor(speed, force?)` (nil = off), `j:remove()`, `j.alive`. A joint goes
-  away with either object; joints are made by code, they are not saved in scenes.
-- `pick(origin, dir, max=1000, { ignore = obj })` -> same result, but tests the **rendered triangles**
-  of every visible mesh object - no bodies needed. Use it for "what am I looking at" (interaction,
-  mouse picking): `pick(camera.position, camera:forward(), 2.5)`. `ignore` skips an object and all its
-  children. `hit.object` is the exact mesh hit - walk `obj.parent` up to find your interactive root.
-- `physics.gravity` (vector, read/write), `physics.enabled` (pause simulation)
-- Errors on unknown body types, shapes or keys, and on `impulse`/`velocity` for objects without a body.
+## Destruction
+
+`obj:destructible` fractures an object into chunks; `obj:shatter` and hard contacts break it into debris.
+
+[Read Destruction](api/destruction.md#destruction).
+
+## Character controller
+
+`physics.character` adds gravity, coyote time, jump buffering, air control, platform carry and crouching to `obj:move`.
+
+[Read Character controller](api/character.md#character-controller).
+
+## Water
+
+`physics.water` makes a volume; a body's mass decides whether it floats, sinks or rights itself.
+
+[Read Water and buoyancy](api/water.md#water).
+
+## Terrain
+
+`terrain.create` builds a height grid with chunked LOD, layered materials and a heightfield collider.
+
+[Read Terrain](api/terrain.md#terrain).
+
+## Vehicles
+
+`vehicle.attach` puts a raycast-wheel car on a dynamic body and reads its wheel state.
+
+[Read Vehicles](api/vehicles.md#vehicles).
+
+## Cloth
+
+`cloth.attach` replaces an object's mesh with a simulated grid and returns its handle.
+
+[Read Cloth](api/cloth.md#cloth).
+
+## Ropes and articulations
+
+A physical rope of capsule segments (`physics.rope`), and joints solved as one articulation.
+
+[Read Ropes and articulated joints](api/ropes-articulations.md#ropes-and-articulations).
+
+## Trails, lines and splines
+
+Trails and lines drawn as ribbons, splines sampled by parameter or distance, `path.follow` and `Mesh.extrude`.
+
+[Read Trails, lines and splines](api/trails.md#trails-lines-and-splines).
+
+## 2D physics (physics2d)
+
+The independent XY solver: Y-down gravity, bodies, joints, queries and layers.
+
+[Read 2D physics](api/physics-2d.md#2d-physics-physics2d).
 
 ## Navigation (nav)
 
-```lua
-nav.bake({ min = vec3(-30, -1, -30), max = vec3(30, 10, 30), cell = 0.5, radius = 0.4, height = 1.8 })   -- after the level is built
-nav.go(enemy, player, { speed = 3 })
-```
+Bake a navigation grid or mesh, find paths, move agents, mark areas and cross runtime links.
 
-- `nav.bake(opts)` -> number of walkable places: rays and the agent's capsule are tested against the physics bodies inside
-  `min`..`max` (defaults: 20 m around the origin), several floors included. `cell` 0.5 m, `step` 0.4 m, `slope` 50 degrees (in radians).
-  `layers` / `ignore` as in physics queries: leave characters and things that move out. Bodies spawned in the same frame are not
-  there yet: `wait_frames(1)` first. Bake again when the level changes.
-- `nav.path(from, to)` -> corners (points) or nil; `nav.nearest(point, reach=5)` -> walkable point or nil
-- `nav.go(obj, target, { speed = 3, radius = 0.4, stop = 0.1, turn = true })` -> false when there is no way. The object walks in
-  `fixed_update`, keeps away from other walkers; with a (kinematic) body it moves like `obj:move`. `nav.walking(obj)`,
-  `nav.arrived(obj)`, `nav.stop(obj)`. Call `nav.go` again for a target that moves (a few times per second).
+[Read Navigation and agents](api/navigation.md#navigation-nav).
+
+## AI (behavior trees, perception, steering)
+
+Behavior trees with a per-agent blackboard, sight/hearing perception with memory, and nav steering helpers.
+
+[Read Game AI](api/ai.md#ai-behavior-trees-perception-steering).
 
 ## Sound
 
-kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
+Playing, looping, fading and spatialising wav/ogg/mp3/flac through buses.
 
-- `sound.play(path, { volume=1, pitch=1, pan=0, loop=false, fade_in=0, bus })` -> Sound
-- 3D sound: `sound.play(path, { at = vec3(...) | object, range = 20, loop = true })` - volume falls to 0 at `range`, panned relative to the camera, follows the object every frame; `s:set_position(vec_or_obj)`
-  `occlusion = true`: quieter while a physics body is between the camera and the sound
-- `s:stop(fade=0)`, `s:set_volume(v, fade=0)`, `s:set_pitch(v, fade=0)`, `s:set_pan(-1..1)`, `s.playing`
-- `sound.volume` (master, read/write), `sound.stop_all(fade=0)`, `sound.enabled()` (false when no audio device, e.g. tests; calls then do nothing)
-- Missing file or unknown option -> error with the looked-up path.
+[Read Input, time and sound](api/input-audio.md#sound).
 
-Mixer buses: groups of sounds with their own volume / pause / stop (music, sfx, ui, voice...). A bus is created
-by name on first use; sounds without `bus` go straight to the master output (`sound.volume` affects everything).
+## Video
 
-- `sound.bus(name)` -> Bus; `sound.play(path, { bus = "music" })` (name or Bus)
-- `b.volume` (read/write, instant), `b:set_volume(v, fade=0)`, `b.paused` (read/write), `b:pause(fade=0)`,
-  `b:resume(fade=0)`, `b:stop(fade=0)` (stops every sound on the bus), `b.name`
-- `b:effects({ lowpass = 800, reverb = 0.4, room = 0.9 }, fade=0)`: under water, caves; `lowpass = false` / `reverb = 0` turn them off
+`Video.load` decodes a `.spv` clip in pure Rust; the current frame is a Texture and playback follows the simulation clock.
 
-```lua
--- layered music: all layers loop in sync, the mix follows the action
-local music = sound.bus("music")
-local calm = sound.play("music/calm.ogg", { loop = true, bus = music })
-local drums = sound.play("music/drums.ogg", { loop = true, volume = 0, bus = music })
-function on_danger(on) drums:set_volume(if on then 1 else 0, 1.5) end
--- pause menu: game sounds stop, the menu keeps its own bus
-sound.bus("sfx"):pause(0.2)
-```
+[Read Video playback](api/video.md#video).
 
 ## 2D drawing (draw, screen, Font)
 
-Immediate mode: call `draw.*` inside `render()` every frame. Coordinates are virtual pixels: origin top-left,
-Y down, the screen is `screen.height` = 720 units tall (settable), width follows the window aspect
-(`screen.width`). Everything scales with the window. Later calls draw on top.
-Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
+Immediate-mode pixels: sprites, shapes, text, tiles and the virtual screen.
 
-- `draw.rect(x, y, w, h, color?, { align="top_left", line=width })` (`line` = outline only)
-- `draw.circle(x, y, r, color?, { line })`, `draw.line(x1, y1, x2, y2, color?, width=2)`
-- `draw.polygon({x1, y1, x2, y2, ...}, color?, { line })` (convex fill; any shape with `line`)
-- `draw.sprite(tex_or_path, x, y, { w, h, scale, rotation, color, align="center", flip_x, flip_y,
-  region={x, y, w, h} (pixels), grid={cols, rows}, frame=1 (1-based, wraps), fps=12 + frames={1, 2, 3} (plays them in a loop;
-  all of the grid without `frames`), filter="nearest"|"linear" })`
-- `draw.text(text, x, y, { size=24, color, align="top_left", font, width (wrap), line_height, shadow=true|Color })` -> w, h
-- `draw.measure(text, { size, font, width })` -> w, h
-- align: `top_left top top_right left center right bottom_left bottom bottom_right`
-- transform stack: `draw.push()`, `draw.pop()`, `draw.translate(x, y)`, `draw.rotate(radians)`, `draw.scale(sx, sy?)`
-- `draw.layer("ui"|"scene")` -> previous. `ui` (default): crisp, over everything. `scene`: inside the 3D image,
-  gets the look's pixelation/post effects.
-- `draw.filter("nearest"|"linear")` default sprite filter; `draw.stats()` -> triangle/batch counts
-- `draw.spark_badge({ align="bottom_right", margin=18, width=140, alpha=0.55, x, y })` -> hovered, clicked:
-  small "POWERED BY SPARK" logo (ui layer) for the main menu, in the screen corner given by `align` (or at `x, y`).
-  Brightens on hover (hand cursor); a click opens https://acelate.com/spark. Only reacts while the mouse is not
-  locked. `width`/`margin` are in units of a 720-tall screen. Ignore your own click when `hovered` is true.
-- `draw.camera(x, y, zoom=1, rotation=0)`: what follows is seen with (x, y) in the middle of the screen; wrap it in `draw.push()` / `draw.pop()`
-- Tile maps: `Tilemap.load("maps/level.tmj")` (Tiled, JSON with CSV layers and an embedded tile set; tiles with the property
-  `solid = true` block) or `Tilemap.new({ texture = "tiles.png", tile = 16, columns = 20, data = { 1, 1, 0, ... }, solid = { 1 } })`
-  (0 = empty, n = the n-th tile of the texture). `draw.tilemap(map, x, y, { scale, layer, color, filter })` draws what is on the screen.
-  `map:get(column, row)`, `map:set(column, row, tile)`, `map:cell(x, y)`, `map:solid(column, row)`, `map.width`, `map.height`
-- `local x, y, hit = map:move(x, y, w, h, dx, dy)`: moves a box in map pixels and stops at solid tiles (`hit.down` = on the ground):
-  2D collisions without a physics engine
-- `Font.load(path)` -> font for `{ font = f }` (ttf/otf). Built-in font: Noto Sans (Latin, Cyrillic, Greek).
-  `Font.fallbacks(japanese, symbols)`: fonts asked for characters that a font does not have (the built-in one comes last).
-- `screen.width`, `screen.height` (read/write), `screen.scale` (real px per virtual px),
-  `screen.pixel_width`, `screen.pixel_height`, `screen.mouse()` -> x, y in virtual pixels, `screen.center()` -> x, y
-
-```lua
-function render()
-    draw.text("Score: " .. score, 20, 20, { size = 32, shadow = true })
-    draw.rect(screen.width / 2, screen.height - 40, 200, 16, "#5ad1ff", { align = "center" })
-end
-```
-
-Full 2D example: `examples/04-draw-2d/main.luau`.
+[Read 2D drawing and pictures](api/drawing.md#2d-drawing-draw-screen-font).
 
 ## UI widgets (ui)
 
-Immediate-mode widgets on the UI layer, in the same virtual pixels as `draw` (top-left origin). Call them every
-frame from `render()` (or `update()`); they draw themselves and return the result right away. Interactive widgets take
-an **id** first: any string or integer that stays the same every frame (a click is a press and a release in
-different frames).
+Immediate-mode widgets with stable ids, layout, text input, views and themes.
 
-```lua
-local volume, music = 0.5, true
-function render()
-    ui.panel(10, 10, 240, 150)
-    if ui.button("play", 20, 20, 220, 36, "Play") then start_game() end
-    volume = ui.slider("volume", 20, 70, 220, 16, volume, 0, 1)
-    music = ui.checkbox("music", 20, 100, 20, music)
-    ui.label(50, 102, "Music")
-    ui.progress(20, 135, 220, 10, hp / max_hp, "#e04040")
-end
-function update(dt)
-    if input.mouse_pressed("left") and not ui.hovered() then shoot() end   -- clicks on the UI don't shoot
-end
-```
+[Read UI widgets](api/ui.md#ui-widgets-ui).
 
-- `ui.button(id, x, y, w, h, text)` -> true on the frame it is clicked (pressed and released over it)
-- `ui.slider(id, x, y, w, h, value, min = 0, max = 1)` -> the value (changed while dragged)
-- `ui.checkbox(id, x, y, size, checked)` -> the state (flipped when clicked)
-- `ui.panel(x, y, w, h, color?, border_color?)` -> true when the mouse is over it
-- `ui.label(x, y, text, size = 16, color = white)` - text, top-left at x, y
-- `ui.image(x, y, w, h, texture)` - Texture or image path, stretched over the rect
-- `ui.progress(x, y, w, h, t, color?)` - bar filled to t (0..1)
-- `name, done = ui.text_field(id, x, y, w, h, name, { hint = "Name", max = 20 })` - one line of text; click to type,
-  `done` is true on the frame Enter is pressed. Escape leaves it. While `ui.focused()` the game should ignore its own keys.
-- `ui.scroll(id, x, y, w, h, content_height, function(top) ... end)` - draws what the function draws, cut to the rectangle;
-  place things from `top` down, the wheel scrolls
-- `ui.split(x, y, w, h, "column" | "row", { 40, "*", "2*" }, gap = 0)` -> cells `{ x, y, w, h }`: pixels, or shares of the rest
-- `ui.navigation(true)`: arrows, Tab, d-pad and left stick move the focus between buttons, checkboxes, sliders and text
-  fields; Enter / pad A presses it, Shift + left / right moves a slider. `ui.focus(id)` sets it, `ui.focused(id?)` asks. Off by default.
-- `ui.hovered()` -> true when the mouse is over UI drawn this or the previous frame
-- Widgets never change `draw.layer` or the draw transform. Only the left mouse button interacts.
+## UI layout (ui.flex)
+
+The ui.flex solver: item growth, limits, gaps, padding, alignment and wrapping.
+
+[Read UI layout](api/ui-layout.md#ui-layout-uiflex).
+
+## Retained view layout
+
+The same flex keys on retained-view row and column children and container styles.
+
+[Read UI layout](api/ui-layout.md#retained-view-layout).
 
 ## Input and time
 
-- `input.down(key)`, `input.pressed(key)` (this frame), `input.released(key)`
-- `input.repeated(key)` - went down **or auto-repeated** this frame (key held, OS repeat rate): menus, text fields, held Backspace
-- `input.text()` -> string typed this frame (keyboard layout and IME aware: `"A"` with shift, `"С‘"`, `"ж—Ґжњ¬"`; no control
-  characters - check `"enter"` / `"backspace"` with `input.pressed` / `input.repeated`). `""` when nothing was typed.
-  ```lua
-  name ..= input.text()
-  if input.repeated("backspace") and #name > 0 then name = string.sub(name, 1, utf8.offset(name, -1) - 1) end
-  ```
-- keys (physical positions, US layout names; work the same on every OS):
-  - letters / digits: `"a"`..`"z"`, `"0"`..`"9"`
-  - `space enter escape tab backspace left right up down`
-  - modifiers: `shift ctrl alt super` (either side) or `lshift rshift lctrl rctrl lalt ralt lsuper rsuper`
-    (`super` = Windows key / Cmd on macOS; aliases `meta cmd win`)
-  - punctuation: `minus equal bracketleft bracketright backslash semicolon quote comma period slash backquote`
-    (or the character itself: `"-" "=" "[" "]" "\\" ";" "'" "," "." "/" "`"`)
-  - `insert delete home end pageup pagedown capslock numlock scrolllock printscreen pause menu`
-    (aliases `ins del pgup pgdn`)
-  - numpad: `numpad0`..`numpad9`, `numpad_add numpad_subtract numpad_multiply numpad_divide numpad_decimal`
-    (numpad Enter is `enter`)
-  - `f1`..`f24`; `esc`, `return` also work. An unknown name is an error that lists every key.
-- `input.mouse_down(btn="left")`, `input.mouse_pressed(btn)`, `input.mouse_released(btn)`;
-  buttons `left right middle back forward` (side buttons 4 / 5; aliases `mouse4 mouse5`)
-- `input.mouse()` -> x, y in pixels; `input.mouse_delta()` -> dx, dy; `input.wheel()` -> number
-- `input.lock_mouse(on=true)` - hide and capture the cursor for FPS mouse look (`mouse_delta` = raw motion); released automatically when the window loses focus, re-locked on focus. `input.mouse_locked()` -> bool. Typical: lock on click, unlock on Escape.
-- Gamepads (XInput / DirectInput / SDL mappings, hot-plug). `pad` = 1-based pad number; omit it to accept any pad.
-  - `input.pad_down(button, pad?)`, `input.pad_pressed(button, pad?)`, `input.pad_released(button, pad?)`
-  - buttons (Xbox names; PlayStation: a = cross, b = circle, x = square, y = triangle):
-    `a b x y lb rb lt rt back start lstick rstick up down left right` (d-pad = `up down left right`)
-  - `input.pad_axis(axis, pad?)` -> number; axes `left_x left_y right_x right_y` (-1..1, up = +1, dead zone applied),
-    `lt rt` (0..1). `input.pad_stick("left"|"right", pad?)` -> x, y
-  - `input.pads()` -> number connected, `input.pad_name(pad=1)` -> string or nil
-- `input.any_pressed()` -> any key, mouse button or pad button this frame ("press any key")
-- `time.dt`, `time.elapsed` (seconds), `time.frame`, `time.fps`, `time.unscaled_dt`, `time.unscaled_elapsed`
-- `time.scale` (read/write: 1 normal, 0.5 slow motion, 0 pause), `time.fixed_dt` (read/write, default 1/60)
+Keys, `input.text()` and `input.repeated(key)`, mouse, gamepad, `time` and frame timing.
 
-### Actions (rebindable input)
-
-Name what the player does and ask for the action, not for the key:
-
-```lua
-input.bind({ jump = { "space", "pad:a" }, fire = "mouse:left", left = { "a", "pad:left_x-" }, right = { "d", "pad:left_x+" } })
-function update(dt)
-    hero.x += input.axis("left", "right") * 5 * dt
-    if input.action_pressed("jump") then jump() end
-end
-```
-
-- Bindings: a key name, `mouse:left`, `pad:a` (any pad), `pad:left_x+` / `pad:left_x-` (half of an axis; down from 0.5 on)
-- `input.bind(action, binding_or_list)` / `input.bind({ action = bindings, ... })` replace the bindings; `input.bindings(action?)` reads them
-- `input.action(a)`, `input.action_pressed(a)`, `input.action_released(a)` (also correct in `fixed_update`), `input.strength(a)` 0..1,
-  `input.axis(minus, plus)` -1..1. An unknown action is an error.
-- Controls menu: `local b = input.captured()` is what was pressed this frame (`"k"`, `"pad:x"`, nil), bind it and keep it:
-  `save.set("controls", input.bindings())`; at start `local c = save.get("controls") if c then input.bind(c) end`.
-- `restart()` and hot reload forget the actions: bind them in `start()`.
+[Read Input, time and sound](api/input-audio.md#input-and-time).
 
 ## Type checking
 
-Every game gets `docs/spark.d.luau`: type definitions of this whole API for [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp)
-(written by `spark new` / `spark docs`, matching the engine version). With it the editor completes `input.`, `draw.`,
-object fields and key names, and underlines wrong names and arguments while you type.
+`spark check --types` and luau-lsp against the shipped `spark.d.luau`.
 
-- VS Code: install the "Luau Language Server" extension. `spark new` / `spark docs` also write (only if missing)
-  `.vscode/settings.json` (`"luau-lsp.types.definitionFiles": { "@spark": "docs/spark.d.luau" }`, standard platform,
-  requires relative to the file) and `.luaurc` (`nonstrict` mode, alias `@game` = the game folder).
-  Other editors: pass the same definitions file to luau-lsp (`luau-lsp analyze --definitions=@spark=docs/spark.d.luau main.luau src/*.luau`).
-- Types: `Object`, `Color`, `Mesh`, `Texture`, `Material`, `Model`, `Shader`, `Font`, `Timer`, `Task`, `Listener`,
-  `Tween`, `Sound`, `Bus`, `Camera`, `Key`, `MouseButton`, `PadButton`, `ColorLike`, `SpawnProps`, `BodySpec`, ...
-  (`local enemies: { Object } = {}`). Key names are a literal type: for a key held in a `string` variable use `key :: Key`.
-- Add `--!strict` at the top of a file for full type checking of that file.
+[Read Object scripts and type checking](api/object-scripts.md#type-checking).
 
-`spark check` finds errors at runtime, without a window or GPU (CI, AI agents):
+## Pictures and inspection
 
-```
-spark check path/to/game [--frames N] [--json] [--types]
-```
+`spark screenshot` and `spark inspect`: render a frame and read the game state.
 
-1. compiles **every** `.luau` file of the game (syntax errors also in modules nothing requires yet) and checks every
-   `.wgsl` shader, `.png` / `.jpg` image and `.gltf` / `.glb` model in the folder, even those no script loads;
-2. runs `main.luau` headless for N frames (default 60): `start()`, `update`, `fixed_update`, `render`, timers, tasks,
-   physics and every required module. No audio, no rendering.
+[Read 2D drawing and pictures](api/drawing.md#pictures-and-inspection).
 
-Prints `file:line: message` per error and exits with code 1 (0 = ok). `--json` prints one line:
+## Benchmarks and render counters (spark bench, spark report)
 
-```json
-{"ok":false,"errors":[{"file":"src/player.luau","line":12,"message":"attempt to index nil with 'x'"}],"frames":4,"objects":17,"files":5,"notes":[]}
-```
+`spark bench` frame times and `spark report`'s render counters, including the separate 2D canvas counts.
 
-`--types` also runs luau-lsp (if it is on PATH) with `docs/spark.d.luau` and reports its type errors the same way:
-unknown globals, misspelled fields, wrong argument types. Without luau-lsp it only adds a note (`notes`) and changes nothing.
+[Read Benchmarks and render counters](api/bench-report.md#benchmarks-and-render-counters-spark-bench-spark-report).
 
-`line` is `null` when the error has no location (e.g. a `game.toml` mistake). Input is empty during the check:
-code behind `input.pressed(...)` only runs in a real session (`spark . --headless` with a script that drives it, or a window).
-For that use scenario tests:
+## Snapshots: save a frame, restore it (spark state-diff --restore)
+
+Save the simulation state of one frame, restore it and print the canonical state hash - the time-travel check.
+
+[Read Diagnosis and scenario tests](api/tooling.md#snapshots-save-a-frame-restore-it-spark-state-diff-restore).
+
+## The scene as a map (spark map)
+
+The whole scene as one JSON, grouped by role, for an agent to plan against.
+
+[Read Diagnosis and scenario tests](api/tooling.md#the-scene-as-a-map-spark-map).
+
+## Diagnosis (spark diagnose)
+
+Stable `SPK-` codes that explain why an object is invisible, still or lost.
+
+[Read Diagnosis and scenario tests](api/tooling.md#diagnosis-spark-diagnose).
 
 ## Scenario tests (spark test)
 
-```
-spark test path/to/game [NAME...] [--update] [--json] [--max-time SECONDS]
-```
+Headless `tests/*.luau` scenarios that drive input and assert outcomes.
 
-Every `tests/**/*.luau` file is one test (files starting with `_` are helpers for `require`). For each test the game
-starts fresh: headless, fixed 1/60 s steps, physics on, no audio, no GPU, save data in memory only (player saves are
-never touched). The test file runs as a task next to the game and plays it: it presses keys, waits, checks the state.
-The game's globals are visible, so call your own helpers to jump to a chapter (`goto_chapter(3)`).
+[Read Diagnosis and scenario tests](api/tooling.md#scenario-tests-spark-test).
 
-A test **fails** on a failed check, on **any** script error of the game, when it does not finish within `--max-time`
-seconds of game time (default 300), when the game calls `quit()` first, or when a snapshot changed.
+## Lint (spark lint)
 
-```lua
--- tests/ch1_door.luau
-test.step("open the door")                  -- shown when the test fails
-local door = test.find("door")              -- waits up to 5 s for the object, returns it
-test.tap("e")                               -- press + release (one frame each)
-test.wait_until(function() return door.position.y > 2 end, 3, "door to open")
-test.eq(save.get("door_open"), true, "door flag")
-test.snapshot("door_open", { quest = Quest.state })  -- the world + your state vs tests/snapshots/
-```
+The warning-only static scan and its stable `SPK-11xx` codes, run by `spark lint` and printed by `spark check`.
 
-| function | |
-|---|---|
-| `test.press(key)` / `test.release(key)` | hold / release a key from the next frame on |
-| `test.tap(key)` / `test.hold(key, seconds)` | press and release (waits) |
-| `test.mouse(x, y)` / `test.button(name, down)` / `test.click(x?, y?, button?)` | mouse (window pixels) |
-| `test.text(s)` / `test.type(s)` | text input |
-| `test.wait(s)` / `test.frames(n)` | let the game run |
-| `test.wait_until(fn, timeout?, what?)` | wait for a condition, fail after `timeout` s (default 10) |
-| `test.wait_event(name, timeout?)` | wait for an event, fail on timeout; returns its arguments |
-| `test.find(name, timeout?)` | wait for an object by name (default 5 s) |
-| `test.expect(cond, msg?)` / `test.eq(actual, expected, msg?)` / `test.near(a, b, eps?, msg?)` / `test.fail(msg)` | checks (`near` works on numbers and vectors, eps 0.01) |
-| `test.texts()` / `test.sees(s)` | strings the game drew last frame (`draw.text`, `ui.label`, ...) / whether one contains `s` |
-| `test.expect_script_error(text)` | a script on an object is meant to fail with this text; any other failure of an object script fails the test |
-| `test.expect_text(s, msg?)` / `test.wait_text(s, timeout?)` | check the screen shows `s` now / wait up to `timeout` s (default 5) for it |
-| `test.step(name)` | name of the current step, printed on failure |
-| `test.snapshot(name, state?)` | compare the world (+ `state` table) with `tests/snapshots/<test>.<name>.snap` |
+[Read Lint (spark lint)](api/lint.md#lint-spark-lint).
 
-Tests need no GPU, so they cannot see pixels, shaders or post effects: for looks use `spark . --headless --frames N --screenshot shot.png`\n(that one needs a GPU or software Vulkan). 2D games and UI are testable through what they draw: `test.sees("Score: 3")`.
+## Application widgets, text editing and jobs
 
-Snapshots list every **named** object (position, rotation, scale, parent, body, hidden; rounded to 0.01), the camera,
-the number of unnamed objects and the `state` table flattened to `state.key = value` lines. The first run writes the
-file; later runs print what changed, e.g. `~ obj "guard_2": pos (0.00, 0.00, 4.00) -> (0.00, -48.20, 4.00)` or
-`- obj "bridge" = ...   (gone)`. Changes you meant: `spark test . --update`. Commit `tests/snapshots/`.
+Tabs, dropdowns, modals, lists, tables, trees, text fields and background jobs.
 
-Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:line: message` and `at step: ...`;
-`--json`: `{"ok":false,"passed":1,"failed":1,"tests":[{"test":"tests/b.luau","ok":false,"error":{"file","line","message"},"step":"...","diffs":[{"snapshot","changes":[...]}]}]}`.
+[Read UI widgets](api/ui.md#application-widgets-text-editing-and-jobs).
+
+## Assets and their ids
+
+`spark.assets.toml`, stable ids, renaming, missing-asset errors and `asset()`.
+
+[Read Assets, scenes and localization](api/assets.md#assets-and-their-ids).
 
 ## Saving
 
-Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (Windows),
-`~/Library/Application Support/SparkGames/<title>/` (macOS), `~/.local/share/SparkGames/<title>/` (Linux).
-Headless runs keep it in memory only. Changes are written once at the end of the frame (atomically, so a crash
-never leaves a half-written file) and on exit; `save.flush()` writes immediately. A damaged file is kept as `save.json.bak`.
+Small persistent key/value storage, when it is written and how to clear it.
 
-- `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes
-- `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`
-
-```lua
-local best = save.get("best_time", 0)
-save.set("settings", { volume = 0.8, fov = 75 })
-```
-
-Whole scenes: `scene.snapshot()` is the current scene as text (objects, materials, bodies with their velocity, object script
-props, environment), `scene.restore(text)` replaces the scene with it. Unlike `scene.save` this works in a packed game:
-
-```lua
-save.set("slot1", { scene = scene.snapshot(), gold = gold })
-local slot = save.get("slot1")
-if slot then scene.restore(slot.scene) gold = slot.gold end
-```
-
-The same limits as `scene.save` apply (meshes and textures made by code are errors); objects found before are gone, look them up again.
+[Read Saving, window and platform](api/save-misc.md#saving).
 
 ## Localization
 
-- `locale.load("locales/texts.csv")`: first line `key,en,ru`, one text per row; plural forms are rows `coins#one`, `coins#few`, `coins#other`
-- `locale.load("locales/ru.json")`: one language (the file name); groups nest (`{ "menu": { "play": "..." } }` = `menu.play`), an object
-  with `other` holds plural forms
-- `locale.language = "ru"`; a missing text comes from the base language (`pt` for `pt-BR`), then `locale.fallback` (`"en"`), then the key itself
-  (logged once)
-- `tr("coins", { count = 3 })`: `{count}` in the text is replaced, `count` picks the plural form; `{{` is a brace
-- `locale.languages()`, `locale.has(key)`
+`locale.load` from CSV or JSON, language lookup and plural forms.
+
+[Read Assets, scenes and localization](api/assets.md#localization).
+
+## Networking (net)
+
+Host/join, named messages, ownership, interpolation and the dedicated server.
+
+[Read Networking and Discord](api/networking.md#networking-net).
 
 ## Discord Rich Presence
 
-Shows what the player is doing on their Discord profile. Talks to the local Discord client over IPC on a
-background thread, so it never stalls a frame, survives hot reload, and needs no Discord SDK or login. If Discord
-is not running nothing happens; it connects by itself when Discord starts (checked every 15 s) and puts the
-presence back if Discord restarts. Updates go out at most once per 4 s (Discord's rate limit), always the latest,
-so calling `discord.set` every frame is fine.
+What the player is doing on Discord, over local IPC with no SDK.
 
-Create an application at discord.com/developers/applications: its name is the "Playing ..." title, its
-Application ID goes to `discord.connect`, images uploaded under Rich Presence -> Art Assets are referenced by key.
-
-- `discord.connect(app_id)` - the Application ID (a string of digits); again with the same id does nothing
-- `discord.set({ details, state, large_image, large_text, small_image, small_text, start, finish, buttons })` - all optional:
-  `details` / `state` are the two text lines, `*_image` are art asset keys, `*_text` their tooltips,
-  `start = true` shows time elapsed since the game started (or unix seconds, `os.time()`), `finish` a countdown to unix seconds,
-  `buttons = { { label = "Steam", url = "https://..." } }` at most 2 (other players see them, not you)
-- `discord.clear()` - remove the presence (still "Playing <app>"), `discord.shutdown()` - disconnect
-- `discord.status()` -> `"off"`, `"connecting"` (Discord not found yet) or `"connected"`
-
-Texts are cut to 128 characters. A presence Discord refuses (unknown image key, bad URL) is logged as a warning.
-Engines built without the `discord` feature keep the global with no-op functions.
-
-```lua
-discord.connect("123456789012345678")
-discord.set({ details = "Main menu", large_image = "logo", start = true })
-```
+[Read Networking and Discord](api/networking.md#discord-rich-presence).
 
 ## Platforms and versions
 
-- **Same API everywhere.** Windows 10/11 x64 is the most played platform; Linux (X11 / Wayland) and macOS (Apple Silicon)
-  run the same scripts. Paths, saves and `spark build` follow the OS: a build is made for the OS it runs on.
-- **Mouse lock** (`input.lock_mouse`) uses the OS "locked" mode and falls back to "confined" where the platform has no
-  locked mode; `input.mouse_delta` works either way. Test it on the OS you ship to.
-- **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
-  Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`.
-- **API versions.** `spark = "0.1"` in `game.toml` is the API this reference describes. Before 1.0 every minor version may
-  change the API: after `spark update` run `spark docs .`, read the changes, fix the code, then raise `spark`.
-  `spark check` reports a version mismatch (and a missing `spark` key) under `notes`, not only on stderr.
+The same API on Windows, Linux and macOS, and what `spark build` produces.
+
+[Read Saving, window and platform](api/save-misc.md#platforms-and-versions).
+
+## Web (experimental)
+
+Run a game in a browser with WebGPU: what works, what does not, and how to build it.
+
+[Read Saving, window and platform](api/save-misc.md#web-experimental).
+
 ## Window
 
-- `window.fullscreen` (read/write, borderless), `window.title` (read/write; nil = game title), `window.width`, `window.height` (pixels, read-only)
+Fullscreen, title, size, resize and minimum size.
+
+[Read Saving, window and platform](api/save-misc.md#window).
 
 ## Debug overlay
 
-F1 shows an overlay with FPS, frame time (min / max / average over 120 frames), GPU name, object count,
-draw calls and triangles of the last frame. The same `debug` table still holds the standard Luau
-library (`debug.traceback()`, `debug.info(...)`).
+F1 metrics, the `debug` table and the standard Luau debug library.
 
-- `debug.enabled` (read/write), `debug.toggle()` -> new state
-- `debug.hotkey = false`: F1 no longer toggles the overlay (games that use F1 themselves)
-- `debug.show_fps`, `debug.show_gpu`, `debug.show_scene`, `debug.show_physics` (read/write sections)
-- `debug.fps`, `debug.frame_time` (ms, read-only), `debug.avg_frame_ms()`
-- `debug.add_line(text, color="white")`: extra line for this frame only (call it every frame); `debug.clear_lines()`
-
-Unknown fields and writes to read-only ones are errors.
+[Read Saving, window and platform](api/save-misc.md#debug-overlay).
 
 ## Misc
 
-- `print(...)` -> engine log `[script] ...`
-- `dump_scene()` -> text with every object, position, rotation, bounds (same as `--dump-scene`)
-- `quit()`
-- `restart()` - clears the scene and runs `start()` again at the next frame (like a hot reload; works in shipped builds)
+`print`, `dump_scene`, `quit` and the remaining globals.
+
+[Read Saving, window and platform](api/save-misc.md#misc).
 
 ## Example
 
-```lua
-local player
+A complete small game that uses meshes, physics, input, sound and UI.
 
-function start()
-    background("sky")
-    fog("sky", 20, 60)
-    local ground = spawn(Mesh.plane(50), Material.checker("#6fae4f", "#5d9a42", 25))
-    player = spawn(Mesh.cube(), "orange", { name = "player" })
-    player:place_on(ground)
-end
+[Read Getting started](api/getting-started.md#example).
 
-function update(dt)
-    local move = vec3(0, 0, 0)
-    if input.down("w") then move += vec3(0, 0, -1) end
-    if input.down("s") then move += vec3(0, 0, 1) end
-    if input.down("a") then move += vec3(-1, 0, 0) end
-    if input.down("d") then move += vec3(1, 0, 0) end
-    player.position += normalize(move) * 5 * dt
-    camera.position = player.position + vec3(0, 4, 7)
-    camera:look_at(player)
-end
-```

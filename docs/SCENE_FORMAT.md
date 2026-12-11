@@ -5,14 +5,14 @@ A Spark level is a `.scene` file and a reusable group of objects is a `.prefab` 
 text edits, and to produce small diffs: changing one property changes one line.
 
 Spark writes every file in one canonical form (see "What the writer does"), so saving a file that is already
-canonical gives back the same bytes. The design is in [`dev/adr/0003-scene-and-prefab-format.md`](dev/adr/0003-scene-and-prefab-format.md).
+canonical gives back the same bytes.
 
 ## A scene
 
 ```toml
 # Arena: first test level
 [scene]
-format_version = 1
+format_version = 2
 name = "Arena"
 
 [environment]
@@ -67,13 +67,15 @@ does not break anything that points at it.
 
 ## Components
 
-A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`,
-`[node.light]`, `[node.camera]` and `[node.script]`. A missing
+A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
+`[node.vehicle]`, `[node.cloth]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
+`[node.animator]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
 
-The fields are the ones of the Luau API, with the same ranges and validation. `spark api show` and the inspector list
-them; a wrong name is reported with a suggestion:
+The fields, ranges and validation match the Luau API, but some keys differ: a body's kind is `kind` in a file and
+`type` in a Luau table. The [field-name table](CONTRACTS.md#field-names-files-and-luau) lists each such pair.
+`spark api show` and the inspector list the fields; a wrong name is reported with a suggestion:
 
 ```
 line 8: unknown field `masss` on Body; did you mean `mass`? (node 'crate', [node.body])
@@ -87,8 +89,124 @@ line 8: unknown field `masss` on Body; did you mean `mass`? (node 'crate', [node
 | Angle | degrees (`rotation = [-20, 0, 0]`: pitch, yaw, roll). The Luau API uses radians; files and the inspector use degrees. |
 | Color | `"#rrggbb"` or `"#rrggbbaa"`; `[r, g, b, a]` (0 to 1) for colors that are not exactly a byte value |
 | Enum | `kind = "static"`, or with data `kind = { type = "spot", angle = 50.0, softness = 0.4 }` |
-| Asset | a project-relative path with forward slashes, `"assets/hero.glb"`; `{ guid = "...", path = "..." }` is also read |
+| Asset | a project-relative path with forward slashes (`"assets/hero.glb"`) or a GUID reference `"guid:<32 lowercase hex>"` (see "Asset ids and renames"); `{ path = "..." }` is also read |
 | Number | integers for integer fields; `1.0` style for float fields (an integer is accepted there, too) |
+
+### Compound bodies
+
+`colliders` is an array of parts on the same rigid body. A nonempty array takes precedence over the body's `shape`.
+Each part has its own shape, offset and rotation. Offsets and shapes are in the object's local space; rotation is in degrees.
+
+```toml
+[node.body]
+kind = "static"
+colliders = [
+    { shape = { type = "box", size = [0.5, 3, 1] }, position = [-1, 1.5, 0] },
+    { shape = { type = "cylinder", radius = 0.25, height = 2.0 }, position = [0, 3, 0], rotation = [0, 0, 90] },
+]
+```
+
+Parts without a `shape` are unit boxes. `friction`, `bounciness`, `sensor`, `layer` and `mass` belong to the body, not
+individual parts. See the [Luau guide](api/physics-3d.md#compound-colliders) for the matching script API.
+
+### Planar bodies
+
+`[node.body2d]` replaces `[node.body]` on an XY object; the two cannot be present on the same node. Sizes and
+offsets have two components, and a part's rotation is one angle in degrees. Shape types are `box`, `circle`, and
+`capsule`. They do not inherit visual scale. See [2D physics](SPARK_API.md#2d-physics-physics2d).
+
+```toml
+[node.body2d]
+kind = "static"
+layer = "terrain"
+shape = { type = "box", size = [160, 24] }
+```
+
+### Vehicles
+
+`[node.vehicle]` is a raycast-wheel car on a node with a dynamic body; the physics step reads it every fixed tick.
+
+```toml
+[node.vehicle]
+wheels = [
+    { position = [-0.8, 0, -1.4], steer = true, drive = true },
+    { position = [0.8, 0, -1.4], steer = true, drive = true },
+    { position = [-0.8, 0, 1.4], brake = true },
+    { position = [0.8, 0, 1.4], brake = true },
+]
+engine_force = 9000.0
+brake_force = 13000.0
+max_steer = 35.0
+grip = 0.9
+```
+
+- `wheels`: one entry per wheel with its local mount `position`; each also has `radius`, `suspension_rest`, `stiffness`,
+  `damping` and the flags `steer`, `drive`, `brake`. Their order is the order of the wheel state.
+- `engine_force` (N), `brake_force` (N), `max_steer` (degrees, like every angle in a file) and `grip` tune the car.
+- The driver inputs and the per-wheel contact state are runtime state: they are never written and cannot be set here.
+
+### Cloth
+
+`[node.cloth]` is a deterministic Verlet cloth; it replaces the node's mesh with its grid when the world first runs.
+
+```toml
+[node.cloth]
+width = 2.5
+height = 1.5
+columns = 10
+rows = 8
+pins = [{ col = 0, row = 0 }, { col = 9, row = 0 }]
+stiffness = 0.8
+damping = 0.05
+wind = [1.0, 0.0, 0.5]
+gust = 0.2
+gravity_scale = 0.9
+```
+
+- The grid is `width x height` metres of `columns x rows` particles (2..128 each) in the node's local XY plane.
+- `pins` lists the particles that follow the node (row 0 is the top). Omitted keys keep their defaults.
+- Colliders (they name objects) and the simulated particles are runtime state: a script sets colliders through
+  `cloth.of(obj)`, and the particles are never written.
+  A script drives a loaded car through `vehicle.of(obj)`; see [Vehicles](api/vehicles.md).
+
+### Trails and lines
+
+`[node.trail]` gives a node a ribbon that follows its world position. The samples and the drawn ribbon are runtime
+state; the file keeps the look.
+
+```toml
+[node.trail]
+length_seconds = 0.5
+width = 0.25
+width_end = 0.0
+color = "#66ccff"
+color_end = "#66ccff00"
+min_distance = 0.05
+align = "view"            # "view" = camera-facing, "up" = flat on the ground
+```
+
+- `length_seconds` is how long a sample stays; `width` and `width_end` are the widths at the head and the tail.
+- `texture` is a project-relative path (U across the ribbon, V along it); omitted = plain white.
+- A trail saved from a running game keeps its component but starts without samples.
+
+A line is made by `line.create` in a script and has no scene component: a polyline whose points and look are runtime
+state.
+
+### Splines
+
+`[node.spline]` is a smooth curve through points; both kinds pass through every authored point.
+
+```toml
+[node.spline]
+points = [[-6, 0, 0], [-2, 3, 0], [2, 3, 0], [6, 0, 0]]
+closed = false
+kind = "catmull"          # "catmull" or "bezier"
+```
+
+- `points` is a list of positions in the node's local space; at least two are needed.
+- `closed = true` joins the last point back to the first.
+- A script reads an authored spline with `Spline.of(obj)`, which applies the node's world transform and returns a
+  copy in world space; the component drives nothing by itself.
 
 ### Meshes
 
@@ -105,6 +223,43 @@ lod = [{ distance = 30.0, primitive = "sphere", radius = 0.5, segments = 8 }]
 or a mesh of a loaded model: `asset = "assets/door.glb"`, `node = "Frame"` and, for a node with several materials,
 `part = 1` (the primitive index, default 0). A mesh recipe always lists its parameters. A mesh made by `Mesh.custom`
 has no recipe and cannot be saved (see "Saving").
+
+### Animation machines
+
+`[node.animator]` is the animation state machine of a model node: the states it plays, the transitions between them and
+the event markers of their clips. A script starts the same machine with `obj:animate`; the file keeps the authored one.
+
+- `initial`: the state it starts in.
+- `states`: one entry per state, `{ name = "idle", clip = "Idle" }` or `{ name = "move", blend_space = { ... } }`, plus
+  `speed` and `looping` when they are not `1.0` and `true`. A blend space is
+  `{ x = "speed", y = "turn", samples = [{ x = 1.0, y = 1.0, clip = "Run" }, ...] }`: each sample is a place on the axes
+  and the clip played there, and a space without `y` blends along `x` alone.
+- `transitions`: `{ from = "idle", to = "move", when = ["speed > 0.1"], after = 1.0, fade = 0.2 }`. `from` absent
+  means from any state; `when` holds conditions such as `"speed > 0.1"`, `"grounded"` and `"!grounded"`; `after`
+  is the share of the state that must have played (1 = its end); `fade` is the cross-fade in seconds.
+- `triggers`: parameters that go back to 0 when a transition uses them (`["jump"]`).
+- `events`: markers `{ clip = "Attack", time = 0.42, name = "hit", payload = [...] }`, `time` in seconds from
+  the start of the clip. Each payload value is `{ name = "damage", number = 0.8 }`, with exactly one of `number`,
+  `text`, `flag` or `vector` set.
+
+As everywhere else in the format, a field equal to its default is left out, and each list is written on one line (a list
+of inline tables). This is the canonical text of a two-state machine, as the writer prints it:
+
+```toml
+[node.animator]
+initial = "attack"
+states = [{ name = "attack", clip = "Attack", looping = false }, { name = "move", blend_space = { x = "speed", y = "turn", samples = [{ clip = "Idle" }, { x = 1.0, y = 1.0, clip = "Run" }, { x = 2.0, y = -1.0, clip = "Strafe" }] }, speed = 1.5 }]
+transitions = [{ from = "attack", to = "move", when = ["grounded"], after = 1.0 }, { from = "move", to = "attack", when = ["jump"], fade = 0.1 }, { to = "attack", after = 1.0 }]
+triggers = ["jump"]
+events = [{ clip = "Attack", time = 0.42, name = "hit", payload = [{ name = "damage", number = 0.8 }, { name = "hand", text = "left" }, { name = "heavy", flag = false }, { name = "at", vector = [0, 0.5, 0] }] }]
+```
+
+A machine is checked when the file is read: a `to` that names no state, two samples at the same place or a payload
+value with two kinds set is an error at that field, not a machine that plays only partly:
+
+```
+line 10, column 35: transitions[0].to: 'sprint' is not a state (states: attack) (node 'hero', [node.animator])
+```
 
 ## Prefabs
 
@@ -145,12 +300,23 @@ name = "Knob"
   `"leaf/mesh" = { primitive = "sphere", radius = 0.5, segments = 12 }`). `node` is a component name for `name` and
   `visible` and `tags` of a prefab node (`"frame/node.name" = "Post"`, `"leaf/node.tags" = ["wood", "opens"]`). An override to a node, component or field that does not exist is
   an error with the line (unknown component or field) or with the prefab's node list.
-- **Saving**: Spark compares each instance with a fresh one made from its prefab and writes only the differences (overrides
-  in the order of the prefab's nodes), so a property set back to the prefab's value disappears from the file. Nodes added to an
+- **Saving**: Spark compares each instance with a fresh one made from its prefab. Field edits, including edits to the
+  instance root, leave other fields inherited. A field restored to the prefab value is omitted, except inside an
+  explicit whole-component replacement, which is kept as written. Overrides follow the order of the prefab's nodes. Nodes added to an
   instance are saved as normal nodes with `parent = "<instance id>"` or `"<instance id>/<node id>"`. The ids of the prefab's
   nodes in a running scene are derived from the instance, they are not written.
-- **v1 limits**: property overrides and added children only. A prefab cannot contain an instance of another prefab (it is an
-  error naming the node). Removing a prefab node, moving it to another parent, removing one of its components or showing an
+- **Nested prefabs (format v2)**: a prefab may contain instances (`prefab = "..."` nodes with their own components and
+  `[node.overrides]`), to any depth. A node inside nested instances is addressed by the path of node ids through the instances:
+  `"d1/handle/knob/material.color" = "#ff0000"` in a scene overrides the `knob` of the prefab that the node `handle` of
+  `door.prefab` stands for, and `parent = "d1/handle/knob"` attaches a child to it. A prefab that contains itself is an error that
+  shows the chain; instances nest at most 256 deep (the hierarchy depth limit) and expand to at most 200000 nodes. Errors name the
+  file, the node and the chain of instances.
+- **Hot reload**: Spark stages the dependent instance replacements together. Unchanged parts of the scene keep their
+  objects; surviving nodes in replaced subtrees keep their `NodeId` but get new runtime handles. The editor rebases
+  local edits and both undo/redo stacks, including deleted instances that can be restored. If a replacement cannot be
+  applied, the previous instances and history stay in use. Snapshots, saves and new instances continue to use the last
+  accepted prefab versions until the change can be applied.
+- **Limits**: Removing a prefab node, moving it to another parent, removing one of its components or showing an
   instance whose prefab root is hidden cannot be written: when a game saves such a change the save reports it as a warning and the file keeps
   the prefab's version. A prefab must have exactly one root.
 
@@ -158,7 +324,8 @@ name = "Knob"
 
 - One blank line before every table, one final newline, TOML 1.0 constructs only.
 - Node keys in the order `id`, `parent`, `name`, `visible` (only when `false`), `prefab`, `tags`; then the component
-  tables in the order `transform`, `mesh`, `material`, `body`, `light`, `camera`, `script`, `overrides`.
+  tables in the order `transform`, `mesh`, `material`, `body`, `body2d`, `vehicle`, `light`, `camera`, `particles`,
+  `animator`, `script`, `overrides`.
 - Fields in the order the API documents them; fields equal to their default are left out; a present optional component with
   only defaults is written as an empty table (`[node.body]`); runtime-only fields (velocity) are never written.
 - Numbers use the shortest text that reads back as the same value. A float scalar always has a decimal point (`12.0`),
@@ -167,9 +334,43 @@ name = "Knob"
 
 ## Saving
 
-Textures and shaders of a material are project paths: `texture`, `normal_map`, `orm_map`, `emissive_map`, `shader`
+The editor (including **Open as text**), offline MCP, `spark migrate` and asset renames compare the exact file bytes
+before writing. Spark holds a shared per-directory `.spark-write.guard` lock through the comparison and atomic
+replacement. Keep that file in place while working; it is not a project asset. For an existing project you can ignore
+`.spark-write.guard` and `.spark-write-*.tmp` in Git. The lock coordinates these Spark tools, not writes from external
+editors, manual file operations, or other tools that do not take the lock. It does not lock a scene's dependencies
+together with the scene or make a multi-file rename durable across a crash. Saves do not replace symbolic links.
+
+On a conflict in the editor, the winning bytes stay on disk and the pending edit stays open. A rejected save also
+tries to write a recovery draft immediately. Reopen the file in the same mode to recover the draft from Spark's local
+data folder. Restoring a stale draft does not permit overwriting; **Keep mine** acknowledges only the version on disk
+when you choose it. Reloading from disk or discarding edits to switch files removes the old draft only after the
+replacement opens successfully. MCP clients can protect an edit between requests with `expected_revision`. A conflict
+(`changed_on_disk`) returns the unchanged input batch in `rejected_commands`: read the current file, rebase those
+commands and retry with the fresh revision.
+
+Texture, cubemap, shader and compatible model updates do not reopen the document or clear its history. If a changed
+asset cannot be read, the previous asset remains in use.
+
+Textures and shaders of a material are asset references: `texture`, `normal_map`, `orm_map`, `emissive_map`, `shader`
 (`texture = "assets/wall.png"`; `"assets/robot.glb#2"` is the third texture inside a model), and `cubemap` in
 `[environment.sky]`. A file that is missing is an error when the scene is loaded.
+
+### Asset ids and renames
+
+An asset reference is a project path or a GUID reference: `"guid:"` and the asset's id, 32 lowercase hex digits
+(`texture = "guid:0f3a4b5c6d7e8091a2b3c4d5e6f70819"`). The GUID is the identity of the asset, so it survives a rename or a
+move of the file; a path is the alias of the same asset and is accepted everywhere, so both spellings load. A `guid:`
+token is only an asset reference: a `prefab`, a node `id` and a script's `path` are file paths and reject it.
+
+Spark writes `guid:` only for an asset whose id the game folder's import cache already knows. That cache is
+`spark.import_cache` at the game folder's root: tab-separated text with a `version 1` header and one asset per line (its
+32 hex digit id, its relative path, the sha256 of the file or `-`), sorted by id, written by `spark assets --update` and
+safe to commit. Loading a scene that names a path registers that asset's id in the cache in memory (no file changes); after
+`spark assets --update` the next save of the scene writes the reference as `guid:<hex>`. The cache also finds an asset
+that moved: when a recorded path no longer exists, Spark loads the file with that sha256 (or, with no sha256, the only
+file with the same name under the game folder) and rewrites the path in memory. No `format_version` changes for any of
+this: version 2 text is valid with paths, with `guid:` references, or with both.
 
 Some things have no file form: a mesh, texture, shader or cube map made by code (`Mesh.custom`, `Texture.checker`,
 `Shader.new`). Saving reports them by node and component instead of dropping them silently:
@@ -183,7 +384,7 @@ Use a primitive or a model for the mesh to make the node saveable.
 
 ## Versions and `spark migrate`
 
-`format_version` is the version of this format (currently **1**). A file with an older version still loads: Spark upgrades
+`format_version` is the version of this format (currently **2**; 2 added nested prefabs, a version 1 file is a valid version 2 file and `spark migrate` only changes the number). A file with an older version still loads: Spark upgrades
 it in memory and says so. A file with a newer version than your Spark is refused with the version it needs ("update Spark").
 
 ```
@@ -200,6 +401,7 @@ Version history:
 | Version | Change |
 |---|---|
 | 1 | First released format. (Version 0 was the draft: data-carrying enum tables named their variant with `kind` instead of `type`.) |
+| 2 | Nested prefabs (see "Prefabs"). An asset reference may also be written as `guid:<hex>`; that needs no version of its own, because a path stays an alias of the same asset (see "Asset ids and renames"). |
 
 ## For tools
 

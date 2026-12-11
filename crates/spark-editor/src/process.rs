@@ -69,6 +69,8 @@ pub enum JobState {
 pub struct Job {
     pub kind: JobKind,
     pub state: JobState,
+    /// [`Job::poll`] has told about the kill.
+    kill_reported: bool,
     child: Child,
     output: Receiver<Captured>,
     /// Whole stdout, for jobs that print a machine-readable result (`spark check --json`).
@@ -107,7 +109,15 @@ impl Job {
         if let Some(err) = child.stderr.take() {
             pipe(err, Stream::Stderr, tx);
         }
-        Ok(Self { kind, state: JobState::Running, child, output: rx, stdout: String::new(), keep_stdout: kind == JobKind::Check })
+        Ok(Self {
+            kind,
+            state: JobState::Running,
+            kill_reported: false,
+            child,
+            output: rx,
+            stdout: String::new(),
+            keep_stdout: kind == JobKind::Check,
+        })
     }
 
     pub fn pid(&self) -> u32 {
@@ -118,10 +128,36 @@ impl Job {
         self.state == JobState::Running
     }
 
-    /// New output lines + whether the process has just exited. Call every frame.
+    /// New output lines + whether the process has just exited (or was killed). Call every frame.
     pub fn poll(&mut self, clock: &Instant) -> (Vec<LogLine>, Option<JobState>) {
         let mut lines = Vec::new();
-        for Captured::Line(stream, text) in self.output.try_iter() {
+        // The exit is looked at first: when the process has ended, everything it printed is read before it is reported (the
+        // pipe threads may still be behind), or the result line of `spark check` would be missing.
+        let mut finished = None;
+        if self.state == JobState::Running
+            && let Ok(Some(status)) = self.child.try_wait()
+        {
+            self.state = JobState::Exited(exit_code(status));
+            finished = Some(self.state.clone());
+        } else if self.state == JobState::Killed && !self.kill_reported {
+            self.kill_reported = true;
+            finished = Some(self.state.clone());
+        }
+        let captured: Vec<Captured> = if finished.is_some() {
+            // Until both pipes are closed; a grandchild that keeps them open costs at most two seconds.
+            let deadline = Instant::now() + std::time::Duration::from_secs(2);
+            let mut all = Vec::new();
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                match self.output.recv_timeout(left) {
+                    Ok(c) => all.push(c),
+                    Err(_) => break,
+                }
+            }
+            all
+        } else {
+            self.output.try_iter().collect()
+        };
+        for Captured::Line(stream, text) in captured {
             if self.keep_stdout && stream == Stream::Stdout {
                 self.stdout.push_str(&text);
                 self.stdout.push('\n');
@@ -131,13 +167,6 @@ impl Job {
                 }
             }
             lines.push(parse_line(self.kind, stream, &text, clock.elapsed().as_secs_f64()));
-        }
-        let mut finished = None;
-        if self.state == JobState::Running
-            && let Ok(Some(status)) = self.child.try_wait()
-        {
-            self.state = JobState::Exited(exit_code(status));
-            finished = Some(self.state.clone());
         }
         (lines, finished)
     }
@@ -342,5 +371,44 @@ mod tests {
         let r = CheckReport::parse(out).unwrap();
         assert!(!r.ok);
         assert_eq!(r.errors[0].line, Some(3));
+    }
+
+    #[test]
+    fn a_killed_job_is_reported_once() {
+        let (exe, args) = if cfg!(windows) { ("cmd", ["/c", "ping -n 30 127.0.0.1"]) } else { ("sh", ["-c", "sleep 30"]) };
+        let args = args.map(str::to_string);
+        let mut job = Job::spawn(JobKind::Run, Path::new(exe), &args, &std::env::temp_dir()).unwrap();
+        let clock = Instant::now();
+        assert_eq!(job.poll(&clock).1, None);
+        job.kill();
+        assert_eq!(job.poll(&clock).1, Some(JobState::Killed));
+        assert_eq!(job.poll(&clock).1, None);
+    }
+
+    #[test]
+    fn the_last_line_is_read_before_the_exit_is_reported() {
+        // A process that has already ended, and a pipe thread that is late with its last line (it happens when the
+        // child exits right after printing).
+        let (exe, args) = if cfg!(windows) { ("cmd", ["/c", "exit 0"]) } else { ("sh", ["-c", "exit 0"]) };
+        let mut child = Command::new(exe).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let _ = child.wait();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let _ = tx.send(Captured::Line(Stream::Stdout, "{\"ok\":true}".into()));
+        });
+        let mut job = Job {
+            kind: JobKind::Check,
+            state: JobState::Running,
+            kill_reported: false,
+            child,
+            output: rx,
+            stdout: String::new(),
+            keep_stdout: true,
+        };
+        let (_, finished) = job.poll(&Instant::now());
+        assert_eq!(finished, Some(JobState::Exited(Some(0))));
+        // The editor parses the report right when the exit is reported.
+        assert!(job.stdout().contains("{\"ok\":true}"), "the report was not read yet");
     }
 }

@@ -300,6 +300,15 @@ fn check_type(info: &FieldInfo, ty: &FieldType, path: &str, v: &Value) -> Result
             let c = comps(a)?;
             Value::Vec3([c[0], c[1], c[2]])
         }
+        // The forms a `.scene` file and a person write: `"#d8a45a"` (also `#rgb` and `#rrggbbaa`) and `[r, g, b]`.
+        (FieldType::Color, Value::Str(s)) => match hex_color(s) {
+            Some(c) => Value::Color(comps(&c)?.try_into().expect("four components")),
+            None => return Err(wrong(path, ty, v)),
+        },
+        (FieldType::Color, Value::Vec3(a)) => {
+            let c = comps(&[a[0], a[1], a[2], 1.0])?;
+            Value::Color([c[0], c[1], c[2], c[3]])
+        }
         (FieldType::Vec4 | FieldType::Color, Value::Vec4(a) | Value::Color(a)) => {
             let c = comps(a)?;
             let out = [c[0], c[1], c[2], c[3]];
@@ -307,6 +316,13 @@ fn check_type(info: &FieldInfo, ty: &FieldType, path: &str, v: &Value) -> Result
         }
         (FieldType::Enum(_), Value::Enum { .. }) => v.clone(),
         (FieldType::Enum(_), Value::Str(s)) => Value::unit(s),
+        // `{"Box": {"size": [1, 1, 1]}}`: the variant as the only key (see `expect_enum`).
+        (FieldType::Enum(e), Value::Map(pairs)) if pairs.len() == 1 && e().variant(&pairs[0].0).is_some() => match &pairs[0].1 {
+            Value::Map(fields) => Value::Enum { variant: pairs[0].0.clone(), fields: fields.clone() },
+            Value::None => Value::unit(&pairs[0].0),
+            _ => return Err(not_an_enum(e(), path, v)),
+        },
+        (FieldType::Enum(e), other) => return Err(not_an_enum(e(), path, other)),
         (FieldType::Struct(_), Value::Map(_)) => v.clone(),
         (FieldType::Option(_), Value::None) => Value::None,
         (FieldType::Option(inner), other) => check_type(info, inner, path, other)?,
@@ -317,6 +333,26 @@ fn check_type(info: &FieldInfo, ty: &FieldType, path: &str, v: &Value) -> Result
         (FieldType::Asset(_), Value::Asset(s) | Value::Str(s)) => Value::Asset(s.clone()),
         _ => return Err(wrong(path, ty, v)),
     })
+}
+
+/// `#rgb`, `#rrggbb` or `#rrggbbaa` as sRGB components 0..1 (the same numbers `Color::parse` gives).
+fn hex_color(text: &str) -> Option<[f32; 4]> {
+    let hex = text.trim().strip_prefix('#')?;
+    let v = u32::from_str_radix(hex, 16).ok()?;
+    let byte = |x: u32| (x & 0xff) as f32 / 255.0;
+    match hex.len() {
+        3 => {
+            let nib = |x: u32| ((x & 0xf) * 17) as f32 / 255.0;
+            Some([nib(v >> 8), nib(v >> 4), nib(v), 1.0])
+        }
+        6 => Some([byte(v >> 16), byte(v >> 8), byte(v), 1.0]),
+        8 => Some([byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)]),
+        _ => None,
+    }
+}
+
+fn not_an_enum(info: &'static EnumInfo, path: &str, v: &Value) -> ReflectError {
+    ReflectError::NotAnEnum { path: path.to_string(), ty: info.name, variants: info.variant_names().collect(), got: v.type_name() }
 }
 
 /// Metadata of an enum variant (unit variants have no fields).

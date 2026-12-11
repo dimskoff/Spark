@@ -3,11 +3,15 @@
 
 pub use winit;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod gamepad;
+#[cfg(target_arch = "wasm32")]
+#[path = "gamepad_web.rs"]
 mod gamepad;
 pub use gamepad::Gamepads;
 
 use spark_core::{Input, Key, MouseButton, Vec2};
-use winit::event::{ElementState, Ime, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, Ime, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 /// Feeds a window event into `input`. Returns true if it was an input event.
@@ -25,14 +29,36 @@ pub fn handle_input_event(input: &mut Input, event: &WindowEvent) -> bool {
             }
             true
         }
-        // Composed text from an input method (needs `window.set_ime_allowed(true)`).
+        WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+            input.ime_preedit.clone_from(text);
+            input.ime_cursor = cursor.map(|(_, end)| end);
+            true
+        }
         WindowEvent::Ime(Ime::Commit(text)) => {
+            input.ime_preedit.clear();
+            input.ime_cursor = None;
+            input.ime_committed = !text.is_empty();
             input.text_event(text);
+            true
+        }
+        WindowEvent::Ime(Ime::Disabled) => {
+            input.ime_preedit.clear();
+            input.ime_cursor = None;
             true
         }
         WindowEvent::MouseInput { state, button, .. } => {
             if let Some(b) = map_mouse_button(*button) {
                 input.mouse_button_event(b, *state == ElementState::Pressed);
+            }
+            true
+        }
+        WindowEvent::Touch(touch) => {
+            let point = Vec2::new(touch.location.x as f32, touch.location.y as f32);
+            match touch.phase {
+                TouchPhase::Started => input.touch_start(touch.id, point),
+                TouchPhase::Moved => input.touch_move(touch.id, point),
+                TouchPhase::Ended => input.touch_end(touch.id, Some(point)),
+                TouchPhase::Cancelled => input.touch_end(touch.id, None),
             }
             true
         }

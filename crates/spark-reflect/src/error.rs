@@ -29,6 +29,14 @@ pub enum ReflectError {
     ReadOnly {
         path: String,
     },
+    /// An enum was given in a shape that is not one: names the variants and the accepted shapes, so a caller (often a
+    /// model writing JSON) gets it right on the next try. Same code as [`ReflectError::WrongType`].
+    NotAnEnum {
+        path: String,
+        ty: &'static str,
+        variants: Vec<&'static str>,
+        got: &'static str,
+    },
 }
 
 impl ReflectError {
@@ -40,6 +48,7 @@ impl ReflectError {
             ReflectError::OutOfRange { .. } => "out_of_range",
             ReflectError::NotFinite { .. } => "not_finite",
             ReflectError::ReadOnly { .. } => "read_only",
+            ReflectError::NotAnEnum { .. } => "wrong_type",
         }
     }
 
@@ -50,7 +59,8 @@ impl ReflectError {
             | ReflectError::WrongType { path, .. }
             | ReflectError::OutOfRange { path, .. }
             | ReflectError::NotFinite { path }
-            | ReflectError::ReadOnly { path } => path,
+            | ReflectError::ReadOnly { path }
+            | ReflectError::NotAnEnum { path, .. } => path,
         }
     }
 
@@ -62,7 +72,8 @@ impl ReflectError {
             | ReflectError::WrongType { path, .. }
             | ReflectError::OutOfRange { path, .. }
             | ReflectError::NotFinite { path }
-            | ReflectError::ReadOnly { path } => path,
+            | ReflectError::ReadOnly { path }
+            | ReflectError::NotAnEnum { path, .. } => path,
         };
         *path = join_path(prefix, path);
         self
@@ -103,6 +114,15 @@ impl fmt::Display for ReflectError {
                 write!(f, "`{}`: value must be a finite number", shown(path))
             }
             ReflectError::ReadOnly { path } => write!(f, "`{}` is read-only", shown(path)),
+            ReflectError::NotAnEnum { path, ty, variants, got } => {
+                let first = variants.first().copied().unwrap_or("Variant");
+                write!(
+                    f,
+                    "`{}`: expected a {ty}, got {got}: one of {} - written as \"{first}\" (no fields),                      {{\"{first}\": {{...fields}}}} or {{\"$variant\": \"{first}\", ...fields}}",
+                    shown(path),
+                    variants.iter().map(|v| format!("`{v}`")).collect::<Vec<_>>().join(", ")
+                )
+            }
         }
     }
 }

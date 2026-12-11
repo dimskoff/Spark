@@ -13,7 +13,7 @@ fn run_script_at(path: &std::path::Path, max_frames: u32) {
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     let mut game = ScriptGame::new(path.to_path_buf()).hot_reload(false);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..max_frames {
         if world.quit_requested() || game.error().is_some() {
@@ -33,13 +33,85 @@ fn flow_contract() {
 }
 
 #[test]
+fn timeline_contract() {
+    run_script("timeline.luau", 300);
+}
+
+#[test]
 fn physics_contract() {
     run_script("physics.luau", 2000);
 }
 
 #[test]
+fn vehicle_contract() {
+    run_script("vehicle.luau", 1000);
+}
+
+#[test]
+fn cloth_contract() {
+    run_script("cloth.luau", 1000);
+}
+
+#[test]
+fn compound_colliders_and_character_contract() {
+    run_script("compound.luau", 10);
+}
+
+#[test]
 fn draw_contract() {
     run_script("draw.luau", 100);
+}
+
+#[test]
+fn sprites_are_sorted_by_depth_with_stable_ties() {
+    let path = std::env::temp_dir().join(format!("spark-sprite-order-{}.luau", std::process::id()));
+    std::fs::write(
+        &path,
+        r#"
+        local texture = Texture.solid("white")
+        function render()
+            draw.sprites({
+                { texture = texture, x = 30, y = 0, depth = 2 },
+                { texture = texture, x = 10, y = 0, depth = 1 },
+                { texture = texture, x = 20, y = 0, depth = 1 },
+            })
+        end
+    "#,
+    )
+    .unwrap();
+    let mut game = ScriptGame::new(path.clone()).hot_reload(false);
+    let mut world = World::new();
+    game.start(&mut world);
+    run_frame(&mut game, &mut world, 1.0 / 60.0);
+    assert!(game.error().is_none(), "{:?}", game.error());
+    let vertices = &world.canvas.layer_data(spark_core::Layer::Ui).vertices;
+    assert_eq!(vertices.len(), 18);
+    assert!(vertices[0].pos[0] < vertices[6].pos[0] && vertices[6].pos[0] < vertices[12].pos[0]);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_luau_reverb_zone_reaches_the_mixer() {
+    let path = std::env::temp_dir().join(format!("spark-audio-reverb-{}.luau", std::process::id()));
+    std::fs::write(
+        &path,
+        r#"
+        local zone = sound.reverb_zone({ min = vec3(-100, -100, -100), max = vec3(100, 100, 100), preset = "cave", mix = 0.9 })
+        assert(zone.preset == "cave", "the preset is read back")
+        zone.mix = 0.4
+        assert(math.abs(zone.mix - 0.4) < 1e-6, "the mix is read back")
+        function update() quit() end
+    "#,
+    )
+    .unwrap();
+    let mut game = ScriptGame::new(path.clone()).hot_reload(false);
+    let mut world = World::new();
+    world.scene.camera.position = spark_core::Vec3::ZERO;
+    game.start(&mut world);
+    run_frame(&mut game, &mut world, 1.0 / 60.0);
+    assert!(game.error().is_none(), "{:?}", game.error());
+    assert!((world.audio.reverb_mix() - 0.4).abs() < 1e-6, "the listener inside the box gets the zone's mix");
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
@@ -89,6 +161,18 @@ fn models_contract() {
 }
 
 #[test]
+fn retarget_contract() {
+    let dir = std::env::temp_dir().join(format!("spark-retarget-contract-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    common::write_test_rig(&dir.join("assets/source.glb"));
+    common::write_test_rig(&dir.join("assets/target.glb"));
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/retarget.luau");
+    std::fs::copy(script, dir.join("retarget.luau")).unwrap();
+    run_script_at(&dir.join("retarget.luau"), 300);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn shaders_contract() {
     run_script("shaders.luau", 100);
 }
@@ -111,7 +195,11 @@ fn infinite_loop_is_stopped() {
 }
 
 fn stopped(script: &str) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts").join(script);
+    // From a temp folder: the error is also written to `error.log` next to the script.
+    let dir = std::env::temp_dir().join(format!("spark-loop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(script);
+    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts").join(script), &path).unwrap();
     let mut game = ScriptGame::new(path).hot_reload(false).timeout(Some(std::time::Duration::from_millis(200)));
     let mut world = World::new();
     game.start(&mut world);

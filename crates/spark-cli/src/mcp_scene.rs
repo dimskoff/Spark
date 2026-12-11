@@ -6,8 +6,9 @@
 //! * Live (no `path`, a game attached): the same commands go over devtools protocol 4 to the running game.
 //!
 //! Commands are the JSON form of `spark_devtools::command_json`. A rejected command answers
-//! `{"ok":false,"error":{"code","message","path","suggestions"}}`; an accepted one answers `inverse`, a single
-//! command that undoes the whole call (send it back as the only entry of `commands`).
+//! `{"ok":false,"code":"SPK-17xx","error":{"code","message","path","suggestions"}}`, where the top-level `code` is the
+//! registered MCP class and `error.code` stays the specific devtools reason; an accepted one answers `inverse`, a
+//! single command that undoes the whole call (send it back as the only entry of `commands`).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -15,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Proc, Stdio};
 use std::time::{Duration, Instant};
 
-use engine::{Command, World};
+use engine::file_tx::{self, Revision, SaveError};
+use engine::{Applied, Command, World};
 use serde_json::{Value, json};
 use spark_devtools::command_json::{command_from_json, command_to_json, widen_ints};
 use spark_devtools::{CommandErrorInfo, EditorCommand, GameHello, GameLink, GameMessage, Server, ServerEvent, Stats};
@@ -26,22 +28,28 @@ pub fn tools() -> Vec<Value> {
     vec![
         tool(
             "scene_read",
-            "Read a .scene file (path given: its text and node count) or, with no path, the live scene of the attached game as a \
+            "Read a .scene file (path given: text, revision and node count) or, with no path, the live scene of the attached game as a \
              snapshot {frame, camera, objects:[{id,node_id,name,parent,position,...}]}.",
             json!({ "path": { "type": "string", "description": ".scene file; omit to read the attached game" } }),
             &[],
         ),
         tool(
             "scene_apply",
-            "Apply commands to a .scene file (path given; saved only if all apply) or to the attached game (no path). A command is \
-             {\"op\":\"set\",\"node\":ID,\"path\":\"transform.position\",\"value\":[0,1,0]} or spawn, delete, reparent, add_component, \
-             remove_component, batch. All-or-nothing. Success: {ok, changed, inverse, resolved}; send `inverse` back as the only \
-             command to undo. Failure: {ok:false, error:{code,message,path,suggestions}}.",
+            "Apply commands to a .scene file (path given; saved only if all apply) or to the attached game (no path). All-or-nothing. Commands: \
+             {\"op\":\"spawn\",\"node\":{\"id\":\"crate1\",\"name\":\"Crate\",\"components\":{\"transform\":{\"position\":[0,1,0]},\"mesh\":{\"primitive\":\"box\",\"size\":[1,1,1]},\"material\":{\"color\":\"#d8a45a\"},\"body\":{\"kind\":\"dynamic\"}}},\"parent\":null} | \
+             {\"op\":\"set\",\"node\":\"crate1\",\"path\":\"transform.position\",\"value\":[0,2,0]} | {\"op\":\"delete\",\"node\":ID} | \
+             {\"op\":\"reparent\",\"node\":ID,\"parent\":ID_or_null} | {\"op\":\"add_component\",\"node\":ID,\"component\":\"light\",\"value\":{...}} | \
+             {\"op\":\"remove_component\",\"node\":ID,\"component\":\"light\"} | {\"op\":\"batch\",\"commands\":[...]}. \
+             Values take the forms scene_read shows: vectors [x,y,z], colours \"#rrggbb\" or [r,g,b,a] (0..1), a mesh {\"primitive\":\"cube\"|\"box\"|\"sphere\"|\"cylinder\"|\"plane\",...fields} \
+             or {\"box\":{\"size\":[1,1,1]}}; an error names the field and the accepted variants. Pass the file's last read `revision` as \
+             `expected_revision` to reject stale edits. Success returns `inverse` (the undo command) and the file revision. \
+             On `changed_on_disk`, review the current file before retrying.",
             json!({
                 "path": { "type": "string", "description": ".scene file; omit to edit the attached game" },
                 "root": { "type": "string", "description": "game folder for prefabs and assets (default: the game the scene lies in)" },
                 "commands": { "type": "array", "items": { "type": "object" }, "minItems": 1 },
-                "dry_run": { "type": "boolean", "description": "offline only: check and return the inverse, do not write the file" }
+                "dry_run": { "type": "boolean", "description": "offline only: check and return the inverse, do not write the file" },
+                "expected_revision": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$", "description": "offline only: revision returned by scene_read or the last scene_apply" }
             }),
             &["commands"],
         ),
@@ -81,6 +89,12 @@ pub fn tools() -> Vec<Value> {
 /// Result of a tool: the JSON text and whether it is an error.
 pub type ToolOut = (String, bool);
 
+/// Whether this module answers `name`. These tools keep their session in thread-local state, so they must run on the
+/// MCP server's own thread; everything else may run on a worker.
+pub fn owns(name: &str) -> bool {
+    matches!(name, "scene_read" | "scene_apply" | "attach" | "game_control" | "game_screenshot" | "detach")
+}
+
 pub fn call(name: &str, a: &Value) -> Option<Result<ToolOut, String>> {
     let r = match name {
         "scene_read" => scene_read(a),
@@ -98,11 +112,21 @@ pub fn call(name: &str, a: &Value) -> Option<Result<ToolOut, String>> {
 }
 
 fn error_json(e: &CommandErrorInfo) -> Value {
-    json!({ "ok": false, "error": { "code": e.code, "message": e.message, "path": e.path, "suggestions": e.suggestions } })
+    json!({ "ok": false, "code": scene_code(&e.code), "error": { "code": e.code, "message": e.message, "path": e.path, "suggestions": e.suggestions } })
 }
 
 fn fail(code: &str, message: impl Into<String>) -> Value {
-    json!({ "ok": false, "error": { "code": code, "message": message.into(), "path": null, "suggestions": [] } })
+    json!({ "ok": false, "code": scene_code(code), "error": { "code": code, "message": message.into(), "path": null, "suggestions": [] } })
+}
+
+/// The registered SPK code of a scene/live-game error. The devtools `error.code` stays the specific reason
+/// (`not_attached`, `unknown_field`, ...); this is the stable class an agent branches on.
+fn scene_code(code: &str) -> &'static str {
+    match code {
+        "bad_command" | "bad_revision" | "dry_run_not_supported" | "changed_on_disk" => crate::mcp::MCP_BAD_ARGS,
+        "cannot_read" => crate::mcp::MCP_NOT_FOUND,
+        _ => crate::mcp::MCP_RUNTIME,
+    }
 }
 
 fn path_arg(a: &Value) -> Result<Option<PathBuf>, String> {
@@ -158,7 +182,7 @@ fn batch_json(a: &Value) -> Result<Value, Value> {
 }
 
 /// Applies the batch to a world: all or nothing.
-fn apply_batch(world: &mut World, batch: &Value) -> Result<Value, Value> {
+fn apply_batch(world: &mut World, batch: &Value) -> Result<Applied, Value> {
     let resolve = |t: u64| TOKENS.with(|s| s.borrow().stored.iter().find(|(k, _)| *k == t).map(|(_, c)| c.clone()));
     let cmd = command_from_json(batch, &resolve).map_err(|e| error_json(&CommandErrorInfo::from_json_error(&e)))?;
     let mut result = world.apply(&cmd);
@@ -168,24 +192,35 @@ fn apply_batch(world: &mut World, batch: &Value) -> Result<Value, Value> {
             result = Ok(a);
         }
     }
-    let applied = result.map_err(|e| error_json(&CommandErrorInfo::from_command_error(&e)))?;
-    Ok(json!({
-        "ok": true,
-        "changed": applied.changed.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
-        "inverse": encode_inverse(&applied.inverse),
-        "resolved": applied.resolved.as_ref().and_then(|c| command_to_json(c).ok()),
-    }))
+    result.map_err(|e| error_json(&CommandErrorInfo::from_command_error(&e)))
 }
 
 // ---------------------------------------------------------------------------------------------------------
 // Offline
 
-fn read_scene(path: &Path) -> Result<(String, spark_scene::Loaded), Value> {
-    let text = std::fs::read_to_string(path).map_err(|e| fail("cannot_read", format!("{}: {e}", path.display())))?;
-    match spark_scene::parse(&text) {
-        Ok(l) => Ok((text, l)),
-        Err(e) => Err(fail(e.code(), format!("{}: {e}", path.display()))),
-    }
+fn cannot_read(path: &Path, why: impl std::fmt::Display) -> Value {
+    fail("cannot_read", format!("{}: {why}", path.display()))
+}
+
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, Value> {
+    file_tx::read_optional(path).map_err(|e| cannot_read(path, e))
+}
+
+fn parse_scene<'a>(path: &Path, bytes: &'a [u8]) -> Result<(&'a str, spark_scene::Loaded), Value> {
+    let text = std::str::from_utf8(bytes).map_err(|e| cannot_read(path, e))?;
+    let loaded = spark_scene::parse(text).map_err(|e| fail(e.code(), format!("{}: {e}", path.display())))?;
+    Ok((text, loaded))
+}
+
+fn conflict(path: &Path, expected: Option<Revision>, current: Option<Revision>, batch: &Value) -> Value {
+    let error = SaveError::Conflict { path: path.to_path_buf(), expected, current };
+    json!({
+        "ok": false,
+        "code": crate::mcp::MCP_BAD_ARGS,
+        "error": { "code": "changed_on_disk", "message": error.to_string(), "path": path.display().to_string(),
+            "suggestions": [], "expected_revision": expected.map(|r| r.to_string()), "current_revision": current.map(|r| r.to_string()) },
+        "rejected_commands": batch["commands"],
+    })
 }
 
 fn scene_root(a: &Value, scene: &Path) -> PathBuf {
@@ -208,12 +243,13 @@ fn scene_root(a: &Value, scene: &Path) -> PathBuf {
 
 fn scene_read(a: &Value) -> Result<Value, String> {
     if let Some(path) = path_arg(a)? {
-        return Ok(match read_scene(&path) {
-            Ok((text, loaded)) => {
-                json!({ "ok": true, "mode": "file", "path": path.display().to_string(), "nodes": loaded.file.nodes.len(), "text": text })
-            }
-            Err(e) => e,
-        });
+        let read = || {
+            let bytes = read_bytes(&path)?.ok_or_else(|| cannot_read(&path, "file does not exist"))?;
+            let (text, loaded) = parse_scene(&path, &bytes)?;
+            Ok(json!({ "ok": true, "mode": "file", "path": path.display().to_string(), "nodes": loaded.file.nodes.len(),
+                "revision": Revision::of(&bytes).to_string(), "text": text }))
+        };
+        return Ok(read().unwrap_or_else(|e| e));
     }
     live_read()
 }
@@ -229,13 +265,32 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
         if dry {
             return Ok(fail("dry_run_not_supported", "dry_run works on a .scene file (give `path`); a live game cannot rehearse commands"));
         }
+        if a.get("expected_revision").is_some() {
+            return Ok(fail("bad_revision", "expected_revision applies only to scene files (give `path`)"));
+        }
         return live_apply(&batch);
     };
-    let root = scene_root(a, &path);
-    let (before, loaded) = match read_scene(&path) {
+    let expected = match a.get("expected_revision") {
+        None => None,
+        Some(value) => match value.as_str().and_then(|s| s.parse::<Revision>().ok()) {
+            Some(r) => Some(r),
+            None => return Ok(fail("bad_revision", "expected_revision must be the revision returned by scene_read or scene_apply")),
+        },
+    };
+    let bytes = match read_bytes(&path) {
         Ok(r) => r,
         Err(e) => return Ok(e),
     };
+    let before = bytes.as_deref().map(Revision::of);
+    if expected.is_some() && before != expected {
+        return Ok(conflict(&path, expected, before, &batch));
+    }
+    let Some(bytes) = bytes else { return Ok(cannot_read(&path, "file does not exist")) };
+    let loaded = match parse_scene(&path, &bytes) {
+        Ok((_, l)) => l,
+        Err(e) => return Ok(e),
+    };
+    let root = scene_root(a, &path);
     let mut world = World::new();
     world.assets.root = root.clone();
     world.assets.confine = true;
@@ -244,7 +299,7 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
     if let Err(e) = load_scene(&mut world, &loaded.file, &mut loader, true) {
         return Ok(fail("load_failed", format!("{}: {e}", path.display())));
     }
-    let mut out = match apply_batch(&mut world, &batch) {
+    let applied = match apply_batch(&mut world, &batch) {
         Ok(v) => v,
         Err(e) => return Ok(e),
     };
@@ -252,30 +307,22 @@ fn scene_apply(a: &Value) -> Result<Value, String> {
         Ok(s) => s,
         Err(e) => return Ok(fail("save_failed", e.to_string())),
     };
-    if !dry {
-        // Someone else (the editor) saved meanwhile: their work is not replaced.
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(before.as_str()) {
-            return Ok(fail(
-                "changed_on_disk",
-                format!("{}: the file changed while the commands were applied; read it again", path.display()),
-            ));
+    let revision = if dry {
+        before
+    } else {
+        match file_tx::save(&path, before, saved.text.as_bytes()) {
+            Ok(revision) => Some(revision),
+            Err(SaveError::Conflict { expected, current, .. }) => return Ok(conflict(&path, expected, current, &batch)),
+            Err(e) => return Ok(fail("cannot_write", e.to_string())),
         }
-        let tmp = path.with_extension(format!("scene.{}.spark-tmp", std::process::id()));
-        let written = std::fs::File::create(&tmp).and_then(|mut f| {
-            use std::io::Write;
-            f.write_all(saved.text.as_bytes())?;
-            f.sync_all()
-        });
-        if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
-            let _ = std::fs::remove_file(&tmp);
-            return Ok(fail("cannot_write", format!("{}: {e}", path.display())));
-        }
-    }
-    out["mode"] = "file".into();
-    out["path"] = path.display().to_string().into();
-    out["written"] = (!dry).into();
-    out["warnings"] = json!(saved.warnings);
-    Ok(out)
+    };
+    Ok(json!({
+        "ok": true, "mode": "file", "path": path.display().to_string(), "written": !dry,
+        "revision": revision.map(|r| r.to_string()), "warnings": saved.warnings,
+        "changed": applied.changed.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        "inverse": encode_inverse(&applied.inverse),
+        "resolved": applied.resolved.as_ref().and_then(|c| command_to_json(c).ok()),
+    }))
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -292,6 +339,23 @@ struct Session {
     paused: bool,
     script_error: Option<String>,
     next_request: u64,
+}
+
+/// A game started by `attach` never outlives its session (a paused one would stay frozen for good).
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(c) = &mut self.child
+            && c.try_wait().ok().flatten().is_none()
+        {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// The MCP server ends (the agent closed it): the attached game is asked to quit, then stopped.
+pub fn end() {
+    let _ = detach();
 }
 
 impl Session {
@@ -419,13 +483,22 @@ fn attach(a: &Value) -> Result<Value, String> {
     if game.is_none() && !listen {
         return Err("give `path` (the game folder to launch) or `listen: true`".into());
     }
+    if let Some(game) = &game
+        && !crate::mcp::is_game_path(game)
+    {
+        return Err(crate::mcp::coded(
+            crate::mcp::MCP_NOT_FOUND,
+            format!("no game at '{}': no main.luau there (pass the folder that contains main.luau)", game.display()),
+        ));
+    }
     let timeout = Duration::from_millis(a.get("timeout_ms").and_then(Value::as_u64).unwrap_or(30_000).clamp(100, 120_000));
-    let server = Server::bind_local_authenticated().map_err(|e| format!("devtools: {e}"))?;
+    let server = Server::bind_local_authenticated().map_err(|e| crate::mcp::coded(crate::mcp::MCP_RUNTIME, format!("devtools: {e}")))?;
     let token = server.token().unwrap_or_default().to_string();
     let addr = server.addr().to_string();
     let mut child = None;
     if let (Some(game), false) = (&game, listen) {
-        let exe = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}"))?;
+        let exe = std::env::current_exe()
+            .map_err(|e| crate::mcp::coded(crate::mcp::MCP_RUNTIME, format!("cannot find the spark executable: {e}")))?;
         // The token goes through the environment (argv is visible to every process).
         let c = Proc::new(exe)
             .arg(game)
@@ -436,7 +509,7 @@ fn attach(a: &Value) -> Result<Value, String> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("cannot start the game: {e}"))?;
+            .map_err(|e| crate::mcp::coded(crate::mcp::MCP_RUNTIME, format!("cannot start the game: {e}")))?;
         child = Some(c);
     }
     let mut session = Session {
@@ -500,8 +573,22 @@ fn game_control(a: &Value) -> Result<Value, String> {
                 s.wait(Duration::from_secs(2), |m| matches!(m, GameMessage::Paused { paused } if *paused == want).then_some(()));
             }
             "step" => {
+                // The answer comes when all the frames ran, not after the first stats message (a following scene_read
+                // must not see an intermediate state).
+                let start = s.wait(Duration::from_secs(2), |m| match m {
+                    GameMessage::Stats(st) => Some(st.frame),
+                    _ => None,
+                });
                 send(s, EditorCommand::Step { frames });
                 s.wait(Duration::from_secs(2), |m| matches!(m, GameMessage::Paused { paused: true }).then_some(()));
+                if let Some(start) = start {
+                    let target = start + u64::from(frames);
+                    let limit = Duration::from_secs(2) + Duration::from_millis(50) * frames.min(1200);
+                    let done = s.wait(limit, |m| matches!(m, GameMessage::Stats(st) if st.frame >= target).then_some(()));
+                    if done.is_none() {
+                        return Err(fail("step_timeout", format!("the game did not reach frame {target} in {} s", limit.as_secs())));
+                    }
+                }
             }
             "reload" => send(s, EditorCommand::Reload),
             "overlay" => send(s, EditorCommand::Overlay { on }),
@@ -589,9 +676,9 @@ mod tests {
         std::fs::create_dir_all(dir.join("levels")).unwrap();
         std::fs::create_dir_all(dir.join("prefabs")).unwrap();
         std::fs::write(dir.join("main.luau"), "").unwrap();
-        std::fs::write(dir.join("prefabs/door.prefab"), "[prefab]\nformat_version = 1\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n")
+        std::fs::write(dir.join("prefabs/door.prefab"), "[prefab]\nformat_version = 2\n\n[[node]]\nid = \"root\"\nname = \"Door\"\n")
             .unwrap();
-        let text = "# keep me\n# and me\n\n[scene]\nformat_version = 1\nname = \"Arena\"\n\n[[node]]\nid = \"d1\"\nprefab = \"prefabs/door.prefab\"\n";
+        let text = "# keep me\n# and me\n\n[scene]\nformat_version = 2\nname = \"Arena\"\n\n[[node]]\nid = \"d1\"\nprefab = \"prefabs/door.prefab\"\n";
         let mut made = Vec::new();
         for file in ["levels/one.scene", "levels/two.scene"] {
             let path = dir.join(file);
@@ -620,9 +707,13 @@ mod tests {
     fn live_dry_run_is_refused_before_anything_is_sent() {
         // No game is attached: without the refusal the answer would be `not_attached` (the command was on its way).
         let a = json!({ "dry_run": true, "commands": [{ "op": "delete", "node": "a" }] });
-        assert_eq!(scene_apply(&a).unwrap()["error"]["code"], "dry_run_not_supported");
+        let refused = scene_apply(&a).unwrap();
+        assert_eq!(refused["error"]["code"], "dry_run_not_supported");
+        assert_eq!(refused["code"], crate::mcp::MCP_BAD_ARGS, "a refused argument carries the MCP bad-argument code");
         let a = json!({ "commands": [{ "op": "delete", "node": "a" }] });
-        assert_eq!(scene_apply(&a).unwrap()["error"]["code"], "not_attached");
+        let live = scene_apply(&a).unwrap();
+        assert_eq!(live["error"]["code"], "not_attached");
+        assert_eq!(live["code"], crate::mcp::MCP_RUNTIME, "no attached game is a runtime failure");
     }
     use engine::MeshSource;
     use spark_devtools::{CommandResult, Link, PROTOCOL_VERSION};
@@ -662,13 +753,27 @@ mod tests {
         let r = apply(&path, json!([{ "op": "set", "node": id, "path": "transform.positon", "value": [0, 0, 0] }]));
         assert_eq!(r["ok"], false, "{r}");
         assert_eq!(r["error"]["code"], "unknown_field", "{r}");
+        assert_eq!(r["code"], crate::mcp::MCP_RUNTIME, "a rejected command carries an SPK code too: {r}");
         assert!(r["error"]["path"].is_string() && r["error"]["suggestions"].as_array().unwrap().iter().any(|s| s == "position"), "{r}");
         let r = apply(&path, json!([{ "op": "explode" }]));
         assert_eq!(r["error"]["code"], "bad_command", "{r}");
+        assert_eq!(r["code"], crate::mcp::MCP_BAD_ARGS, "{r}");
         assert_eq!(r["error"]["path"], "commands[0].op", "{r}");
         let r = apply(&path, json!([{ "op": "set", "node": "ffffffff", "path": "name", "value": "x" }]));
         assert_eq!(r["error"]["code"], "no_such_node", "{r}");
+        assert_eq!(r["code"], crate::mcp::MCP_RUNTIME, "{r}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn a_missing_scene_is_a_coded_not_found_error() {
+        let dir = temp("missing-scene");
+        let path = dir.join("nope.scene");
+        let r = scene_read(&json!({ "path": path.display().to_string() })).unwrap();
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(r["code"], crate::mcp::MCP_NOT_FOUND, "{r}");
+        assert_eq!(r["error"]["code"], "cannot_read", "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -715,6 +820,52 @@ mod tests {
     }
 
     #[test]
+    fn offline_writers_starting_from_one_revision_cannot_overwrite_each_other() {
+        let dir = temp("two-writers");
+        let (path, text, id, _) = fixture(&dir);
+        let path_arg = json!({ "path": path.display().to_string() });
+        let mut hash = engine::sha256::Sha256::new();
+        hash.update(text.as_bytes());
+        let revision = engine::sha256::hex(&hash.finalize());
+        let first = scene_read(&path_arg).unwrap();
+        let second = scene_read(&path_arg).unwrap();
+        assert_eq!(first, second);
+        let edit = |name: &str| {
+            json!({ "path": path_arg["path"], "expected_revision": revision,
+                "commands": [{ "op": "set", "node": id, "path": "name", "value": name }] })
+        };
+        let won = scene_apply(&edit("First writer")).unwrap();
+        assert_eq!(won["ok"], true, "{won}");
+        let winning_bytes = std::fs::read(&path).unwrap();
+        assert_eq!(winning_bytes, text.replace("Crate", "First writer").into_bytes());
+        let rejected = scene_apply(&edit("Second writer")).unwrap();
+        assert_eq!(rejected["error"]["code"], "changed_on_disk", "{rejected}");
+        assert_eq!(std::fs::read(&path).unwrap(), winning_bytes);
+        assert_eq!(first["revision"], revision);
+        assert_eq!(rejected["error"]["expected_revision"], revision);
+        assert_eq!(rejected["error"]["current_revision"], won["revision"]);
+        assert_eq!(rejected["rejected_commands"], edit("Second writer")["commands"]);
+        assert_eq!(scene_read(&path_arg).unwrap()["revision"], won["revision"]);
+
+        let undo = json!({ "path": path_arg["path"], "expected_revision": won["revision"], "commands": [won["inverse"]] });
+        let mut dry = undo.clone();
+        dry["dry_run"] = json!(true);
+        let preview = scene_apply(&dry).unwrap();
+        assert_eq!(preview["revision"], won["revision"]);
+        assert_eq!(preview["written"], false);
+        assert_eq!(std::fs::read(&path).unwrap(), winning_bytes);
+        let undone = scene_apply(&undo).unwrap();
+        assert_eq!(undone["revision"], revision);
+        assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
+        let redone =
+            scene_apply(&json!({ "path": path_arg["path"], "expected_revision": undone["revision"], "commands": [undone["inverse"]] }))
+                .unwrap();
+        assert_eq!(redone["revision"], won["revision"]);
+        assert_eq!(std::fs::read(&path).unwrap(), winning_bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn offline_environment_edit_and_its_inverse_restore_the_file_byte_for_byte() {
         let dir = temp("environment");
         let (path, text, _, _) = fixture(&dir);
@@ -748,6 +899,8 @@ mod tests {
         assert_eq!(r["result"]["isError"], true, "{r}");
         let body: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(body["error"]["code"], "wrong_type");
+        assert_eq!(body["code"], crate::mcp::MCP_RUNTIME, "the tool error carries an SPK code: {r}");
+        assert_eq!(r["result"]["structuredContent"]["code"], crate::mcp::MCP_RUNTIME, "{r}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 
@@ -794,7 +947,9 @@ mod tests {
 
     #[test]
     fn attach_listen_then_live_commands_pause_and_detach() {
-        assert_eq!(game_control(&json!({"action":"status"})).unwrap()["error"]["code"], "not_attached");
+        let status = game_control(&json!({"action":"status"})).unwrap();
+        assert_eq!(status["error"]["code"], "not_attached");
+        assert_eq!(status["code"], crate::mcp::MCP_RUNTIME, "no attached game is a runtime failure");
         let r = attach(&json!({ "listen": true })).unwrap();
         assert_eq!(r["state"], "waiting");
         let (addr, token) = (r["addr"].as_str().unwrap().to_string(), r["token"].as_str().unwrap().to_string());
@@ -829,5 +984,38 @@ mod tests {
         assert_eq!(d["was_attached"], true);
         game.join().unwrap();
         assert_eq!(detach().unwrap()["was_attached"], false);
+    }
+
+    fn running(pid: u32) -> bool {
+        #[cfg(windows)]
+        let out = Proc::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+        #[cfg(not(windows))]
+        let out = Proc::new("ps").args(["-p", &pid.to_string(), "-o", "pid="]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).split_whitespace().any(|w| w == pid.to_string())
+    }
+
+    #[test]
+    fn the_end_of_the_server_stops_the_attached_game() {
+        #[cfg(windows)]
+        let child = Proc::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        #[cfg(not(windows))]
+        let child = Proc::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+        let session = Session {
+            server: None,
+            link: None,
+            child: Some(child),
+            token: String::new(),
+            addr: String::new(),
+            hello: None,
+            stats: None,
+            paused: false,
+            script_error: None,
+            next_request: 0,
+        };
+        SESSION.with(|s| *s.borrow_mut() = Some(session));
+        assert!(running(pid));
+        end();
+        assert!(!running(pid), "the game outlived the MCP server");
     }
 }

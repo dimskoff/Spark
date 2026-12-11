@@ -1,18 +1,14 @@
 # Spark CLI installer for Windows.
 #
-#   irm https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.ps1 | iex
-#
 # Downloads spark.exe (and spark-editor.exe, when the archive has it) from the latest GitHub release into
 # %LOCALAPPDATA%\Spark\bin, verifies the SHA-256 published next to the archive and adds the folder to the user PATH.
-# Run it again (or `spark update`) to update. Options (environment variables):
+# Manual installer: use a trusted copy of this script. See the README for archive installation. Options:
 #   SPARK_VERSION = v0.1.0     install this release instead of the latest
 #   SPARK_BIN     = C:\tools   install into this folder
 #   SPARK_NO_PATH = 1          do not touch PATH
 #   SPARK_ZIP     = file.zip   install from a local spark-windows-x64.zip (testing)
 #   SPARK_REPO    = owner/repo download from a fork (default AcelateOrg/Spark)
 #   SPARK_ALLOW_UNVERIFIED = 1 install a release that has no .sha256 file
-#
-# Linux / macOS: curl -fsSL https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.sh | sh
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -54,7 +50,7 @@ try {
     # Installs the pair without ever leaving the folder without working copies:
     #   1. copy the new exes next to the old ones as <name>.new.exe (never over them);
     #   2. run `--version` of each: a broken download or a blocked exe stops here, nothing was replaced;
-    #   3. rename the old exes away (a running spark.exe, e.g. `spark update`, can be renamed but not overwritten), then
+    #   3. rename the old exes away (a running spark.exe can be renamed but not overwritten), then
     #      the new ones into place; if any step fails every exe already swapped is put back: the two always match.
     function Test-Exe([string]$path) {
         # Start-Process waits for a GUI program too (`& editor.exe` returns at once).

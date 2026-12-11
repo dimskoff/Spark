@@ -3,10 +3,13 @@ use crate::assets::{Assets, MeshId};
 use crate::audio::Audio;
 use crate::branding::Branding;
 use crate::canvas::Canvas;
+use crate::destruction::Destruction;
 use crate::input::Input;
 use crate::material::Material;
 use crate::mesh::MeshData;
+use crate::phases::PhaseLog;
 use crate::physics::Physics;
+use crate::physics2d::Physics2d;
 use crate::render::RenderSettings;
 use crate::scene::{Object, ObjectId, Scene};
 use crate::time::Time;
@@ -18,6 +21,10 @@ pub struct WindowSettings {
     pub fullscreen: bool,
     /// Window title (`None` = the app's title).
     pub title: Option<String>,
+    /// Minimum content size in logical pixels, or None for the platform default.
+    pub min_size: Option<(u32, u32)>,
+    /// One pending request for a content size in logical pixels.
+    pub requested_size: Option<(u32, u32)>,
 }
 
 /// An object script that failed (ADR 0005, section 4). The game keeps running; the script host reports it here so
@@ -46,6 +53,15 @@ pub struct Level {
     pub generation: u64,
 }
 
+/// What `spark serve` tells the game.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServeSettings {
+    /// Overrides the port the game asks `net.host` for.
+    pub port: Option<u16>,
+    /// Listen on every address (other machines can join).
+    pub public: bool,
+}
+
 /// Everything the game can touch. Pure data: renderer, window and scripts read/write it.
 #[derive(Debug, Default)]
 pub struct World {
@@ -53,9 +69,16 @@ pub struct World {
     pub assets: Assets,
     pub input: Input,
     pub time: Time,
+    /// Per-system CPU frame timing (disabled by default; enable it with
+    /// [`crate::profile::FrameProfile::set_enabled`]).
+    pub profile: crate::profile::FrameProfile,
     /// Resolution, texture sampling, custom shaders and post passes.
     pub render: RenderSettings,
-    pub physics: Physics,
+    /// 3D physics: gravity, the pause switch, this frame's collision events, joints and the backend.
+    /// Crate-private since ADR 0014 slice 2: outside `spark-core` the only path is [`World::physics`] and
+    /// [`World::physics_mut`].
+    pub(crate) physics: Physics,
+    pub physics2d: Physics2d,
     pub audio: Audio,
     /// Immediate-mode 2D drawing, cleared every frame.
     pub canvas: Canvas,
@@ -63,12 +86,45 @@ pub struct World {
     pub branding: Branding,
     /// Spawned glTF models and their animations (see [`crate::animation`]).
     pub animator: Animator,
+    /// Renderer supports compute skinning. Headless simulations keep the CPU path.
+    pub gpu_skinning: bool,
+    /// Largest compute storage binding accepted by the active renderer, in bytes.
+    pub gpu_skinning_max_bytes: u64,
+    pub gpu_skinning_max_workgroups: u32,
     /// Particle emitters (see [`crate::particles`]).
     pub particles: crate::particles::Particles,
+    /// Ribbons behind objects, camera-facing or flat on the ground (see [`crate::trail`]).
+    pub trails: crate::trail::Trails,
+    /// World-space polyline ribbons made by scripts (see [`crate::trail`]).
+    pub lines: crate::trail::Lines,
+    /// `path.follow` runners (see [`crate::spline`]).
+    pub path_followers: crate::spline::PathFollowers,
+    /// 2D particle emitters in canvas coordinates (see [`crate::particles2d`]).
+    pub particles2d: crate::particles2d::Particles2d,
+    /// Loaded 2D skeletons and the ones attached to objects (see [`crate::skeleton2d`]).
+    pub skeletons2d: crate::skeleton2d::Skeletons2d,
+    /// The camera rig that drives the render camera, if any (see [`crate::camera_rig`]).
+    pub camera_rigs: crate::camera_rig::CameraRigs,
+    /// Images projected onto surfaces (see [`crate::decal`]).
+    pub decals: crate::decal::Decals,
+    /// Box-shaped scene captures reflected on the surfaces inside them (see [`crate::reflection_probe`]).
+    pub reflection_probes: crate::reflection_probe::ReflectionProbes,
+    /// Destructible objects, their debris and pending `broken` events (see [`crate::destruction`]).
+    pub destruction: Destruction,
+    /// Height-grid terrains and their chunks (see [`crate::terrain`]).
+    pub terrains: crate::terrain::Terrains,
+    /// The atmosphere sky that follows the sun, if `sky { atmosphere = true }` made one (see [`crate::atmosphere`]).
+    pub live_sky: Option<crate::atmosphere::LiveSky>,
     /// Walkable grid and walking objects (see [`crate::nav`]).
     pub nav: crate::nav::Nav,
+    /// Playing video clips and their textures (see [`crate::video`]).
+    pub video: crate::video::Videos,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
+    /// What the script host's streamed world (`world.stream`) is doing; empty until a game streamed a world.
+    pub stream: crate::stream::StreamStats,
+    /// Set by `spark serve` (a dedicated server): `net.host` listens on this port and on every address.
+    pub serve: Option<ServeSettings>,
     /// Debug overlay (FPS, GPU, scene stats). Toggle with F1 in the runner.
     pub debug: crate::debug::DebugOverlay,
     /// Immediate-mode UI state (buttons, sliders, panels).
@@ -77,6 +133,8 @@ pub struct World {
     pub(crate) nodes: crate::node_id::NodeIndex,
     /// Live prefab instances (see [`crate::doc::PrefabInstance`]).
     pub(crate) prefabs: crate::doc::PrefabTable,
+    /// The phases the last frame entered, in order (see [`crate::phases`] and [`World::phases`]).
+    pub(crate) phases: PhaseLog,
     script_failures: Vec<ScriptFailure>,
     quit: bool,
     restart: bool,
@@ -87,6 +145,25 @@ pub struct World {
 impl World {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The 3D physics state: gravity, `enabled`, this frame's collision events, joints and the backend.
+    /// Read-only; change it through [`World::physics_mut`]. Crate-private field since ADR 0014 slice 2.
+    ///
+    /// ```
+    /// # use spark_core::{Vec3, World};
+    /// let mut world = World::new();
+    /// world.physics_mut().gravity = Vec3::ZERO;
+    /// assert_eq!(world.physics().gravity, Vec3::ZERO);
+    /// ```
+    pub fn physics(&self) -> &Physics {
+        &self.physics
+    }
+
+    /// The 3D physics state, to change it: gravity, `enabled`, collision layers and the backend.
+    pub fn physics_mut(&mut self) -> &mut Physics {
+        crate::physics::invalidate_sync(self);
+        &mut self.physics
     }
 
     /// Adds an object with a mesh and material. Returns its handle.
@@ -158,6 +235,115 @@ impl World {
         self.resets
     }
 
+    /// The phases of the last completed frame, in the order [`crate::game::run_frame`] entered them: the executed order
+    /// that [`crate::phases::frame_schedule`] declares (see [`crate::phases`]).
+    pub fn phases(&self) -> &PhaseLog {
+        &self.phases
+    }
+
+    /// Everything an agent can read without a window (`spark inspect`): the scene dump of [`Scene::dump_json`] plus
+    /// `time`, `ui` (the named widgets of the last frame), `physics` (gravity, bodies, recent collisions) and
+    /// `resources` (how many meshes, textures, cubemaps and shaders are loaded).
+    pub fn inspect_json(&self) -> String {
+        use std::fmt::Write;
+        fn esc(s: &str) -> String {
+            s.chars()
+                .flat_map(|c| match c {
+                    '"' => vec!['\\', '"'],
+                    '\\' => vec!['\\', '\\'],
+                    c if (c as u32) < 0x20 => format!("\\u{:04x}", c as u32).chars().collect(),
+                    c => vec![c],
+                })
+                .collect()
+        }
+        let num = |n: f32| if n.is_finite() { format!("{n:.4}") } else { "null".into() };
+        let who = |id: ObjectId| match self.scene.get(id) {
+            Some(o) => format!("{{\"id\":{},\"name\":\"{}\"}}", id.index(), esc(&o.name)),
+            None => "null".to_string(),
+        };
+        let mut scene = self.scene.dump_json();
+        scene.pop(); // the closing brace: more members follow
+        let t = &self.time;
+        let _ = write!(
+            scene,
+            ",\"time\":{{\"frame\":{},\"elapsed\":{:.4},\"scale\":{},\"fps\":{},\"fixed_dt\":{}}}",
+            t.frame,
+            t.elapsed,
+            num(t.scale),
+            num(t.fps),
+            num(t.fixed_dt)
+        );
+        scene.push_str(",\"ui\":[");
+        for (i, w) in self.ui.last_widgets().iter().enumerate() {
+            let _ = write!(
+                scene,
+                "{}{{\"id\":\"{}\",\"kind\":\"{}\",\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\"}}",
+                if i > 0 { "," } else { "" },
+                esc(&w.name),
+                w.kind,
+                num(w.rect.x),
+                num(w.rect.y),
+                num(w.rect.w),
+                num(w.rect.h),
+                esc(&w.text)
+            );
+        }
+        let g = self.physics.gravity;
+        let bodies = self.scene.objects().filter(|(_, o)| o.body.is_some()).count();
+        let _ = write!(
+            scene,
+            "],\"physics\":{{\"enabled\":{},\"gravity\":[{},{},{}],\"bodies\":{},\"recent_collisions\":[",
+            self.physics.enabled,
+            num(g.x),
+            num(g.y),
+            num(g.z),
+            bodies
+        );
+        let collisions = |scene: &mut String, recent: &std::collections::VecDeque<(u64, crate::Collision)>| {
+            for (i, (frame, c)) in recent.iter().enumerate() {
+                let _ = write!(
+                    scene,
+                    "{}{{\"frame\":{},\"a\":{},\"b\":{},\"started\":{},\"sensor\":{},\"speed\":{}}}",
+                    if i > 0 { "," } else { "" },
+                    frame,
+                    who(c.a),
+                    who(c.b),
+                    c.started,
+                    c.sensor,
+                    num(c.speed)
+                );
+            }
+        };
+        collisions(&mut scene, &self.physics.recent);
+        let p = &self.physics2d;
+        let bodies = self.scene.objects().filter(|(_, o)| o.body2d.is_some()).count();
+        let _ = write!(
+            scene,
+            "]}},\"physics2d\":{{\"enabled\":{},\"gravity\":[{},{}],\"bodies\":{},\"recent_collisions\":[",
+            p.enabled,
+            num(p.gravity.x),
+            num(p.gravity.y),
+            bodies
+        );
+        collisions(&mut scene, &p.recent);
+        let a = &self.assets;
+        let _ = write!(
+            scene,
+            "]}},\"resources\":{{\"meshes\":{},\"textures\":{},\"cubemaps\":{},\"shaders\":{},\"mesh_bytes\":{},\"texture_bytes\":{},\"assets\":[",
+            a.mesh_count(),
+            a.texture_count(),
+            a.cubemap_count(),
+            a.shader_count(),
+            a.mesh_bytes(),
+            a.texture_bytes()
+        );
+        for (i, (path, bytes)) in a.memory_by_path().iter().enumerate() {
+            let _ = write!(scene, "{}{{\"path\":\"{}\",\"bytes\":{}}}", if i > 0 { "," } else { "" }, esc(path), bytes);
+        }
+        scene.push_str("]}}");
+        scene
+    }
+
     /// The scene files that are loaded now.
     pub fn level(&self) -> &Level {
         &self.level
@@ -178,42 +364,115 @@ impl World {
 
     /// The state a game starts from: clears scene, render settings, bodies, sounds and what scripts changed (time scale,
     /// mouse lock, title). Keeps input, the clock, backends, the asset root and the assets loaded from files that did
-    /// not change. Used by hot reload and `restart()`.
+    /// not change, and the phase log of the frame that is running (see [`crate::phases`]). Used by hot reload and
+    /// `restart()`, both of which run inside a script callback.
     pub fn reset(&mut self) {
         self.resets += 1;
         self.level.files.clear();
         self.level.generation += 1;
         let fresh = Time::default();
         self.time.scale = fresh.scale;
+        self.time.resume_scale = fresh.resume_scale;
         self.time.fixed_dt = fresh.fixed_dt;
         self.time.max_fixed_steps = fresh.max_fixed_steps;
+        self.time.max_frame_time = fresh.max_frame_time;
         self.time.fixed_accumulator = 0.0;
         self.input.lock_mouse = false;
         self.input.actions.clear();
         self.window.title = None;
-        self.scene = Scene::new();
+        self.scene.reset();
         self.nodes.clear();
         self.prefabs.clear();
         self.script_failures.clear();
+        // The phase log is the frame's own record and is left alone: a restart or hot reload runs inside a script
+        // callback, in the middle of a frame, and `run_frame` begins the next frame's log itself.
         self.physics.clear();
         self.physics.gravity = Physics::default().gravity;
         self.physics.enabled = true;
+        self.physics2d.clear();
+        self.physics2d.gravity = Physics2d::default().gravity;
+        self.physics2d.enabled = true;
         self.audio.stop_all(0.0);
+        self.audio.reset_mixer();
         self.audio.clear_cache();
+        // Videos own pinned textures: free them before the asset reload, or the textures would survive it.
+        crate::video::clear(self);
         self.assets.reload();
         self.animator.clear();
         crate::particles::clear(self);
+        crate::trail::clear(self);
+        self.path_followers.clear();
+        crate::particles2d::clear(self);
+        crate::skeleton2d::clear(self);
+        self.camera_rigs.clear();
+        self.decals.clear();
+        self.reflection_probes.clear();
+        self.destruction.clear();
+        self.terrains.clear();
+        self.live_sky = None;
         self.nav.clear();
         self.render = RenderSettings::default();
         self.canvas.reset();
         self.debug = crate::debug::DebugOverlay::default();
         self.ui = crate::ui::Ui::default();
+        self.stream = crate::stream::StreamStats::default();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn object_handles_do_not_alias_between_worlds() {
+        let mut first = World::new();
+        let old = first.spawn_empty();
+        let mut second = World::new();
+        let new = second.spawn_empty();
+        assert_ne!(old, new);
+        assert!(second.scene.get(old).is_none());
+        assert!(first.scene.get(new).is_none());
+    }
+
+    /// `spark inspect` reads time, widgets, physics and resources next to the scene, as valid JSON.
+    #[test]
+    fn inspect_json_has_time_ui_physics_and_resources() {
+        let mut w = World::new();
+        let a = w.spawn_empty();
+        let b = w.spawn_empty();
+        w.scene[a].name = "ball \"1\"".into();
+        w.physics.events.push(crate::physics::Collision { a, b, started: true, sensor: false, speed: 2.5 });
+        w.time.frame = 7;
+        w.physics.end_frame_events(6);
+        w.ui.note_widget(1, "save".into(), "button", crate::ui::Rect::new(1.0, 2.0, 3.0, 4.0), "Save");
+        w.ui.begin(&w.canvas, &w.input); // the widgets of the frame that just ended become readable
+        let json: serde_json::Value = serde_json::from_str(&w.inspect_json()).expect("valid JSON");
+        assert_eq!(json["objects"].as_array().unwrap().len(), 2);
+        assert_eq!(json["time"]["frame"], 7);
+        assert_eq!(json["ui"][0]["id"], "save");
+        assert_eq!(json["ui"][0]["kind"], "button");
+        let c = &json["physics"]["recent_collisions"][0];
+        assert_eq!((c["frame"].as_u64(), c["started"].as_bool()), (Some(6), Some(true)));
+        assert_eq!(c["a"]["name"], "ball \"1\"");
+        assert!(json["resources"]["texture_bytes"].is_number() && json["resources"]["assets"].is_array());
+        assert!(json["resources"]["meshes"].is_number() && json["physics"]["gravity"][1].as_f64().unwrap() < 0.0);
+        assert!(w.physics.events.is_empty());
+    }
+
+    #[test]
+    fn reset_invalidates_every_previous_object_handle() {
+        let mut w = World::new();
+        let first = w.spawn_empty();
+        let second = w.spawn_empty();
+        w.scene.destroy(first);
+        let reused = w.spawn_empty();
+        w.reset();
+        let fresh = [w.spawn_empty(), w.spawn_empty(), w.spawn_empty()];
+        for old in [first, second, reused] {
+            assert!(!w.scene.contains(old));
+        }
+        assert!(fresh.iter().all(|id| w.scene.contains(*id)));
+    }
 
     #[test]
     fn a_reset_starts_from_a_clean_state() {
@@ -223,6 +482,13 @@ mod tests {
         w.input.lock_mouse = true;
         w.window.title = Some("Boss".into());
         w.window.fullscreen = true;
+        let music = w.audio.bus("music");
+        w.audio.set_bus_volume(music, 0.2, 0.0);
+        w.audio.pause_bus(music, true, 0.0);
+        let muffled = crate::audio::BusEffects { lowpass: 400.0, ..Default::default() };
+        w.audio.set_bus_effects(music, muffled, 0.0);
+        w.audio.set_master_volume(0.5);
+        w.canvas.fonts.set_fallbacks(vec![crate::text::FontId(0)]);
         w.note_scene_loaded("./levels\\a.scene", true);
         w.note_scene_loaded("levels/b.scene", false);
         assert_eq!(w.level().files, ["levels/a.scene", "levels/b.scene"]);
@@ -232,5 +498,13 @@ mod tests {
         assert!(!w.input.lock_mouse && w.window.title.is_none());
         assert!(w.window.fullscreen, "the player's choice");
         assert!(w.level().files.is_empty() && w.level().generation > g);
+        assert_eq!((w.audio.bus_volume(music), w.audio.master_volume()), (1.0, 1.0));
+        assert!(!w.audio.bus_paused(music) && w.audio.bus_effects(music) == Default::default());
+        assert_eq!(w.audio.bus("music"), music, "the number stays");
+        use crate::audio::AudioCommand as C;
+        let sent = w.audio.pending();
+        assert!(sent.iter().rev().any(|c| matches!(c, C::BusVolume { volume, .. } if *volume == 1.0)), "the backend is told");
+        assert!(sent.iter().any(|c| matches!(c, C::MasterVolume { volume } if *volume == 1.0)));
+        assert!(w.canvas.fonts.fallbacks().is_empty());
     }
 }

@@ -31,6 +31,7 @@
 //! resolver for the stored command, so a token is accepted anywhere a command is, also inside a `batch`.
 
 use serde_json::{Map, Number, Value as Json};
+use spark_core::doc::strip_transient;
 use spark_core::{Command, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, Object, SceneDoc, registry::registry};
 use spark_reflect::{ReflectEnum, Value};
 
@@ -174,7 +175,13 @@ fn node_to_json(n: &NodeDoc) -> Json {
     o.transform = n.transform;
     o.material = n.material;
     o.body = n.body.clone();
+    o.body2d = n.body2d.clone();
     o.light = n.light;
+    // The emitter is a node component like the others: without it here a spawned emitter (or a captured subtree,
+    // which the inverse of a delete carries) would lose its particles on the way through JSON.
+    o.emitter = n.emitter;
+    // Same for the animator: it is plain data (no handles), so the registry writes it out whole.
+    o.animator = n.animator.clone();
     let mut comps = Map::new();
     if let Some(c) = &n.camera {
         comps.insert("camera".into(), value_to_json(&spark_reflect::Reflect::to_value(c)));
@@ -186,6 +193,9 @@ fn node_to_json(n: &NodeDoc) -> Json {
         if c.name != "mesh"
             && let Some(v) = (c.get)(&o)
         {
+            // The texture of an emitter is a runtime handle, and a handle cannot be made from a value: JSON carries
+            // the project path as the property command `set particles.texture` instead, so the handle stays out.
+            let v = if c.name == "particles" { strip_transient(c.info(), v, false) } else { v };
             comps.insert(c.name.to_string(), value_to_json(&v));
         }
     }
@@ -222,8 +232,21 @@ fn reflect_err(at: &str, e: spark_reflect::ReflectError) -> JsonError {
 }
 
 fn mesh_doc(j: &Json, at: &str) -> Res<MeshDoc> {
-    let v = value_at(j, at)?;
+    let v = file_form_mesh(value_at(j, at)?);
     MeshSource::from_value(&v).map(MeshDoc::from_source).map_err(|e| reflect_err(at, e))
+}
+
+/// A mesh written the way a `.scene` file writes it, `{"primitive": "box", "size": [1, 1, 1]}`, as the enum the registry
+/// reads (`{"$variant": "box", "size": ...}`). Agents copy what `scene_read` and the files show, so both forms work. An
+/// `asset` mesh keeps its own `primitive` field (the part of a model), so only the built-in shapes are rewritten.
+fn file_form_mesh(v: Value) -> Value {
+    let Value::Map(pairs) = &v else { return v };
+    let Some(Value::Str(variant)) = pairs.iter().find(|(k, _)| k == "primitive").map(|(_, v)| v) else { return v };
+    if variant == "asset" || pairs.iter().any(|(k, _)| k == "path") {
+        return v;
+    }
+    let fields = pairs.iter().filter(|(k, _)| k != "primitive").cloned().collect();
+    Value::Enum { variant: variant.clone(), fields }
 }
 
 fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
@@ -278,10 +301,13 @@ fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
     n.camera = o.camera().copied();
     n.script = o.script().cloned();
     n.tags = o.tags().to_vec();
+    n.animator = o.animator;
     n.transform = o.transform;
     n.material = o.material;
     n.body = o.body;
+    n.body2d = o.body2d;
     n.light = o.light;
+    n.emitter = o.emitter;
     if let Some(mesh) = mesh {
         let mut lod = Vec::new();
         if let Some(Json::Array(levels)) = m.get("lod") {
@@ -550,6 +576,7 @@ mod tests {
         crate_node.transform = Transform { position: Vec3::new(1.0, 0.1, -3.5), ..Transform::IDENTITY };
         crate_node.body = Some(Body::default());
         crate_node.light = Some(Light::default());
+        crate_node.emitter = Some(spark_core::particles::ParticleSpec::default());
         crate_node.camera = Some(Default::default());
         crate_node.tags = vec!["enemy".into(), "boss".into()];
         crate_node.mesh = Some(MeshState { mesh: MeshDoc::from_source(MeshSource::Cube { size: 2.0 }), lod: Vec::new() });
@@ -588,8 +615,26 @@ mod tests {
                 ])),
             },
             Command::SetProperty { node: nid("a1"), path: "script.props.speed".into(), value: Value::Int(5) },
+            Command::SetProperty { node: nid("a1"), path: "particles.rate".into(), value: Value::Float(12.5) },
+            Command::SetProperty { node: nid("a1"), path: "particles.seed".into(), value: Value::Int(9) },
+            Command::SetProperty {
+                node: nid("a1"),
+                path: "particles.grid".into(),
+                value: Value::Map(vec![("columns".into(), Value::Int(2)), ("rows".into(), Value::Int(4))]),
+            },
+            Command::SetProperty {
+                node: nid("a1"),
+                path: "particles.color".into(),
+                // A JSON object is sorted by key, so the map comes back in that order.
+                value: Value::Map(vec![
+                    ("end".into(), Value::Color([1.0, 0.5, 0.0, 0.0])),
+                    ("start".into(), Value::Color([1.0, 0.5, 0.0, 1.0])),
+                ]),
+            },
+            Command::AddComponent { node: nid("a1"), component: "particles".into(), value: None },
             Command::RemoveComponent { node: nid("a1"), component: "script".into() },
             Command::RemoveComponent { node: nid("a1"), component: "light".into() },
+            Command::RemoveComponent { node: nid("a1"), component: "particles".into() },
             Command::Batch(vec![
                 Command::Delete { node: nid("a1") },
                 Command::Batch(vec![Command::SetProperty { node: nid("b"), path: "visible".into(), value: Value::Bool(false) }]),
@@ -642,6 +687,34 @@ mod tests {
         }
     }
 
+    /// An agent in the editor copied what `scene_read` and the `.scene` files show: a mesh table with `primitive`, a hex
+    /// colour string. Both used to fail ("expected enum, got map", "expected color, got string") and took it 7-9 tries.
+    #[test]
+    fn the_scene_file_forms_of_a_mesh_and_a_colour_are_accepted() {
+        let cmd = |s: &str| command_from_json(&serde_json::from_str(s).unwrap(), &none).unwrap();
+        let bad = |s: &str| command_from_json(&serde_json::from_str(s).unwrap(), &none).unwrap_err().to_string();
+        let spawn = cmd(
+            r##"{"op":"spawn","node":{"id":"c1","name":"Red","components":{"transform":{"position":[0,1,0]},"mesh":{"primitive":"box","size":[1,2,1]},"material":{"color":"#ff0000"}}}}"##,
+        );
+        let mut w = spark_core::World::new();
+        w.apply(&spawn).expect("the file forms apply");
+        let id = w.scene.find("Red").expect("spawned");
+        let o = &w.scene[id];
+        assert_eq!(o.material.color, spark_core::Color::rgb(1.0, 0.0, 0.0));
+        assert!(o.mesh.is_some());
+        // The one-key form of an enum works too, and a wrong shape lists the variants.
+        cmd(r#"{"op":"spawn","node":{"id":"c2","components":{"mesh":{"cube":{"size":2.0}}}}}"#);
+        let e = bad(r#"{"op":"spawn","node":{"components":{"mesh":[1,2]}}}"#);
+        assert!(e.contains("cube") && e.contains("box") && e.contains("sphere"), "{e}");
+        // The spawn example in the `scene_apply` tool description (crates/spark-cli/src/mcp_scene.rs) is what agents
+        // copy: it must apply as written.
+        let example = cmd(
+            r##"{"op":"spawn","node":{"id":"crate1","name":"Crate","components":{"transform":{"position":[0,1,0]},"mesh":{"primitive":"box","size":[1,1,1]},"material":{"color":"#d8a45a"},"body":{"kind":"dynamic"}}},"parent":null}"##,
+        );
+        w.apply(&example).expect("the documented example applies");
+        w.apply(&cmd(r#"{"op":"set","node":"crate1","path":"transform.position","value":[0,2,0]}"#)).expect("and the set example");
+    }
+
     #[test]
     fn mistakes_name_the_place() {
         let bad = |s: &str| command_from_json(&serde_json::from_str(s).unwrap(), &none).unwrap_err();
@@ -680,6 +753,159 @@ mod tests {
         w.apply(&cmd(r#"{"op":"set","node":"s1","path":"script.props.speed","value":9}"#)).unwrap();
         let s = w.scene.find("S").unwrap();
         assert_eq!(w.scene[s].script().unwrap().props, vec![("speed".to_string(), Value::Int(9))]);
+    }
+
+    #[test]
+    fn an_emitter_component_round_trips_between_the_editor_and_the_game() {
+        use spark_core::particles::ParticleSpec;
+        let json = |s: &str| serde_json::from_str(s).unwrap();
+        let cmd = |s: &str| command_from_json(&json(s), &none).unwrap();
+        let spec = ParticleSpec { rate: 30.0, life: [0.5, 1.5], seed: 9, max: 500, ..ParticleSpec::default() };
+
+        // A captured subtree (the inverse of a delete) or a spawn keeps its emitter on the wire: the components of a
+        // node carry it like body / light do.
+        let mut node = NodeDoc::named("Fire");
+        node.id = Some(nid("fire1"));
+        node.emitter = Some(spec);
+        let spawn = Command::Spawn { subtree: SceneDoc::new(node), parent: None, index: None };
+        assert_eq!(round_trip(&spawn), spawn);
+        let j = command_to_json(&spawn).unwrap();
+        assert_eq!(j.pointer("/node/components/particles/rate"), Some(&serde_json::json!(30.0)), "{j}");
+        let mut w = spark_core::World::new();
+        w.apply(&spawn).unwrap();
+        let id = w.scene.find("Fire").unwrap();
+        assert_eq!(w.scene[id].emitter, Some(spec));
+
+        // The texture is a runtime handle: it has no JSON form (a value cannot make one), so it is left out and the
+        // node still spawns; the editor sets a texture by project path with `set particles.texture`.
+        let mut smoke = NodeDoc::named("Smoke");
+        smoke.id = Some(nid("smoke1"));
+        smoke.emitter = Some(ParticleSpec { texture: Some(spark_core::TextureId(3)), ..ParticleSpec::default() });
+        let with_texture = Command::Spawn { subtree: SceneDoc::new(smoke), parent: None, index: None };
+        let j = command_to_json(&with_texture).unwrap();
+        assert!(j.pointer("/node/components/particles/texture").is_none(), "{j}");
+        w.apply(&command_from_json(&json(&serde_json::to_string(&j).unwrap()), &none).unwrap()).unwrap();
+
+        // The property commands of the emitter: a number, and the two fields the registry reflects as structs
+        // (`grid = { columns, rows }`, `color = { start, end }`).
+        let set = cmd(r#"{"op":"set","node":"fire1","path":"particles.rate","value":3.0}"#);
+        assert_eq!(round_trip(&set), set);
+        w.apply(&set).unwrap();
+        assert_eq!(w.scene[id].emitter.map(|s| s.rate), Some(3.0));
+        let grid = cmd(r#"{"op":"set","node":"fire1","path":"particles.grid","value":{"columns":2,"rows":4}}"#);
+        assert_eq!(round_trip(&grid), grid);
+        w.apply(&grid).unwrap();
+        assert_eq!(w.scene[id].emitter.map(|s| s.grid), Some([2, 4]));
+        let fade = cmd(
+            r#"{"op":"set","node":"fire1","path":"particles.color","value":{"start":{"$color":[1.0,0.5,0.0,1.0]},"end":{"$color":[1.0,0.5,0.0,0.0]}}}"#,
+        );
+        assert_eq!(round_trip(&fade), fade);
+        w.apply(&fade).unwrap();
+        assert_eq!(w.scene[id].emitter.map(|s| s.color[0]), Some(spark_core::Color::rgba(1.0, 0.5, 0.0, 1.0)));
+        let shape = cmd(r#"{"op":"set","node":"fire1","path":"particles.shape","value":{"$variant":"sphere","radius":0.5}}"#);
+        assert_eq!(round_trip(&shape), shape);
+        w.apply(&shape).unwrap();
+
+        // add / remove: the inverse of an add is a remove, and the inverse of a remove carries the exact emitter,
+        // which has no JSON form: the game keeps it and hands out a token that is read anywhere a command is.
+        w.apply(&cmd(r#"{"op":"spawn","node":{"id":"box","name":"Box"}}"#)).unwrap();
+        let box_id = w.scene.find("Box").unwrap();
+        let add = cmd(
+            r#"{"op":"add_component","node":"box","component":"particles","value":{"rate":12.0,"grid":{"columns":2,"rows":2},"seed":4}}"#,
+        );
+        assert_eq!(round_trip(&add), add);
+        let applied = w.apply(&add).unwrap();
+        assert_eq!(w.scene[box_id].emitter.map(|s| (s.rate, s.grid, s.seed)), Some((12.0, [2, 2], 4)));
+        assert_eq!(applied.inverse, Command::RemoveComponent { node: nid("box"), component: "particles".into() });
+        assert_eq!(round_trip(&applied.inverse), applied.inverse);
+        let applied = w.apply(&applied.inverse).unwrap();
+        assert_eq!(w.scene[box_id].emitter, None);
+        assert!(needs_token(&applied.inverse), "a removed emitter comes back whole");
+        let Command::Restore { state, .. } = &applied.inverse else { panic!("the inverse of a remove is a restore") };
+        assert!(matches!(state, ComponentState::Particles(Some(s)) if s.rate == 12.0 && s.grid == [2, 2]));
+        assert_eq!(command_to_json(&applied.inverse).unwrap_err().code, "not_representable");
+        let stored = applied.inverse.clone();
+        let token: Json = json(r#"{"op":"restore","token":3}"#);
+        assert_eq!(command_from_json(&token, &|t| (t == 3).then(|| stored.clone())).unwrap(), stored);
+    }
+
+    #[test]
+    fn an_animator_component_round_trips_between_the_editor_and_the_game() {
+        use spark_core::anim_graph::{AnimMachine, MachineState, MachineTransition};
+        let json = |s: &str| serde_json::from_str(s).unwrap();
+        let cmd = |s: &str| command_from_json(&json(s), &none).unwrap();
+        let machine = AnimMachine {
+            initial: "idle".into(),
+            states: vec![
+                MachineState { name: "idle".into(), clip: Some("idle".into()), ..MachineState::default() },
+                MachineState { name: "run".into(), clip: Some("run".into()), speed: 1.5, ..MachineState::default() },
+            ],
+            transitions: vec![MachineTransition {
+                from: Some("idle".into()),
+                to: "run".into(),
+                when: vec!["speed > 0.1".into()],
+                after: Some(0.2),
+                fade: 0.15,
+            }],
+            triggers: vec!["jump".into()],
+            events: Vec::new(),
+        };
+        // A spawn from the editor carries the machine in its components map, and it reaches the object.
+        let mut node = NodeDoc::named("Walker");
+        node.id = Some(nid("walker1"));
+        node.animator = Some(machine.clone());
+        let spawn = Command::Spawn { subtree: SceneDoc::new(node), parent: None, index: None };
+        assert_eq!(round_trip(&spawn), spawn);
+        let j = command_to_json(&spawn).unwrap();
+        assert_eq!(j.pointer("/node/components/animator/initial"), Some(&serde_json::json!("idle")), "{j}");
+        assert_eq!(j.pointer("/node/components/animator/states/1/speed"), Some(&serde_json::json!(1.5)), "{j}");
+        let mut w = spark_core::World::new();
+        w.apply(&spawn).unwrap();
+        let id = w.scene.find("Walker").unwrap();
+        assert_eq!(w.scene[id].animator, Some(machine));
+
+        // The field writes of the editor: a string, and a list of transitions as JSON objects.
+        let set = cmd(r#"{"op":"set","node":"walker1","path":"animator.initial","value":"run"}"#);
+        assert_eq!(round_trip(&set), set);
+        w.apply(&set).unwrap();
+        assert_eq!(w.scene[id].animator.as_ref().map(|m| m.initial.as_str()), Some("run"));
+        let transitions = cmd(
+            r#"{"op":"set","node":"walker1","path":"animator.transitions","value":[{"from":"run","to":"idle","when":["!moving"],"after":0.5,"fade":0.3}]}"#,
+        );
+        assert_eq!(round_trip(&transitions), transitions);
+        let applied = w.apply(&transitions).unwrap();
+        assert_eq!(w.scene[id].animator.as_ref().map(|m| m.transitions[0].fade), Some(0.3));
+        // The undo of a transition edit is the previous list, exactly (the value it had).
+        let Command::SetProperty { path, .. } = &applied.inverse else { panic!("{:?}", applied.inverse) };
+        assert_eq!(path, "animator.transitions");
+        w.apply(&applied.inverse).unwrap();
+        assert_eq!(w.scene[id].animator.as_ref().map(|m| m.transitions[0].fade), Some(0.15));
+
+        // add / remove: the inverse of a remove carries the exact machine, which the game keeps and hands out as a
+        // token (an exact Restore has no JSON form).
+        w.apply(&cmd(r#"{"op":"spawn","node":{"id":"box2","name":"Box2"}}"#)).unwrap();
+        let add = cmd(
+            r#"{"op":"add_component","node":"box2","component":"animator","value":{"initial":"idle","states":[{"name":"idle","clip":"idle"}]}}"#,
+        );
+        assert_eq!(round_trip(&add), add);
+        w.apply(&add).unwrap();
+        let box_id = w.scene.find("Box2").unwrap();
+        assert_eq!(w.scene[box_id].animator.as_ref().map(|m| m.states.len()), Some(1));
+        let applied = w.apply(&cmd(r#"{"op":"remove_component","node":"box2","component":"animator"}"#)).unwrap();
+        assert_eq!(w.scene[box_id].animator, None);
+        assert!(needs_token(&applied.inverse), "a removed machine comes back whole");
+        let Command::Restore { state, .. } = &applied.inverse else { panic!("the inverse of a remove is a restore") };
+        assert!(matches!(state, ComponentState::Animator(Some(m)) if m.initial == "idle" && m.states.len() == 1));
+        assert_eq!(command_to_json(&applied.inverse).unwrap_err().code, "not_representable");
+        // A machine its rules reject is refused where it comes in, like a bad body: the command reads, the world
+        // refuses it and nothing changes.
+        let bad = command_from_json(
+            &json(r#"{"op":"add_component","node":"box2","component":"animator","value":{"initial":"idle","states":[],"transitions":[{"from":null,"to":"idle","when":["on"]}]}}"#),
+            &none,
+        )
+        .expect("the command reads; the rules of the machine are checked when it is applied");
+        assert!(w.apply(&bad).is_err(), "a transition into a state the machine does not have is refused");
+        assert_eq!(w.scene[box_id].animator, None);
     }
 
     #[test]

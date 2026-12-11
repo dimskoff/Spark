@@ -2,8 +2,9 @@
 //! and the character controller (`obj:move`).
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::anim_graph::{Condition, Ik, Motion, State, Transition};
-use spark_core::animation::{self, AnimParams};
+use spark_core::anim_graph::{Condition, EventArg, Ik, Motion, State, Transition};
+use spark_core::animation::{self, AnimParams, FootChain, FootIk};
+use spark_core::motion::MotionMatchingSpec;
 use spark_core::{Material, ModelId, ObjectId, Vec3, World};
 
 use crate::convert::*;
@@ -32,6 +33,32 @@ impl UserData for LuaModel {
         });
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method(
+            "retarget",
+            |lua, this, (source, clip, name, options): (mlua::UserDataRef<LuaModel>, String, String, Option<Table>)| {
+                let mut mapping = std::collections::BTreeMap::new();
+                let mut scale = 1.0;
+                if let Some(options) = options {
+                    for entry in options.pairs::<String, Value>() {
+                        let (key, value) = entry?;
+                        match key.as_str() {
+                            "scale" => scale = positive(to_num(&value, "retarget scale")?, "retarget scale")?,
+                            "map" => {
+                                let Value::Table(map) = value else { return Err(rt("retarget: map must contain source and target names")) };
+                                for pair in map.pairs::<String, String>() {
+                                    let (source, target) = pair?;
+                                    mapping.insert(source, target);
+                                }
+                            }
+                            _ => return Err(rt(format!("retarget: unknown option '{key}' (allowed: map, scale)"))),
+                        }
+                    }
+                }
+                with(lua, |w| {
+                    w.assets.retarget_animation(this.0, source.0, &clip, &name, &mapping, scale).map_err(|e| rt(format!("retarget: {e}")))
+                })
+            },
+        );
         m.add_method("duration", |lua, this, name: String| {
             with(lua, |w| {
                 let model = w.assets.model(this.0).ok_or_else(|| rt("model was unloaded"))?;
@@ -41,6 +68,7 @@ impl UserData for LuaModel {
                 Ok(model.clips[c].duration)
             })
         });
+        m.add_method("free", |lua, this, ()| with(lua, |w| animation::free_model(w, this.0).map_err(|e| rt(format!("model:free: {e}")))));
         m.add_meta_method(MetaMethod::ToString, |lua, this, ()| {
             with(lua, |w| Ok(format!("Model(\"{}\")", w.assets.model(this.0).map(|m| m.name.as_str()).unwrap_or("?"))))
         });
@@ -58,11 +86,7 @@ pub(crate) fn to_model(w: &mut World, v: &Value, what: &str) -> LuaResult<Option
         Value::UserData(ud) => Ok(ud.borrow::<LuaModel>().ok().map(|m| m.0)),
         Value::String(s) => {
             let s = s.to_string_lossy();
-            if is_model_path(&s) {
-                crate::untimed(|| w.assets.load_model(&s)).map(Some).map_err(|e| rt(format!("{what}: {e}")))
-            } else {
-                Ok(None)
-            }
+            if is_model_path(&s) { crate::pinned_model(w, &s).map(Some).map_err(|e| rt(format!("{what}: {e}"))) } else { Ok(None) }
         }
         _ => Ok(None),
     }
@@ -75,15 +99,25 @@ pub(crate) fn spawn_model(lua: &Lua, model: ModelId, second: Value, third: Optio
         Value::Table(t) => (None, Some(t)),
         other => (Some(to_material(&other, "spawn")?), third),
     };
-    let only: Option<String> = match &props {
+    // `node` is read here, the rest are object properties. The caller's table stays as it was (it is often reused for
+    // several spawns), so the properties go on in a copy without `node`.
+    let (only, props): (Option<String>, Option<Table>) = match props {
         Some(t) => {
             let n: Option<String> = t.get("node")?;
             if n.is_some() {
-                t.set("node", Value::Nil)?;
+                let copy = lua.create_table()?;
+                for pair in t.pairs::<Value, Value>() {
+                    let (k, v) = pair?;
+                    if !matches!(&k, Value::String(s) if s.as_bytes().as_ref() == b"node") {
+                        copy.raw_set(k, v)?;
+                    }
+                }
+                (n, Some(copy))
+            } else {
+                (None, Some(t))
             }
-            n
         }
-        None => None,
+        None => (None, None),
     };
     with(lua, |w| {
         let id = animation::spawn_model_node(w, model, material, only.as_deref()).ok_or_else(|| {
@@ -179,9 +213,37 @@ fn anim_state(w: &mut World, root: ObjectId, name: &str, v: &Value) -> LuaResult
                 s.motion = Motion::Blend { param, points };
                 has_motion = true;
             }
+            "blend2d" => {
+                let Value::Table(b) = &v else { return Err(rt(format!("{at}: expected a blend space table"))) };
+                let x = to_str(&b.get::<Value>("x")?, &format!("{at}: x"))?;
+                let y = to_str(&b.get::<Value>("y")?, &format!("{at}: y"))?;
+                if x == y {
+                    return Err(rt(format!("{at}: x and y must name different parameters")));
+                }
+                let mut points = Vec::new();
+                for p in b.clone().sequence_values::<Table>() {
+                    let p = p?;
+                    let px = to_num(&p.get::<Value>(1)?, &at)?;
+                    let py = to_num(&p.get::<Value>(2)?, &at)?;
+                    if !px.is_finite() || !py.is_finite() {
+                        return Err(rt(format!("{at}: sample coordinates must be finite")));
+                    }
+                    if points.iter().any(|&(a, b, _)| a == px && b == py) {
+                        return Err(rt(format!("{at}: duplicate sample coordinates")));
+                    }
+                    let clip = to_str(&p.get::<Value>(3)?, &at)?;
+                    let clip = animation::clip_index(w, root, &clip).map_err(|e| rt(format!("{at}: {e}")))?;
+                    points.push((px, py, clip));
+                }
+                if points.is_empty() {
+                    return Err(rt(format!("{at}: at least one sample is required")));
+                }
+                s.motion = Motion::Blend2D { x, y, points };
+                has_motion = true;
+            }
             "speed" => s.speed = to_num(&v, &at)?,
             "loop" => s.looping = to_bool(&v, &at)?,
-            _ => return Err(unknown_key(&what, &k, "clip, blend, speed, loop")),
+            _ => return Err(unknown_key(&what, &k, "clip, blend, blend2d, speed, loop")),
         }
     }
     if !has_motion {
@@ -274,7 +336,7 @@ fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
             "pole" => pole = Some(to_point(w, &v, &at)?),
             "weight" => weight = to_num(&v, &at)?,
             "axis" => axis = to_vec3(&v, &at)?,
-            "limit" => limit = non_negative(to_num(&v, &at)?, &at)?,
+            "limit" => limit = radians(to_num(&v, &at)?, std::f32::consts::PI, &at)?,
             _ => return Err(unknown_key("ik", &k, "upper, lower, tip, pole (limbs); bone, axis, limit (look at); target, weight")),
         }
     }
@@ -287,21 +349,263 @@ fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
     }
 }
 
+/// `{ upper, lower, tip }`: the three bones of one foot.
+fn foot_chain(w: &mut World, root: ObjectId, t: &Table, what: &str) -> LuaResult<FootChain> {
+    let mut bones = std::collections::BTreeMap::new();
+    for pair in t.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let at = format!("{what}: {k}");
+        match k.as_str() {
+            "upper" | "lower" | "tip" => {
+                let name = to_str(&v, &at)?;
+                bones.insert(k, animation::bone(w, root, &name).map_err(|e| rt(format!("{at}: {e}")))?);
+            }
+            _ => return Err(unknown_key(what, &k, "upper, lower, tip")),
+        }
+    }
+    let get = |k: &str| bones.get(k).copied();
+    match (get("upper"), get("lower"), get("tip")) {
+        (Some(upper), Some(lower), Some(tip)) => Ok(FootChain { upper, lower, tip }),
+        _ => Err(rt(format!("{what}: name upper, lower and tip"))),
+    }
+}
+
+/// A layer name or a list of layer names.
+fn query_layers(v: &Value, what: &str) -> LuaResult<Vec<String>> {
+    match v {
+        Value::Table(list) => list.clone().sequence_values::<Value>().map(|layer| to_str(&layer?, what)).collect(),
+        _ => Ok(vec![to_str(v, what)?]),
+    }
+}
+
+/// `{ left = { upper, lower, tip }, right = { ... }, pelvis, max_step, foot_height, weight, layers }`.
+fn foot_ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<FootIk> {
+    let mut ik = FootIk::default();
+    for pair in t.pairs::<String, Value>() {
+        let (k, v) = pair?;
+        let at = format!("foot_ik: {k}");
+        match k.as_str() {
+            "left" | "right" => {
+                let Value::Table(chain) = &v else {
+                    return Err(rt(format!("{at}: expected {{ upper = \"bone\", lower = \"bone\", tip = \"bone\" }}")));
+                };
+                let chain = foot_chain(w, root, chain, &at)?;
+                if k == "left" {
+                    ik.left = Some(chain);
+                } else {
+                    ik.right = Some(chain);
+                }
+            }
+            "pelvis" => {
+                let name = to_str(&v, &at)?;
+                ik.pelvis = Some(animation::bone(w, root, &name).map_err(|e| rt(format!("{at}: {e}")))?);
+            }
+            "max_step" => {
+                let n = to_num(&v, &at)?;
+                if !(n.is_finite() && n > 0.0) {
+                    return Err(rt(format!("{at}: must be a positive number of meters")));
+                }
+                ik.max_step = n;
+            }
+            "foot_height" => {
+                let n = to_num(&v, &at)?;
+                if !(n.is_finite() && n >= 0.0) {
+                    return Err(rt(format!("{at}: must be a number of meters >= 0")));
+                }
+                ik.foot_height = n;
+            }
+            "weight" => {
+                let n = to_num(&v, &at)?;
+                if !n.is_finite() {
+                    return Err(rt(format!("{at}: must be finite")));
+                }
+                ik.weight = n;
+            }
+            "layers" => ik.layers = query_layers(&v, &at)?,
+            _ => {
+                return Err(unknown_key("foot_ik", &k, "left, right, pelvis, max_step, foot_height, weight, layers"));
+            }
+        }
+    }
+    if ik.left.is_none() && ik.right.is_none() {
+        return Err(rt("foot_ik: name at least one leg (left or right)"));
+    }
+    Ok(ik)
+}
+
+/// The values one event marker carries: a table of name -> number, string, true/false or vector, as scripts write
+/// `{ damage = 10, surface = "gravel", loud = true, at = Vector3.new(1, 0, 2) }`. Every other kind of value is an error
+/// that names the marker and the value: a payload is read back by the script on the other side.
+fn event_payload(values: &Table, marker: &str) -> LuaResult<Vec<EventArg>> {
+    let mut out = Vec::new();
+    for entry in values.pairs::<String, Value>() {
+        let (name, value) = entry?;
+        let what = format!("animation_events: marker '{marker}' payload '{name}'");
+        if name.is_empty() {
+            return Err(rt(format!("animation_events: marker '{marker}' has a payload value with no name")));
+        }
+        let arg = match &value {
+            Value::Number(_) | Value::Integer(_) => EventArg { name, number: Some(to_num(&value, &what)?), ..EventArg::default() },
+            Value::String(_) => EventArg { name, text: Some(to_str(&value, &what)?), ..EventArg::default() },
+            Value::Boolean(b) => EventArg { name, flag: Some(*b), ..EventArg::default() },
+            Value::Vector(v) => EventArg { name, vector: Some(finite_vec(Vec3::new(v.x(), v.y(), v.z()), &what)?), ..EventArg::default() },
+            other => {
+                return Err(rt(format!(
+                    "{what}: expected a number, a string, true/false or a vector like Vector3.new(1, 0, 2), got {}",
+                    other.type_name()
+                )));
+            }
+        };
+        out.push(arg);
+    }
+    if out.len() > spark_core::anim_graph::MAX_PAYLOAD {
+        return Err(rt(format!(
+            "animation_events: marker '{marker}' carries {} values, more than the {} a marker can carry",
+            out.len(),
+            spark_core::anim_graph::MAX_PAYLOAD
+        )));
+    }
+    // A Luau table has no order; the values are kept by name so the same marker is the same payload every time.
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// `{ clips = {...}, features = {...}, trajectory = {...}, root, sample, search, blend }`.
+fn motion_matching_spec(t: &Table) -> LuaResult<MotionMatchingSpec> {
+    let mut spec = MotionMatchingSpec::default();
+    let names = |v: &Value, what: &str| -> LuaResult<Vec<String>> {
+        let Value::Table(list) = v else { return Err(rt(format!("{what}: expected a list of names"))) };
+        list.sequence_values::<String>().collect()
+    };
+    for pair in t.pairs::<String, Value>() {
+        let (key, value) = pair?;
+        let at = format!("motion_matching: {key}");
+        match key.as_str() {
+            "clips" => spec.clips = names(&value, &at)?,
+            "features" => spec.features = names(&value, &at)?,
+            "trajectory" => {
+                let Value::Table(list) = value else { return Err(rt(format!("{at}: expected a list of seconds"))) };
+                spec.trajectory = list.sequence_values::<Value>().map(|v| to_num(&v?, &at)).collect::<LuaResult<Vec<_>>>()?;
+            }
+            "root" => spec.root = Some(to_str(&value, &at)?),
+            "sample" => spec.sample = to_num(&value, &at)?,
+            "search" => spec.search = to_num(&value, &at)?,
+            "blend" => spec.blend = to_num(&value, &at)?,
+            _ => return Err(unknown_key("motion_matching", &key, "clips, features, trajectory, root, sample, search, blend")),
+        }
+    }
+    Ok(spec)
+}
+
 pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
+    m.add_method("morph_weights", |lua, this, (node, values): (String, Option<Table>)| {
+        must_exist(lua, this.0)?;
+        if let Some(values) = values {
+            let len = values.raw_len();
+            let mut weights = vec![None; len];
+            for entry in values.pairs::<Value, Value>() {
+                let (key, value) = entry?;
+                let Value::Integer(index) = key else { return Err(rt("morph_weights: expected a consecutive list")) };
+                let Some(slot) = usize::try_from(index).ok().and_then(|i| i.checked_sub(1)).and_then(|i| weights.get_mut(i)) else {
+                    return Err(rt("morph_weights: expected a consecutive list"));
+                };
+                *slot = Some(to_num(&value, "morph_weights")?);
+            }
+            let weights =
+                weights.into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| rt("morph_weights: expected a consecutive list"))?;
+            with(lua, |w| animation::set_morph_weights(w, this.0, &node, weights).map_err(|e| rt(format!("morph_weights: {e}"))))?;
+        }
+        with(lua, |w| animation::morph_weights(w, this.0, &node).map_err(|e| rt(format!("morph_weights: {e}"))))
+    });
+    m.add_method("animation_events", |lua, this, (clip, markers): (String, Table)| {
+        must_exist(lua, this.0)?;
+        let mut result = Vec::new();
+        for marker in markers.sequence_values::<Table>() {
+            let marker = marker?;
+            let mut time = None;
+            let mut name = None;
+            let mut payload = None;
+            for entry in marker.pairs::<String, Value>() {
+                let (key, value) = entry?;
+                match key.as_str() {
+                    "time" => time = Some(non_negative(to_num(&value, "animation event time")?, "animation event time")?),
+                    "name" => name = Some(to_str(&value, "animation event name")?),
+                    // A table of name -> number / string / true-false / vector: what the marker carries to scripts.
+                    "payload" => match value {
+                        Value::Table(values) => payload = Some(values),
+                        other => return Err(rt(format!("animation event payload: expected a table, got {}", other.type_name()))),
+                    },
+                    _ => return Err(rt(format!("animation_events: unknown marker field '{key}' (allowed: time, name, payload)"))),
+                }
+            }
+            let name = name.ok_or_else(|| rt("animation_events: marker needs name"))?;
+            let payload = match payload {
+                Some(values) => event_payload(&values, &name)?,
+                None => Vec::new(),
+            };
+            result.push(animation::ClipMarker { time: time.ok_or_else(|| rt("animation_events: marker needs time"))?, name, payload });
+        }
+        with(lua, |w| animation::set_clip_markers(w, this.0, &clip, result).map_err(rt))
+    });
     m.add_method("play", |lua, this, (name, opts): (String, Option<Table>)| {
         let p = anim_params(opts)?;
         with(lua, |w| animation::play(w, this.0, &name, p).map_err(rt))
     });
+    m.add_method("play_layer", |lua, this, (name, clip, opts): (String, String, Option<Table>)| {
+        must_exist(lua, this.0)?;
+        let mut params = animation::LayerParams::default();
+        if let Some(opts) = opts {
+            for entry in opts.pairs::<String, Value>() {
+                let (key, value) = entry?;
+                let what = format!("play_layer option '{key}'");
+                match key.as_str() {
+                    "speed" => params.speed = to_num(&value, &what)?,
+                    "loop" => params.looping = to_bool(&value, &what)?,
+                    "weight" => params.weight = to_num(&value, &what)?,
+                    "additive" => params.additive = to_bool(&value, &what)?,
+                    "fade" => params.fade = to_num(&value, &what)?,
+                    "order" => params.order = to_num(&value, &what)?.clamp(i32::MIN as f32, i32::MAX as f32) as i32,
+                    "mask" => {
+                        let Value::Table(mask) = value else { return Err(rt("play_layer: mask must be a list of node names")) };
+                        params.mask = Some(mask.sequence_values::<String>().collect::<LuaResult<_>>()?);
+                    }
+                    _ => return Err(rt(format!("{what}: unknown option (allowed: speed, loop, weight, additive, mask, fade, order)"))),
+                }
+            }
+        }
+        with(lua, |w| animation::play_layer(w, this.0, &name, &clip, params).map_err(|e| rt(format!("play_layer: {e}"))))
+    });
+    m.add_method("stop_layer", |lua, this, (name, ONum(fade)): (String, ONum)| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::stop_layer(w, this.0, &name, fade.unwrap_or(0.0))))
+    });
+    m.add_method("set_layer_weight", |lua, this, (name, Num(weight), ONum(fade)): (String, Num, ONum)| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| {
+            animation::set_layer_weight(w, this.0, &name, weight, fade.unwrap_or(0.0)).map_err(|e| rt(format!("set_layer_weight: {e}")))
+        })
+    });
     m.add_method("stop", |lua, this, ONum(fade): ONum| {
+        must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::stop(w, this.0, fade.unwrap_or(0.2));
             Ok(())
         })
     });
-    m.add_method("is_playing", |lua, this, name: Option<String>| with(lua, |w| Ok(animation::is_playing(w, this.0, name.as_deref()))));
-    m.add_method("animation", |lua, this, ()| with(lua, |w| Ok(animation::current(w, this.0))));
-    m.add_method("animation_time", |lua, this, ()| with(lua, |w| Ok(animation::time(w, this.0))));
+    m.add_method("is_playing", |lua, this, name: Option<String>| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::is_playing(w, this.0, name.as_deref())))
+    });
+    m.add_method("animation", |lua, this, ()| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::current(w, this.0)))
+    });
+    m.add_method("animation_time", |lua, this, ()| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(animation::time(w, this.0)))
+    });
     m.add_method("set_animation_speed", |lua, this, Num(s): Num| {
+        must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::set_speed(w, this.0, s);
             Ok(())
@@ -340,23 +644,77 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
             animation::set_ik(w, this.0, &name, ik).map_err(|e| rt(format!("ik: {e}")))
         })
     });
+    m.add_method("foot_ik", |lua, this, spec: Option<Table>| {
+        with(lua, |w| {
+            let ik = match &spec {
+                Some(t) => Some(foot_ik_spec(w, this.0, t)?),
+                None => None,
+            };
+            animation::set_foot_ik(w, this.0, ik).map_err(|e| rt(format!("foot_ik: {e}")))
+        })
+    });
+    m.add_method("motion_matching", |lua, this, spec: Option<Table>| {
+        with(lua, |w| {
+            let spec = match &spec {
+                Some(t) => Some(motion_matching_spec(t)?),
+                None => None,
+            };
+            animation::set_motion_matching(w, this.0, spec).map_err(rt)
+        })
+    });
+    m.add_method("motion_target", |lua, this, (velocity, facing): (Value, Option<Value>)| {
+        let velocity = to_vec3(&velocity, "motion_target")?;
+        let facing = match facing {
+            Some(Value::Nil) | None => None,
+            Some(value) => Some(to_vec3(&value, "motion_target: facing")?),
+        };
+        with(lua, |w| animation::set_motion_target(w, this.0, velocity, facing).map_err(rt))
+    });
     m.add_method("animations", |lua, this, ()| {
+        must_exist(lua, this.0)?;
         with(lua, |w| {
             animation::attach(w, this.0);
             let names = w.animator.instance(this.0).and_then(|i| w.assets.model(i.model)).map(|m| m.clip_names());
             Ok(names.unwrap_or_default())
         })
     });
-    m.add_method("find", |lua, this, name: String| with(lua, |w| Ok(find_in(w, this.0, &name, 0).map(Obj))));
+    m.add_method("find", |lua, this, name: String| {
+        must_exist(lua, this.0)?;
+        with(lua, |w| Ok(find_in(w, this.0, &name, 0).map(Obj)))
+    });
     m.add_method("paint", |lua, this, v: Value| {
+        must_exist(lua, this.0)?;
         let mat = to_material(&v, "paint")?;
         with(lua, |w| {
             paint(w, this.0, mat, 0);
             Ok(())
         })
     });
-    m.add_method("move", |lua, this, delta: Value| {
+    m.add_method("move", |lua, this, (delta, opts): (Value, Option<Table>)| {
         let d = to_vec3(&delta, "move")?;
+        let mut config = spark_core::physics::CharacterConfig::default();
+        for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
+            let (key, value) = pair?;
+            let what = format!("move option '{key}'");
+            match key.as_str() {
+                "up" => {
+                    config.up = to_vec3(&value, &what)?;
+                    if config.up.length_squared() < 1e-8 { return Err(rt("move: up must be a nonzero vector")); }
+                    config.up = config.up.normalize();
+                }
+                "step_height" => config.step_height = non_negative(to_num(&value, &what)?, &what)?,
+                "step_width" => config.step_width = positive(to_num(&value, &what)?, &what)?,
+                "snap" => config.snap = non_negative(to_num(&value, &what)?, &what)?,
+                "max_slope" | "slide_slope" => {
+                    let angle = non_negative(to_num(&value, &what)?, &what)?;
+                    if angle > std::f32::consts::FRAC_PI_2 { return Err(rt(format!("{what}: expected radians between 0 and pi/2"))); }
+                    if key == "max_slope" { config.max_slope = angle; } else { config.slide_slope = angle; }
+                }
+                "include_dynamic" => config.include_dynamic = to_bool(&value, &what)?,
+                "slide" => config.slide = to_bool(&value, &what)?,
+                _ => return Err(rt(format!("{what}: unknown option (allowed: up, step_height, step_width, snap, max_slope, slide_slope, include_dynamic, slide)"))),
+            }
+        }
         with(lua, |w| {
             let o = w.scene.get(this.0).ok_or_else(dead)?;
             if o.body.is_none() {
@@ -364,12 +722,23 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
                     "move: the object needs a body, e.g. obj:add_body({ type = \"kinematic\", shape = \"capsule\", radius = 0.3, height = 1.8 })",
                 ));
             }
-            let (_, rot, pos) = w.scene.world_matrix(this.0).to_scale_rotation_translation();
-            let dt = w.time.dt;
-            let (t, grounded) = match w.physics.move_character(this.0, pos, rot, d, dt) {
-                Some(m) => (m.translation, m.grounded),
-                None => (d, false),
+            let body = o.body.as_ref().expect("checked above");
+            if body.kind != spark_core::BodyKind::Kinematic {
+                return Err(rt("move: character controller requires a kinematic body"));
+            }
+            let compound = !body.colliders.is_empty();
+            if !w.physics().has_backend() { return Err(rt("move: no physics backend is available")); }
+            spark_core::physics::sync(w).map_err(|e| rt(format!("move: {e}")))?;
+            let (rot, pos) = if compound {
+                (w.scene.rigid_rotation(this.0), w.scene.world_position(this.0))
+            } else {
+                let (_, rot, pos) = w.scene.world_parts(this.0);
+                (rot, pos)
             };
+            let dt = w.time.dt;
+            let m = w.physics().move_character_configured(this.0, pos, rot, d, dt, &config)
+                .ok_or_else(|| rt("move: the physics backend could not create the character controller"))?;
+            let (t, grounded) = (m.translation, m.grounded);
             w.scene.translate_world(this.0, t);
             Ok((vv(t), grounded))
         })
@@ -378,10 +747,7 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let model = lua.create_table()?;
-    model.set(
-        "load",
-        lua.create_function(|lua, path: String| with(lua, |w| crate::untimed(|| w.assets.load_model(&path)).map(LuaModel).map_err(rt)))?,
-    )?;
+    model.set("load", lua.create_function(|lua, path: String| with(lua, |w| crate::pinned_model(w, &path).map(LuaModel).map_err(rt)))?)?;
     g.set("Model", model)?;
     Ok(())
 }

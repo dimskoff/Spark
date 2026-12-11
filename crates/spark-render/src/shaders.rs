@@ -101,12 +101,12 @@ pub(crate) fn gpu_shader(
     textures: &[GpuTexture],
     data: &ShaderData,
 ) -> GpuShader {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = crate::gpu_util::validation_scope(device);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(&data.name),
         source: wgpu::ShaderSource::Wgsl(data.source.as_str().into()),
     });
-    let module = match pollster::block_on(scope.pop()) {
+    let module = match crate::gpu_util::scope_error(scope) {
         None => Some(module),
         Some(e) => {
             log::error!("shader {}: the GPU rejected it, using the default instead: {e}", data.name);
@@ -186,12 +186,7 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
     } else {
         None
     };
-    // Opaque surfaces cut out pixels below 0.3 alpha (foliage, fences); blended ones only skip fully invisible pixels,
-    // so an alpha material at 0.2 is faint, not gone.
-    let cutoff = if transparent { 0.004 } else { 0.3 };
-    let fragment_constants: Vec<(&str, f64)> =
-        if s.kind == ShaderKind::Surface { vec![("SPARK_ALPHA_CUTOFF", cutoff)] } else { Vec::new() };
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = crate::gpu_util::validation_scope(device);
     let vertex_buffers = [Some(wgpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -228,13 +223,13 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: Some("spark_fs"),
-            compilation_options: wgpu::PipelineCompilationOptions { constants: &fragment_constants, ..Default::default() },
+            compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
         cache: None,
     });
-    let pipeline = match pollster::block_on(scope.pop()) {
+    let pipeline = match crate::gpu_util::scope_error(scope) {
         None => Some(pipeline),
         Some(e) => {
             log::error!("shader {}: cannot build its pipeline, using the default instead: {e}", s.name);

@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let msgs = [
-            GameMessage::Hello { protocol: 4, engine: "0.1.0".into(), pid: 7, gpu: "x".into(), token: "t".into() },
+            GameMessage::Hello { protocol: 4, engine: "1.0.0".into(), pid: 7, gpu: "x".into(), token: "t".into() },
             GameMessage::Stats(Stats { frame: 3, fps: 60.0, ..Default::default() }),
             GameMessage::Paused { paused: true },
             GameMessage::ScriptError { message: Some("main.luau:3: boom".into()), node_id: None },
@@ -292,7 +292,7 @@ mod tests {
             GameMessage::ScriptError { message: Some("boom".into()), node_id: None }
         );
         // an old game without a token still parses (the editor then rejects it)
-        let old = r#"{"type":"hello","protocol":1,"engine":"0.1.0","pid":1,"gpu":"g"}"#;
+        let old = r#"{"type":"hello","protocol":1,"engine":"1.0.0","pid":1,"gpu":"g"}"#;
         assert!(matches!(serde_json::from_str::<GameMessage>(old).unwrap(), GameMessage::Hello { token, .. } if token.is_empty()));
     }
 

@@ -6,7 +6,7 @@ use spark_core::{Game, World, run_frame};
 use spark_script::ScriptGame;
 
 const DOOR: &str = r##"[prefab]
-format_version = 1
+format_version = 2
 name = "Door"
 
 [[node]]
@@ -39,7 +39,7 @@ color = "#a67c52"
 "##;
 
 const ARENA: &str = r##"[scene]
-format_version = 1
+format_version = 2
 name = "Arena"
 
 [environment]
@@ -100,7 +100,7 @@ fn run_with(name: &str, files: &[(&str, &str)], script: &str) -> (Game_, World, 
     std::fs::write(dir.join("main.luau"), script).unwrap();
     let mut game = ScriptGame::new(dir.join("main.luau")).hot_reload(false);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..30 {
         if world.quit_requested() || game.error().is_some() {
@@ -117,6 +117,24 @@ fn run_with(name: &str, files: &[(&str, &str)], script: &str) -> (Game_, World, 
 
 fn read(dir: &Path, file: &str) -> String {
     std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
+}
+
+#[test]
+fn a_restored_snapshot_is_not_the_level_file_any_more() {
+    let (_g, world, error) = run(
+        "restore",
+        r##"
+function start()
+    scene.load("levels/arena.scene", { replace = true })
+    local text = scene.snapshot()
+    scene.restore(text)
+    quit()
+end
+"##,
+    );
+    assert!(error.is_none(), "{error:?}");
+    // The editor applies edits of `levels/arena.scene` only to a game that has it loaded.
+    assert!(!world.level().files.iter().any(|f| f == "levels/arena.scene"), "{:?}", world.level().files);
 }
 
 #[test]
@@ -152,7 +170,7 @@ end
     let saved = read(&g.dir, "out/saved.scene");
     assert!(saved.contains("prefab = \"prefabs/door.prefab\""), "{saved}");
     assert_eq!(saved.matches("prefab = ").count(), 2, "{saved}");
-    assert!(saved.contains("name = \"Door B\"") && saved.contains("position = [1, 0, 2]"), "{saved}");
+    assert!(saved.contains("name = \"Door B\"") && saved.contains("\"root/transform.position\" = [1, 0, 2]"), "{saved}");
     assert!(saved.contains("\"leaf/material.color\" = \"#8a3b2f\""), "{saved}");
     assert!(saved.contains("background = \"#102030\""), "the environment is saved:\n{saved}");
     assert!(!saved.contains("Frame") && !saved.contains("Leaf"), "prefab nodes are not written out:\n{saved}");
@@ -259,7 +277,7 @@ fn a_broken_file_reports_the_line() {
     let dir = std::env::temp_dir().join(format!("spark-scenes-broken-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("levels")).unwrap();
-    std::fs::write(dir.join("levels/bad.scene"), "[scene]\nformat_version = 1\n\n[[node]]\nid = \"a\"\n\n[node.bodyy]\n").unwrap();
+    std::fs::write(dir.join("levels/bad.scene"), "[scene]\nformat_version = 2\n\n[[node]]\nid = \"a\"\n\n[node.bodyy]\n").unwrap();
     std::fs::write(
         dir.join("main.luau"),
         "function start()\n  local ok, err = pcall(function() scene.load(\"levels/bad.scene\") end)\n  assert(not ok)\n  err = tostring(err)\n  assert(string.find(err, \"levels/bad.scene\", 1, true), err)\n  assert(string.find(err, \"line 7\", 1, true), err)\n  assert(string.find(err, \"did you mean\", 1, true), err)\n  quit()\nend\n",
@@ -283,7 +301,7 @@ fn a_broken_file_reports_the_line() {
 }
 
 const CAM_LEVEL: &str = r##"[scene]
-format_version = 1
+format_version = 2
 
 [[node]]
 id = "cam0"
@@ -335,6 +353,62 @@ end
     assert!(out.contains("position = [5, 6, 7]"), "{out}");
     assert!(out.contains("fov = 75.0"), "{out}");
     assert!(out.contains(r#"tags = ["pickup", "wood"]"#), "{out}");
+}
+
+#[test]
+fn an_authored_trail_and_spline_are_usable_and_saved() {
+    const LEVEL: &str = r##"[scene]
+format_version = 2
+
+[[node]]
+id = "runner"
+name = "Runner"
+
+[node.transform]
+position = [3, 0, 0]
+
+[node.trail]
+length_seconds = 0.4
+width = 0.3
+width_end = 0.0
+color = "#66ccff"
+align = "up"
+
+[node.spline]
+points = [[0, 0, 0], [4, 0, 0], [4, 0, 4]]
+closed = false
+kind = "catmull"
+"##;
+    let (g, _world, error) = run_with(
+        "trails",
+        &[("levels/trails.scene", LEVEL)],
+        r##"
+function start()
+    scene.load("levels/trails.scene", { replace = true })
+    local runner = find("Runner")
+    assert(runner ~= nil, "the node loaded")
+    local t = trail.of(runner)
+    assert(math.abs(t.width - 0.3) < 1e-5 and t.align == "up", "the authored trail: width " .. t.width .. ", align " .. t.align)
+    local s = Spline.of(runner)
+    assert(#s.points == 3 and not s.closed and s.kind == "catmull", "the authored spline")
+    assert(s:closest(vec3(3, 0, 0)).distance < 1e-3, "Spline.of applies the node transform")
+    local length = s:length()
+    assert(length > 7.5 and length < 9, "curve length " .. length)
+    local follow = path.follow(runner, s, { speed = 2 })
+    wait(0.2)
+    assert(follow.distance > 0.2, "the follower moved")
+    assert(t.count > 1, "the trail sampled")
+    t.emitting = false
+    scene.save("levels/trails-out.scene")
+    quit()
+end
+"##,
+    );
+    assert_eq!(error, None);
+    let saved = read(&g.dir, "levels/trails-out.scene");
+    assert!(saved.contains("[node.trail]"), "{saved}");
+    assert!(saved.contains("[node.spline]"), "{saved}");
+    assert!(saved.contains("points = [[0, 0, 0], [4, 0, 0], [4, 0, 4]]"), "{saved}");
 }
 
 #[test]

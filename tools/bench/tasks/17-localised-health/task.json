@@ -1,0 +1,20 @@
+{
+  "id": 17,
+  "title": "Localised HUD switched with L",
+  "template": "app",
+  "prepared": false,
+  "prompt": "Localisation: English and Russian texts, switch with L. Contract: the screen shows 'Health' at start, the Russian word for Health in Cyrillic after pressing L, and 'Health' again after pressing L a second time.",
+  "time_limit_s": 1800,
+  "tool_call_limit": 40,
+  "accept": {
+    "commands": [
+      "{bin} test {game} bench_accept --max-time 600 --json"
+    ],
+    "why": "An evaluator scenario reads the strings the game drew with the app template's HUD: 'Health' on screen at start and no Cyrillic, after L the Cyrillic word for Health and no 'Health' any more, after a second L 'Health' again and no Cyrillic."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": true,
+    "reference": "reference/"
+  }
+}

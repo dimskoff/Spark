@@ -632,9 +632,22 @@ fn find_by_tokens(
     best.map(|(_, p)| p.clone())
 }
 
+/// A texture next to the model, or `None` when it is missing, unreadable or over [`crate::assets::MAX_IMAGE_SIDE`]:
+/// every image this returns is one `ImageData::new` accepts, so an oversized file is skipped instead of panicking.
 fn read_image(path: &Path) -> Option<image::RgbaImage> {
     let data = crate::vfs::read(path).ok()?;
-    image::load_from_memory(&data).ok().map(|i| i.to_rgba8())
+    let img = image::load_from_memory(&data).ok()?.to_rgba8();
+    if img.width() > crate::assets::MAX_IMAGE_SIDE || img.height() > crate::assets::MAX_IMAGE_SIDE {
+        log::warn!(
+            "{}: texture {}x{} is over the {} pixel side limit, skipped",
+            path.display(),
+            img.width(),
+            img.height(),
+            crate::assets::MAX_IMAGE_SIDE
+        );
+        return None;
+    }
+    Some(img)
 }
 
 fn load_plain_texture(path: &Path, assets: &mut Assets, cache: &mut HashMap<std::path::PathBuf, Option<TextureId>>) -> Option<TextureId> {
@@ -782,6 +795,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
         scale: Vec3::splat(meters),
         mesh: None,
         skin: None,
+        morph_weights: Vec::new(),
     });
     model.roots.push(0);
 
@@ -816,6 +830,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
                 scale: Vec3::new(tf.s[0] as f32, tf.s[1] as f32, tf.s[2] as f32),
                 mesh: None,
                 skin: None,
+                morph_weights: Vec::new(),
             });
         }
     }
@@ -1166,7 +1181,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
                         let uv = uvs.as_ref().and_then(|l| l.vec2_at(ui_)).map(|[u, v]| [u, 1.0 - v]).unwrap_or([0.0, 0.0]);
                         let (p, nrm) =
                             if skin_index.is_some() { (bake.transform_point3(p), normal_bake.transform_vector3(nrm)) } else { (p, nrm) };
-                        g.vertices.push(Vertex { position: p.to_array(), normal: nrm.normalize_or_zero().to_array(), uv });
+                        g.vertices.push(Vertex::new(p, nrm.normalize_or_zero(), uv));
                         g.cps.push(cp);
                         (g.vertices.len() - 1) as u32
                     });
@@ -1232,7 +1247,7 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
                 );
             }
             let mesh: MeshId = assets.add_mesh(MeshData::new(g.vertices, g.indices));
-            prims.push(Primitive { mesh, material, skin });
+            prims.push(Primitive { mesh, material, skin, morph_targets: Vec::new(), lod: Vec::new() });
         }
         if prims.is_empty() {
             continue;
@@ -1254,7 +1269,8 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
         // "skeleton|walk" (Blender / Source exports prefix the armature name) -> "walk"
         let full = clean_name(stack.text(1).unwrap_or("take"));
         let short = full.rsplit('|').next().unwrap_or(&full).to_owned();
-        let mut clip = Clip { name: if short.is_empty() { full } else { short }, duration: 0.0, channels: Vec::new() };
+        let mut clip =
+            Clip { name: if short.is_empty() { full } else { short }, duration: 0.0, channels: Vec::new(), morph_channels: Vec::new() };
         let layers: Vec<i64> = children_of(stack_id, "AnimationLayer").iter().map(|c| c.src).collect();
         for layer in layers {
             for cn in children_of(layer, "AnimationCurveNode") {
@@ -1365,4 +1381,25 @@ pub fn load(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<ModelData,
         return Err(err("the file has no polygon meshes".into()));
     }
     Ok(model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A texture wider than the side limit used to reach `ImageData::new` and panic the import; it is skipped now.
+    #[test]
+    fn an_oversized_texture_is_skipped_not_a_panic() {
+        let dir = std::env::temp_dir().join(format!("spark-fbx-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("wide.png");
+        image::RgbaImage::new(crate::assets::MAX_IMAGE_SIDE + 1, 1).save(&big).unwrap();
+        let ok = dir.join("ok.png");
+        image::RgbaImage::new(2, 2).save(&ok).unwrap();
+        let mut assets = Assets::new();
+        let mut cache = HashMap::new();
+        assert_eq!(load_plain_texture(&big, &mut assets, &mut cache), None);
+        assert!(load_plain_texture(&ok, &mut assets, &mut cache).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

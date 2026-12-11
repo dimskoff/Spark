@@ -1,0 +1,24 @@
+{
+  "id": 9003,
+  "title": "selftest: the accept command hangs",
+  "template": null,
+  "prepared": false,
+  "prompt": "Runner selftest fixture, not a benchmark task. The accept command sleeps for 30 seconds, so a runner with --timeout 1 must record a timeout and report failure without a traceback.",
+  "time_limit_s": 60,
+  "tool_call_limit": 1,
+  "accept": {
+    "commands": [
+      [
+        "{python}",
+        "-c",
+        "import time; time.sleep(30)"
+      ]
+    ],
+    "why": "A hanging check must be a recorded timeout (exit null, timed_out true), never a crash."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": false,
+    "reference": null
+  }
+}

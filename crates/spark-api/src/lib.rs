@@ -2,7 +2,7 @@
 //!
 //! `docs/spark.d.luau` is the single machine-readable description of the API: every global, namespace, class,
 //! signature and the doc comment above it. This crate parses it into an [`Api`] registry and generates from it
-//! `docs/API_REFERENCE.md`, `llms.txt`, `llms-full.txt` and `docs/api.json`, and answers `spark api search`.
+//! `docs/API_REFERENCE.md`, `llms.txt` and `docs/api.json`, and answers `spark api search`.
 //!
 //! The component part of the file (`Object` fields, `SpawnProps`, `BodySpec`, `LightSpec`, `LightRef`) is generated
 //! from the reflection registry between `-- @generated components begin/end` markers; see [`components`].
@@ -11,11 +11,15 @@
 //! in the VM but not in the registry (or the other way round) fails CI. See `docs/adr/0001-api-registry.md`.
 #![forbid(unsafe_code)]
 
+pub mod codes;
 pub mod components;
+pub mod guide;
 mod parse;
 mod render;
 
-pub use components::{ComponentsJson, api_json, components_json};
+pub use codes::{SpkCode, Surface, codes, codes_json, lookup};
+pub use components::{ComponentsJson, SpecField, api_json, components_json, spec_fields, spec_table_names};
+pub use guide::{generated_pages, guide_markdown, page_of, pages};
 pub use parse::{ParseError, parse};
 pub use render::{Hit, Kind, llms_txt, markdown, search};
 
@@ -107,6 +111,17 @@ pub struct Alias {
     pub name: String,
     pub def: String,
     pub doc: String,
+    /// For a table alias: its keys with the comment above each one as `doc` (units, ranges, defaults).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<Field>>,
+}
+
+impl Alias {
+    /// For a table alias (`SpawnProps`, `BodySpec`, `ColliderPart`, ...): its keys with the Luau type text as written
+    /// and the source comment (`Unit: m. Default vec3(0, 0, 0).`). `None` for a non-table alias such as `Ease`.
+    pub fn fields(&self) -> Option<&[Field]> {
+        self.fields.as_deref()
+    }
 }
 
 /// `declare camera: Camera`
@@ -189,6 +204,22 @@ mod tests {
         assert_eq!(a.function("add").unwrap().doc, "Adds.\nTwo lines.");
         let y = &a.namespace("x").unwrap().members[0];
         assert_eq!(y.doc(), "the y\ntrailing");
+        // A comment after an entry describes the next one, not the one before.
+        let a = parse("declare x: {\n    a: number,\n    -- the b\n    b: () -> (),\n    c: number,\n}\n").unwrap();
+        let docs: Vec<&str> = a.namespace("x").unwrap().members.iter().map(|m| m.doc()).collect();
+        assert_eq!(docs, ["", "the b", ""]);
+    }
+
+    #[test]
+    fn table_aliases_expose_their_keys() {
+        let a = parse("export type Options = {\n    -- doc\n    size: (number | vector)?,\n    mask: { number }?,\n    name: string,\n}\n\nexport type Ease = \"linear\" | \"step\"\n").unwrap();
+        let options = a.aliases.iter().find(|t| t.name == "Options").unwrap();
+        let fields = options.fields().expect("a table alias");
+        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["size", "mask", "name"]);
+        assert_eq!(fields[0].ty, "(number | vector)?");
+        assert_eq!(fields[1].ty, "{ number }?");
+        assert!(a.aliases.iter().find(|t| t.name == "Ease").unwrap().fields().is_none());
     }
 
     #[test]

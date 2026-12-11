@@ -1,128 +1,24 @@
-//! Generated outputs: Markdown reference, llms.txt, search.
+//! Generated outputs: the API index, llms.txt, search.
 
-use std::fmt::Write;
+use std::fmt::Write as _;
 
 use serde::Serialize;
 
 use crate::{Api, Function, Member};
 
-fn doc_block(out: &mut String, doc: &str) {
-    if !doc.is_empty() {
-        let _ = writeln!(out, "{}\n", doc.replace('\n', " "));
-    }
-}
-
-fn lower_first(s: &str) -> String {
+pub(crate) fn lower_first(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// `docs/API_REFERENCE.md`: every global, table and class with its signature.
+/// `docs/API_REFERENCE.md`: every global, table, class, type and value by name, with the page that describes it.
 pub fn markdown(api: &Api, version: &str) -> String {
-    let mut o = String::new();
-    let _ = writeln!(o, "# Spark Luau API reference\n");
-    let _ = writeln!(o, "Generated from `docs/spark.d.luau` for Spark {version}. Do not edit by hand: edit the definition file and run");
-    let _ = writeln!(o, "`SPARK_BLESS=1 cargo test -p spark-api`. Narrative guides, units and conventions are in `SPARK_API.md`.\n");
-    let _ = writeln!(o, "## Global functions\n");
-    for f in &api.functions {
-        let _ = writeln!(o, "### `{}`\n\n```luau\n{}\n```\n", f.name, f.signature(""));
-        doc_block(&mut o, &f.doc);
-    }
-    if !api.values.is_empty() {
-        let _ = writeln!(o, "## Global values\n");
-        for v in &api.values {
-            let _ = writeln!(
-                o,
-                "- `{}: {}`{}",
-                v.name,
-                v.ty,
-                if v.doc.is_empty() { String::new() } else { format!(" - {}", v.doc.replace('\n', " ")) }
-            );
-        }
-        o.push('\n');
-    }
-    let _ = writeln!(o, "## Tables\n");
-    for ns in &api.namespaces {
-        let _ = writeln!(o, "### `{}`\n", ns.name);
-        doc_block(&mut o, &ns.doc);
-        let _ = writeln!(o, "```luau");
-        for m in &ns.members {
-            match m {
-                Member::Function(f) => {
-                    let _ = writeln!(o, "{}", f.signature(&format!("{}.", ns.name)));
-                }
-                Member::Field(f) => {
-                    let _ = writeln!(o, "{}.{}: {}", ns.name, f.name, f.ty);
-                }
-            }
-        }
-        let _ = writeln!(o, "```\n");
-        for m in &ns.members {
-            if !m.doc().is_empty() {
-                let _ = writeln!(o, "- `{}`: {}", m.name(), m.doc().replace('\n', " "));
-            }
-        }
-        if ns.members.iter().any(|m| !m.doc().is_empty()) {
-            o.push('\n');
-        }
-    }
-    let _ = writeln!(o, "## Classes\n");
-    for c in &api.classes {
-        let var = lower_first(&c.name);
-        let _ = writeln!(o, "### `{}`\n", c.name);
-        doc_block(&mut o, &c.doc);
-        let _ = writeln!(o, "```luau");
-        for f in &c.fields {
-            let _ = writeln!(o, "{var}.{}: {}", f.name, f.ty);
-        }
-        for m in &c.methods {
-            let _ = writeln!(o, "{}", m.signature(&format!("{var}:")));
-        }
-        let _ = writeln!(o, "```\n");
-        let docs: Vec<String> = c
-            .fields
-            .iter()
-            .map(|f| (f.name.as_str(), f.doc.as_str()))
-            .chain(c.methods.iter().map(|m| (m.name.as_str(), m.doc.as_str())))
-            .filter(|(_, d)| !d.is_empty())
-            .map(|(n, d)| format!("- `{n}`: {}", d.replace('\n', " ")))
-            .collect();
-        if !docs.is_empty() {
-            let _ = writeln!(o, "{}\n", docs.join("\n"));
-        }
-    }
-    let _ = writeln!(o, "## Types\n");
-    for a in &api.aliases {
-        let _ = writeln!(o, "### `{}`\n\n```luau\ntype {} = {}\n```\n", a.name, a.name, a.def);
-        doc_block(&mut o, &a.doc);
-    }
-    o
+    crate::guide::reference_index(api, version)
 }
 
 /// `llms.txt`: the index an LLM reads first (https://llmstxt.org).
 pub fn llms_txt(version: &str) -> String {
-    format!(
-        "# Spark\n\n\
-> Spark {version} is a code-first game and app engine: a Rust + wgpu core scripted in Luau, one native executable per game. \
-It is built so that an AI agent can write, run, inspect and test a game without a human: every CLI command has `--json`, \
-errors carry `file:line` and a fix hint, and runs are headless and deterministic.\n\n\
-Conventions: Y-up, right-handed, 1 unit = 1 meter, objects look along -Z, angles in radians (camera.fov in degrees), colors sRGB, \
-paths relative to the game folder. Numbers must be finite; asset paths cannot leave the game folder.\n\n\
-## Docs\n\n\
-- [Guide and concepts](docs/SPARK_API.md): game structure, frame order, objects, physics, UI, audio, saving, testing\n\
-- [API reference](docs/API_REFERENCE.md): every function, table and class with its signature\n\
-- [Type definitions](docs/spark.d.luau): luau-lsp definitions (`spark check --types`)\n\
-- [Shaders](docs/SPARK_SHADERS.md): WGSL surface and post shaders\n\
-- [Machine-readable API](docs/api.json): the registry as JSON\n\n\
-## Working loop\n\n\
-1. `spark new mygame` (templates: 3d, 2d, empty)\n\
-2. Write `main.luau` and `src/*.luau`\n\
-3. `spark check mygame --json` finds script errors without a window\n\
-4. `spark test mygame --json` runs scenario tests in `tests/*.luau`\n\
-5. `spark mygame --headless --frames 120 --screenshot shot.png` then look at the picture\n\
-6. `spark api search <word>` looks a function up in the API\n\n\
-"
-    )
+    crate::guide::llms_txt(version)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -145,43 +41,91 @@ pub struct Hit {
     pub score: u32,
 }
 
+/// Words a question is made of that say nothing about the API ("how do I get the distance between two objects").
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "of", "to", "in", "on", "at", "by", "for", "with", "from", "and", "or", "is", "are", "be", "how", "do", "does", "i",
+    "my", "me", "what", "which", "when", "can", "get", "set", "make", "use", "using", "between", "into", "it", "its", "this", "that",
+    "two", "some", "any",
+];
+
+/// The stem a word is matched by: "objects" finds `Object`, "touching" finds `touch`, "collides" finds `collide`.
+fn stem(word: &str) -> &str {
+    for suffix in ["ing", "es", "ed", "s"] {
+        if let Some(stem) = word.strip_suffix(suffix)
+            && stem.len() >= 3
+        {
+            return stem;
+        }
+    }
+    word
+}
+
+/// How well one API item matches the words of a query. A phrase does not need every word: an item scores when at
+/// least half of the words hit it (an agent asks "distance between objects overlap touch", not one exact name), and
+/// one that matches more words ranks above one that matches fewer.
 fn score(query: &[String], name: &str, owner: &str, doc: &str) -> u32 {
     let name_l = name.to_lowercase();
     let owner_l = owner.to_lowercase();
     let doc_l = doc.to_lowercase();
     let mut total = 0;
+    let mut matched: u32 = 0;
+    let mut exact = false;
     for q in query {
+        let st = stem(q);
         let s = if name_l == *q {
-            100
-        } else if name_l.starts_with(q.as_str()) {
+            exact = true;
+            200
+        } else if name_l.starts_with(q.as_str()) || name_l.starts_with(st) {
             60
-        } else if name_l.contains(q.as_str()) {
+        } else if name_l.contains(st) {
             40
-        } else if owner_l == *q {
+        } else if owner_l == *q || owner_l.starts_with(st) {
             30
-        } else if doc_l.contains(q.as_str()) {
+        } else if doc_l.contains(st) {
             10
         } else {
-            return 0; // every word must match somewhere
+            0
         };
-        total += s;
+        if s > 0 {
+            matched += 1;
+            total += s;
+        }
     }
-    total
+    // An item named exactly like one of the words always counts ("... overlap touch" finds `physics.overlap`).
+    if matched == 0 || (!exact && (matched as usize) * 2 < query.len()) {
+        return 0;
+    }
+    total + 50 * matched
 }
 
 /// Words of `query` (any case) against names, owners and doc comments. Best hits first.
 pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
-    let words: Vec<String> =
+    let all: Vec<String> =
         query.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    // Stop words only count when the query is nothing else ("get" alone still finds `get`).
+    let meaningful: Vec<String> = all.iter().filter(|w| !STOP_WORDS.contains(&w.as_str())).cloned().collect();
+    let words = if meaningful.is_empty() { all } else { meaningful };
     if words.is_empty() {
         return Vec::new();
     }
+    let aliases: &[&str] = match words.join(" ").as_str() {
+        "pathfinding" | "path finding" | "find path" => &["nav.path", "nav.bake"],
+        "jump" | "jumping" => &["Object.impulse", "Object.velocity"],
+        "capsule" | "capsule collider" => &["BodySpec", "physics.sweep", "physics.overlap"],
+        "rotate towards" | "rotate toward" => &["Object.look_at", "Camera.look_at"],
+        "health bar" | "progress bar" => &["ui.progress"],
+        _ => &[],
+    };
+    // A query that spells a name out (`Object.on`, `trail.of`) returns that item even when a word of it is a stop
+    // word: stripping "on"/"of" left only the owner, so the member tied with every sibling and fell off the limit. `spark api show Object` missed `object:on`, and `show Object.on` said it was not in the API.
+    let wanted = query.trim();
     let mut hits = Vec::new();
     let mut push = |kind, name: &str, owner: &str, sig: String, doc: &str| {
-        let s = score(&words, name, owner, doc);
+        let full = if owner.is_empty() { name.to_string() } else { format!("{owner}.{name}") };
+        let s = if full.eq_ignore_ascii_case(wanted) { 100_000 } else { score(&words, name, owner, doc) };
+        let s = aliases.iter().position(|alias| *alias == full).map_or(s, |index| 10_000 + (aliases.len() - index) as u32);
         if s > 0 {
-            let full = if owner.is_empty() { name.to_string() } else { format!("{owner}.{name}") };
-            hits.push(Hit { kind, name: full, signature: sig, doc: doc.replace('\n', " "), score: s });
+            hits.push(Hit { kind, name: full, signature: sig, doc: doc.to_string(), score: s });
         }
     };
     let fsig = |f: &Function, p: &str| f.signature(p);
@@ -208,7 +152,20 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
         }
     }
     for t in &api.aliases {
-        push(Kind::Type, &t.name, "", format!("type {} = {}", t.name, t.def), &t.doc);
+        let mut doc = t.doc.clone();
+        if let Some(fields) = &t.fields {
+            for f in fields {
+                if !doc.is_empty() {
+                    doc.push('\n');
+                }
+                let _ = write!(doc, "- `{}`: `{}`", f.name, f.ty);
+                if !f.doc.is_empty() {
+                    doc.push_str(" - ");
+                    doc.push_str(&f.doc.replace('\n', " "));
+                }
+            }
+        }
+        push(Kind::Type, &t.name, "", format!("type {} = {}", t.name, t.def), &doc);
     }
     for v in &api.values {
         push(Kind::Field, &v.name, "", format!("{}: {}", v.name, v.ty), &v.doc);
@@ -223,12 +180,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_phrase_finds_items_that_match_most_of_its_words() {
+        let api = crate::api();
+        let names = |q: &str| search(&api, q, 10).into_iter().map(|h| h.name).collect::<Vec<_>>();
+        // From an agent building a game in the editor: no API item contains "between" or "touch", and that used to
+        // return nothing at all.
+        let hits = names("distance between objects overlap touch");
+        assert!(hits.iter().any(|n| n == "physics.overlap"), "{hits:?}");
+        let hits = names("how do I detect objects touching");
+        assert!(!hits.is_empty(), "a question still finds something: {hits:?}");
+        // A one-word query still puts the items named exactly like it on top (`raycast`, `physics.raycast`, ...).
+        let top: Vec<String> = names("raycast").into_iter().take(3).collect();
+        assert!(top.iter().any(|n| n == "raycast"), "{top:?}");
+    }
+
+    #[test]
+    fn search_finds_gameplay_terms() {
+        let api = crate::api();
+        for (query, expected) in [
+            ("Path Finding", "nav.path"),
+            ("jump", "Object.impulse"),
+            ("capsule", "BodySpec"),
+            ("rotate towards", "Object.look_at"),
+            ("health bar", "ui.progress"),
+            ("Object rotate_y", "Object.rotate_y"),
+        ] {
+            assert_eq!(search(&api, query, 1).first().map(|hit| hit.name.as_str()), Some(expected), "{query}");
+        }
+    }
+
+    #[test]
     fn search_finds_by_name_owner_and_doc() {
         let api = crate::api();
         let h = search(&api, "spawn", 5);
         assert_eq!(h[0].name, "spawn");
         let h = search(&api, "rotate_y", 3);
         assert!(h[0].name.ends_with("rotate_y"), "{h:?}");
+        // The exact spelling wins even when one word is a stop word ("on", "of", "set").
+        for name in ["Object.on", "trail.of", "Object.position"] {
+            assert_eq!(search(&api, name, 1).first().map(|h| h.name.as_str()), Some(name), "{name}");
+        }
         let h = search(&api, "gravity", 10);
         assert!(!h.is_empty());
         assert!(search(&api, "zzzzqqqq", 5).is_empty());
@@ -236,13 +227,22 @@ mod tests {
     }
 
     #[test]
-    fn reference_lists_everything() {
+    fn reference_index_lists_everything() {
         let api = crate::api();
         let md = markdown(&api, "0.0.0");
+        assert!(md.starts_with("# Spark Luau API reference"));
         for f in &api.functions {
-            assert!(md.contains(&format!("### `{}`", f.name)), "{}", f.name);
+            assert!(md.contains(&format!("`{}", f.name)), "{}", f.name);
         }
-        assert!(md.contains("Mesh.cube(size: number?) -> Mesh"));
-        assert!(md.contains("object:rotate_x("));
+        for n in &api.namespaces {
+            assert!(md.contains(&format!("`{}` (table)", n.name)), "{}", n.name);
+        }
+        for c in &api.classes {
+            assert!(md.contains(&format!("`{}` (class)", c.name)), "{}", c.name);
+        }
+        for a in &api.aliases {
+            assert!(md.contains(&format!("`{}` (type)", a.name)), "{}", a.name);
+        }
+        assert!(md.contains("`camera: Camera` (value)"));
     }
 }

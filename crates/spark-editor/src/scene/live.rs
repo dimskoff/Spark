@@ -101,8 +101,15 @@ fn restore(node: &NodeId, state: &ComponentState) -> Option<Vec<Json>> {
             pairs.iter().filter(|(k, _)| !skip(k)).map(|(k, v)| set(node, &format!("material.{k}"), v)).collect()
         }
         ComponentState::Body(b) => optional(node, "body", b.as_ref()),
+        ComponentState::Body2d(b) => optional(node, "body2d", b.as_ref()),
         ComponentState::Light(l) => optional(node, "light", l.as_ref()),
+        ComponentState::Particles(p) => optional(node, "particles", p.as_ref()),
+        ComponentState::Animator(a) => optional(node, "animator", a.as_ref()),
         ComponentState::Camera(c) => optional(node, "camera", c.as_ref()),
+        ComponentState::Vehicle(v) => optional(node, "vehicle", v.as_ref()),
+        ComponentState::Cloth(c) => optional(node, "cloth", c.as_ref()),
+        ComponentState::Trail(t) => optional(node, "trail", t.as_ref()),
+        ComponentState::Spline(s) => optional(node, "spline", s.as_ref()),
         ComponentState::Script(Some(s)) => vec![add(node, "script", &s.to_value())],
         ComponentState::Script(None) => vec![remove(node, "script")],
         ComponentState::Mesh(Some(ms)) => {
@@ -330,6 +337,25 @@ mod tests {
         let json = live_json(&restore).unwrap();
         let paths: Vec<&str> = json["commands"].as_array().unwrap().iter().map(|p| p["path"].as_str().unwrap()).collect();
         assert_eq!(paths, ["transform.position", "transform.rotation", "transform.scale"]);
+    }
+
+    #[test]
+    fn an_animator_restore_is_one_add_component() {
+        let machine = engine::anim_graph::AnimMachine {
+            initial: "idle".into(),
+            states: vec![engine::anim_graph::MachineState { name: "idle".into(), clip: Some("idle".into()), ..Default::default() }],
+            ..Default::default()
+        };
+        let restore = Command::Restore { node: nid("lamp"), state: ComponentState::Animator(Some(machine)) };
+        let json = live_json(&restore).unwrap();
+        assert_eq!(json["op"], "add_component");
+        assert_eq!(json["node"], "lamp");
+        assert_eq!(json["component"], "animator");
+        assert_eq!(json["value"]["initial"], "idle");
+        assert_eq!(json["value"]["states"][0]["clip"], "idle");
+        // Removed: the game removes the component, so the live link shows the animator like any other.
+        let gone = Command::Restore { node: nid("lamp"), state: ComponentState::Animator(None) };
+        assert_eq!(live_json(&gone), Some(json!({ "op": "remove_component", "node": "lamp", "component": "animator" })));
     }
 
     #[test]

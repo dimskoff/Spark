@@ -16,6 +16,59 @@ function start()
     assert(graphics.tonemap == "aces")
     fails(function() graphics.tonemap = "acse" end, "unknown 'acse'")
 
+    -- debug views of the default surface shader; ssr and clear coat values are clamped
+    assert(graphics.debug_view == "off")
+    graphics.debug_view = "normals"
+    assert(graphics.debug_view == "normals")
+    fails(function() graphics.debug_view = "normal" end, "unknown 'normal'")
+    graphics.debug_view = "off"
+
+    -- decals: add, remove, the oldest goes at the limit, unknown options are errors
+    local d = decals.add({ position = vec3(0, 0, 0), size = 2, color = "red" })
+    assert(d.alive and decals.count() == 1)
+    assert(d:remove() and not d.alive and not d:remove(), "removing twice is not an error")
+    fails(function() decals.add({ position = vec3(0, 0, 0), colour = "red" }) end, "unknown option 'colour'")
+    fails(function() decals.add({ size = 1 }) end, "`position` is required")
+    fails(function() decals.add({ position = vec3(0, 0, 0), normal = vec3(0, 0, 0) }) end, "must not be zero")
+    local first = decals.add({ position = vec3(0, 0, 0) })
+    for _ = 1, decals.max do
+        decals.add({ position = vec3(1, 0, 0) })
+    end
+    assert(decals.count() == decals.max and not first.alive, "the oldest decal made room")
+    decals.clear()
+    assert(decals.count() == 0)
+    graphics.ssr = 3
+    assert(graphics.ssr == 1)
+    graphics.fog_falloff = -3
+    assert(graphics.fog_falloff == 0, "a negative falloff is no height fog")
+    graphics.contact_shadows = 2
+    assert(graphics.contact_shadows == 1, "contact shadows are clamped")
+    graphics.ssgi = -1
+    graphics.ssgi_distance = 0
+    assert(graphics.ssgi == 0 and math.abs(graphics.ssgi_distance - 0.1) < 1e-6, "ssgi values are clamped")
+    -- irradiance probes: off by default, `true` gives the documented defaults, a table overrides keys
+    assert(graphics.gi_probes == nil)
+    graphics.gi_probes = true
+    local gp = graphics.gi_probes
+    assert(type(gp) == "table" and gp.spacing == 2 and gp.strength == 1 and gp.auto == false)
+    assert(gp.min.x == -16 and gp.max.y == 16, "default volume")
+    graphics.gi_probes = { auto = true, spacing = 3, strength = 0.5, min = vec3(-2, 0, -2) }
+    gp = graphics.gi_probes
+    assert(gp.auto == true and gp.spacing == 3 and gp.strength == 0.5 and gp.min.z == -2)
+    fails(function() graphics.gi_probes = { spacing = "big" } end, "graphics.gi_probes.spacing")
+    fails(function() graphics.gi_probes = { spacing = 0 } end, "graphics.gi_probes.spacing")
+    fails(function() graphics.gi_probes = { spacing = 100 } end, "graphics.gi_probes.spacing")
+    fails(function() graphics.gi_probes = { strength = -1 } end, "graphics.gi_probes.strength")
+    fails(function() graphics.gi_probes = { strength = 2 } end, "graphics.gi_probes.strength")
+    fails(function() graphics.gi_probes = { min = vec3(4, 6, 4), max = vec3(-4, -1, -4) } end, "graphics.gi_probes: min")
+    assert(graphics.gi_probes.auto == true, "a rejected setting leaves the old one in place")
+    graphics.gi_probes = false
+    assert(graphics.gi_probes == nil)
+    local coat = Material.pbr("red"):with_clearcoat(2)
+    local cloth = Material.pbr("blue"):with_sheen(3)
+    assert(cloth.sheen == 1 and math.abs(cloth.sheen_roughness - 0.5) < 1e-6 and cloth.pbr)
+    assert(coat.clearcoat == 1 and math.abs(coat.clearcoat_roughness - 0.05) < 1e-6)
+
     graphics.bloom = true
     local b = graphics.bloom
     assert(type(b) == "table" and b.strength > 0 and b.threshold > 0, "true gives defaults")

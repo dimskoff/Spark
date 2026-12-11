@@ -4,15 +4,17 @@
 //! local player = require("./src/player")     -- next to this file (.luau added, or src/player/init.luau)
 //! local hud = require("../ui/hud")           -- one folder up
 //! local config = require("@game/config")     -- from the game folder (where main.luau is)
+//! local kit = require("@pkg/ui-kit")         -- a package: packages/ui-kit/init.luau (`spark add`, ADR 0007)
 //! ```
+//! Inside a package `./` and `../` stay in the package folder and `@game/` is refused.
 //! A module runs once and its return value is cached; every file is watched for hot reload.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::SystemTime;
 
 use mlua::{ErrorContext, Lua, Table, Value};
+use spark_core::clock::SystemTime;
 
 use crate::convert::{LuaResult, rt};
 
@@ -58,16 +60,51 @@ fn caller(lua: &Lua) -> String {
 }
 
 /// `spec` as a game-relative path ('/' separated), without the extension.
+/// `packages/<name>` when `rel` is inside a vendored package.
+fn package_of(rel: &str) -> Option<String> {
+    let mut parts = rel.split('/');
+    if parts.next() != Some("packages") {
+        return None;
+    }
+    parts.next().map(|n| format!("packages/{n}"))
+}
+
 fn resolve_spec(from: &str, spec: &str) -> Result<String, String> {
+    let resolved = resolve_plain(from, spec)?;
+    if let Some(r) = spec.strip_prefix("@pkg/") {
+        let pkg = format!("packages/{}", r.split('/').next().unwrap_or_default());
+        if resolved != pkg && !resolved.starts_with(&format!("{pkg}/")) {
+            return Err(format!("require(\"{spec}\"): goes outside the package folder {pkg}"));
+        }
+    }
+    match package_of(from) {
+        Some(_) if spec.starts_with("@game/") => {
+            Err(format!("require(\"{spec}\"): a package cannot reach into the game that uses it (\"@game/\" is for game code)"))
+        }
+        Some(pkg) if !spec.starts_with("@pkg/") && !resolved.starts_with(&format!("{pkg}/")) => {
+            Err(format!("require(\"{spec}\"): goes outside the package folder {pkg}"))
+        }
+        _ => Ok(resolved),
+    }
+}
+
+fn resolve_plain(from: &str, spec: &str) -> Result<String, String> {
     let (base, rest) = if let Some(r) = spec.strip_prefix("@game/") {
         (String::new(), r)
+    } else if let Some(r) = spec.strip_prefix("@pkg/") {
+        let name = r.split('/').next().unwrap_or_default();
+        let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !valid {
+            return Err(format!("require(\"{spec}\"): a package name is lowercase letters, digits and '-' (require(\"@pkg/ui-kit\"))"));
+        }
+        ("packages".to_string(), r)
     } else if spec.starts_with("./") || spec.starts_with("../") {
         (from.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default(), spec)
     } else {
         let hint = spec.trim_start_matches('/').trim_end_matches(".luau");
         return Err(format!(
-            "require(\"{spec}\"): a path starts with \"./\" (next to this file), \"../\" (folder up) or \"@game/\" \
-             (the game folder), e.g. require(\"./{hint}\")"
+            "require(\"{spec}\"): a path starts with \"./\" (next to this file), \"../\" (folder up) \"@game/\" \
+             (the game folder) or \"@pkg/\" (a package), e.g. require(\"./{hint}\")"
         ));
     };
     let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
@@ -146,8 +183,15 @@ fn require(lua: &Lua, spec: String) -> LuaResult<Value> {
     let path = root.join(&rel);
     let source = spark_core::vfs::read_string(&path).map_err(rt)?;
     // Watched before it runs: saving a fix for a broken module reloads the game.
+    // Once per file: a module that fails is required again and again (in a `pcall` every frame) without piling up.
     let mtime = spark_core::vfs::modified(&path);
-    modules.borrow_mut().files.push((path, mtime));
+    {
+        let mut m = modules.borrow_mut();
+        match m.files.iter_mut().find(|f| f.0 == path) {
+            Some(f) => f.1 = mtime,
+            None => m.files.push((path, mtime)),
+        }
+    }
     let value = run_module(lua, &modules, &rel, &source)?;
     cache.raw_set(rel.as_str(), value.clone())?;
     Ok(value)
@@ -267,6 +311,17 @@ mod tests {
         // A drive prefix would make PathBuf::join replace the game folder on Windows.
         assert!(resolve_spec("main.luau", "./C:/Windows/win").is_err());
         assert!(resolve_spec("main.luau", "@game/C:x").is_err());
+        // Packages: @pkg/ from anywhere; inside a package ./ and ../ stay in it and @game/ is refused.
+        assert_eq!(resolve_spec("main.luau", "@pkg/ui-kit").unwrap(), "packages/ui-kit");
+        assert_eq!(resolve_spec("src/a.luau", "@pkg/ui-kit/widgets/button").unwrap(), "packages/ui-kit/widgets/button");
+        assert_eq!(resolve_spec("packages/ui-kit/init.luau", "./widgets").unwrap(), "packages/ui-kit/widgets");
+        assert_eq!(resolve_spec("packages/ui-kit/a/b.luau", "../c").unwrap(), "packages/ui-kit/c");
+        assert!(resolve_spec("packages/ui-kit/init.luau", "../other/x").unwrap_err().contains("outside the package"));
+        assert!(resolve_spec("packages/ui-kit/init.luau", "@game/config").unwrap_err().contains("cannot reach"));
+        assert_eq!(resolve_spec("packages/ui-kit/init.luau", "@pkg/icons").unwrap(), "packages/icons");
+        assert!(resolve_spec("main.luau", "@pkg/UI").is_err());
+        assert!(resolve_spec("main.luau", "@pkg/../x").is_err());
+        assert!(resolve_spec("main.luau", "@pkg/a/../../main").is_err());
         assert!(resolve_spec("main.luau", "./a\\..\\..\\x").is_err());
     }
 }

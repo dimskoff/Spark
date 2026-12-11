@@ -1,5 +1,12 @@
 //! `spark build path/to/game [--out DIR] [--loose] [--no-zip]`: a build that players double-click.
 //!
+//! A build validates the game first, with the same `spark check` pass an author would run: a game with a syntax
+//! error or a broken prefab is refused before anything is written, because a successful build is what a player (and an
+//! AI agent) reads as "this works". The asset corpus is validated too (`spark_project::assets::validate`): a cache row
+//! whose file is gone, a `guid:` reference nothing knows or a path reference to a file that does not exist refuses the
+//! pack with the same code `spark assets --validate` prints. `--skip-check` packages without looking; `--allow-broken`
+//! packages despite errors and says so in the report; `--check-frames N` also exercises N frames of the game.
+//!
 //! Default: ONE executable (`<Name>.exe` on Windows, `<Name>` with the executable bit on Linux / macOS).
 //! It is a copy of the running `spark` binary (on Windows with the subsystem
 //! switched to GUI: no console window) and every game file (scripts, textures, sounds, models,
@@ -7,16 +14,20 @@
 //! `--loose`: the old layout - the exe plus the game files in a folder (easy to mod).
 //! `--app` (macOS): also wraps the executable in `<Name>.app` (Info.plist) so Finder starts it with a double-click.
 //!
-//! Archive: `.zip` on Windows / macOS (bsdtar), `.tar.gz` on Linux (keeps the executable bit).
+//! Archive: `.zip` on Windows / macOS, `.tar.gz` on Linux. Entries use fixed timestamps and stable ordering.
 
 use std::path::{Path, PathBuf};
 
 use engine::vfs::{PackWriter, strip_pack};
+use spark_project::assets::validate;
 
 use crate::manifest::Manifest;
 
 /// Third-party license notices written next to the executable (the licenses require shipping them with the binary).
 const NOTICE_FILE: &str = "THIRD_PARTY_LICENSES.txt";
+
+/// How many invalid assets the refusal, the warning and `--json` name before summarizing the rest.
+const ASSET_DETAIL_MAX: usize = 10;
 
 /// Never copied into a build.
 const SKIP_DIRS: &[&str] = &["tools", "dist", "screenshots", "target", ".git", ".vscode", ".idea"];
@@ -36,6 +47,10 @@ struct Log {
     keep: bool,
     out: Vec<String>,
     warnings: Vec<String>,
+    /// What the pre-build `spark check` found. `None` when `--skip-check` asked for a packaging-only build.
+    validation: Option<crate::check::Report>,
+    /// What the asset validation found. `None` with `--skip-check`, like `validation`.
+    assets: Option<validate::Report>,
 }
 
 impl Log {
@@ -85,11 +100,21 @@ pub fn run_json(args: &[String]) -> i32 {
             serde_json::json!({ "kind": a.kind, "path": crate::util::plain_path(&a.path), "bytes": bytes })
         })
         .collect();
+    // The validation report is the `spark check` report, embedded as-is so a caller parses one shape.
+    let validation = match &log.validation {
+        Some(report) => serde_json::from_str(&report.to_json()).unwrap_or(serde_json::Value::Null),
+        None => serde_json::Value::Null,
+    };
+    // Additive: the keys above are unchanged, this one says what the asset corpus looked like.
+    let asset_validation = asset_validation_json(log.assets.as_ref());
     crate::util::print_json(&serde_json::json!({
         "command": "build",
         "ok": code == 0,
         "exit_code": code,
         "path": args.iter().find(|a| !a.starts_with("--")),
+        "validated": log.validation.is_some(),
+        "validation": validation,
+        "asset_validation": asset_validation,
         "artifacts": artifacts,
         "warnings": log.warnings,
         "stdout": log.out.join("\n"),
@@ -99,12 +124,26 @@ pub fn run_json(args: &[String]) -> i32 {
 }
 
 /// Parts of a build under construction, next to where they go (so publishing is a rename). Removed on drop.
-struct Stage {
-    dir: PathBuf,
+pub(crate) struct Stage {
+    pub(crate) dir: PathBuf,
+}
+
+/// Build folders left by earlier builds: on Windows the old exe of a running game can be moved into the stage but not
+/// deleted, so the stage stays. Removed once they are older than `age` (a build running now is younger); a folder whose
+/// exe is still running is skipped and tried again next time.
+fn remove_stale_stages(out_root: &Path, age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(out_root) else { return };
+    for e in entries.flatten() {
+        let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|d| d >= age);
+        if old && e.file_name().to_string_lossy().starts_with(".spark-build-") && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 impl Stage {
-    fn new(out_root: &Path) -> Result<Self, String> {
+    pub(crate) fn new(out_root: &Path) -> Result<Self, String> {
+        remove_stale_stages(out_root, std::time::Duration::from_secs(3600));
         for n in 0..1000u32 {
             let dir = out_root.join(format!(".spark-build-{}-{n}", std::process::id()));
             match std::fs::create_dir(&dir) {
@@ -118,7 +157,7 @@ impl Stage {
 
     /// Moves the finished parts into place: all of them, or (when one cannot be replaced) none, with what was there
     /// before put back.
-    fn publish(&self, out_root: &Path, names: &[String]) -> Result<(), String> {
+    pub(crate) fn publish(&self, out_root: &Path, names: &[String]) -> Result<(), String> {
         let old = self.dir.join(".old");
         std::fs::create_dir(&old).map_err(|e| format!("cannot create '{}': {e}", old.display()))?;
         let mut done: Vec<(&String, bool)> = Vec::new();
@@ -206,12 +245,86 @@ fn check_targets(game: &Path, out_root: &Path, name: &str, exe_name: &str, names
     Ok(())
 }
 
+/// What the pre-build check means for packaging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// No errors: build normally.
+    Clear,
+    /// Errors exist, but `--allow-broken` asked to package anyway.
+    Overridden,
+    /// Errors exist and the build must stop.
+    Refused,
+}
+
+/// The one decision `spark build` makes from a `spark check` report. `--skip-check` short-circuits this entirely.
+fn verdict(report: &crate::check::Report, allow_broken: bool) -> Verdict {
+    if report.ok() {
+        Verdict::Clear
+    } else if allow_broken {
+        Verdict::Overridden
+    } else {
+        Verdict::Refused
+    }
+}
+
+/// The first `max` problems as `file:line: message` lines for the build error and the human log.
+fn summarize(errors: &[crate::check::Problem], max: usize) -> String {
+    let mut lines: Vec<String> = errors
+        .iter()
+        .take(max)
+        .map(|e| match e.line {
+            Some(line) => format!("  {}:{}: {}", e.file, line, e.message),
+            None => format!("  {}: {}", e.file, e.message),
+        })
+        .collect();
+    if errors.len() > max {
+        lines.push(format!("  ... and {} more", errors.len() - max));
+    }
+    lines.join("\n")
+}
+
+/// The first `max` invalid assets as `  <file>:<line>: <code>: <cause>` lines, the code a caller branches on.
+fn summarize_assets(errors: &[&validate::Finding], max: usize) -> String {
+    let mut lines: Vec<String> = errors
+        .iter()
+        .take(max)
+        .map(|f| match f.line {
+            Some(line) => format!("  {}:{}: {}: {}", f.file, line, f.code, f.cause),
+            None => format!("  {}: {}: {}", f.file, f.code, f.cause),
+        })
+        .collect();
+    if errors.len() > max {
+        lines.push(format!("  ... and {} more", errors.len() - max));
+    }
+    lines.join("\n")
+}
+
+/// The `asset_validation` member of `spark build --json`: the counts of the whole corpus and the first
+/// ASSET_DETAIL_MAX error findings in the same item shape `spark assets --validate --json` prints. `null` with
+/// `--skip-check`, like `validation`.
+fn asset_validation_json(report: Option<&validate::Report>) -> serde_json::Value {
+    let Some(report) = report else { return serde_json::Value::Null };
+    let errors: Vec<&validate::Finding> = report.errors().collect();
+    let items: Vec<serde_json::Value> = errors.iter().take(ASSET_DETAIL_MAX).map(|f| crate::assets_cmd::finding_json(f)).collect();
+    serde_json::json!({
+        "ok": report.ok(),
+        "findings": report.findings.len(),
+        "errors": errors.len(),
+        "shown": items.len(),
+        "truncated": errors.len() > items.len(),
+        "items": items,
+    })
+}
+
 fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut game: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut zip = true;
     let mut loose = false;
     let mut app = false;
+    let mut skip_check = false;
+    let mut allow_broken = false;
+    let mut check_frames = 0u32;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -219,6 +332,12 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             "--no-zip" => zip = false,
             "--loose" => loose = true,
             "--app" => app = true,
+            "--skip-check" => skip_check = true,
+            "--allow-broken" => allow_broken = true,
+            "--check-frames" => {
+                let value = it.next().ok_or("--check-frames needs a frame count")?;
+                check_frames = value.parse().map_err(|_| format!("--check-frames needs a frame count, got '{value}'"))?;
+            }
             _ if game.is_none() && !a.starts_with("--") => game = Some(PathBuf::from(a)),
             _ => return Err(format!("unexpected argument '{a}'\n{}", crate::USAGE)),
         }
@@ -234,12 +353,65 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     if !dir.join("main.luau").is_file() {
         return Err(format!("'{}' has no main.luau", dir.display()));
     }
+    // A build that ships a game which cannot even start is a lie to its author and to an agent reading exit code 0.
+    if !skip_check {
+        let report = crate::check::check_seeded(&dir, check_frames, 0);
+        let verdict = verdict(&report, allow_broken);
+        let count = report.errors.len();
+        let plural = if count == 1 { "" } else { "s" };
+        let detail = summarize(&report.errors, 10);
+        log.validation = Some(report);
+        match verdict {
+            Verdict::Clear => log.say("check: the game passed validation".into()),
+            Verdict::Overridden => {
+                log.warn(format!("packaging a game with {count} `spark check` error{plural} (--allow-broken):\n{detail}"))
+            }
+            Verdict::Refused => {
+                return Err(format!(
+                    "the game fails `spark check` ({count} error{plural}):\n{detail}\n\
+                     fix them, or pass --skip-check to package it anyway"
+                ));
+            }
+        }
+        // The asset corpus, by the same rule: a cache row whose file is gone, a guid nothing knows or a path that does
+        // not exist is refused with the code `spark assets --validate` prints and the command that repairs it. A
+        // folder the validator cannot read fails too: "unreadable" is not "valid".
+        let assets = validate::validate(&dir).map_err(|e| format!("cannot validate the assets of '{}': {e}", dir.display()))?;
+        let invalid: Vec<&validate::Finding> = assets.errors().collect();
+        let count = invalid.len();
+        let detail = summarize_assets(&invalid, ASSET_DETAIL_MAX);
+        let (rows, cache_rows, refs) = (assets.registry_rows, assets.cache_rows, assets.references);
+        log.assets = Some(assets);
+        if count > 0 {
+            let plural = if count == 1 { "" } else { "s" };
+            if allow_broken {
+                log.warn(format!("packaging a game with {count} invalid asset{plural} (--allow-broken):\n{detail}"));
+            } else {
+                return Err(format!(
+                    "the game's assets are invalid ({count} error{plural}):\n{detail}\n\
+                     fix them (spark assets . --validate lists every one, --update repairs the cache), or pass --allow-broken to package it anyway"
+                ));
+            }
+        } else {
+            log.say(format!("assets: the corpus is valid ({rows} assets, {cache_rows} cache rows, {refs} references)"));
+        }
+    }
+    let package_access = spark_project::packages::read_access(&dir)?;
+    let installed = package_access.installed()?;
+    for (name, state) in installed.states {
+        if let Some(problem) = crate::packages::installed_problem(&name, &state) {
+            return Err(problem);
+        }
+    }
     let m = Manifest::load(&dir)?;
     let title = m.title.clone().unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("game".into()));
     let name = file_name(m.build_name.as_deref().unwrap_or(&title));
     let out_root = out.unwrap_or_else(|| PathBuf::from("dist"));
     std::fs::create_dir_all(&out_root).map_err(|e| format!("cannot create '{}': {e}", out_root.display()))?;
     let out_real = out_root.canonicalize().map_err(|e| format!("cannot open '{}': {e}", out_root.display()))?;
+    if !installed.required_files.is_empty() && out_real.starts_with(dir.join(spark_project::packages::DIR)) {
+        return Err("build output cannot go inside locked packages/; choose another folder with --out".into());
+    }
     let exe_name = if cfg!(windows) { format!("{name}.exe") } else { name.clone() };
 
     // Everything this build will put into the output folder.
@@ -289,6 +461,23 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut links = Vec::new();
     // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
     collect(&dir, &dir, &m, &out_real, &mut files, &mut links)?;
+    let shipped: std::collections::BTreeSet<_> = files.iter().filter(|path| !path.starts_with("spark-import")).cloned().collect();
+    files.retain(|path| {
+        let Ok(cache) = path.strip_prefix("spark-import") else { return true };
+        match cache.extension().and_then(|ext| ext.to_str()) {
+            Some("sptex" | "spmdl") => shipped.contains(&cache.with_extension("")),
+            _ => true,
+        }
+    });
+    if !installed.required_files.is_empty() {
+        let selected: std::collections::BTreeSet<_> = files.iter().collect();
+        if let Some(required) = installed.required_files.iter().find(|path| !selected.contains(path)) {
+            return Err(format!(
+                "cannot export locked packages: '{}' would not be shipped; adjust `exclude`, the output location or the package source",
+                required.display()
+            ));
+        }
+    }
     for l in &links {
         log.warn(format!("'{}' is a symbolic link; links are not followed and it is NOT in the build", l.display()));
     }
@@ -313,8 +502,19 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     } else {
         let mut pack = PackWriter::new();
         for rel in &files {
-            let bytes = std::fs::read(dir.join(rel)).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?;
-            pack.add(&rel.to_string_lossy().replace('\\', "/"), &bytes);
+            let full = dir.join(rel);
+            // A file the game could never read is refused before it is read into memory.
+            let len = std::fs::metadata(&full).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?.len();
+            if len > engine::vfs::MAX_FILE_BYTES {
+                return Err(format!(
+                    "'{}' is {} MiB; a game reads at most {} MiB per file",
+                    rel.display(),
+                    len >> 20,
+                    engine::vfs::MAX_FILE_BYTES >> 20
+                ));
+            }
+            let bytes = std::fs::read(&full).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?;
+            pack.add(&rel.to_string_lossy().replace('\\', "/"), &bytes)?;
         }
         let (count, raw_bytes) = (pack.count(), pack.raw_bytes);
         let base = exe.len();
@@ -334,32 +534,16 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         make_app_bundle(&stage.dir, &name, Path::new(&first), &title, loose, icon.as_ref())?;
     }
 
-    // Browsers and chats often block a bare executable download, an archive passes.
-    // Windows 10+ and macOS ship bsdtar, which writes zip files. GNU tar (Linux) can't: .tar.gz there
-    // (it also keeps the executable bit, which zip files extracted by many tools lose).
     if zip {
-        let mut cmd = std::process::Command::new("tar");
-        if linux {
-            cmd.arg("-czf");
-        } else {
-            cmd.arg("-a").arg("-c").arg("-f");
-        }
-        // `--`: a game / file name starting with '-' must never be read as a tar option
-        cmd.arg(&archive).arg("--").arg(&main);
+        let mut entries = vec![main.as_str()];
         if !loose {
-            // The loose layout already has the notice inside its folder.
-            cmd.arg(NOTICE_FILE);
+            entries.push(NOTICE_FILE);
         }
-        let status = cmd.current_dir(&stage.dir).status();
-        if !status.as_ref().is_ok_and(|s| s.success()) || !stage.dir.join(&archive).is_file() {
-            let why = match status {
-                Ok(s) => format!("tar failed ({s})"),
-                Err(e) => format!("cannot start tar: {e}"),
-            };
-            return Err(format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"));
-        }
+        crate::archive::write(&stage.dir, &archive, &entries, linux)
+            .map_err(|why| format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"))?;
     }
 
+    package_access.verify()?;
     stage.publish(&out_real, &names)?;
     drop(stage);
     let artifacts: Vec<Artifact> = names
@@ -467,7 +651,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// A safe file name from a title (keeps Unicode letters).
-fn file_name(title: &str) -> String {
+pub(crate) fn file_name(title: &str) -> String {
     let s: String =
         title.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')') { c } else { '_' }).collect();
     let s = s.trim().trim_matches('.').to_string();
@@ -500,7 +684,14 @@ fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
 /// Symbolic links (and Windows junctions) are never followed: a link could point outside the game folder (and pack
 /// files like `~/.ssh/id_rsa` into a build that is then shared) or loop back into it. They are left out and listed in
 /// `links` so the caller can warn. Only regular files and real folders are shipped.
-fn collect(root: &Path, dir: &Path, m: &Manifest, out_dir: &Path, out: &mut Vec<PathBuf>, links: &mut Vec<PathBuf>) -> Result<(), String> {
+pub(crate) fn collect(
+    root: &Path,
+    dir: &Path,
+    m: &Manifest,
+    out_dir: &Path,
+    out: &mut Vec<PathBuf>,
+    links: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read '{}': {e}", dir.display()))?;
     let mut entries: Vec<_> = entries.flatten().collect();
     entries.sort_by_key(|e| e.path());
@@ -555,6 +746,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_build_folders_are_removed_new_ones_and_others_kept() {
+        let out = std::env::temp_dir().join(format!("spark-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(out.join(".spark-build-1-0")).unwrap();
+        std::fs::write(out.join(".spark-build-1-0/old.exe"), "x").unwrap();
+        std::fs::create_dir_all(out.join("mygame")).unwrap();
+        remove_stale_stages(&out, std::time::Duration::from_secs(3600));
+        assert!(out.join(".spark-build-1-0").is_dir(), "a young stage may belong to a build running now");
+        remove_stale_stages(&out, std::time::Duration::ZERO);
+        assert!(!out.join(".spark-build-1-0").exists());
+        assert!(out.join("mygame").is_dir());
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
     fn names_and_skips() {
         assert_eq!(file_name("Ночь: игра?"), "Ночь_ игра_");
         let m = Manifest { exclude: vec!["notes".into()], ..Default::default() };
@@ -563,6 +769,90 @@ mod tests {
         assert!(skipped(Path::new("notes/a.txt"), false, &m));
         assert!(skipped(Path::new("error.log"), false, &m));
         assert!(!skipped(Path::new("sounds/a.ogg"), false, &m));
+    }
+
+    #[test]
+    fn validation_blocks_a_broken_game_unless_overridden() {
+        use crate::check::{Problem, Report};
+
+        let clean = Report::default();
+        assert_eq!(verdict(&clean, false), Verdict::Clear);
+        assert_eq!(verdict(&clean, true), Verdict::Clear);
+
+        let mut broken = Report::default();
+        broken.errors.push(Problem {
+            file: "main.luau".into(),
+            line: Some(3),
+            code: "SPK-1100",
+            message: "unexpected symbol".into(),
+            node: None,
+        });
+        assert_eq!(verdict(&broken, false), Verdict::Refused);
+        assert_eq!(verdict(&broken, true), Verdict::Overridden);
+        assert_eq!(summarize(&broken.errors, 10), "  main.luau:3: unexpected symbol");
+    }
+
+    #[test]
+    fn build_refuses_a_game_with_a_syntax_error_before_writing_anything() {
+        let dir = temp_game("broken");
+        std::fs::write(dir.join("game.toml"), "title = \"broken\"\nspark = \"1.0\"\n").unwrap();
+        std::fs::write(dir.join("main.luau"), "local = = 1\n").unwrap();
+        let mut log = Log { keep: true, ..Default::default() };
+        let err = build(&[dir.display().to_string()], &mut log).expect_err("a game that fails check must not be packaged");
+        assert!(err.contains("spark check"), "{err}");
+        let report = log.validation.expect("the failing check must be reported");
+        assert!(!report.ok());
+        assert!(report.errors.iter().any(|e| e.file.ends_with("main.luau")), "{:?}", report.errors);
+        assert!(!dir.join("dist").exists(), "the build must write nothing before validation passes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An asset the corpus names but cannot load refuses the build with the code and the command that repairs it;
+    /// `--allow-broken` packages it and says so, and `--skip-check` skips asset validation like the check. A game with no
+    /// import cache and no guid reference still builds - which every other test here exercises.
+    #[test]
+    fn an_invalid_asset_blocks_the_build_unless_overridden() {
+        let (parent, game) = temp_parent("invalid-asset");
+        // A real PNG: `spark check` decodes every texture, so a fake one would fail before the asset gate.
+        engine::ImageData::new(2, 2, [255u8, 0, 0, 255].repeat(4)).save_png(&game.join("assets/hero.png")).expect("write a real png");
+        // A valid corpus first: the registry and the import cache `--update` writes.
+        assert_eq!(crate::assets_cmd::run(vec![game.display().to_string(), "--update".into()]), 0);
+        let out = parent.join("out");
+        // Then the defect a hand edit leaves: the cache row of the png no longer holds the file's sha256.
+        let mut store = spark_project::assets::GuidStore::load(&game).unwrap();
+        assert!(store.guid_for_path("assets/hero.png").is_some(), "the cache knows the png");
+        store.register("assets/hero.png", Some("0".repeat(64)));
+        store.save().unwrap();
+
+        let err = run_build(&game, &out, &["--no-zip"]).expect_err("an invalid asset must not be packaged");
+        assert!(err.contains(validate::CODE_CACHE_STALE), "the refusal names the code: {err}");
+        assert!(err.contains("spark assets . --validate"), "the refusal names the command that lists every defect: {err}");
+        assert!(err.contains("--allow-broken"), "the refusal names the override: {err}");
+        assert!(!out.exists(), "a refused build writes no output folder");
+
+        assert!(run_build(&game, &out, &["--no-zip", "--skip-check"]).is_ok(), "--skip-check skips asset validation like the check");
+
+        // The override is visible: the build succeeds and the warning carries the code, the file and the count.
+        let mut log = Log { keep: true, ..Default::default() };
+        let args = vec![game.display().to_string(), "--out".into(), out.display().to_string(), "--no-zip".into(), "--allow-broken".into()];
+        let artifacts = build(&args, &mut log).expect("--allow-broken packages an invalid corpus anyway");
+        assert!(!artifacts.is_empty(), "the build made its artifacts");
+        assert!(
+            log.warnings
+                .iter()
+                .any(|w| w.contains("invalid asset") && w.contains("(--allow-broken)") && w.contains(validate::CODE_CACHE_STALE)),
+            "the override is reported with the findings: {:?}",
+            log.warnings
+        );
+        // The JSON says the same thing, additively and in the item shape `spark assets --validate --json` prints.
+        let v = asset_validation_json(log.assets.as_ref());
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["findings"], v["errors"]);
+        let codes: Vec<&str> = v["items"].as_array().unwrap().iter().filter_map(|item| item["code"].as_str()).collect();
+        assert!(codes.contains(&validate::CODE_CACHE_STALE), "{codes:?}");
+        assert_eq!(v["truncated"], false);
+        assert_eq!(asset_validation_json(None), serde_json::Value::Null, "no report with --skip-check");
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     fn temp_game(tag: &str) -> PathBuf {
@@ -602,7 +892,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
     }
 
-    /// Windows: symlink creation needs a privilege (or developer mode); skip quietly when it is missing.
+    /// Windows: creating a symlink needs SeCreateSymbolicLinkPrivilege (or Developer Mode).
+    ///
+    /// Without it the symlink assertions cannot run, so this asserts what the collector does on a
+    /// link-free tree instead of printing "skipped" and passing with no evidence. Set
+    /// SPARK_REQUIRE_SYMLINKS=1 on a host that has the privilege to demand the full assertions;
+    /// docs/dev/STATUS.md (SYMLINK-01) records the unsupported case as a platform limit.
     #[cfg(windows)]
     #[test]
     fn collect_does_not_follow_symlinks() {
@@ -610,18 +905,31 @@ mod tests {
         let dir = temp_game("links");
         let outside = temp_game("outside");
         std::fs::write(outside.join("secret.txt"), "s").unwrap();
-        if symlink_file(outside.join("secret.txt"), dir.join("leak.txt")).is_err() {
-            eprintln!("skipped: cannot create symlinks without privileges");
-            let _ = std::fs::remove_dir_all(&dir);
-            let _ = std::fs::remove_dir_all(&outside);
-            return;
+        let required = std::env::var_os("SPARK_REQUIRE_SYMLINKS").is_some();
+        match symlink_file(outside.join("secret.txt"), dir.join("leak.txt")) {
+            Ok(()) => {
+                symlink_dir(&outside, dir.join("outdir")).unwrap();
+                symlink_dir(&dir, dir.join("assets").join("loop")).unwrap();
+                let (mut files, mut links) = (Vec::new(), Vec::new());
+                collect(&dir, &dir, &Manifest::default(), Path::new(""), &mut files, &mut links).unwrap();
+                assert_eq!(files, vec![PathBuf::from("assets").join("a.txt"), PathBuf::from("main.luau")]);
+                assert_eq!(links.len(), 3, "{links:?}");
+            }
+            Err(error) => {
+                assert!(!required, "SPARK_REQUIRE_SYMLINKS is set but this host cannot create a symlink: {error}");
+                // The one thing this host can still prove: a link-free tree collects exactly its
+                // regular files and reports no links. A silent early return proved nothing.
+                let (mut files, mut links) = (Vec::new(), Vec::new());
+                collect(&dir, &dir, &Manifest::default(), Path::new(""), &mut files, &mut links).unwrap();
+                assert_eq!(
+                    files,
+                    vec![PathBuf::from("assets").join("a.txt"), PathBuf::from("main.luau")],
+                    "a link-free tree must collect its regular files"
+                );
+                assert!(links.is_empty(), "no link exists, so the collector must report none: {links:?}");
+                eprintln!("platform limit (STATUS.md SYMLINK-01): symlinks unavailable ({error}); asserted the link-free tree instead");
+            }
         }
-        symlink_dir(&outside, dir.join("outdir")).unwrap();
-        symlink_dir(&dir, dir.join("assets").join("loop")).unwrap();
-        let (mut files, mut links) = (Vec::new(), Vec::new());
-        collect(&dir, &dir, &Manifest::default(), Path::new(""), &mut files, &mut links).unwrap();
-        assert_eq!(files, vec![PathBuf::from("assets").join("a.txt"), PathBuf::from("main.luau")]);
-        assert_eq!(links.len(), 3, "{links:?}");
         // remove_dir_all removes links, not their targets
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);

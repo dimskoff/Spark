@@ -1,8 +1,8 @@
 //! The component registry over [`Object`] (ADR 0004, ADR 0005).
 //!
 //! An object is a node (name, visibility, hierarchy) plus a closed set of components: `transform`, `mesh`,
-//! `material`, `body`, `light`, `camera` and `script` (`script.props` is a free-form map; `tags` is a plain list: see
-//! [`FieldDecision::Free`]).
+//! `material`, `body`, `body2d`, `vehicle`, `cloth`, `light`, `camera`, `particles`, `animator` and `script` (`script.props` is a
+//! free-form map; `tags` is a plain list: see [`FieldDecision::Free`]).
 //! [`registry()`] lists them with their field
 //! metadata ([`TypeInfo`]) and four accessors each, so that scripts, the inspector, scene files and commands all read
 //! and write an object the same way, with the same validation:
@@ -28,12 +28,19 @@
 
 use spark_reflect::{FieldFlags, FieldInfo, FieldType, Reflect, ReflectError, TypeInfo, Value, did_you_mean, split_path};
 
+use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
 use crate::camera::CameraNode;
+use crate::cloth::{Cloth, ClothMeta};
 use crate::material::Material;
 use crate::mesh::Aabb;
+use crate::particles::ParticleSpec;
 use crate::physics::Body;
+use crate::physics2d::Body2d;
 use crate::scene::{Light, Object, ScriptComponent, Transform};
+use crate::spline::Spline;
+use crate::trail::TrailSpec;
+use crate::vehicle::Vehicle;
 
 /// Which Luau object the `lua` names of a component's fields belong to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,8 +102,15 @@ pub fn registry() -> &'static Registry {
             component::<MeshRef>(),
             component::<Material>(),
             component::<Body>(),
+            component::<Body2d>(),
+            component::<Vehicle>(),
+            component::<Cloth>(),
             component::<Light>(),
             component::<CameraNode>(),
+            component::<ParticleSpec>(),
+            component::<AnimMachine>(),
+            component::<TrailSpec>(),
+            component::<Spline>(),
             component::<ScriptComponent>(),
         ],
     };
@@ -258,9 +272,17 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     // The stable id is not a property (never set through a path); `crate::node_id` owns it.
     ("node_id", FieldDecision::Runtime),
     ("body", FieldDecision::Component("body")),
+    ("body2d", FieldDecision::Component("body2d")),
+    ("vehicle", FieldDecision::Component("vehicle")),
+    ("terrain", FieldDecision::Runtime),
+    ("cloth", FieldDecision::Component("cloth")),
     ("light", FieldDecision::Component("light")),
     ("script", FieldDecision::Component("script")),
     ("camera", FieldDecision::Component("camera")),
+    ("emitter", FieldDecision::Component("particles")),
+    ("trail", FieldDecision::Component("trail")),
+    ("spline", FieldDecision::Component("spline")),
+    ("animator", FieldDecision::Component("animator")),
     ("tags", FieldDecision::Free("tags")),
     ("parent", FieldDecision::Hierarchy),
     ("children", FieldDecision::Hierarchy),
@@ -342,6 +364,9 @@ trait Component: Reflect + Clone {
     fn load(o: &Object) -> Option<Self>;
     fn store(self, o: &mut Object);
     fn clear(o: &mut Object) -> bool;
+    fn validate(&self, _: &Object) -> Result<(), ReflectError> {
+        Ok(())
+    }
     /// A new component with default values; `None` = cannot be created without a value.
     fn create() -> Option<Self>;
     /// A component from `add`.
@@ -371,6 +396,7 @@ fn c_set<C: Component>(o: &mut Object, path: &str, v: Value) -> Result<(), Refle
     }
     let mut c = C::load(o).ok_or_else(absent)?;
     c.set(path, v)?;
+    c.validate(o)?;
     c.store(o);
     Ok(())
 }
@@ -379,7 +405,9 @@ fn c_add<C: Component>(o: &mut Object, v: Option<&Value>) -> Result<(), ReflectE
     if !C::WRITABLE {
         return Err(ReflectError::ReadOnly { path: String::new() });
     }
-    C::build(v)?.store(o);
+    let c = C::build(v)?;
+    c.validate(o)?;
+    c.store(o);
     Ok(())
 }
 
@@ -447,8 +475,81 @@ impl Component for Body {
     fn clear(o: &mut Object) -> bool {
         o.body.take().is_some()
     }
+    fn validate(&self, o: &Object) -> Result<(), ReflectError> {
+        body_exclusive(o.body2d.is_some(), "a 2D body")
+    }
     fn create() -> Option<Self> {
         Some(Self::default())
+    }
+}
+
+pub(crate) fn body_exclusive(conflict: bool, other: &'static str) -> Result<(), ReflectError> {
+    if conflict {
+        Err(ReflectError::WrongType { path: String::new(), expected: "only one physics body per object", got: other })
+    } else {
+        Ok(())
+    }
+}
+
+impl Component for Body2d {
+    const NAME: &'static str = "body2d";
+    const REQUIRED: bool = false;
+    const LUA: LuaScope = LuaScope::None;
+    fn load(o: &Object) -> Option<Self> {
+        o.body2d.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.body2d = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.body2d.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+    fn validate(&self, o: &Object) -> Result<(), ReflectError> {
+        body_exclusive(o.body.is_some(), "a 3D body")?;
+        self.validate_shapes()
+    }
+}
+
+impl Component for Vehicle {
+    const NAME: &'static str = "vehicle";
+    const REQUIRED: bool = false;
+    // Scripts reach it with `vehicle.of(obj)`, which returns a handle with the input fields and the wheel state.
+    const LUA: LuaScope = LuaScope::Handle("vehicle");
+    fn load(o: &Object) -> Option<Self> {
+        o.vehicle.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.vehicle = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.vehicle.take().is_some()
+    }
+    // A vehicle needs a dynamic body, but a scene reader validates every component against `Object::empty()`: the
+    // cross-component rule lives where a car is actually attached (`vehicle.attach`), not here.
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for Cloth {
+    const NAME: &'static str = "cloth";
+    const REQUIRED: bool = false;
+    // Scripts reach it with `cloth.of(obj)`, which returns the live handle (wind, gust, pins, colliders).
+    const LUA: LuaScope = LuaScope::Handle("cloth");
+    fn load(o: &Object) -> Option<Self> {
+        o.cloth.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.cloth = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.cloth.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(ClothMeta::default().into())
     }
 }
 
@@ -483,6 +584,104 @@ impl Component for CameraNode {
     }
     fn clear(o: &mut Object) -> bool {
         o.camera.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for ParticleSpec {
+    const NAME: &'static str = "particles";
+    const REQUIRED: bool = false;
+    // Scripts reach it through `obj:particles()`, whose handle has `rate`, `count`, `emitting`, `burst` and `remove`.
+    const LUA: LuaScope = LuaScope::Handle("particles");
+    fn load(o: &Object) -> Option<Self> {
+        o.emitter
+    }
+    fn store(self, o: &mut Object) {
+        o.emitter = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.emitter.take().is_some()
+    }
+    fn validate(&self, _: &Object) -> Result<(), ReflectError> {
+        // `max` is the one limit the registry range cannot state: the engine caps every emitter at `MAX_PARTICLES`.
+        if self.max == 0 || self.max as usize > crate::particles::MAX_PARTICLES {
+            return Err(ReflectError::OutOfRange {
+                path: "max".into(),
+                value: f64::from(self.max),
+                min: 1.0,
+                max: crate::particles::MAX_PARTICLES as f64,
+            });
+        }
+        Ok(())
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for AnimMachine {
+    const NAME: &'static str = "animator";
+    const REQUIRED: bool = false;
+    // Scripts start one with obj:animate({ ... }) (and read it with obj:animation_state()); the machine itself is
+    // authoring data, edited by the inspector, a scene file or a command.
+    const LUA: LuaScope = LuaScope::None;
+    fn load(o: &Object) -> Option<Self> {
+        o.animator.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.animator = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.animator.take().is_some()
+    }
+    fn validate(&self, _: &Object) -> Result<(), ReflectError> {
+        // The rules of a machine (names, references between states, condition syntax) are not a value range: the error
+        // carries the field that is wrong and a reader of the file, the inspector or a command reports the sentence
+        // (§AnimMachine::check§). This keeps a bad machine out of the object when it comes in through the registry.
+        self.check().map_err(|message| {
+            let path = message.split_once(": ").map_or(message.clone(), |(field, _)| field.to_string());
+            ReflectError::WrongType { path, expected: "a machine its own rules accept", got: "a machine they reject" }
+        })
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for TrailSpec {
+    const NAME: &'static str = "trail";
+    const REQUIRED: bool = false;
+    // Scripts reach it through `trail.attach`, whose handle edits the component.
+    const LUA: LuaScope = LuaScope::Handle("trail");
+    fn load(o: &Object) -> Option<Self> {
+        o.trail
+    }
+    fn store(self, o: &mut Object) {
+        o.trail = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.trail.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for Spline {
+    const NAME: &'static str = "spline";
+    const REQUIRED: bool = false;
+    // Scripts reach it through `spline.of`, whose handle samples and edits the curve.
+    const LUA: LuaScope = LuaScope::Handle("spline");
+    fn load(o: &Object) -> Option<Self> {
+        o.spline.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.spline = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.spline.take().is_some()
     }
     fn create() -> Option<Self> {
         Some(Self::default())
@@ -694,7 +893,15 @@ mod tests {
             material,
             visible,
             body,
+            body2d,
+            vehicle,
+            terrain,
+            cloth,
             light,
+            emitter,
+            trail,
+            spline,
+            animator,
             script,
             camera,
             tags,

@@ -26,10 +26,492 @@ fn ambient_light(n: vec3<f32>) -> vec3<f32> {
     return frame.ambient.rgb;
 }
 
-// Light reflected towards the camera by a mirror-like surface (`r` = reflection direction).
+// ─── Image-based lighting (see ibl.rs) ─────────────────────────
+
+// The scene sky prefiltered on the CPU: irradiance / PI, GGX-prefiltered specular (one mip per
+// roughness level) and the split-sum BRDF lookup table. Sampled with the sky sampler.
+@group(0) @binding(7) var spark_ibl_diffuse: texture_cube<f32>;
+@group(0) @binding(8) var spark_ibl_specular: texture_cube<f32>;
+@group(0) @binding(9) var spark_ibl_brdf: texture_2d<f32>;
+
+// Sky irradiance / PI arriving at a surface with normal `n`: multiply it by the albedo (a Lambert
+// surface needs no other factor). Falls back to the gradient / cubemap sky without the maps.
+fn ibl_diffuse(n: vec3<f32>) -> vec3<f32> {
+    if (frame.ibl.x <= 0.0) {
+        return sky_color(n, 1.0);
+    }
+    return textureSampleLevel(spark_ibl_diffuse, spark_sky_sampler, normalize(n), 0.0).rgb;
+}
+
+// Sky arriving from the reflection direction `r`, prefiltered to `roughness` (0 = mirror).
+fn ibl_specular(r: vec3<f32>, roughness: f32) -> vec3<f32> {
+    if (frame.ibl.x <= 0.0) {
+        return sky_color(r, sqrt(clamp(roughness, 0.0, 1.0)));
+    }
+    let lod = clamp(roughness, 0.0, 1.0) * max(frame.ibl.x - 1.0, 0.0);
+    return textureSampleLevel(spark_ibl_specular, spark_sky_sampler, normalize(r), lod).rgb;
+}
+
+// Split-sum environment BRDF: `F0 * A + B` scales an `ibl_specular` sample.
+// x = NdotV, y = roughness (both in 0..1). From the CPU-generated lookup table.
+fn ibl_brdf(n_dot_v: f32, roughness: f32) -> vec2<f32> {
+    let uv = clamp(vec2<f32>(n_dot_v, roughness), vec2<f32>(0.0), vec2<f32>(1.0));
+    return textureSampleLevel(spark_ibl_brdf, spark_sky_sampler, uv, 0.0).rg;
+}
+
+// Light reflected towards the camera by a surface with `r` = reflection direction: the prefiltered
+// sky when the maps exist, else the gradient / cubemap with a roughness-driven blur.
 fn ambient_reflection(r: vec3<f32>, roughness: f32) -> vec3<f32> {
     if (frame.sky.z > 0.0) {
-        return sky_color(r, sqrt(clamp(roughness, 0.0, 1.0))) * frame.sky.z;
+        return ibl_specular(r, roughness) * frame.sky.z;
     }
     return frame.ambient.rgb;
+}
+
+// ─── Reflection probes (see crates/spark-render/src/probes.rs) ───
+
+// Box-shaped scene captures: each record is one probe and its six prefiltered cube faces live in six consecutive
+// layers of the cube array. At most 8 are stored; a slot with blend 0 is not in use.
+struct ReflectionProbe {
+    position: vec4<f32>, // xyz = box centre (m), w = cube-array slot
+    extents: vec4<f32>,  // xyz = box half extents (m), w = blend (0 = the probe does not apply)
+};
+@group(0) @binding(18) var<uniform> spark_reflection_probes: array<ReflectionProbe, 8>;
+@group(0) @binding(19) var spark_probe_cube: texture_cube_array<f32>;
+
+// Last mip of a 32x32 probe cube: 6 levels (32, 16, 8, 4, 2, 1).
+const SPARK_PROBE_MIPS: f32 = 5.0;
+
+// Where a ray leaving `local` (from the box centre) leaves the box: the direction that samples the cube, which is what
+// keeps a reflection anchored to the room instead of to the probe. `half` is the box half extent on each axis.
+fn probe_box_direction(local: vec3<f32>, half: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let axis = abs(dir);
+    // Distance to the +-half wall along each axis; a nearly zero component would divide by zero, so it is made large
+    // instead (the smallest real exit wins the min below).
+    let exit = select(vec3<f32>(1e30), (half - local * sign(dir)) / max(axis, vec3<f32>(1e-6)), axis > vec3<f32>(1e-6));
+    let distance = min(exit.x, min(exit.y, exit.z));
+    return normalize(local + dir * distance);
+}
+
+// Reflection of the environment seen at `world_pos` along `r`, prefiltered to `roughness`: the scene sky with the
+// reflection probes whose box contains the point blended over it, in slot order.
+fn probe_specular(world_pos: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f32> {
+    var env = ambient_reflection(r, roughness);
+    let count = min(frame.light_count.z, 8u);
+    let lod = clamp(roughness, 0.0, 1.0) * SPARK_PROBE_MIPS;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let probe = spark_reflection_probes[i];
+        let blend = probe.extents.w;
+        if (blend <= 0.0) {
+            continue;
+        }
+        let local = world_pos - probe.position.xyz;
+        if (any(abs(local) > probe.extents.xyz)) {
+            continue;
+        }
+        let dir = probe_box_direction(local, probe.extents.xyz, r);
+        // A cube-array sample takes the array index before the mip level.
+        let cube = textureSampleLevel(spark_probe_cube, spark_sky_sampler, dir, i, lod).rgb;
+        env = mix(env, cube, clamp(blend, 0.0, 1.0));
+    }
+    return env;
+}
+
+// ─── Screen-space reflections (see crates/spark-render/src/ssr.rs) ───
+
+// Last frame's resolved scene color (HDR, before post) and depth (reversed: 1 = near, 0 = far).
+@group(0) @binding(11) var spark_ssr_color: texture_2d<f32>;
+@group(0) @binding(12) var spark_ssr_depth: texture_depth_2d;
+
+// Steps along one reflection ray; the jitter per pixel turns the banding of a coarse step into noise TAA resolves.
+const SPARK_SSR_STEPS: u32 = 32u;
+// Each march step is this much longer than the one before (see `ssr_trace`).
+const SPARK_SSR_GROWTH: f32 = 1.12;
+// Rougher surfaces than this reflect only the prefiltered sky: a screen trace would be a blurry lie.
+const SPARK_SSR_MAX_ROUGHNESS: f32 = 0.4;
+
+// Hits closer than this many pixels to where the ray left are the surface itself, not a reflection.
+const SPARK_SSR_SELF_PIXELS: f32 = 6.0;
+
+// View distance of a reversed-Z depth value, with the camera's near and far planes.
+fn spark_ssr_linear(raw: f32) -> f32 {
+    let near = frame.camera.x;
+    let far = frame.camera.y;
+    return far * near / (near + raw * (far - near));
+}
+
+// The view-projection the history image and depth were drawn with: `prev_view_proj` carries this frame's TAA jitter
+// and `history_shift` is the clip-space translation back to last frame's, so the two are a matrix plus a translation.
+fn spark_history_matrix() -> mat4x4<f32> {
+    var m = frame.prev_view_proj;
+    m[3] = m[3] + vec4<f32>(frame.history_shift.x, frame.history_shift.y, 0.0, 0.0);
+    return m;
+}
+
+// Clip-space position of `p` in the frame the history image and depth were drawn with.
+fn spark_history_clip(p: vec3<f32>) -> vec4<f32> {
+    return spark_history_matrix() * vec4<f32>(p, 1.0);
+}
+
+// Inverse of a 4x4 matrix by Gauss-Jordan elimination with partial pivoting. WGSL stores a matrix by columns, so a
+// column of `m` is a row of its transpose; eliminating those rows fills the identity table with the inverse in
+// column-major order directly. Only SSR needs this: once per reflective pixel, not per step of the trace.
+fn spark_inverse(m: mat4x4<f32>) -> mat4x4<f32> {
+    var a = m;
+    var r = mat4x4<f32>(vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0),
+                        vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        var pivot = i;
+        for (var k = i + 1u; k < 4u; k = k + 1u) {
+            if (abs(a[k][i]) > abs(a[pivot][i])) {
+                pivot = k;
+            }
+        }
+        if (abs(a[pivot][i]) < 1e-12) {
+            // A camera projection is never singular; an empty matrix means "no stored point" to the caller.
+            return mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+        }
+        if (pivot != i) {
+            let t = a[i];
+            a[i] = a[pivot];
+            a[pivot] = t;
+            let tr = r[i];
+            r[i] = r[pivot];
+            r[pivot] = tr;
+        }
+        let inv = 1.0 / a[i][i];
+        a[i] = a[i] * inv;
+        r[i] = r[i] * inv;
+        for (var k = 0u; k < 4u; k = k + 1u) {
+            if (k != i) {
+                let f = a[k][i];
+                a[k] = a[k] - a[i] * f;
+                r[k] = r[k] - r[i] * f;
+            }
+        }
+    }
+    return r;
+}
+
+// The reflection of world point `p` along direction `r`, found in last frame's image: rgb = color, a = confidence
+// (0 = no hit, use the sky). Off (a = 0) while `graphics.ssr` is 0 or no frame is in the history yet.
+fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec4<f32> {
+    let strength = frame.ibl.y;
+    if (strength <= 0.0 || roughness > SPARK_SSR_MAX_ROUGHNESS) {
+        return vec4<f32>(0.0);
+    }
+    let size = vec2<f32>(textureDimensions(spark_ssr_depth));
+    let max_distance = frame.ibl.z;
+    // Rebuilds the stored surface point for the self-side test below (the history matrix, not this frame's).
+    let history_inv = spark_inverse(spark_history_matrix());
+    // Steps grow geometrically: short near the surface, where a reflection of the ground under a sphere or of a wall
+    // next to a box is centimetres away and an even step would jump past it, long towards `max_distance`. The first
+    // step is chosen so the steps add up to `max_distance`.
+    var step = max_distance * (SPARK_SSR_GROWTH - 1.0) / (pow(SPARK_SSR_GROWTH, f32(SPARK_SSR_STEPS)) - 1.0);
+    // Start off the surface so the ray does not hit the pixel it leaves from.
+    let p = world_pos + n * (0.02 + 0.002 * distance(world_pos, frame.camera_pos.xyz));
+    // Per-pixel jitter that changes every frame, so TAA averages the step banding away instead of freezing it as noise.
+    let jitter = spark_hash_world(p, u32(frame.time.w));
+    var t = step * (0.5 + jitter);
+    var prev_t = 0.0;
+    // Where the ray starts on last frame's screen: a "hit" a few pixels from there is the surface finding itself
+    // (a curved surface marched at a grazing angle), which shows as speckle of the surface's own colour.
+    let start_clip = spark_history_clip(world_pos);
+    let start_px = vec2<f32>(start_clip.x / start_clip.w * 0.5 + 0.5, 0.5 - start_clip.y / start_clip.w * 0.5) * size;
+    for (var i = 0u; i < SPARK_SSR_STEPS; i = i + 1u) {
+        let q = p + r * t;
+        let clip = spark_history_clip(q);
+        if (clip.w <= 1e-4) {
+            break;
+        }
+        let ndc = clip.xyz / clip.w;
+        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+            break;
+        }
+        let px = clamp(vec2<i32>(uv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+        let scene_raw = textureLoad(spark_ssr_depth, px, 0);
+        // Reversed depth: a smaller value is farther. The ray is behind the stored surface once it is farther.
+        if (scene_raw > 0.0 && ndc.z < scene_raw) {
+            let gap = spark_ssr_linear(ndc.z) - spark_ssr_linear(scene_raw);
+            // A ray that is behind a stored surface has either crossed it (a thin surface, `gap` small) or is
+            // passing behind an opaque object (`gap` large). Both end the trace on that surface's colour: continuing
+            // lets the ray re-emerge past the object and pick a wrong surface further on (the ripple under a
+            // reflective sphere). Acceptor weight falls smoothly with `gap` instead of cutting at a threshold: a hard
+            // cut makes neighbouring pixels land on opposite sides, and the hit / sky contrast is speckle no TAA can
+            // settle. Never reaching zero also means the ray always terminates here instead of marching on.
+            let thickness = step * 1.5 + 0.1;
+            let off_self = distance(uv * size, start_px) > SPARK_SSR_SELF_PIXELS;
+            // Rebuild the stored surface point. A hit that lies behind the start point's tangent plane is the same
+            // object's silhouette (a sphere's lower half reflecting past its own rim), not an occluder: the ray leaves
+            // the surface outwards, so screen depth only sees the front face again. Passing those pixels on makes
+            // their reflection reach the floor instead of dropping to the sky, which is the salt-and-pepper on a
+            // smooth sphere. A real occluder sits on the outside of the tangent plane and still ends the ray.
+            let stored_h = history_inv * vec4<f32>(ndc.x, ndc.y, scene_raw, 1.0);
+            let stored = stored_h.xyz / stored_h.w;
+            let self_side = dot(stored - world_pos, n) < 0.0;
+            if (off_self && !self_side) {
+                let accept = min(1.0, thickness * 3.0 / max(gap, 1e-4));
+                // Refine between the last point in front and this one: a hit at step precision smears the reflection.
+                var lo = prev_t;
+                var hi = t;
+                for (var k = 0u; k < 5u; k = k + 1u) {
+                    let mid = 0.5 * (lo + hi);
+                    let mc = spark_history_clip(p + r * mid);
+                    let mn = mc.xyz / mc.w;
+                    let muv = vec2<f32>(mn.x * 0.5 + 0.5, 0.5 - mn.y * 0.5);
+                    let mpx = clamp(vec2<i32>(muv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+                    if (mn.z < textureLoad(spark_ssr_depth, mpx, 0)) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                let hc = spark_history_clip(p + r * hi);
+                let hn = hc.xy / hc.w;
+                let uv = clamp(vec2<f32>(hn.x * 0.5 + 0.5, 0.5 - hn.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+                let color = textureSampleLevel(spark_ssr_color, spark_sky_sampler, uv, 0.0).rgb;
+                let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+                let screen_fade = smoothstep(0.0, 0.1, edge);
+                let distance_fade = 1.0 - smoothstep(0.6, 1.0, t / max_distance);
+                let rough_fade = 1.0 - smoothstep(SPARK_SSR_MAX_ROUGHNESS * 0.3, SPARK_SSR_MAX_ROUGHNESS, roughness);
+                return vec4<f32>(color, strength * screen_fade * distance_fade * rough_fade * accept);
+            }
+        }
+        prev_t = t;
+        step = step * SPARK_SSR_GROWTH;
+        t = t + step * (0.5 + jitter);
+    }
+    return vec4<f32>(0.0);
+}
+
+// ─── Screen-space global illumination (crates/spark-render/src/ssgi.rs) ───
+
+// Last frame's bounce light at half resolution: rgb = light of the surfaces the bounce rays hit, a = share that hit.
+@group(0) @binding(15) var spark_gi: texture_2d<f32>;
+
+// ─── Transmission (crates/spark-render/src/transmission.rs) ───
+
+// This frame's opaque scene color, copied after the opaque pass and mip-chained by roughness: transmissive surfaces
+// sample it (see `transmission_shade` in surface.wgsl). 1x1 while nothing transmissive is drawn.
+@group(0) @binding(16) var spark_transmission_color: texture_2d<f32>;
+
+// Light arriving at `world_pos` from nearby surfaces on screen, read where this point was last frame: rgb = bounce light,
+// a = share of bounce rays that hit times the strength (0 = off). The caller swaps that share of the sky's diffuse light
+// for it, which also darkens creases the sky cannot reach.
+fn ssgi_gather(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let strength = frame.gi.x;
+    if (strength <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let clip = spark_history_clip(world_pos);
+    if (clip.w <= 1e-4) {
+        return vec4<f32>(0.0);
+    }
+    let ndc = clip.xy / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    let gi = textureSampleLevel(spark_gi, spark_sky_sampler, uv, 0.0);
+    return vec4<f32>(gi.rgb, gi.a * strength);
+}
+
+// ─── Diffuse irradiance probes (crates/spark-render/src/gi_probes.rs) ───
+
+// A grid of probes, five texels per probe in z, laid out as (c0.rgb, mean+X), (c1.rgb, mean-X), (c2.rgb, mean+Y),
+// (c3.rgb, mean-Y), (mean+Z, mean-Z, valid, -): irradiance / PI is c0 + c1*n.x + c2*n.y + c3*n.z, the visibility term
+// is the directional depth cube.
+@group(0) @binding(17) var spark_probes: texture_3d<f32>;
+
+const PROBE_TEXELS: i32 = 5;
+// Width of a direction's depth moment relative to its mean, for the visibility falloff (mirrors `gi_probes.rs`).
+const PROBE_DEPTH_SPREAD: f32 = 0.25;
+const PROBE_MIN_SPREAD: f32 = 0.05;
+
+struct ProbeTap {
+    irradiance: vec3<f32>,
+    means: array<f32, 6>,
+    valid: f32,
+}
+
+// One probe's irradiance and six directional depth means at `coord` for normal `n`.
+fn probe_tap(coord: vec3<i32>, n: vec3<f32>) -> ProbeTap {
+    let z = coord.z * PROBE_TEXELS;
+    let t0 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z), 0);
+    let t1 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z + 1), 0);
+    let t2 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z + 2), 0);
+    let t3 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z + 3), 0);
+    let t4 = textureLoad(spark_probes, vec3<i32>(coord.x, coord.y, z + 4), 0);
+    let e = t0.rgb + t1.rgb * n.x + t2.rgb * n.y + t3.rgb * n.z;
+    return ProbeTap(max(e, vec3<f32>(0.0)), array<f32, 6>(t0.a, t1.a, t2.a, t3.a, t4.r, t4.g), t4.b);
+}
+
+// Index of the ambient-cube direction closest to `v`: +X, -X, +Y, -Y, +Z, -Z.
+fn probe_direction(v: vec3<f32>) -> u32 {
+    let a = abs(v);
+    if (a.x >= a.y && a.x >= a.z) {
+        return select(1u, 0u, v.x >= 0.0);
+    }
+    if (a.y >= a.z) {
+        return select(3u, 2u, v.y >= 0.0);
+    }
+    return select(5u, 4u, v.z >= 0.0);
+}
+
+// DDGI-style visibility: a surface farther from the probe than the mean hit distance along its direction is likely
+// behind an occluder, so its light is weighted down instead of leaking through a thin wall.
+fn probe_visibility(mean: f32, dist: f32) -> f32 {
+    if (mean <= 0.0) {
+        return 0.0;
+    }
+    if (dist <= mean) {
+        return 1.0;
+    }
+    let spread = max(mean * PROBE_DEPTH_SPREAD, PROBE_MIN_SPREAD);
+    let variance = spread * spread;
+    let d = dist - mean;
+    return variance / (variance + d * d);
+}
+
+// Diffuse light bounced by nearby geometry (off screen included), trilinearly from the probe grid: rgb = irradiance /
+// PI, a = share of the eight probes that are valid and visible (0 = the grid is off or has not gathered here yet).
+fn probe_irradiance(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let strength = frame.probes.w;
+    if (strength <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let counts = frame.probes_info.xyz;
+    let spacing = frame.probes_info.w;
+    let last = max(counts - vec3<f32>(1.0), vec3<f32>(0.0));
+    let p = clamp((world_pos - frame.probes.xyz) / spacing, vec3<f32>(0.0), last);
+    let base = vec3<i32>(floor(p));
+    let next = vec3<i32>(min(vec3<f32>(base) + vec3<f32>(1.0), last));
+    let f = p - vec3<f32>(base);
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let use_x = (k & 1u) != 0u;
+        let use_y = (k & 2u) != 0u;
+        let use_z = (k & 4u) != 0u;
+        let coord = vec3<i32>(select(base.x, next.x, use_x), select(base.y, next.y, use_y), select(base.z, next.z, use_z));
+        let corner = select(vec3<f32>(1.0) - f, f, vec3<bool>(use_x, use_y, use_z));
+        let trilinear = corner.x * corner.y * corner.z;
+        let tap = probe_tap(coord, n);
+        let probe_pos = frame.probes.xyz + vec3<f32>(coord) * spacing;
+        let to_surface = world_pos - probe_pos;
+        let vis = probe_visibility(tap.means[probe_direction(to_surface)], length(to_surface));
+        let w = trilinear * vis * tap.valid;
+        sum = sum + tap.irradiance * w;
+        weight = weight + w;
+    }
+    if (weight <= 1e-4) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(sum / weight, clamp(weight, 0.0, 1.0) * strength);
+}
+
+// ─── Contact shadows (the SSR history's depth) ───
+
+// Steps along a contact shadow ray: it is short, so a few steps find the small occluders it is for.
+const SPARK_CONTACT_STEPS: u32 = 10u;
+// Thicker than this (m) behind a stored surface, the ray has passed behind the object instead of into it.
+const SPARK_CONTACT_THICKNESS: f32 = 0.15;
+
+// How much of the sun reaches `world_pos` past nearby geometry on screen: 1 = lit, 1 - strength = in a contact shadow.
+fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, to_sun: vec3<f32>) -> f32 {
+    let strength = frame.gi.z;
+    if (strength <= 0.0) {
+        return 1.0;
+    }
+    let size = vec2<f32>(textureDimensions(spark_ssr_depth));
+    let ray_length = frame.gi.w;
+    let step = ray_length / f32(SPARK_CONTACT_STEPS);
+    let p = world_pos + n * (0.01 + 0.001 * distance(world_pos, frame.camera_pos.xyz));
+    let jitter = spark_hash_world(world_pos, u32(frame.time.w) ^ 0x9e3779b9u);
+    var t = step * (0.5 + jitter);
+    for (var i = 0u; i < SPARK_CONTACT_STEPS; i = i + 1u) {
+        let clip = spark_history_clip(p + to_sun * t);
+        if (clip.w <= 1e-4) {
+            break;
+        }
+        let ndc = clip.xyz / clip.w;
+        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+            break;
+        }
+        let px = clamp(vec2<i32>(uv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+        let scene_raw = textureLoad(spark_ssr_depth, px, 0);
+        if (scene_raw > 0.0 && ndc.z < scene_raw) {
+            let gap = spark_ssr_linear(ndc.z) - spark_ssr_linear(scene_raw);
+            if (gap < SPARK_CONTACT_THICKNESS) {
+                // Fade out towards the end of the ray so the shadow has no hard cut-off.
+                return 1.0 - strength * (1.0 - f32(i) / f32(SPARK_CONTACT_STEPS));
+            }
+        }
+        t = t + step;
+    }
+    return 1.0;
+}
+
+// ─── Lamps in the fog ───
+
+// Visible point / spot lights of this frame (a storage buffer): the first `frame.light_count.x` entries are valid,
+// closest first. Kept out of the frame uniform so moving one light does not re-upload the whole block.
+@group(0) @binding(6) var<storage, read> lights: array<Light>;
+
+// Closest a view ray may pass a lamp (m) in the scattering integral: nearer, the 1/h term of a point light blows up.
+const SPARK_FOG_LIGHT_MIN_DISTANCE: f32 = 0.15;
+// Isotropic phase function, 1 / (4 pi): the share of scattered light that goes towards the camera.
+const SPARK_FOG_PHASE: f32 = 0.0795775;
+// Lamps a pixel scatters at most (the closest ones; the buffer is sorted by distance): bounds the cost per pixel.
+const SPARK_FOG_LIGHTS: u32 = 64u;
+
+// Light of point and spot lamps scattered by the fog towards the camera along `ray` (camera -> end point): halos round
+// street lamps, the cone of a searchlight in the mist. The inverse-square in-scattering of a point light along a
+// straight ray has a closed form (an arctangent), so a lamp costs a few instructions and no march. No light shadows.
+fn fog_lights(ray: vec3<f32>) -> vec3<f32> {
+    let ray_length = length(ray);
+    let count = min(frame.light_count.x, SPARK_FOG_LIGHTS);
+    if (ray_length < 1e-3 || count == 0u || frame.fog.z < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let origin = frame.camera_pos.xyz;
+    let dir = ray / ray_length;
+    // The fog's density per metre: the same near / far ramp that colours distant surfaces.
+    let density = 1.0 / max(frame.fog.y - frame.fog.x, 1.0);
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let li = lights[i];
+        let range = li.position.w;
+        let t0 = dot(li.position.xyz - origin, dir);
+        let miss = distance(li.position.xyz, origin + dir * t0);
+        if (miss >= range) {
+            continue;
+        }
+        let h = max(miss, SPARK_FOG_LIGHT_MIN_DISTANCE);
+        // Integral of 1 / (h^2 + (t - t0)^2) for t from the camera to the end of the ray.
+        let integral = (atan((ray_length - t0) / h) - atan(-t0 / h)) / h;
+        let x = miss / range;
+        let window = (1.0 - x * x) * (1.0 - x * x);
+        var cone = 1.0;
+        if (li.color.w > 0.5) {
+            // The cone has to be tested on the lit side of the lamp. The point of the ray closest to the lamp is
+            // perpendicular to the spot axis when the camera looks straight down the beam (a searchlight aimed away),
+            // where the cone weight is zero. Test the closest point and both ends of the segment inside the lamp's
+            // reach, and keep the best alignment: a ray down the beam is lit at its far end.
+            let half_chord = sqrt(max(range * range - miss * miss, 0.0));
+            let near = origin + dir * clamp(t0 - half_chord, 0.0, ray_length);
+            let far = origin + dir * clamp(t0 + half_chord, 0.0, ray_length);
+            let foot = origin + dir * clamp(t0, 0.0, ray_length);
+            let axis = li.direction.xyz;
+            let near_align = dot(normalize(near - li.position.xyz + vec3<f32>(1e-5)), axis);
+            let far_align = dot(normalize(far - li.position.xyz + vec3<f32>(1e-5)), axis);
+            let foot_align = dot(normalize(foot - li.position.xyz + vec3<f32>(1e-5)), axis);
+            let best = max(far_align, max(near_align, foot_align));
+            cone = smoothstep(li.direction.w, li.params.x, best);
+        }
+        sum = sum + li.color.rgb * (integral * window * cone);
+    }
+    return sum * density * SPARK_FOG_PHASE;
 }

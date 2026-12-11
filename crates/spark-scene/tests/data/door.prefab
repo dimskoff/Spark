@@ -1,5 +1,5 @@
 [prefab]
-format_version = 1
+format_version = 2
 name = "Door"
 
 [[node]]

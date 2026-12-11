@@ -8,8 +8,24 @@ use mlua::{Lua, Table, Value};
 pub const CALLBACKS: &[&str] = &["start", "update", "fixed_update", "late_update", "render"];
 
 /// Events the engine emits itself (`on` / `once` / `obj:on`). Anything far from these is a custom event.
-pub const BUILTIN_EVENTS: &[&str] =
-    &["key_pressed", "key_released", "mouse_pressed", "mouse_released", "wheel", "collision", "collision_end"];
+pub const BUILTIN_EVENTS: &[&str] = &[
+    "key_pressed",
+    "key_released",
+    "mouse_pressed",
+    "mouse_released",
+    "wheel",
+    "collision",
+    "collision_end",
+    "water_enter",
+    "water_exit",
+    "collision2d",
+    "collision2d_end",
+    "animation_event",
+    "broken",
+    "video_ended",
+    "cell_loaded",
+    "cell_unloaded",
+];
 
 /// Other spellings of a callback that other engines use.
 const CALLBACK_ALIASES: &[(&str, &str)] = &[
@@ -22,45 +38,20 @@ const CALLBACK_ALIASES: &[(&str, &str)] = &[
     ("physicsupdate", "fixed_update"),
 ];
 
-/// Levenshtein distance (with adjacent transpositions counting 1).
-pub fn distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for (i, row) in d.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in d[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=a.len() {
-        for j in 1..=b.len() {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
-            }
-        }
-    }
-    d[a.len()][b.len()]
+pub use spark_core::names::distance;
+
+/// Closest of `candidates` to `name` (the engine's one rule, [`spark_core::names::closest`]).
+pub fn suggest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    spark_core::names::closest(name, candidates)
 }
 
-/// Closest of `candidates` to `name`: equal ignoring case / `_`, or within an edit distance that grows with the name length.
-pub fn suggest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let squash = |s: &str| s.to_lowercase().replace('_', "");
-    let n = squash(name);
-    let max = if n.chars().count() <= 4 { 1 } else { 2 };
-    let mut best: Option<(&str, usize)> = None;
-    for c in candidates {
-        if c == name {
-            continue;
-        }
-        let d = if squash(c) == n { 0 } else { distance(&name.to_lowercase(), &c.to_lowercase()) };
-        if d <= max && best.is_none_or(|(_, bd)| d < bd) {
-            best = Some((c, d));
-        }
+/// ` (did you mean 'size'?)` when `name` is a near miss of a candidate, otherwise nothing. For errors that already
+/// list the valid names: `unknown key 'siz' (did you mean 'size'?) (allowed: ...)`.
+pub fn suggestion<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> String {
+    match suggest(name, candidates) {
+        Some(right) => format!(" (did you mean '{right}'?)"),
+        None => String::new(),
     }
-    best.map(|(c, _)| c)
 }
 
 /// The callback `name` was probably meant to be, if it is a function that looks like a misspelled callback
@@ -152,6 +143,18 @@ pub fn field_error(write: bool, ty: &str, name: &str, known: &[&str]) -> String 
     }
 }
 
+/// Natural guesses that are not globals at all. A near-miss suggestion is useless here: `timer` is one edit from
+/// `time` (a number), so the old message pointed at the wrong kind of value instead of the functions that exist.
+fn global_hint(name: &str) -> Option<&'static str> {
+    match name {
+        "timer" => Some(
+            "unknown global 'timer': there is no timer global - call after(seconds, fn) for a one-shot delay or every(seconds, fn) \
+             to repeat; both return a Timer with pause() / cancel()",
+        ),
+        _ => None,
+    }
+}
+
 /// Makes reading a global that was never assigned an error ("unknown global 'mth' (did you mean 'math'?)").
 /// Writing new globals stays allowed, `rawget(_G, name)` still returns nil. Engine code must use `raw_get`.
 ///
@@ -165,6 +168,9 @@ pub(crate) fn strict_globals(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (globals, key): (Table, Value)| -> mlua::Result<Value> {
             let Value::String(name) = key else { return Ok(Value::Nil) };
             let name = name.to_string_lossy().to_string();
+            if let Some(hint) = global_hint(&name) {
+                return Err(mlua::Error::runtime(hint));
+            }
             let mut keys: Vec<String> = globals.pairs::<String, Value>().filter_map(|p| p.ok().map(|(k, _)| k)).collect();
             keys.extend(lua.globals().pairs::<String, Value>().filter_map(|p| p.ok().map(|(k, _)| k)));
             Err(mlua::Error::runtime(match suggest(&name, keys.iter().map(String::as_str)) {
@@ -215,7 +221,37 @@ pub fn clean_error(msg: &str) -> String {
     while out.last().is_some_and(|l| l.trim() == "stack traceback:" || l.trim().is_empty()) {
         out.pop();
     }
-    out.join("\n").replace(READONLY, READONLY_EXPLAINED)
+    user_arguments(out.join("\n")).replace(READONLY, READONLY_EXPLAINED)
+}
+
+/// mlua counts the `self` of a userdata method or property setter as the first argument, so `t:set_height(x)` reports
+/// `bad argument #2` for the first value the script wrote. The `to` field is only set for userdata bindings (a plain
+/// callback converts with no name), so a numbered argument that names a `Type.member` loses the hidden `self`.
+fn user_arguments(msg: String) -> String {
+    const HEAD: &str = "bad argument #";
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg.as_str();
+    while let Some(at) = rest.find(HEAD) {
+        let (before, tail) = rest.split_at(at);
+        out.push_str(before);
+        let after_hash = &tail[HEAD.len()..];
+        let digits: String = after_hash.chars().take_while(char::is_ascii_digit).collect();
+        let after_digits = &after_hash[digits.len()..];
+        if let Some(named) = after_digits.strip_prefix(" to `")
+            && let Some((member, _)) = named.split_once('`')
+            && member.contains('.')
+            && let Ok(n) = digits.parse::<u32>()
+            && n > 1
+        {
+            out.push_str(&format!("{HEAD}{}", n - 1));
+            rest = after_digits;
+            continue;
+        }
+        out.push_str(HEAD);
+        rest = after_hash;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Luau's message for a write into a table that `lua.sandbox` made read-only.
@@ -258,6 +294,21 @@ pub fn hint(message: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestion_tails() {
+        assert_eq!(suggestion("siz", ["shape", "size"]), " (did you mean 'size'?)");
+        assert_eq!(suggestion("spehere", ["auto", "box", "sphere", "capsule", "cylinder"]), " (did you mean 'sphere'?)");
+        assert_eq!(suggestion("bogus", ["size", "mass"]), "");
+    }
+
+    #[test]
+    fn a_misleading_global_points_at_the_real_api() {
+        let timer = global_hint("timer").unwrap();
+        assert!(timer.starts_with("unknown global 'timer'"), "{timer}");
+        assert!(timer.contains("after(seconds") && timer.contains("every(seconds"), "{timer}");
+        assert_eq!(global_hint("math"), None, "a real global keeps the normal path");
+    }
 
     #[test]
     fn callback_names() {
@@ -311,6 +362,13 @@ mod tests {
         assert_eq!(classify("object was destroyed"), "SPK-1006");
         assert_eq!(classify("attempt to modify a readonly table"), "SPK-1007");
         assert_eq!(classify(&clean_error("x: attempt to modify a readonly table")), "SPK-1007");
+        // A userdata binding counts `self`, a plain callback does not: only a named member loses one.
+        assert_eq!(
+            user_arguments("bad argument #2 to `LuaTerrain.set_height`: expected a finite number".into()),
+            "bad argument #1 to `LuaTerrain.set_height`: expected a finite number"
+        );
+        assert_eq!(user_arguments("bad argument #1: expected a number".into()), "bad argument #1: expected a number");
+        assert_eq!(user_arguments("bad argument #1 to `vec3`: wrong".into()), "bad argument #1 to `vec3`: wrong");
         assert_eq!(classify("boom"), "SPK-1000");
         assert_eq!(hint("unknown global 'mth' (did you mean 'math'?)").as_deref(), Some("use 'math'"));
         assert_eq!(hint("boom"), None);

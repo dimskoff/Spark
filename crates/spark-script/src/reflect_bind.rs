@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 use mlua::{IntoLua, Lua, UserDataFields, Value};
 use spark_core::material::BlendMode;
 use spark_core::registry::{LuaScope, registry};
-use spark_core::{Body, Color, Light, LightKind, Object, Quat, Vec3};
+use spark_core::{Body, BodyKind, Color, Light, LightKind, Object, Quat, Vec3};
 
 use crate::convert::*;
 use crate::light::{LightRef, set_light_key, with_light};
@@ -210,7 +210,11 @@ const ACCESSORS: &[Accessor] = &[
         stage: |v, c| to_vec3(v, c.what).map(Staged::Vec3),
         set: |o, s, w| {
             if let Staged::Vec3(x) = s {
-                body_of(o, w)?.velocity = x;
+                let body = body_of(o, w)?;
+                if body.kind == BodyKind::Kinematic {
+                    return Err(rt(format!("{w}: kinematic bodies are position-driven; move the object or use a dynamic body")));
+                }
+                body.velocity = x;
             }
             Ok(())
         },
@@ -221,7 +225,11 @@ const ACCESSORS: &[Accessor] = &[
         stage: |v, c| to_vec3(v, c.what).map(Staged::Vec3),
         set: |o, s, w| {
             if let Staged::Vec3(x) = s {
-                body_of(o, w)?.angular_velocity = x;
+                let body = body_of(o, w)?;
+                if body.kind == BodyKind::Kinematic {
+                    return Err(rt(format!("{w}: kinematic bodies are position-driven; rotate the object or use a dynamic body")));
+                }
+                body.angular_velocity = x;
             }
             Ok(())
         },
@@ -279,6 +287,13 @@ const ACCESSORS: &[Accessor] = &[
             }
             Ok(())
         },
+    },
+    Accessor {
+        path: "body.in_water",
+        get: |_, o| Ok(Value::Number(o.body.as_ref().map_or(0.0, |b| b.in_water) as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        // The simulation writes this after every step; a script write would only last until the next one.
+        set: |_, _, what| Err(rt(format!("{what}: read-only, the physics step writes it"))),
     },
 ];
 
@@ -347,13 +362,33 @@ pub(crate) fn add_fields<F: UserDataFields<Obj>>(f: &mut F) {
     for (lua_name, path) in bound_fields() {
         let acc = ACCESSORS.iter().find(|a| a.path == path).expect("filtered by bound_fields");
         let (get, stage, set) = (acc.get, acc.stage, acc.set);
+        // `obj.layer` is the one bound field that may hand out a collision layer: it goes through the world's
+        // authoritative 32-name table like `add_body` / `obj.body = {...}` do.
+        let is_layer = path == "body.layer";
         let what = what_of(&path, lua_name);
         f.add_field_method_get(lua_name, move |lua, this| read(lua, this.0, |_, o| get(lua, o))?);
         f.add_field_method_set(lua_name, move |lua, this, v: Value| {
             let staged = stage(&v, &Ctx { what: &what, name: lua_name, spawn: false })?;
             with(lua, |w| {
+                let new_layer = if is_layer {
+                    match &staged {
+                        Staged::Str(name) => Some(name.clone()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(name) = &new_layer {
+                    let o = w.scene.get(this.0).ok_or_else(dead)?;
+                    o.body.as_ref().ok_or_else(|| crate::physics::no_body(&what))?;
+                    spark_core::physics::check_new_layer(w, name).map_err(|e| rt(format!("{what}: {e}")))?;
+                }
                 let o = w.scene.get_mut(this.0).ok_or_else(dead)?;
-                set(o, staged, &what)
+                set(o, staged, &what)?;
+                if let Some(name) = new_layer {
+                    w.physics_mut().claim_layers(&[&name]);
+                }
+                Ok(())
             })
         });
     }
@@ -384,7 +419,8 @@ pub(crate) fn prop_accessor(key: &str) -> Option<&'static Accessor> {
 }
 
 /// Spawn-table keys that are not plain registry fields: handles and values with their own conversion.
-pub(crate) const HAND_WRITTEN_PROPS: &[&str] = &["parent", "shader", "lod", "normal_map", "orm_map", "emissive_map", "body", "light"];
+pub(crate) const HAND_WRITTEN_PROPS: &[&str] =
+    &["parent", "shader", "lod", "normal_map", "orm_map", "emissive_map", "body", "body2d", "light"];
 
 /// Every key `spawn(mesh, mat, { ... })` accepts: the bound registry fields, then the hand-written ones.
 pub(crate) fn prop_names() -> Vec<&'static str> {
@@ -424,7 +460,8 @@ mod tests {
                 "sensor",
                 "gravity_scale",
                 "velocity",
-                "angular_velocity"
+                "angular_velocity",
+                "in_water"
             ]
         );
         let light: Vec<&str> = bound_light_fields().iter().map(|(n, _)| *n).collect();
@@ -444,10 +481,10 @@ mod tests {
     }
 
     #[test]
-    fn spawn_keys_are_the_old_list() {
+    fn spawn_keys_include_registered_properties() {
         let mut names = prop_names();
         names.sort_unstable();
-        let mut old = "name, position, rotation, scale, visible, parent, color, shader, data, body, light, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, normal_map, orm_map, emissive_map, alpha_cutoff, lod"
+        let mut old = "name, position, rotation, scale, visible, parent, color, shader, data, body, body2d, light, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, normal_map, orm_map, emissive_map, alpha_cutoff, lod"
             .split(", ")
             .collect::<Vec<_>>();
         old.sort_unstable();

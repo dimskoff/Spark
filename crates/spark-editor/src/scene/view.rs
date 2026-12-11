@@ -8,6 +8,7 @@ use std::path::Path;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Stroke};
 use eframe::egui_wgpu::{self, wgpu};
+use engine::physics::ColliderDebug;
 use engine::{Camera, Command, Mat4, NodeId, ObjectId, Quat, Renderer, Vec2, Vec3};
 use spark_reflect::Value;
 
@@ -64,6 +65,62 @@ struct Dragging {
     /// Every moved node and where it started.
     nodes: Vec<(NodeId, NodeStart)>,
     last: Option<Delta>,
+    /// An edit of this drag reached the document: Escape undoes it. A drag whose every edit failed made no undo step,
+    /// and an undo would revert an earlier, unrelated edit.
+    applied: bool,
+}
+
+impl Dragging {
+    fn apply(&mut self, doc: &mut SceneDocument, delta: Delta) -> Result<(), String> {
+        self.last = Some(delta);
+        doc.apply_continuous(drag_command(self.drag.tool, delta, self.drag.gizmo.origin, &self.nodes))?;
+        self.applied = true;
+        Ok(())
+    }
+
+    fn cancel(self, doc: &mut SceneDocument) {
+        doc.end_interaction();
+        if self.applied {
+            let _ = doc.undo();
+        }
+    }
+}
+
+struct ColliderOutline {
+    sensor: bool,
+    lines: Vec<[Vec3; 2]>,
+}
+
+/// Keep shape building (including convex hulls) off the repaint path while the document is unchanged.
+#[derive(Default)]
+struct ColliderOverlay {
+    debug: ColliderDebug,
+    revision: Option<(u64, u64)>,
+    selected: Vec<ObjectId>,
+    outlines: Vec<ColliderOutline>,
+}
+
+impl ColliderOverlay {
+    fn outlines(&mut self, doc: &SceneDocument) -> &[ColliderOutline] {
+        // A mesh reload replaces its data in place without touching the document's undo history or revision.
+        let revision = (doc.revision(), doc.world.assets.mesh_edits());
+        let selected = || doc.selection().iter().filter_map(|id| doc.object(id));
+        if self.revision == Some(revision) && selected().eq(self.selected.iter().copied()) {
+            return &self.outlines;
+        }
+        self.revision = Some(revision);
+        self.selected.clear();
+        self.selected.extend(selected());
+        self.outlines.clear();
+        for &id in &self.selected {
+            if let Some(body) = &doc.world.scene[id].body {
+                let mut lines = Vec::new();
+                self.debug.lines(&doc.world, id, |line| lines.push(line));
+                self.outlines.push(ColliderOutline { sensor: body.sensor, lines });
+            }
+        }
+        &self.outlines
+    }
 }
 
 pub struct SceneView {
@@ -75,12 +132,15 @@ pub struct SceneView {
     space: Space,
     snap: bool,
     grid: bool,
+    colliders: Option<ColliderOverlay>,
     move_step: f32,
     rotate_step_deg: f32,
     scale_step: f32,
     dragging: Option<Dragging>,
     looking: bool,
     error: Option<String>,
+    /// The GPU refused this device (`SPK-1501`): no renderer is ever built, so the view shows the reason.
+    gpu_error: Option<String>,
 }
 
 impl Default for SceneView {
@@ -100,12 +160,14 @@ impl SceneView {
             space: Space::World,
             snap: false,
             grid: true,
+            colliders: None,
             move_step: 0.5,
             rotate_step_deg: 15.0,
             scale_step: 0.1,
             dragging: None,
             looking: false,
             error: None,
+            gpu_error: None,
         }
     }
 
@@ -144,9 +206,17 @@ impl SceneView {
 
     fn ensure_gpu(&mut self, size: (u32, u32)) -> bool {
         let Some(rs) = &self.gpu else { return false };
-        let renderer = self.renderer.get_or_insert_with(|| {
-            Renderer::from_device(rs.instance.clone(), &rs.adapter, rs.device.clone(), rs.queue.clone(), size.0, size.1)
-        });
+        if self.renderer.is_none() {
+            match Renderer::from_device(rs.instance.clone(), &rs.adapter, rs.device.clone(), rs.queue.clone(), size.0, size.1) {
+                Ok(r) => self.renderer = Some(r),
+                Err(e) => {
+                    log::error!("scene view: {e}");
+                    self.gpu_error = Some(e);
+                    return false;
+                }
+            }
+        }
+        let Some(renderer) = &mut self.renderer else { return false };
         if self.target.as_ref().is_some_and(|t| t.size == size) {
             return true;
         }
@@ -193,7 +263,6 @@ impl SceneView {
     // ------------------------------------------------------------------ ui
 
     pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
-        self.toolbar(ui, doc, events);
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         if self.gpu.is_none() {
@@ -203,6 +272,10 @@ impl SceneView {
         let ppp = ui.ctx().pixels_per_point();
         let size = ((rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32);
         if rect.width() < 2.0 || rect.height() < 2.0 || !self.ensure_gpu(size) {
+            // A refused device (`SPK-1501`) builds no renderer, so the view shows the reason instead of nothing.
+            if let Some(e) = &self.gpu_error {
+                ui.put(rect, egui::Label::new(RichText::new(e).color(theme::ERROR)).wrap());
+            }
             return;
         }
         // No keyboard focus is taken: the view's keys work while it is hovered, and Ctrl+Z / Ctrl+S stay with the
@@ -225,41 +298,71 @@ impl SceneView {
             ui.painter().image(target.id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         self.overlay(ui, rect, doc);
+        self.toolbars(ui, rect, doc, events);
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
-        ui.horizontal(|ui| {
-            for (tool, label, key) in [
-                (Tool::Select, "sceneview.select", "Q"),
-                (Tool::Move, "sceneview.move", "W"),
-                (Tool::Rotate, "sceneview.rotate", "E"),
-                (Tool::Scale, "sceneview.scale", "R"),
+    /// The floating toolbars over the view: the tools on the left (Q / W / E / R), the view options on the right.
+    fn toolbars(&mut self, ui: &mut egui::Ui, rect: Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+        use theme::icon;
+        let strip = Rect::from_min_size(rect.min + egui::vec2(10.0, 10.0), egui::vec2(40.0, rect.height() - 20.0));
+        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(egui::Layout::top_down(egui::Align::Min)));
+        theme::overlay_frame().show(&mut left, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (tool, glyph, label, key) in [
+                (Tool::Select, icon::SELECT, "sceneview.select", "Q"),
+                (Tool::Move, icon::MOVE, "sceneview.move", "W"),
+                (Tool::Rotate, icon::ROTATE, "sceneview.rotate", "E"),
+                (Tool::Scale, icon::SCALE, "sceneview.scale", "R"),
             ] {
-                if ui.selectable_label(self.tool == tool, t(label)).on_hover_text(key).clicked() {
+                if theme::icon_button_sized(ui, glyph, self.tool == tool, &format!("{} ({key})", t(label)), 28.0).clicked() {
                     self.tool = tool;
                 }
             }
-            ui.separator();
-            let space = if self.space == Space::World { t("sceneview.world") } else { t("sceneview.local") };
-            if ui.button(space).on_hover_text(t("sceneview.space_hint")).clicked() {
-                self.space = if self.space == Space::World { Space::Local } else { Space::World };
-            }
-            ui.checkbox(&mut self.snap, t("sceneview.snap")).on_hover_text(t("sceneview.snap_hint"));
-            if self.snap {
-                ui.add(egui::DragValue::new(&mut self.move_step).speed(0.05).range(0.01..=100.0).suffix(" m"));
-                ui.add(egui::DragValue::new(&mut self.rotate_step_deg).speed(0.5).range(1.0..=180.0).suffix("°"));
-                ui.add(egui::DragValue::new(&mut self.scale_step).speed(0.01).range(0.01..=10.0));
-            }
-            ui.checkbox(&mut self.grid, t("sceneview.grid"));
-            if ui.button(t("sceneview.frame")).on_hover_text("F").clicked() {
+            ui.add_space(2.0);
+            let (line, _) = ui.allocate_exact_size(egui::vec2(28.0, 1.0), egui::Sense::hover());
+            ui.painter().hline(line.x_range().shrink(4.0), line.center().y, Stroke::new(1.0, Color32::from_white_alpha(20)));
+            ui.add_space(2.0);
+            if theme::icon_button_sized(ui, icon::FRAME, false, &format!("{} (F)", t("sceneview.frame")), 28.0).clicked() {
                 if let Some(id) = doc.primary().cloned() {
                     self.focus(doc, &id);
                 } else {
                     events.push(SceneEvent::Info(t("sceneview.nothing_selected").into()));
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("?").color(theme::TEXT_DIM)).on_hover_text(t("sceneview.help"));
+        });
+
+        let bar = Rect::from_min_max(egui::pos2(rect.left() + 60.0, rect.top() + 10.0), egui::pos2(rect.right() - 10.0, rect.top() + 44.0));
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Min)));
+        theme::overlay_frame().show(&mut right, |ui| {
+            // The bar is laid out from the right edge: the controls are added right to left.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                theme::icon_button(ui, icon::KEYBOARD, false, t("sceneview.help"));
+                theme::divider(ui);
+                let colliders = self.colliders.is_some();
+                if theme::icon_button(ui, icon::COLLIDERS, colliders, t("sceneview.colliders_hint")).clicked() {
+                    self.colliders = (!colliders).then(ColliderOverlay::default);
+                }
+                if theme::icon_button(ui, icon::GRID, self.grid, t("sceneview.grid")).clicked() {
+                    self.grid = !self.grid;
+                }
+                if self.snap {
+                    let field = |ui: &mut egui::Ui, value: &mut f32, speed: f64, range: std::ops::RangeInclusive<f32>, suffix: &str| {
+                        ui.add_sized([58.0, 22.0], egui::DragValue::new(value).speed(speed).range(range).suffix(suffix));
+                    };
+                    field(ui, &mut self.scale_step, 0.01, 0.01..=10.0, "");
+                    field(ui, &mut self.rotate_step_deg, 0.5, 1.0..=180.0, "°");
+                    field(ui, &mut self.move_step, 0.05, 0.01..=100.0, " m");
+                }
+                if theme::icon_button(ui, icon::SNAP, self.snap, t("sceneview.snap_hint")).clicked() {
+                    self.snap = !self.snap;
+                }
+                theme::divider(ui);
+                let (glyph, label) =
+                    if self.space == Space::World { (icon::WORLD, t("sceneview.world")) } else { (icon::LOCAL, t("sceneview.local")) };
+                if theme::tool_button(ui, glyph, label, theme::TEXT_DIM, t("sceneview.space_hint")).clicked() {
+                    self.space = if self.space == Space::World { Space::Local } else { Space::World };
+                }
             });
         });
     }
@@ -366,7 +469,7 @@ impl SceneView {
                         Some((id, NodeStart { local: o.transform, parent }))
                     })
                     .collect();
-                self.dragging = Some(Dragging { drag, nodes, last: None });
+                self.dragging = Some(Dragging { drag, nodes, last: None, applied: false });
             }
         }
         if let Some(d) = &mut self.dragging {
@@ -382,12 +485,9 @@ impl SceneView {
                 };
                 if let Some(delta) = d.drag.update(&cam, screen, local(p), step)
                     && d.last != Some(delta)
+                    && let Err(e) = d.apply(doc, delta)
                 {
-                    d.last = Some(delta);
-                    let cmd = drag_command(d.drag.tool, delta, d.drag.gizmo.origin, &d.nodes);
-                    if let Err(e) = doc.apply_continuous(cmd) {
-                        events.push(SceneEvent::Error(e));
-                    }
+                    events.push(SceneEvent::Error(e));
                 }
             }
             if !ui.input(|i| i.pointer.primary_down()) {
@@ -415,10 +515,7 @@ impl SceneView {
 
     fn cancel_drag(&mut self, doc: &mut SceneDocument) {
         if let Some(d) = self.dragging.take() {
-            doc.end_interaction();
-            if d.last.is_some() {
-                let _ = doc.undo();
-            }
+            d.cancel(doc);
         }
     }
 
@@ -464,7 +561,7 @@ impl SceneView {
 
     // ------------------------------------------------------------------ overlay
 
-    fn overlay(&self, ui: &egui::Ui, rect: Rect, doc: &SceneDocument) {
+    fn overlay(&mut self, ui: &egui::Ui, rect: Rect, doc: &SceneDocument) {
         let painter = ui.painter_at(rect);
         let cam = self.camera(doc);
         let screen = Vec2::new(rect.width(), rect.height());
@@ -499,14 +596,17 @@ impl SceneView {
             let selected = doc.id_of(oid).is_some_and(|id| doc.is_selected(&id));
             let color = if selected { theme::ACCENT } else { Color32::from_gray(220) };
             let glyph = if o.camera().is_some() {
-                "📷"
+                theme::icon::CAMERA
             } else if o.light.is_some() {
-                "💡"
+                theme::icon::POINT_LIGHT
             } else {
-                "◇"
+                theme::icon::EMPTY
             };
-            painter.circle_filled(p, 9.0, Color32::from_black_alpha(140));
-            painter.text(p, Align2::CENTER_CENTER, glyph, FontId::proportional(12.0), color);
+            painter.circle_filled(p, 11.0, Color32::from_black_alpha(150));
+            if selected {
+                painter.circle_stroke(p, 11.0, Stroke::new(1.5, theme::ACCENT));
+            }
+            painter.text(p, Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), color);
         }
         // Selection boxes.
         for id in doc.selection() {
@@ -520,6 +620,15 @@ impl SceneView {
             let c = box_corners(b.min, b.max).map(|p| m.transform_point3(p));
             for (a, z) in BOX_EDGES {
                 segment(c[a], c[z], Stroke::new(1.5, theme::ACCENT));
+            }
+        }
+        if let Some(colliders) = &mut self.colliders {
+            for outline in colliders.outlines(doc) {
+                let color = if outline.sensor { Color32::from_rgb(228, 143, 255) } else { Color32::from_rgb(100, 235, 155) };
+                let stroke = Stroke::new(1.5, color);
+                for &[a, b] in &outline.lines {
+                    segment(a, b, stroke);
+                }
             }
         }
         // The gizmo.
@@ -568,13 +677,14 @@ impl SceneView {
             painter.text(rect.center(), Align2::CENTER_CENTER, e, FontId::proportional(12.0), theme::ERROR);
         }
         let info = format!("{}  ·  {:.1} m/s", doc.game_path(), self.cam.speed);
-        painter.text(
-            rect.left_bottom() + egui::vec2(8.0, -8.0),
-            Align2::LEFT_BOTTOM,
-            info,
-            FontId::proportional(11.0),
-            Color32::from_gray(200),
+        let galley = painter.layout_no_wrap(info, FontId::proportional(11.5), Color32::from_gray(210));
+        let at = rect.left_bottom() + egui::vec2(10.0, -10.0 - galley.size().y);
+        painter.rect_filled(
+            Rect::from_min_size(at - egui::vec2(6.0, 3.0), galley.size() + egui::vec2(12.0, 6.0)),
+            6.0,
+            Color32::from_black_alpha(120),
         );
+        painter.galley(at, galley, Color32::from_gray(210));
     }
 }
 
@@ -663,6 +773,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn collider_overlay_follows_part_edits_undo_and_in_place_mesh_reload() {
+        use engine::{ColliderPart, MeshSource};
+        use spark_reflect::ReflectField;
+
+        struct Folder(std::path::PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Folder(std::env::temp_dir().join(format!("spark-collider-overlay-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        std::fs::write(
+            root.0.join("tri.gltf"),
+            r#"{
+              "asset":{"version":"2.0"},
+              "buffers":[{"uri":"tri.bin","byteLength":36}],
+              "bufferViews":[{"buffer":0,"byteLength":36}],
+              "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+              "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+              "nodes":[{"name":"piece","mesh":0}],"scene":0,"scenes":[{"nodes":[0]}]
+            }"#,
+        )
+        .unwrap();
+        let vertices = root.0.join("tri.bin");
+        let write = |x: f32| {
+            let bytes: Vec<u8> = [0.0, 0.0, 0.0, x, 0.0, 0.0, 0.0, 1.0, 0.0].into_iter().flat_map(f32::to_le_bytes).collect();
+            std::fs::write(&vertices, bytes).unwrap();
+        };
+        write(1.0);
+
+        let mut doc = SceneDocument::new_scene(&root.0, &root.0.join("level.scene"));
+        let id = doc.create(&super::super::document::NewNode::Empty, None, Vec3::ZERO).unwrap();
+        let sel = std::slice::from_ref(&id);
+        let asset = MeshSource::Asset { asset: "tri.gltf".into(), node: "piece".into(), primitive: 0 };
+        doc.set_mesh(sel, &asset).unwrap();
+        doc.add_component(sel, "body", None).unwrap();
+        doc.set_property(sel, "body.kind", Value::Enum { variant: "static".into(), fields: Vec::new() }, false).unwrap();
+        doc.select(id.clone());
+        let object = doc.object(&id).unwrap();
+        let mesh = doc.world.scene[object].mesh;
+        let mut overlay = ColliderOverlay::default();
+        let max_x = |overlay: &mut ColliderOverlay, doc: &SceneDocument| {
+            overlay.outlines(doc)[0].lines.iter().flatten().map(|p| p.x).reduce(f32::max).unwrap()
+        };
+        assert_eq!(max_x(&mut overlay, &doc), 1.0);
+        let parts = vec![ColliderPart { position: Vec3::X * 3.0, ..ColliderPart::default() }];
+        doc.set_property(sel, "body.colliders", parts.to_val(), false).unwrap();
+        assert_eq!(max_x(&mut overlay, &doc), 3.5);
+        doc.undo().unwrap();
+        assert_eq!(max_x(&mut overlay, &doc), 1.0);
+        doc.redo().unwrap();
+        assert_eq!(max_x(&mut overlay, &doc), 3.5);
+        doc.undo().unwrap();
+
+        let before = doc.revision();
+        let changes = [vertices.clone()].into();
+        std::fs::write(&vertices, "bad vertices").unwrap();
+        assert_eq!(doc.refresh_render_assets(&changes).len(), 1);
+        assert_eq!(max_x(&mut overlay, &doc), 1.0);
+        write(2.0);
+        assert!(doc.refresh_render_assets(&changes).is_empty());
+        assert_eq!(doc.revision(), before);
+        assert_eq!(doc.object(&id), Some(object));
+        assert_eq!(doc.world.scene[object].mesh, mesh);
+        assert_eq!(max_x(&mut overlay, &doc), 2.0);
+        doc.set_selection(Vec::new());
+        assert!(overlay.outlines(&doc).is_empty());
+    }
+
+    #[test]
     fn segments_are_clipped_at_the_near_plane() {
         let cam = Camera { position: Vec3::ZERO, rotation: Quat::IDENTITY, ..Camera::default() };
         // The camera looks along -Z.
@@ -690,6 +871,33 @@ mod tests {
         let c = box_corners(Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0));
         let total: f32 = BOX_EDGES.iter().map(|(a, b)| c[*a].distance(c[*b])).sum();
         assert!((total - 4.0 * (1.0 + 2.0 + 3.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn escape_after_a_failed_drag_keeps_the_earlier_edit() {
+        let root = std::env::temp_dir().join(format!("spark-editor-view-{}-drag", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut doc = SceneDocument::new_scene(&root, &root.join("a.scene"));
+        let cube = doc.create(&super::super::document::NewNode::cube(), None, Vec3::ZERO).unwrap();
+        doc.end_interaction();
+        let cam = Camera { position: Vec3::new(0.0, 0.0, 10.0), rotation: Quat::IDENTITY, ..Camera::default() };
+        let screen = Vec2::new(800.0, 600.0);
+        let gizmo = Gizmo::new(Vec3::ZERO, Quat::IDENTITY, Space::World, &cam, screen.y);
+        let drag = Drag::begin(Tool::Scale, Handle::Center, gizmo, &cam, screen, Vec2::new(400.0, 300.0)).unwrap();
+        let start = NodeStart { local: engine::Transform::IDENTITY, parent: Mat4::IDENTITY };
+        // Every edit of this drag fails (the node is gone): Escape must not undo the creation of the cube.
+        let mut d = Dragging { drag, nodes: vec![(NodeId::new("gone1234").unwrap(), start)], last: None, applied: false };
+        assert!(d.apply(&mut doc, Delta::Scale(Vec3::splat(2.0))).is_err());
+        d.cancel(&mut doc);
+        assert!(doc.object(&cube).is_some(), "an unrelated earlier edit was undone");
+        // A drag that changed something is undone by Escape.
+        let mut d = Dragging { drag, nodes: vec![(cube.clone(), start)], last: None, applied: false };
+        d.apply(&mut doc, Delta::Scale(Vec3::splat(2.0))).unwrap();
+        assert_eq!(doc.world.scene[doc.object(&cube).unwrap()].transform.scale, Vec3::splat(2.0));
+        d.cancel(&mut doc);
+        assert_eq!(doc.world.scene[doc.object(&cube).unwrap()].transform.scale, Vec3::ONE);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

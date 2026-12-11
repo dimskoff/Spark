@@ -1,10 +1,8 @@
 #!/bin/sh
 # Spark CLI installer for Linux and macOS.
 #
-#   curl -fsSL https://raw.githubusercontent.com/AcelateOrg/Spark/main/install.sh | sh
-#
 # Downloads spark from the latest GitHub release into ~/.local/bin (Windows: use install.ps1).
-# Run it again (or `spark update`) to update. Options (environment variables):
+# Manual installer: use a trusted copy of this script. See the README for archive installation. Options:
 #   SPARK_VERSION = v0.1.0          install this release instead of the latest
 #   SPARK_BIN     = /usr/local/bin  install into this folder
 #   SPARK_NO_PATH = 1               do not print PATH hints
@@ -28,7 +26,7 @@ fail() {
 case "$(uname -s)" in
     Linux) os=linux ;;
     Darwin) os=macos ;;
-    *) fail "unsupported OS '$(uname -s)' (Windows: irm https://raw.githubusercontent.com/$repo/main/install.ps1 | iex)" ;;
+    *) fail "unsupported OS '$(uname -s)' (Windows: see the archive installation in the README)" ;;
 esac
 case "$(uname -m)" in
     x86_64 | amd64) arch=x64 ;;
@@ -106,7 +104,7 @@ tar -xzf "$tmp/spark.tar.gz" -C "$tmp/x" || fail "$asset is not a valid .tar.gz"
 
 # The pair is installed as one: both are copied next to the old ones and run (`--version`) before anything is replaced, and
 # when a replacement fails the ones already done are put back. Each replacement is a rename: a running spark
-# (`spark update`) keeps its old inode.
+# keeps its old inode.
 # stage_exe NAME [required]: copies NAME from the archive to a fresh file in $bin and prints its path.
 stage_exe() {
     found="$(find "$tmp/x" -type f -name "$1" | head -n 1)"

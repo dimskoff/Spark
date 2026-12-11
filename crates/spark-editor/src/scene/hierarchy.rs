@@ -20,18 +20,21 @@ use super::{AssetDrag, SceneEvent};
 use crate::i18n::t;
 use crate::theme;
 
-const ROW: f32 = 22.0;
-const INDENT: f32 = 14.0;
+const ROW: f32 = 24.0;
+const INDENT: f32 = 16.0;
 /// The width of the visibility toggle at the right edge of a row.
-const EYE: f32 = 22.0;
+const EYE: f32 = 24.0;
 
-// Glyphs for node kinds: plain geometric shapes that the built-in fonts have (no emoji).
-const GLYPH_EMPTY: &str = "◇";
-const GLYPH_CAMERA: &str = "▣";
-const GLYPH_LIGHT: &str = "☀";
-const GLYPH_PREFAB: &str = "◆";
-const GLYPH_VISIBLE: &str = "●";
-const GLYPH_HIDDEN: &str = "○";
+/// The icon of a node kind and its color (also used by the command palette).
+pub fn kind_icon(kind: NodeKind) -> (&'static str, Color32) {
+    match kind {
+        NodeKind::Camera => (theme::icon::CAMERA, Color32::from_rgb(0x4a, 0xc8, 0xc8)),
+        NodeKind::Light => (theme::icon::POINT_LIGHT, theme::WARN),
+        NodeKind::Prefab => (theme::icon::PREFAB, theme::INFO),
+        NodeKind::Mesh => (theme::icon::CUBE, Color32::from_rgb(0xd8, 0x7a, 0xd0)),
+        NodeKind::Empty => (theme::icon::EMPTY, theme::TEXT_DIM),
+    }
+}
 
 /// Drag-and-drop payload of the hierarchy: the nodes being dragged (no node is a descendant of another one).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,11 +237,12 @@ impl HierarchyPanel {
         let panel_rect = ui.available_rect_before_wrap();
 
         ui.horizontal(|ui| {
-            let add = ui.button("+").on_hover_text(t("hierarchy.create"));
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let add = theme::icon_button(ui, theme::icon::PLUS, false, t("hierarchy.create"));
             egui::Popup::menu(&add).show(|ui| create_items(ui, None, &mut actions));
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(t("hierarchy.search")).desired_width(f32::INFINITY));
+            theme::search_field(ui, &mut self.filter, t("hierarchy.search"), ui.available_width());
         });
-        ui.separator();
+        ui.add_space(4.0);
 
         // A rename starts with the current name; the node may be gone by now (undo).
         if let Some(r) = &mut self.renaming {
@@ -288,7 +292,7 @@ impl HierarchyPanel {
         area.show_rows(ui, ROW, rows.len(), |ui, range| {
             if rows.is_empty() && filtering {
                 ui.add_space(8.0);
-                ui.colored_label(theme::TEXT_DIM, t("hierarchy.no_results"));
+                ui.vertical_centered(|ui| ui.colored_label(theme::TEXT_DIM, t("hierarchy.no_results")));
             }
             for row in &rows[range] {
                 let ctx = RowCtx { doc, failed, filtering, panel_id };
@@ -365,9 +369,8 @@ impl HierarchyPanel {
                 }
             }
             Action::MakePrefab(id) => {
-                let path = free_prefab_path(doc, &doc.display_name(&id));
-                doc.make_prefab(&id, &path)?;
-                events.push(SceneEvent::Info(crate::i18n::tf("hierarchy.prefab_made", &[("path", &path)])));
+                // The workspace asks for the path before the document owns the file.
+                events.push(SceneEvent::MakePrefab(id));
             }
             Action::Prefab { path, parent } => {
                 doc.instantiate_prefab(&path, parent.as_ref(), Vec3::ZERO)?;
@@ -411,29 +414,30 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
 
     let painter = ui.painter().clone();
     if selected {
-        painter.rect_filled(rect, 3.0, theme::ACCENT_DIM.gamma_multiply(0.7));
+        painter.rect_filled(rect, 4.0, theme::SELECT);
+        painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 5.0), vec2(2.0, ROW - 10.0)), 1.0, theme::ACCENT);
     } else if resp.hovered() {
-        painter.rect_filled(rect, 3.0, Color32::from_white_alpha(10));
+        painter.rect_filled(rect, 4.0, Color32::from_white_alpha(9));
+    }
+    // Faint guides show the depth of nested rows.
+    for d in 0..row.depth {
+        let gx = rect.left() + 10.0 + d as f32 * INDENT;
+        painter.vline(gx, rect.y_range(), Stroke::new(1.0, Color32::from_white_alpha(12)));
     }
 
     let y = rect.center().y;
     let mut x = rect.left() + 6.0 + row.depth as f32 * INDENT;
     let arrow_rect = Rect::from_min_size(pos2(x - 3.0, rect.top()), vec2(INDENT + 3.0, ROW));
     if row.has_children {
-        painter.text(pos2(x, y), Align2::LEFT_CENTER, if row.open { "⏷" } else { "⏵" }, FontId::proportional(11.0), theme::TEXT_DIM);
+        let caret = if row.open { theme::icon::CARET_DOWN } else { theme::icon::CARET_RIGHT };
+        painter.text(pos2(x, y), Align2::LEFT_CENTER, caret, FontId::proportional(11.0), theme::TEXT_FAINT);
     }
     x += INDENT;
 
     let role = doc.prefab_role(id);
-    let (glyph, glyph_color) = match doc.node_kind(id) {
-        NodeKind::Camera => (GLYPH_CAMERA, theme::INFO),
-        NodeKind::Light => (GLYPH_LIGHT, theme::WARN),
-        NodeKind::Prefab => (GLYPH_PREFAB, theme::ACCENT),
-        NodeKind::Mesh => (theme::icon::MODEL, theme::TEXT_DIM),
-        NodeKind::Empty => (GLYPH_EMPTY, theme::TEXT_DIM),
-    };
-    painter.text(pos2(x, y), Align2::LEFT_CENTER, glyph, FontId::proportional(13.0), glyph_color);
-    x += 20.0;
+    let (glyph, glyph_color) = kind_icon(doc.node_kind(id));
+    painter.text(pos2(x, y), Align2::LEFT_CENTER, glyph, FontId::proportional(15.0), glyph_color);
+    x += 22.0;
 
     let eye_rect = Rect::from_min_max(pos2(rect.right() - EYE, rect.top()), rect.right_bottom());
     let name_rect =
@@ -459,7 +463,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
         let member = matches!(role, Some(PrefabRole::Member(_)));
         let (text, color) = match (&role, name.is_empty()) {
             (_, true) => (id.to_string(), theme::TEXT_DIM),
-            (Some(PrefabRole::Root(_)), _) => (name, theme::ACCENT),
+            (Some(PrefabRole::Root(_)), _) => (name, theme::INFO),
             (Some(PrefabRole::Member(_)), _) => (name, theme::TEXT_DIM),
             (None, _) => (name, if visible { theme::TEXT } else { theme::TEXT_DIM }),
         };
@@ -470,12 +474,14 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
         painter.with_clip_rect(name_rect).galley(pos, galley, color);
     }
     if is_failed {
-        painter.text(pos2(eye_rect.left() - 4.0, y), Align2::RIGHT_CENTER, theme::icon::DOT, FontId::proportional(16.0), theme::ERROR);
+        painter.text(pos2(eye_rect.left() - 2.0, y), Align2::RIGHT_CENTER, theme::icon::WARN, FontId::proportional(13.0), theme::ERROR);
     }
     // The eye shows only where it matters: on hidden nodes, and on the row under the pointer.
     if !visible || resp.hovered() {
-        let glyph = if visible { GLYPH_VISIBLE } else { GLYPH_HIDDEN };
-        painter.text(eye_rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(11.0), theme::TEXT_DIM);
+        let glyph = if visible { theme::icon::EYE } else { theme::icon::EYE_SLASH };
+        let hot = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| eye_rect.contains(p));
+        let color = if hot { Color32::WHITE } else { theme::TEXT_DIM };
+        painter.text(eye_rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), color);
     }
 
     let pointer = resp.interact_pointer_pos();
@@ -539,19 +545,20 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
 
 /// The "create" entries: under `parent`, or as a root.
 fn create_items(ui: &mut egui::Ui, parent: Option<&NodeId>, actions: &mut Vec<Action>) {
+    use theme::icon;
     let items = [
-        (t("hierarchy.empty"), NewNode::Empty, false),
-        (t("hierarchy.cube"), NewNode::cube(), false),
-        (t("hierarchy.sphere"), NewNode::sphere(), false),
-        (t("hierarchy.cylinder"), NewNode::cylinder(), false),
-        (t("hierarchy.plane"), NewNode::plane(), false),
-        (t("hierarchy.quad"), NewNode::quad(), true),
-        (t("hierarchy.point_light"), NewNode::PointLight, false),
-        (t("hierarchy.spot_light"), NewNode::SpotLight, true),
-        (t("hierarchy.camera"), NewNode::Camera, false),
+        (icon::EMPTY, t("hierarchy.empty"), NewNode::Empty, true),
+        (icon::CUBE, t("hierarchy.cube"), NewNode::cube(), false),
+        (icon::SPHERE, t("hierarchy.sphere"), NewNode::sphere(), false),
+        (icon::CYLINDER, t("hierarchy.cylinder"), NewNode::cylinder(), false),
+        (icon::PLANE, t("hierarchy.plane"), NewNode::plane(), false),
+        (icon::QUAD, t("hierarchy.quad"), NewNode::quad(), true),
+        (icon::POINT_LIGHT, t("hierarchy.point_light"), NewNode::PointLight, false),
+        (icon::SPOT_LIGHT, t("hierarchy.spot_light"), NewNode::SpotLight, true),
+        (icon::CAMERA, t("hierarchy.camera"), NewNode::Camera, false),
     ];
-    for (label, what, separator_after) in items {
-        if ui.button(label).clicked() {
+    for (glyph, label, what, separator_after) in items {
+        if ui.button(format!("{glyph}  {label}")).clicked() {
             actions.push(Action::Create(what, parent.cloned()));
         }
         if separator_after {
@@ -563,36 +570,31 @@ fn create_items(ui: &mut egui::Ui, parent: Option<&NodeId>, actions: &mut Vec<Ac
 /// The context menu of a row (`target`) or of the empty space (`None`). Everything but "create" acts on the
 /// selection, which a right click on a row has already moved to that row.
 fn node_menu(ui: &mut egui::Ui, doc: &SceneDocument, target: Option<&NodeId>, actions: &mut Vec<Action>) {
-    ui.menu_button(t("hierarchy.create"), |ui| create_items(ui, target, actions));
+    use theme::icon;
+    ui.menu_button(format!("{}  {}", icon::PLUS, t("hierarchy.create")), |ui| create_items(ui, target, actions));
     ui.separator();
     let any = target.is_some() || !doc.selection().is_empty();
     let rename = target.or(doc.primary());
-    if ui.add_enabled(any, egui::Button::new(t("hierarchy.duplicate"))).clicked() {
+    if ui.add_enabled(any, egui::Button::new(format!("{}  {}", icon::COPY, t("hierarchy.duplicate")))).clicked() {
         actions.push(Action::Duplicate);
     }
-    if let (true, Some(id)) = (ui.add_enabled(rename.is_some(), egui::Button::new(t("hierarchy.rename"))).clicked(), rename) {
+    if let (true, Some(id)) =
+        (ui.add_enabled(rename.is_some(), egui::Button::new(format!("{}  {}", icon::TEXT_T, t("hierarchy.rename")))).clicked(), rename)
+    {
         actions.push(Action::StartRename(id.clone()));
     }
-    if ui.add_enabled(any, egui::Button::new(t("hierarchy.delete"))).clicked() {
+    if ui.add_enabled(any, egui::Button::new(format!("{}  {}", icon::TRASH, t("hierarchy.delete")))).clicked() {
         actions.push(Action::Delete);
     }
     ui.separator();
-    if ui.add_enabled(any, egui::Button::new(t("hierarchy.move_to_root"))).clicked() {
+    if ui.add_enabled(any, egui::Button::new(format!("{}  {}", icon::ROOT, t("hierarchy.move_to_root")))).clicked() {
         actions.push(Action::MoveToRoot);
     }
-    if let (true, Some(id)) = (ui.add_enabled(rename.is_some(), egui::Button::new(t("hierarchy.make_prefab"))).clicked(), rename) {
+    if let (true, Some(id)) =
+        (ui.add_enabled(rename.is_some(), egui::Button::new(format!("{}  {}", icon::PREFAB, t("hierarchy.make_prefab")))).clicked(), rename)
+    {
         actions.push(Action::MakePrefab(id.clone()));
     }
-}
-
-/// `prefabs/<name>.prefab`, or with a number when that exists.
-fn free_prefab_path(doc: &SceneDocument, name: &str) -> String {
-    let stem: String =
-        name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c.to_ascii_lowercase() } else { '_' }).collect();
-    (1..)
-        .map(|n| if n == 1 { format!("prefabs/{stem}.prefab") } else { format!("prefabs/{stem}_{n}.prefab") })
-        .find(|p| !doc.root().join(p).exists())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -765,6 +767,10 @@ mod tests {
         assert_eq!(doc.selection().len(), 2);
         panel.apply(&mut doc, Action::Delete, &[], &mut events).unwrap();
         assert_eq!(doc.node_count(), 0);
+        // "Save as prefab" is the workspace's job: the panel only asks for a path.
+        panel.apply(&mut doc, Action::MakePrefab(cube.clone()), &[], &mut events).unwrap();
+        assert_eq!(events, vec![SceneEvent::MakePrefab(cube.clone())]);
+        events.clear();
         panel.apply(&mut doc, Action::Focus(cube.clone()), &[], &mut events).unwrap();
         assert_eq!(events, vec![SceneEvent::Focus(cube)]);
     }

@@ -1,5 +1,6 @@
 //! The 2D canvas: vertex upload, pipelines and layer drawing.
 
+use spark_core::canvas::{MAX_LIGHTS_2D, MAX_OCCLUDERS_2D};
 use spark_core::{Batch, Canvas, CanvasTexture, Layer, Vertex2D, World};
 
 use crate::assets::*;
@@ -7,17 +8,105 @@ use crate::consts::*;
 use crate::gpu_util::*;
 use crate::renderer::*;
 
+/// Vertices in one 2D quad: two triangles. `canvas_quads` in [`FrameStats`](crate::FrameStats) is the canvas vertex
+/// count divided by this, so text glyphs, sprites, rects and a circle fan all report a number of the same unit.
+const CANVAS_VERTICES_PER_QUAD: usize = 6;
+
+/// Workgroup size of the canvas shadow compute shader (it writes one angular texel per invocation).
+pub(crate) const CANVAS_SHADOW_WORKGROUP: u32 = 64;
+
+/// Bytes of the canvas uniform block: the header, then one record per 2D light.
+pub(crate) const CANVAS_UNIFORM_SIZE: u64 = CANVAS_HEADER_BYTES + CANVAS_LIGHT_BYTES * MAX_LIGHTS_2D as u64;
+/// Bytes of the occluder storage buffer: one `vec4` (ax, ay, bx, by) per segment.
+pub(crate) const CANVAS_OCCLUDER_BYTES: u64 = MAX_OCCLUDERS_2D as u64 * 16;
+
+/// One 2D light as the shaders read it. 64 bytes, the uniform-array element size the GPU requires.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct CanvasLight {
+    /// x, y of the center, reach in virtual pixels, falloff exponent.
+    pub pos_radius: [f32; 4],
+    /// Linear RGB (alpha unused).
+    pub color: [f32; 4],
+    /// Strength, soft shadow width in virtual pixels.
+    pub energy_soft: [f32; 2],
+    /// First global vertex index the light reaches (the layer's own index plus the scene layer's vertex count).
+    pub at: u32,
+    /// 0 = scene, 1 = ui.
+    pub layer: u32,
+    /// Bit 0: cast shadows from the occluders.
+    pub flags: u32,
+    pub pad: [u32; 3],
+}
+
+/// The canvas uniform block: transform, ambient, counts, then every light of the frame.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct CanvasUniform {
+    /// Virtual px -> clip space: `pos * xy + zw`.
+    pub scale_offset: [f32; 4],
+    /// Linear RGB the whole canvas starts from.
+    pub ambient: [f32; 4],
+    /// Light count, occluder count, scene vertex count, shadow light count.
+    pub counts: [u32; 4],
+    pub lights: [CanvasLight; MAX_LIGHTS_2D],
+}
+
+/// What the 2D canvas draws this frame, for [`FrameStats`](crate::FrameStats)' `canvas_*` fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CanvasDrawStats {
+    pub draw_calls: u32,
+    pub quads: u32,
+}
+
 impl Renderer {
-    pub(crate) fn prepare_canvas(&mut self, canvas: &Canvas) {
+    /// Uploads the frame's canvas vertices, lights and occluders, records the shadow compute pass, and returns what the
+    /// two layers will draw. Both layers are always drawn when they hold vertices: "scene" inside the 3D image, "ui"
+    /// over the final post image.
+    pub(crate) fn prepare_canvas(&mut self, canvas: &Canvas, encoder: &mut wgpu::CommandEncoder) -> CanvasDrawStats {
         let scene = canvas.layer_data(Layer::Scene);
         let ui = canvas.layer_data(Layer::Ui);
-        self.canvas_ui_base = scene.vertices.len() as u32;
+        let stats = CanvasDrawStats {
+            draw_calls: (scene.batches.len() + ui.batches.len()) as u32,
+            quads: ((scene.vertices.len() + ui.vertices.len()) / CANVAS_VERTICES_PER_QUAD) as u32,
+        };
+        let scene_vertices = scene.vertices.len() as u32;
+        self.canvas_ui_base = scene_vertices;
         if canvas.is_empty() {
-            return;
+            return stats;
         }
+
         let size = canvas.size();
-        let uniform: [f32; 4] = [2.0 / size.x, -2.0 / size.y, -1.0, 1.0];
+        let lights = canvas.lights();
+        let occluders = canvas.occluders();
+        let mut uniform = CanvasUniform {
+            scale_offset: [2.0 / size.x, -2.0 / size.y, -1.0, 1.0],
+            ambient: canvas.ambient().to_linear(),
+            counts: [lights.len() as u32, occluders.len() as u32, scene_vertices, 0],
+            lights: [CanvasLight::default(); MAX_LIGHTS_2D],
+        };
+        for (i, light) in lights.iter().enumerate() {
+            // Lights set `at` in their layer's own vertex space; the shader compares a global vertex index.
+            let at = if light.layer == Layer::Scene { light.at } else { light.at.saturating_add(scene_vertices) };
+            let shadows = light.shadows && light.energy > 0.0 && light.radius > 0.0;
+            if shadows {
+                uniform.counts[3] += 1;
+            }
+            uniform.lights[i] = CanvasLight {
+                pos_radius: [light.position.x, light.position.y, light.radius, light.falloff.max(CANVAS_MIN_FALLOFF)],
+                color: light.color.to_linear(),
+                energy_soft: [light.energy, light.soft.max(0.0)],
+                at,
+                layer: light.layer as u32,
+                flags: u32::from(shadows),
+                pad: [0; 3],
+            };
+        }
         self.queue.write_buffer(&self.canvas_buffer, 0, bytemuck::bytes_of(&uniform));
+        if !occluders.is_empty() {
+            let segments: Vec<[f32; 4]> = occluders.iter().map(|[a, b]| [a.x, a.y, b.x, b.y]).collect();
+            self.queue.write_buffer(&self.canvas_occluders, 0, bytemuck::cast_slice(&segments));
+        }
 
         let stride = size_of::<Vertex2D>() as u64;
         let scene_bytes = scene.vertices.len() as u64 * stride;
@@ -58,12 +147,28 @@ impl Renderer {
                         &self.flat_normal,
                         atlas,
                         GLYPH_FORMAT,
-                        false,
+                        None,
                     ));
                 }
             }
             self.glyph_version = fonts.version();
         }
+        self.encode_canvas_shadows(encoder, lights.len() as u32, uniform.counts[3], uniform.counts[1]);
+        stats
+    }
+
+    /// Builds the polar shadow map of this frame on the GPU: one 512-texel row per light, filled from the occluder
+    /// segments. Skipped when no light casts shadows or there are no occluders, so stale rows are never read (the
+    /// fragment shader treats `occluder_count == 0` as fully lit).
+    fn encode_canvas_shadows(&self, encoder: &mut wgpu::CommandEncoder, light_count: u32, shadow_lights: u32, occluders: u32) {
+        if light_count == 0 || shadow_lights == 0 || occluders == 0 {
+            return;
+        }
+        let mut pass =
+            encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("spark canvas shadows"), timestamp_writes: None });
+        pass.set_pipeline(&self.canvas_shadow_pipeline);
+        pass.set_bind_group(0, &self.canvas_shadow_bind_group, &[]);
+        pass.dispatch_workgroups(CANVAS_SHADOW_ANGULAR.div_ceil(CANVAS_SHADOW_WORKGROUP), light_count, 1);
     }
 
     /// Draws 2D batches into an open pass. `base` = offset of the layer in `canvas_vertices`.
@@ -92,16 +197,29 @@ impl Renderer {
         }
     }
 
-    /// 2D "scene" layer: drawn into the 3D image, so it goes through the post passes.
+    /// 2D "scene" layer: drawn into the 3D image, so it goes through the post passes. With temporal antialiasing it is
+    /// drawn later, into the output of the TAA pass (see `draw_post`): it is not jittered and has no motion of its own,
+    /// so blending it with the history of the 3D image smears it.
+    ///
+    /// This frame's vertices are already uploaded: `draw_scene` calls `prepare_canvas` once per frame, before it runs
+    /// the pass graph, because with temporal antialiasing this layer is drawn by the post chain and no 3D pass draws it.
     pub(crate) fn draw_scene_canvas(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World) {
-        self.prepare_canvas(&world.canvas);
+        if world.render.postfx.taa {
+            return;
+        }
+        let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
+        let view = target.color_view.clone();
+        self.draw_scene_layer_into(encoder, world, &view);
+    }
+
+    /// Draws the 2D "scene" layer over `view` (an image in the scene format).
+    pub(crate) fn draw_scene_layer_into(&self, encoder: &mut wgpu::CommandEncoder, world: &World, view: &wgpu::TextureView) {
         let scene_layer = world.canvas.layer_data(Layer::Scene);
         if !scene_layer.is_empty() {
-            let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("spark canvas scene"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.color_view,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },

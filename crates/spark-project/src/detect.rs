@@ -1,7 +1,7 @@
 //! Is a folder a Spark game? Used by `spark editor <path>` and by the editor's "Open" dialog.
 //!
 //! A Spark game is a folder with `main.luau`. How sure we are:
-//! - [`Confidence::Manifest`]: `game.toml` declares the engine version (`spark = "0.1"`) - made by `spark new`
+//! - [`Confidence::Manifest`]: `game.toml` declares the engine version (`spark = "1.0"`) - made by `spark new`
 //! - [`Confidence::Layout`]: `main.luau` + a valid `game.toml` without the version
 //! - [`Confidence::Script`]: only `main.luau`, but it defines Spark callbacks (`function start()` ...)
 //!
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn confidence_levels() {
-        let a = temp("manifest", &[("main.luau", ""), ("game.toml", "title = \"A\"\nspark = \"0.1\"\n")]);
+        let a = temp("manifest", &[("main.luau", ""), ("game.toml", "title = \"A\"\nspark = \"1.0\"\n")]);
         let p = detect(&a).unwrap();
         assert_eq!((p.confidence, p.title.as_str()), (Confidence::Manifest, "A"));
         let b = temp("layout", &[("main.luau", ""), ("game.toml", "width = 800\n")]);

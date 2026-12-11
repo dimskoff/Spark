@@ -34,7 +34,8 @@ impl Run {
         std::fs::write(&path, main).unwrap();
         let mut game = ScriptGame::new(path).hot_reload(false).timeout(Some(Duration::from_millis(300)));
         let mut world = World::new();
-        world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+        // Both solvers, the way a game installs them: a script must not behave differently in the test harness.
+        spark_physics::install(&mut world);
         game.start(&mut world);
         assert!(game.error().is_none(), "main.luau failed: {:?}", game.error());
         Self { game, world, dir }
@@ -194,6 +195,18 @@ fn an_infinite_loop_in_one_object_is_cut_without_stopping_the_others() {
 }
 
 #[test]
+fn many_stuck_objects_share_one_time_limit() {
+    let main = main_with("for i = 1, 30 do spawn(Mesh.cube(), 'red', { name = 'l' .. i }):attach_script('src/loop.luau') end");
+    let looping = "local L = {}\nfunction L:update(dt) while true do end end\nreturn L\n";
+    let mut r = Run::new(&main, &[("src/loop.luau", looping)]);
+    let t = std::time::Instant::now();
+    r.frames(2);
+    // The limit of the test is 0.3 s: 30 times that before, once and 29 small shares now.
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert_eq!(r.failures().len(), 30);
+}
+
+#[test]
 fn a_misspelled_callback_is_an_error_with_a_suggestion() {
     let main = main_with("local a = spawn(Mesh.cube(), 'red', { name = 'a' })\n  a:attach_script('src/s.luau')");
     let script = "local S = {}\nfunction S:Update(dt) end\nfunction S:on_colision(o) end\nfunction S:helper() end\nreturn S\n";
@@ -236,6 +249,35 @@ fn obj_destroy_calls_on_destroy_while_the_object_exists() {
     let flag = r.world.scene.find("flag").unwrap();
     assert_eq!(r.world.scene[flag].transform.position.y, 2.0, "and the objects still existed");
     assert!(r.failures().is_empty(), "{:?}", r.failures());
+}
+
+#[test]
+fn a_level_change_calls_on_destroy_while_the_old_objects_exist() {
+    let main = "function start()\n  spawn(Mesh.cube(), 'red', { name = 'b' }):attach_script('src/d.luau')\nend\nlocal frame = 0\nfunction update(dt)\n  frame = frame + 1\n  if frame == 2 then scene.load('levels/next.scene', { replace = true }) end\nend\n";
+    let script = "local D = {}\nfunction D:on_destroy()\n    local alive = self.object:exists() and self.position ~= nil\n  spawn(Mesh.cube(), 'white', { name = 'report', position = vec3(1, alive and 1 or 0, 0) })\nend\nreturn D\n";
+    let level = "[scene]\nformat_version = 1\n\n[[node]]\nid = \"n1\"\nname = \"N\"\n";
+    let mut r = Run::new(main, &[("src/d.luau", script), ("levels/next.scene", level)]);
+    r.frames(4);
+    assert!(r.game.error().is_none(), "{:?}", r.game.error());
+    assert!(r.failures().is_empty(), "{:?}", r.failures());
+    let names: Vec<String> = r.world.scene.iter().map(|(_, o)| o.name.clone()).collect();
+    let report = r.world.scene.find("report").unwrap_or_else(|| panic!("no report; objects: {names:?}"));
+    let p = r.world.scene[report].transform.position;
+    assert_eq!(p.x, 1.0, "on_destroy ran once");
+    assert_eq!(p.y, 1.0, "the object still existed in on_destroy");
+    assert!(r.world.scene.find("b").is_none() && r.world.scene.find("N").is_some());
+}
+
+#[test]
+fn a_misspelled_member_on_self_is_an_error() {
+    let main = main_with("spawn(Mesh.cube(), 'red', { name = 'a' }):attach_script('src/s.luau')");
+    // Fields of its own (also plurals of members and `x = x or 0`) are fine; `positon` is a typo of `position`.
+    let script = "local S = {}\nfunction S:update(dt)\n  self.timer = (self.timer or 0) + dt\n  self.colors = { 'red' }\n  self.positon = vec3(1, 0, 0)\nend\nreturn S\n";
+    let mut r = Run::new(&main, &[("src/s.luau", script)]);
+    r.frames(1);
+    let f = r.failures();
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0].contains("did you mean self.position?"), "{}", f[0]);
 }
 
 #[test]
@@ -289,6 +331,20 @@ fn on_collision_is_called_on_the_object_that_was_hit() {
     assert!(r.x("flag") >= 1.0, "the ball touched the ground");
     let flag = r.world.scene.find("flag").unwrap();
     assert_eq!(r.world.scene[flag].transform.position.y, 1.0, "`other` is the ground");
+}
+
+#[test]
+fn on_collision_is_called_on_a_2d_body_too() {
+    // A 2D object script gets the same `on_collision` a 3D one gets; only the event name (`collision2d`) differs.
+    let main = "function start()\n  spawn(Mesh.cube(), 'green', { name = 'zone', body2d = { type = 'static', sensor = true } })\n  spawn(Mesh.cube(), 'white', { name = 'flag' })\n  local ball = spawn(Mesh.cube(), 'red', { name = 'ball', body2d = { type = 'dynamic' } })\n  ball:attach_script('src/hit2d.luau')\nend\n";
+    let script = "local H = {}\nfunction H:on_collision(other, info)\n  local flag = find('flag')\n  flag.x = flag.x + 1\n  flag.y = (other.name == 'zone' and info.sensor) and 1 or 0\nend\nreturn H\n";
+    let mut r = Run::new(main, &[("src/hit2d.luau", script)]);
+    r.frames(10);
+    assert!(r.game.error().is_none(), "{:?}", r.game.error());
+    assert!(r.failures().is_empty(), "{:?}", r.failures());
+    assert!(r.x("flag") >= 1.0, "the 2D ball touched the zone");
+    let flag = r.world.scene.find("flag").unwrap();
+    assert_eq!(r.world.scene[flag].transform.position.y, 1.0, "`other` is the zone and `info.sensor` is true");
 }
 
 #[test]

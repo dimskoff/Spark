@@ -2,11 +2,18 @@
 //!
 //! - [`manifest`] - `game.toml` (title, window, build settings, target engine version)
 //! - [`detect`] - "is this folder really a Spark game?" + finding the project root
+//! - [`packages`] - shared Luau code and assets of a game (`[dependencies]`, `packages/`, `spark.lock`)
+//! - [`registry`] - the package index behind `spark search`, `spark add NAME` and `spark update`
 //! - [`template`] - the `spark new` games (3d / 2d / empty) and the engine docs shipped into every game
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+pub mod assets;
 pub mod detect;
+mod genres;
 pub mod manifest;
+pub mod packages;
+pub mod registry;
+use spark_core::sha256;
 pub mod template;
 
 pub use detect::{Confidence, NotAProject, Project, detect, find_root};

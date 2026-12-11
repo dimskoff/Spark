@@ -176,6 +176,8 @@ impl GameSession {
             self.restart = Some(spark.to_path_buf());
             return Ok(vec![editor_line(JobKind::Run, Level::Info, t("game.restarting"), clock)]);
         }
+        // A restart that was asked for earlier is this start.
+        self.restart = None;
         let server = Server::bind_local_authenticated().map_err(|e| format!("devtools: {e}"))?;
         let args = vec![self.root.display().to_string(), spark_devtools::FLAG.to_string(), server.addr().to_string()];
         // The token goes through the environment (argv is visible to every process).
@@ -432,7 +434,7 @@ impl GameSession {
                 if ui.button(format!("{} {}", icon::STOP, t("game.stop"))).clicked() {
                     actions.push(Action::Stop);
                 }
-            } else if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run")))).clicked() {
+            } else if ui.add(theme::primary_button(format!("{} {}", icon::RUN, t("game.run_devtools")))).clicked() {
                 actions.push(Action::Run);
             }
             let live = self.link.is_some();
@@ -657,15 +659,15 @@ fn display_name(o: &ObjectInfo) -> String {
 
 fn object_row(ui: &mut egui::Ui, o: &ObjectInfo, selected: bool, has_children: bool) -> egui::Response {
     let kind = if o.light {
-        "💡"
+        icon::POINT_LIGHT
     } else if o.body.is_some() {
-        "⚙"
+        icon::BODY
     } else if o.mesh.is_some() {
         icon::MODEL
     } else if has_children {
         icon::FOLDER
     } else {
-        "○"
+        icon::EMPTY
     };
     let mut text = RichText::new(format!("{kind} {}", display_name(o)));
     if !o.visible {

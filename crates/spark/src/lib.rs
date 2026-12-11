@@ -20,10 +20,15 @@
 // Unsafe only for the Win32 crash message box (`app::report_fatal`), allowed there.
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
+mod accessibility;
 mod app;
+pub mod bench;
 mod devtools;
+pub mod input_script;
 
-pub use app::{App, HELP, RunArgs, THIRD_PARTY_LICENSES};
+pub use app::{App, HELP, RunArgs, THIRD_PARTY_LICENSES, with_sim_state};
+/// `graphics.debug_view` values (the `spark_core::render` module is shadowed here by the renderer crate).
+pub use spark_core::render::DebugView;
 pub use spark_core::*;
 pub use spark_render::{FrameStats, GpuInfo, Renderer};
 
@@ -37,8 +42,9 @@ pub use spark_window as window;
 pub mod prelude {
     pub use crate::App;
     pub use spark_core::{
-        Aabb, Assets, Body, BodyKind, Camera, Collision, Color, EulerRot, Fog, Game, ImageData, Input, Key, Mat4, Material, MeshData,
-        MeshId, MouseButton, Object, ObjectId, PassSize, PlayParams, PostPass, Quat, RayHit, RenderSettings, Scene, ShaderData, ShaderId,
-        ShaderKind, Shape, SoundId, Sun, TextureFilter, TextureId, Time, VERSION, Vec2, Vec3, Vec4, World, vec2, vec3, vec4,
+        Aabb, Assets, Body, Body2d, BodyKind, Camera, Collision, Color, EulerRot, Fog, Game, ImageData, Input, Key, Mat4, Material,
+        MeshData, MeshId, MouseButton, Object, ObjectId, PassSize, PlayParams, PostPass, Quat, RayHit, RenderSettings, ReverbPreset,
+        ReverbZoneId, Scene, ShaderData, ShaderId, ShaderKind, Shape, Shape2d, SoundId, Sun, TextureFilter, TextureId, Time, VERSION, Vec2,
+        Vec3, Vec4, World, vec2, vec3, vec4,
     };
 }

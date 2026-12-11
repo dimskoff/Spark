@@ -1,0 +1,44 @@
+# Benchmarks and render counters
+
+> Frame times, resources and what the 3D pass and the 2D canvas drew.
+
+Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
+[API_REFERENCE.md](../API_REFERENCE.md).
+
+## Benchmarks and render counters (spark bench, spark report)
+
+```
+spark bench path/to/game [--frames N] [--size WxH] [--json]     # draw every frame, report frame times
+spark report path/to/game [--frames N] [--size WxH] [--json]    # one run: profile, bench, render and scene
+```
+
+`spark bench` runs the game headless, draws every frame and reports `update_ms`, `record_ms`, `gpu_ms` and `frame_ms`
+(`p50`, `p95`, `max`), `all_frame_ms`, `frames_over_60hz_budget`, the loaded resources and the render counters of the
+last frame. `frame_ms` leaves out the first frames (a tenth, at least five: shaders and textures load then);
+`all_frame_ms` covers every frame, so its `max` is usually the higher of the two and is not the steady-state cost.
+`spark report` returns those same numbers under `bench` and `render`, with the scene of the same frames.
+`bench.stream` is what `world.stream` did during the run (`cells_loaded`, `loads`, `unloads`, `errors`,
+`max_cells_per_frame`); `active` is false and every count is 0 when the game streamed no world.
+
+The 3D pass and the 2D canvas are counted separately, so neither kind of game looks empty:
+
+| field | what it counts |
+|---|---|
+| `draw_calls` | 3D color-pass batches (one per shader, material and blend run) |
+| `instances` | objects the 3D color pass drew; `occluded` and `culled` are the ones culling removed |
+| `gpu_culled` / `gpu_visible` | what the GPU cull pass itself rejected and kept (one frame old); 0 when the device runs the CPU path |
+| `triangles` | triangles the 3D color pass submitted |
+| `canvas_draw_calls` | 2D canvas batches, both layers: one per run of vertices that share a texture and filter |
+| `canvas_quads` | 2D canvas quads, both layers, six vertices each: a shape, a sprite and one glyph are one; a circle's fan counts one per six vertices |
+
+A game that draws only `draw.rect`, `draw.circle`, `draw.sprite` or `draw.text` reports 0 for `draw_calls`,
+`instances` and `triangles` (it has no 3D objects) and its real work in `canvas_draw_calls` / `canvas_quads`. The
+same fields appear under `scene.render` from `spark inspect --json` and in the MCP tools `spark_bench`,
+`spark_report` and `spark_inspect`.
+
+## API reference
+
+Signatures, field names, defaults and units for the items on this page. The full declarations are in
+[`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+

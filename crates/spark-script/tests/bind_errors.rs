@@ -15,7 +15,7 @@ fn run(source: &str) -> Option<String> {
     std::fs::write(&path, source).unwrap();
     let mut game = ScriptGame::new(path).hot_reload(false);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..3 {
         if game.error().is_some() {
@@ -50,6 +50,17 @@ fn failing(stmt: &str) -> String {
     message(&e)
 }
 
+/// The first value a script writes to a method is argument #1, not mlua's #2 (which counts `self`).
+#[test]
+fn method_arguments_are_numbered_without_self() {
+    let e =
+        run("local t = terrain.create({ size = vec3(32, 0, 32), layers = { { texture = Texture.checker(\"#5b8c3e\", \"#2f4d22\") } } })\n\
+         t:set_height(0/0, 0, 5, 1)\n")
+        .expect("a NaN x is an error");
+    let m = message(&e);
+    assert!(m.contains("bad argument #1 to `LuaTerrain.set_height`"), "{m}");
+}
+
 #[test]
 fn print_snapshot() {
     if std::env::var("SPARK_PRINT_SNAPSHOT").is_err() {
@@ -81,6 +92,7 @@ const STATEMENTS: &[&str] = &[
     "o.data = \"x\"",
     "o.data = {x = \"s\"}",
     "o.data = {1, 2, 3, 0/0}",
+    "local m = Material.texture(\"#5b8c3e\")",
     "o.normal_map = 5",
     "o.shader = 5",
     "b.velocity = \"x\"",
@@ -169,10 +181,11 @@ fn side_effects_of_body_and_light_fields() {
         b.gravity_scale = 0.5\nassert(b.gravity_scale == 0.5)\n\
         b.sensor = 1\nassert(b.sensor == true)\nb.sensor = nil\nassert(b.sensor == false)\n\
         assert(l.light.type == 'spot')\n\
-        l.light.intensity = -1\nassert(l.light.intensity == 0)\n\
-        l.light.range = 0\nassert(math.abs(l.light.range - 0.01) < 1e-6)\n\
-        l.light.angle = 500\nassert(math.abs(l.light.angle - 179) < 1e-3)\n\
-        l.light.softness = 7\nassert(l.light.softness == 1)\n\
+        assert(not pcall(function() l.light.intensity = -1 end))\n\
+        assert(not pcall(function() l.light.range = -1 end))\n\
+        assert(not pcall(function() l.light.angle = 500 end))\n\
+        assert(not pcall(function() l.light.softness = 7 end))\n\
+        l.light.softness = 0.5\nassert(l.light.softness == 0.5)\n\
         l.light.shadows = true\nassert(l.light.shadows == true)\n\
         l.light.color = '#0000ff'\nassert(l.light.color == Color.rgb(0, 0, 1))\n\
         l.light.type = 'point'\nassert(l.light.type == 'point' and l.light.angle == nil and l.light.shadows == true)\n\
@@ -201,15 +214,15 @@ const SNAPSHOT: &[(&str, &str)] = &[
     ("o.blend = \"bogus\"", "blend: unknown blend mode 'bogus' (allowed: auto, opaque, alpha, additive)"),
     ("o.blend = 5", "blend: expected a string, got integer"),
     ("o.blend = nil", "blend: expected a string, got nil"),
-    ("o.metallic = \"x\"", "bad argument #2 to `Obj.metallic`: runtime error: argument: expected a number, got string"),
-    ("o.metallic = nil", "bad argument #2 to `Obj.metallic`: runtime error: argument: expected a number, got nil"),
+    ("o.metallic = \"x\"", "bad argument #1 to `Obj.metallic`: runtime error: argument: expected a number, got string"),
+    ("o.metallic = nil", "bad argument #1 to `Obj.metallic`: runtime error: argument: expected a number, got nil"),
     (
         "o.metallic = 0/0",
-        "bad argument #2 to `Obj.metallic`: runtime error: argument: expected a finite number, got NaN (0/0 or math.sqrt(-1) somewhere?)",
+        "bad argument #1 to `Obj.metallic`: runtime error: argument: expected a finite number, got NaN (0/0 or math.sqrt(-1) somewhere?)",
     ),
-    ("o.metallic = 1e300", "bad argument #2 to `Obj.metallic`: runtime error: argument: number is too large (max about 3.4e38)"),
-    ("o.roughness = {}", "bad argument #2 to `Obj.roughness`: runtime error: argument: expected a number, got table"),
-    ("o.roughness = \"rough\"", "bad argument #2 to `Obj.roughness`: runtime error: argument: expected a number, got string"),
+    ("o.metallic = 1e300", "bad argument #1 to `Obj.metallic`: runtime error: argument: number is too large (max about 3.4e38)"),
+    ("o.roughness = {}", "bad argument #1 to `Obj.roughness`: runtime error: argument: expected a number, got table"),
+    ("o.roughness = \"rough\"", "bad argument #1 to `Obj.roughness`: runtime error: argument: expected a number, got string"),
     (
         "o.emissive = \"nope\"",
         "emissive: unknown color 'nope' (use \"#rrggbb\", 0xrrggbb or a name: white, black, gray, grey, red, green, blue, yellow, orange, purple, pink, brown, sky)",
@@ -218,6 +231,10 @@ const SNAPSHOT: &[(&str, &str)] = &[
     ("o.data = \"x\"", "data: expected a number, got string"),
     ("o.data = {x = \"s\"}", "data: expected a number, got string"),
     ("o.data = {1, 2, 3, 0/0}", "data: expected a finite number, got NaN (0/0 or math.sqrt(-1) somewhere?)"),
+    (
+        "local m = Material.texture(\"#5b8c3e\")",
+        "Material.texture: '#5b8c3e' is a colour, not an image; build a texture with Texture.checker(\"#5b8c3e\", \"#2f4d22\") or Texture.solid(Color.hex(\"#5b8c3e\")), or pass a file path like \"grass.png\"",
+    ),
     ("o.normal_map = 5", "normal_map: expected a Texture or an image path like \"player.png\", got integer"),
     ("o.shader = 5", "shader: expected a Shader (Shader.load(\"shaders/x.wgsl\")) or nil, got integer"),
     ("b.velocity = \"x\"", "obj.velocity: expected a vector like vec3(1, 2, 3), got string"),
@@ -234,9 +251,9 @@ const SNAPSHOT: &[(&str, &str)] = &[
     ("o.mass = 5", "obj.mass: object has no body (add one with obj:add_body() or spawn(..., { body = \"dynamic\" }))"),
     ("b.mass = -1", "obj.mass: must be greater than 0, got -1"),
     ("b.mass = 0", "obj.mass: must be greater than 0, got 0"),
-    ("b.mass = \"x\"", "bad argument #2 to `Obj.mass`: runtime error: argument: expected a number, got string"),
+    ("b.mass = \"x\"", "bad argument #1 to `Obj.mass`: runtime error: argument: expected a number, got string"),
     ("o.gravity_scale = 2", "obj.gravity_scale: object has no body (add one with obj:add_body() or spawn(..., { body = \"dynamic\" }))"),
-    ("b.gravity_scale = \"x\"", "bad argument #2 to `Obj.gravity_scale`: runtime error: argument: expected a number, got string"),
+    ("b.gravity_scale = \"x\"", "bad argument #1 to `Obj.gravity_scale`: runtime error: argument: expected a number, got string"),
     ("o.sensor = true", "obj.sensor: object has no body (add one with obj:add_body() or spawn(..., { body = \"dynamic\" }))"),
     ("l.light.intensity = \"x\"", "light.intensity: expected a number, got string"),
     ("l.light.range = {}", "light.range: expected a number, got table"),
@@ -284,30 +301,68 @@ const SNAPSHOT: &[(&str, &str)] = &[
     ("spawn(Mesh.cube(), \"red\", { data = \"x\" })", "property 'data': expected a number, got string"),
     (
         "spawn(Mesh.cube(), \"red\", { colour = \"red\" })",
-        "unknown property 'colour' (did you mean 'color'?) (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, light)",
+        "unknown property 'colour' (did you mean 'color'?) (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, body2d, light)",
     ),
     (
         "spawn(Mesh.cube(), \"red\", { mass = 5 })",
-        "unknown property 'mass' (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, light)",
+        "unknown property 'mass' (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, body2d, light)",
     ),
     (
         "spawn(Mesh.cube(), \"red\", { velocity = vec3(1, 0, 0) })",
-        "unknown property 'velocity' (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, light)",
+        "unknown property 'velocity' (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, body2d, light)",
     ),
     (
         "spawn(Mesh.cube(), \"red\", { x = 1 })",
-        "unknown property 'x' (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, light)",
+        "unknown property 'x' (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, body2d, light)",
     ),
     (
         "spawn(Mesh.cube(), \"red\", { metalic = 1 })",
-        "unknown property 'metalic' (did you mean 'metallic'?) (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, light)",
+        "unknown property 'metalic' (did you mean 'metallic'?) (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, body2d, light)",
     ),
     (
         "light({ intensty = 2 })",
-        "unknown property 'intensty' (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, light)",
+        "unknown property 'intensty' (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, body2d, light)",
     ),
     (
         "light({ colour = \"red\" })",
-        "unknown property 'colour' (did you mean 'color'?) (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, light)",
+        "unknown property 'colour' (did you mean 'color'?) (allowed: name, visible, position, rotation, scale, color, data, blend, double_sided, cast_shadow, pbr, metallic, roughness, emissive, alpha_cutoff, parent, shader, lod, normal_map, orm_map, emissive_map, body, body2d, light)",
     ),
 ];
+
+/// A typo in a physics table names the key the author meant. These are not in `SNAPSHOT` because that list is the
+/// frozen text of the hand-written closures; the hints were added later, on the table paths only.
+#[test]
+fn spec_key_typos_suggest_the_right_key() {
+    for (stmt, expected) in [
+        (
+            "spawn(Mesh.cube(), \"red\", { body = { siz = 1 } })",
+            "property 'body': unknown key 'siz' (did you mean 'size'?) (allowed: type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, velocity, angular_velocity)",
+        ),
+        (
+            "spawn(Mesh.cube(), \"red\", { body = { colliders = { { siz = 1 } } } })",
+            "property 'body'.colliders[1]: unknown key 'siz' (did you mean 'size'?) (allowed: shape, size, radius, height, position, rotation)",
+        ),
+        (
+            "spawn(Mesh.cube(), \"red\", { body = { shape = \"spehere\" } })",
+            "property 'body'.shape: unknown shape 'spehere' (did you mean 'sphere'?) (use auto, box, sphere, capsule, cylinder)",
+        ),
+        (
+            "spawn(Mesh.cube(), \"red\", { body = { type = \"dynmic\" } })",
+            "property 'body'.type: unknown body type 'dynmic' (did you mean 'dynamic'?) (use \"dynamic\", \"static\" or \"kinematic\")",
+        ),
+        (
+            "physics.overlap({ siz = 1 }, vec3(0, 0, 0))",
+            "overlap: unknown key 'siz' in the shape (did you mean 'size'?) (allowed: shape, size, radius, height)",
+        ),
+    ] {
+        assert_eq!(failing(stmt), expected, "{stmt}");
+    }
+}
+
+/// Restitution is a fraction: a rope with `bounciness = 2` would add energy on every contact, so it is an error, not a
+/// silently clamped value.
+#[test]
+fn rope_bounciness_is_a_fraction() {
+    let e = failing("physics.rope(vec3(0, 5, 0), vec3(1, 5, 0), { bounciness = 2 })");
+    assert_eq!(e, "physics.rope.bounciness: must be between 0 and 1, got 2");
+}

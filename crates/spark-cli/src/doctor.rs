@@ -61,7 +61,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
         None => check(
             "luau-lsp",
             "warn",
-            "not installed: `spark check --types` is skipped (optional; install from github.com/JohnnyMorganz/luau-lsp)",
+            "not installed: `spark check --types` fails because nothing can be type-checked (install from github.com/JohnnyMorganz/luau-lsp)",
         ),
     });
 

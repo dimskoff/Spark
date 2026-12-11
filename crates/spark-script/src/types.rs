@@ -172,6 +172,14 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 let t = to_normal_map(w, &v, &what)?;
                 w.scene.get_mut(id).ok_or_else(dead)?.material.emissive_map = t;
             }
+            "body" => {
+                let body = crate::physics::to_body(&v, &what)?;
+                crate::physics::place_body(w, id, Some(body), &what)?;
+            }
+            "body2d" => {
+                let body = crate::physics2d::to_body(&v, &what)?;
+                crate::physics2d::place_body(w, id, Some(body), &what)?;
+            }
             _ => {
                 let o = w.scene.get_mut(id).ok_or_else(dead)?;
                 // name, position, rotation, scale, visible and the material fields: the registry accessors.
@@ -182,7 +190,6 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
                 match k.as_str() {
                     "shader" => o.material.shader = crate::shader::to_shader(&v, &what)?,
                     "lod" => o.lod = to_lod(&v, &what)?,
-                    "body" => o.body = Some(crate::physics::to_body(&v, &what)?),
                     "light" => o.light = Some(crate::light::to_light(&v, &what)?),
                     _ => return Err(unknown_property(&k)),
                 }
@@ -193,7 +200,8 @@ pub(crate) fn apply_props(w: &mut World, id: ObjectId, props: Option<Table>) -> 
 }
 
 /// Object members that are not registry fields: the id, the `x`/`y`/`z` shortcuts, the component handles and the hierarchy.
-const OBJ_EXTRA_FIELDS: &[&str] = &["id", "x", "y", "z", "material", "parent", "body", "light", "script", "tags"];
+const OBJ_EXTRA_FIELDS: &[&str] =
+    &["id", "x", "y", "z", "material", "parent", "body", "body2d", "velocity2d", "angular_velocity2d", "light", "script", "tags", "bones"];
 
 /// Methods of an object (suggestions for "unknown field"; the real lookup is mlua's).
 const OBJ_METHODS: &[&str] = &[
@@ -225,7 +233,16 @@ const OBJ_METHODS: &[&str] = &[
     "impulse",
     "force",
     "torque",
+    "add_body2d",
+    "remove_body2d",
+    "impulse2d",
+    "force2d",
+    "torque2d",
+    "move2d",
     "play",
+    "play_layer",
+    "stop_layer",
+    "morph_weights",
     "stop",
     "is_playing",
     "animation",
@@ -235,7 +252,15 @@ const OBJ_METHODS: &[&str] = &[
     "animation_state",
     "animations",
     "ik",
+    "foot_ik",
+    "motion_matching",
+    "motion_target",
     "particles",
+    "attach_skeleton2d",
+    "play_skeleton2d",
+    "stop_skeleton2d",
+    "detach_skeleton2d",
+    "bone",
     "root_motion",
     "root_motion_delta",
     "set_param",
@@ -248,6 +273,8 @@ const OBJ_METHODS: &[&str] = &[
     "has_tag",
     "add_tag",
     "remove_tag",
+    "destructible",
+    "shatter",
 ];
 
 /// Every name that can follow `obj.`: the fields of the component registry that live flat on the object (`lua` names
@@ -276,6 +303,8 @@ impl UserData for Obj {
         f.add_field_method_set("y", |lua, this, Num(v): Num| write(lua, this.0, |o| o.transform.position.y = v));
         f.add_field_method_set("z", |lua, this, Num(v): Num| write(lua, this.0, |o| o.transform.position.z = v));
         f.add_field_method_get("material", |lua, this| read(lua, this.0, |_, o| LuaMaterial(o.material)));
+        // The world-space bones of the attached 2D skeleton (empty when the object has none).
+        f.add_field_method_get("bones", |lua, this| crate::skeleton2d::bones_of(lua, this.0));
         f.add_field_method_get("normal_map", |lua, this| read(lua, this.0, |_, o| o.material.normal_map.map(LuaTexture)));
         f.add_field_method_set("normal_map", |lua, this, v: Value| {
             let id = this.0;
@@ -344,6 +373,7 @@ impl UserData for Obj {
             with(lua, |w| set_parent(w, this.0, p))
         });
         crate::physics::add_object_fields(f);
+        crate::physics2d::add_object_fields(f);
         crate::light::add_object_fields(f);
         // Tags (ADR 0005): reading gives a new list, assigning replaces them (nil = none).
         f.add_field_method_get("tags", |lua, this| {
@@ -366,8 +396,12 @@ impl UserData for Obj {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         crate::flow::add_object_methods(m);
         crate::physics::add_object_methods(m);
+        crate::physics2d::add_object_methods(m);
+        crate::destruction::add_object_methods(m);
         crate::model::add_object_methods(m);
         crate::particles::add_object_methods(m);
+        crate::trail::add_object_methods(m);
+        crate::skeleton2d::add_object_methods(m);
         m.add_method("exists", |lua, this, ()| with(lua, |w| Ok(w.scene.contains(this.0))));
         m.add_method("has_tag", |lua, this, tag: String| read(lua, this.0, |_, o| o.has_tag(&tag)));
         m.add_method("add_tag", |lua, this, tag: String| {
@@ -406,11 +440,16 @@ impl UserData for Obj {
             let p = to_parent(&v, "set_parent")?;
             with(lua, |w| set_parent(w, this.0, p))
         });
-        m.add_method("children", |lua, this, ()| with(lua, |w| Ok(w.scene.children(this.0).into_iter().map(Obj).collect::<Vec<_>>())));
+        m.add_method("children", |lua, this, ()| {
+            must_exist(lua, this.0)?;
+            with(lua, |w| Ok(w.scene.children(this.0).into_iter().map(Obj).collect::<Vec<_>>()))
+        });
         m.add_method("world_position", |lua, this, ()| read(lua, this.0, |w, _| vv(w.scene.world_position(this.0))));
-        m.add_method("forward", |lua, this, ()| read(lua, this.0, |_, o| vv(o.forward())));
-        m.add_method("right", |lua, this, ()| read(lua, this.0, |_, o| vv(o.transform.rotation * Vec3::X)));
-        m.add_method("up", |lua, this, ()| read(lua, this.0, |_, o| vv(o.transform.rotation * Vec3::Y)));
+        // Axes are world axes, like `world_position` and `bounds`: a script must not mix a world point with a local
+        // axis just because the object has a rotated parent.
+        m.add_method("forward", |lua, this, ()| read(lua, this.0, |w, _| vv(w.scene.world_parts(this.0).1 * Vec3::NEG_Z)));
+        m.add_method("right", |lua, this, ()| read(lua, this.0, |w, _| vv(w.scene.world_parts(this.0).1 * Vec3::X)));
+        m.add_method("up", |lua, this, ()| read(lua, this.0, |w, _| vv(w.scene.world_parts(this.0).1 * Vec3::Y)));
         m.add_method("bounds", |lua, this, ()| {
             read(lua, this.0, |w, _| {
                 let b = w.scene.world_bounds(this.0);
@@ -469,6 +508,14 @@ pub struct LuaMesh(pub MeshId);
 
 impl UserData for LuaMesh {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("free", |lua, this, ()| {
+            with(lua, |w| {
+                if w.assets.free_mesh(this.0) {
+                    return Ok(());
+                }
+                Err(rt("mesh:free: only meshes made with Mesh.custom can be freed (the others are shared)"))
+            })
+        });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Mesh(#{})", this.0.0)));
     }
 }
@@ -482,6 +529,15 @@ impl UserData for LuaTexture {
         f.add_field_method_get("height", |lua, this| with(lua, |w| Ok(w.assets.texture(this.0).map(|t| t.height).unwrap_or(0))));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("free", |lua, this, ()| {
+            crate::api::forget_texture(lua, this.0);
+            with(lua, |w| {
+                if w.assets.free_texture(this.0) {
+                    return Ok(());
+                }
+                Err(rt("texture:free: this texture is part of a model; free the model (model:free())"))
+            })
+        });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| Ok(format!("Texture(#{})", this.0.0)));
     }
 }
@@ -528,6 +584,18 @@ impl UserData for LuaMaterial {
         f.add_field_method_get("orm_map", |_, this| Ok(this.0.orm_map.map(LuaTexture)));
         f.add_field_method_get("emissive_map", |_, this| Ok(this.0.emissive_map.map(LuaTexture)));
         f.add_field_method_get("alpha_cutoff", |_, this| Ok(this.0.alpha_cutoff));
+        f.add_field_method_get("clearcoat", |_, this| Ok(this.0.clearcoat));
+        f.add_field_method_get("clearcoat_roughness", |_, this| Ok(this.0.clearcoat_roughness));
+        f.add_field_method_get("sheen", |_, this| Ok(this.0.sheen));
+        f.add_field_method_get("sheen_roughness", |_, this| Ok(this.0.sheen_roughness));
+        f.add_field_method_get("transmission", |_, this| Ok(this.0.transmission));
+        f.add_field_method_get("ior", |_, this| Ok(this.0.ior));
+        f.add_field_method_get("thickness", |_, this| Ok(this.0.thickness));
+        f.add_field_method_get("transmission_tint", |_, this| Ok(LuaColor(this.0.transmission_tint)));
+        f.add_field_method_get("subsurface", |_, this| Ok(this.0.subsurface));
+        f.add_field_method_get("subsurface_color", |_, this| Ok(LuaColor(this.0.subsurface_color)));
+        f.add_field_method_get("subsurface_radius", |_, this| Ok(this.0.subsurface_radius));
+        f.add_field_method_get("subsurface_thickness", |_, this| Ok(this.0.subsurface_thickness));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("tiling", |_, this, (Num(x), ONum(y)): (Num, ONum)| Ok(LuaMaterial(this.0.with_tiling(x, y.unwrap_or(x)))));
@@ -555,6 +623,29 @@ impl UserData for LuaMaterial {
             let t = with(lua, |w| to_normal_map(w, &v, "with_emissive_map"))?;
             Ok(LuaMaterial(this.0.with_emissive_map(t)))
         });
+        m.add_method("with_sheen", |_, this, (Num(amount), ONum(rough)): (Num, ONum)| {
+            Ok(LuaMaterial(this.0.with_sheen(amount, rough.unwrap_or(0.5))))
+        });
+        m.add_method("with_clearcoat", |_, this, (Num(amount), ONum(rough)): (Num, ONum)| {
+            Ok(LuaMaterial(this.0.with_clearcoat(amount, rough.unwrap_or(0.05))))
+        });
+        m.add_method("with_transmission", |_, this, (Num(amount), ONum(ior), ONum(thickness), tint): (Num, ONum, ONum, Option<Value>)| {
+            let tint = match tint {
+                Some(v) => to_color(&v, "with_transmission")?,
+                None => Color::WHITE,
+            };
+            Ok(LuaMaterial(this.0.with_transmission(amount, ior.unwrap_or(1.5), thickness.unwrap_or(0.05), tint)))
+        });
+        m.add_method("with_subsurface", |_, this, (Num(amount), color, ONum(radius)): (Num, Value, ONum)| {
+            Ok(LuaMaterial(this.0.with_subsurface(
+                amount,
+                to_color(&color, "with_subsurface")?,
+                radius.unwrap_or(spark_core::material::DEFAULT_SUBSURFACE_RADIUS),
+            )))
+        });
+        m.add_method("with_subsurface_thickness", |_, this, Num(thickness): Num| {
+            Ok(LuaMaterial(this.0.with_subsurface_thickness(thickness)))
+        });
         m.add_method("with_alpha_cutoff", |_, this, Num(v): Num| {
             let mut m = this.0;
             m.alpha_cutoff = v.clamp(0.0, 1.0);
@@ -578,6 +669,8 @@ pub(crate) struct Cam;
 
 impl UserData for Cam {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        // `camera.rig({...})` is a field holding a function: the dot form, not `camera:rig(...)`, is the API.
+        f.add_field_method_get("rig", |lua, _| lua.create_function(|lua, opts: Table| crate::camera_rig::create(lua, &opts)));
         f.add_field_method_get("position", |lua, _| with(lua, |w| Ok(vv(w.scene.camera.position))));
         f.add_field_method_set("position", |lua, _, v: Value| {
             let p = to_vec3(&v, "camera.position")?;

@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use glam::Vec2;
+
 use crate::input::{Input, Key, MouseButton, PadAxis, PadButton};
 
 /// One thing an action is bound to. Text form: `"space"`, `"mouse:left"`, `"pad:a"`, `"pad:left_x+"`.
@@ -126,6 +128,19 @@ impl Input {
         self.action_strength(action).map(|s| s >= AXIS_DOWN)
     }
 
+    /// `plus` minus `minus`, -1..1: a key counts 1, a stick its analog strength. `None`: an action is unknown.
+    pub fn action_axis(&self, minus: &str, plus: &str) -> Option<f32> {
+        Some(self.action_strength(plus)? - self.action_strength(minus)?)
+    }
+
+    /// `(x, y)` from four actions: x = [`Self::action_axis`]`(left, right)`, y = `(down, up)`. The length is clamped
+    /// to 1, so a diagonal does not move faster than a single direction.
+    pub fn action_vector(&self, left: &str, right: &str, down: &str, up: &str) -> Option<Vec2> {
+        let v = Vec2::new(self.action_axis(left, right)?, self.action_axis(down, up)?);
+        let len = v.length();
+        Some(if len > 1.0 { v / len } else { v })
+    }
+
     /// Went down this frame (in `fixed_update`: since the last fixed step).
     pub fn action_pressed(&self, action: &str) -> Option<bool> {
         let a = self.actions.map.get(action)?;
@@ -181,6 +196,7 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::DEFAULT_DEAD_ZONE;
 
     fn bind(i: &mut Input, action: &str, list: &[&str]) {
         i.actions.bind(action, list.iter().map(|t| Binding::parse(t).unwrap()).collect());
@@ -234,5 +250,62 @@ mod tests {
         assert_eq!(i.captured().unwrap().name(), "mouse:right");
         i.key_event(Key::K, true);
         assert_eq!(i.captured().unwrap().name(), "k");
+    }
+
+    #[test]
+    fn axis_mixes_keys_and_sticks() {
+        let mut i = Input::default();
+        i.pad_connected(1, "pad");
+        bind(&mut i, "left", &["a", "pad:left_x-"]);
+        bind(&mut i, "right", &["d", "pad:left_x+"]);
+        assert_eq!(i.action_axis("left", "right"), Some(0.0));
+        i.key_event(Key::D, true);
+        assert_eq!(i.action_axis("left", "right"), Some(1.0), "a key is a full push");
+        i.key_event(Key::D, false);
+        i.set_dead_zone(0.0);
+        i.pad_axis_event(1, PadAxis::LeftX, 0.6);
+        assert!((i.action_axis("left", "right").unwrap() - 0.6).abs() < 1e-6, "a stick keeps its analog value");
+        i.pad_axis_event(1, PadAxis::LeftX, -0.6);
+        assert!((i.action_axis("left", "right").unwrap() + 0.6).abs() < 1e-6, "a negative half axis drives 'left'");
+    }
+
+    #[test]
+    fn vector_clamps_a_diagonal_to_unit_length() {
+        let mut i = Input::default();
+        bind(&mut i, "left", &["a"]);
+        bind(&mut i, "right", &["d"]);
+        bind(&mut i, "down", &["s"]);
+        bind(&mut i, "up", &["w"]);
+        i.key_event(Key::D, true);
+        i.key_event(Key::W, true);
+        let v = i.action_vector("left", "right", "down", "up").unwrap();
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((v.length() - 1.0).abs() < 1e-6, "a diagonal is not faster: {v}");
+        assert!((v.x - diagonal).abs() < 1e-6 && (v.y - diagonal).abs() < 1e-6, "both axes are even: {v}");
+        i.key_event(Key::W, false);
+        let v = i.action_vector("left", "right", "down", "up").unwrap();
+        assert!((v - Vec2::X).length() < 1e-6, "one direction is a unit vector: {v}");
+        i.key_event(Key::A, true);
+        let v = i.action_vector("left", "right", "down", "up").unwrap();
+        assert!(v.length() < 1e-6, "opposite keys cancel: {v}");
+    }
+
+    #[test]
+    fn dead_zone_rescales_the_remaining_travel() {
+        let mut i = Input::default();
+        i.pad_connected(1, "pad");
+        bind(&mut i, "right", &["pad:left_x+"]);
+        assert_eq!(i.dead_zone(), DEFAULT_DEAD_ZONE);
+        i.set_dead_zone(0.5);
+        i.pad_axis_event(1, PadAxis::LeftX, 0.5);
+        assert_eq!(i.action_strength("right"), Some(0.0), "the edge of the dead zone is 0");
+        i.pad_axis_event(1, PadAxis::LeftX, 0.75);
+        assert!((i.action_strength("right").unwrap() - 0.5).abs() < 1e-6, "half the remaining travel is 0.5");
+        i.pad_axis_event(1, PadAxis::LeftX, 1.0);
+        assert_eq!(i.action_strength("right"), Some(1.0));
+        // The zone is radial: each axis alone would leave it, the stick as a whole does not.
+        i.pad_axis_event(1, PadAxis::LeftX, 0.1);
+        i.pad_axis_event(1, PadAxis::LeftY, 0.1);
+        assert_eq!(i.action_strength("right"), Some(0.0));
     }
 }

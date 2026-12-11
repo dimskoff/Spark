@@ -1,6 +1,7 @@
 //! The editor window: switches between the welcome screen and an open project, owns the settings.
 
 use std::path::{Path, PathBuf};
+use std::{cell::Cell, rc::Rc};
 
 use eframe::egui;
 use spark_project::NotAProject;
@@ -41,11 +42,25 @@ pub struct EditorApp {
     /// The window close button was pressed with unsaved files: ask first.
     confirm_quit: bool,
     quit_confirmed: bool,
+    smoke: Option<Rc<Cell<bool>>>,
+    screenshot_requested: bool,
+    /// `SPARK_EDITOR_SCREENSHOT=out.png`: draw a few frames, save the window as a PNG and quit (docs, UI review).
+    shot: Option<Shot>,
+}
+
+/// A screenshot of the editor for the docs and for reviewing the UI.
+struct Shot {
+    path: PathBuf,
+    /// `SPARK_EDITOR_SHOT_STATE`: comma-separated things to set up first: `palette`, `insert`, `select`, `game`, `script`.
+    state: String,
+    frame: u32,
+    requested: bool,
 }
 
 impl EditorApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, target: Option<PathBuf>) -> Self {
-        let settings = Settings::load();
+    pub fn new(cc: &eframe::CreationContext<'_>, target: Option<PathBuf>, smoke: Option<Rc<Cell<bool>>>) -> Self {
+        let isolated = smoke.is_some() || std::env::var_os("SPARK_EDITOR_SCREENSHOT").is_some();
+        let settings = if isolated { Settings::default() } else { Settings::load() };
         i18n::set_lang(settings.language());
         theme::apply(&cc.egui_ctx, settings.ui_scale);
         let mut app = Self {
@@ -56,6 +71,14 @@ impl EditorApp {
             window_title: String::new(),
             confirm_quit: false,
             quit_confirmed: false,
+            smoke,
+            screenshot_requested: false,
+            shot: std::env::var_os("SPARK_EDITOR_SCREENSHOT").map(|p| Shot {
+                path: PathBuf::from(p),
+                state: std::env::var("SPARK_EDITOR_SHOT_STATE").unwrap_or_default(),
+                frame: 0,
+                requested: false,
+            }),
         };
         if let Some(path) = target {
             app.open_project(&path);
@@ -72,7 +95,7 @@ impl EditorApp {
                     self.toasts.warning(w.clone());
                 }
                 self.settings.touch_recent(&project.root, &project.title);
-                self.settings.save();
+                self.save_settings();
                 let ws = Workspace::open(project, &self.settings, &mut self.toasts);
                 self.screen = Screen::Workspace(Box::new(ws));
             }
@@ -102,9 +125,87 @@ impl EditorApp {
     fn close_project(&mut self) {
         if let Screen::Workspace(ws) = &mut self.screen {
             ws.remember(&mut self.settings);
-            self.settings.save();
+            self.save_settings();
         }
         self.screen = Screen::Welcome(WelcomeScreen::new(&self.settings));
+    }
+
+    fn save_settings(&self) {
+        if self.smoke.is_none() && self.shot.is_none() {
+            self.settings.save();
+        }
+    }
+
+    /// The release smoke check waits for a screenshot from the native renderer.
+    fn smoke_frame(&mut self, ctx: &egui::Context) {
+        let Some(rendered) = &self.smoke else { return };
+        if !matches!(&self.screen, Screen::Workspace(ws) if ws.has_open_scene()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Screenshot { image, .. } if !image.pixels.is_empty()))) {
+            rendered.set(true);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if !self.screenshot_requested {
+            self.screenshot_requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+    }
+
+    fn shot_frame(&mut self, ctx: &egui::Context) {
+        let Some(shot) = &mut self.shot else { return };
+        shot.frame += 1;
+        ctx.request_repaint();
+        if shot.frame == 3
+            && let Screen::Workspace(ws) = &mut self.screen
+        {
+            // `ask:` takes the rest of the state (it may contain commas).
+            let (steps, ask) = match shot.state.split_once("ask:") {
+                Some((before, text)) => (before, Some(text.trim().to_string())),
+                None => (shot.state.as_str(), None),
+            };
+            for step in steps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                ws.prepare_shot(step);
+            }
+            if let Some(text) = ask {
+                ws.shot_ask = Some(text);
+            }
+        }
+        // A question to the assistant: wait (up to 10 minutes) until it has answered.
+        let waiting = matches!(&self.screen, Screen::Workspace(ws) if ws.shot_waiting()) && shot.frame < 60 * 600;
+        if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
+        let image = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(image) = image {
+            let [w, h] = image.size;
+            let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+            match image::RgbaImage::from_raw(w as u32, h as u32, bytes).map(|img| img.save(&shot.path)) {
+                Some(Ok(())) => log::info!("screenshot: {}", shot.path.display()),
+                Some(Err(e)) => log::error!("screenshot: {e}"),
+                None => log::error!("screenshot: bad image size"),
+            }
+            // `SPARK_EDITOR_SHOT_UNDO=1`: press Ctrl+Z once and take a second picture (`<name>-undo.png`).
+            if std::env::var_os("SPARK_EDITOR_SHOT_UNDO").is_some()
+                && !shot.path.to_string_lossy().contains("-undo")
+                && let Screen::Workspace(ws) = &mut self.screen
+            {
+                ws.prepare_shot("undo");
+                let stem = shot.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                shot.path = shot.path.with_file_name(format!("{stem}-undo.png"));
+                shot.requested = false;
+                shot.frame = 10;
+                return;
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if shot.frame >= 40 && !shot.requested {
+            shot.requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
     }
 
     fn apply_settings(&mut self, ctx: &egui::Context) {
@@ -113,7 +214,7 @@ impl EditorApp {
             ctx.set_zoom_factor(self.settings.ui_scale);
             self.applied_scale = self.settings.ui_scale;
         }
-        self.settings.save();
+        self.save_settings();
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
@@ -199,13 +300,15 @@ impl eframe::App for EditorApp {
         self.quit_dialog(&ctx);
         self.update_title(&ctx);
         self.toasts.show(&ctx);
+        self.smoke_frame(&ctx);
+        self.shot_frame(&ctx);
     }
 
     fn on_exit(&mut self) {
         if let Screen::Workspace(ws) = &mut self.screen {
             ws.remember(&mut self.settings);
         }
-        self.settings.save();
+        self.save_settings();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

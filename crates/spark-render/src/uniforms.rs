@@ -1,4 +1,7 @@
-//! CPU mirrors of the uniform blocks declared in the WGSL shaders (layout must match).
+//! CPU mirrors of the blocks declared in the WGSL shaders (layout must match).
+//!
+//! The frame block is a uniform buffer; the per-light array is a storage buffer (group 0, binding 6), so a frame
+//! with 256 lights no longer needs 16 KiB of uniform space or a full uniform re-upload when one light moves.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -19,12 +22,15 @@ pub(crate) struct FrameUniform {
     pub(crate) ambient: [f32; 4],
     pub(crate) fog_color: [f32; 4],
     pub(crate) fog: [f32; 4],
+    /// x = number of entries in the `lights` storage buffer (group 0, binding 6), y = decals, z = reflection probes.
     pub(crate) light_count: [u32; 4],
-    pub(crate) lights: [LightUniform; MAX_LIGHTS],
     pub(crate) shadow_view_proj: [[f32; 4]; 4],
     /// enabled, 1 / map size, normal offset, shadow distance
     pub(crate) shadow: [f32; 4],
     pub(crate) prev_view_proj: [[f32; 4]; 4],
+    /// x,y = clip-space translation that turns `prev_view_proj` into the matrix the history image and depth were drawn
+    /// with (the difference between last frame's and this frame's TAA jitter). z,w unused.
+    pub(crate) history_shift: [f32; 4],
     pub(crate) sky_top: [f32; 4],
     pub(crate) sky_bottom: [f32; 4],
     /// enabled, cubemap blend, lighting strength, cubemap mip count
@@ -37,12 +43,29 @@ pub(crate) struct FrameUniform {
     pub(crate) shadow_splits: [f32; 4],
     pub(crate) shadow_offsets: [f32; 4],
     pub(crate) shadow_count: [u32; 4],
+    /// x = prefiltered specular mip count (0 = no image-based lighting maps), y = SSR strength, z = SSR distance,
+    /// w = debug view.
+    pub(crate) ibl: [f32; 4],
+    /// x = screen-space GI strength (0 until a frame is in the history), y = its ray length (m), z = contact shadow
+    /// strength (0 = off), w = contact shadow length (m).
+    pub(crate) gi: [f32; 4],
+    /// x = height fog falloff per metre (0 = the fog is the same at every height), y = height (m) where it is at full
+    /// strength, z/w reserved.
+    pub(crate) fog_height: [f32; 4],
+    /// xyz = min corner of the irradiance probe grid (m), w = its strength (0 = off).
+    pub(crate) probes: [f32; 4],
+    /// xyz = number of probes per axis, w = distance between probes (m).
+    pub(crate) probes_info: [f32; 4],
 }
 
 /// Cascades of the sun shadow map. Must match `shadow_cascades` in `common.wgsl`.
 pub(crate) const MAX_CASCADES: usize = 4;
 
 pub(crate) const MAX_LIGHTS: usize = spark_core::Light::MAX_VISIBLE;
+/// Group-0 binding of the per-frame light storage buffer (`array<Light>` in `common.wgsl`).
+pub(crate) const LIGHT_BINDING: u32 = 6;
+/// Byte size of the light storage buffer: one 64-byte `Light` per visible slot.
+pub(crate) const LIGHTS_BUFFER_SIZE: u64 = (MAX_LIGHTS * std::mem::size_of::<LightUniform>()) as u64;
 /// Point / spot lights with a shadow cube: six faces each, layers of one depth texture array.
 pub(crate) const MAX_SHADOWED: usize = spark_core::Light::MAX_SHADOWED;
 /// Must match the array length of `light_shadow_view_proj` in `common.wgsl`.
@@ -63,6 +86,64 @@ pub(crate) struct LightUniform {
     pub(crate) params: [f32; 4],
 }
 
+/// Layout entry of the light storage buffer (group 0, binding [`LIGHT_BINDING`]).
+///
+/// The shader declares `array<Light>` with no length, so the buffer only has to hold one element.
+pub(crate) fn light_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: LIGHT_BINDING,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<LightUniform>() as u64),
+        },
+        count: None,
+    }
+}
+
+/// Group-0 binding of the cluster grid storage buffer (`array<u32>` in `surface.wgsl`; the layout and the
+/// builder are in [`crate::clusters`]). Bindings 0 to 9 of group 0 were taken and all four bind groups of the mesh
+/// pipeline are bound, so the third storage buffer lives here instead of in a fifth group.
+pub(crate) const CLUSTER_BINDING: u32 = 10;
+
+/// Layout entry of the cluster grid (group 0, binding [`CLUSTER_BINDING`]).
+///
+/// The shader declares `array<u32>` with no length, so the buffer only has to hold one word.
+pub(crate) fn cluster_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: CLUSTER_BINDING,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: std::num::NonZeroU64::new(4),
+        },
+        count: None,
+    }
+}
+
+/// The cluster grid, [`crate::clusters::CLUSTER_BUFFER_SIZE`] bytes. Uploaded once per frame: its header carries the
+/// grid size, so an unwritten buffer would mean "no light anywhere" rather than "no clusters".
+pub(crate) fn cluster_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spark clusters"),
+        size: crate::clusters::CLUSTER_BUFFER_SIZE,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// The light storage buffer, [`LIGHTS_BUFFER_SIZE`] bytes. Upload the kept lights once per frame.
+pub(crate) fn light_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spark lights"),
+        size: LIGHTS_BUFFER_SIZE,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 /// Matches `struct Object` in spark-core/src/shaders/surface.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -77,6 +158,18 @@ pub(crate) struct ObjectUniform {
     pub(crate) pbr: [f32; 4],
     /// rgb (linear), alpha cutoff
     pub(crate) emissive: [f32; 4],
+    /// clear coat amount, clear coat roughness, sheen amount, sheen roughness
+    pub(crate) coat: [f32; 4],
+    /// transmission amount, index of refraction, thickness (m), reserved
+    pub(crate) glass: [f32; 4],
+    /// rgb = per-metre Beer-Lambert absorption of the transmission tint, a = reserved
+    pub(crate) glass_tint: [f32; 4],
+    /// subsurface amount (0 = none), its mean free path, the thickness light crosses, unused
+    pub(crate) subsurface: [f32; 4],
+    /// rgb of the scattered light (linear), unused alpha
+    pub(crate) subsurface_tint: [f32; 4],
+    /// terrain layer count (0 = not a terrain chunk), max_height, has splat, has normal atlas
+    pub(crate) terrain: [f32; 4],
 }
 
 /// Matches `struct PassInfo` in spark-core/src/shaders/post.wgsl.
@@ -85,4 +178,78 @@ pub(crate) struct ObjectUniform {
 pub(crate) struct PassUniform {
     pub(crate) input_size: [f32; 4],
     pub(crate) output_size: [f32; 4],
+}
+
+/// Matches `struct CullParams` in spark-render/src/shaders/gpu_cull.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GpuCullParams {
+    pub(crate) view_proj: [[f32; 4]; 4],
+    /// xyz camera position, w near plane.
+    pub(crate) camera: [f32; 4],
+    /// xyz camera forward axis, w far plane.
+    pub(crate) forward: [f32; 4],
+    /// x scale, y scale (scene size / tile edge), z tiles x, w tiles y.
+    pub(crate) grid: [f32; 4],
+    /// occlusion on (0 / 1), nearest surface, margin base, margin fraction.
+    pub(crate) flags: [f32; 4],
+    /// The view-projection that rendered the pyramid (the previous frame's).
+    pub(crate) prev_view_proj: [[f32; 4]; 4],
+    /// Color record count, batch count, 0, 0.
+    pub(crate) counters: [u32; 4],
+}
+
+/// Matches `struct CullRecord` in spark-render/src/shaders/gpu_cull.wgsl: the local bounds of one color-pass record,
+/// and its batch / flags / object index / compacted-list base.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(crate) struct GpuCullRecord {
+    pub(crate) min: [f32; 4],
+    pub(crate) max: [f32; 4],
+    /// batch index, flags (1 = opaque), object record index, list base.
+    pub(crate) info: [u32; 4],
+}
+
+/// Words of one `DrawIndexedIndirect` argument block: index count, instance count, first index, base vertex,
+/// first instance.
+pub(crate) const INDIRECT_ARGS_WORDS: usize = 5;
+/// Bytes of one `DrawIndexedIndirect` argument block.
+pub(crate) const INDIRECT_ARGS_BYTES: u64 = (INDIRECT_ARGS_WORDS * std::mem::size_of::<u32>()) as u64;
+
+/// One `DrawIndexedIndirect` argument block, four bytes each.
+pub(crate) fn indirect_args(index_count: u32, instance_count: u32, first_instance: u32) -> [u32; INDIRECT_ARGS_WORDS] {
+    [index_count, instance_count, 0, 0, first_instance]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_block_and_lights_fit_their_bindings() {
+        // RD-04: the frame block must stay small enough to leave room in the 16 KiB uniform binding (clusters,
+        // decals, a second object page). Moving the light array out took it from 8,096 to 4,000 bytes; the
+        // image-based lighting word (RD-10) brought it to 4,016, and the history reprojection to exactly 4,096.
+        assert!(std::mem::size_of::<FrameUniform>() <= 4096);
+        // The lights are a storage buffer with a runtime-sized array: one 64-byte element, no padding.
+        assert_eq!(std::mem::size_of::<LightUniform>(), 64);
+        assert_eq!(MAX_LIGHTS, 256);
+        assert_eq!(LIGHTS_BUFFER_SIZE, 16 * 1024);
+        assert_eq!(LIGHT_BINDING, 6);
+    }
+
+    #[test]
+    fn cluster_buffer_fits_the_desktop_binding() {
+        use crate::clusters::{CLUSTER_BUFFER_SIZE, CLUSTER_COUNT, MAX_CLUSTER_LIGHTS};
+        // The whole grid in one binding: the header, one (offset, count) range per cluster and a fixed page of 128
+        // global light indices per cluster.
+        assert_eq!(CLUSTER_COUNT, 3456);
+        assert_eq!(CLUSTER_BUFFER_SIZE, 1_797_152);
+        const { assert!(CLUSTER_BUFFER_SIZE > LIGHTS_BUFFER_SIZE, "the cluster block is the widest of the three") };
+        assert_eq!(CLUSTER_COUNT * MAX_CLUSTER_LIGHTS * std::mem::size_of::<u32>(), 1_769_472, "the index page is u32 words");
+        // It has to fit one storage binding of the desktop profile, which is what the device gate asks for.
+        let fits = wgpu::Limits::default().max_storage_buffer_binding_size;
+        assert!(CLUSTER_BUFFER_SIZE <= fits, "{CLUSTER_BUFFER_SIZE} bytes does not fit a {fits}-byte binding");
+        assert_eq!(CLUSTER_BINDING, 10, "group 0 bindings 0 to 9 are taken");
+    }
 }

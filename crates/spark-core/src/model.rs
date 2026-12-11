@@ -1,6 +1,7 @@
 //! 3D models: glTF 2.0 (`.glb` / `.gltf`) loading - meshes, base-color materials, the node hierarchy,
 //! skins and animation clips. Spawning and playback live in [`crate::animation`].
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use glam::{Mat4, Quat, Vec3, Vec4};
@@ -15,7 +16,7 @@ use crate::mesh::{Aabb, MeshData, Vertex};
 pub struct ModelId(pub u32);
 
 /// One node of the model hierarchy (a bone, a mesh holder or an empty).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ModelNode {
     pub name: String,
     pub parent: Option<usize>,
@@ -27,39 +28,52 @@ pub struct ModelNode {
     pub mesh: Option<usize>,
     /// Index into [`ModelData::skins`].
     pub skin: Option<usize>,
+    /// Initial morph weights, shared by the primitives of this mesh node.
+    pub morph_weights: Vec<f32>,
 }
 
 /// Per-vertex bone influences of a skinned primitive (4 bones per vertex).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct SkinWeights {
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
 }
 
 /// Part of a mesh with one material.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Primitive {
     /// Bind-pose mesh (shared by every instance).
     pub mesh: MeshId,
     pub material: Material,
     pub skin: Option<SkinWeights>,
+    pub morph_targets: Vec<MorphTarget>,
+    /// Generated detail meshes in increasing camera distance.
+    pub lod: Vec<(f32, MeshId)>,
 }
 
-#[derive(Clone, Debug, Default)]
+/// Per-vertex displacements for a glTF morph target. Empty arrays mean no displacement for that attribute.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct MorphTarget {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub tangents: Vec<[f32; 3]>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Skin {
     /// Joint node indices.
     pub joints: Vec<usize>,
     pub inverse_bind: Vec<Mat4>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Property {
     Translation,
     Rotation,
     Scale,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Interpolation {
     Step,
     Linear,
@@ -68,7 +82,7 @@ pub enum Interpolation {
 }
 
 /// Keyframes of one node property. Vectors use xyz, rotations are quaternions (xyzw).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Channel {
     pub node: usize,
     pub property: Property,
@@ -108,27 +122,102 @@ impl Channel {
                 let (p1, m1) = (self.values[(i + 1) * 3 + 1], self.values[(i + 1) * 3] * dt);
                 let (k2, k3) = (k * k, k * k * k);
                 let v = p0 * (2.0 * k3 - 3.0 * k2 + 1.0) + m0 * (k3 - 2.0 * k2 + k) + p1 * (-2.0 * k3 + 3.0 * k2) + m1 * (k3 - k2);
-                if rot { Quat::from_vec4(v).normalize().into() } else { v }
+                if rot { unit_quat(Quat::from_vec4(v)).into() } else { v }
             }
         }
     }
 }
 
 fn slerp(a: Vec4, b: Vec4, k: f32) -> Vec4 {
-    Quat::from_vec4(a).normalize().slerp(Quat::from_vec4(b).normalize(), k).into()
+    unit_quat(Quat::from_vec4(a)).slerp(unit_quat(Quat::from_vec4(b)), k).into()
+}
+
+/// `q` with length 1; a zero, tiny or non-finite quaternion (bad data in a file) is no rotation.
+pub(crate) fn unit_quat(q: Quat) -> Quat {
+    let len = q.length();
+    if len.is_finite() && len > 1e-6 { q / len } else { Quat::IDENTITY }
+}
+
+/// A node hierarchy from a file is a tree: no node is its own ancestor. Deeper than [`crate::doc::MAX_DEPTH`] is fine
+/// for a rig (matrices are computed by walking up), but a cycle is an error.
+pub(crate) fn check_tree(nodes: &[ModelNode]) -> Result<(), String> {
+    // 0 = not seen, 1 = on the current walk, 2 = known to reach a root.
+    let mut state = vec![0u8; nodes.len()];
+    for start in 0..nodes.len() {
+        let mut path = Vec::new();
+        let mut cur = Some(start);
+        while let Some(i) = cur {
+            match state[i] {
+                2 => break,
+                1 => return Err(format!("node '{}' is its own ancestor (a cycle in the node tree)", nodes[i].name)),
+                _ => {}
+            }
+            state[i] = 1;
+            path.push(i);
+            cur = nodes[i].parent.filter(|p| *p < nodes.len());
+        }
+        for i in path {
+            state[i] = 2;
+        }
+    }
+    Ok(())
 }
 
 /// An animation (e.g. "walk").
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Clip {
     pub name: String,
     /// Seconds.
     pub duration: f32,
     pub channels: Vec<Channel>,
+    pub morph_channels: Vec<MorphChannel>,
+}
+
+/// Animation of all morph weights on a node, stored in glTF keyframe order.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct MorphChannel {
+    pub node: usize,
+    pub interpolation: Interpolation,
+    pub times: Vec<f32>,
+    pub values: Vec<f32>,
+    pub count: usize,
+}
+
+impl MorphChannel {
+    pub fn sample(&self, time: f32) -> Vec<f32> {
+        let count = self.count;
+        let cubic = self.interpolation == Interpolation::Cubic;
+        let value = |key: usize, component: usize, part: usize| {
+            self.values[(key * if cubic { 3 } else { 1 } + if cubic { part } else { 0 }) * count + component]
+        };
+        let n = self.times.len();
+        if n == 0 || count == 0 {
+            return Vec::new();
+        }
+        let i = self.times.partition_point(|&t| t <= time).saturating_sub(1).min(n - 1);
+        if i == n - 1 || time <= self.times[0] {
+            return (0..count).map(|c| value(i, c, 1)).collect();
+        }
+        let dt = (self.times[i + 1] - self.times[i]).max(1e-6);
+        let k = ((time - self.times[i]) / dt).clamp(0.0, 1.0);
+        (0..count)
+            .map(|c| match self.interpolation {
+                Interpolation::Step => value(i, c, 1),
+                Interpolation::Linear => value(i, c, 1) * (1.0 - k) + value(i + 1, c, 1) * k,
+                Interpolation::Cubic => {
+                    let (k2, k3) = (k * k, k * k * k);
+                    value(i, c, 1) * (2.0 * k3 - 3.0 * k2 + 1.0)
+                        + value(i, c, 2) * dt * (k3 - 2.0 * k2 + k)
+                        + value(i + 1, c, 1) * (-2.0 * k3 + 3.0 * k2)
+                        + value(i + 1, c, 0) * dt * (k3 - k2)
+                }
+            })
+            .collect()
+    }
 }
 
 /// A loaded model.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ModelData {
     pub name: String,
     pub nodes: Vec<ModelNode>,
@@ -139,9 +228,124 @@ pub struct ModelData {
     pub clips: Vec<Clip>,
     /// Bind-pose bounds in model space.
     pub bounds: Aabb,
+    /// Files read by a glTF model, relative to the model's folder, with their content hashes.
+    pub(crate) dependencies: BTreeMap<String, [u8; 32]>,
 }
 
 impl ModelData {
+    /// Builds a clip for this skeleton from another model. The mapping is source node name to target node name;
+    /// omitted names match exactly. Values are transferred relative to each node's bind pose.
+    pub fn retarget_clip(
+        &self,
+        source: &ModelData,
+        clip: &str,
+        name: &str,
+        mapping: &BTreeMap<String, String>,
+        translation_scale: f32,
+    ) -> Result<Clip, String> {
+        if name.is_empty() || self.clip(name).is_some() {
+            return Err(format!("animation name '{name}' is empty or already exists"));
+        }
+        if !translation_scale.is_finite() || translation_scale <= 0.0 {
+            return Err("translation scale must be finite and greater than zero".into());
+        }
+        for (from, to) in mapping {
+            if source.nodes.iter().filter(|node| &node.name == from).count() != 1 {
+                return Err(format!("mapped source node '{from}' is missing or ambiguous"));
+            }
+            if self.nodes.iter().filter(|node| &node.name == to).count() != 1 {
+                return Err(format!("mapped target node '{to}' is missing or ambiguous"));
+            }
+        }
+        let source_clip = source.clip(clip).and_then(|i| source.clips.get(i)).ok_or_else(|| format!("unknown animation '{clip}'"))?;
+        let mut out = Clip {
+            name: name.into(),
+            duration: source_clip.duration,
+            channels: Vec::with_capacity(source_clip.channels.len()),
+            morph_channels: Vec::new(),
+        };
+        let mut targets = BTreeMap::new();
+        for channel in &source_clip.channels {
+            let from = source.nodes.get(channel.node).ok_or("source animation refers to a missing node")?;
+            if source.nodes.iter().filter(|n| n.name == from.name).count() != 1 {
+                return Err(format!("source node name '{}' is ambiguous", from.name));
+            }
+            let target_name = mapping.get(&from.name).unwrap_or(&from.name);
+            let mut matching = self.nodes.iter().enumerate().filter(|(_, n)| &n.name == target_name);
+            let (index, to) = matching.next().ok_or_else(|| format!("target node '{target_name}' was not found"))?;
+            if matching.next().is_some() {
+                return Err(format!("target node name '{target_name}' is ambiguous"));
+            }
+            if let Some(previous) = targets.insert(index, channel.node)
+                && previous != channel.node
+            {
+                return Err(format!("multiple source nodes map to '{target_name}'"));
+            }
+            let mut converted = channel.clone();
+            converted.node = index;
+            let scale = if channel.property == Property::Scale {
+                if from.scale.abs().min_element() < 1e-8 {
+                    return Err(format!("source node '{}' has zero bind scale", from.name));
+                }
+                to.scale / from.scale
+            } else {
+                Vec3::ONE
+            };
+            let rotation = unit_quat(to.rotation) * unit_quat(from.rotation).inverse();
+            for (i, value) in converted.values.iter_mut().enumerate() {
+                let tangent = channel.interpolation == Interpolation::Cubic && i % 3 != 1;
+                *value = match channel.property {
+                    Property::Translation => {
+                        let v = if tangent {
+                            value.truncate() * translation_scale
+                        } else {
+                            to.translation + (value.truncate() - from.translation) * translation_scale
+                        };
+                        v.extend(0.0)
+                    }
+                    Property::Scale => (value.truncate() * scale).extend(0.0),
+                    Property::Rotation => {
+                        let q = rotation * Quat::from_vec4(*value);
+                        if tangent { q.into() } else { unit_quat(q).into() }
+                    }
+                };
+                if !value.is_finite() {
+                    return Err(format!("retargeted animation '{name}' contains a non-finite value"));
+                }
+            }
+            out.channels.push(converted);
+        }
+        for channel in &source_clip.morph_channels {
+            let from = source.nodes.get(channel.node).ok_or("source animation refers to a missing node")?;
+            let target_name = mapping.get(&from.name).unwrap_or(&from.name);
+            let mut matching = self.nodes.iter().enumerate().filter(|(_, n)| &n.name == target_name);
+            let (index, node) = matching.next().ok_or_else(|| format!("target node '{target_name}' was not found"))?;
+            if matching.next().is_some() || source.nodes.iter().filter(|n| n.name == from.name).count() != 1 {
+                return Err(format!("node name '{target_name}' is ambiguous"));
+            }
+            let count = node.mesh.and_then(|m| self.meshes.get(m)).and_then(|p| p.first()).map_or(0, |p| p.morph_targets.len());
+            if count != channel.count {
+                return Err(format!("target node '{target_name}' has {count} morph targets, expected {}", channel.count));
+            }
+            if let Some(previous) = targets.insert(index, channel.node)
+                && previous != channel.node
+            {
+                return Err(format!("multiple source nodes map to '{target_name}'"));
+            }
+            let mut converted = channel.clone();
+            converted.node = index;
+            out.morph_channels.push(converted);
+        }
+        Ok(out)
+    }
+
+    pub fn mesh_ids(&self) -> impl Iterator<Item = MeshId> + '_ {
+        self.meshes
+            .iter()
+            .flatten()
+            .flat_map(|primitive| std::iter::once(primitive.mesh).chain(primitive.lod.iter().map(|(_, mesh)| *mesh)))
+    }
+
     pub fn clip(&self, name: &str) -> Option<usize> {
         self.clips.iter().position(|c| c.name == name)
     }
@@ -157,7 +361,8 @@ impl ModelData {
     /// Model-space bind matrix of a node.
     pub fn node_matrix(&self, mut node: usize) -> Mat4 {
         let mut m = Mat4::IDENTITY;
-        for _ in 0..128 {
+        // Loaders reject parent cycles (`check_tree`), so a walk ends after at most every node once.
+        for _ in 0..=self.nodes.len() {
             let n = &self.nodes[node];
             m = Mat4::from_scale_rotation_translation(n.scale, n.rotation, n.translation) * m;
             match n.parent {
@@ -179,25 +384,41 @@ impl ModelData {
     /// names the model and is the folder external files (textures, `.bin`) are looked up in. Malformed data gives
     /// `Err`, never a panic.
     pub fn load_bytes(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<Self, String> {
+        Self::load_bytes_cancellable(path, bytes, assets, &|| false)
+    }
+
+    pub(crate) fn load_bytes_cancellable(
+        path: &Path,
+        bytes: &[u8],
+        assets: &mut Assets,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
+        if cancelled() {
+            return Err("model loading cancelled".into());
+        }
         if path.extension().map(|e| e.eq_ignore_ascii_case("fbx")).unwrap_or(false) {
             return crate::fbx::load(path, bytes, assets);
         }
         // The `gltf` crate (1.4) panics on some malformed accessors (size asserts, arithmetic overflow, `unreachable!`),
         // so a bad file must not take the game down: turn any panic inside the glTF reader into an error.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::load_gltf(path, bytes, assets)))
+        // `caught` also tells the app's panic hook that this panic is not fatal (no error box, no crash log).
+        crate::panics::caught(|| Self::load_gltf(path, bytes, assets, cancelled))
             .unwrap_or_else(|_| Err(err("malformed glTF data (the glTF reader rejected it)".into())))
     }
 
-    fn load_gltf(path: &Path, bytes: &[u8], assets: &mut Assets) -> Result<Self, String> {
+    fn load_gltf(path: &Path, bytes: &[u8], assets: &mut Assets, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
         let err = |e: String| format!("cannot load model '{}': {e}", path.display());
+        let checkpoint = || if cancelled() { Err("model loading cancelled".to_owned()) } else { Ok(()) };
         let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| err(e.to_string()))?;
         let dir = path.parent().unwrap_or(Path::new("."));
+        let mut dependencies = BTreeMap::new();
         let mut buffers: Vec<Vec<u8>> = Vec::new();
         for b in gltf.buffers() {
+            checkpoint()?;
             let data = match b.source() {
                 gltf::buffer::Source::Bin => gltf.blob.clone().ok_or_else(|| err("missing GLB binary chunk".into()))?,
-                gltf::buffer::Source::Uri(uri) => read_uri(dir, uri).map_err(err)?,
+                gltf::buffer::Source::Uri(uri) => read_uri(dir, uri, &mut dependencies).map_err(err)?,
             };
             if data.len() < b.length() {
                 return Err(err(format!("buffer {} is too short", b.index())));
@@ -214,6 +435,7 @@ impl ModelData {
             if let Some(id) = images[index] {
                 return Ok(id);
             }
+            checkpoint()?;
             let img = gltf.images().nth(index).ok_or("bad image index")?;
             let data = match img.source() {
                 gltf::image::Source::View { view, .. } => {
@@ -221,7 +443,7 @@ impl ModelData {
                     let end = view.offset().checked_add(view.length()).ok_or("image view out of range")?;
                     buf.get(view.offset()..end).ok_or("image view out of range")?.to_vec()
                 }
-                gltf::image::Source::Uri { uri, .. } => read_uri(dir, uri)?,
+                gltf::image::Source::Uri { uri, .. } => read_uri(dir, uri, &mut dependencies)?,
             };
             let id = assets.add_texture(ImageData::decode(&data).map_err(|e| format!("image {index}: {e}"))?);
             images[index] = Some(id);
@@ -234,6 +456,7 @@ impl ModelData {
         for mesh in gltf.meshes() {
             let mut prims = Vec::new();
             for p in mesh.primitives() {
+                checkpoint()?;
                 if p.mode() != gltf::mesh::Mode::Triangles {
                     log::warn!("{}: skipping non-triangle primitive", model.name);
                     continue;
@@ -253,11 +476,13 @@ impl ModelData {
                     Some(n) => n.collect(),
                     None => smooth_normals(&positions, &indices),
                 };
+                let tangents: Vec<[f32; 4]> = r.read_tangents().map(|values| values.collect()).unwrap_or_default();
                 let vertices = (0..positions.len())
                     .map(|i| Vertex {
                         position: positions[i],
                         normal: normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
                         uv: uvs.get(i).copied().unwrap_or([0.0, 0.0]),
+                        tangent: tangents.get(i).copied().unwrap_or_default(),
                     })
                     .collect();
                 let skin = match (r.read_joints(0), r.read_weights(0)) {
@@ -306,7 +531,6 @@ impl ModelData {
                     }
                 };
                 unsupported("COLOR_0 (vertex colors)", r.read_colors(0).is_some());
-                unsupported("morph targets", p.morph_targets().len() > 0);
                 unsupported(
                     "a second UV set (TEXCOORD_1)",
                     [
@@ -367,14 +591,118 @@ impl ModelData {
                         }
                     }
                 }
+                // KHR_materials_clearcoat (Blender's "Coat"): the layer's strength and roughness. Its textures are not
+                // read: the factors give the look of car paint and varnish, which is what exporters mostly write.
+                if let Some(coat) = m.extensions().and_then(|e| e.get("KHR_materials_clearcoat")) {
+                    let factor = |key: &str, default: f32| coat.get(key).and_then(|v| v.as_f64()).map_or(default, |v| v as f32);
+                    material.clearcoat = factor("clearcoatFactor", 0.0).clamp(0.0, 1.0);
+                    material.clearcoat_roughness = factor("clearcoatRoughnessFactor", 0.0).clamp(0.0, 1.0);
+                    unsupported(
+                        "a clear coat texture (KHR_materials_clearcoat)",
+                        ["clearcoatTexture", "clearcoatRoughnessTexture", "clearcoatNormalTexture"].iter().any(|k| coat.get(*k).is_some()),
+                    );
+                }
+                // KHR_materials_transmission / KHR_materials_ior / KHR_materials_volume (glTF 2.0): glass, water and
+                // ice. The transmission factor is how much of the opaque scene shows through, the IOR bends it, and
+                // the volume's thickness and attenuation colour darken and tint it (Beer-Lambert, see
+                // `Material::transmission_absorption`).
+                if let Some(transmission) = m.transmission() {
+                    let amount = transmission.transmission_factor().clamp(0.0, 1.0);
+                    if amount > 0.0 {
+                        let ior = m.ior().unwrap_or(1.5);
+                        let mut thickness = 0.0;
+                        let mut tint = Color::WHITE;
+                        if let Some(volume) = m.volume() {
+                            thickness = volume.thickness_factor().max(0.0);
+                            let distance = volume.attenuation_distance();
+                            let c = volume.attenuation_color();
+                            // `attenuation_color` is the colour left after `distance` metres; the material stores it
+                            // at `TRANSMISSION_TINT_DISTANCE`, so raise every channel to that ratio. An infinite
+                            // distance (the glTF default) keeps white: no absorption.
+                            let exponent = if distance.is_finite() && distance > 0.0 {
+                                crate::material::TRANSMISSION_TINT_DISTANCE / distance
+                            } else {
+                                0.0
+                            };
+                            let channel = |v: f32| to_srgb(v.clamp(0.0, 1.0).powf(exponent));
+                            tint = Color::rgb(channel(c[0]), channel(c[1]), channel(c[2]));
+                            unsupported("a thickness texture (KHR_materials_volume)", volume.thickness_texture().is_some());
+                        }
+                        material = material.with_transmission(amount, ior, thickness, tint);
+                        unsupported("a transmission texture (KHR_materials_transmission)", transmission.transmission_texture().is_some());
+                    }
+                }
+                // KHR_materials_diffuse_transmission + KHR_materials_volume (translucent sheets: leaves, wax, skin):
+                // the transmission factor is how much light scatters through, its colour the tint, and the volume
+                // gives the thickness the light crosses and the distance over which it is absorbed. Textures are not
+                // read, like the clear coat ones; the factors carry the look.
+                let mut scattered = 0.0;
+                let mut tint = None;
+                if let Some(dt) = m.extensions().and_then(|e| e.get("KHR_materials_diffuse_transmission")) {
+                    scattered = dt.get("diffuseTransmissionFactor").and_then(|v| v.as_f64()).map_or(0.0, |v| v as f32).clamp(0.0, 1.0);
+                    if let Some(c) = dt.get("diffuseTransmissionColorFactor").and_then(|v| v.as_array()).filter(|c| c.len() >= 3) {
+                        let channel = |i: usize| c.get(i).and_then(|v| v.as_f64()).map_or(1.0, |v| v as f32);
+                        tint = Some(Color::rgb(to_srgb(channel(0)), to_srgb(channel(1)), to_srgb(channel(2))));
+                    }
+                    unsupported(
+                        "a diffuse transmission texture (KHR_materials_diffuse_transmission)",
+                        ["diffuseTransmissionTexture", "diffuseTransmissionColorTexture"].iter().any(|k| dt.get(*k).is_some()),
+                    );
+                }
+                let mut thickness = material.subsurface_thickness;
+                let mut radius = material.subsurface_radius;
+                // The volume is parsed by the gltf crate (the `KHR_materials_volume` feature the glass import turned
+                // on), so it is read through `m.volume()`: it no longer appears among the raw extensions.
+                if let Some(vol) = m.volume() {
+                    thickness = vol.thickness_factor();
+                    let d = vol.attenuation_distance();
+                    if d.is_finite() && d > 0.0 {
+                        radius = d;
+                    }
+                    let c = vol.attenuation_color();
+                    if c != [1.0, 1.0, 1.0] {
+                        tint = Some(Color::rgb(to_srgb(c[0]), to_srgb(c[1]), to_srgb(c[2])));
+                    }
+                }
+                if scattered > 0.0 {
+                    // A scattering material is shaded with PBR: the wrapped diffuse and the transmission term live
+                    // there, like clear coat and sheen.
+                    let color = tint.unwrap_or(material.subsurface_color);
+                    material = material.with_subsurface(scattered, color, radius).with_subsurface_thickness(thickness);
+                }
                 if let Some(info) = m.normal_texture() {
                     match image(info.texture().source().index(), assets) {
                         Ok(id) => material.normal_map = Some(id),
                         Err(e) => log::warn!("{}: {e}", model.name),
                     }
                 }
+                let mut morph_targets = Vec::new();
+                for (source, (positions_delta, normals_delta, tangents_delta)) in p.morph_targets().zip(r.read_morph_targets()) {
+                    if (source.positions().is_some() && positions_delta.is_none())
+                        || (source.normals().is_some() && normals_delta.is_none())
+                        || (source.tangents().is_some() && tangents_delta.is_none())
+                    {
+                        return Err(err("morph target displacement could not be read".into()));
+                    }
+                    let target = MorphTarget {
+                        positions: positions_delta.map(Iterator::collect).unwrap_or_default(),
+                        normals: normals_delta.map(Iterator::collect).unwrap_or_default(),
+                        tangents: tangents_delta.map(Iterator::collect).unwrap_or_default(),
+                    };
+                    for data in [&target.positions, &target.normals, &target.tangents] {
+                        if (!data.is_empty() && data.len() != positions.len()) || data.iter().flatten().any(|v| !v.is_finite()) {
+                            return Err(err("morph target has invalid displacement data".into()));
+                        }
+                    }
+                    morph_targets.push(target);
+                }
                 let mesh_id = assets.add_mesh(MeshData::new(vertices, indices));
-                prims.push(Primitive { mesh: mesh_id, material, skin });
+                prims.push(Primitive { mesh: mesh_id, material, skin, morph_targets, lod: Vec::new() });
+            }
+            if let Some(first) = prims.first()
+                && prims.iter().any(|primitive| primitive.morph_targets.len() != first.morph_targets.len())
+            {
+                return Err(err("mesh primitives have different morph target counts".into()));
             }
             model.meshes.push(prims);
         }
@@ -386,25 +714,36 @@ impl ModelData {
                 parent: None,
                 children: node.children().map(|c| c.index()).collect(),
                 translation: Vec3::from_array(t),
-                rotation: Quat::from_array(r).normalize(),
+                // A zero (or broken) quaternion in the file is no rotation, not NaN.
+                rotation: unit_quat(Quat::from_array(r)),
                 scale: Vec3::from_array(s),
                 mesh: node.mesh().map(|m| m.index()),
                 skin: node.skin().map(|s| s.index()),
+                morph_weights: node.weights().or_else(|| node.mesh().and_then(|mesh| mesh.weights())).unwrap_or(&[]).to_vec(),
             });
         }
         for i in 0..model.nodes.len() {
+            let node = &model.nodes[i];
+            let count = node.mesh.and_then(|m| model.meshes.get(m)).and_then(|parts| parts.first()).map_or(0, |p| p.morph_targets.len());
+            if (!node.morph_weights.is_empty() && node.morph_weights.len() != count)
+                || node.morph_weights.iter().any(|weight| !weight.is_finite())
+            {
+                return Err(err(format!("node '{}' has invalid morph weights", node.name)));
+            }
             for c in model.nodes[i].children.clone() {
                 if let Some(n) = model.nodes.get_mut(c) {
                     n.parent = Some(i);
                 }
             }
         }
+        check_tree(&model.nodes).map_err(err)?;
         model.roots = match gltf.default_scene().or_else(|| gltf.scenes().next()) {
             Some(scene) => scene.nodes().map(|n| n.index()).collect(),
             None => (0..model.nodes.len()).filter(|&i| model.nodes[i].parent.is_none()).collect(),
         };
 
         for skin in gltf.skins() {
+            checkpoint()?;
             let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
             let inverse_bind: Vec<Mat4> = match skin.reader(get).read_inverse_bind_matrices() {
                 Some(m) => m.map(|c| Mat4::from_cols_array_2d(&c)).collect(),
@@ -418,17 +757,13 @@ impl ModelData {
                 name: anim.name().map(str::to_owned).unwrap_or_else(|| format!("animation{ai}")),
                 duration: 0.0,
                 channels: Vec::new(),
+                morph_channels: Vec::new(),
             };
             for ch in anim.channels() {
+                checkpoint()?;
                 let r = ch.reader(get);
                 let (Some(inputs), Some(outputs)) = (r.read_inputs(), r.read_outputs()) else { continue };
                 use gltf::animation::util::ReadOutputs;
-                let (property, values): (Property, Vec<Vec4>) = match outputs {
-                    ReadOutputs::Translations(v) => (Property::Translation, v.map(|p| Vec3::from_array(p).extend(0.0)).collect()),
-                    ReadOutputs::Scales(v) => (Property::Scale, v.map(|p| Vec3::from_array(p).extend(0.0)).collect()),
-                    ReadOutputs::Rotations(v) => (Property::Rotation, v.into_f32().map(Vec4::from_array).collect()),
-                    ReadOutputs::MorphTargetWeights(_) => continue,
-                };
                 let interpolation = match ch.sampler().interpolation() {
                     gltf::animation::Interpolation::Step => Interpolation::Step,
                     gltf::animation::Interpolation::Linear => Interpolation::Linear,
@@ -436,11 +771,38 @@ impl ModelData {
                 };
                 let times: Vec<f32> = inputs.collect();
                 let need = if interpolation == Interpolation::Cubic { times.len() * 3 } else { times.len() };
+                let node = ch.target().node().index();
+                if let ReadOutputs::MorphTargetWeights(weights) = outputs {
+                    let count = model.nodes[node]
+                        .mesh
+                        .and_then(|m| model.meshes.get(m))
+                        .and_then(|p| p.first())
+                        .map_or(0, |p| p.morph_targets.len());
+                    let values: Vec<f32> = weights.into_f32().collect();
+                    if times.is_empty()
+                        || times.iter().any(|v| !v.is_finite() || *v < 0.0)
+                        || times.windows(2).any(|pair| pair[0] >= pair[1])
+                        || count == 0
+                        || values.len() != need.saturating_mul(count)
+                        || values.iter().any(|v| !v.is_finite())
+                    {
+                        return Err(err("animation has invalid morph weights".into()));
+                    }
+                    clip.duration = clip.duration.max(*times.last().unwrap_or(&0.0));
+                    clip.morph_channels.push(MorphChannel { node, interpolation, times, values, count });
+                    continue;
+                }
+                let (property, values): (Property, Vec<Vec4>) = match outputs {
+                    ReadOutputs::Translations(v) => (Property::Translation, v.map(|p| Vec3::from_array(p).extend(0.0)).collect()),
+                    ReadOutputs::Scales(v) => (Property::Scale, v.map(|p| Vec3::from_array(p).extend(0.0)).collect()),
+                    ReadOutputs::Rotations(v) => (Property::Rotation, v.into_f32().map(Vec4::from_array).collect()),
+                    ReadOutputs::MorphTargetWeights(_) => unreachable!(),
+                };
                 if times.is_empty() || values.len() < need {
                     continue;
                 }
                 clip.duration = clip.duration.max(*times.last().unwrap_or(&0.0));
-                clip.channels.push(Channel { node: ch.target().node().index(), property, interpolation, times, values });
+                clip.channels.push(Channel { node, property, interpolation, times, values });
             }
             model.clips.push(clip);
         }
@@ -454,6 +816,7 @@ impl ModelData {
                 }
             }
         }
+        model.dependencies = dependencies;
         Ok(model)
     }
 }
@@ -509,18 +872,27 @@ fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 }
 
 /// Reads an external file or a `data:...;base64,` URI.
-fn read_uri(dir: &Path, uri: &str) -> Result<Vec<u8>, String> {
+fn read_uri(dir: &Path, uri: &str, dependencies: &mut BTreeMap<String, [u8; 32]>) -> Result<Vec<u8>, String> {
     if let Some(rest) = uri.strip_prefix("data:") {
         let (_, data) = rest.split_once(";base64,").ok_or("unsupported data URI")?;
         return base64_decode(data).ok_or_else(|| "bad base64 data".into());
     }
-    let rel = safe_relative(&percent_decode(uri))
+    let rel = external_model_path(uri)
         .ok_or_else(|| format!("refusing external file '{uri}': model files may only reference files next to / below the model"))?;
-    crate::vfs::read(&dir.join(rel))
+    let bytes = crate::vfs::read(&dir.join(&rel))?;
+    let mut hash = crate::sha256::Sha256::new();
+    hash.update(&bytes);
+    dependencies.insert(rel.to_string_lossy().replace('\\', "/"), hash.finalize());
+    Ok(bytes)
 }
 
 /// A relative path that stays inside its base folder (no absolute paths, drive letters, URL
 /// schemes or `..` climbing out). A downloaded model cannot read arbitrary files.
+/// Resolves an external glTF URI within its model folder.
+pub fn external_model_path(uri: &str) -> Option<std::path::PathBuf> {
+    safe_relative(&percent_decode(uri))
+}
+
 fn safe_relative(uri: &str) -> Option<std::path::PathBuf> {
     use std::path::Component;
     // Any ':' (drive letters anywhere in the path, NTFS streams, URLs): PathBuf::push of C:x replaces the base on Windows.
@@ -610,6 +982,50 @@ mod tests {
         assert_eq!(percent_decode("a%20b%20"), "a b ");
     }
 
+    fn node(name: &str, parent: Option<usize>) -> ModelNode {
+        ModelNode {
+            name: name.into(),
+            parent,
+            children: Vec::new(),
+            translation: Vec3::Y,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            mesh: None,
+            skin: None,
+            morph_weights: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn zero_quaternions_are_no_rotation() {
+        assert_eq!(unit_quat(Quat::from_xyzw(0.0, 0.0, 0.0, 0.0)), Quat::IDENTITY);
+        assert_eq!(unit_quat(Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0)), Quat::IDENTITY);
+        let q = unit_quat(Quat::from_xyzw(0.0, 2.0, 0.0, 0.0));
+        assert!((q.length() - 1.0).abs() < 1e-6 && q.y > 0.99);
+        let ch = Channel {
+            node: 0,
+            property: Property::Rotation,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: vec![Vec4::ZERO, Vec4::ZERO],
+        };
+        assert!(ch.sample(0.5).is_finite());
+    }
+
+    #[test]
+    fn deep_rigs_are_computed_and_cycles_refused() {
+        // 300 bones in a chain: the matrix of the last one has all 300 steps of 1 m.
+        let mut m = ModelData::default();
+        for i in 0..300usize {
+            m.nodes.push(node("b", i.checked_sub(1)));
+        }
+        assert!(check_tree(&m.nodes).is_ok());
+        assert!((m.node_matrix(299).w_axis.y - 300.0).abs() < 1e-2, "{}", m.node_matrix(299).w_axis.y);
+        m.nodes[0].parent = Some(299);
+        assert!(check_tree(&m.nodes).unwrap_err().contains("own ancestor"));
+        assert!(m.node_matrix(10).is_finite(), "a walk over a cycle still ends");
+    }
+
     #[test]
     fn base64() {
         assert_eq!(base64_decode("aGVsbG8=").unwrap(), b"hello");
@@ -629,5 +1045,49 @@ mod tests {
         assert_eq!(ch.sample(1.5).y, 2.0);
         assert_eq!(ch.sample(9.0).y, 4.0);
         assert_eq!(ch.sample(-1.0).x, 0.0);
+    }
+
+    #[test]
+    fn retarget_transforms_bind_pose_and_cubic_tangents() {
+        let mut from = node("arm", None);
+        from.translation = Vec3::new(1.0, 2.0, 3.0);
+        from.rotation = Quat::from_rotation_y(0.5);
+        let mut to = node("limb", None);
+        to.translation = Vec3::new(4.0, 5.0, 6.0);
+        to.rotation = Quat::from_rotation_x(0.2);
+        let source = ModelData {
+            nodes: vec![from.clone()],
+            clips: vec![Clip {
+                name: "move".into(),
+                duration: 1.0,
+                morph_channels: Vec::new(),
+                channels: vec![
+                    Channel {
+                        node: 0,
+                        property: Property::Translation,
+                        interpolation: Interpolation::Cubic,
+                        times: vec![0.0],
+                        values: vec![Vec4::X, from.translation.extend(0.0), Vec4::Y],
+                    },
+                    Channel {
+                        node: 0,
+                        property: Property::Rotation,
+                        interpolation: Interpolation::Linear,
+                        times: vec![0.0],
+                        values: vec![from.rotation.into()],
+                    },
+                ],
+            }],
+            ..Default::default()
+        };
+        let target = ModelData { nodes: vec![to.clone()], ..Default::default() };
+        let mapping = BTreeMap::from([("arm".into(), "limb".into())]);
+        let clip = target.retarget_clip(&source, "move", "copy", &mapping, 2.0).unwrap();
+        assert_eq!(clip.channels[0].values[0], Vec4::X * 2.0);
+        assert_eq!(clip.channels[0].values[1], to.translation.extend(0.0));
+        assert_eq!(clip.channels[0].values[2], Vec4::Y * 2.0);
+        assert!(Quat::from_vec4(clip.channels[1].values[0]).dot(to.rotation).abs() > 0.99999);
+        assert!(target.retarget_clip(&source, "move", "copy", &BTreeMap::new(), 1.0).is_err());
+        assert!(target.retarget_clip(&source, "move", "copy", &mapping, 0.0).is_err());
     }
 }

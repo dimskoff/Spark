@@ -6,6 +6,7 @@
 mod common;
 
 use std::fmt::Write;
+use std::path::Path;
 
 use spark_api::{Api, Member};
 use spark_core::{Game, World, run_frame};
@@ -64,6 +65,7 @@ fn instance(class: &str) -> Option<&'static str> {
         "Color" => "Color.rgb(1, 0, 0)",
         "Mesh" => "Mesh.cube()",
         "Texture" => "Texture.solid(\"red\")",
+        "Video" => "Video.load(\"assets/clip.spv\")",
         "Material" => "Material.pbr(\"red\", 0.1, 0.5)",
         "Model" => "Model.load(\"assets/rig.glb\")",
         "Timer" => "after(100, function() end)",
@@ -71,12 +73,37 @@ fn instance(class: &str) -> Option<&'static str> {
         "Listener" => "on(\"drift_check\", function() end)",
         "Object" => "spawn(Mesh.cube(), \"red\")",
         "Camera" => "camera",
+        "ReflectionProbe" => "reflection_probe({ position = vec3(0, 0, 0) })",
+        "Vehicle" => {
+            "(function() local o = spawn(Mesh.cube()) o:add_body() return vehicle.attach(o, { wheels = { { position = vec3(0.8, 0, -1.4) } } }) end)()"
+        }
+        "Cloth" => "(function() local o = spawn(Mesh.plane(1, 1)) return cloth.attach(o, { pin = \"top\" }) end)()",
+        "Character" => {
+            "(function() local o = spawn(Mesh.cube()) o:add_body({ type = \"kinematic\", shape = \"capsule\", radius = 0.35, height = 1.8 }) return physics.character(o) end)()"
+        }
+        "Water" => "physics.water({ min = vec3(-4, -2, -4), max = vec3(4, 2, 4), level = 0 })",
+        "Terrain" => {
+            "(function() return terrain.create({ size = vec3(8, 0, 8), resolution = 9, max_height = 5, layers = { { texture = Texture.solid(\"green\") } } }) end)()"
+        }
+        "Trail" => "(function() local o = spawn(Mesh.cube()) return o:trail({}) end)()",
+        "Line" => "line.create({ vec3(0, 0, 0), vec3(1, 0, 0) })",
+        "Spline" => "Spline.new({ vec3(0, 0, 0), vec3(1, 0, 0) })",
+        "PathFollow" => {
+            "(function() local o = spawn(Mesh.cube()) return path.follow(o, Spline.new({ vec3(0, 0, 0), vec3(1, 0, 0) })) end)()"
+        }
         _ => return None,
     })
 }
 
 fn lua_str(s: &str) -> String {
     format!("{s:?}")
+}
+
+/// A real `.spv` clip, so `Video.load` in the drift script opens a file instead of failing on a missing asset.
+fn write_test_clip(path: &Path) {
+    let mut encoder = spark_video::Encoder::new(8, 8, 10, 1).expect("a clip");
+    encoder.add_frame(&[40, 90, 200, 255].repeat(64)).expect("a frame");
+    std::fs::write(path, encoder.finish().expect("a clip")).expect("write the clip");
 }
 
 fn script(api: &Api, only_test_table: bool) -> String {
@@ -121,7 +148,7 @@ fn script(api: &Api, only_test_table: bool) -> String {
                 Member::Function(f) => {
                     let _ = writeln!(
                         s,
-                        "local ok, v = get(t, {q}) if not ok or type(v) ~= 'function' then bad('`{n}.{raw}` is documented as a function but is ' .. (ok and type(v) or 'unreadable')) end",
+                        "do local ok, v = get(t, {q}) if not ok or type(v) ~= 'function' then bad('`{n}.{raw}` is documented as a function but is ' .. (ok and type(v) or 'unreadable')) end end",
                         q = lua_str(&f.name),
                         raw = f.name
                     );
@@ -130,7 +157,7 @@ fn script(api: &Api, only_test_table: bool) -> String {
                     if !f.optional() {
                         let _ = writeln!(
                             s,
-                            "local ok, v = get(t, {q}) if not ok or v == nil then bad('`{n}.{raw}` is documented but missing') end",
+                            "do local ok, v = get(t, {q}) if not ok or v == nil then bad('`{n}.{raw}` is documented but missing') end end",
                             q = lua_str(&f.name),
                             raw = f.name
                         );
@@ -157,7 +184,7 @@ fn script(api: &Api, only_test_table: bool) -> String {
         for m in &c.methods {
             let _ = writeln!(
                 s,
-                "local ok, v = get(inst, {q}) if not ok or type(v) ~= 'function' then bad('`{c}:{raw}` is documented but is ' .. (ok and type(v) or tostring(v))) end",
+                "do local ok, v = get(inst, {q}) if not ok or type(v) ~= 'function' then bad('`{c}:{raw}` is documented but is ' .. (ok and type(v) or tostring(v))) end end",
                 q = lua_str(&m.name),
                 c = c.name,
                 raw = m.name
@@ -166,7 +193,7 @@ fn script(api: &Api, only_test_table: bool) -> String {
         for f in c.fields.iter().filter(|f| f.name != "[string]") {
             let _ = writeln!(
                 s,
-                "local ok, v = get(inst, {q}) if not ok then bad('`{c}.{raw}` is documented but reading it fails: ' .. tostring(v)) end",
+                "do local ok, v = get(inst, {q}) if not ok then bad('`{c}.{raw}` is documented but reading it fails: ' .. tostring(v)) end end",
                 q = lua_str(&f.name),
                 c = c.name,
                 raw = f.name
@@ -184,12 +211,13 @@ fn registry_matches_the_running_engine() {
     let dir = std::env::temp_dir().join(format!("spark-api-drift-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     common::write_test_rig(&dir.join("assets/rig.glb"));
+    write_test_clip(&dir.join("assets/clip.spv"));
     let main = dir.join("main.luau");
     std::fs::write(&main, script(&api, false)).unwrap();
 
     let mut game = ScriptGame::new(main.clone()).hot_reload(false);
     let mut world = World::new();
-    world.physics.set_backend(Box::new(spark_physics::RapierBackend::new()));
+    world.physics_mut().set_backend(Box::new(spark_physics::RapierBackend::new()));
     game.start(&mut world);
     for _ in 0..5 {
         if world.quit_requested() || game.error().is_some() {
@@ -213,7 +241,8 @@ fn test_table_matches_the_registry() {
     use spark_script::TaskStatus;
     let api = spark_api::api();
     let dir = std::env::temp_dir().join(format!("spark-api-drift-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    write_test_clip(&dir.join("assets/clip.spv"));
     std::fs::write(dir.join("main.luau"), "function start() end").unwrap();
     // The test script is the drift script with the body in start replaced by a plain run.
     let body = script(&api, true).replace("function start()", "local function run()") + "\nrun()\n";

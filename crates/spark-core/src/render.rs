@@ -4,6 +4,7 @@
 //! effect ([`PostProcessing`]) is off. Looks (retro, toon, VHS, CRT, ...) are WGSL shaders written by the game, see
 //! [`crate::shader`].
 
+use crate::Vec3;
 use crate::shader::{PostFxKind, ShaderId};
 
 /// Texture / upscale sampling.
@@ -43,6 +44,31 @@ pub struct PostPass {
     pub size: PassSize,
 }
 
+/// A grid of diffuse irradiance probes (`graphics.gi_probes`): light bounced by nearby geometry, including geometry
+/// that is off screen, sampled trilinearly by PBR surfaces. Each frame a budget of probes is traced against a coarse
+/// voxelization of the scene (see `crates/spark-render/src/gi_probes.rs`), so a red wall keeps tinting the floor after
+/// the camera turns away from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GiProbes {
+    /// Lower corner of the volume in meters (ignored while `auto`).
+    pub min: Vec3,
+    /// Upper corner of the volume in meters (ignored while `auto`).
+    pub max: Vec3,
+    /// Distance between probes in meters (0.25..16).
+    pub spacing: f32,
+    /// How much of the gathered bounce is added to the sky's indirect light (0 = nothing, 1 = all of it).
+    pub strength: f32,
+    /// Follow the camera (snapped to the probe grid) instead of using `min` / `max`.
+    pub auto: bool,
+}
+
+impl Default for GiProbes {
+    fn default() -> Self {
+        // A 32 m cube around the origin works without knowing the level bounds; `auto` follows the camera instead.
+        Self { min: Vec3::splat(-16.0), max: Vec3::splat(16.0), spacing: 2.0, strength: 1.0, auto: false }
+    }
+}
+
 /// How the frame is produced. Frame = 3D scene at the internal resolution -> 2D "scene" layer ->
 /// post passes in order (or a plain upscale when there are none) -> 2D "ui" layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,8 +106,85 @@ pub struct RenderSettings {
     /// How many shadowed lights re-render their maps per frame (round robin), 0 = all of them every frame.
     /// A light that is new to the set, moved or changed range is always re-rendered at once.
     pub light_shadow_updates: u32,
-    /// Light shadow edges: 9 filtered taps (soft) or 4 (cheaper, a little harder edge).
+    /// Light shadow edges: 12 filtered taps on a rotated disk (soft) or 4 (cheaper, a little harder edge).
     pub light_shadow_soft: bool,
+    /// Strength of sun light scattered by the fog, with shafts where the sun is shadowed (0 = off). Needs `fog` and
+    /// sun shadows; 0.3 is a light haze, 1 strong god rays.
+    pub volumetric_light: f32,
+    /// Screen-space reflections, 0..1 (0 = off): glossy surfaces reflect what is on screen, traced through the previous
+    /// frame and blended with the sky reflection by roughness.
+    pub ssr: f32,
+    /// How far, in metres, a reflection ray is traced before it falls back to the sky.
+    pub ssr_distance: f32,
+    /// Screen-space global illumination, 0..1 (0 = off): light bounced off nearby surfaces that are on screen (colour
+    /// bleeding, darker creases), gathered from the previous frame like [`Self::ssr`].
+    pub ssgi: f32,
+    /// How far, in metres, a bounce ray looks for a surface.
+    pub ssgi_distance: f32,
+    /// Diffuse irradiance probes off screen (`None` = off). See [`GiProbes`].
+    pub gi_probes: Option<GiProbes>,
+    /// Screen-space contact shadows from the sun, 0..1 (0 = off): the small shadows where objects touch the ground and
+    /// each other, which the shadow map is too coarse for. Traced through the previous frame's depth.
+    pub contact_shadows: f32,
+    /// How far, in metres, a contact shadow ray looks for an occluder towards the sun.
+    pub contact_shadow_length: f32,
+    /// Height fog: how fast the fog thins out above [`Self::fog_height`], per metre (0 = the same fog at every height;
+    /// 0.1 thins it to a third 10 m up). Low valleys stay misty, hilltops clear.
+    pub fog_falloff: f32,
+    /// The height (m) below which the fog has its full `fog(...)` strength.
+    pub fog_height: f32,
+    /// Shows one input of the lighting instead of the lit image (see [`DebugView`]).
+    pub debug_view: DebugView,
+}
+
+/// What the default surface shader outputs instead of the lit color: for finding why a surface looks wrong.
+/// Custom surface shaders ignore it; tonemapping and post still run on the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DebugView {
+    /// The lit image (default).
+    #[default]
+    Off,
+    /// Base color times texture, unlit.
+    Albedo,
+    /// World-space normal after the normal map, mapped from -1..1 to 0..1.
+    Normals,
+    /// PBR roughness after the ORM map, as gray.
+    Roughness,
+    /// PBR metallic after the ORM map, as gray.
+    Metallic,
+    /// All the light reaching the surface on a white material: lights, shadows, ambient.
+    Lighting,
+    /// Where screen-space reflections hit (gray = strength), on a black background.
+    Reflections,
+    /// The diffuse light the irradiance probe grid gathered at the surface (see `gi_probes.rs`).
+    Probes,
+}
+
+impl DebugView {
+    /// Every view in shader order (index = the value the shader reads), with its script name.
+    pub const ALL: [(DebugView, &'static str); 8] = [
+        (DebugView::Off, "off"),
+        (DebugView::Albedo, "albedo"),
+        (DebugView::Normals, "normals"),
+        (DebugView::Roughness, "roughness"),
+        (DebugView::Metallic, "metallic"),
+        (DebugView::Lighting, "lighting"),
+        (DebugView::Reflections, "reflections"),
+        (DebugView::Probes, "probes"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(v, _)| *v == self).map_or("off", |(_, n)| n)
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, n)| *n == name).map(|(v, _)| *v)
+    }
+
+    /// The value the surface shader reads (`frame.ibl.w`).
+    pub fn index(self) -> u32 {
+        Self::ALL.iter().position(|(v, _)| *v == self).unwrap_or(0) as u32
+    }
 }
 
 impl Default for RenderSettings {
@@ -103,11 +206,35 @@ impl Default for RenderSettings {
             light_shadow_size: 512,
             light_shadow_updates: 0,
             light_shadow_soft: true,
+            volumetric_light: 0.0,
+            ssr: 0.0,
+            ssr_distance: 30.0,
+            ssgi: 0.0,
+            ssgi_distance: 3.0,
+            gi_probes: None,
+            contact_shadows: 0.0,
+            contact_shadow_length: 0.4,
+            fog_falloff: 0.0,
+            fog_height: 0.0,
+            debug_view: DebugView::Off,
         }
     }
 }
 
 impl RenderSettings {
+    /// Temporal upscaling ratio: the same value as [`Self::scale`] when it lies in 0.5..1, the range where TAA
+    /// reconstructs a smaller frame instead of stretching it. Outside that range the alias reports the nearest bound.
+    pub fn render_scale(&self) -> f32 {
+        self.scale.clamp(0.5, 1.0)
+    }
+
+    /// Sets [`Self::scale`] from the temporal upscaling knob, clamped to 0.5..1.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        if scale.is_finite() {
+            self.scale = scale.clamp(0.5, 1.0);
+        }
+    }
+
     /// Internal render size for an output of `width` x `height`.
     pub fn internal_size(&self, width: u32, height: u32) -> (u32, u32) {
         let (w, h) = (width.max(1) as f32, height.max(1) as f32);
@@ -147,6 +274,23 @@ mod tests {
         assert!(w >= 1 && h >= 1); // clamped, not zero
     }
 
+    /// The temporal upscaling knob is the internal scale clamped to 0.5..1: it never brings back pixel art below
+    /// half resolution and never renders above native.
+    #[test]
+    fn render_scale_is_the_upscale_range_of_scale() {
+        let mut r = RenderSettings::default();
+        r.set_render_scale(0.67);
+        assert!((r.scale - 0.67).abs() < 1e-6);
+        assert!((r.render_scale() - 0.67).abs() < 1e-6);
+        r.set_render_scale(0.1);
+        assert_eq!((r.scale, r.render_scale()), (0.5, 0.5));
+        r.set_render_scale(3.0);
+        assert_eq!((r.scale, r.render_scale()), (1.0, 1.0));
+        // A game that sets the wider `scale` still sees the alias at its nearest bound.
+        r.scale = 0.25;
+        assert_eq!(r.render_scale(), 0.5);
+    }
+
     #[test]
     fn pass_size_default_is_screen() {
         assert_eq!(PassSize::default(), PassSize::Screen);
@@ -156,12 +300,18 @@ mod tests {
 // ── Built-in post-processing effects ─────────────────────────────────────────
 
 /// Tonemapping operator: maps the HDR scene (values above 1) into the displayable range.
+///
+/// The pass runs after exposure (color grading) and before the sRGB encode of the final target, so
+/// a curve here sees the exposed linear image. `Off` stays the default: an existing project keeps
+/// its current clipped look until it opts in, while a new project should set
+/// `graphics.tonemap = "aces"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Tonemap {
     /// No tonemapping: values above 1 are clipped (default, unchanged look of existing games).
     #[default]
     Off,
-    /// ACES filmic — cinematic contrast, good choice with bloom / bright lights.
+    /// ACES: the fitted RRT + ODT curve (Hill) with the ACEScg input and output matrices.
+    /// Cinematic contrast and a smooth roll-off into white; the recommended curve for a lit scene.
     Aces,
     /// Reinhard — simple, gentle.
     Reinhard,
@@ -170,15 +320,21 @@ pub enum Tonemap {
 }
 
 /// Bloom settings.
+///
+/// The renderer thresholds and downsamples to half resolution, blurs there (two separable passes on
+/// the desktop profile, one diagonal pass on the downlevel profile) and composites at full
+/// resolution, so a wide radius costs a half-res pass instead of a full-res wide kernel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bloom {
-    /// Brightness where bloom starts (linear; the HDR scene can go above 1).
+    /// Brightness where bloom starts: the middle of the soft-knee ramp
+    /// `[threshold - knee, threshold + knee]` (linear; the HDR scene can go above 1).
     pub threshold: f32,
-    /// Soft knee width for smooth threshold transition.
+    /// Soft knee width for smooth threshold transition (0 = hard cutoff).
     pub knee: f32,
-    /// Bloom intensity multiplier.
+    /// Bloom intensity multiplier in the composite.
     pub strength: f32,
-    /// Blur radius in pixels (larger = softer, wider bloom).
+    /// Blur radius in full-resolution pixels (larger = softer, wider bloom). The blur runs at half
+    /// resolution, so its kernel uses `radius * 0.5` texels.
     pub radius: f32,
 }
 
@@ -189,11 +345,15 @@ impl Default for Bloom {
 }
 
 /// Screen-space ambient occlusion settings.
+///
+/// AO is computed at half resolution from the scene depth buffer, then upsampled bilinearly with a
+/// depth-aware (bilateral) weight and multiplied into the image.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ssao {
     /// Sampling radius in world units.
     pub radius: f32,
-    /// Number of samples (1–64, more = higher quality).
+    /// Number of hemisphere samples (1–64, more = higher quality). The downlevel profile clamps this
+    /// to 8 and logs why.
     pub samples: u32,
     /// Effect strength (0–2).
     pub strength: f32,
@@ -315,23 +475,126 @@ impl Default for ChromaticAberration {
     }
 }
 
+/// Automatic exposure ("eye adaptation") settings.
+///
+/// The renderer meters the frame on the GPU as the geometric mean of its luminance (`exposure.wgsl`: 16 x 16
+/// stratified taps, mean of log2), adapts the EV on the CPU at the speeds below and multiplies the linear scene by
+/// `2^EV` before tonemapping. Off by default: with no settings the image is exactly as the lights made it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoExposure {
+    /// Darkest exposure the meter may reach, EV (stops from the metered target). A night scene cannot go below it.
+    pub min_ev: f32,
+    /// Brightest exposure the meter may reach, EV.
+    pub max_ev: f32,
+    /// How fast the exposure follows a brighter frame, EV per second.
+    pub speed_up: f32,
+    /// How fast it follows a darker frame, EV per second (usually slower, so a bright flash does not darken everything).
+    pub speed_down: f32,
+    /// Manual offset in stops added to the metered exposure (a positive value brightens the whole game).
+    pub compensation: f32,
+}
+
+impl Default for AutoExposure {
+    fn default() -> Self {
+        Self { min_ev: -4.0, max_ev: 4.0, speed_up: 2.0, speed_down: 0.5, compensation: 0.0 }
+    }
+}
+
+impl AutoExposure {
+    /// Linear luminance an 18 % grey card reflects: the average the meter tries to expose to.
+    pub const MIDDLE_GREY: f32 = 0.18;
+    /// Largest |EV| the shader multiplier may reach. `2^20` saturates any HDR image the lights can make and keeps
+    /// `2^EV` finite even for absurd settings.
+    const MAX_EV_MAGNITUDE: f32 = 20.0;
+
+    /// Exposure the meter asks for, given the mean of log2 luminance of the frame (the geometric mean luminance).
+    /// A NaN (no measurement) falls back to the manual compensation; the result is clamped to `min_ev..max_ev`.
+    pub fn target_ev(&self, average_log2_luminance: f32) -> f32 {
+        let (lo, hi) = self.range();
+        let compensation = if self.compensation.is_finite() { self.compensation } else { 0.0 };
+        let raw = if average_log2_luminance.is_nan() {
+            compensation
+        } else {
+            // `2^EV` turns the metered average into middle grey: a frame brighter than 0.18 gets a negative EV.
+            Self::MIDDLE_GREY.log2() - average_log2_luminance + compensation
+        };
+        // `clamp` maps both infinities to the range; a NaN (a broken setting) falls back to no adaptation.
+        if raw.is_nan() { compensation.clamp(lo, hi) } else { raw.clamp(lo, hi) }
+    }
+
+    /// Moves `ev` toward `target_ev` over `dt` seconds: at most `speed_up` EV/s when brightening and `speed_down`
+    /// EV/s when darkening. A non-finite or negative `dt` changes nothing, so a paused frame cannot jump.
+    pub fn adapt(&self, ev: f32, target_ev: f32, dt: f32) -> f32 {
+        let (lo, hi) = self.range();
+        if !ev.is_finite() {
+            return if target_ev.is_finite() { target_ev.clamp(lo, hi) } else { 0.0 };
+        }
+        if !dt.is_finite() || dt <= 0.0 || !target_ev.is_finite() {
+            return ev.clamp(lo, hi);
+        }
+        let rate = if target_ev > ev { self.speed_up.max(0.0) } else { self.speed_down.max(0.0) };
+        let step = (target_ev - ev).clamp(-rate * dt, rate * dt);
+        (ev + step).clamp(lo, hi)
+    }
+
+    /// Linear multiplier of an exposure value: `2^EV`, clamped to a finite range.
+    pub fn multiplier(ev: f32) -> f32 {
+        ev.clamp(-Self::MAX_EV_MAGNITUDE, Self::MAX_EV_MAGNITUDE).exp2()
+    }
+
+    /// `(min_ev, max_ev)` in ascending order, so a game that swaps them still gets a usable range.
+    fn range(&self) -> (f32, f32) {
+        let lo = if self.min_ev.is_finite() { self.min_ev } else { -Self::MAX_EV_MAGNITUDE };
+        let hi = if self.max_ev.is_finite() { self.max_ev } else { Self::MAX_EV_MAGNITUDE };
+        if lo <= hi { (lo, hi) } else { (hi, lo) }
+    }
+}
+
 /// All built-in post-processing effects. Effects run in this order:
-/// TAA → SSAO → Motion blur → DoF → Bloom → Color grading → Tonemap → FXAA →
+/// TAA → SSAO → Motion blur → DoF → Bloom → Auto exposure → Color grading → Tonemap → FXAA →
 /// Chromatic aberration → Film grain → Vignette.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PostProcessing {
     pub tonemap: Tonemap,
     pub bloom: Option<Bloom>,
+    /// Automatic exposure: meters the frame and scales it before color grading and tonemapping.
+    pub auto_exposure: Option<AutoExposure>,
     pub ssao: Option<Ssao>,
     pub motion_blur: Option<MotionBlur>,
     pub dof: Option<DepthOfField>,
     pub color_grading: Option<ColorGrading>,
     pub fxaa: bool,
-    /// Temporal antialiasing: steadier edges and thin lines over several frames.
+    /// Dither the final 8-bit image by one display step so smooth gradients do not band. On by default; a pixel-art
+    /// game that wants exact palette colours turns it off.
+    pub dither: bool,
+    /// Temporal antialiasing: jitters the scene by a sub-pixel offset each frame and blends it with a
+    /// reprojected, neighbourhood-clamped history (velocity from the depth buffer). Steadier edges and
+    /// thin lines over several frames; a camera cut starts over.
     pub taa: bool,
     pub chromatic_aberration: Option<ChromaticAberration>,
     pub film_grain: Option<FilmGrain>,
     pub vignette: Option<Vignette>,
+}
+
+impl Default for PostProcessing {
+    /// Every effect off, dithering on.
+    fn default() -> Self {
+        Self {
+            tonemap: Tonemap::default(),
+            bloom: None,
+            auto_exposure: None,
+            ssao: None,
+            motion_blur: None,
+            dof: None,
+            color_grading: None,
+            fxaa: false,
+            dither: true,
+            taa: false,
+            chromatic_aberration: None,
+            film_grain: None,
+            vignette: None,
+        }
+    }
 }
 
 /// Parameter values of one built-in effect: `struct Params` field name -> numbers.
@@ -376,6 +639,10 @@ impl PostProcessing {
                 PostFxKind::Bloom,
                 vec![("threshold", vec![b.threshold]), ("knee", vec![b.knee]), ("strength", vec![b.strength]), ("radius", vec![b.radius])],
             ));
+        }
+        if self.auto_exposure.is_some() {
+            // The multiplier lives in the frame block (`frame.fog_height.z`): the renderer adapts it on the CPU.
+            out.push((PostFxKind::AutoExposure, Vec::new()));
         }
         if let Some(c) = &self.color_grading {
             out.push((
@@ -442,11 +709,13 @@ mod postfx_tests {
         PostProcessing {
             tonemap: Tonemap::Aces,
             bloom: Some(Bloom::default()),
+            auto_exposure: Some(AutoExposure::default()),
             ssao: Some(Ssao::default()),
             motion_blur: Some(MotionBlur::default()),
             dof: Some(DepthOfField::default()),
             color_grading: Some(ColorGrading::default()),
             fxaa: true,
+            dither: true,
             taa: true,
             chromatic_aberration: Some(ChromaticAberration::default()),
             film_grain: Some(FilmGrain::default()),
@@ -466,7 +735,10 @@ mod postfx_tests {
     fn passes_follow_the_documented_order() {
         let kinds: Vec<PostFxKind> = everything_on().passes().into_iter().map(|(k, _)| k).collect();
         use PostFxKind::*;
-        assert_eq!(kinds, [Taa, Ssao, MotionBlur, Dof, Bloom, ColorGrade, Tonemap, Fxaa, ChromaticAberration, FilmGrain, Vignette]);
+        assert_eq!(
+            kinds,
+            [Taa, Ssao, MotionBlur, Dof, Bloom, AutoExposure, ColorGrade, Tonemap, Fxaa, ChromaticAberration, FilmGrain, Vignette]
+        );
     }
 
     /// Every value the engine sends exists in the effect's `struct Params` with the right size,
@@ -490,5 +762,44 @@ mod postfx_tests {
         let c = ColorGrading::default();
         assert_eq!((c.exposure, c.contrast, c.saturation, c.temperature, c.tint), (1.0, 1.0, 1.0, 0.0, 0.0));
         assert_eq!((c.lift, c.gamma, c.gain), ([0.0; 3], [1.0; 3], [1.0; 3]));
+    }
+
+    /// The meter targets middle grey: a frame at 0.18 luminance asks for 0 EV, one 4x brighter asks for -2 EV (it is
+    /// scaled down), one 4x darker for +2 EV, and `compensation` shifts the whole curve. The limits clamp it.
+    #[test]
+    fn auto_exposure_targets_middle_grey() {
+        let a = AutoExposure::default();
+        assert!((a.target_ev(0.18f32.log2()) - 0.0).abs() < 1e-6);
+        assert!((a.target_ev((0.18f32 * 4.0).log2()) + 2.0).abs() < 1e-5);
+        assert!((a.target_ev((0.18f32 * 0.25).log2()) - 2.0).abs() < 1e-5);
+        let compensated = AutoExposure { compensation: 1.0, ..AutoExposure::default() };
+        assert!((compensated.target_ev(0.18f32.log2()) - 1.0).abs() < 1e-6);
+        let clamped = AutoExposure { min_ev: -1.0, max_ev: 1.0, ..AutoExposure::default() };
+        assert_eq!(clamped.target_ev((0.18f32 * 100.0).log2()), -1.0);
+        assert_eq!(clamped.target_ev((0.18f32 * 0.01).log2()), 1.0);
+        // Swapped limits still form a usable range, and a NaN measurement is only the manual offset.
+        let swapped = AutoExposure { min_ev: 2.0, max_ev: -2.0, compensation: 0.5, ..AutoExposure::default() };
+        assert!((swapped.target_ev(f32::NAN) - 0.5).abs() < 1e-6);
+        assert_eq!(swapped.target_ev(f32::INFINITY), -2.0);
+    }
+
+    /// Adaptation is the clamped move toward the target, frame-rate independent: twice the time is twice the move
+    /// (until it arrives), a paused frame does nothing, and it never overshoots or leaves the range.
+    #[test]
+    fn auto_exposure_adapts_over_time() {
+        let a = AutoExposure { speed_up: 2.0, speed_down: 0.5, ..AutoExposure::default() };
+        assert!((a.adapt(0.0, 4.0, 0.5) - 1.0).abs() < 1e-6, "2 EV/s for half a second");
+        assert!((a.adapt(0.0, 4.0, 1.0 / 60.0) - 2.0 / 60.0).abs() < 1e-6);
+        assert!((a.adapt(0.0, 4.0, 0.0) - 0.0).abs() < 1e-6, "a paused frame does not adapt");
+        assert!((a.adapt(0.0, -4.0, 10.0) + 4.0).abs() < 1e-6, "down is 0.5 EV/s, no overshoot");
+        assert!((a.adapt(3.9, 4.0, 10.0) - 4.0).abs() < 1e-6, "never overshoots the target");
+        assert_eq!(AutoExposure::multiplier(0.0), 1.0);
+        assert!((AutoExposure::multiplier(1.0) - 2.0).abs() < 1e-6);
+        assert!(AutoExposure::multiplier(f32::INFINITY).is_finite());
+        // A broken setting (a game can pass 0/0 from Luau) must not panic or poison the exposure.
+        let broken = AutoExposure { min_ev: f32::NAN, max_ev: f32::NAN, speed_up: f32::NAN, compensation: f32::NAN, ..Default::default() };
+        assert!(broken.target_ev(0.0).is_finite());
+        assert!(broken.adapt(1.0, f32::NAN, 0.016).is_finite());
+        assert!(AutoExposure::multiplier(broken.adapt(1.0, f32::NAN, 0.016)).is_finite());
     }
 }

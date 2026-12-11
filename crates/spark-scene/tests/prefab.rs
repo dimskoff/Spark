@@ -4,7 +4,7 @@ use spark_core::World;
 use spark_scene::{PrefabSource, load_scene, parse, save_scene, spawn_prefab};
 
 const DOOR: &str = r##"[prefab]
-format_version = 1
+format_version = 2
 name = "Door"
 
 [[node]]
@@ -37,7 +37,7 @@ color = "#a67c52"
 "##;
 
 const LEVEL: &str = r##"[scene]
-format_version = 1
+format_version = 2
 
 [[node]]
 id = "floor"
@@ -163,8 +163,8 @@ fn spawning_a_prefab_makes_an_instance_that_saves_as_one() {
     assert_eq!(w.scene.len(), 6, "two instances, no id clashes");
     let text = save_scene(&mut w, &mut source()).unwrap().text;
     assert_eq!(text.matches("prefab = \"prefabs/door.prefab\"").count(), 2, "{text}");
-    assert!(text.contains("position = [1, 0, 2]"), "{text}");
-    assert!(!text.contains("overrides"), "{text}");
+    assert!(text.contains("\"root/transform.position\" = [1, 0, 2]"), "{text}");
+    assert!(!text.contains("[node.transform]"), "moving the instance does not replace its transform:\n{text}");
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn bad_overrides_and_prefabs_are_clear_errors() {
 
     let nested = format!("{DOOR}\n[[node]]\nid = \"inner\"\nparent = \"root\"\nprefab = \"x.prefab\"\n");
     let e = run(LEVEL, Box::leak(nested.into_boxed_str()));
-    assert!(e.contains("nested prefabs are not supported"), "{e}");
+    assert!(e.contains("no such file") && e.contains("x.prefab") && e.contains("node 'inner'"), "{e}");
 
     let two_roots = format!("{DOOR}\n[[node]]\nid = \"second\"\n");
     let e = run(LEVEL, Box::leak(two_roots.into_boxed_str()));
@@ -235,7 +235,7 @@ fn override_keys_are_checked_when_the_file_is_read() {
 #[test]
 fn whole_component_overrides_and_node_fields_round_trip() {
     let level = r##"[scene]
-format_version = 1
+format_version = 2
 
 [[node]]
 id = "door1"
@@ -259,7 +259,7 @@ prefab = "prefabs/door.prefab"
 #[test]
 fn loading_twice_renames_ids_and_keeps_the_environment() {
     let nodes = LEVEL.split_once("[[node]]").map(|(_, rest)| format!("[[node]]{rest}")).unwrap();
-    let file = parse(&format!("[scene]\nformat_version = 1\n\n[environment]\nbackground = \"#102030\"\n\n{nodes}")).unwrap().file;
+    let file = parse(&format!("[scene]\nformat_version = 2\n\n[environment]\nbackground = \"#102030\"\n\n{nodes}")).unwrap().file;
     let mut w = World::new();
     let first = load_scene(&mut w, &file, &mut source(), true).unwrap();
     assert_eq!(first.roots.len(), 2);

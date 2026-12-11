@@ -78,7 +78,12 @@ o.roughness = 9
 near("roughness", o.roughness, 1)
 camera.ortho = 0
 near("ortho", camera.ortho, {ortho_lo})
-local lamp = light({{ type = "spot", range = 0.0001, intensity = -4, angle = 0.1, softness = 7 }})
+-- light: a negative intensity and a softness above 1 are errors; so are an angle and a range outside the declared range
+check("intensity -", function() light({{ type = "spot", intensity = -4 }}) end, false)
+check("softness 7", function() light({{ type = "spot", softness = 7 }}) end, false)
+check("angle below", function() light({{ type = "spot", angle = 0.1 }}) end, false)
+check("range below", function() light({{ type = "spot", range = 0.0001 }}) end, false)
+local lamp = light({{ type = "spot", range = {range_lo}, intensity = 0, angle = {angle_lo_deg}, softness = 1 }})
 near("light range", lamp.light.range, {range_lo})
 near("light intensity", lamp.light.intensity, 0)
 near("spot angle", lamp.light.angle, {angle_lo_deg})

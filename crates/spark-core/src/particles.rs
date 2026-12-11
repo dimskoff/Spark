@@ -1,11 +1,13 @@
-//! Particle emitters: smoke, sparks, rain. An emitter belongs to an object and is simulated on the CPU; its particles are
-//! drawn as one mesh of camera-facing quads. Emitters are made by code and are not part of scene files.
+//! Particle emitters: smoke, sparks, rain. An emitter is the `particles` component of an object: it is written in a
+//! scene file (or made by `obj:particles({ ... })`), saved with the scene, edited through the registry and the command
+//! layer, and simulated on the CPU; its particles are drawn as one mesh of camera-facing quads.
 
 use std::collections::BTreeMap;
 
 use glam::{Quat, Vec2, Vec3};
+use spark_reflect::{Reflect, ReflectEnum, ReflectError, TypeInfo, Value};
 
-use crate::assets::{MeshId, TextureId};
+use crate::assets::{ImageData, MeshId, TextureId};
 use crate::color::Color;
 use crate::material::{BlendMode, Material};
 use crate::mesh::{MeshData, Vertex};
@@ -36,49 +38,96 @@ fn fragment(f: Fragment) -> vec4<f32> {
 }
 ";
 
-/// Where particles appear, around the object.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum EmitShape {
-    Point,
-    Sphere(f32),
-    /// Full size.
-    Box(Vec3),
+/// Side of the generated default sprite in pixels: cheap to upload once, fine enough that the falloff has no steps.
+const DEFAULT_SPRITE_SIZE: u32 = 64;
+
+/// The sprite of an emitter without a texture: a white disc whose alpha falls off to zero at the edge. Generated
+/// once per world instead of shipping an asset file, so smoke, fire and dust are soft by default.
+fn default_sprite() -> ImageData {
+    let size = DEFAULT_SPRITE_SIZE;
+    let center = (size as f32 - 1.0) * 0.5;
+    // Half the picture: a pixel at the edge is one radius from the centre.
+    let radius = size as f32 * 0.5;
+    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let dx = (x as f32 - center) / radius;
+            let dy = (y as f32 - center) / radius;
+            let r = (dx * dx + dy * dy).sqrt().min(1.0);
+            let falloff = (1.0 - r) * (1.0 - r);
+            pixels.extend_from_slice(&[255, 255, 255, (falloff * 255.0).round() as u8]);
+        }
+    }
+    match ImageData::try_new(size, size, pixels) {
+        Ok(image) => image,
+        Err(e) => {
+            log::error!("default particle sprite: {e}");
+            ImageData::solid(Color::WHITE)
+        }
+    }
 }
 
-/// How an emitter makes particles. Pairs are ranges; a particle picks a value in between.
-#[derive(Clone, Debug, PartialEq)]
+/// Where particles appear, around the object.
+#[derive(Clone, Copy, Debug, PartialEq, ReflectEnum)]
+pub enum EmitShape {
+    /// All at the object's position.
+    #[reflect(name = "point")]
+    Point,
+    /// Anywhere in a ball around the object.
+    #[reflect(name = "sphere")]
+    Sphere {
+        /// Radius of the ball in meters (0 = the object's position).
+        #[reflect(range = 0.0..=f32::MAX, clamp, unit = "m")]
+        radius: f32,
+    },
+    /// Anywhere in a box around the object.
+    #[reflect(name = "box")]
+    Box {
+        /// Full size of the box per axis, in meters.
+        size: Vec3,
+    },
+}
+
+/// How an emitter makes particles: the `particles` component of an object. Pairs are ranges; a particle picks a value
+/// in between. Its reflected form is [`SpecMeta`] (the file, the inspector and the commands read that).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParticleSpec {
     /// Particles per second.
     pub rate: f32,
-    /// Seconds a particle lives.
+    /// Seconds a particle lives: `[min, max]`.
     pub life: [f32; 2],
-    /// m/s along `direction`.
+    /// Speed at birth along `direction`, in m/s: `[min, max]`.
     pub speed: [f32; 2],
-    /// Object space.
+    /// Direction particles are born along, in the object's space.
     pub direction: Vec3,
-    /// Half angle of the cone around `direction` (radians; pi = everywhere).
+    /// Half angle of the cone around `direction`, in radians (pi = everywhere).
     pub spread: f32,
+    /// Where particles are born, around the object.
     pub shape: EmitShape,
     /// Added to the velocity every second (m/s2).
     pub gravity: Vec3,
     /// Share of the velocity lost per second.
     pub drag: f32,
-    /// Size at birth and at death (m).
+    /// Size at birth and at death, in meters: `[birth, death]` (they need not be sorted).
     pub size: [f32; 2],
     /// Color at birth and at death.
     pub color: [Color; 2],
-    /// Turns per second at random in this range (radians).
+    /// Turns per second at random in this range, in radians: `[min, max]`.
     pub spin: [f32; 2],
+    /// How the particles blend with what is behind them.
     pub blend: BlendMode,
+    /// Texture of the particles; the scene file holds its path. No texture = a generated soft round sprite.
     pub texture: Option<TextureId>,
     /// Columns and rows of the texture: the cells play over the life of a particle.
     pub grid: [u32; 2],
     /// Particles move with the object.
     pub local: bool,
-    /// Most particles alive.
-    pub max: usize,
-    /// Seconds the emitter works; `None` = until stopped.
+    /// Most particles alive (at most [`MAX_PARTICLES`]).
+    pub max: u32,
+    /// Seconds the emitter works; absent = until stopped.
     pub duration: Option<f32>,
+    /// Seed of the random numbers: the same seed makes the same particles in every run.
+    pub seed: u32,
 }
 
 impl Default for ParticleSpec {
@@ -101,7 +150,173 @@ impl Default for ParticleSpec {
             local: false,
             max: 1000,
             duration: None,
+            seed: 0,
         }
+    }
+}
+
+/// The two colors of a particle: at birth and at death. Its reflected form (a scene file writes
+/// `color = { start = "#ff8800", end = "#ff880000" }`); Luau still takes `{ from, to }`.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Fade {
+    /// Color at birth.
+    pub start: Color,
+    /// Color at death.
+    pub end: Color,
+}
+
+impl Default for Fade {
+    fn default() -> Self {
+        Self { start: Color::WHITE, end: Color::rgba(1.0, 1.0, 1.0, 0.0) }
+    }
+}
+
+/// The cells of the texture of a particle: the cells play over the life of a particle.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Cells {
+    /// Columns of the texture (1 to 64).
+    #[reflect(range = 1..=64, clamp)]
+    pub columns: u32,
+    /// Rows of the texture (1 to 64).
+    #[reflect(range = 1..=64, clamp)]
+    pub rows: u32,
+}
+
+impl Default for Cells {
+    fn default() -> Self {
+        Self { columns: 1, rows: 1 }
+    }
+}
+
+/// The reflected form of [`ParticleSpec`]: the same fields with the types the reflection system can hold (`[f32; 2]`
+/// is a vector, but an array of colors or of integers cannot implement `ReflectField` outside this crate). The scene
+/// file, the inspector, the commands and `api.json` are driven by this metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+struct SpecMeta {
+    /// Particles per second.
+    #[reflect(range = 0.0..=f32::MAX, clamp, unit = "Hz", step = 0.5)]
+    rate: f32,
+    /// Seconds a particle lives: `[min, max]`.
+    life: [f32; 2],
+    /// Speed at birth along `direction`, in m/s: `[min, max]`.
+    speed: [f32; 2],
+    /// Direction particles are born along, in the object's space.
+    direction: Vec3,
+    /// Half angle of the cone around `direction`, in radians (pi = everywhere).
+    #[reflect(range = 0.0..=std::f32::consts::PI, clamp, unit = "rad")]
+    spread: f32,
+    /// Where particles are born, around the object.
+    shape: EmitShape,
+    /// Added to the velocity every second (m/s2).
+    gravity: Vec3,
+    /// Share of the velocity lost per second.
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01)]
+    drag: f32,
+    /// Size at birth and at death, in meters: `[birth, death]` (they need not be sorted).
+    size: [f32; 2],
+    /// Color at birth and at death.
+    color: Fade,
+    /// Turns per second at random in this range, in radians: `[min, max]`.
+    spin: [f32; 2],
+    /// How the particles blend with what is behind them.
+    blend: BlendMode,
+    /// Texture of the particles; the scene file holds its path. No texture = a generated soft round sprite.
+    #[reflect(transient)]
+    texture: Option<TextureId>,
+    /// Columns and rows of the texture: the cells play over the life of a particle.
+    grid: Cells,
+    /// Particles move with the object.
+    local: bool,
+    /// Most particles alive (at most [`MAX_PARTICLES`]).
+    #[reflect(range = 1..=MAX_PARTICLES, clamp)]
+    max: u32,
+    /// Seconds the emitter works; absent = until stopped.
+    duration: Option<f32>,
+    /// Seed of the random numbers: the same seed makes the same particles in every run.
+    seed: u32,
+}
+
+impl Default for SpecMeta {
+    /// The defaults of a new emitter.
+    fn default() -> Self {
+        Self::from(ParticleSpec::default())
+    }
+}
+
+impl From<ParticleSpec> for SpecMeta {
+    fn from(s: ParticleSpec) -> Self {
+        Self {
+            rate: s.rate,
+            life: s.life,
+            speed: s.speed,
+            direction: s.direction,
+            spread: s.spread,
+            shape: s.shape,
+            gravity: s.gravity,
+            drag: s.drag,
+            size: s.size,
+            color: Fade { start: s.color[0], end: s.color[1] },
+            spin: s.spin,
+            blend: s.blend,
+            texture: s.texture,
+            grid: Cells { columns: s.grid[0], rows: s.grid[1] },
+            local: s.local,
+            max: s.max,
+            duration: s.duration,
+            seed: s.seed,
+        }
+    }
+}
+
+impl From<SpecMeta> for ParticleSpec {
+    fn from(m: SpecMeta) -> Self {
+        Self {
+            rate: m.rate,
+            life: m.life,
+            speed: m.speed,
+            direction: m.direction,
+            spread: m.spread,
+            shape: m.shape,
+            gravity: m.gravity,
+            drag: m.drag,
+            size: m.size,
+            color: [m.color.start, m.color.end],
+            spin: m.spin,
+            blend: m.blend,
+            texture: m.texture,
+            grid: [m.grid.columns, m.grid.rows],
+            local: m.local,
+            max: m.max,
+            duration: m.duration,
+            seed: m.seed,
+        }
+    }
+}
+
+impl Reflect for ParticleSpec {
+    /// The metadata of [`SpecMeta`], under the name `ParticleSpec` (errors and tools name the component's type, not
+    /// the struct that holds its metadata).
+    fn type_info() -> &'static TypeInfo {
+        static INFO: std::sync::OnceLock<TypeInfo> = std::sync::OnceLock::new();
+        INFO.get_or_init(|| {
+            let meta = SpecMeta::type_info();
+            TypeInfo { name: "ParticleSpec", doc: meta.doc, fields: meta.fields }
+        })
+    }
+    fn to_value(&self) -> Value {
+        SpecMeta::from(*self).to_value()
+    }
+    fn from_value(v: &Value) -> Result<Self, ReflectError> {
+        Ok(SpecMeta::from_value(v)?.into())
+    }
+    fn get(&self, path: &str) -> Result<Value, ReflectError> {
+        SpecMeta::from(*self).get(path)
+    }
+    fn set(&mut self, path: &str, v: Value) -> Result<(), ReflectError> {
+        let mut m = SpecMeta::from(*self);
+        m.set(path, v)?;
+        *self = m.into();
+        Ok(())
     }
 }
 
@@ -115,9 +330,10 @@ struct Particle {
     spin: f32,
 }
 
-/// One emitter.
+/// One running emitter: the simulation of an object's `particles` component.
 #[derive(Clone, Debug)]
 pub struct Emitter {
+    /// The component value being simulated (synced from the object; see [`sync`]).
     pub spec: ParticleSpec,
     pub emitting: bool,
     alive: Vec<Particle>,
@@ -159,19 +375,19 @@ impl Emitter {
     }
 
     fn birth(&mut self, place: &glam::Affine3A, at: Vec3) {
-        if self.alive.len() >= self.spec.max.min(MAX_PARTICLES) {
+        if self.alive.len() >= self.spec.max.min(MAX_PARTICLES as u32) as usize {
             return;
         }
         let offset = match self.spec.shape {
             EmitShape::Point => Vec3::ZERO,
-            EmitShape::Box(size) => {
+            EmitShape::Box { size } => {
                 let k = Vec3::new(self.random(), self.random(), self.random());
                 (k - 0.5) * size
             }
-            EmitShape::Sphere(r) => {
+            EmitShape::Sphere { radius } => {
                 let z = self.between([-1.0, 1.0]);
                 let a = self.between([0.0, std::f32::consts::TAU]);
-                let d = r * self.random().cbrt();
+                let d = radius * self.random().cbrt();
                 let s = (1.0 - z * z).max(0.0).sqrt();
                 Vec3::new(s * a.cos(), s * a.sin(), z) * d
             }
@@ -195,8 +411,11 @@ impl Emitter {
 #[derive(Debug, Default)]
 pub struct Particles {
     emitters: BTreeMap<ObjectId, Emitter>,
-    made: u64,
     shader: Option<ShaderId>,
+    /// Soft round sprite used by emitters without a texture; made on first use and shared by all of them.
+    sprite: Option<TextureId>,
+    /// Meshes of emitters that are gone or have grown, with their size in quads: used again.
+    spare: Vec<(MeshId, usize)>,
 }
 
 impl Particles {
@@ -217,22 +436,84 @@ impl Particles {
     }
 }
 
-/// Gives an object an emitter (replacing the one it has, whose particles vanish).
+/// Gives an object an emitter (replacing the one it has, whose particles vanish). The spec is stored in the object's
+/// `particles` component, so the emitter is saved with the scene and edited like any other component.
 pub fn attach(world: &mut World, owner: ObjectId, spec: ParticleSpec) {
-    remove(world, owner);
-    world.particles.made += 1;
-    let rng = world.particles.made.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let Some(o) = world.scene.get_mut(owner) else { return };
+    o.emitter = Some(spec);
+    start(world, owner, spec);
+}
+
+/// Starts (or restarts) the simulation of an emitter from `spec`, dropping the particles it had.
+fn start(world: &mut World, owner: ObjectId, spec: ParticleSpec) {
+    drop_runtime(world, owner);
+    let rng = seed_rng(spec.seed);
     let emitter = Emitter { spec, emitting: true, alive: Vec::new(), due: 0.0, age: 0.0, last: None, rng, drawn: None };
     world.particles.emitters.insert(owner, emitter);
 }
 
-/// Removes the emitter of an object with its particles.
+/// The random numbers of an emitter from its seed (splitmix64, then never 0 for the xorshift): the same seed always
+/// makes the same particles.
+fn seed_rng(seed: u32) -> u64 {
+    let mut x = u64::from(seed) ^ 0x2545_F491_4F6C_DD1D;
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    x | 1
+}
+
+/// Removes the emitter of an object with its particles and its `particles` component.
 pub fn remove(world: &mut World, owner: ObjectId) -> bool {
+    if let Some(o) = world.scene.get_mut(owner) {
+        o.emitter = None;
+    }
+    drop_runtime(world, owner)
+}
+
+/// Forgets the simulation of an emitter (its particles and the object that draws them); the component is not touched.
+fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
     let Some(e) = world.particles.emitters.remove(&owner) else { return false };
-    if let Some((id, _)) = e.drawn {
+    if let Some((id, mesh)) = e.drawn {
         world.scene.destroy(id);
+        keep_spare(world, mesh);
     }
     true
+}
+
+/// Brings the running emitters in line with the `particles` components: an object that has the component gets an
+/// emitter (a saved emitter therefore starts with its scene, before any script runs), a changed component reaches the
+/// running emitter, and one whose component is gone stops and goes with its last particles.
+pub fn sync(world: &mut World) {
+    let wanted: Vec<(ObjectId, ParticleSpec)> = world.scene.iter().filter_map(|(id, o)| o.emitter.map(|s| (id, s))).collect();
+    for (id, spec) in wanted {
+        match world.particles.emitters.get_mut(&id) {
+            Some(e) if e.spec == spec => {}
+            Some(e) => e.spec = spec,
+            None => start(world, id, spec),
+        }
+    }
+    let stopped: Vec<(ObjectId, bool)> = world
+        .particles
+        .emitters
+        .iter()
+        .filter(|(id, _)| world.scene.get(**id).is_none_or(|o| o.emitter.is_none()))
+        .map(|(id, _)| (*id, world.scene.get(*id).is_some()))
+        .collect();
+    for (id, alive_object) in stopped {
+        let empty = world.particles.emitters.get(&id).is_some_and(|e| e.alive.is_empty());
+        if let Some(e) = world.particles.emitters.get_mut(&id) {
+            e.emitting = false;
+        }
+        // A destroyed object's last particles finish on their own (see `update`).
+        if alive_object && empty {
+            drop_runtime(world, id);
+        }
+    }
+}
+
+fn keep_spare(world: &mut World, mesh: MeshId) {
+    let quads = world.assets.mesh(mesh).map_or(0, |m| m.vertices.len() / 4);
+    world.particles.spare.push((mesh, quads));
 }
 
 /// `count` particles at once.
@@ -247,12 +528,12 @@ pub fn burst(world: &mut World, owner: ObjectId, count: usize) -> bool {
 
 /// Forgets every emitter (the objects go with the scene).
 pub fn clear(world: &mut World) {
-    world.particles.emitters.clear();
-    world.particles.shader = None;
+    world.particles = Particles::default();
 }
 
 /// Moves, adds and removes particles and rebuilds their meshes. Runs every frame after the camera has moved.
 pub fn update(world: &mut World, dt: f32) {
+    sync(world);
     if world.particles.emitters.is_empty() {
         return;
     }
@@ -307,10 +588,9 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
     let [cols, rows] = e.spec.grid.map(|n| n.max(1));
     let quads = e.alive.len();
     // The vertex count only grows (in steps), so that the mesh keeps its buffers.
-    let (mesh_id, object) = match e.drawn.filter(|(id, _)| world.scene.contains(*id)) {
-        Some((id, m)) => (Some(m), Some(id)),
-        None => (None, None),
-    };
+    // The object may be gone with its scene; the mesh is still there.
+    let mesh_id = e.drawn.map(|d| d.1);
+    let object = e.drawn.map(|d| d.0).filter(|id| world.scene.contains(*id));
     let have = mesh_id.and_then(|m| world.assets.mesh(m)).map_or(0, |m| m.vertices.len() / 4);
     let room = if quads <= have { have } else { quads.next_power_of_two().max(32) };
     let mut vertices = Vec::with_capacity(room * 4);
@@ -331,16 +611,24 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
                 position: (center + x * dx + y * dy).to_array(),
                 normal: [rgb[0], rgb[1], rgb[2]],
                 uv: [uv.x + size.x * u + alpha, uv.y + size.y * v],
+                tangent: [0.0; 4],
             });
         }
     }
     let spot = vertices.last().map_or([0.0; 3], |v| v.position);
-    vertices.resize(room * 4, Vertex { position: spot, ..Default::default() });
-    let spec = e.spec.clone();
+    let grown = room != have;
+    let spec = e.spec;
     let shader = world.particles.shader.or_else(|| world.assets.add_shader("spark particles", SHADER).map_err(|m| log::error!("{m}")).ok());
     world.particles.shader = shader;
-    let grown = room != have;
-    let mesh = match mesh_id.filter(|_| !grown) {
+    if grown && let Some(m) = mesh_id {
+        keep_spare(world, m);
+    }
+    // A mesh of another emitter that is large enough, when this one has to grow.
+    let reuse = if grown { world.particles.spare.iter().position(|s| s.1 >= room) } else { None };
+    let reused = reuse.map(|i| world.particles.spare.swap_remove(i));
+    let room = reused.map_or(room, |r| r.1);
+    vertices.resize(room * 4, Vertex { position: spot, ..Default::default() });
+    let mesh = match reused.map(|r| r.0).or(mesh_id.filter(|_| !grown)) {
         Some(m) => {
             world.assets.update_mesh_vertices(m, vertices);
             m
@@ -356,14 +644,31 @@ fn draw(world: &mut World, owner: ObjectId, place: &glam::Affine3A, shown: bool)
         o.transient = true;
         world.scene.add(o)
     });
-    if object.is_none() || grown {
+    // An emitter without a texture gets the generated soft disc: a hard square reads as a broken sprite.
+    let texture = match spec.texture {
+        Some(texture) => Some(texture),
+        None => Some(match world.particles.sprite {
+            Some(sprite) => sprite,
+            None => {
+                let sprite = world.assets.add_texture(default_sprite());
+                world.particles.sprite = Some(sprite);
+                sprite
+            }
+        }),
+    };
+    let stale = object.is_none()
+        || grown
+        || world.scene[id].material.texture != texture
+        || world.scene[id].material.blend != spec.blend
+        || world.scene[id].material.shader != shader;
+    if stale {
         world.set_mesh(id, mesh);
         let mut m = Material::color(Color::WHITE);
         m.unlit = true;
         m.double_sided = true;
         m.cast_shadow = false;
         m.blend = spec.blend;
-        m.texture = spec.texture;
+        m.texture = texture;
         m.shader = shader;
         world.scene[id].material = m;
     }
@@ -439,12 +744,69 @@ mod tests {
     }
 
     #[test]
-    fn scenes_are_saved_without_particles() {
-        let (mut w, _) = world(ParticleSpec::default());
+    fn the_emitter_is_a_component_of_its_object_not_a_node() {
+        let (mut w, _id) = world(ParticleSpec { rate: 5.0, seed: 3, ..Default::default() });
+        for _ in 0..10 {
+            update(&mut w, 0.1);
+        }
+        // The object, plus the transient object that draws the particles.
+        assert_eq!(w.scene.iter().count(), 2);
+        let doc = crate::doc::capture(&mut w);
+        assert_eq!(doc.nodes.len(), 1, "the emitter is saved with its object, the drawn particles are not nodes");
+        let saved = doc.nodes[0].component("particles").expect("a `particles` component in the document");
+        assert_eq!(ParticleSpec::from_value(saved).unwrap().seed, 3);
+        // A load gives the object its emitter back, and the simulation starts from the saved seed.
+        let mut back = World::new();
+        crate::doc::instantiate(&doc, &mut back).unwrap();
+        let loaded = back.find_node(&doc.nodes[0].id).unwrap();
+        assert_eq!(back.scene[loaded].emitter.map(|s| s.seed), Some(3));
+        update(&mut back, 1.0 / 60.0);
+        assert!(back.particles.get(loaded).is_some(), "the emitter of a loaded scene runs without a script");
+    }
+
+    #[test]
+    fn the_seed_makes_the_simulation_reproducible() {
+        let run = |seed: u32| {
+            let spec = ParticleSpec { rate: 400.0, life: [2.0, 3.0], speed: [1.0, 4.0], spread: 1.0, seed, ..Default::default() };
+            let (mut w, id) = world(spec);
+            for _ in 0..30 {
+                update(&mut w, 1.0 / 60.0);
+            }
+            w.particles.get(id).unwrap().alive.iter().map(|p| (p.pos, p.vel)).collect::<Vec<_>>()
+        };
+        assert_eq!(run(7), run(7), "the same seed makes the same particles in every run");
+        assert_ne!(run(7), run(8), "another seed makes other particles");
+    }
+
+    #[test]
+    fn the_drawn_particles_are_not_an_object_of_the_game() {
+        let (mut w, id) = world(ParticleSpec::default());
+        w.scene[id].name = "fx".into();
         for _ in 0..10 {
             update(&mut w, 0.1);
         }
         assert_eq!(w.scene.iter().count(), 2);
-        assert_eq!(crate::doc::capture(&mut w).nodes.len(), 1);
+        assert_eq!(w.scene.objects().map(|(o, _)| o).collect::<Vec<_>>(), [id]);
+        assert_eq!(w.scene.find("(particles)"), None);
+        assert!(!w.scene.dump_json().contains("(particles)"));
+        // A ray through the particle quads hits nothing: the emitter itself has no mesh.
+        let (drawn, _) = w.particles.get(id).unwrap().drawn.unwrap();
+        let c = w.scene[drawn].local_bounds.center();
+        assert!(w.pick(c + Vec3::Z * 10.0, -Vec3::Z, 100.0, None).is_none());
+    }
+
+    #[test]
+    fn meshes_are_used_again() {
+        let mut w = World::new();
+        for _ in 0..20 {
+            let id = w.spawn_empty();
+            attach(&mut w, id, ParticleSpec { rate: 0.0, ..Default::default() });
+            burst(&mut w, id, 10);
+            update(&mut w, 0.01);
+            burst(&mut w, id, 300);
+            update(&mut w, 0.01);
+            assert!(remove(&mut w, id));
+        }
+        assert!(w.assets.mesh_count() <= 3, "{} meshes", w.assets.mesh_count());
     }
 }

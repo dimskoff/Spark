@@ -32,16 +32,20 @@ use std::fmt;
 
 use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value, did_you_mean, split_path};
 
+use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
 use crate::camera::CameraNode;
+use crate::cloth::Cloth;
 use crate::doc::{Environment, MAX_DEPTH, asset_path};
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh::Aabb;
 use crate::mesh_source::MeshSource;
 use crate::node_id::NodeId;
 use crate::physics::Body;
-use crate::registry::registry;
+use crate::physics2d::Body2d;
+use crate::registry::{body_exclusive, registry};
 use crate::scene::{Light, Object, ObjectId, ScriptComponent, Transform};
+use crate::vehicle::Vehicle;
 use crate::world::World;
 
 /// An edit of the world. See the module docs.
@@ -207,7 +211,20 @@ pub struct NodeDoc {
     pub transform: Transform,
     pub material: Material,
     pub body: Option<Body>,
+    pub body2d: Option<Body2d>,
+    /// The raycast-wheel vehicle of the object (wheels and tuning; inputs and wheel state are runtime).
+    pub vehicle: Option<Vehicle>,
+    /// The cloth of the object (grid, pins and forces; the simulated particles are runtime).
+    pub cloth: Option<Cloth>,
     pub light: Option<Light>,
+    /// The particle emitter of the object.
+    pub emitter: Option<crate::particles::ParticleSpec>,
+    /// The trail ribbon of the object (its samples are runtime).
+    pub trail: Option<crate::trail::TrailSpec>,
+    /// The curve of the object (`path.follow`, `Mesh.extrude`, authored in a scene).
+    pub spline: Option<crate::spline::Spline>,
+    /// The animation state machine of the object (the `animator` component).
+    pub animator: Option<AnimMachine>,
     pub mesh: Option<MeshState>,
     /// The attached script and its props.
     pub script: Option<ScriptComponent>,
@@ -226,7 +243,14 @@ impl Default for NodeDoc {
             transform: Transform::default(),
             material: Material::default(),
             body: None,
+            body2d: None,
+            vehicle: None,
+            cloth: None,
             light: None,
+            emitter: None,
+            trail: None,
+            spline: None,
+            animator: None,
             mesh: None,
             script: None,
             camera: None,
@@ -280,7 +304,14 @@ pub enum ComponentState {
     Transform(Transform),
     Material(Material),
     Body(Option<Body>),
+    Body2d(Option<Body2d>),
+    Vehicle(Option<Vehicle>),
+    Cloth(Option<Cloth>),
     Light(Option<Light>),
+    Particles(Option<crate::particles::ParticleSpec>),
+    Trail(Option<crate::trail::TrailSpec>),
+    Spline(Option<crate::spline::Spline>),
+    Animator(Option<AnimMachine>),
     Camera(Option<CameraNode>),
     Script(Option<ScriptComponent>),
     Mesh(Option<MeshState>),
@@ -295,7 +326,14 @@ impl ComponentState {
             ComponentState::Transform(_) => "transform",
             ComponentState::Material(_) => "material",
             ComponentState::Body(_) => "body",
+            ComponentState::Body2d(_) => "body2d",
+            ComponentState::Vehicle(_) => "vehicle",
+            ComponentState::Cloth(_) => "cloth",
             ComponentState::Light(_) => "light",
+            ComponentState::Particles(_) => "particles",
+            ComponentState::Trail(_) => "trail",
+            ComponentState::Spline(_) => "spline",
+            ComponentState::Animator(_) => "animator",
             ComponentState::Camera(_) => "camera",
             ComponentState::Script(_) => "script",
             ComponentState::Mesh(_) => "mesh",
@@ -308,7 +346,14 @@ impl ComponentState {
         matches!(
             self,
             ComponentState::Body(None)
+                | ComponentState::Body2d(None)
+                | ComponentState::Vehicle(None)
+                | ComponentState::Cloth(None)
                 | ComponentState::Light(None)
+                | ComponentState::Particles(None)
+                | ComponentState::Trail(None)
+                | ComponentState::Spline(None)
+                | ComponentState::Animator(None)
                 | ComponentState::Camera(None)
                 | ComponentState::Script(None)
                 | ComponentState::Mesh(None)
@@ -326,6 +371,14 @@ impl World {
         if applied.is_ok() {
             // A scene with a camera node renders from it (ADR 0005, section 5); no camera node = one empty-list check.
             self.scene.sync_camera_from_node();
+            // A spawned or edited `particles` component starts (or reaches) its emitter now, so scripts that run
+            // before the next frame already find it (`obj:particles():burst(10)`).
+            crate::particles::sync(self);
+            crate::trail::sync(self);
+            // A spawned or edited `animator` component plays now, before the next frame: a script's update runs before
+            // the animation step, so the machine of a level it just loaded (or of an object it just spawned) is there
+            // when the first frame sets its parameters.
+            crate::animation::sync(self);
         }
         applied
     }
@@ -492,7 +545,17 @@ impl World {
         o.transform = n.transform;
         o.material = n.material;
         o.body = n.body.clone();
+        if let Some(b) = &n.body2d {
+            body_exclusive(o.body.is_some(), "a 3D body").and_then(|()| b.validate_shapes()).map_err(|e| e.at("body2d"))?;
+            o.body2d = Some(b.clone());
+        }
+        o.vehicle = n.vehicle.clone();
+        o.cloth = n.cloth.clone();
         o.light = n.light;
+        o.emitter = n.emitter;
+        o.trail = n.trail;
+        o.spline = n.spline.clone();
+        o.animator = n.animator.clone();
         o.script = n.script.clone();
         o.camera = n.camera;
         o.tags = n.tags.clone();
@@ -551,7 +614,14 @@ impl World {
                 transform: ob.transform,
                 material: ob.material,
                 body: ob.body.clone(),
+                body2d: ob.body2d.clone(),
+                vehicle: ob.vehicle.clone(),
+                cloth: ob.cloth.clone(),
                 light: ob.light,
+                emitter: ob.emitter,
+                trail: ob.trail,
+                spline: ob.spline.clone(),
+                animator: ob.animator.clone(),
                 mesh: self.mesh_state(ob),
                 script: ob.script.clone(),
                 camera: ob.camera,
@@ -578,6 +648,12 @@ impl World {
         let (head, rest) = split_path(path);
         if head == "material" && MATERIAL_ASSETS.contains(&rest) {
             return self.apply_material_asset(node, oid, rest, value);
+        }
+        if head == "particles" && rest == "texture" {
+            return self.apply_emitter_asset(node, oid, value);
+        }
+        if head == "trail" && rest == "texture" {
+            return self.apply_trail_asset(node, oid, value);
         }
         let inverse = if reg.component(head).is_some() {
             let before = self.component_state(oid, head).expect("registry components have a state");
@@ -635,6 +711,63 @@ impl World {
             (None, true) => Command::SetProperty { node: node.clone(), path: path(), value: Value::None },
             // Made by code: only the handle brings it back.
             (None, false) => Command::Restore { node: node.clone(), state: ComponentState::Material(before) },
+        };
+        Ok(applied(inverse, vec![node.clone()]))
+    }
+
+    /// `particles.texture`: a project path (a string or an asset value) or nothing. The component keeps a handle, so
+    /// the inverse names the old path, or restores the whole emitter when its texture was made by code.
+    fn apply_emitter_asset(&mut self, node: &NodeId, oid: ObjectId, value: &Value) -> Result<Applied, CommandError> {
+        let path = || "particles.texture".to_string();
+        let new = match value {
+            Value::None => None,
+            Value::Str(s) if s.is_empty() => None,
+            Value::Str(s) if !s.starts_with("runtime:") => Some(s.as_str()),
+            v => Some(asset_path(v).ok_or_else(|| ReflectError::WrongType {
+                path: path(),
+                expected: "project path of an asset",
+                got: value.type_name(),
+            })?),
+        };
+        let before = self.scene[oid]
+            .emitter
+            .ok_or_else(|| CommandError::NoSuchComponent { node: node.clone(), component: "particles".to_string() })?;
+        let old = self.emitter_asset(&before, "texture");
+        let mut spec = before;
+        self.set_emitter_asset(&mut spec, "texture", new).map_err(|e| CommandError::Invalid(format!("{}: {e}", path())))?;
+        self.scene[oid].emitter = Some(spec);
+        let inverse = match (old, before.texture.is_none()) {
+            (Some(p), _) => Command::SetProperty { node: node.clone(), path: path(), value: Value::Asset(p) },
+            (None, true) => Command::SetProperty { node: node.clone(), path: path(), value: Value::None },
+            // Made by code: only the whole component brings it back.
+            (None, false) => Command::Restore { node: node.clone(), state: ComponentState::Particles(Some(before)) },
+        };
+        Ok(applied(inverse, vec![node.clone()]))
+    }
+
+    /// `trail.texture`: the same path-or-nothing rule as `particles.texture`.
+    fn apply_trail_asset(&mut self, node: &NodeId, oid: ObjectId, value: &Value) -> Result<Applied, CommandError> {
+        let path = || "trail.texture".to_string();
+        let new = match value {
+            Value::None => None,
+            Value::Str(s) if s.is_empty() => None,
+            Value::Str(s) if !s.starts_with("runtime:") => Some(s.as_str()),
+            v => Some(asset_path(v).ok_or_else(|| ReflectError::WrongType {
+                path: path(),
+                expected: "project path of an asset",
+                got: value.type_name(),
+            })?),
+        };
+        let before =
+            self.scene[oid].trail.ok_or_else(|| CommandError::NoSuchComponent { node: node.clone(), component: "trail".to_string() })?;
+        let old = self.trail_asset(&before, "texture");
+        let mut spec = before;
+        self.set_trail_asset(&mut spec, "texture", new).map_err(|e| CommandError::Invalid(format!("{}: {e}", path())))?;
+        self.scene[oid].trail = Some(spec);
+        let inverse = match (old, before.texture.is_none()) {
+            (Some(p), _) => Command::SetProperty { node: node.clone(), path: path(), value: Value::Asset(p) },
+            (None, true) => Command::SetProperty { node: node.clone(), path: path(), value: Value::None },
+            (None, false) => Command::Restore { node: node.clone(), state: ComponentState::Trail(Some(before)) },
         };
         Ok(applied(inverse, vec![node.clone()]))
     }
@@ -716,7 +849,14 @@ impl World {
             "transform" => ComponentState::Transform(o.transform),
             "material" => ComponentState::Material(o.material),
             "body" => ComponentState::Body(o.body.clone()),
+            "body2d" => ComponentState::Body2d(o.body2d.clone()),
+            "vehicle" => ComponentState::Vehicle(o.vehicle.clone()),
+            "cloth" => ComponentState::Cloth(o.cloth.clone()),
             "light" => ComponentState::Light(o.light),
+            "particles" => ComponentState::Particles(o.emitter),
+            "trail" => ComponentState::Trail(o.trail),
+            "spline" => ComponentState::Spline(o.spline.clone()),
+            "animator" => ComponentState::Animator(o.animator.clone()),
             "camera" => ComponentState::Camera(o.camera),
             "script" => ComponentState::Script(o.script.clone()),
             "mesh" => ComponentState::Mesh(self.mesh_state(o)),
@@ -728,8 +868,25 @@ impl World {
         match state {
             ComponentState::Transform(t) => self.scene[oid].transform = t,
             ComponentState::Material(m) => self.scene[oid].material = m,
-            ComponentState::Body(b) => self.scene[oid].body = b,
+            ComponentState::Body(b) => {
+                body_exclusive(b.is_some() && self.scene[oid].body2d.is_some(), "a 2D body").map_err(|e| e.at("body"))?;
+                self.scene[oid].body = b;
+            }
+            ComponentState::Body2d(b) => {
+                if let Some(b) = &b {
+                    body_exclusive(self.scene[oid].body.is_some(), "a 3D body")
+                        .and_then(|()| b.validate_shapes())
+                        .map_err(|e| e.at("body2d"))?;
+                }
+                self.scene[oid].body2d = b;
+            }
+            ComponentState::Vehicle(v) => self.scene[oid].vehicle = v,
+            ComponentState::Cloth(c) => self.scene[oid].cloth = c,
             ComponentState::Light(l) => self.scene[oid].light = l,
+            ComponentState::Particles(p) => self.scene[oid].emitter = p,
+            ComponentState::Trail(t) => self.scene[oid].trail = t,
+            ComponentState::Spline(s) => self.scene[oid].spline = s,
+            ComponentState::Animator(a) => self.scene[oid].animator = a,
             ComponentState::Camera(c) => {
                 self.scene.set_camera_node(oid, c);
             }
@@ -779,8 +936,8 @@ impl World {
         if d.source == MeshSource::RuntimeOnly {
             return Err(CommandError::Invalid("a runtime-only mesh (made by code) cannot be rebuilt: it has no recipe".into()));
         }
-        if let Some(i) = (0..self.assets.mesh_count()).find(|&i| self.assets.mesh_source(MeshId(i as u32)) == &d.source) {
-            return Ok(MeshId(i as u32));
+        if let Some(id) = self.assets.mesh_with_source(&d.source) {
+            return Ok(id);
         }
         self.assets.add_mesh_from(&d.source).map_err(CommandError::Invalid)
     }

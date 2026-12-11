@@ -9,12 +9,15 @@ use crate::convert::*;
 use crate::types::Obj;
 
 const KEYS: &str =
-    "rate, life, speed, direction, spread, shape, gravity, drag, size, color, spin, blend, texture, grid, local, max, duration";
+    "rate, life, speed, direction, spread, shape, gravity, drag, size, color, spin, blend, texture, grid, local, max, duration, seed";
 
-/// A number, or `{ a, b }`.
+/// A number, or `{ a, b }` (exactly two).
 fn pair(v: &Value, what: &str) -> LuaResult<[f32; 2]> {
     match v {
-        Value::Table(t) => Ok([to_num(&t.get::<Value>(1)?, what)?, to_num(&t.get::<Value>(2)?, what)?]),
+        Value::Table(t) if t.raw_len() == 2 && t.pairs::<Value, Value>().count() == 2 => {
+            Ok([to_num(&t.get::<Value>(1)?, what)?, to_num(&t.get::<Value>(2)?, what)?])
+        }
+        Value::Table(_) => Err(rt(format!("{what}: expected a number or {{ from, to }} (two numbers)"))),
         v => to_num(v, what).map(|n| [n, n]),
     }
 }
@@ -32,21 +35,24 @@ fn spec(w: &mut World, t: &Table) -> LuaResult<ParticleSpec> {
             }
             "speed" => s.speed = pair(&v, &at)?,
             "direction" => s.direction = to_vec3(&v, &at)?,
-            "spread" => s.spread = non_negative(to_num(&v, &at)?, &at)?,
+            "spread" => s.spread = radians(to_num(&v, &at)?, std::f32::consts::PI, &at)?,
             // A radius (ball) or a size (box).
             "shape" => {
                 s.shape = match &v {
-                    Value::Vector(_) => EmitShape::Box(to_vec3(&v, &at)?),
-                    v => EmitShape::Sphere(non_negative(to_num(v, &at)?, &at)?),
+                    Value::Vector(_) => EmitShape::Box { size: to_vec3(&v, &at)? },
+                    v => EmitShape::Sphere { radius: non_negative(to_num(v, &at)?, &at)? },
                 }
             }
             "gravity" => s.gravity = to_vec3(&v, &at)?,
             "drag" => s.drag = non_negative(to_num(&v, &at)?, &at)?,
             "size" => s.size = pair(&v, &at)?,
             "color" => {
+                // `{ from, to }` is a list of exactly two colors; any other table must be one color (or it is an error).
                 s.color = match &v {
-                    Value::Table(t) => [to_color(&t.get::<Value>(1)?, &at)?, to_color(&t.get::<Value>(2)?, &at)?],
-                    v => [to_color(v, &at)?; 2],
+                    Value::Table(t) if t.raw_len() == 2 && t.pairs::<Value, Value>().count() == 2 => {
+                        [to_color(&t.get::<Value>(1)?, &at)?, to_color(&t.get::<Value>(2)?, &at)?]
+                    }
+                    v => [to_color(v, &at).map_err(|e| rt(format!("{e} (a fade is {{ from, to }}: two colors)")))?; 2],
                 }
             }
             "spin" => s.spin = pair(&v, &at)?,
@@ -66,7 +72,8 @@ fn spec(w: &mut World, t: &Table) -> LuaResult<ParticleSpec> {
                 s.grid = g.map(|n| n as u32);
             }
             "local" => s.local = to_bool(&v, &at)?,
-            "max" => s.max = in_range(to_num(&v, &at)?, 1.0, MAX_PARTICLES as f32, &at, "")? as usize,
+            "max" => s.max = in_range(to_num(&v, &at)?, 1.0, MAX_PARTICLES as f32, &at, "")? as u32,
+            "seed" => s.seed = in_range(to_num(&v, &at)?, 0.0, u32::MAX as f32, &at, "")? as u32,
             "duration" => s.duration = Some(positive(to_num(&v, &at)?, &at)?),
             _ => return Err(rt(format!("particles: unknown key '{k}' (allowed: {KEYS})"))),
         }
@@ -88,14 +95,17 @@ impl UserData for LuaParticles {
                 Ok(())
             })
         });
+        // The rate is a field of the `particles` component (what the scene file and the inspector edit); the
+        // running emitter picks it up on the next frame.
         f.add_field_method_set("rate", |lua, this, Num(v): Num| {
             let v = non_negative(v, "particles: rate")?;
             with(lua, |w| {
-                w.particles.get_mut(this.0).ok_or_else(|| rt("particles: the emitter is gone"))?.spec.rate = v;
+                let spec = w.scene.get_mut(this.0).and_then(|o| o.emitter.as_mut());
+                spec.ok_or_else(|| rt("particles: the emitter is gone"))?.rate = v;
                 Ok(())
             })
         });
-        f.add_field_method_get("rate", |lua, this| with(lua, |w| Ok(w.particles.get(this.0).map_or(0.0, |e| e.spec.rate))));
+        f.add_field_method_get("rate", |lua, this| with(lua, |w| Ok(w.scene.get(this.0).and_then(|o| o.emitter).map_or(0.0, |s| s.rate))));
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -108,14 +118,46 @@ impl UserData for LuaParticles {
 }
 
 pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
-    m.add_method("particles", |lua: &Lua, this, t: Table| {
+    // `obj:particles({ ... })` gives the object an emitter (one per object; the old one is replaced).
+    // `obj:particles()` (no spec) returns the emitter the object already has, which is what a saved one is.
+    m.add_method("particles", |lua: &Lua, this, t: Option<Table>| {
         with(lua, |w| {
             if !w.scene.contains(this.0) {
                 return Err(dead());
             }
-            let s = spec(w, &t)?;
-            particles::attach(w, this.0, s);
-            Ok(LuaParticles(this.0))
+            match t {
+                Some(t) => {
+                    let s = spec(w, &t)?;
+                    particles::attach(w, this.0, s);
+                    Ok(LuaParticles(this.0))
+                }
+                None if w.scene[this.0].emitter.is_some() => Ok(LuaParticles(this.0)),
+                None => Err(rt("particles: the object has no emitter (obj:particles({ ... }) adds one)")),
+            }
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spark_core::Color;
+
+    fn read(src: &str) -> LuaResult<ParticleSpec> {
+        let lua = Lua::new();
+        let t: Table = lua.load(src).eval()?;
+        spec(&mut World::new(), &t)
+    }
+
+    #[test]
+    fn lists_are_read_whole() {
+        // Three numbers are one color, not two hex numbers and a lost third.
+        let s = read("{ color = { 1, 0.5, 0 } }").unwrap();
+        assert_eq!(s.color, [Color::rgb(1.0, 0.5, 0.0); 2]);
+        let s = read("{ color = { 'red', 'blue' } }").unwrap();
+        assert_ne!(s.color[0], s.color[1]);
+        assert!(read("{ size = { 1, 2, 3 } }").is_err(), "a third number is not ignored");
+        assert!(read("{ life = { 1 } }").is_err());
+        assert_eq!(read("{ size = { 1, 2 } }").unwrap().size, [1.0, 2.0]);
+    }
 }

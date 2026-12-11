@@ -89,28 +89,33 @@ impl Console {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text(format!("{} {}", icon::SEARCH, t("console.filter")))
-                    .desired_width(200.0),
-            );
-            ui.separator();
-            ui.toggle_value(&mut self.show_debug, t("console.debug"));
-            ui.toggle_value(&mut self.show_info, t("console.info"));
-            ui.toggle_value(&mut self.show_warn, RichText::new(format!("{} {}", t("console.warnings"), self.warnings)).color(theme::WARN));
-            ui.toggle_value(&mut self.show_error, RichText::new(format!("{} {}", t("console.errors"), self.errors)).color(theme::ERROR));
+            ui.spacing_mut().item_spacing.x = 4.0;
+            theme::search_field(ui, &mut self.search, t("console.filter"), 220.0);
+            theme::divider(ui);
+            let pill = |ui: &mut egui::Ui, on: &mut bool, text: String, color: Color32| {
+                let rich = RichText::new(text).size(12.5).color(if *on { color } else { theme::TEXT_FAINT });
+                ui.toggle_value(on, rich);
+            };
+            pill(ui, &mut self.show_debug, format!("{} {}", icon::BUG, t("console.debug")), theme::TEXT_DIM);
+            pill(ui, &mut self.show_info, format!("{} {}", icon::INFO, t("console.info")), theme::INFO);
+            pill(ui, &mut self.show_warn, format!("{} {}", icon::WARN, self.warnings), theme::WARN);
+            pill(ui, &mut self.show_error, format!("{} {}", icon::ERROR, self.errors), theme::ERROR);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(t("console.clear")).clicked() {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if theme::icon_button(ui, icon::TRASH, false, t("console.clear")).clicked() {
                     self.clear();
                 }
-                if ui.button(t("console.copy")).on_hover_text(t("console.copy_hint")).clicked() {
+                if theme::icon_button(ui, icon::COPY, false, t("console.copy_hint")).clicked() {
                     let text: Vec<&str> = self.lines.iter().filter(|l| self.visible(l)).map(|l| l.text.as_str()).collect();
-                    ui.ctx().copy_text(text.join("\n"));
+                    ui.ctx().copy_text(text.join(
+                        "
+",
+                    ));
                 }
-                ui.checkbox(&mut self.clear_on_run, t("console.clear_on_run"));
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.clear_on_run, RichText::new(t("console.clear_on_run")).size(12.5).color(theme::TEXT_DIM));
             });
         });
-        ui.separator();
 
         let filtered: Vec<usize> = (0..self.lines.len()).filter(|&i| self.visible(&self.lines[i])).collect();
         if filtered.is_empty() {

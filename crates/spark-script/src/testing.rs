@@ -54,7 +54,15 @@ pub struct TestState {
     pub step: Option<String>,
     /// Object script failures the test announced with `test.expect_script_error(text)` (parts of their messages).
     pub expected_failures: Vec<String>,
+    /// This instance's number (1 for a test with one player) and how many instances run the test together.
+    pub player: u32,
+    pub players: u32,
+    /// Meeting points of `test.sync`, shared by the instances of one multiplayer test.
+    pub sync: SyncPoints,
 }
+
+/// `test.sync(name)`: who arrived at which meeting point.
+pub type SyncPoints = Rc<RefCell<std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>>>;
 
 pub(crate) type SharedTest = Rc<RefCell<TestState>>;
 
@@ -63,6 +71,8 @@ pub const FAIL_PREFIX: &str = "test failed: ";
 
 const PRELUDE: &str = r#"
 local t = test
+local arrive, arrived = ...
+local yield = coroutine.yield
 local function fail(msg, level) error("test failed: " .. msg, (level or 1) + 1) end
 local function show(v)
     if type(v) == "string" then return string.format("%q", v) end
@@ -90,23 +100,37 @@ function t.near(actual, expected, eps, msg)
         fail((msg and (msg .. ": ") or "") .. "expected " .. show(expected) .. " +- " .. eps .. ", got " .. show(actual), 2)
     end
 end
-function t.wait(s) return wait(s) end
+function t.wait(s) return yield("test_time", s or 0) end
 function t.frames(n) return wait_frames(n) end
 function t.wait_until(cond, timeout, msg)
-    local ok = wait_until(cond, timeout or 10)
+    local ok = yield("test_until", cond, timeout or 10)
     if not ok then fail("timed out after " .. (timeout or 10) .. " s waiting for " .. tostring(msg or "condition"), 2) end
 end
 function t.wait_event(name, timeout)
-    local r = table.pack(wait_event(name, timeout or 10))
+    local r = table.pack(yield("test_event", name, timeout or 10))
     if r[1] == nil and r.n <= 1 then fail("timed out after " .. (timeout or 10) .. " s waiting for event '" .. name .. "'", 2) end
     return table.unpack(r, 1, r.n)
 end
 function t.tap(key) t.press(key) wait_frames(1) t.release(key) wait_frames(1) end
-function t.hold(key, seconds) t.press(key) wait(seconds or 0.5) t.release(key) wait_frames(1) end
+function t.hold(key, seconds) t.press(key) t.wait(seconds or 0.5) t.release(key) wait_frames(1) end
 function t.click(x, y, button)
     button = button or "left"
     if x then t.mouse(x, y) wait_frames(1) end
     t.button(button, true) wait_frames(1) t.button(button, false) wait_frames(1)
+end
+-- The interactive widgets of the last frame by the id the game gave them: `test.widget("save")`, `test.click_widget("save")`.
+function t.widget(id)
+    id = tostring(id)
+    for _, w in ipairs(t.widgets()) do
+        if w.id == id then return w end
+    end
+    local names = {}
+    for _, w in ipairs(t.widgets()) do table.insert(names, w.kind .. " " .. w.id) end
+    fail("no widget with id " .. show(id) .. " on screen (widgets: " .. (#names > 0 and table.concat(names, ", ") or "none") .. ")", 2)
+end
+function t.click_widget(id)
+    local w = t.widget(id)
+    t.click(w.x + w.w / 2, w.y + w.h / 2)
 end
 function t.type(text) t.text(text) wait_frames(1) end
 function t.sees(s)
@@ -120,6 +144,11 @@ function t.expect_text(s, msg)
 end
 function t.wait_text(s, timeout)
     t.wait_until(function() return t.sees(s) end, timeout or 5, "text " .. show(s) .. " on screen")
+end
+function t.sync(name, timeout)
+    arrive(name)
+    local ok = yield("test_until", function() return arrived(name) end, timeout or 10)
+    if not ok then fail("timed out after " .. (timeout or 10) .. " s at test.sync('" .. name .. "'): not every player got there", 2) end
 end
 function t.find(name, timeout)
     local o
@@ -157,6 +186,26 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
     )?;
     t.set("mouse", lua.create_function(|lua, (Num(x), Num(y)): (Num, Num)| push(lua, TestInput::Move(x, y)))?)?;
     t.set("text", lua.create_function(|lua, s: String| push(lua, TestInput::Text(s)))?)?;
+    // The named widgets of the last frame: { id, kind, x, y, w, h, text }.
+    t.set(
+        "widgets",
+        lua.create_function(|lua, ()| {
+            let list = with(lua, |w| Ok(w.ui.last_widgets().to_vec()))?;
+            let out = lua.create_table()?;
+            for info in list {
+                let e = lua.create_table()?;
+                e.set("id", info.name)?;
+                e.set("kind", info.kind)?;
+                e.set("x", info.rect.x)?;
+                e.set("y", info.rect.y)?;
+                e.set("w", info.rect.w)?;
+                e.set("h", info.rect.h)?;
+                e.set("text", info.text)?;
+                out.push(e)?;
+            }
+            Ok(out)
+        })?,
+    )?;
     // Strings the game drew (draw.text, ui.label, ...) in the last frame, in draw order.
     t.set("texts", lua.create_function(|lua, ()| with(lua, |w| Ok(w.canvas.drawn_texts().to_vec())))?)?;
     t.set(
@@ -189,12 +238,33 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
             if st.snapshots.iter().any(|(n, _)| *n == name) {
                 return Err(rt(format!("test.snapshot: name '{name}' is used twice in this test")));
             }
+            let filename = snapshot_file_name(&name).to_lowercase();
+            if let Some((other, _)) = st.snapshots.iter().find(|(n, _)| snapshot_file_name(n).to_lowercase() == filename) {
+                return Err(rt(format!("test.snapshot: names '{other}' and '{name}' share a snapshot filename; rename one")));
+            }
             st.snapshots.push((name, text));
             Ok(())
         })?,
     )?;
+    {
+        let st = state(lua)?;
+        let st = st.borrow();
+        t.set("player", st.player.max(1))?;
+        t.set("players", st.players.max(1))?;
+    }
+    let arrive = lua.create_function(|lua, name: String| {
+        let st = state(lua)?;
+        let st = st.borrow();
+        st.sync.borrow_mut().entry(name).or_default().insert(st.player.max(1));
+        Ok(())
+    })?;
+    let arrived = lua.create_function(|lua, name: String| {
+        let st = state(lua)?;
+        let st = st.borrow();
+        Ok(st.sync.borrow().get(&name).map_or(0, |s| s.len()) >= st.players.max(1) as usize)
+    })?;
     lua.globals().set("test", t)?;
-    lua.load(PRELUDE).set_name("=test").exec()?;
+    lua.load(PRELUDE).set_name("=test").call::<()>((arrive, arrived))?;
     Ok(())
 }
 
@@ -207,6 +277,11 @@ fn vec3(v: Vec3) -> String {
     format!("({}, {}, {})", num(v.x), num(v.y), num(v.z))
 }
 
+/// Safe filename segment for a scenario snapshot; the CLI and runtime use the same mapping.
+pub fn snapshot_file_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
+}
+
 /// The world as `key = value` lines (sorted, rounded): named objects in full, unnamed ones counted.
 pub fn world_snapshot(w: &World) -> String {
     let mut lines = Vec::new();
@@ -214,7 +289,7 @@ pub fn world_snapshot(w: &World) -> String {
     lines.push(format!("camera = pos {} forward {}", vec3(c.position), vec3(c.forward())));
     let mut unnamed = 0usize;
     let mut named: Vec<(String, String)> = Vec::new();
-    for (_, o) in w.scene.iter() {
+    for (_, o) in w.scene.objects() {
         if o.name.is_empty() {
             unnamed += 1;
             continue;

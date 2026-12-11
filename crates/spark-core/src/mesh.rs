@@ -5,21 +5,23 @@ use glam::{Mat4, Vec3};
 
 /// GPU vertex: position, normal, uv.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable, serde::Serialize, serde::Deserialize)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
+    /// Tangent and handedness. A zero handedness selects the derivative fallback.
+    pub tangent: [f32; 4],
 }
 
 impl Vertex {
     pub fn new(position: Vec3, normal: Vec3, uv: [f32; 2]) -> Self {
-        Self { position: position.to_array(), normal: normal.to_array(), uv }
+        Self { position: position.to_array(), normal: normal.to_array(), uv, tangent: [0.0; 4] }
     }
 }
 
 /// Axis-aligned bounding box.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aabb {
     pub min: Vec3,
     pub max: Vec3,
@@ -82,7 +84,7 @@ impl Aabb {
 }
 
 /// What a mesh looks like to the physics engine (for `Shape::Auto`). Sizes come from the bounds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ShapeHint {
     /// Arbitrary triangles: triangle mesh (static) or convex hull (dynamic).
     #[default]
@@ -105,7 +107,7 @@ pub struct SurfaceOpts {
 }
 
 /// CPU-side triangle mesh. Counter-clockwise triangles are front faces.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,

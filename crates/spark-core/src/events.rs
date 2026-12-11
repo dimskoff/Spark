@@ -78,13 +78,13 @@ impl<C: Clone, P> EventBus<C, P> {
         true
     }
 
-    /// Removes every listener of one event.
-    pub fn off_all(&mut self, name: &str) {
-        if let Some(list) = self.listeners.remove(name) {
-            for l in list {
-                self.names.remove(&l.id);
-            }
+    /// Removes every listener of one event; returns how many there were.
+    pub fn off_all(&mut self, name: &str) -> usize {
+        let Some(list) = self.listeners.remove(name) else { return 0 };
+        for l in &list {
+            self.names.remove(&l.id);
         }
+        list.len()
     }
 
     pub fn is_active(&self, id: ListenerId) -> bool {

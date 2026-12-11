@@ -1,0 +1,20 @@
+{
+  "id": 13,
+  "title": "Footstep sound published as save.get('sound')",
+  "template": "2d",
+  "prepared": true,
+  "prompt": "Sound: footsteps while walking, none while standing. Contract: sound files are in assets/sounds/; publish the id of the sound you are playing as save.set('sound', '<id>'), and 'none' when nothing plays, every frame.",
+  "time_limit_s": 1800,
+  "tool_call_limit": 40,
+  "accept": {
+    "commands": [
+      "{bin} test {game} bench_accept --max-time 600 --json"
+    ],
+    "why": "An evaluator scenario samples save.get('sound') every frame: 'none' for 20 frames standing, a sound id for a 0.5 s walk, 'none' again after the player stops, then a second walk whose ids share one id with the first (stand, walk, stand, walk - a constant cannot pass)."
+  },
+  "verified": {
+    "fails_on_baseline": true,
+    "passes_on_reference": true,
+    "reference": "reference/"
+  }
+}
