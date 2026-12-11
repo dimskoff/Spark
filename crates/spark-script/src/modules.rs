@@ -12,9 +12,9 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::SystemTime;
 
 use mlua::{ErrorContext, Lua, Table, Value};
+use spark_core::clock::SystemTime;
 
 use crate::convert::{LuaResult, rt};
 

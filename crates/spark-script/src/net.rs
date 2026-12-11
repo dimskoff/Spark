@@ -34,7 +34,7 @@ struct State {
     /// Byte counters of each peer at the last overlay update (rates in the F1 overlay).
     counters: std::collections::BTreeMap<u32, (u64, u64)>,
     /// When the overlay rates were last measured, and the rates (in, out bytes per second) per peer.
-    rates_at: Option<std::time::Instant>,
+    rates_at: Option<spark_core::clock::Instant>,
     rates: std::collections::BTreeMap<u32, (f64, f64)>,
     /// `spark test` with several players: host and join go through this in-process network instead of UDP.
     lab: Option<spark_net::NetLab>,
@@ -411,6 +411,12 @@ pub(crate) fn configure(lua: &Lua, on: bool, lab: Option<spark_net::NetLab>) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn check_allowed(_lua: &Lua, what: &str) -> LuaResult<()> {
+    Err(rt(format!("{what}: networking is not available in the browser build (experimental web target)")))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn check_allowed(lua: &Lua, what: &str) -> LuaResult<()> {
     if state(lua)?.borrow().allowed {
         Ok(())
@@ -594,7 +600,7 @@ fn overlay(lua: &Lua) -> LuaResult<()> {
     let mut st = s.borrow_mut();
     let State { net, counters, rates_at, rates, rep, .. } = &mut *st;
     let Some(n) = net.as_ref().filter(|n| !n.is_closed()) else { return Ok(()) };
-    let now = std::time::Instant::now();
+    let now = spark_core::clock::Instant::now();
     let peers = n.peers();
     let due = rates_at.is_none_or(|t| now.duration_since(t).as_secs_f64() >= 1.0);
     if due {

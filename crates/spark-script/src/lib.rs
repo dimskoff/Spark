@@ -16,6 +16,7 @@
 
 mod ai;
 mod api;
+#[cfg_attr(target_arch = "wasm32", path = "application_web.rs")]
 mod application;
 mod audio;
 mod camera_rig;
@@ -68,9 +69,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use mlua::{ErrorContext, Function, Lua, MultiValue, Value};
+use spark_core::clock::{Instant, SystemTime};
 use spark_core::{Game, World};
 
 pub use names::{classify, clean_error, hint};

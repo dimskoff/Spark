@@ -1254,7 +1254,7 @@ pub(crate) fn run_rpc(lua: &Lua, rep: &Replication, from: u32, data: &Json) -> L
         log::warn!("net: rpc \"{method}\" from player {from}: the object's script has no such method");
         return Ok(());
     };
-    let mut args = vec![Value::Table(this), Value::Integer(i64::from(from))];
+    let mut args = vec![Value::Table(this), Value::Integer(from as mlua::Integer)];
     for a in data.get("a").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default() {
         args.push(decode_field(lua, a)?);
     }

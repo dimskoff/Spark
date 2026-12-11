@@ -3,6 +3,10 @@
 
 pub use winit;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod gamepad;
+#[cfg(target_arch = "wasm32")]
+#[path = "gamepad_web.rs"]
 mod gamepad;
 pub use gamepad::Gamepads;
 

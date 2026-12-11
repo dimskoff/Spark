@@ -574,7 +574,7 @@ mod fx_kind {
             Ok(to_num(v, what)?.round().clamp(1.0, 64.0) as u32)
         }
         pub fn write(_: &Lua, x: &u32) -> LuaResult<Value> {
-            Ok(Value::Integer(i64::from(*x)))
+            Ok(Value::Integer(*x as mlua::Integer))
         }
     }
     pub mod flag {

@@ -31,6 +31,7 @@ enum Kind {
     Model,
     /// A UTF-8 text file (`jobs.read_text`).
     Text,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Service(&'static str),
 }
 
@@ -194,6 +195,7 @@ fn start(lua: &Lua, kind: Kind, path: String) -> mlua::Result<LuaLoading> {
     queue(lua, kind, path, full, root, None)
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn service(
     lua: &Lua,
     name: &'static str,
@@ -259,7 +261,7 @@ fn spawn_worker(job: &mut Job) -> bool {
     let (full, cancel, kind) = (job.full.clone(), job.cancel.clone(), job.kind);
     let root = job.root.clone();
     let service = job.service.take();
-    let worker = std::thread::Builder::new().name("spark-loader".into()).spawn(move || {
+    let task = move || {
         let _permit = permit;
         if cancel.load(Ordering::Relaxed) {
             return;
@@ -317,8 +319,12 @@ fn spawn_worker(job: &mut Job) -> bool {
             }
             Kind::Service(_) => {}
         }
-    });
-    if let Err(error) = worker {
+    };
+    // The browser has one thread: run the job at once, the result is waiting for `pump`.
+    #[cfg(target_arch = "wasm32")]
+    task();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Err(error) = std::thread::Builder::new().name("spark-loader".into()).spawn(task) {
         let mut state = job.state.borrow_mut();
         state.done = true;
         state.error = Some(format!("could not start the loading thread: {error}"));

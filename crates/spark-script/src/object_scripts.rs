@@ -32,9 +32,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, ObjectLike, Table, Value};
+use spark_core::clock::Instant;
 use spark_core::{ObjectId, ScriptComponent, ScriptFailure};
 use spark_reflect::Value as Prop;
 
@@ -304,6 +305,13 @@ fn table_of(lua: &Lua, fields: &[(&str, f32)]) -> LuaResult<Value> {
     Ok(Value::Table(t))
 }
 
+/// Luau's integer type is `i64` on a 64-bit host and `i32` on wasm, so the conversion is a no-op on one of them.
+fn lua_integer(value: mlua::Integer) -> i64 {
+    #[allow(clippy::useless_conversion)] // A no-op on 64-bit hosts; the wasm build needs it.
+    let value = i64::from(value);
+    value
+}
+
 /// A Luau value as a prop value (for `obj:attach_script(path, props)`). Numbers with no fraction become integers.
 pub(crate) fn lua_to_prop(v: &Value, what: &str, depth: usize) -> LuaResult<Prop> {
     if depth > 8 {
@@ -311,7 +319,7 @@ pub(crate) fn lua_to_prop(v: &Value, what: &str, depth: usize) -> LuaResult<Prop
     }
     Ok(match v {
         Value::Boolean(b) => Prop::Bool(*b),
-        Value::Integer(i) => Prop::Int(*i),
+        Value::Integer(i) => Prop::Int(lua_integer(*i)),
         Value::Number(_) => {
             let n = to_num64(v, what)?;
             if n.fract() == 0.0 && n.abs() < 9.0e15 { Prop::Int(n as i64) } else { Prop::Float(n) }

@@ -27,7 +27,7 @@ struct Store {
     /// Changed since the last write. `save.set` in a loop costs one write per frame, not per call.
     dirty: std::cell::Cell<bool>,
     /// After a failed end-of-frame write: do not try again before this time.
-    retry_at: std::cell::Cell<Option<std::time::Instant>>,
+    retry_at: std::cell::Cell<Option<spark_core::clock::Instant>>,
     /// Writes the file off the frame thread (a durable write can take long on a busy disk).
     writer: Writer,
 }
@@ -142,10 +142,10 @@ impl Store {
     fn flush_frame(&mut self) {
         if let Some(e) = self.writer.take_error() {
             log::error!("{e} (retrying in {} s; the data is kept in memory)", RETRY.as_secs());
-            self.retry_at.set(Some(std::time::Instant::now() + RETRY));
+            self.retry_at.set(Some(spark_core::clock::Instant::now() + RETRY));
             self.dirty.set(true);
         }
-        if self.retry_at.get().is_some_and(|t| std::time::Instant::now() < t) {
+        if self.retry_at.get().is_some_and(|t| spark_core::clock::Instant::now() < t) {
             return;
         }
         match prepare(self) {
@@ -156,7 +156,7 @@ impl Store {
             Ok(None) => {}
             Err(e) => {
                 log::error!("{e} (retrying in {} s; the data is kept in memory)", RETRY.as_secs());
-                self.retry_at.set(Some(std::time::Instant::now() + RETRY));
+                self.retry_at.set(Some(spark_core::clock::Instant::now() + RETRY));
             }
         }
     }
