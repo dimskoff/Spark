@@ -198,6 +198,9 @@ pub struct Skeletons2d {
 }
 
 impl Skeletons2d {
+    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+        self.runtimes.remove(&id);
+    }
     /// Adds a loaded skeleton and returns its handle.
     pub fn add(&mut self, skeleton: Skeleton2d) -> usize {
         self.catalog.push(skeleton);

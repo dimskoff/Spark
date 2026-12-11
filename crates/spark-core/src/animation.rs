@@ -262,6 +262,10 @@ pub struct GpuSkinJob {
 }
 
 impl Animator {
+    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+        self.instances.remove(&id);
+        self.gpu_jobs.remove(&id);
+    }
     pub fn clear(&mut self) {
         self.instances.clear();
         self.spare.clear();

@@ -683,7 +683,7 @@ fn install_scene(lua: &Lua, g: &Table) -> LuaResult<()> {
             if let Some(o) = &o {
                 crate::object_scripts::before_destroy(lua, o.0)?;
             }
-            with(lua, |w| Ok(o.map(|o| w.scene.destroy(o.0)).unwrap_or(false)))
+            with(lua, |w| Ok(o.map(|o| w.destroy_object(o.0)).unwrap_or(false)))
         })?,
     )?;
     g.set("camera", lua.create_userdata(Cam)?)?;

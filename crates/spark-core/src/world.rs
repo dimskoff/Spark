@@ -175,6 +175,26 @@ impl World {
         self.scene.add(object)
     }
 
+    /// Destroys an object and its entire subtree, immediately purging orphaned entries from all
+    /// `ObjectId`-keyed subsystem side-tables (animation, destruction, nav, particles, ragdolls,
+    /// 2D skeletons, trails). Returns `false` if the object did not exist.
+    pub fn destroy_object(&mut self, id: ObjectId) -> bool {
+        let removed = self.scene.destroy_collect(id);
+        if removed.is_empty() {
+            return false;
+        }
+        for oid in removed {
+            self.animator.remove_object(oid);
+            self.destruction.remove_object(oid);
+            self.nav.remove_object(oid);
+            self.particles.remove_object(oid);
+            self.physics.remove_object(oid);
+            self.skeletons2d.remove_object(oid);
+            self.trails.remove_object(oid);
+        }
+        true
+    }
+
     /// Adds an empty object (group / pivot) to parent other objects to.
     pub fn spawn_empty(&mut self) -> ObjectId {
         self.scene.add(Object::empty())
@@ -506,5 +526,21 @@ mod tests {
         assert!(sent.iter().rev().any(|c| matches!(c, C::BusVolume { volume, .. } if *volume == 1.0)), "the backend is told");
         assert!(sent.iter().any(|c| matches!(c, C::MasterVolume { volume } if *volume == 1.0)));
         assert!(w.canvas.fonts.fallbacks().is_empty());
+    }
+
+    #[test]
+    fn destroy_object_purges_subtree_side_tables() {
+        let mut w = World::new();
+        let parent = w.spawn_empty();
+        let child = w.spawn_empty();
+        w.scene.set_parent(child, Some(parent)).unwrap();
+        crate::particles::attach(&mut w, child, crate::particles::ParticleSpec::default());
+        assert!(w.particles.get(child).is_some());
+
+        assert!(w.destroy_object(parent));
+        assert!(!w.scene.contains(parent));
+        assert!(!w.scene.contains(child));
+        assert!(w.particles.get(child).is_none(), "child side-table entry must be purged on parent destroy");
+        assert!(!w.destroy_object(parent), "destroying an already-destroyed object returns false");
     }
 }

@@ -154,6 +154,9 @@ pub struct Trails {
 }
 
 impl Trails {
+    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+        self.trails.remove(&id);
+    }
     pub fn get(&self, owner: ObjectId) -> Option<&Trail> {
         self.trails.get(&owner)
     }

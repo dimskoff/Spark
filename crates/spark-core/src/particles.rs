@@ -419,6 +419,9 @@ pub struct Particles {
 }
 
 impl Particles {
+    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+        self.emitters.remove(&id);
+    }
     pub fn get(&self, owner: ObjectId) -> Option<&Emitter> {
         self.emitters.get(&owner)
     }

@@ -662,6 +662,10 @@ pub struct Nav {
 }
 
 impl Nav {
+    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+        self.agents.remove(&id);
+        self.obstacles.remove(&id);
+    }
     pub fn mode(&self) -> NavMode {
         self.mode
     }

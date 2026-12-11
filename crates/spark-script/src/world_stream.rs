@@ -231,7 +231,7 @@ impl WorldStream {
         }
         for &cell in &cells {
             if let Some(loaded) = self.loaded.remove(&cell) {
-                world.scene.destroy(loaded.root);
+                world.destroy_object(loaded.root);
             }
         }
         world.scene.sync_camera_from_node();
@@ -298,7 +298,7 @@ impl WorldStream {
         if !stale.is_empty() {
             for &cell in &stale {
                 if let Some(loaded) = self.loaded.remove(&cell) {
-                    world.scene.destroy(loaded.root);
+                    world.destroy_object(loaded.root);
                     world.stream.unloads += 1;
                 }
                 events.push(("cell_unloaded".into(), cell));

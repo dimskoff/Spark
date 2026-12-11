@@ -142,6 +142,10 @@ pub struct Destruction {
 }
 
 impl Destruction {
+    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+        self.entries.remove(&id);
+        self.debris.remove(&id);
+    }
     /// The destructible state of an object, if it was made destructible.
     pub fn get(&self, id: ObjectId) -> Option<&Destructible> {
         self.entries.get(&id)

@@ -258,7 +258,7 @@ impl Replication {
                 continue;
             }
             crate::object_scripts::before_destroy(lua, replica.oid)?;
-            with(lua, |w| Ok(w.scene.destroy(replica.oid)))?;
+            with(lua, |w| Ok(w.destroy_object(replica.oid)))?;
         }
         Ok(())
     }
@@ -734,7 +734,7 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
             {
                 // Sent again (after a reconnect): the old copy goes.
                 crate::object_scripts::before_destroy(lua, old)?;
-                with(lua, |w| Ok(w.scene.destroy(old)))?;
+                with(lua, |w| Ok(w.destroy_object(old)))?;
             }
             let parent = data.get("parent").and_then(Json::as_str).and_then(|p| NodeId::new(p).ok());
             let (oid, pose) = with(lua, |w| {
@@ -781,7 +781,7 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
                 && let Some(r) = rep.received.remove(&index)
             {
                 crate::object_scripts::before_destroy(lua, r.oid)?;
-                with(lua, |w| Ok(w.scene.destroy(r.oid)))?;
+                with(lua, |w| Ok(w.destroy_object(r.oid)))?;
             }
         }
         _ => {}

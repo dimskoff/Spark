@@ -1017,6 +1017,9 @@ impl std::fmt::Debug for Physics {
 }
 
 impl Physics {
+    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+        self.ragdolls.remove(&id);
+    }
     /// Moves the collisions of the frame that just ended into [`Physics::recent`] and clears `events` (frame runner).
     pub(crate) fn end_frame_events(&mut self, frame: u64) {
         for e in self.events.drain(..) {

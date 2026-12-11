@@ -921,14 +921,15 @@ impl Scene {
         id
     }
 
-    /// Removes an object and all its children. Returns false if it did not exist.
-    pub fn destroy(&mut self, id: ObjectId) -> bool {
+    /// Removes an object and all its children, returning every destroyed [`ObjectId`] in the subtree.
+    pub fn destroy_collect(&mut self, id: ObjectId) -> Vec<ObjectId> {
         self.revision = next_revision();
-        let Some(parent) = self.get(id).map(|o| o.parent) else { return false };
+        let Some(parent) = self.get(id).map(|o| o.parent) else { return Vec::new() };
         if let Some(p) = parent.and_then(|p| self.get_mut(p)) {
             p.children.retain(|c| *c != id);
         }
         // Iterative: deep hierarchies cannot overflow the stack. O(size of the subtree).
+        let mut removed = Vec::new();
         let mut stack = vec![id];
         while let Some(cur) = stack.pop() {
             let slot = &mut self.slots[cur.index as usize];
@@ -946,8 +947,14 @@ impl Scene {
             if scripted {
                 self.unregister_script(cur);
             }
+            removed.push(cur);
         }
-        true
+        removed
+    }
+
+    /// Removes an object and all its children. Returns false if it did not exist.
+    pub fn destroy(&mut self, id: ObjectId) -> bool {
+        !self.destroy_collect(id).is_empty()
     }
 
     /// Removes all objects (camera and lighting stay). Every old [`ObjectId`] becomes invalid.

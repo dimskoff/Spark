@@ -410,7 +410,7 @@ impl UserData for Obj {
         m.add_method("remove_tag", |lua, this, tag: String| with(lua, |w| Ok(w.scene.get_mut(this.0).ok_or_else(dead)?.remove_tag(&tag))));
         m.add_method("destroy", |lua, this, ()| {
             crate::object_scripts::before_destroy(lua, this.0)?;
-            with(lua, |w| Ok(w.scene.destroy(this.0)))
+            with(lua, |w| Ok(w.destroy_object(this.0)))
         });
         m.add_method("attach_script", |lua, this, (path, props): (String, Option<Table>)| {
             crate::object_scripts::attach_script(lua, this.0, path, props)
