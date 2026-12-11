@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
+use crate::clock::SystemTime;
 use crate::color::Color;
 use crate::mesh::{Aabb, MeshData, Vertex};
 use crate::mesh_source::MeshSource;

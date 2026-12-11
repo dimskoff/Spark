@@ -18,9 +18,11 @@
 //! - `scene`: camera sync and fixed-step interpolation bookkeeping
 //! - `other`: time advance, canvas/branding/UI housekeeping, particles and anything not named above
 //!
-//! Timing uses [`Instant`] only: no external crate and no platform-specific clock.
+//! Timing uses [`Instant`] only: on the desktop that is `std::time`; the browser target gets it from
+//! [`crate::clock`], because `wasm32-unknown-unknown` has no clock in `std`.
 
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 
 /// One phase of a frame. The order is the order of the report when two phases have the same mean time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

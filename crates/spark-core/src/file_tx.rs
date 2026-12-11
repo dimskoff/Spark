@@ -9,8 +9,9 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::clock::Instant;
 use crate::sha256::{Sha256, hex};
 
 const GUARD_FILE: &str = ".spark-write.guard";
@@ -223,7 +224,7 @@ mod tests {
 
     #[test]
     fn a_waiting_writer_compares_only_after_the_first_replaces_the_file() {
-        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let stamp = crate::clock::UNIX_EPOCH.elapsed().unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("spark-file-tx-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("level.scene");

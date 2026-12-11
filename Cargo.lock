@@ -4336,6 +4336,7 @@ dependencies = [
  "unicode-bidi",
  "unicode-script",
  "unicode-segmentation",
+ "web-time",
 ]
 
 [[package]]

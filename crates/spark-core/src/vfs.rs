@@ -14,7 +14,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
+
+use crate::clock::SystemTime;
 
 const MAGIC: &[u8; 8] = b"SPARKPK1";
 const FOOTER: u64 = 24;
@@ -43,6 +44,32 @@ struct Mounted {
 }
 
 static MOUNTED: OnceLock<Mounted> = OnceLock::new();
+
+/// Files fetched by the browser build, keyed like [`key_of`]. The web target has no filesystem, so the JS bootstrap
+/// fetches every game file over HTTP and registers it here before the game starts.
+static WEB_FILES: Mutex<Option<HashMap<String, Vec<u8>>>> = Mutex::new(None);
+
+/// Registers one game file for the browser build (`name` is relative to the game folder, '/' separated).
+pub fn web_add_file(root: &Path, name: &str, bytes: Vec<u8>) {
+    let key = key_of(&root.join(name));
+    let mut files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
+    files.get_or_insert_with(HashMap::new).insert(key, bytes);
+}
+
+/// Number of files registered by the browser bootstrap (diagnostics for the web runner).
+pub fn web_file_count() -> usize {
+    WEB_FILES.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map_or(0, HashMap::len)
+}
+
+fn from_web(path: &Path) -> Option<Vec<u8>> {
+    let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
+    files.as_ref().and_then(|f| f.get(&key_of(path)).cloned())
+}
+
+fn web_contains(path: &Path) -> bool {
+    let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
+    files.as_ref().is_some_and(|f| f.contains_key(&key_of(path)))
+}
 
 impl Pack {
     /// The pack embedded in the running executable, if any.
@@ -372,8 +399,11 @@ pub fn jail(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(root.join(game_relative(path)?))
 }
 
-/// Contents of a game file (pack first, then disk).
+/// Contents of a game file (browser overlay, pack, then disk).
 pub fn read(path: &Path) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = from_web(path) {
+        return Ok(bytes);
+    }
     if let Some(r) = from_pack(path) {
         return r;
     }
@@ -395,8 +425,11 @@ pub fn read_string(path: &Path) -> Result<String, String> {
     })
 }
 
-/// True if the file exists in the pack or on disk.
+/// True if the file exists in the browser overlay, the pack or on disk.
 pub fn is_file(path: &Path) -> bool {
+    if web_contains(path) {
+        return true;
+    }
     if let Some(m) = MOUNTED.get()
         && pack_name(m, path).is_some_and(|n| m.pack.contains(&n))
     {
@@ -405,18 +438,36 @@ pub fn is_file(path: &Path) -> bool {
     path.is_file()
 }
 
-/// Modification time on disk; `None` for packed files (they never change, so no hot reload).
+/// Modification time on disk; `None` for packed and browser files (they never change, so no hot reload).
 pub fn modified(path: &Path) -> Option<SystemTime> {
+    if web_contains(path) {
+        return None;
+    }
     if let Some(m) = MOUNTED.get()
         && pack_name(m, path).is_some_and(|n| m.pack.contains(&n))
     {
         return None;
     }
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    #[cfg(target_arch = "wasm32")]
+    {
+        // The browser overlay is fixed when the page declares it, and bare wasm has no filesystem clock.
+        let _ = path;
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    }
 }
 
-/// Size in bytes of a game file as stored (pack first, then disk); `None` when there is no such file.
+/// Size in bytes of a game file as stored (browser overlay, pack, then disk); `None` when there is no such file.
 pub fn size(path: &Path) -> Option<u64> {
+    {
+        let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(n) = files.as_ref().and_then(|f| f.get(&key_of(path))) {
+            return Some(n.len() as u64);
+        }
+    }
     if let Some(m) = MOUNTED.get()
         && let Some(n) = pack_name(m, path)
         && let Some(e) = m.pack.entries.get(&n.to_lowercase())
@@ -527,6 +578,21 @@ mod tests {
         let pack = Pack::open(&file).unwrap().expect("has a pack");
         assert!(pack.read("a.txt").unwrap().unwrap_err().contains("damaged"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_overlay_serves_registered_files() {
+        let root = PathBuf::from(format!("/spark-web-{}", std::process::id()));
+        web_add_file(&root, "assets/hero.txt", b"hi".to_vec());
+        let path = root.join("assets/hero.txt");
+        assert_eq!(read(&path).unwrap(), b"hi");
+        assert!(is_file(&path));
+        assert_eq!(size(&path), Some(2));
+        assert_eq!(modified(&path), None);
+        assert_eq!(read_string(&path).unwrap(), "hi");
+        assert!(read(&root.join("assets/missing.txt")).is_err());
+        assert!(!is_file(&root.join("assets/missing.txt")));
+        assert_eq!(web_file_count(), 1);
     }
 
     #[test]

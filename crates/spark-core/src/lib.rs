@@ -19,6 +19,7 @@ pub mod camera;
 pub mod camera_rig;
 pub mod canvas;
 pub mod character;
+pub mod clock;
 pub mod cloth;
 pub mod color;
 pub mod command;

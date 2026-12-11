@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use glam::{Vec2, Vec3};
 
 use crate::assets::{MeshId, PreparedModel};
+use crate::clock::SystemTime;
 use crate::mesh::MeshData;
 use crate::model::{Interpolation, check_tree};
 

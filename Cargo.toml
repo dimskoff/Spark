@@ -14,6 +14,7 @@ keywords = ["gamedev", "engine", "luau", "wgpu", "ai"]
 categories = ["game-engines"]
 
 [workspace.dependencies]
+web-time = "1"
 spark = { path = "crates/spark" }
 spark-core = { path = "crates/spark-core" }
 spark-window = { path = "crates/spark-window" }
