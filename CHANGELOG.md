@@ -53,6 +53,14 @@ read the entries below for your old version and the new one, fix the code, then 
   `SPK-CAM-OUTSIDE` registry text agree.
 - `spark bench`, `spark inspect` and `spark report` print `culled`: the instances frustum culling removed before drawing,
   next to `instances` and `occluded`, so an off-screen object is visible to an agent.
+
+- Experimental web export: `spark build --web path/to/game [--out DIR] [--json]` compiles the engine and Luau to one
+  `wasm32-unknown-unknown` module (Emscripten's clang builds Luau; wgpu uses the WebGPU backend, not WebGL 2), writes
+  `index.html`, the wasm-bindgen glue, `files.json` and `game/` into `dist/<Name>-web`, and the page fetches every game
+  file into the VFS before starting. Needs a source checkout, an Emscripten SDK (`SPARK_EMSDK`/`EMSDK`) and
+  wasm-bindgen 0.2.129 (`SPARK_WASM_BINDGEN`); missing pieces fail with `SPK-1406`/`SPK-1407`/`SPK-1408`. WebGPU is
+  required; `net.*`, `jobs.fetch`, `storage.*`, threads, hot reload, gamepads and GPU device recovery are unavailable.
+  A test target, not a release channel; the desktop gate stays desktop-only ([ADR 0015](docs/dev/adr/0015-experimental-web-target.md)).
 - `spark lint path/to/game [--json]`: a warning-only static scan for traps that compile and start but do nothing - an
   action name passed to a key function (`SPK-1105`), a handle used after `destroy()` (`SPK-1106`), `game.toml` without
   `spark =` (`SPK-1107`), SSGI or volumetric light without TAA (`SPK-1108`), a decal without depth (`SPK-1109`), an

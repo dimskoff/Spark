@@ -551,6 +551,7 @@ pub const PAGES: &[Page] = &[
         sections: &[
             section("Saving", "Small persistent key/value storage, when it is written and how to clear it."),
             section("Platforms and versions", "The same API on Windows, Linux and macOS, and what `spark build` produces."),
+            section("Web (experimental)", "Run a game in a browser with WebGPU: what works, what does not, and how to build it."),
             section("Window", "Fullscreen, title, size, resize and minimum size."),
             section("Debug overlay", "F1 metrics, the `debug` table and the standard Luau debug library."),
             section("Misc", "`print`, `dump_scene`, `quit` and the remaining globals."),

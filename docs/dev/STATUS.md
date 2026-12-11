@@ -108,6 +108,11 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   snap (`net.correction_speed`, `net.snap_distance`, `net.prediction`), which a two-player
   `spark test` scenario proves over a 100 ms link with 5 % loss. Public multiplayer acceptance
   remains open.
+- **Web (experimental).** `spark build --web path/to/game` writes a folder served over HTTP that runs the game in
+  Chrome/Edge with WebGPU: the engine and Luau are one `wasm32-unknown-unknown` module, the page fetches the game into
+  the VFS, and the 3D pass uses the same storage-buffer path as the desktop. Not a release channel; no `net.*`,
+  `jobs.fetch`, `storage.*`, threads, hot reload, gamepads or device recovery. See
+  [ADR 0015](adr/0015-experimental-web-target.md).
 
 ## Verification
 
@@ -128,6 +133,7 @@ macOS have no recorded run. Run `python tools/verify.py --quick` while iterating
 | GOLD-01 | `physics-rigs`, `cutscene`, `desktop-task-board`, `strategy-navmesh` have no golden image | Goldens committed and in `tools/release-matrix.toml` |
 | GIT-01 | On the dev Windows host a process cargo builds intermittently gets `0xC0000022` when msys `sh` starts (git local clone), so `git_packages_are_pinned_by_the_lock` sometimes fails there (the quick gate passed at bdaab80); PowerShell and Python spawn the same git fine | The test passes on a clean Windows host or in CI |
 | AGENT-01 | Agent benchmark: 14/20 first attempt at `292a154`, one model on one machine | Re-run at every release, see [AGENT_BENCHMARK](AGENT_BENCHMARK.md) |
+| WEB-01 | The experimental web export runs one example in headless Chrome; no browser CI, no threads, no `net.*` / `storage.*`, no device recovery | A browser gate on a WebGPU-enabled host and the missing systems land |
 
 ## Hard limits
 

@@ -1,8 +1,9 @@
 # ADR 0011: desktop-only render target
 
-Status: accepted. Spark 1.0 ships to desktop only (Windows today; Linux and macOS unverified). This ADR records the
-target decision behind the storage-buffer gate in `spark-render` and the removal of the uniform-window instance
-fallback.
+Status: accepted, with one exception. Spark 1.0 ships to desktop only (Windows today; Linux and macOS unverified).
+[ADR 0015](0015-experimental-web-target.md) supersedes the "no web export" part for an *experimental* WebGPU target;
+the desktop-only shipping promise and the coded refusal below still hold. This ADR records the target decision behind
+the storage-buffer gate in `spark-render` and the removal of the uniform-window instance fallback.
 
 ## Context
 

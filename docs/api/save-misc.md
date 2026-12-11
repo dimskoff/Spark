@@ -61,6 +61,27 @@ The same limits as `scene.save` apply (meshes and textures made by code are erro
   read the changes, fix the code, then raise `spark`. `spark check` reports a version mismatch (and a missing `spark` key)
   under `notes`, not only on stderr.
 
+## Web (experimental)
+
+`spark build --web path/to/game` writes `dist/<Name>-web/`: `index.html`, the `wasm-bindgen` glue, one wasm module with
+the engine and Luau inside, and `game/` with the game's files. It is not a release target, only a way to run a game in a
+browser with WebGPU.
+
+- **What works:** the WebGPU render path (the same storage buffers the desktop needs), Luau scripts, keyboard and mouse
+  input, 3D/2D physics, and audio through Web Audio after the first click or key press.
+- **What does not:** `net.*` (a browser cannot open sockets), `jobs.fetch`, `storage.*`, native dialogs, threads, hot
+  reload, gamepads, and GPU device recovery (reload the page). A browser without WebGPU shows that reason on the page
+  instead of drawing a blank frame; a WebGPU device that cannot grant the storage buffers fails with `SPK-1501`.
+- **Serve it, don't open the file:** `python -m http.server 8791 --directory dist/<Name>-web`, then
+  `http://127.0.0.1:8791/` in Chrome or Edge 113+. Opening `index.html` from disk fails on the module fetch.
+- **Building it needs a source checkout** (the engine is compiled on the spot), an Emscripten SDK (`SPARK_EMSDK` /
+  `EMSDK`, or `~/.spark-agents/emsdk`) and wasm-bindgen 0.2.129 (`SPARK_WASM_BINDGEN`, `PATH`, or `target/tmp/wbg`).
+  Missing pieces fail before anything is written, with `SPK-1406` (sources), `SPK-1407` (Emscripten) or `SPK-1408`
+  (wasm-bindgen) and the paths that were tried.
+
+The design and its limits are in `docs/dev/adr/0015-experimental-web-target.md` (ADR 0015); the desktop gate stays
+desktop-only.
+
 ## Window
 
 - `window.fullscreen` (read/write, borderless), `window.title` (read/write; nil = game title), `window.width`, `window.height` (pixels, read-only)

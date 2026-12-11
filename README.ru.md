@@ -224,6 +224,7 @@ spark docs path/to/game                 записать справку по API
 spark serve path/to/game [--port N] [--public]   запустить игру выделенным сервером (без окна и GPU)
 spark build path/to/game [--out DIR] [--loose] [--no-zip] [--json]   один исполняемый файл, всё внутри (+ .zip / .tar.gz)
       [--app] [--skip-check] [--allow-broken] [--check-frames N]     .app для macOS; упаковать без проверки; упаковать с ошибками; проверить N кадров
+spark build --web path/to/game [--out DIR] [--json]   экспериментальный экспорт под WebGPU: папка для раздачи по HTTP (нужен исходник движка)
 ```
 
 Проверка и измерения:
