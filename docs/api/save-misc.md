@@ -79,7 +79,7 @@ browser with WebGPU.
   Missing pieces fail before anything is written, with `SPK-1406` (sources), `SPK-1407` (Emscripten) or `SPK-1408`
   (wasm-bindgen) and the paths that were tried.
 
-The design and its limits are in `docs/dev/adr/0015-experimental-web-target.md` (ADR 0015); the desktop gate stays
+The design and its limits are in `docs/dev/adr/0016-experimental-web-target.md` (ADR 0016); the desktop gate stays
 desktop-only.
 
 ## Window

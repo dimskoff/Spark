@@ -9,7 +9,7 @@ pub fn run(args: &[String]) -> i32 {
         return EXIT_USAGE;
     }
     eprintln!("spark update: self-update is disabled in this preview. No installer was downloaded or run.");
-    eprintln!("Install manually from https://github.com/AcelateOrg/Spark/releases and check the archive's SHA-256 before running it.");
+    eprintln!("Install manually from https://github.com/dimskoff/Spark/releases and check the archive's SHA-256 before running it.");
     EXIT_FAILED
 }
 

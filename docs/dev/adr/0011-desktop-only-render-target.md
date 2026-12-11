@@ -1,14 +1,14 @@
 # ADR 0011: desktop-only render target
 
 Status: accepted, with one exception. Spark 1.0 ships to desktop only (Windows today; Linux and macOS unverified).
-[ADR 0015](0015-experimental-web-target.md) supersedes the "no web export" part for an *experimental* WebGPU target;
+[ADR 0016](0016-experimental-web-target.md) supersedes the "no web export" part for an *experimental* WebGPU target;
 the desktop-only shipping promise and the coded refusal below still hold. This ADR records the target decision behind
 the storage-buffer gate in `spark-render` and the removal of the uniform-window instance fallback.
 
 ## Context
 
 - Spark 1.0 has one shipping target: a desktop executable. There is no web export: no wasm build, no browser test
-  job and no `web` Cargo feature. The gate (`tools/verify.ps1`, the golden images, the end-to-end script) runs on a
+  job and no `web` Cargo feature. The gate (`tools/verify.py`, the golden images, the end-to-end script) runs on a
   desktop GPU.
 - The 3D scene pass binds two storage buffers in one pipeline layout: the per-object instance records (group 1, a
   whole-buffer binding indexed by `first_instance`) and the frame's light list (group 0, binding 6, 16 KiB). wgpu

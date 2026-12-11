@@ -122,7 +122,7 @@ spark editor              # открыть Spark Editor
 
 Desktop-гейт собирает и проверяет по одному архиву на платформу ([tools/release-matrix.toml](tools/release-matrix.toml)),
 и запускается локально (`python tools/verify.py`); hosted CI у репозитория нет. Linux и macOS собираются с Windows
-кросс-компиляцией через `tools/check-crossplat.ps1` (Linux линкуется, macOS проходит `cargo check`), а docs/dev/WSL.md
+кросс-компиляцией через `cargo-zigbuild` (Linux линкуется, macOS проходит `cargo check`), а docs/dev/WSL.md
 описывает прогон тестов под Linux. Автоматической гарантии для других платформ при пуше нет. Отчёт гейта лежит в
 `target/` и не входит в репозиторий, поэтому ни одна платформа не имеет записанного прохождения для этого коммита:
 Windows остаётся поддерживаемой целью, а Linux и macOS — «не проверенными», пока их гейт не пройдёт там.
@@ -141,7 +141,7 @@ sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel mesa
 ```
 
 ```
-git clone https://github.com/AcelateOrg/Spark.git
+git clone https://github.com/dimskoff/Spark.git
 cd Spark
 cargo build --release -p spark-cli
 target/release/spark new mygame

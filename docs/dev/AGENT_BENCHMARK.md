@@ -30,9 +30,9 @@ passes on the untouched template (the task was pre-solved). Every template ships
 
 ```
 python tools/bench/bench.py list
-python tools/bench/bench.py baseline --task 1 --task 2 --out tools/bench/results/baseline.jsonl
-python tools/bench/bench.py score --task 1 --workspace <agent folder> --out tools/bench/results/playtest.jsonl
-python tools/bench/bench.py summary --out tools/bench/results/summary.md
+python tools/bench/bench.py baseline --task 1 --task 2 --out target/bench/baseline.jsonl
+python tools/bench/bench.py score --task 1 --workspace <agent folder> --out target/bench/playtest.jsonl
+python tools/bench/bench.py summary --out target/bench/summary.md
 ```
 
 `baseline` must fail for every task (that is the proof the task is not pre-solved); `score` exits 0 only when the
@@ -43,9 +43,7 @@ agent's folder satisfies the acceptance. Each line of the JSONL is one run:
  "invented_api":0,"wall_time_s":0,"accept":[{"cmd":"...","exit":0}]}
 ```
 
-The recorded runs are committed with the runner: `tools/bench/results/baseline.jsonl` (every task against an
-untouched baseline, all of which must fail), `tools/bench/results/playtest.jsonl` (scored external-agent runs) and
-`tools/bench/results/findings/` (rows that turned out to be pre-solved).
+Generated run logs (`baseline.jsonl`, `playtest.jsonl`, `summary.md`) are written under `target/bench/` (or `tools/bench/results/` locally) and kept out of the release tree.
 
 ## Tasks
 
@@ -80,7 +78,7 @@ the acceptance reads the game, not the template.
 Rows 12, 13 and 19 start from the evaluator's prepared folder rather than a template (the tile map, a sound file and
 the three seeded bugs). Row 1 starts from `empty` on purpose: the `3d` template already ships WASD movement and a
 following camera, so on `3d` its acceptance passes with no work at all - recorded as a pre-solved false pass in
-`tools/bench/results/findings/presolved-task-20.jsonl`.
+the benchmark findings log (`presolved-task-20.jsonl`).
 
 ## Available tools
 

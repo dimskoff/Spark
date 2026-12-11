@@ -11,7 +11,7 @@
 //! `wasm-bindgen` 0.2.129; the errors say where each one was looked for, and `SPARK_SOURCE_DIR` / `SPARK_EMSDK` /
 //! `SPARK_WASM_BINDGEN` override the search.
 //!
-//! What works and what does not is documented in `docs/dev/adr/0015-experimental-web-target.md` and the
+//! What works and what does not is documented in `docs/dev/adr/0016-experimental-web-target.md` and the
 //! "Web (experimental)" section of `docs/SPARK_API.md`.
 
 use std::path::{Path, PathBuf};

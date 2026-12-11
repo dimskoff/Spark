@@ -1,8 +1,7 @@
 # Contributing
 
 ```sh
-pwsh tools/verify.ps1      # Windows
-sh tools/verify.sh         # Linux, macOS
+python tools/verify.py     # Windows / Linux / macOS
 ```
 
 Use `--quick` / `-Quick` for local format, Clippy and tests. The full desktop gate requires a clean commit, Python

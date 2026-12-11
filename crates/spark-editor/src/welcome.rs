@@ -413,7 +413,7 @@ fn about_page(ui: &mut egui::Ui) {
     ui.label(t("about.body"));
     ui.add_space(12.0);
     ui.hyperlink_to("acelate.com/spark", "https://acelate.com/spark");
-    ui.hyperlink_to("github.com/AcelateOrg/Spark", "https://github.com/AcelateOrg/Spark");
+    ui.hyperlink_to("github.com/dimskoff/Spark", "https://github.com/dimskoff/Spark");
     ui.add_space(20.0);
     egui::Frame::new().fill(theme::SURFACE).corner_radius(6).inner_margin(Margin::same(12)).stroke(Stroke::new(1.0, theme::BORDER)).show(ui, |ui| {
         ui.label(RichText::new(t("about.cli_title")).strong());

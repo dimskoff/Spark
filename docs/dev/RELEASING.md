@@ -17,16 +17,16 @@ prerequisite and is not the source of truth.
    Run the desktop gate:
 
 ```powershell
-pwsh tools/verify.ps1 -Snapshot -Jobs 2
+python tools/verify.py --snapshot --jobs 2
 ```
 
 ```sh
-JOBS=2 sh tools/verify.sh --snapshot
+python3 tools/verify.py --snapshot --jobs 2
 ```
 
    `-Snapshot` exports HEAD to `target/gate-snapshot/<sha>` and runs the gate there, so the evidence names a
    commit and not a working tree. The full gate refuses a dirty checkout on purpose; use
-   `pwsh tools/verify.ps1 -Quick` (format, Clippy, the gate's regressions, debug workspace tests) while iterating.
+   `python tools/verify.py --quick` (format, Clippy, the gate's regressions, debug workspace tests) while iterating.
    The gate runs the ignored measurement tests with their recorded budgets and compares every golden, including
    the packed game, against the committed image.
 

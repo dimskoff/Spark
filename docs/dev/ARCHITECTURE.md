@@ -1,6 +1,6 @@
 # Architecture
 
-Spark is an 18-crate Rust workspace. This document owns the durable design: crate boundaries, frame order, identity and data-flow contracts. See [STATUS.md](STATUS.md) for current capability and verification.
+Spark is a 19-crate Rust workspace. This document owns the durable design: crate boundaries, frame order, identity and data-flow contracts. See [STATUS.md](STATUS.md) for current capability and verification.
 
 ## Crates
 
@@ -41,7 +41,7 @@ Source line counts are deliberately not recorded here because they become stale 
 
 Rules: `spark-core` knows no GPU, window or sound device; those plug in through `PhysicsBackend` and `AudioBackend` or read the world (renderer).
 The core and backend crates do not depend on Luau; spark-script is the scripting integration. Everything a game reads goes through `spark_core::vfs` (path jail, packed games).
-1.0 targets desktop GPUs only. A device that cannot grant the 3D pass its storage buffers is refused at init instead of falling back ([ADR 0011](adr/0011-desktop-only-render-target.md)). An experimental browser target exists for testing (`spark build --web`, `crates/spark-web`): wasm32 + WebGPU, async device creation, the game fetched over HTTP into the VFS; it is not a release channel and the desktop gate stays desktop-only ([ADR 0015](adr/0015-experimental-web-target.md)).
+1.0 targets desktop GPUs only. A device that cannot grant the 3D pass its storage buffers is refused at init instead of falling back ([ADR 0011](adr/0011-desktop-only-render-target.md)). An experimental browser target exists for testing (`spark build --web`, `crates/spark-web`): wasm32 + WebGPU, async device creation, the game fetched over HTTP into the VFS; it is not a release channel and the desktop gate stays desktop-only ([ADR 0016](adr/0016-experimental-web-target.md)).
 
 ## A frame
 

@@ -99,7 +99,7 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   luau-lsp when requested, reports the analyzer that ran and ships pinned definitions. The generated spawn, body,
   collider and light spec tables are checked against the script parsers, so every documented key must reach a typed
   converter. The [agent benchmark](AGENT_BENCHMARK.md) ran its first four tasks: 50% on the first attempt, 100% after
-  the agent's own fixes; every retry was a doc gap, now tracked in `audit/1.0/playtest.md`.
+  the agent's own fixes; every retry was a doc gap (tracked in the benchmark protocol).
 - **Packages and multiplayer.** Checked-in `spark.lock` and `packages/` support offline run and
   build; a path dependency can drift and is refreshed deliberately. Package mutations use a lock and
   recovery journal, and `spark install --recover` finishes an interrupted operation without the
@@ -112,7 +112,7 @@ What comes next is in the [roadmap](ROADMAP.md); open risks and hard limits are 
   Chrome/Edge with WebGPU: the engine and Luau are one `wasm32-unknown-unknown` module, the page fetches the game into
   the VFS, and the 3D pass uses the same storage-buffer path as the desktop. Not a release channel; no `net.*`,
   `jobs.fetch`, `storage.*`, threads, hot reload, gamepads or device recovery. See
-  [ADR 0015](adr/0015-experimental-web-target.md).
+  [ADR 0016](adr/0016-experimental-web-target.md).
 
 ## Verification
 
@@ -124,7 +124,7 @@ macOS have no recorded run. Run `python tools/verify.py --quick` while iterating
 
 | ID | Risk | Closes when |
 |---|---|---|
-| XPLAT-01 | Linux and macOS are unverified (filesystem case, backends, audio, input) | `tools/verify.sh` passes on both |
+| XPLAT-01 | Linux and macOS are unverified (filesystem case, backends, audio, input) | `python tools/verify.py` passes on both |
 | NET-03 | Replication ordering and reconnect are only tested on Windows sockets | ADR 0010 matrix passes on Linux and macOS |
 | PKG-01 | Package installs are untested against power loss | Fault-injection plan passes on each OS |
 | FUZZ-01 | Coverage-guided fuzzing cannot link on Windows | Every target runs 1 h on a Linux/macOS host |

@@ -120,7 +120,7 @@ system.
 
 The desktop gate builds and verifies one archive per platform ([tools/release-matrix.toml](tools/release-matrix.toml)),
 and it runs locally (`python tools/verify.py`); the repository has no hosted CI. Linux and macOS are cross-built from
-Windows with `tools/check-crossplat.ps1` (Linux links, macOS passes `cargo check`), and docs/dev/WSL.md describes a
+Windows via `cargo-zigbuild` (Linux links, macOS passes `cargo check`), and docs/dev/WSL.md describes a
 Linux test run. There is no automatic cross-platform guarantee on push. A gate report stays in `target/` and is not
 part of the repository, so no platform carries a recorded pass for this commit: Windows stays the supported target, and
 Linux and macOS stay "not verified" until their own gate runs there. The open platform item is
@@ -139,7 +139,7 @@ sudo dnf install alsa-lib-devel systemd-devel libxkbcommon-devel dbus-devel mesa
 ```
 
 ```
-git clone https://github.com/AcelateOrg/Spark.git
+git clone https://github.com/dimskoff/Spark.git
 cd Spark
 cargo build --release -p spark-cli
 target/release/spark new mygame

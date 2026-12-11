@@ -89,20 +89,12 @@ fn every_script_referenced_by_docs_and_workflows_exists() {
 }
 
 #[test]
-fn verify_wrappers_only_forward_to_the_python_gate() {
-    let ps1 = read("tools/verify.ps1");
-    let sh = read("tools/verify.sh");
+fn python_gate_is_the_single_cross_platform_entry_point() {
     let py = read("tools/verify.py");
-
-    for (name, text) in [("tools/verify.ps1", &ps1), ("tools/verify.sh", &sh)] {
-        assert!(text.contains("verify.py"), "{name} must call the shared gate in tools/verify.py");
-        for command in ["cargo ", "rustup ", "rustfmt "] {
-            assert!(!text.contains(command), "{name} must not run `{}` itself; a check belongs in tools/verify.py", command.trim());
-        }
-    }
-    assert!(ps1.contains("-Quick") && ps1.contains("--quick"), "tools/verify.ps1 must keep the -Quick switch");
-    assert!(sh.contains("--quick"), "tools/verify.sh must keep the --quick flag");
     assert!(py.contains("\"--quick\"") && py.contains("\"--jobs\""), "tools/verify.py must expose quick mode and jobs");
+    assert!(py.contains("\"--snapshot\""), "tools/verify.py must expose snapshot mode");
+    assert!(!repo_root().join("tools/verify.ps1").exists(), "tools/verify.ps1 wrapper was removed in favour of tools/verify.py");
+    assert!(!repo_root().join("tools/verify.sh").exists(), "tools/verify.sh wrapper was removed in favour of tools/verify.py");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-# ADR 0015: experimental WebGPU web export
+# ADR 0016: experimental WebGPU web export
 
 Status: accepted, experimental. This ADR supersedes the "no web export" part of
 [ADR 0011](0011-desktop-only-render-target.md) for one target only: a browser page with WebGPU. Spark still ships to

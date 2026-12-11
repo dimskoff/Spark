@@ -41,8 +41,8 @@ cd ~/spark
 `os error 1455` (out of memory).
 
 ```sh
-JOBS=2 sh tools/verify.sh --quick          # format, Clippy, gate regressions, debug tests
-JOBS=2 xvfb-run -a sh tools/verify.sh      # full desktop gate
+python3 tools/verify.py --quick --jobs 2          # format, Clippy, gate regressions, debug tests
+xvfb-run -a python3 tools/verify.py --jobs 2      # full desktop gate
 ```
 
 `xvfb-run` gives the windowed tests an X display when WSLg is absent. Headless tests do not need it.
@@ -72,13 +72,13 @@ commands above instead, or test the editor on a native Linux desktop.
 
 ## Cross-check from Windows without WSL
 
-`tools/check-crossplat.ps1` links the Linux CLI with Zig and an Ubuntu sysroot, and only type-checks
+`cargo-zigbuild` can cross-link the Linux CLI with Zig and an Ubuntu sysroot, and type-check
 the two Apple targets (linking them needs the Xcode SDK, which only the macOS CI runner has).
 
 ```powershell
 rustup target add x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin
 cargo install cargo-zigbuild --locked
-pwsh -File tools/check-crossplat.ps1 `
+# Cross-build via cargo-zigbuild (example):
   -Zig C:\zig\zig.exe `
   -PkgConfig C:\pkgconf\bin\pkg-config.exe `
   -Sysroot C:\linux-sysroot
