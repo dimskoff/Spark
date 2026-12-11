@@ -124,8 +124,8 @@ pub fn run_json(args: &[String]) -> i32 {
 }
 
 /// Parts of a build under construction, next to where they go (so publishing is a rename). Removed on drop.
-struct Stage {
-    dir: PathBuf,
+pub(crate) struct Stage {
+    pub(crate) dir: PathBuf,
 }
 
 /// Build folders left by earlier builds: on Windows the old exe of a running game can be moved into the stage but not
@@ -142,7 +142,7 @@ fn remove_stale_stages(out_root: &Path, age: std::time::Duration) {
 }
 
 impl Stage {
-    fn new(out_root: &Path) -> Result<Self, String> {
+    pub(crate) fn new(out_root: &Path) -> Result<Self, String> {
         remove_stale_stages(out_root, std::time::Duration::from_secs(3600));
         for n in 0..1000u32 {
             let dir = out_root.join(format!(".spark-build-{}-{n}", std::process::id()));
@@ -157,7 +157,7 @@ impl Stage {
 
     /// Moves the finished parts into place: all of them, or (when one cannot be replaced) none, with what was there
     /// before put back.
-    fn publish(&self, out_root: &Path, names: &[String]) -> Result<(), String> {
+    pub(crate) fn publish(&self, out_root: &Path, names: &[String]) -> Result<(), String> {
         let old = self.dir.join(".old");
         std::fs::create_dir(&old).map_err(|e| format!("cannot create '{}': {e}", old.display()))?;
         let mut done: Vec<(&String, bool)> = Vec::new();
@@ -651,7 +651,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// A safe file name from a title (keeps Unicode letters).
-fn file_name(title: &str) -> String {
+pub(crate) fn file_name(title: &str) -> String {
     let s: String =
         title.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')') { c } else { '_' }).collect();
     let s = s.trim().trim_matches('.').to_string();
@@ -684,7 +684,14 @@ fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
 /// Symbolic links (and Windows junctions) are never followed: a link could point outside the game folder (and pack
 /// files like `~/.ssh/id_rsa` into a build that is then shared) or loop back into it. They are left out and listed in
 /// `links` so the caller can warn. Only regular files and real folders are shipped.
-fn collect(root: &Path, dir: &Path, m: &Manifest, out_dir: &Path, out: &mut Vec<PathBuf>, links: &mut Vec<PathBuf>) -> Result<(), String> {
+pub(crate) fn collect(
+    root: &Path,
+    dir: &Path,
+    m: &Manifest,
+    out_dir: &Path,
+    out: &mut Vec<PathBuf>,
+    links: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read '{}': {e}", dir.display()))?;
     let mut entries: Vec<_> = entries.flatten().collect();
     entries.sort_by_key(|e| e.path());

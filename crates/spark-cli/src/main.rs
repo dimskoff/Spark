@@ -52,6 +52,7 @@ mod test;
 mod update;
 mod util;
 mod visual;
+mod web;
 mod world_cmd;
 
 use spark_project::manifest;
@@ -135,7 +136,12 @@ const USAGE: &str = "Usage:
                            [--app]        macOS: also wrap it in a <Name>.app bundle
                            [--skip-check] package without validating
                            [--allow-broken] package even if validation fails (reported as a warning)
-                           [--check-frames N] validate by running N frames of the game (default 0: start only)";
+                           [--check-frames N] validate by running N frames of the game (default 0: start only)
+  spark build --web path/to/game [--out DIR]   experimental WebGPU export: a folder served over HTTP
+                           [--json]       one machine-readable object: the folder, file count, wasm size
+                           [--skip-check] export without running `spark check` first
+                           needs the Spark sources, an Emscripten SDK (SPARK_EMSDK) and wasm-bindgen 0.2.129
+                           (SPARK_WASM_BINDGEN); `python -m http.server 8791 --directory <folder>` then open it in Chrome";
 
 fn main() {
     // A player build: the game is packed inside this executable.
@@ -154,6 +160,14 @@ fn main() {
             // Their usage is a block of the overview: the line of the command and the indented lines after it.
             println!("{}", command_help(cmd));
             return;
+        }
+        Some("build") if rest.iter().any(|a| a == "--web") => {
+            let mut args = rest.clone();
+            util::take_flag(&mut args, "--web");
+            if util::take_flag(&mut args, "--json") {
+                std::process::exit(web::run_json(&args));
+            }
+            std::process::exit(web::run(&args));
         }
         Some("build") if rest.iter().any(|a| a == "--json") => {
             let mut args = rest.clone();
