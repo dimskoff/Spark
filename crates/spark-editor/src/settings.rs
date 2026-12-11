@@ -116,7 +116,7 @@ impl Settings {
     }
 
     pub fn language(&self) -> Lang {
-        self.language.unwrap_or_else(Lang::system)
+        self.language.unwrap_or(Lang::En)
     }
 
     /// Default parent folder for new games: the last used one, else `Documents/Spark Games`.

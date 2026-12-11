@@ -16,34 +16,41 @@ use crate::syntax::Token;
 pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x7a, 0x1a);
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0xff, 0x92, 0x40);
 pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x7a, 0x3e, 0x14);
-/// Selected rows and active toggles: the accent over the panel.
-pub const SELECT: Color32 = Color32::from_rgb(0x4a, 0x2e, 0x1c);
-/// The window background: the dock gaps, the viewports' frame.
-pub const BG: Color32 = Color32::from_rgb(0x15, 0x16, 0x1a);
-/// Panels and bars.
-pub const PANEL: Color32 = Color32::from_rgb(0x1e, 0x1f, 0x24);
-/// Inputs, cards, the code editor.
-pub const SURFACE: Color32 = Color32::from_rgb(0x26, 0x28, 0x2e);
-/// Buttons, hovered rows.
-pub const RAISED: Color32 = Color32::from_rgb(0x2f, 0x32, 0x39);
-pub const BORDER: Color32 = Color32::from_rgb(0x30, 0x33, 0x3b);
-pub const TEXT: Color32 = Color32::from_rgb(0xe4, 0xe6, 0xeb);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8d, 0x92, 0x9c);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5c, 0x61, 0x6b);
-pub const OK: Color32 = Color32::from_rgb(0x5f, 0xc8, 0x7a);
+/// Selected rows and active toggles: subtle accent tint over the panel.
+pub const SELECT: Color32 = Color32::from_rgb(0x32, 0x23, 0x1b);
+/// Level 0 — window background and dock gaps (#0F1115).
+pub const BG: Color32 = Color32::from_rgb(0x0f, 0x11, 0x15);
+/// Level 1 — main panels: Hierarchy, Inspector, Asset Browser, Console (#191B20).
+pub const PANEL: Color32 = Color32::from_rgb(0x19, 0x1b, 0x20);
+/// Level 2 — panel headers, active tabs, toolbars, component cards (#22252C).
+pub const SURFACE: Color32 = Color32::from_rgb(0x22, 0x25, 0x2c);
+/// Level 3 — recessed inputs, DragValues, search bars, unchecked checkboxes (#121418).
+pub const INPUT_BG: Color32 = Color32::from_rgb(0x12, 0x14, 0x18);
+/// Elevated buttons and hovered rows (#2B2F38).
+pub const RAISED: Color32 = Color32::from_rgb(0x2b, 0x2f, 0x38);
+/// Crisp 1px borders between panels and cards (#2A2E37).
+pub const BORDER: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x37);
+/// Border for recessed text/number inputs (#2E323C).
+pub const INPUT_BORDER: Color32 = Color32::from_rgb(0x2e, 0x32, 0x3c);
+/// High-contrast border for unchecked checkboxes and toggles (#4A5160).
+pub const CHECKBOX_BORDER: Color32 = Color32::from_rgb(0x4a, 0x51, 0x60);
+pub const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xee);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(0x9a, 0xa1, 0xae);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5c, 0x63, 0x70);
+pub const OK: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
 pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xb8, 0x4a);
 pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
-pub const INFO: Color32 = Color32::from_rgb(0x5a, 0xa6, 0xf5);
-/// X / Y / Z / W: the same colors as the gizmo axes.
+pub const INFO: Color32 = Color32::from_rgb(0x58, 0xa6, 0xff);
+/// X / Y / Z / W: muted engineering axis colors matching the gizmo.
 pub const AXES: [Color32; 4] = [
-    Color32::from_rgb(0xe8, 0x4a, 0x4a),
-    Color32::from_rgb(0x6c, 0xc0, 0x4a),
-    Color32::from_rgb(0x4a, 0x7c, 0xe8),
-    Color32::from_rgb(0x9a, 0x9e, 0xa8),
+    Color32::from_rgb(0xe0, 0x52, 0x52),
+    Color32::from_rgb(0x4c, 0xc3, 0x6b),
+    Color32::from_rgb(0x4a, 0x8f, 0xe7),
+    Color32::from_rgb(0x9a, 0xa1, 0xae),
 ];
 
 /// Corner radius of buttons and inputs.
-pub const RADIUS: u8 = 5;
+pub const RADIUS: u8 = 4;
 
 /// Phosphor icons (regular weight). One place for every glyph the editor uses.
 pub mod icon {
@@ -209,20 +216,20 @@ pub fn apply(ctx: &egui::Context, ui_scale: f32) {
     ctx.set_visuals_of(egui::Theme::Dark, visuals());
     ctx.set_zoom_factor(ui_scale);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = vec2(6.0, 5.0);
-        s.spacing.button_padding = vec2(8.0, 3.0);
-        s.spacing.interact_size.y = 24.0;
+        s.spacing.item_spacing = vec2(6.0, 4.0);
+        s.spacing.button_padding = vec2(6.0, 3.0);
+        s.spacing.interact_size.y = 22.0;
         s.spacing.menu_margin = Margin::same(6);
-        s.spacing.window_margin = Margin::same(14);
+        s.spacing.window_margin = Margin::same(12);
         s.spacing.combo_height = 320.0;
         s.spacing.scroll.bar_width = 8.0;
         s.spacing.scroll.floating = true;
         s.interaction.tooltip_delay = 0.35;
-        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.5));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.5));
-        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.5));
-        s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(19.0));
-        s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(13.0));
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.0));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(12.5));
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.0));
+        s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(17.5));
+        s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
     });
 }
 
@@ -259,9 +266,9 @@ fn visuals() -> Visuals {
     let r = CornerRadius::same(RADIUS);
     v.panel_fill = PANEL;
     v.window_fill = PANEL;
-    v.extreme_bg_color = SURFACE;
-    v.text_edit_bg_color = Some(SURFACE);
-    v.faint_bg_color = Color32::from_rgb(0x22, 0x23, 0x29);
+    v.extreme_bg_color = INPUT_BG;
+    v.text_edit_bg_color = Some(INPUT_BG);
+    v.faint_bg_color = Color32::from_rgb(0x1d, 0x20, 0x26);
     v.code_bg_color = BG;
     v.window_stroke = Stroke::new(1.0, BORDER);
     v.window_corner_radius = CornerRadius::same(10);
@@ -286,17 +293,17 @@ fn visuals() -> Visuals {
     w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
     w.noninteractive.corner_radius = r;
 
-    // Inputs and check boxes need an edge to stand out on the cards they sit on.
-    w.inactive.bg_fill = Color32::from_rgb(0x2b, 0x2e, 0x35);
-    w.inactive.weak_bg_fill = RAISED;
-    w.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x3a, 0x3e, 0x47));
+    // Recessed inputs and high-contrast checkboxes stand out clearly against Level 1/2 panels.
+    w.inactive.bg_fill = INPUT_BG;
+    w.inactive.weak_bg_fill = SURFACE;
+    w.inactive.bg_stroke = Stroke::new(1.0, CHECKBOX_BORDER);
     w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
     w.inactive.corner_radius = r;
     w.inactive.expansion = 0.0;
 
-    w.hovered.bg_fill = Color32::from_rgb(0x33, 0x36, 0x3e);
-    w.hovered.weak_bg_fill = Color32::from_rgb(0x3a, 0x3d, 0x46);
-    w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x4a, 0x4e, 0x58));
+    w.hovered.bg_fill = Color32::from_rgb(0x24, 0x28, 0x31);
+    w.hovered.weak_bg_fill = RAISED;
+    w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x5e, 0x66, 0x78));
     w.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
     w.hovered.corner_radius = r;
     w.hovered.expansion = 0.0;
@@ -449,8 +456,8 @@ pub fn divider(ui: &mut Ui) {
 /// A search box with a magnifier and a clear button. Returns the text field's response.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(INPUT_BG)
+        .stroke(Stroke::new(1.0, INPUT_BORDER))
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::symmetric(6, 0))
         .show(ui, |ui| {
