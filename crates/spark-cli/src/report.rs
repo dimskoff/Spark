@@ -20,7 +20,7 @@
 //!              "master_volume": 1.0, "buses": [{"name", "volume", "paused", "effects": {... 18 keys ...}}],
 //!              "buses_omitted": 0, "active_streams": 0, "cache_entries": 0},
 //!   "profile": {"frames": 60, "mean_ms": 0.9, "systems": [{"name", "calls", "mean_ms", "last_ms", "share"}, ...]},
-//!   "bench":  {"frames", "width", "height", "objects", "draw_calls", "instances", "occluded", "gpu_culled",
+//!   "bench":  {"frames", "width", "height", "objects", "draw_calls", "instances", "culled", "occluded", "gpu_culled",
 //!              "gpu_visible", "lights_dropped",
 //!              "cluster_overflow", "clusters", "triangles", "canvas_draw_calls", "canvas_quads", "update_ms",
 //!              "record_ms", "gpu_ms", "frame_ms", "all_frame_ms", "all_update_ms", "total_frames",
