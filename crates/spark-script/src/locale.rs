@@ -236,12 +236,12 @@ impl UserData for LocaleRef {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("language", |lua, _| Ok(locale(lua)?.borrow().language.clone()));
         f.add_field_method_set("language", |lua, _, v: String| {
-            locale(lua)?.borrow_mut().language = v;
+            locale(lua)?.try_borrow_mut().map_err(|_| rt("spark: locale is busy (nested call)"))?.language = v;
             Ok(())
         });
         f.add_field_method_get("fallback", |lua, _| Ok(locale(lua)?.borrow().fallback.clone()));
         f.add_field_method_set("fallback", |lua, _, v: String| {
-            locale(lua)?.borrow_mut().fallback = v;
+            locale(lua)?.try_borrow_mut().map_err(|_| rt("spark: locale is busy (nested call)"))?.fallback = v;
             Ok(())
         });
     }
@@ -251,7 +251,8 @@ impl UserData for LocaleRef {
             let full = with(lua, |w| w.assets.resolve(&path).map_err(|e| rt(format!("locale.load: {e}"))))?;
             let text = crate::untimed(|| spark_core::vfs::read_string(&full)).map_err(|e| rt(format!("locale.load: {e}")))?;
             let l = locale(lua)?;
-            let l: &mut Locale = &mut RefCell::borrow_mut(&l);
+            let mut l_guard = l.try_borrow_mut().map_err(|_| rt("spark: locale is busy (nested call)"))?;
+            let l: &mut Locale = &mut l_guard;
             if path.to_ascii_lowercase().ends_with(".csv") {
                 if language.is_some() {
                     return Err(rt("locale.load: a .csv file names its languages in the first line"));
@@ -286,7 +287,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 }
                 map.insert(k, v.to_string()?);
             }
-            Ok(locale(lua)?.borrow_mut().tr(&key, &map, count))
+            Ok(locale(lua)?.try_borrow_mut().map_err(|_| rt("spark: locale is busy (nested call)"))?.tr(&key, &map, count))
         })?,
     )
 }

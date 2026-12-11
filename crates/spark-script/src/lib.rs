@@ -65,7 +65,7 @@ mod vehicle;
 mod video;
 mod world_stream;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -417,13 +417,14 @@ impl ScriptGame {
             return;
         }
         let Some(lua) = self.lua.clone() else { return };
-        std::mem::swap(world, &mut self.shared.borrow_mut());
-        self.deadline.set(Instant::now().checked_add(self.timeout));
+        let Some(guard) = WorldSwapGuard::enter(world, Rc::clone(&self.shared), Rc::clone(&self.deadline), self.timeout) else {
+            self.fail("spark: world is busy (nested script invocation)".into());
+            return;
+        };
         LOAD_TIME.with(|c| c.set(std::time::Duration::ZERO));
         object_scripts::begin_stage(&self.objects);
         let result = f(&lua);
-        self.deadline.set(None);
-        std::mem::swap(world, &mut self.shared.borrow_mut());
+        drop(guard);
         if let Err(e) = result {
             self.fail(e.to_string());
         }
@@ -990,5 +991,59 @@ mod header_tests {
         assert_eq!(super::header_len("local x"), 0);
         assert_eq!(super::header_len("--[[ a\n]] f()"), 0);
         assert_eq!(super::header_len("-- only"), 0);
+    }
+}
+
+/// RAII guard that swaps `world` into `shared` for the duration of a Lua call and always swaps it back on drop
+/// (including during panic unwind), clearing the execution deadline.
+struct WorldSwapGuard<'a> {
+    world: &'a mut World,
+    shared: Rc<RefCell<World>>,
+    deadline: Rc<Cell<Option<Instant>>>,
+}
+
+impl<'a> WorldSwapGuard<'a> {
+    fn enter(world: &'a mut World, shared: Rc<RefCell<World>>, deadline: Rc<Cell<Option<Instant>>>, timeout: Duration) -> Option<Self> {
+        {
+            let mut slot = shared.try_borrow_mut().ok()?;
+            std::mem::swap(world, &mut *slot);
+        }
+        deadline.set(Instant::now().checked_add(timeout));
+        Some(Self { world, shared, deadline })
+    }
+}
+
+impl Drop for WorldSwapGuard<'_> {
+    fn drop(&mut self) {
+        self.deadline.set(None);
+        match self.shared.try_borrow_mut() {
+            Ok(mut slot) => std::mem::swap(self.world, &mut *slot),
+            Err(_) => log::error!("spark: shared World remained borrowed during WorldSwapGuard drop"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn world_swap_guard_restores_world_even_on_panic() {
+        let mut world = World::new();
+        let id = world.spawn_empty();
+        world.scene[id].name = "hero".into();
+        let shared = Rc::new(RefCell::new(World::new()));
+        let deadline = Rc::new(Cell::new(None));
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = WorldSwapGuard::enter(&mut world, Rc::clone(&shared), Rc::clone(&deadline), Duration::from_secs(5))
+                .expect("world swap guard entered");
+            assert!(shared.borrow().scene.contains(id));
+            panic!("simulated callback unwind");
+        }));
+        assert!(res.is_err());
+        assert!(world.scene.contains(id), "world must be swapped back after unwind");
+        assert_eq!(world.scene[id].name, "hero");
+        assert!(deadline.get().is_none(), "deadline must be cleared on drop");
     }
 }

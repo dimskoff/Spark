@@ -75,7 +75,7 @@ impl UserData for NetRef {
             if !(1.0..=120.0).contains(&v) {
                 return Err(rt(format!("net.send_rate: states per second, 1 to 120, got {v}")));
             }
-            state(lua)?.borrow_mut().rep.send_rate = v;
+            state(lua)?.try_borrow_mut().map_err(|_| rt("spark: net is busy (nested call)"))?.rep.send_rate = v;
             Ok(())
         });
         f.add_field_method_get("bandwidth", |lua, _| Ok(state(lua)?.borrow().rep.bandwidth));
@@ -83,7 +83,7 @@ impl UserData for NetRef {
             if !(1024.0..=100_000_000.0).contains(&v) {
                 return Err(rt(format!("net.bandwidth: bytes per second per client for replication, 1024 or more, got {v}")));
             }
-            state(lua)?.borrow_mut().rep.bandwidth = v;
+            state(lua)?.try_borrow_mut().map_err(|_| rt("spark: net is busy (nested call)"))?.rep.bandwidth = v;
             Ok(())
         });
         f.add_field_method_get("relevance", |lua, _| Ok(state(lua)?.borrow().rep.relevance));
@@ -91,7 +91,7 @@ impl UserData for NetRef {
             if v.is_some_and(|r| !(r > 0.0 && r.is_finite())) {
                 return Err(rt("net.relevance: metres (more than 0), or nil for no limit"));
             }
-            state(lua)?.borrow_mut().rep.relevance = v;
+            state(lua)?.try_borrow_mut().map_err(|_| rt("spark: net is busy (nested call)"))?.rep.relevance = v;
             Ok(())
         });
         f.add_field_method_get("interpolation", |lua, _| Ok(state(lua)?.borrow().rep.interpolation));
@@ -99,7 +99,7 @@ impl UserData for NetRef {
             if !(0.0..=1.0).contains(&v) {
                 return Err(rt(format!("net.interpolation: seconds behind the host, 0 to 1, got {v}")));
             }
-            state(lua)?.borrow_mut().rep.interpolation = v;
+            state(lua)?.try_borrow_mut().map_err(|_| rt("spark: net is busy (nested call)"))?.rep.interpolation = v;
             Ok(())
         });
         f.add_field_method_get("correction_speed", |lua, _| Ok(state(lua)?.borrow().rep.correction_speed));
@@ -109,7 +109,7 @@ impl UserData for NetRef {
                     "net.correction_speed: metres per second the owner removes a disagreement with the host, 0 (all at once) to 1000, got {v}"
                 )));
             }
-            state(lua)?.borrow_mut().rep.correction_speed = v;
+            state(lua)?.try_borrow_mut().map_err(|_| rt("spark: net is busy (nested call)"))?.rep.correction_speed = v;
             Ok(())
         });
         f.add_field_method_get("snap_distance", |lua, _| Ok(state(lua)?.borrow().rep.snap_distance));
@@ -119,7 +119,7 @@ impl UserData for NetRef {
                     "net.snap_distance: metres a disagreement is smoothed up to (a bigger one snaps to the host's pose), 0.001 to 1000, got {v}"
                 )));
             }
-            state(lua)?.borrow_mut().rep.snap_distance = v;
+            state(lua)?.try_borrow_mut().map_err(|_| rt("spark: net is busy (nested call)"))?.rep.snap_distance = v;
             Ok(())
         });
     }

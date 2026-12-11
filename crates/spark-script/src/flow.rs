@@ -84,9 +84,15 @@ impl UserData for LuaTimer {
         f.add_field_method_get("remaining", |lua, this| Ok(runtime(lua)?.borrow().sched.remaining(this.0)));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("cancel", |lua, this, ()| Ok(runtime(lua)?.borrow_mut().sched.cancel(this.0)));
-        m.add_method("pause", |lua, this, ()| Ok(runtime(lua)?.borrow_mut().sched.pause(this.0)));
-        m.add_method("resume", |lua, this, ()| Ok(runtime(lua)?.borrow_mut().sched.resume(this.0)));
+        m.add_method("cancel", |lua, this, ()| {
+            Ok(runtime(lua)?.try_borrow_mut().map_err(|_| rt("spark: runtime is busy (nested call)"))?.sched.cancel(this.0))
+        });
+        m.add_method("pause", |lua, this, ()| {
+            Ok(runtime(lua)?.try_borrow_mut().map_err(|_| rt("spark: runtime is busy (nested call)"))?.sched.pause(this.0))
+        });
+        m.add_method("resume", |lua, this, ()| {
+            Ok(runtime(lua)?.try_borrow_mut().map_err(|_| rt("spark: runtime is busy (nested call)"))?.sched.resume(this.0))
+        });
         m.add_meta_method(MetaMethod::ToString, |lua, this, ()| {
             let active = runtime(lua)?.borrow().sched.exists(this.0);
             Ok(format!("Timer(#{}{})", this.0.0, if active { "" } else { " finished" }))
@@ -103,7 +109,9 @@ impl UserData for LuaListener {
         f.add_field_method_get("active", |lua, this| Ok(runtime(lua)?.borrow().bus.is_active(this.0)));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("off", |lua, this, ()| Ok(runtime(lua)?.borrow_mut().bus.off(this.0)));
+        m.add_method("off", |lua, this, ()| {
+            Ok(runtime(lua)?.try_borrow_mut().map_err(|_| rt("spark: runtime is busy (nested call)"))?.bus.off(this.0))
+        });
         m.add_meta_method(MetaMethod::ToString, |lua, this, ()| {
             let r = runtime(lua)?;
             let r = r.borrow();
@@ -142,7 +150,13 @@ pub(crate) fn listen(lua: &Lua, event: &str, f: Function, opts: &Value, once: bo
         Some(id) => object_event(event, id),
         None => event.to_string(),
     };
-    let id = runtime(lua)?.borrow_mut().listen(&name, o.priority, once || o.once, f, owner);
+    let id = runtime(lua)?.try_borrow_mut().map_err(|_| rt("spark: runtime is busy (nested call)"))?.listen(
+        &name,
+        o.priority,
+        once || o.once,
+        f,
+        owner,
+    );
     Ok(LuaListener(id))
 }
 
@@ -167,7 +181,7 @@ pub(crate) fn emit_now(lua: &Lua, name: &str, args: MultiValue) -> LuaResult<boo
 }
 
 pub(crate) fn emit_queued(lua: &Lua, name: &str, args: MultiValue) -> LuaResult<()> {
-    runtime(lua)?.borrow_mut().bus.queue(name, args.into_iter().collect());
+    runtime(lua)?.try_borrow_mut().map_err(|_| rt("spark: runtime is busy (nested call)"))?.bus.queue(name, args.into_iter().collect());
     Ok(())
 }
 
@@ -265,11 +279,16 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, v: Value| match &v {
             Value::UserData(ud) => {
                 let l = ud.borrow::<LuaListener>().map_err(|_| rt("off: expected a listener returned by on()/once()"))?;
-                Ok(runtime(lua)?.borrow_mut().bus.off(l.0))
+                Ok(runtime(lua)?.try_borrow_mut().map_err(|_| rt("spark: runtime is busy (nested call)"))?.bus.off(l.0))
             }
             Value::String(s) => {
                 // True only when the event had listeners: `off("typo")` is false.
-                Ok(runtime(lua)?.borrow_mut().bus.off_all(&s.to_string_lossy()) > 0)
+                Ok(runtime(lua)?
+                    .try_borrow_mut()
+                    .map_err(|_| rt("spark: runtime is busy (nested call)"))?
+                    .bus
+                    .off_all(&s.to_string_lossy())
+                    > 0)
             }
             _ => Err(rt("off: expected a listener or an event name")),
         })?,
