@@ -11,7 +11,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AcelateOrg/Spark/actions/workflows/ci.yml"><img src="https://github.com/AcelateOrg/Spark/actions/workflows/ci.yml/badge.svg" alt="Hosted CI (billing-blocked)"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-blue" alt="License: MPL-2.0"></a>
 </p>
 
@@ -120,9 +119,9 @@ spark editor              # open Spark Editor
 system.
 
 The desktop gate builds and verifies one archive per platform ([tools/release-matrix.toml](tools/release-matrix.toml)),
-and [the CI workflow](.github/workflows/ci.yml) is set up to run it on Windows, Linux and macOS on every push. Hosted CI
-is billing-blocked: the GitHub account behind the repository is locked, so Actions refuses to start a runner and those
-jobs never report. There is no automatic cross-platform guarantee on push. A gate report stays in `target/` and is not
+and it runs locally (`python tools/verify.py`); the repository has no hosted CI. Linux and macOS are cross-built from
+Windows with `tools/check-crossplat.ps1` (Linux links, macOS passes `cargo check`), and docs/dev/WSL.md describes a
+Linux test run. There is no automatic cross-platform guarantee on push. A gate report stays in `target/` and is not
 part of the repository, so no platform carries a recorded pass for this commit: Windows stays the supported target, and
 Linux and macOS stay "not verified" until their own gate runs there. The open platform item is
 XPLAT-01 in [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); the external blocker is in

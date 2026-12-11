@@ -30,8 +30,6 @@ mod tests {
             let entry = format!("archive = \"{asset}\"");
             assert!(matrix.lines().any(|line| line == entry), "the desktop gate does not build {asset}");
         }
-        let release = include_str!("../../../.github/workflows/release.yml");
-        assert!(release.contains("uses: ./.github/workflows/ci.yml") && release.contains("sha256sum -c"));
         let ps = include_str!("../../../install.ps1");
         assert!(ps.contains("spark-windows-x64.zip"));
         let sh = include_str!("../../../install.sh");

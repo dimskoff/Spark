@@ -73,9 +73,7 @@ fn live_markdown() -> Vec<PathBuf> {
 #[test]
 fn every_script_referenced_by_docs_and_workflows_exists() {
     let root = repo_root();
-    let mut files = live_markdown();
-    files.push(root.join(".github/workflows/ci.yml"));
-    files.push(root.join(".github/workflows/release.yml"));
+    let files = live_markdown();
 
     let mut missing = Vec::new();
     for file in files {
@@ -150,23 +148,4 @@ fn release_checklist_and_gate_steps_use_the_same_names() {
         }
     }
     assert!(drift.is_empty(), "the release checklist and the gate disagree:\n{}", drift.join("\n"));
-}
-
-#[test]
-fn ci_runs_every_branch_and_reuses_the_local_gate() {
-    let ci = read(".github/workflows/ci.yml");
-    let release = read(".github/workflows/release.yml");
-    let triggers = ci.split("jobs:").next().expect("ci.yml has a trigger block");
-
-    // A trigger pinned to one branch leaves every other branch (including a release branch) untested.
-    for branch in ["main", "master", "dev", "dev-1"] {
-        assert!(!triggers.contains(&format!("\"{branch}\"")), "ci.yml is pinned to the `{branch}` branch");
-    }
-    let every_branch = triggers.contains("branches: [\"**\"]") || (triggers.contains("branches:") && triggers.contains("- \"**\""));
-    assert!(every_branch, "ci.yml must run on every branch");
-    assert!(!triggers.contains("tags:"), "tag pushes are release.yml's trigger, not CI's");
-
-    assert!(ci.contains("./tools/verify.ps1") && ci.contains("tools/verify.sh"), "CI must run the local gate on Windows and elsewhere");
-    assert!(!ci.contains("run: cargo "), "CI must not add a cargo step that the local gate does not run");
-    assert!(release.contains("uses: ./.github/workflows/ci.yml"), "the release must consume the verified gate");
 }

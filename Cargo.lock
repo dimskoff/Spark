@@ -4486,6 +4486,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-web"
+version = "1.0.0"
+dependencies = [
+ "log",
+ "spark-audio",
+ "spark-core",
+ "spark-physics",
+ "spark-render",
+ "spark-script",
+ "spark-window",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
 name = "spark-window"
 version = "1.0.0"
 dependencies = [

@@ -11,7 +11,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AcelateOrg/Spark/actions/workflows/ci.yml"><img src="https://github.com/AcelateOrg/Spark/actions/workflows/ci.yml/badge.svg" alt="Hosted CI (billing-blocked)"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-blue" alt="License: MPL-2.0"></a>
 </p>
 
@@ -122,9 +121,9 @@ spark editor              # открыть Spark Editor
 игру на все три системы, запусти `spark build` на каждой.
 
 Desktop-гейт собирает и проверяет по одному архиву на платформу ([tools/release-matrix.toml](tools/release-matrix.toml)),
-а [workflow CI](.github/workflows/ci.yml) рассчитан на его запуск на Windows, Linux и macOS при каждом пуше. Hosted CI
-заблокирован по оплате: аккаунт GitHub, на котором живёт репозиторий, заблокирован, поэтому Actions не запускает
-runner и эти задания ничего не сообщают. Автоматической гарантии для других платформ при пуше нет. Отчёт гейта лежит в
+и запускается локально (`python tools/verify.py`); hosted CI у репозитория нет. Linux и macOS собираются с Windows
+кросс-компиляцией через `tools/check-crossplat.ps1` (Linux линкуется, macOS проходит `cargo check`), а docs/dev/WSL.md
+описывает прогон тестов под Linux. Автоматической гарантии для других платформ при пуше нет. Отчёт гейта лежит в
 `target/` и не входит в репозиторий, поэтому ни одна платформа не имеет записанного прохождения для этого коммита:
 Windows остаётся поддерживаемой целью, а Linux и macOS — «не проверенными», пока их гейт не пройдёт там.
 Открытый пункт по платформам — XPLAT-01 в [docs/dev/STATUS.md](docs/dev/STATUS.md#open-risks); внешний блокер — в
