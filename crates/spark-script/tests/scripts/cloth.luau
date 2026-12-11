@@ -25,6 +25,9 @@ function start()
         gust = 0.3,
     })
     expect(#h.particles == 8 * 6, "one particle per grid point, got " .. #h.particles)
+    -- `cloth.of` is the same handle for the same cloth, so equality works.
+    expect(cloth.of(flag) == h, "cloth.of returns the attached handle")
+    expect(cloth.of(flag) == cloth.of(flag), "cloth.of is stable across calls")
     for i = 1, #h.particles do
         expect(finite(h.particles[i]), "particle " .. i .. " is finite")
         -- The solver writes world-space positions; the top row hangs around y = 2.5.

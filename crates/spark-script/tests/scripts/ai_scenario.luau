@@ -28,6 +28,7 @@ function start()
     -- The player starts beyond the sight range: the guard has to patrol first.
     player = spawn(Mesh.cube(0.5), "#4a7ac8", { name = "Player", position = vec3(-5, 0.5, 14) })
     eyes = ai.perceive(guard, { sight = { range = 15, fov_deg = 120, targets = { player }, memory = 2 } })
+    expect(ai.patrol(guard, {}) == nil, "an empty patrol list returns nil, not an error")
 
     brain = ai.tree({ "selector",
         { "sequence",

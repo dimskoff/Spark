@@ -539,7 +539,8 @@ end
 
 function ai.patrol(obj, points, speed)
     if not alive(obj) then return nil end
-    if type(points) ~= "table" or #points == 0 then error("ai.patrol: expected a non-empty list of points", 2) end
+    if type(points) ~= "table" then error("ai.patrol: expected a list of points", 2) end
+    if #points == 0 then return nil end
     speed = speed or MOVE_SPEED
     positive(speed, "ai.patrol: speed")
     local state = patrol_states[obj]

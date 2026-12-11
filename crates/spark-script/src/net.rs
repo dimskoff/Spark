@@ -66,7 +66,9 @@ impl UserData for NetRef {
         f.add_field_method_get("joining", |lua, _| Ok(state(lua)?.borrow().net.as_ref().is_some_and(Net::is_joining)));
         f.add_field_method_get("reconnecting", |lua, _| Ok(state(lua)?.borrow().net.as_ref().is_some_and(Net::is_reconnecting)));
         // Host: its fixed-step tick. Client: the host's tick now (estimated), the shared time base of a match.
-        f.add_field_method_get("tick", |lua, _| Ok(state(lua)?.borrow().net.as_ref().map(Net::tick)));
+        f.add_field_method_get("tick", |lua, _| {
+            Ok(state(lua)?.borrow().net.as_ref().filter(|n| !n.is_closed() && !n.is_joining()).map(Net::tick))
+        });
         f.add_field_method_get("port", |lua, _| Ok(state(lua)?.borrow().net.as_ref().map(Net::port)));
         f.add_field_method_get("send_rate", |lua, _| Ok(state(lua)?.borrow().rep.send_rate));
         f.add_field_method_set("send_rate", |lua, _, v: f64| {

@@ -303,6 +303,8 @@ impl UserData for LuaCloth {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // Two handles are the same cloth when they name the same object, so `cloth.of(o) == cloth.of(o)` holds.
+        m.add_meta_method(MetaMethod::Eq, |_, this, other: mlua::UserDataRef<LuaCloth>| Ok(this.id == other.id));
         // `cloth:pin(col, row, on = true)`: true when the particle is on the grid.
         m.add_method("pin", |lua, this, (col, row, on): (i64, i64, Option<bool>)| {
             let (Ok(col), Ok(row)) = (u32::try_from(col), u32::try_from(row)) else {
