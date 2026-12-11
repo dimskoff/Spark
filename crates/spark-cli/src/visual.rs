@@ -284,6 +284,9 @@ pub fn screenshot(mut args: Vec<String>) -> i32 {
         let input = input_arg(take_value(args, "--input")?)?;
         let out = take_value(args, "--out")?;
         let view = take_value(args, "--debug-view")?;
+        if frames == 0 {
+            return Err("--frames needs at least one frame: there is no picture before a frame ran".into());
+        }
         if let Some(v) = &view
             && engine::DebugView::parse(v).is_none()
         {

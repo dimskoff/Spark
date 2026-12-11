@@ -102,7 +102,8 @@ const USAGE: &str = "Usage:
   spark logs path/to/game                 what the last run wrote: error.log and other *.log files, newest first
                           [--tail N]      the last N lines (default 100)   [--json]
   spark bench path/to/game                frame times over many frames, p50 / p95 / max [--frames N] [--size WxH] [--json]
-  spark golden path/to/game               compare a render with tests/golden.png [--update] [--tolerance T] [--json]
+  spark golden path/to/game               compare a render with tests/golden.png
+                          [--update] [--frames N] [--size WxH] [--tolerance T] [--max-bad F] [--golden FILE] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
   spark state-diff a.json b.json          what changed between two `spark inspect --json` reports
                           [--json]        added / removed / changed fields; exit 1 when they differ
