@@ -103,14 +103,21 @@ impl Meta {
     }
 }
 
+/// Normalizes `-0.0` and sub-micro float noise to positive `0.0` so widgets never display `"-0.0"`.
+pub fn sanitize_zero(x: f64) -> f64 {
+    if x.abs() < 1.0e-6 { 0.0 } else { x }
+}
+
 /// Stored value -> the number the widget shows (radians become degrees, rounded so 45 degrees reads `45`).
 pub fn to_shown(meta: &Meta, x: f64) -> f64 {
-    if meta.in_degrees() { (x.to_degrees() * 1.0e4).round() / 1.0e4 } else { x }
+    let v = if meta.in_degrees() { (x.to_degrees() * 1.0e4).round() / 1.0e4 } else { x };
+    sanitize_zero(v)
 }
 
 /// The number typed into the widget -> the stored value.
 pub fn from_shown(meta: &Meta, x: f64) -> f64 {
-    if meta.in_degrees() { x.to_radians() } else { x }
+    let v = sanitize_zero(x);
+    if meta.in_degrees() { v.to_radians() } else { v }
 }
 
 /// The widget's range in shown units; "no bound" sentinels become infinities.
@@ -406,26 +413,38 @@ fn number(
     (!meta.read_only && response.changed()).then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))
 }
 
-/// A row of drag values for a vector, one per axis with the axis color; only the changed axis is written to the
-/// selected nodes.
+const AXIS_LABELS: [&str; 4] = ["X", "Y", "Z", "W"];
+
+/// A row of drag values for a vector, one per axis with a colored X/Y/Z/W square badge; only the changed axis is
+/// written to the selected nodes.
 fn vector<const N: usize>(ui: &mut egui::Ui, cx: &mut Cx, meta: &Meta, path: &str, a: [f32; N], wrap: fn([f32; N]) -> Value) {
     let gap = ui.spacing().item_spacing.x;
-    let width = ((ui.available_width() - gap * (N as f32 - 1.0)) / N as f32).max(36.0);
+    let row_h = ui.spacing().interact_size.y;
+    let width = ((ui.available_width() - gap * (N as f32 - 1.0)) / N as f32).max(46.0);
     for i in 0..N {
         let picked = ui
-            .allocate_ui_with_layout(egui::vec2(width, ui.spacing().interact_size.y), Layout::left_to_right(Align::Center), |ui| {
+            .allocate_ui_with_layout(egui::vec2(width, row_h), Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let (bar, _) = ui.allocate_exact_size(egui::vec2(3.0, ui.spacing().interact_size.y - 4.0), egui::Sense::hover());
-                ui.painter().rect_filled(bar, 1.5, theme::AXES[i]);
-                ui.add_space(2.0);
-                ui.spacing_mut().interact_size.x = ui.available_width();
+                let badge_w = 17.0;
+                let (badge, _) = ui.allocate_exact_size(egui::vec2(badge_w, row_h - 2.0), egui::Sense::hover());
+                let cr = egui::CornerRadius { nw: theme::RADIUS, sw: theme::RADIUS, ne: 0, se: 0 };
+                ui.painter().rect_filled(badge, cr, theme::AXES[i]);
+                ui.painter().text(
+                    badge.center(),
+                    egui::Align2::CENTER_CENTER,
+                    AXIS_LABELS[i],
+                    egui::FontId::proportional(10.5),
+                    egui::Color32::WHITE,
+                );
+                ui.spacing_mut().interact_size.x = (ui.available_width()).max(26.0);
                 number(ui, cx, meta, &format!("{path}#{i}"), false, f64::from(a[i]), "", false)
             })
             .inner;
         if let Some((x, continuous)) = picked {
             let mut out = a;
-            out[i] = x as f32;
-            cx.edits.push(Edit { path: path.to_string(), value: wrap(out), continuous, axis: Some((i, x as f32)) });
+            let clean = sanitize_zero(x) as f32;
+            out[i] = clean;
+            cx.edits.push(Edit { path: path.to_string(), value: wrap(out), continuous, axis: Some((i, clean)) });
         }
     }
 }
@@ -693,6 +712,12 @@ pub struct InspectorPanel {
     filter: String,
     /// The search text of the "Add component" popup.
     add_search: String,
+    /// Locked target node: stays inspected even when the scene selection changes.
+    locked: Option<NodeId>,
+    /// Recently inspected nodes for Back / Forward navigation.
+    history: Vec<NodeId>,
+    /// Current cursor inside `history`.
+    history_pos: Option<usize>,
 }
 
 /// Whether a component is shown for the property filter: by its name or the name of one of its fields.
@@ -738,12 +763,93 @@ fn card_header(ui: &mut egui::Ui, open: bool, glyph: &str, color: egui::Color32,
 }
 
 impl InspectorPanel {
+    fn record_history(&mut self, id: &NodeId) {
+        if self.history_pos.and_then(|i| self.history.get(i)) == Some(id) {
+            return;
+        }
+        if let Some(pos) = self.history_pos {
+            self.history.truncate(pos + 1);
+        }
+        self.history.push(id.clone());
+        if self.history.len() > 32 {
+            self.history.remove(0);
+        }
+        self.history_pos = Some(self.history.len() - 1);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+        // Release lock automatically if the locked node was deleted.
+        if let Some(locked) = &self.locked
+            && doc.object(locked).is_none()
+        {
+            self.locked = None;
+        }
+        if self.locked.is_none()
+            && let Some(primary) = doc.primary().cloned()
+            && doc.object(&primary).is_some()
+        {
+            self.record_history(&primary);
+        }
+
+        // Compact navigation bar: Back / Forward selection history + Lock toggle.
+        let can_back = self.history_pos.is_some_and(|p| p > 0);
+        let can_fwd = self.history_pos.is_some_and(|p| p + 1 < self.history.len());
+        let target = self.locked.clone().or_else(|| doc.primary().cloned()).filter(|id| doc.object(id).is_some());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_enabled_ui(can_back, |ui| {
+                if theme::icon_button_sized(ui, theme::icon::ARROW_LEFT, false, t("editor_ui.inspector_back"), 20.0).clicked()
+                    && let Some(pos) = self.history_pos
+                {
+                    let mut p = pos;
+                    while p > 0 {
+                        p -= 1;
+                        if doc.object(&self.history[p]).is_some() {
+                            self.history_pos = Some(p);
+                            self.locked = None;
+                            doc.select(self.history[p].clone());
+                            break;
+                        }
+                    }
+                }
+            });
+            ui.add_enabled_ui(can_fwd, |ui| {
+                if theme::icon_button_sized(ui, theme::icon::ARROW_RIGHT, false, t("editor_ui.inspector_forward"), 20.0).clicked()
+                    && let Some(pos) = self.history_pos
+                {
+                    let mut p = pos;
+                    while p + 1 < self.history.len() {
+                        p += 1;
+                        if doc.object(&self.history[p]).is_some() {
+                            self.history_pos = Some(p);
+                            self.locked = None;
+                            doc.select(self.history[p].clone());
+                            break;
+                        }
+                    }
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let is_locked = self.locked.is_some();
+                let glyph = if is_locked { theme::icon::LOCK } else { theme::icon::LOCK_OPEN };
+                ui.add_enabled_ui(target.is_some() || is_locked, |ui| {
+                    if theme::icon_button_sized(ui, glyph, is_locked, t("editor_ui.inspector_lock"), 20.0).clicked() {
+                        if is_locked {
+                            self.locked = None;
+                        } else {
+                            self.locked = target.clone();
+                        }
+                    }
+                });
+            });
+        });
+        ui.separator();
+
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            match doc.primary().cloned() {
-                Some(id) if doc.object(&id).is_some() => self.node(ui, doc, &id, events),
-                _ => self.environment(ui, doc, events),
+            match target {
+                Some(id) => self.node(ui, doc, &id, events),
+                None => self.environment(ui, doc, events),
             }
         });
     }
@@ -789,8 +895,8 @@ impl InspectorPanel {
 
     fn node(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, id: &NodeId, events: &mut Vec<SceneEvent>) {
         let Some(oid) = doc.object(id) else { return };
-        // Values come from the primary node; writes go to the whole selection.
-        let selection: Vec<NodeId> = doc.selection().to_vec();
+        // Values come from the inspected node; writes go to the locked node or the whole selection.
+        let selection: Vec<NodeId> = if self.locked.is_some() { vec![id.clone()] } else { doc.selection().to_vec() };
         self.header(ui, doc, id, &selection, events);
 
         let present: Vec<(&'static ComponentInfo, Value)> =
@@ -944,6 +1050,30 @@ impl InspectorPanel {
                         value.field(field.name).unwrap_or(&Value::None),
                     );
                 }
+            }
+        } else if component.name == "material" {
+            let none = Value::None;
+            let mut advanced: Vec<&'static FieldInfo> = Vec::new();
+            for f in component.info().fields {
+                if f.flags.contains(FieldFlags::HIDDEN) || f.flags.contains(FieldFlags::TRANSIENT) {
+                    continue;
+                }
+                if f.name == "data" {
+                    advanced.push(f);
+                } else {
+                    field_row(ui, &mut cx, f, false, &join_path("material", f.name), value.field(f.name).unwrap_or(&none));
+                }
+            }
+            if !advanced.is_empty() {
+                ui.add_space(2.0);
+                egui::CollapsingHeader::new(RichText::new(t("editor_ui.inspector_advanced")).size(12.0).color(theme::TEXT_DIM))
+                    .id_salt("inspector-material-advanced")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        for f in advanced {
+                            field_row(ui, &mut cx, f, false, &join_path("material", f.name), value.field(f.name).unwrap_or(&none));
+                        }
+                    });
             }
         } else {
             struct_fields(ui, &mut cx, component.info(), component.name, value, false);
@@ -1281,6 +1411,17 @@ mod tests {
         for bytes in [[0, 1, 127, 255], [200, 100, 50, 0]] {
             assert_eq!(color_to_u8(color_from_u8(bytes)), bytes);
         }
+    }
+
+    #[test]
+    fn negative_zero_is_sanitized() {
+        let z = to_shown(&Meta::PLAIN, -0.0);
+        assert_eq!(z, 0.0);
+        assert!(z.is_sign_positive(), "plain -0.0 becomes +0.0");
+        let deg = Meta { unit: Some(Unit::Radians), ..Meta::PLAIN };
+        let r = to_shown(&deg, -1.0e-12);
+        assert_eq!(r, 0.0);
+        assert!(r.is_sign_positive(), "tiny negative radian becomes +0.0 degrees");
     }
 
     #[test]
