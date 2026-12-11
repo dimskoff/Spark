@@ -48,7 +48,13 @@ fn to_text(v: &Value, what: &str) -> LuaResult<String> {
 
 pub(crate) fn texture_of(w: &mut World, v: &Value, what: &str) -> LuaResult<TextureId> {
     match v {
-        Value::String(s) => crate::untimed(|| w.assets.load_texture(&s.to_string_lossy())).map_err(|e| rt(format!("{what}: {e}"))),
+        Value::String(s) => {
+            let path = s.to_string_lossy();
+            if let Some(hint) = crate::colour_texture_hint(&path) {
+                return Err(rt(format!("{what}: {hint}")));
+            }
+            crate::untimed(|| w.assets.load_texture(path.as_ref())).map_err(|e| rt(format!("{what}: {e}")))
+        }
         Value::UserData(ud) => ud
             .borrow::<LuaTexture>()
             .map(|t| t.0)

@@ -92,6 +92,7 @@ const STATEMENTS: &[&str] = &[
     "o.data = \"x\"",
     "o.data = {x = \"s\"}",
     "o.data = {1, 2, 3, 0/0}",
+    "local m = Material.texture(\"#5b8c3e\")",
     "o.normal_map = 5",
     "o.shader = 5",
     "b.velocity = \"x\"",
@@ -230,6 +231,10 @@ const SNAPSHOT: &[(&str, &str)] = &[
     ("o.data = \"x\"", "data: expected a number, got string"),
     ("o.data = {x = \"s\"}", "data: expected a number, got string"),
     ("o.data = {1, 2, 3, 0/0}", "data: expected a finite number, got NaN (0/0 or math.sqrt(-1) somewhere?)"),
+    (
+        "local m = Material.texture(\"#5b8c3e\")",
+        "Material.texture: '#5b8c3e' is a colour, not an image; build a texture with Texture.checker(\"#5b8c3e\", \"#2f4d22\") or Texture.solid(Color.hex(\"#5b8c3e\")), or pass a file path like \"grass.png\"",
+    ),
     ("o.normal_map = 5", "normal_map: expected a Texture or an image path like \"player.png\", got integer"),
     ("o.shader = 5", "shader: expected a Shader (Shader.load(\"shaders/x.wgsl\")) or nil, got integer"),
     ("b.velocity = \"x\"", "obj.velocity: expected a vector like vec3(1, 2, 3), got string"),
@@ -352,4 +357,12 @@ fn spec_key_typos_suggest_the_right_key() {
     ] {
         assert_eq!(failing(stmt), expected, "{stmt}");
     }
+}
+
+/// Restitution is a fraction: a rope with `bounciness = 2` would add energy on every contact, so it is an error, not a
+/// silently clamped value.
+#[test]
+fn rope_bounciness_is_a_fraction() {
+    let e = failing("physics.rope(vec3(0, 5, 0), vec3(1, 5, 0), { bounciness = 2 })");
+    assert_eq!(e, "physics.rope.bounciness: must be between 0 and 1, got 2");
 }

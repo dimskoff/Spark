@@ -535,7 +535,9 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
     let texture = lua.create_table()?;
     texture.set(
         "load",
-        lua.create_function(|lua, path: String| with(lua, |w| crate::pinned_texture(w, &path).map(LuaTexture).map_err(rt)))?,
+        lua.create_function(|lua, path: String| {
+            with(lua, |w| crate::pinned_texture(w, &path, "Texture.load").map(LuaTexture).map_err(rt))
+        })?,
     )?;
     texture.set(
         "checker",
@@ -573,7 +575,7 @@ fn install_assets(lua: &Lua, g: &Table) -> LuaResult<()> {
             let tex = match &t {
                 Value::String(s) => {
                     let p = s.to_string_lossy();
-                    with(lua, |w| crate::pinned_texture(w, &p).map_err(rt))?
+                    with(lua, |w| crate::pinned_texture(w, &p, "Material.texture").map_err(rt))?
                 }
                 Value::UserData(ud) => ud.borrow::<LuaTexture>().map_err(|_| bad())?.0,
                 _ => return Err(bad()),

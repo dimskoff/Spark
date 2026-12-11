@@ -60,7 +60,7 @@ fn texture_arg(lua: &Lua, v: &Value, what: &str) -> LuaResult<Option<TextureId>>
         Value::Nil | Value::Boolean(false) => Ok(None),
         Value::String(s) => {
             let p = s.to_string_lossy();
-            Ok(Some(with(lua, |w| crate::pinned_texture(w, &p).map_err(rt))?))
+            Ok(Some(with(lua, |w| crate::pinned_texture(w, &p, what).map_err(rt))?))
         }
         Value::UserData(ud) => {
             Ok(Some(ud.borrow::<LuaTexture>().map_err(|_| rt(format!("{what}: expected a Texture, an image path or nil")))?.0))
@@ -219,7 +219,64 @@ fn to_post(w: &World, v: &Value) -> LuaResult<Vec<PostPass>> {
     }
 }
 
+/// Every field `graphics` accepts, for the error a typo gets (it is the settings surface, not a small table).
+const RENDER_KEYS: &[&str] = &[
+    "height",
+    "scale",
+    "render_scale",
+    "upscale",
+    "msaa",
+    "shadows",
+    "shadow_distance",
+    "shadow_cascades",
+    "shadow_size",
+    "light_shadows",
+    "volumetric_light",
+    "ssr",
+    "ssgi",
+    "ssgi_distance",
+    "gi_probes",
+    "contact_shadows",
+    "contact_shadow_length",
+    "fog_falloff",
+    "fog_height",
+    "ssr_distance",
+    "light_shadow_soft",
+    "light_shadow_size",
+    "light_shadow_updates",
+    "filter",
+    "shader",
+    "post",
+    "scene_width",
+    "scene_height",
+    "tonemap",
+    "debug_view",
+    "taa",
+    "dither",
+    "fxaa",
+    "bloom",
+    "auto_exposure",
+    "ssao",
+    "motion_blur",
+    "dof",
+    "color_grading",
+    "vignette",
+    "film_grain",
+    "chromatic_aberration",
+];
+
 impl UserData for LuaRender {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // A mistyped field is a fall-back after mlua's regular setters, so this only sees unknown names.
+        m.add_meta_method(MetaMethod::NewIndex, |_, _, (key, _): (Value, Value)| -> LuaResult<()> {
+            let name = match key {
+                Value::String(s) => s.to_string_lossy(),
+                other => other.type_name().to_string(),
+            };
+            Err(rt(format!("graphics: unknown field '{name}' (allowed: {})", RENDER_KEYS.join(", "))))
+        });
+    }
+
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("height", |lua, _| with(lua, |w| Ok(w.render.height)));
         f.add_field_method_set("height", |lua, _, v: Value| {

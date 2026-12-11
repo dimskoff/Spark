@@ -72,6 +72,8 @@ function start()
     expect(d.rpm > 0, "the engine idles, rpm = " .. d.rpm)
     d:shift(2)
     expect(d.gear == 2, "shift(2) engages second, got " .. d.gear)
+    local ok, err = pcall(function() d:shift(1.6) end)
+    expect(not ok and string.find(tostring(err), "whole number", 1, true), "a fractional gear says 'whole number', got " .. tostring(err))
     expect(type(d.wheels[1].slip_ratio) == "number", "a wheel reports its slip ratio")
     expect(type(d.wheels[1].slip_angle) == "number", "a wheel reports its slip angle")
     d.throttle = 1

@@ -317,7 +317,15 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     )?;
     t.set(
         "area",
-        lua.create_function(|lua, (name, ONum(cost)): (String, ONum)| with(lua, |w| Ok(w.nav.price(&name, cost.unwrap_or(1.0)))))?,
+        lua.create_function(|lua, (name, ONum(cost)): (String, ONum)| {
+            let cost = cost.unwrap_or(1.0);
+            // Both "no such area" and "bad cost" used to return false, so a script could not tell a typo in the name
+            // from a price the grid would never use. The range is an error; an unknown name stays the documented false.
+            if !(0.01..=1000.0).contains(&cost) {
+                return Err(rt(format!("nav.area: cost must be 0.01 .. 1000, got {cost}")));
+            }
+            with(lua, |w| Ok(w.nav.price(&name, cost)))
+        })?,
     )?;
     t.set(
         "mark",

@@ -26,7 +26,8 @@ function start()
     expect(nav.mark("mud", vec3(-2, -1, 2), vec3(2, 1, 8)), "a volume is painted")
     expect(nav.area("mud", 25), "a painted area is priced")
     expect(not nav.area("lava", 2), "an unpainted area has no price")
-    expect(not nav.area("mud", 0), "a price below 0.01 is refused")
+    expect(not pcall(function() return nav.area("mud", 0) end), "a price below 0.01 is an error")
+    expect(not pcall(function() return nav.area("mud", 1001) end), "a price above 1000 is an error")
 
     -- Runtime link: refuse a degenerate one, then join the islands and report the crossing.
     expect(not pcall(function() return nav.link(vec3(-1, 0, 0), vec3(-1, 0, 0)) end), "a zero-length link errors")

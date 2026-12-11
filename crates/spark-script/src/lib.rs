@@ -108,8 +108,22 @@ fn resolve_id(w: &mut World, path: &str) -> Result<String, String> {
     if api::is_asset_id(path) { api::asset_path(w, path).map_err(|e| e.to_string()) } else { Ok(path.to_string()) }
 }
 
+/// A string is a file path where a texture is expected, but `layer = { texture = "#5b8c3e" }` reads like a colour
+/// (`ColorLike`). Loading it as a file gave `cannot read '...\#5b8c3e'`; name the mistake and the way out instead.
+pub(crate) fn colour_texture_hint(path: &str) -> Option<String> {
+    path.trim_start().starts_with('#').then(|| {
+        format!(
+            "'{path}' is a colour, not an image; build a texture with Texture.checker(\"{path}\", \"#2f4d22\") or \
+             Texture.solid(Color.hex(\"{path}\")), or pass a file path like \"grass.png\""
+        )
+    })
+}
+
 /// Loads a texture for game code: untimed, and pinned (not unloaded when the level changes; see `Assets::pin_texture`).
-pub(crate) fn pinned_texture(w: &mut World, path: &str) -> Result<spark_core::TextureId, String> {
+pub(crate) fn pinned_texture(w: &mut World, path: &str, what: &str) -> Result<spark_core::TextureId, String> {
+    if let Some(hint) = colour_texture_hint(path) {
+        return Err(format!("{what}: {hint}"));
+    }
     let path = &resolve_id(w, path)?;
     let t = untimed(|| w.assets.load_texture(path))?;
     w.assets.pin_texture(t);

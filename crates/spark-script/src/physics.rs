@@ -649,9 +649,18 @@ fn water(lua: &Lua, spec: Option<Table>) -> LuaResult<LuaWater> {
         return Err(rt("physics.water: min, max and level are required"));
     };
     for (axis, lo, hi) in [("x", min.x, max.x), ("y", min.y, max.y), ("z", min.z, max.z)] {
-        if lo > hi {
-            return Err(rt(format!("physics.water: min.{axis} must not be larger than max.{axis}")));
+        if lo >= hi {
+            return Err(rt(format!("physics.water: min.{axis} ({lo}) must be below max.{axis} ({hi}): the volume has no size")));
         }
+    }
+    if level < min.y || level > max.y {
+        return Err(rt(format!(
+            "physics.water: level {level} is outside the volume (min.y {} .. max.y {}); the surface must be between them",
+            min.y, max.y
+        )));
+    }
+    if !(level.is_finite() && min.is_finite() && max.is_finite()) {
+        return Err(rt("physics.water: min, max and level must be finite numbers"));
     }
     let water = Water { min, max, level, density, drag, angular_drag, flow, waves };
     let id = with(lua, |w| Ok(w.physics_mut().add_water(water)))?;

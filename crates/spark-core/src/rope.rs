@@ -397,8 +397,8 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
     if !options.friction.is_finite() || options.friction < 0.0 {
         return Err("rope: friction must be finite and at least 0".into());
     }
-    if !options.bounciness.is_finite() || options.bounciness < 0.0 {
-        return Err("rope: bounciness must be finite and at least 0".into());
+    if !(0.0..=1.0).contains(&options.bounciness) {
+        return Err("rope: bounciness must be from 0 (no bounce) to 1 (perfectly elastic)".into());
     }
     if !options.stiffness.is_finite() || !(0.0..=1.0).contains(&options.stiffness) {
         return Err("rope: stiffness must be from 0 (springy) to 1 (rigid)".into());

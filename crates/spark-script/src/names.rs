@@ -143,6 +143,18 @@ pub fn field_error(write: bool, ty: &str, name: &str, known: &[&str]) -> String 
     }
 }
 
+/// Natural guesses that are not globals at all. A near-miss suggestion is useless here: `timer` is one edit from
+/// `time` (a number), so the old message pointed at the wrong kind of value instead of the functions that exist.
+fn global_hint(name: &str) -> Option<&'static str> {
+    match name {
+        "timer" => Some(
+            "unknown global 'timer': there is no timer global - call after(seconds, fn) for a one-shot delay or every(seconds, fn) \
+             to repeat; both return a Timer with pause() / cancel()",
+        ),
+        _ => None,
+    }
+}
+
 /// Makes reading a global that was never assigned an error ("unknown global 'mth' (did you mean 'math'?)").
 /// Writing new globals stays allowed, `rawget(_G, name)` still returns nil. Engine code must use `raw_get`.
 ///
@@ -156,6 +168,9 @@ pub(crate) fn strict_globals(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (globals, key): (Table, Value)| -> mlua::Result<Value> {
             let Value::String(name) = key else { return Ok(Value::Nil) };
             let name = name.to_string_lossy().to_string();
+            if let Some(hint) = global_hint(&name) {
+                return Err(mlua::Error::runtime(hint));
+            }
             let mut keys: Vec<String> = globals.pairs::<String, Value>().filter_map(|p| p.ok().map(|(k, _)| k)).collect();
             keys.extend(lua.globals().pairs::<String, Value>().filter_map(|p| p.ok().map(|(k, _)| k)));
             Err(mlua::Error::runtime(match suggest(&name, keys.iter().map(String::as_str)) {
@@ -285,6 +300,14 @@ mod tests {
         assert_eq!(suggestion("siz", ["shape", "size"]), " (did you mean 'size'?)");
         assert_eq!(suggestion("spehere", ["auto", "box", "sphere", "capsule", "cylinder"]), " (did you mean 'sphere'?)");
         assert_eq!(suggestion("bogus", ["size", "mass"]), "");
+    }
+
+    #[test]
+    fn a_misleading_global_points_at_the_real_api() {
+        let timer = global_hint("timer").unwrap();
+        assert!(timer.starts_with("unknown global 'timer'"), "{timer}");
+        assert!(timer.contains("after(seconds") && timer.contains("every(seconds"), "{timer}");
+        assert_eq!(global_hint("math"), None, "a real global keeps the normal path");
     }
 
     #[test]

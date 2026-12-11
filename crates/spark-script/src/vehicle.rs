@@ -417,7 +417,17 @@ impl UserData for LuaVehicle {
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // `vehicle:shift(n)`: engages gear n and switches the gearbox to manual (out of range clamps).
-        m.add_method("shift", |lua, this, gear: i64| {
+        m.add_method("shift", |lua, this, gear: Value| {
+            // `1.6` used to fail as "converting Lua number to i64" (mlua's type error), which sends the reader looking
+            // for an integer type instead of saying a gear is a whole number.
+            let gear = match gear {
+                Value::Integer(n) => n,
+                Value::Number(f) if f.fract() == 0.0 && f.is_finite() => f as i64,
+                Value::Number(f) => {
+                    return Err(rt(format!("vehicle.shift: gear must be a whole number, got {f} (the gearbox clamps to -99 .. 99)")));
+                }
+                other => return Err(rt(format!("vehicle.shift: expected a gear number, got {}", other.type_name()))),
+            };
             let gear = gear.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
             write(lua, this.id, |vehicle| vehicle.shift(gear))
         });
