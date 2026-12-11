@@ -179,6 +179,8 @@ mod tests {
         let names: Vec<String> = members(&api, "Object").into_iter().map(|h| h.name).collect();
         assert!(names.iter().any(|n| n == "Object.exists"), "{names:?}");
         assert!(names.iter().any(|n| n == "Object.position"), "{names:?}");
+        // `on` is a stop word in search; the class page still has to list the one method every sensor uses.
+        assert!(names.iter().any(|n| n == "Object.on"), "{names:?}");
         assert!(members(&api, "input").iter().any(|h| h.name == "input.action_pressed"), "tables list their members");
         assert!(members(&api, "Object.exists").is_empty(), "a member has no members");
     }

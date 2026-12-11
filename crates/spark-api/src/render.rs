@@ -116,10 +116,13 @@ pub fn search(api: &Api, query: &str, limit: usize) -> Vec<Hit> {
         "health bar" | "progress bar" => &["ui.progress"],
         _ => &[],
     };
+    // A query that spells a name out (`Object.on`, `trail.of`) returns that item even when a word of it is a stop
+    // word: stripping "on"/"of" left only the owner, so the member tied with every sibling and fell off the limit. `spark api show Object` missed `object:on`, and `show Object.on` said it was not in the API.
+    let wanted = query.trim();
     let mut hits = Vec::new();
     let mut push = |kind, name: &str, owner: &str, sig: String, doc: &str| {
         let full = if owner.is_empty() { name.to_string() } else { format!("{owner}.{name}") };
-        let s = score(&words, name, owner, doc);
+        let s = if full.eq_ignore_ascii_case(wanted) { 100_000 } else { score(&words, name, owner, doc) };
         let s = aliases.iter().position(|alias| *alias == full).map_or(s, |index| 10_000 + (aliases.len() - index) as u32);
         if s > 0 {
             hits.push(Hit { kind, name: full, signature: sig, doc: doc.to_string(), score: s });
@@ -213,6 +216,10 @@ mod tests {
         assert_eq!(h[0].name, "spawn");
         let h = search(&api, "rotate_y", 3);
         assert!(h[0].name.ends_with("rotate_y"), "{h:?}");
+        // The exact spelling wins even when one word is a stop word ("on", "of", "set").
+        for name in ["Object.on", "trail.of", "Object.position"] {
+            assert_eq!(search(&api, name, 1).first().map(|h| h.name.as_str()), Some(name), "{name}");
+        }
         let h = search(&api, "gravity", 10);
         assert!(!h.is_empty());
         assert!(search(&api, "zzzzqqqq", 5).is_empty());
