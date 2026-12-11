@@ -498,7 +498,8 @@ local pivot = group({ name = "pivot" })     -- empty object to parent things to
 
 Object fields (read/write): `name`, `position`, `x`, `y`, `z`, `rotation` (euler vector), `scale`, `visible`,
 `color`, `material`, `mesh`, `parent` (Object or nil). Read-only: `id`.
-Positions/rotations are relative to the parent.
+Positions/rotations are relative to the parent. `parent == nil` does not mean the object is gone: a root-level object
+has no parent. Use `obj:exists()` (or `find`) as the liveness test.
 
 Object methods:
 
@@ -1048,8 +1049,9 @@ t:cancel()
   - `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
   - `light({ type = "spot", angle = 30, softness = 0.3, ... })` - cone along the object's forward (-Z); aim with `rotation` or `obj:look_at(...)`
   - `shadows = true` (also `obj.light.shadows`): the light casts shadows (a cube map, PCF). Only the `graphics.light_shadows`
-    nearest such lights in view get one; `obj.cast_shadow = false` keeps an object out, and the object carrying the light
-    (a bulb mesh around it) never shadows its own light
+    nearest such lights in view get one; `obj.cast_shadow = false` keeps an object out. The object the light is attached to
+    (a bulb mesh around it) never shadows its own light; a *separate* mesh spawned at the same position does, and hides
+    the whole light, so attach the bulb with `spawn(..., { light = ... })` or put the light on the bulb object
   - `spawn(mesh, mat, { light = { type = "point", ... } })` - glowing lamp mesh with its light
   - `obj.light` -> light ref (`.type .color .intensity .range .angle .softness`, read/write); `obj.light = {...}` / `obj.light = nil`
   - Flicker: change `obj.light.intensity` in `update`; flashlight: spot light that follows `camera.position/rotation`
@@ -1115,10 +1117,11 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
-- `graphics.contact_shadows` (0..1, default 0 = off): small sun shadows where objects touch the ground and each other,
-  which the shadow map is too coarse to show (feet, legs of furniture, grass on a rock). Most visible with a long
-  `shadow_distance` or small objects; where the shadow map is already sharp it adds little. Traced on screen through the
-  previous frame's depth; `graphics.contact_shadow_length` (meters, default 0.4) is how far a ray looks.
+- `graphics.contact_shadows` (0..1, default 0 = off): the strength of small sun shadows where objects touch the ground
+  and each other, which the shadow map is too coarse to show (feet, legs of furniture, grass on a rock). 1 is a full
+  shadow where the ray hits, 0.5 a half-dark one. Most visible with a long `shadow_distance` or small objects; where the
+  shadow map is already sharp it adds little. Traced on screen through the previous frame's depth;
+  `graphics.contact_shadow_length` (meters, default 0.4) is how far a ray looks; raise it for objects larger than that.
 - `graphics.fog_falloff` (default 0) and `graphics.fog_height` (meters, default 0): height fog. Above `fog_height` the
   `fog(...)` thins out by this much per meter (0.1 leaves a third 10 m up), integrated along the view ray: valleys stay
   misty while hilltops and the sky over them stay clear. Volumetric light follows the fog it is in.
@@ -1368,7 +1371,8 @@ hull:add_body({ type = "dynamic", mass = 900, colliders = {
 
 - `physics.water({ min, max, level, density = 1000, drag = 2, angular_drag = 0.5, flow, waves })` returns a Water
   handle. `density` is kg per cubic meter, `drag` and `angular_drag` are 1/s, and `flow` is the water's own velocity in
-  m/s.
+  m/s. `min` must be below `max` on every axis and `level` must lie between their Y (a volume with no size, or a
+  surface outside the box, is an error rather than a volume nothing can touch).
 - Every fixed step, a dynamic body whose collider overlaps the volume gets buoyancy from its submerged part (8-27
   samples of the body's box, or of each compound part). The force acts where the submerged volume is, so a boat with a
   low keel rolls back upright. `in_water` is the share (0..1) below the surface.
@@ -1386,8 +1390,8 @@ hull:add_body({ type = "dynamic", mass = 900, colliders = {
 ## Terrain
 
 `terrain.create` builds a height grid centred on the origin, draws it as chunks with distance LOD and gives it a
-matching rapier heightfield collider. Layers are baked on the CPU (albedo and tangent normal maps) and drawn by the
-normal lit PBR and shadow path.
+matching rapier heightfield collider. The four layers share one texture atlas per terrain and are blended per pixel by
+the surface shader, so terrain is lit, shadowed and picked like any other mesh.
 
 ```luau
 local ground = terrain.create({
@@ -1413,15 +1417,15 @@ ground:set_height(10, -4, 6, 2)   -- raise a 6 m radius bump by 2 m
   in a lake bed below sea level). The chosen layer covers the base there instead of tinting it, so a four-layer terrain
   reads as grass, rock, pale tops and a dark basin. A `splat` image (RGBA, an image path or a `Texture`) sets the four
   layer weights directly.
-- Every layer is sampled triplanar on steep faces, so the texture keeps its scale instead of stretching. The renderer
-  receives one baked albedo and one tangent normal map per chunk, so terrain is lit, shadowed and picked like any
-  other mesh.
+- Every layer is sampled triplanar on steep faces, so the texture keeps its scale instead of stretching. The four
+  layer textures are packed into one atlas (with per-tile mips, so a repeat has no visible seam) shared by every chunk;
+  a sculpt rebuilds meshes and the collider, never the atlas.
 - The terrain is drawn as chunks of 32 cells with three LOD levels (96 m and 224 m switch distance) and skirts, each
   frustum culled on its own. The physics collider is a rapier `HeightField` built from the same heights, so bodies rest
   on the drawn surface.
 - `ground:height(x, z)` and `ground:normal(x, z)` sample the surface in world metres; outside the extent they use the
   nearest edge sample. `ground:set_height(x, z, radius, delta)` raises (or lowers) the surface with a smooth falloff and
-  rebuilds the touched chunk meshes, their baked textures and the collider in the same frame.
+  rebuilds the touched chunk meshes and the collider in the same frame.
 - `size`, `resolution` and `max_height` are read-only. The terrain, its chunks and its collider are transient runtime
   objects: create them in `start` rather than saving them in a scene.
 
@@ -1460,9 +1464,9 @@ v.steer = -1
   `{ contact, compression, position, spin, slip_ratio, slip_angle }` per wheel, in attach order. `v:detach()` removes the
   vehicle; the handle then raises a stale-handle error.
 - `vehicle.of(obj)` returns the handle of the vehicle `obj` already has (an authored component, or one from
-  `vehicle.attach`) and is an error when it has none. `vehicle.attach` on an object that already has a vehicle is an
-  error (detach it first). Inputs and per-wheel state are runtime state: a scene file saves
-  the wheels and the tuning, never the driving.
+  `vehicle.attach`) and is an error when it has none; unlike most `*.of` lookups, test it with `pcall` rather than
+  `== nil`. Inputs and per-wheel state are runtime state: a scene file saves the wheels and the tuning, never the
+  driving.
 - Defaults: `radius` 0.35 m, `suspension_rest` 0.3 m, `stiffness` 25000 N/m, `damping` 3000 N·s/m, `engine_force` 8000 N,
   `brake_force` 12000 N, `max_steer` 30 degrees, `grip` 1. Attaching to an object without a dynamic body is an error.
 
@@ -1525,8 +1529,8 @@ local cloth_handle = cloth.attach(flag, {
   the object's current space, and `h:detach()` removes the simulation. The mesh keeps its last pose; the handle then
   raises a stale-handle error.
 - The solver is deterministic: the same spec, positions and fixed steps give the same particle positions, and a
-  NaN or infinite wind, gust or particle write is an error and leaves the value unchanged (and a step that turns
-  non-finite resets the cloth instead of poisoning later frames). Unknown spec keys are errors.
+  NaN or infinite wind, gust or particle write is an error and leaves the value unchanged; a non-finite step resets the
+  cloth instead of poisoning later frames. Unknown spec keys are errors.
 - Cost is linear in particles: about 3.5 ms per fixed step for 32 x 32 and 15 ms for 64 x 64 on a GTX 1660-class
   desktop CPU. Keep one big cloth at 48 x 48 or less for 60 fps; 128 x 128 (the maximum) runs near 16 fps.
 - `cloth.attach` on an object that already has a cloth replaces it, and older handles of that object then point at the
@@ -1559,7 +1563,9 @@ rope.length = 3                    -- winch: the crate comes up
   saved. Ropes are made by code only. They live on `layer` (default `"rope"`, which does not collide with itself).
 - `length` is writable: reeling it in moves the chain and the load up (a winch), paying it out leaves the load to
   fall. Only a dynamic `b` can be winched in; a fixed far end refuses it. `tension` is the force the chain
-  transmitted in the last fixed step in newtons (0 for slack rope). `alive` is false once the rope is gone.
+  exerts on its dynamic parts in the last fixed step, in newtons: the load plus the rope's own links. A rope that
+  hangs slack still carries its own weight, so it is not 0; `tension` reads 0 only before the first fixed step.
+  `alive` is false once the rope is gone.
 - `rope:cut(index?)` severs the joint at `index` (0..=`segments`) and destroys everything past it; the default index is
   the load joint, so `b` drops and the rope hangs from `a`. `index = 0` removes the whole rope, as does
   `rope:remove()` (it returns false when the handle is already gone). A cut rope cannot be winched.
@@ -1766,9 +1772,12 @@ Behavior trees (`ai.tree(node) -> BehaviorTree`):
   time passes, then ticks the child; without one it succeeds).
 - Leaves: `{ "condition", fn }` returns true/false, `{ "action", fn }` returns `"running"`, `"success"` or
   `"failure"`. A bare function is an action. Actions receive `(agent, board, dt)`.
-- `tree:tick(agent, dt)` returns the root status and keeps the running branch, wait/cooldown timers and a blackboard
-  per agent; `tree:blackboard(agent)` returns that table, `tree:reset(agent?)` drops the state. Pass the agent the tree
-  controls; a tree can be shared by a whole group.
+- `tree:tick(agent, dt)` returns the root status and keeps the running step of a sequence, wait/cooldown timers and
+  a blackboard per agent; a selector re-tests its children from the first one every tick, so a higher-priority
+  condition (the player became visible) can take over a lower branch that was running (patrol). A sequence re-tests the
+  conditions it already passed, so a running branch stops (the player hid behind a wall) and the selector falls through
+  to the next branch. `tree:blackboard(agent)` returns that table, `tree:reset(agent?)` drops the state. Pass the agent
+  the tree controls; a tree can be shared by a whole group.
 
 Perception (`ai.perceive(obj, { sight = ..., hearing = ... })`):
 
@@ -1795,7 +1804,7 @@ Steering (on top of `nav`):
 kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 
 - `sound.play(path, { volume=1, pitch=1, pan=0, loop=false, fade_in=0, bus })` -> Sound
-- 3D sound: `sound.play(path, { at = vec3(...) | object, range = 20, loop = true })` - volume falls to 0 at `range`, panned relative to the camera, follows the object every frame; `s:set_position(vec_or_obj)`
+- 3D sound: `sound.play(path, { at = vec3(...) | object, range = 20, loop = true })` - volume falls to 0 at `range`, panned relative to the camera, follows the object every frame; `s:set_position(vec_or_obj)` moves it (only for a sound played with `at`; on a 2D sound it is an error)
 - Add `hrtf = true` to a positional sound for analytic binaural headphone playback. It models interaural delay and
   frequency-dependent head shadow using a generic head; recorded individual HRTF measurements are not required.
   The sound follows the camera orientation and is mixed through the requested bus.
@@ -1823,7 +1832,7 @@ by name on first use; sounds without `bus` go straight to the master output (`so
 - `b.volume` (read/write, instant), `b:set_volume(v, fade=0)`, `b.paused` (read/write), `b:pause(fade=0)`,
   `b:resume(fade=0)`, `b:stop(fade=0)` (stops every sound on the bus), `b.name`
 - `b:effects({ lowpass = 800, reverb = 0.4, room = 0.9 }, fade=0)`: under water, caves; `lowpass = false` / `reverb = 0` turn them off
-- `sound.playlist({"music/one.ogg", "music/two.ogg"}, { bus = "music", crossfade = 2, looped = true })` starts a sequence, crossfading tracks using the actual playback position. The handle exposes `index`, `playing`, `paused`, `next`, `stop`, `play`, `pause`, `resume`, and `destroy`. Without an audio backend it remains idle.
+- `sound.playlist({"music/one.ogg", "music/two.ogg"}, { bus = "music", crossfade = 2, looped = true })` starts a sequence, crossfading tracks using the actual playback position. The handle exposes `index` (1-based), `playing`, `paused`, `next`, `stop`, `play`, `pause`, `resume`, and `destroy`. Without an audio backend it is silent but still runs: `playing` is true and `index` advances with time, so logic that follows the playlist works in tests.
 - Bus effects also accept `compressor_threshold` and `compressor_makeup` (dB), `compressor_ratio`, `compressor_attack` and `compressor_release` (seconds). Set ratio to 1 to disable compression. The three-band EQ takes `eq_low`, `eq_mid`, `eq_high` (dB), `eq_low_frequency`, `eq_mid_frequency`, `eq_high_frequency` (Hz), and `eq_mid_q`.
 - `delay_time` sets an echo delay between 0.001 and 2 seconds, `delay_feedback` controls repeats (0..0.99), and `delay_mix` controls the wet signal (0..1).
 
@@ -2742,6 +2751,10 @@ end
   `net.joining` (a client waiting for the answer), `net.reconnecting`, `net.tick` (the host's count of fixed steps;
   on a client the host's tick now, estimated: the shared time of a match), `net.peers()`, `net.kick(peer)`, `net.close()`,
   `net.stats(peer)` (`rtt` in seconds, `loss` 0..1, `bytes_sent`, `bytes_received`).
+  `net.peers()` lists the other side only: on the host its clients, on a client just `{ 1 }` (the host); it is empty while
+  joining or closed and never includes `net.id`.
+- `max_players` counts **clients**, not the host: `net.host({ max_players = 8 })` seats 8 clients plus the host, and the
+  host is always `1`.
 - **Channels** (`net.send(to, name, data, { channel = ... })`): `"reliable"` (default: arrives once, in order, resent
   when lost; menus, chat, events), `"unreliable"` (may be lost; effects), `"sequenced"` (may be lost, an older one is
   never handed out after a newer one; positions and other state that is sent again and again).
@@ -2811,9 +2824,10 @@ side: from a client on the host, from the host on every client. Only methods who
 called over the network, so a client cannot call anything else; `peer` says who called (check it, e.g.
 `if peer ~= net.owner(self.object) then return end`).
 
-**Relevance:** `net.relevance = 50` (metres): a client gets no states of objects farther than that from its first owned
-object (they wait and are sent when they come near); `always = true` in `net.replicate` sends an object to everybody
-whatever the distance.
+**Relevance:** `net.relevance = 50` (metres): a client gets no *state updates* of objects farther than that from its
+first owned object (they wait and are sent when they come near). The object itself still appears: the initial scene and
+every `net.replicate` spawn are sent to a joining client whatever the distance, and `always = true` keeps its states
+coming too.
 
 **Dedicated server:** `spark serve path/to/game --port 7777 --public` runs the game in real time without a window,
 GPU or sound until it calls `quit()`; `net.host` listens on `--port` (whatever port the game asks for) and, with

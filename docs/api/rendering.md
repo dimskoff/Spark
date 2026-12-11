@@ -77,8 +77,9 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
   - `light({ type = "point", color = "#ffd9a0", intensity = 1.5, range = 8, position = vec3(0, 3, 0) })` -> Object (invisible, only light)
   - `light({ type = "spot", angle = 30, softness = 0.3, ... })` - cone along the object's forward (-Z); aim with `rotation` or `obj:look_at(...)`
   - `shadows = true` (also `obj.light.shadows`): the light casts shadows (a cube map, PCF). Only the `graphics.light_shadows`
-    nearest such lights in view get one; `obj.cast_shadow = false` keeps an object out, and the object carrying the light
-    (a bulb mesh around it) never shadows its own light
+    nearest such lights in view get one; `obj.cast_shadow = false` keeps an object out. The object the light is attached to
+    (a bulb mesh around it) never shadows its own light; a *separate* mesh spawned at the same position does, and hides
+    the whole light, so attach the bulb with `spawn(..., { light = ... })` or put the light on the bulb object
   - `spawn(mesh, mat, { light = { type = "point", ... } })` - glowing lamp mesh with its light
   - `obj.light` -> light ref (`.type .color .intensity .range .angle .softness`, read/write); `obj.light = {...}` / `obj.light = nil`
   - Flicker: change `obj.light.intensity` in `update`; flashlight: spot light that follows `camera.position/rotation`
@@ -316,7 +317,7 @@ lightRef.softness: number
 - `type`: Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
 - `color`: Light color.
 - `intensity`: Brightness multiplier (0 = off). Must be 0 or more. At least 0.
-- `range`: Distance in meters where the light has faded out completely. Must be 0.01 or more. At least 0.01 m.
+- `range`: Distance in meters where the light has faded out completely. Must be 0.01 m or more. At least 0.01 m.
 - `shadows`: Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
 - `angle`: Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
 - `softness`: 0..1 = blurry edge. Range 0 to 1. Used by "spot".
@@ -353,7 +354,7 @@ type LightSpec = { type: ("point" | "spot")?, color: ColorLike?, intensity: numb
 - `type`: `("point" | "spot")?` - Point or spot (Luau: `light.type`, `"point"` / `"spot"`). Default "point".
 - `color`: `ColorLike?` - Light color. Default rgba(1, 1, 1, 1).
 - `intensity`: `number?` - Brightness multiplier (0 = off). Must be 0 or more. At least 0. Default 1.
-- `range`: `number?` - Distance in meters where the light has faded out completely. Must be 0.01 or more. At least 0.01 m. Default 10.
+- `range`: `number?` - Distance in meters where the light has faded out completely. Must be 0.01 m or more. At least 0.01 m. Default 10.
 - `shadows`: `boolean?` - Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`). Default false.
 - `angle`: `number?` - Full cone angle of a spot light in degrees, 1 to 179 (new spot lights: 45). Used by "spot".
 - `softness`: `number?` - 0..1 = blurry edge. Range 0 to 1. Default 0.3. Used by "spot".

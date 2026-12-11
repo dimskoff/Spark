@@ -80,7 +80,7 @@ end
 kira. Paths are relative to the game folder. wav, ogg, mp3, flac.
 
 - `sound.play(path, { volume=1, pitch=1, pan=0, loop=false, fade_in=0, bus })` -> Sound
-- 3D sound: `sound.play(path, { at = vec3(...) | object, range = 20, loop = true })` - volume falls to 0 at `range`, panned relative to the camera, follows the object every frame; `s:set_position(vec_or_obj)`
+- 3D sound: `sound.play(path, { at = vec3(...) | object, range = 20, loop = true })` - volume falls to 0 at `range`, panned relative to the camera, follows the object every frame; `s:set_position(vec_or_obj)` moves it (only for a sound played with `at`; on a 2D sound it is an error)
 - Add `hrtf = true` to a positional sound for analytic binaural headphone playback. It models interaural delay and
   frequency-dependent head shadow using a generic head; recorded individual HRTF measurements are not required.
   The sound follows the camera orientation and is mixed through the requested bus.
@@ -108,7 +108,7 @@ by name on first use; sounds without `bus` go straight to the master output (`so
 - `b.volume` (read/write, instant), `b:set_volume(v, fade=0)`, `b.paused` (read/write), `b:pause(fade=0)`,
   `b:resume(fade=0)`, `b:stop(fade=0)` (stops every sound on the bus), `b.name`
 - `b:effects({ lowpass = 800, reverb = 0.4, room = 0.9 }, fade=0)`: under water, caves; `lowpass = false` / `reverb = 0` turn them off
-- `sound.playlist({"music/one.ogg", "music/two.ogg"}, { bus = "music", crossfade = 2, looped = true })` starts a sequence, crossfading tracks using the actual playback position. The handle exposes `index`, `playing`, `paused`, `next`, `stop`, `play`, `pause`, `resume`, and `destroy`. Without an audio backend it remains idle.
+- `sound.playlist({"music/one.ogg", "music/two.ogg"}, { bus = "music", crossfade = 2, looped = true })` starts a sequence, crossfading tracks using the actual playback position. The handle exposes `index` (1-based), `playing`, `paused`, `next`, `stop`, `play`, `pause`, `resume`, and `destroy`. Without an audio backend it is silent but still runs: `playing` is true and `index` advances with time, so logic that follows the playlist works in tests.
 - Bus effects also accept `compressor_threshold` and `compressor_makeup` (dB), `compressor_ratio`, `compressor_attack` and `compressor_release` (seconds). Set ratio to 1 to disable compression. The three-band EQ takes `eq_low`, `eq_mid`, `eq_high` (dB), `eq_low_frequency`, `eq_mid_frequency`, `eq_high_frequency` (Hz), and `eq_mid_q`.
 - `delay_time` sets an echo delay between 0.001 and 2 seconds, `delay_feedback` controls repeats (0..0.99), and `delay_mix` controls the wet signal (0..1).
 
@@ -223,6 +223,8 @@ sound:set_pitch(pitch: number, fade: number?)
 sound:set_pan(pan: number)
 sound:set_position(at: vector | Object)
 ```
+
+- `set_position`: Moves a 3D sound (one played with `at`); a 2D sound rejects this with an error.
 
 ### `ReverbZone` (class)
 

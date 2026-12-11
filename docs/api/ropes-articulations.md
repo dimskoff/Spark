@@ -31,7 +31,9 @@ rope.length = 3                    -- winch: the crate comes up
   saved. Ropes are made by code only. They live on `layer` (default `"rope"`, which does not collide with itself).
 - `length` is writable: reeling it in moves the chain and the load up (a winch), paying it out leaves the load to
   fall. Only a dynamic `b` can be winched in; a fixed far end refuses it. `tension` is the force the chain
-  transmitted in the last fixed step in newtons (0 for slack rope). `alive` is false once the rope is gone.
+  exerts on its dynamic parts in the last fixed step, in newtons: the load plus the rope's own links. A rope that
+  hangs slack still carries its own weight, so it is not 0; `tension` reads 0 only before the first fixed step.
+  `alive` is false once the rope is gone.
 - `rope:cut(index?)` severs the joint at `index` (0..=`segments`) and destroys everything past it; the default index is
   the load joint, so `b` drops and the rope hangs from `a`. `index = 0` removes the whole rope, as does
   `rope:remove()` (it returns false when the handle is already gone). A cut rope cannot be winched.

@@ -446,7 +446,7 @@ pub struct Light {
     /// Brightness multiplier (0 = off). Must be 0 or more.
     #[reflect(range = 0.0..=f32::MAX, clamp, step = 0.05, lua = "intensity")]
     pub intensity: f32,
-    /// Distance in meters where the light has faded out completely. Must be 0.01 or more.
+    /// Distance in meters where the light has faded out completely. Must be 0.01 m or more.
     #[reflect(range = 0.01..=f32::MAX, clamp, unit = "m", lua = "range")]
     pub range: f32,
     /// Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).

@@ -221,7 +221,7 @@ export type LightSpec = {
     -- Brightness multiplier (0 = off). Must be 0 or more.
     -- At least 0. Default 1.
     intensity: number?,
-    -- Distance in meters where the light has faded out completely. Must be 0.01 or more.
+    -- Distance in meters where the light has faded out completely. Must be 0.01 m or more.
     -- At least 0.01 m. Default 10.
     range: number?,
     -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
@@ -840,6 +840,7 @@ declare extern type Sound with
     function set_volume(self, volume: number, fade: number?): ()
     function set_pitch(self, pitch: number, fade: number?): ()
     function set_pan(self, pan: number): ()
+    -- Moves a 3D sound (one played with `at`); a 2D sound rejects this with an error.
     function set_position(self, at: vector | Object): ()
 end
 
@@ -887,7 +888,7 @@ declare extern type LightRef with
     -- Brightness multiplier (0 = off). Must be 0 or more.
     -- At least 0.
     intensity: number
-    -- Distance in meters where the light has faded out completely. Must be 0.01 or more.
+    -- Distance in meters where the light has faded out completely. Must be 0.01 m or more.
     -- At least 0.01 m.
     range: number
     -- Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
@@ -1064,6 +1065,7 @@ declare extern type Object with
     y: number
     z: number
     material: Material?
+    -- The current parent, or nil for a root. Not a liveness test: use `exists()`.
     parent: Object?
     light: LightRef?
     -- path of the attached object script (nil = none); assigning a path attaches it, nil detaches it
@@ -2100,7 +2102,7 @@ declare cloth: {
     of: (obj: Object) -> Cloth,
 }
 
--- CPU height grid drawn as chunked LOD meshes with baked material layers and a rapier heightfield collider.
+-- CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider.
 declare terrain: {
     -- Creates a terrain centred on the origin and returns its handle. Unknown keys are errors.
     create: (spec: TerrainSpec) -> Terrain,
@@ -2691,7 +2693,8 @@ declare net: {
     tick: number?,
     -- Port the host listens on (a client: the host's port)
     port: number?,
-    -- Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused.
+    -- Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are
+    -- refused. max_players counts clients (default 8); the host is always player 1 and is not counted.
     host: (options: { port: number?, max_players: number?, public: boolean?, password: string? }?) -> number,
     -- Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
     join: (address: string, options: { password: string? }?) -> (),
@@ -2699,6 +2702,7 @@ declare net: {
     send: (to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?) -> (),
     -- One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
     on: (name: string, handler: ((peer: number, data: any) -> ())?) -> (),
+    -- The other side only: the host's clients, or { 1 } on a client; empty while joining or closed, never includes id.
     peers: () -> { number },
     kick: (peer: number) -> (),
     close: () -> (),
@@ -2708,7 +2712,8 @@ declare net: {
     bandwidth: number,
     -- Replication: seconds clients show objects in the past (0..1, default 0.1)
     interpolation: number,
-    -- Replication: clients get no states of objects farther than this (metres) from their first owned object; nil = no limit
+    -- Replication: clients get no state updates of objects farther than this (metres) from their first owned object;
+    -- the initial scene and spawns still arrive. nil = no limit.
     relevance: number?,
     -- Replication: metres per second an owner removes its disagreement with the host (0 = all at once, default 20)
     correction_speed: number,
@@ -2725,7 +2730,8 @@ declare net: {
     prediction: (obj: Object) -> { sequence: number, pending: number, error: number, position: vector }?,
     -- Host: the owner jumps to where the host has the object
     correct: (obj: Object) -> (),
-    -- Calls rpc_<name>(self, peer, ...) of the object's script on the other side (client -> host, host -> every client)
+    -- Calls the method named by `method` (an rpc_... name, e.g. "rpc_open") on the object's script on the other side:
+    -- method(self, peer, ...) (client -> host, host -> every client)
     rpc: (obj: Object, method: string, ...any) -> (),
     -- Whether the object is replicated (host: sent; client: received)
     replicated: (obj: Object) -> boolean,

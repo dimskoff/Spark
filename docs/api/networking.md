@@ -36,6 +36,10 @@ end
   `net.joining` (a client waiting for the answer), `net.reconnecting`, `net.tick` (the host's count of fixed steps;
   on a client the host's tick now, estimated: the shared time of a match), `net.peers()`, `net.kick(peer)`, `net.close()`,
   `net.stats(peer)` (`rtt` in seconds, `loss` 0..1, `bytes_sent`, `bytes_received`).
+  `net.peers()` lists the other side only: on the host its clients, on a client just `{ 1 }` (the host); it is empty while
+  joining or closed and never includes `net.id`.
+- `max_players` counts **clients**, not the host: `net.host({ max_players = 8 })` seats 8 clients plus the host, and the
+  host is always `1`.
 - **Channels** (`net.send(to, name, data, { channel = ... })`): `"reliable"` (default: arrives once, in order, resent
   when lost; menus, chat, events), `"unreliable"` (may be lost; effects), `"sequenced"` (may be lost, an older one is
   never handed out after a newer one; positions and other state that is sent again and again).
@@ -105,9 +109,10 @@ side: from a client on the host, from the host on every client. Only methods who
 called over the network, so a client cannot call anything else; `peer` says who called (check it, e.g.
 `if peer ~= net.owner(self.object) then return end`).
 
-**Relevance:** `net.relevance = 50` (metres): a client gets no states of objects farther than that from its first owned
-object (they wait and are sent when they come near); `always = true` in `net.replicate` sends an object to everybody
-whatever the distance.
+**Relevance:** `net.relevance = 50` (metres): a client gets no *state updates* of objects farther than that from its
+first owned object (they wait and are sent when they come near). The object itself still appears: the initial scene and
+every `net.replicate` spawn are sent to a joining client whatever the distance, and `always = true` keeps its states
+coming too.
 
 **Dedicated server:** `spark serve path/to/game --port 7777 --public` runs the game in real time without a window,
 GPU or sound until it calls `quit()`; `net.host` listens on `--port` (whatever port the game asks for) and, with
@@ -188,21 +193,22 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 - `reconnecting`: A client whose link was lost and that dials the host again (up to 10 s; reliable messages wait)
 - `tick`: Host: its fixed-step tick; client: the host's tick now (estimated); nil when not connected
 - `port`: Port the host listens on (a client: the host's port)
-- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused.
+- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused. max_players counts clients (default 8); the host is always player 1 and is not counted.
 - `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
 - `send`: "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
 - `on`: One handler per name: "join" (peer), "leave" (peer, reason) or a message name (peer, data); nil removes it
+- `peers`: The other side only: the host's clients, or { 1 } on a client; empty while joining or closed, never includes id.
 - `send_rate`: Replication: states per second (1..120, default 20)
 - `bandwidth`: Replication: bytes per second per client (default 65536)
 - `interpolation`: Replication: seconds clients show objects in the past (0..1, default 0.1)
-- `relevance`: Replication: clients get no states of objects farther than this (metres) from their first owned object; nil = no limit
+- `relevance`: Replication: clients get no state updates of objects farther than this (metres) from their first owned object; the initial scene and spawns still arrive. nil = no limit.
 - `correction_speed`: Replication: metres per second an owner removes its disagreement with the host (0 = all at once, default 20)
 - `snap_distance`: Replication: a disagreement bigger than this (metres) snaps to the host's pose instead of being smoothed (default 4)
 - `replicate`: Host: sends the object (and its children) to every client and keeps transform and `sync` fields in step. owner: the player who moves it (default 1, the host); validate(peer, position, rotation) may refuse its moves; always: sent whatever the distance (net.relevance)
 - `owner`: The player who moves a replicated object (1 = the host); nil when not replicated
 - `prediction`: The player's own body: the last move the host acknowledged, how many moves are unconfirmed and how far the last one disagreed (metres); nil when this client does not own the object or nothing was acknowledged yet
 - `correct`: Host: the owner jumps to where the host has the object
-- `rpc`: Calls rpc_<name>(self, peer, ...) of the object's script on the other side (client -> host, host -> every client)
+- `rpc`: Calls the method named by `method` (an rpc_... name, e.g. "rpc_open") on the object's script on the other side: method(self, peer, ...) (client -> host, host -> every client)
 - `replicated`: Whether the object is replicated (host: sent; client: received)
 - `stats`: Link quality: rtt (seconds), loss (0..1), bytes_sent, bytes_received; nil for an unknown peer
 

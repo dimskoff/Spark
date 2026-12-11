@@ -25,7 +25,8 @@ hull:add_body({ type = "dynamic", mass = 900, colliders = {
 
 - `physics.water({ min, max, level, density = 1000, drag = 2, angular_drag = 0.5, flow, waves })` returns a Water
   handle. `density` is kg per cubic meter, `drag` and `angular_drag` are 1/s, and `flow` is the water's own velocity in
-  m/s.
+  m/s. `min` must be below `max` on every axis and `level` must lie between their Y (a volume with no size, or a
+  surface outside the box, is an error rather than a volume nothing can touch).
 - Every fixed step, a dynamic body whose collider overlaps the volume gets buoyancy from its submerged part (8-27
   samples of the body's box, or of each compound part). The force acts where the submerged volume is, so a boat with a
   low keel rolls back upright. `in_water` is the share (0..1) below the surface.

@@ -240,7 +240,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.0; edit it and run `SPARK_BLESS
 
 [Terrain](api/terrain.md) - `terrain.create`: a height grid with chunked LOD, layered materials, height sampling, sculpting and a collider.
 
-- `terrain` (table) - CPU height grid drawn as chunked LOD meshes with baked material layers and a rapier heightfield collider.
+- `terrain` (table) - CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider.
 - `Terrain` (class) - A terrain returned by `terrain.create`. Positions are world XZ metres.
 - `TerrainSpec` (type) - Options of `terrain.create`. Omitted keys use the defaults below.
 - `TerrainLayer` (type) - One material layer of a terrain.

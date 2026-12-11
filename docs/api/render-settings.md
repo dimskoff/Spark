@@ -67,10 +67,11 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   the mean distance its rays travelled, so a surface behind a thin wall is weighted down instead of lit through it.
   `graphics.debug_view = "probes"` shows the gathered bounce. Works with `graphics.ssgi`, which adds screen-space detail
   on top.
-- `graphics.contact_shadows` (0..1, default 0 = off): small sun shadows where objects touch the ground and each other,
-  which the shadow map is too coarse to show (feet, legs of furniture, grass on a rock). Most visible with a long
-  `shadow_distance` or small objects; where the shadow map is already sharp it adds little. Traced on screen through the
-  previous frame's depth; `graphics.contact_shadow_length` (meters, default 0.4) is how far a ray looks.
+- `graphics.contact_shadows` (0..1, default 0 = off): the strength of small sun shadows where objects touch the ground
+  and each other, which the shadow map is too coarse to show (feet, legs of furniture, grass on a rock). 1 is a full
+  shadow where the ray hits, 0.5 a half-dark one. Most visible with a long `shadow_distance` or small objects; where the
+  shadow map is already sharp it adds little. Traced on screen through the previous frame's depth;
+  `graphics.contact_shadow_length` (meters, default 0.4) is how far a ray looks; raise it for objects larger than that.
 - `graphics.fog_falloff` (default 0) and `graphics.fog_height` (meters, default 0): height fog. Above `fog_height` the
   `fog(...)` thins out by this much per meter (0.1 leaves a third 10 m up), integrated along the view ray: valleys stay
   misty while hilltops and the sky over them stay clear. Volumetric light follows the fog it is in.

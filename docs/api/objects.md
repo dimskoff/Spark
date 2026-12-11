@@ -25,7 +25,8 @@ local pivot = group({ name = "pivot" })     -- empty object to parent things to
 
 Object fields (read/write): `name`, `position`, `x`, `y`, `z`, `rotation` (euler vector), `scale`, `visible`,
 `color`, `material`, `mesh`, `parent` (Object or nil). Read-only: `id`.
-Positions/rotations are relative to the parent.
+Positions/rotations are relative to the parent. `parent == nil` does not mean the object is gone: a root-level object
+has no parent. Use `obj:exists()` (or `find`) as the liveness test.
 
 Object methods:
 
@@ -237,6 +238,7 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 ```
 
 - `x`: shortcuts for position.x / .y / .z
+- `parent`: The current parent, or nil for a root. Not a liveness test: use `exists()`.
 - `script`: path of the attached object script (nil = none); assigning a path attaches it, nil detaches it
 - `tags`: labels for finding objects (see `find_all_tagged`): reading returns a new list, assigning replaces the tags (nil = none)
 - `body`: physics (see "Physics"): `nil` / false removes the body; the scalars (mass, velocity, ...) are generated below

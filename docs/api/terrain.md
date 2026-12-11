@@ -9,8 +9,8 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 ## Terrain
 
 `terrain.create` builds a height grid centred on the origin, draws it as chunks with distance LOD and gives it a
-matching rapier heightfield collider. Layers are baked on the CPU (albedo and tangent normal maps) and drawn by the
-normal lit PBR and shadow path.
+matching rapier heightfield collider. The four layers share one texture atlas per terrain and are blended per pixel by
+the surface shader, so terrain is lit, shadowed and picked like any other mesh.
 
 ```luau
 local ground = terrain.create({
@@ -36,15 +36,15 @@ ground:set_height(10, -4, 6, 2)   -- raise a 6 m radius bump by 2 m
   in a lake bed below sea level). The chosen layer covers the base there instead of tinting it, so a four-layer terrain
   reads as grass, rock, pale tops and a dark basin. A `splat` image (RGBA, an image path or a `Texture`) sets the four
   layer weights directly.
-- Every layer is sampled triplanar on steep faces, so the texture keeps its scale instead of stretching. The renderer
-  receives one baked albedo and one tangent normal map per chunk, so terrain is lit, shadowed and picked like any
-  other mesh.
+- Every layer is sampled triplanar on steep faces, so the texture keeps its scale instead of stretching. The four
+  layer textures are packed into one atlas (with per-tile mips, so a repeat has no visible seam) shared by every chunk;
+  a sculpt rebuilds meshes and the collider, never the atlas.
 - The terrain is drawn as chunks of 32 cells with three LOD levels (96 m and 224 m switch distance) and skirts, each
   frustum culled on its own. The physics collider is a rapier `HeightField` built from the same heights, so bodies rest
   on the drawn surface.
 - `ground:height(x, z)` and `ground:normal(x, z)` sample the surface in world metres; outside the extent they use the
   nearest edge sample. `ground:set_height(x, z, radius, delta)` raises (or lowers) the surface with a smooth falloff and
-  rebuilds the touched chunk meshes, their baked textures and the collider in the same frame.
+  rebuilds the touched chunk meshes and the collider in the same frame.
 - `size`, `resolution` and `max_height` are read-only. The terrain, its chunks and its collider are transient runtime
   objects: create them in `start` rather than saving them in a scene.
 
@@ -55,7 +55,7 @@ Signatures, field names, defaults and units for the items on this page. The full
 
 ### `terrain` (table)
 
-CPU height grid drawn as chunked LOD meshes with baked material layers and a rapier heightfield collider.
+CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider.
 
 ```luau
 terrain.create(spec: TerrainSpec) -> Terrain

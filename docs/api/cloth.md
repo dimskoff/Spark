@@ -38,8 +38,8 @@ local cloth_handle = cloth.attach(flag, {
   the object's current space, and `h:detach()` removes the simulation. The mesh keeps its last pose; the handle then
   raises a stale-handle error.
 - The solver is deterministic: the same spec, positions and fixed steps give the same particle positions, and a
-  NaN or infinite wind, gust or particle write is an error and leaves the value unchanged (and a step that turns
-  non-finite resets the cloth instead of poisoning later frames). Unknown spec keys are errors.
+  NaN or infinite wind, gust or particle write is an error and leaves the value unchanged; a non-finite step resets the
+  cloth instead of poisoning later frames. Unknown spec keys are errors.
 - Cost is linear in particles: about 3.5 ms per fixed step for 32 x 32 and 15 ms for 64 x 64 on a GTX 1660-class
   desktop CPU. Keep one big cloth at 48 x 48 or less for 60 fps; 128 x 128 (the maximum) runs near 16 fps.
 - `cloth.attach` on an object that already has a cloth replaces it, and older handles of that object then point at the

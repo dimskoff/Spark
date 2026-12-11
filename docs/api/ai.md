@@ -47,9 +47,12 @@ Behavior trees (`ai.tree(node) -> BehaviorTree`):
   time passes, then ticks the child; without one it succeeds).
 - Leaves: `{ "condition", fn }` returns true/false, `{ "action", fn }` returns `"running"`, `"success"` or
   `"failure"`. A bare function is an action. Actions receive `(agent, board, dt)`.
-- `tree:tick(agent, dt)` returns the root status and keeps the running branch, wait/cooldown timers and a blackboard
-  per agent; `tree:blackboard(agent)` returns that table, `tree:reset(agent?)` drops the state. Pass the agent the tree
-  controls; a tree can be shared by a whole group.
+- `tree:tick(agent, dt)` returns the root status and keeps the running step of a sequence, wait/cooldown timers and
+  a blackboard per agent; a selector re-tests its children from the first one every tick, so a higher-priority
+  condition (the player became visible) can take over a lower branch that was running (patrol). A sequence re-tests the
+  conditions it already passed, so a running branch stops (the player hid behind a wall) and the selector falls through
+  to the next branch. `tree:blackboard(agent)` returns that table, `tree:reset(agent?)` drops the state. Pass the agent
+  the tree controls; a tree can be shared by a whole group.
 
 Perception (`ai.perceive(obj, { sight = ..., hearing = ... })`):
 

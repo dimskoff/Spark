@@ -41,9 +41,9 @@ v.steer = -1
   `{ contact, compression, position, spin, slip_ratio, slip_angle }` per wheel, in attach order. `v:detach()` removes the
   vehicle; the handle then raises a stale-handle error.
 - `vehicle.of(obj)` returns the handle of the vehicle `obj` already has (an authored component, or one from
-  `vehicle.attach`) and is an error when it has none. `vehicle.attach` on an object that already has a vehicle is an
-  error (detach it first). Inputs and per-wheel state are runtime state: a scene file saves
-  the wheels and the tuning, never the driving.
+  `vehicle.attach`) and is an error when it has none; unlike most `*.of` lookups, test it with `pcall` rather than
+  `== nil`. Inputs and per-wheel state are runtime state: a scene file saves the wheels and the tuning, never the
+  driving.
 - Defaults: `radius` 0.35 m, `suspension_rest` 0.3 m, `stiffness` 25000 N/m, `damping` 3000 N·s/m, `engine_force` 8000 N,
   `brake_force` 12000 N, `max_steer` 30 degrees, `grip` 1. Attaching to an object without a dynamic body is an error.
 

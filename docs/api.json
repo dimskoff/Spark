@@ -336,7 +336,7 @@
         {
           "name": "range",
           "ty": "number?",
-          "doc": "Distance in meters where the light has faded out completely. Must be 0.01 or more.\nAt least 0.01 m. Default 10."
+          "doc": "Distance in meters where the light has faded out completely. Must be 0.01 m or more.\nAt least 0.01 m. Default 10."
         },
         {
           "name": "shadows",
@@ -4882,7 +4882,7 @@
             }
           ],
           "ret": "()",
-          "doc": ""
+          "doc": "Moves a 3D sound (one played with `at`); a 2D sound rejects this with an error."
         }
       ],
       "doc": ""
@@ -5120,7 +5120,7 @@
         {
           "name": "range",
           "ty": "number",
-          "doc": "Distance in meters where the light has faded out completely. Must be 0.01 or more.\nAt least 0.01 m."
+          "doc": "Distance in meters where the light has faded out completely. Must be 0.01 m or more.\nAt least 0.01 m."
         },
         {
           "name": "shadows",
@@ -5289,7 +5289,7 @@
         {
           "name": "parent",
           "ty": "Object?",
-          "doc": ""
+          "doc": "The current parent, or nil for a root. Not a liveness test: use `exists()`."
         },
         {
           "name": "light",
@@ -9184,7 +9184,7 @@
           }
         }
       ],
-      "doc": "CPU height grid drawn as chunked LOD meshes with baked material layers and a rapier heightfield collider."
+      "doc": "CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider."
     },
     {
       "name": "sound",
@@ -13053,7 +13053,7 @@
               }
             ],
             "ret": "number",
-            "doc": "Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused."
+            "doc": "Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are\nrefused. max_players counts clients (default 8); the host is always player 1 and is not counted."
           }
         },
         {
@@ -13132,7 +13132,7 @@
             "generics": "",
             "params": [],
             "ret": "{ number }",
-            "doc": ""
+            "doc": "The other side only: the host's clients, or { 1 } on a client; empty while joining or closed, never includes id."
           }
         },
         {
@@ -13184,7 +13184,7 @@
           "Field": {
             "name": "relevance",
             "ty": "number?",
-            "doc": "Replication: clients get no states of objects farther than this (metres) from their first owned object; nil = no limit"
+            "doc": "Replication: clients get no state updates of objects farther than this (metres) from their first owned object;\nthe initial scene and spawns still arrive. nil = no limit."
           }
         },
         {
@@ -13288,7 +13288,7 @@
               }
             ],
             "ret": "()",
-            "doc": "Calls rpc_<name>(self, peer, ...) of the object's script on the other side (client -> host, host -> every client)"
+            "doc": "Calls the method named by `method` (an rpc_... name, e.g. \"rpc_open\") on the object's script on the other side:\nmethod(self, peer, ...) (client -> host, host -> every client)"
           }
         },
         {
@@ -16155,7 +16155,7 @@
             "lua": "range",
             "kind": "float",
             "luau_type": "number",
-            "doc": "Distance in meters where the light has faded out completely. Must be 0.01 or more.",
+            "doc": "Distance in meters where the light has faded out completely. Must be 0.01 m or more.",
             "default": 10.0,
             "range": {
               "min": 0.01,
