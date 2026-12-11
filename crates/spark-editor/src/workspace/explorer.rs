@@ -31,6 +31,9 @@ pub struct Explorer {
     nodes: Vec<Node>,
     expanded: HashSet<PathBuf>,
     pub selected: Option<PathBuf>,
+    current_dir: PathBuf,
+    filter: String,
+    grid_mode: bool,
     needs_scan: bool,
     show_hidden: bool,
 }
@@ -45,6 +48,9 @@ impl Explorer {
             nodes: Vec::new(),
             expanded,
             selected: None,
+            current_dir: root.to_path_buf(),
+            filter: String::new(),
+            grid_mode: true,
             needs_scan: true,
             show_hidden: false,
         }
@@ -82,12 +88,32 @@ impl Explorer {
         if self.needs_scan {
             self.scan();
         }
+        let wide = ui.available_width() >= 460.0;
+        // Header bar with bounded title so long project titles never collide with right-aligned action icons.
         ui.horizontal(|ui| {
-            ui.add_space(2.0);
-            ui.label(RichText::new(icon::HOME).color(theme::ACCENT));
-            ui.label(RichText::new(&self.title).strong().color(Color32::WHITE));
+            let actions_w = if wide { 146.0 } else { 104.0 };
+            let search_w = if wide { 180.0 } else { 0.0 };
+            let title_w = (ui.available_width() - actions_w - search_w - 16.0).max(60.0);
+            ui.allocate_ui_with_layout(vec2(title_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(RichText::new(icon::HOME).color(theme::ACCENT));
+                ui.add(egui::Label::new(RichText::new(&self.title).strong().color(theme::TEXT)).truncate());
+            });
+            if wide {
+                theme::search_field(ui, &mut self.filter, t("editor_ui.explorer_filter"), search_w);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if wide {
+                    let (glyph, hint) = if self.grid_mode {
+                        (icon::LIST, t("editor_ui.explorer_tree"))
+                    } else {
+                        (icon::SQUARES, t("editor_ui.explorer_grid"))
+                    };
+                    if theme::icon_button_sized(ui, glyph, false, hint, 22.0).clicked() {
+                        self.grid_mode = !self.grid_mode;
+                    }
+                }
                 if theme::icon_button_sized(ui, icon::COLLAPSE, false, t("explorer.collapse_all"), 22.0).clicked() {
                     self.expanded.clear();
                 }
@@ -103,19 +129,252 @@ impl Explorer {
             });
         });
         ui.separator();
+
+        if !self.current_dir.starts_with(&self.root) || !self.current_dir.is_dir() {
+            self.current_dir = self.root.clone();
+        }
         let root = self.root.clone();
-        let resp = egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let nodes = std::mem::take(&mut self.nodes);
-            for n in &nodes {
-                self.row(ui, n, 0, actions);
+        let query = self.filter.trim().to_lowercase();
+
+        if wide && self.grid_mode {
+            // s&box-style split Asset Browser: folder tree on left, breadcrumbs + tile cards on right.
+            let total_w = ui.available_width();
+            let total_h = ui.available_height();
+            let tree_w = (total_w * 0.24).clamp(150.0, 240.0);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(vec2(tree_w, total_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    egui::ScrollArea::vertical().id_salt("asset-dir-tree").auto_shrink([false, false]).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        let nodes = std::mem::take(&mut self.nodes);
+                        let is_root = self.current_dir == self.root;
+                        let (rrect, rresp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                        if is_root {
+                            ui.painter().rect_filled(rrect, 4.0, theme::SELECT);
+                        } else if rresp.hovered() {
+                            ui.painter().rect_filled(rrect, 4.0, Color32::from_white_alpha(8));
+                        }
+                        ui.painter().text(
+                            egui::pos2(rrect.left() + 8.0, rrect.center().y),
+                            Align2::LEFT_CENTER,
+                            format!("{}  {}", icon::FOLDER_OPEN, self.title),
+                            FontId::proportional(12.5),
+                            if is_root { Color32::WHITE } else { theme::TEXT },
+                        );
+                        if rresp.clicked() {
+                            self.current_dir = self.root.clone();
+                            self.selected = None;
+                        }
+                        for n in &nodes {
+                            if n.dir {
+                                self.dir_row(ui, n, 1, actions);
+                            }
+                        }
+                        self.nodes = nodes;
+                    });
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    // Breadcrumbs
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if ui.small_button(RichText::new(&self.title).color(theme::TEXT_DIM)).clicked() {
+                            self.current_dir = self.root.clone();
+                        }
+                        let cur = self.current_dir.clone();
+                        if let Ok(rel) = cur.strip_prefix(&self.root) {
+                            let mut acc = self.root.clone();
+                            for part in rel.components() {
+                                let name = part.as_os_str().to_string_lossy().into_owned();
+                                acc.push(&name);
+                                ui.label(RichText::new("/").color(theme::TEXT_FAINT));
+                                if ui.small_button(RichText::new(&name).color(theme::TEXT)).clicked() {
+                                    self.current_dir = acc.clone();
+                                }
+                            }
+                        }
+                    });
+                    ui.add_space(2.0);
+                    egui::ScrollArea::vertical().id_salt("asset-grid").auto_shrink([false, false]).show(ui, |ui| {
+                        let items = self.grid_items(&query);
+                        let tile_w = 88.0;
+                        let tile_h = 74.0;
+                        let cols = ((ui.available_width() + 6.0) / (tile_w + 6.0)).floor().max(1.0) as usize;
+                        for chunk in items.chunks(cols) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for (name, path, is_dir, dimmed) in chunk {
+                                    self.tile(ui, name, path, *is_dir, *dimmed, vec2(tile_w, tile_h), actions);
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
+                        let rest = ui.allocate_response(vec2(ui.available_width(), ui.available_height().max(32.0)), Sense::click());
+                        let target_dir = self.current_dir.clone();
+                        rest.context_menu(|ui| dir_menu(ui, &root, &target_dir, actions));
+                    });
+                });
+            });
+        } else {
+            let resp = egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let nodes = std::mem::take(&mut self.nodes);
+                for n in &nodes {
+                    if query.is_empty() || node_matches(n, &query) {
+                        self.row(ui, n, 0, actions);
+                    }
+                }
+                self.nodes = nodes;
+                // Empty space below the tree: context menu for the project root.
+                let rest = ui.allocate_response(vec2(ui.available_width(), ui.available_height().max(40.0)), Sense::click());
+                rest.context_menu(|ui| dir_menu(ui, &root, &root, actions));
+            });
+            let _ = resp;
+        }
+    }
+
+    fn dir_row(&mut self, ui: &mut egui::Ui, node: &Node, depth: usize, actions: &mut Vec<Action>) {
+        let width = ui.available_width().max(120.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
+        let open = self.expanded.contains(&node.path);
+        let active = self.current_dir == node.path;
+        let painter = ui.painter();
+        if active {
+            painter.rect_filled(rect, 4.0, theme::SELECT);
+        } else if resp.hovered() {
+            painter.rect_filled(rect, 4.0, Color32::from_white_alpha(8));
+        }
+        let mut x = rect.left() + 6.0 + depth as f32 * 12.0;
+        let y = rect.center().y;
+        let has_subdirs = node.children.iter().any(|c| c.dir);
+        if has_subdirs {
+            let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+            painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, caret, FontId::proportional(10.0), theme::TEXT_FAINT);
+        }
+        x += 12.0;
+        let (glyph, color) = file_icon(node, open || active);
+        painter.text(egui::pos2(x, y), Align2::LEFT_CENTER, glyph, FontId::proportional(14.0), color);
+        x += 19.0;
+        let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), rect.right_bottom());
+        let text_color = if node.dimmed {
+            theme::TEXT_DIM
+        } else if active {
+            Color32::WHITE
+        } else {
+            theme::TEXT
+        };
+        painter.with_clip_rect(clip).text(egui::pos2(x, y), Align2::LEFT_CENTER, &node.name, FontId::proportional(12.5), text_color);
+        if resp.clicked() {
+            self.current_dir = node.path.clone();
+            self.selected = Some(node.path.clone());
+            if has_subdirs && !self.expanded.remove(&node.path) {
+                self.expanded.insert(node.path.clone());
             }
-            self.nodes = nodes;
-            // Empty space below the tree: context menu for the project root.
-            let rest = ui.allocate_response(vec2(ui.available_width(), ui.available_height().max(40.0)), Sense::click());
-            rest.context_menu(|ui| dir_menu(ui, &root, &root, actions));
+        }
+        let root = self.root.clone();
+        resp.context_menu(|ui| dir_menu(ui, &root, &node.path, actions));
+        if open {
+            for c in &node.children {
+                if c.dir {
+                    self.dir_row(ui, c, depth + 1, actions);
+                }
+            }
+        }
+    }
+
+    fn grid_items(&self, query: &str) -> Vec<(String, PathBuf, bool, bool)> {
+        let mut out = Vec::new();
+        if !query.is_empty() {
+            fn collect_all(nodes: &[Node], query: &str, out: &mut Vec<(String, PathBuf, bool, bool)>) {
+                for n in nodes {
+                    if !n.dir && n.name.to_lowercase().contains(query) {
+                        out.push((n.name.clone(), n.path.clone(), false, n.dimmed));
+                    }
+                    collect_all(&n.children, query, out);
+                }
+            }
+            collect_all(&self.nodes, query, &mut out);
+            return out;
+        }
+        fn find_dir<'a>(nodes: &'a [Node], dir: &Path) -> Option<&'a [Node]> {
+            for n in nodes {
+                if n.dir {
+                    if n.path == dir {
+                        return Some(&n.children);
+                    }
+                    if let Some(found) = find_dir(&n.children, dir) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        let slice =
+            if self.current_dir == self.root { self.nodes.as_slice() } else { find_dir(&self.nodes, &self.current_dir).unwrap_or(&[]) };
+        for n in slice {
+            out.push((n.name.clone(), n.path.clone(), n.dir, n.dimmed));
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tile(
+        &mut self,
+        ui: &mut egui::Ui,
+        name: &str,
+        path: &Path,
+        is_dir: bool,
+        dimmed: bool,
+        size: egui::Vec2,
+        actions: &mut Vec<Action>,
+    ) {
+        let sense = if is_dir { Sense::click() } else { Sense::click_and_drag() };
+        let (rect, resp) = ui.allocate_exact_size(size, sense);
+        if !is_dir {
+            resp.dnd_set_drag_payload(crate::scene::AssetDrag(path.to_path_buf()));
+        }
+        let selected = self.selected.as_deref() == Some(path);
+        let painter = ui.painter_at(rect);
+        let fill = if selected {
+            theme::SELECT
+        } else if resp.hovered() {
+            theme::RAISED
+        } else {
+            theme::SURFACE
+        };
+        let stroke = if selected { egui::Stroke::new(1.0, theme::ACCENT) } else { egui::Stroke::new(1.0, theme::BORDER) };
+        painter.rect(rect, 6.0, fill, stroke, egui::StrokeKind::Inside);
+        let (glyph, color) = if is_dir { (icon::FOLDER, FOLDER_COLOR) } else { path_icon(path) };
+        painter.text(egui::pos2(rect.center().x, rect.top() + 26.0), Align2::CENTER_CENTER, glyph, FontId::proportional(24.0), color);
+        let label_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 4.0, rect.bottom() - 24.0),
+            egui::pos2(rect.right() - 4.0, rect.bottom() - 4.0),
+        );
+        let text_color = if dimmed { theme::TEXT_DIM } else { theme::TEXT };
+        let short = if name.chars().count() > 13 { format!("{}...", name.chars().take(11).collect::<String>()) } else { name.to_string() };
+        painter.with_clip_rect(label_rect).text(label_rect.center(), Align2::CENTER_CENTER, short, FontId::proportional(11.0), text_color);
+
+        if resp.clicked() {
+            self.selected = Some(path.to_path_buf());
+            if is_dir {
+                self.current_dir = path.to_path_buf();
+                self.expanded.insert(path.to_path_buf());
+            } else {
+                actions.push(Action::OpenFile(path.to_path_buf()));
+            }
+        }
+        if resp.double_clicked() && !is_dir && !is_text_file(path) && super::assets::kind(path).is_none() {
+            actions.push(Action::OpenExternal(path.to_path_buf()));
+        }
+        let root = self.root.clone();
+        resp.clone().on_hover_text(name);
+        resp.context_menu(|ui| {
+            self.selected = Some(path.to_path_buf());
+            if is_dir {
+                dir_menu(ui, &root, path, actions);
+            } else {
+                file_menu(ui, path, actions);
+            }
         });
-        let _ = resp;
     }
 
     /// Folder for "new file": the selected folder, the selected file's folder, else the root.
@@ -312,4 +571,8 @@ pub fn path_icon(path: &Path) -> (&'static str, Color32) {
         "md" | "txt" => (icon::FILE_TEXT, theme::TEXT_DIM),
         _ => (icon::FILE, theme::TEXT_DIM),
     }
+}
+
+fn node_matches(node: &Node, query: &str) -> bool {
+    node.name.to_lowercase().contains(query) || node.children.iter().any(|c| node_matches(c, query))
 }

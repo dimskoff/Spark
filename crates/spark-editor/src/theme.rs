@@ -111,6 +111,8 @@ pub mod icon {
     pub const ARROW_RIGHT: &str = p::ARROW_RIGHT;
     pub const LOCK: &str = p::LOCK;
     pub const LOCK_OPEN: &str = p::LOCK_OPEN;
+    pub const SQUARES: &str = p::SQUARES_FOUR;
+    pub const LIST: &str = p::LIST;
     pub const SEND: &str = p::PAPER_PLANE_RIGHT;
     pub const CHECK_MARK: &str = p::CHECK;
     pub const BROOM_NEW: &str = p::NOTE_PENCIL;

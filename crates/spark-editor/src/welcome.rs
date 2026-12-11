@@ -129,7 +129,11 @@ impl WelcomeScreen {
 
     fn projects(&mut self, ui: &mut egui::Ui, settings: &mut Settings, action: &mut Option<AppAction>) {
         ui.horizontal(|ui| {
-            theme::search_field(ui, &mut self.search, t("welcome.search"), 300.0);
+            if self.rows.len() > 3 {
+                theme::search_field(ui, &mut self.search, t("welcome.search"), 280.0);
+            } else {
+                ui.label(RichText::new(t("welcome.projects")).strong().size(16.0).color(theme::TEXT));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button(format!("{}  {}", icon::FOLDER_OPEN, t("welcome.open"))).on_hover_text(t("welcome.open_hint")).clicked()
                     && let Some(dir) =
@@ -148,6 +152,56 @@ impl WelcomeScreen {
             });
         });
         ui.add_space(14.0);
+
+        // Quick-start templates row so the Project Hub is actionable even with few or no recent projects.
+        theme::caption(ui, t("editor_ui.welcome_templates"));
+        ui.add_space(4.0);
+        let templates = [
+            (icon::CUBE, theme::ACCENT, t("editor_ui.welcome_tpl_empty"), t("editor_ui.welcome_tpl_empty_hint"), "my_3d_game"),
+            (icon::SCENE, theme::INFO, t("editor_ui.welcome_tpl_arena"), t("editor_ui.welcome_tpl_arena_hint"), "arena_game"),
+            (icon::SQUARES, theme::OK, t("editor_ui.welcome_tpl_2d"), t("editor_ui.welcome_tpl_2d_hint"), "my_2d_game"),
+        ];
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let card_w = ((ui.available_width() - 20.0) / 3.0).clamp(150.0, 240.0);
+            for (glyph, color, title, hint, default_slug) in templates {
+                let (rect, resp) = ui.allocate_exact_size(vec2(card_w, 72.0), Sense::click());
+                let painter = ui.painter_at(rect);
+                let fill = if resp.hovered() { theme::RAISED } else { theme::SURFACE };
+                let stroke = if resp.hovered() { Stroke::new(1.0, theme::ACCENT) } else { Stroke::new(1.0, theme::BORDER) };
+                painter.rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
+                let badge = egui::Rect::from_min_size(rect.min + vec2(10.0, 14.0), vec2(32.0, 32.0));
+                painter.rect_filled(badge, 6.0, color.gamma_multiply(0.16));
+                painter.text(badge.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), color);
+                let tx = badge.right() + 10.0;
+                let clip = egui::Rect::from_min_max(egui::pos2(tx, rect.top() + 8.0), rect.right_bottom() - vec2(8.0, 6.0));
+                painter.with_clip_rect(clip).text(
+                    egui::pos2(tx, rect.top() + 14.0),
+                    Align2::LEFT_TOP,
+                    title,
+                    FontId::proportional(13.5),
+                    theme::TEXT,
+                );
+                painter.with_clip_rect(clip).text(
+                    egui::pos2(tx, rect.top() + 34.0),
+                    Align2::LEFT_TOP,
+                    hint,
+                    FontId::proportional(11.0),
+                    theme::TEXT_DIM,
+                );
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.new_project = Some(NewProject {
+                        name: default_slug.to_string(),
+                        location: settings.projects_dir().display().to_string(),
+                        error: None,
+                        focus: true,
+                    });
+                }
+            }
+        });
+        ui.add_space(16.0);
+        theme::caption(ui, t("editor_ui.welcome_recent"));
+        ui.add_space(4.0);
 
         if self.rows.is_empty() {
             theme::empty_state(ui, icon::ROCKET, t("welcome.empty_title"), t("welcome.empty_body"));

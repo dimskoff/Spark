@@ -19,8 +19,7 @@ use crate::i18n::t;
 use crate::theme;
 
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-const AXIS_COLORS: [Color32; 3] =
-    [Color32::from_rgb(0xe8, 0x4a, 0x4a), Color32::from_rgb(0x6c, 0xc0, 0x4a), Color32::from_rgb(0x4a, 0x7c, 0xe8)];
+const AXIS_COLORS: [Color32; 3] = [theme::AXES[0], theme::AXES[1], theme::AXES[2]];
 const HOT: Color32 = Color32::from_rgb(0xff, 0xd8, 0x40);
 /// Half the extent of the ground grid, in meters.
 const GRID: i32 = 30;
@@ -298,7 +297,71 @@ impl SceneView {
             ui.painter().image(target.id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         self.overlay(ui, rect, doc);
+        self.orientation_gizmo(ui, rect);
         self.toolbars(ui, rect, doc, events);
+    }
+
+    /// Interactive 3D orientation axis gizmo in the top-right corner of the viewport (s&box / Blender style).
+    /// Displays camera-relative X/Y/Z axes; clicking an axis snaps the camera to view along it.
+    fn orientation_gizmo(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        if rect.width() < 200.0 || rect.height() < 160.0 {
+            return;
+        }
+        let radius = 26.0;
+        let center = egui::pos2(rect.right() - radius - 18.0, rect.top() + 54.0 + radius);
+        let gizmo_rect = Rect::from_center_size(center, egui::vec2((radius + 10.0) * 2.0, (radius + 10.0) * 2.0));
+        let resp = ui.interact(gizmo_rect, ui.id().with("viewport-orientation-gizmo"), egui::Sense::click());
+        let painter = ui.painter_at(rect);
+
+        // Subtle dark circular backdrop when hovered or always faint.
+        let bg_alpha = if resp.hovered() { 140 } else { 75 };
+        painter.circle_filled(center, radius + 8.0, Color32::from_black_alpha(bg_alpha));
+        if resp.hovered() {
+            painter.circle_stroke(center, radius + 8.0, Stroke::new(1.0, Color32::from_white_alpha(28)));
+        }
+
+        let inv = self.cam.rotation().inverse();
+        let axes = [
+            (Vec3::X, AXIS_COLORS[0], "X", (std::f32::consts::FRAC_PI_2, 0.0_f32)),
+            (Vec3::Y, AXIS_COLORS[1], "Y", (0.0_f32, -std::f32::consts::FRAC_PI_2 + 0.02)),
+            (Vec3::Z, AXIS_COLORS[2], "Z", (0.0_f32, 0.0_f32)),
+        ];
+
+        struct AxisArm {
+            depth: f32,
+            end: Pos2,
+            color: Color32,
+            label: &'static str,
+            snap: (f32, f32),
+        }
+
+        // Project and sort back-to-front by camera-space Z (smaller Z = farther in right-handed -Z forward).
+        let mut items: Vec<AxisArm> = axes
+            .into_iter()
+            .map(|(dir, color, label, snap)| {
+                let v = inv * dir;
+                AxisArm { depth: v.z, end: center + egui::vec2(v.x * radius, -v.y * radius), color, label, snap }
+            })
+            .collect();
+        items.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+
+        let hover_pos = resp.hover_pos();
+        let mut clicked_snap = None;
+        for arm in items {
+            let dim = if arm.depth < -0.2 { arm.color.gamma_multiply(0.6) } else { arm.color };
+            painter.line_segment([center, arm.end], Stroke::new(1.8, dim));
+            let is_hot = hover_pos.is_some_and(|p| p.distance(arm.end) <= 9.0);
+            let r = if is_hot { 8.5 } else { 7.0 };
+            painter.circle_filled(arm.end, r, if is_hot { arm.color } else { dim });
+            painter.text(arm.end, Align2::CENTER_CENTER, arm.label, FontId::proportional(9.5), Color32::WHITE);
+            if is_hot && resp.clicked() {
+                clicked_snap = Some(arm.snap);
+            }
+        }
+        if let Some((yaw, pitch)) = clicked_snap {
+            self.cam.yaw = yaw;
+            self.cam.pitch = pitch;
+        }
     }
 
     /// The floating toolbars over the view: the tools on the left (Q / W / E / R), the view options on the right.
@@ -346,14 +409,15 @@ impl SceneView {
                 if theme::icon_button(ui, icon::GRID, self.grid, t("sceneview.grid")).clicked() {
                     self.grid = !self.grid;
                 }
+                // Always-visible compact numeric Angle & Grid snap controls (s&box style).
+                let field = |ui: &mut egui::Ui, value: &mut f32, speed: f64, range: std::ops::RangeInclusive<f32>, suffix: &str| {
+                    ui.add_sized([48.0, 20.0], egui::DragValue::new(value).speed(speed).range(range).suffix(suffix));
+                };
                 if self.snap {
-                    let field = |ui: &mut egui::Ui, value: &mut f32, speed: f64, range: std::ops::RangeInclusive<f32>, suffix: &str| {
-                        ui.add_sized([58.0, 22.0], egui::DragValue::new(value).speed(speed).range(range).suffix(suffix));
-                    };
-                    field(ui, &mut self.scale_step, 0.01, 0.01..=10.0, "");
-                    field(ui, &mut self.rotate_step_deg, 0.5, 1.0..=180.0, "°");
-                    field(ui, &mut self.move_step, 0.05, 0.01..=100.0, " m");
+                    field(ui, &mut self.scale_step, 0.01, 0.01..=10.0, "×");
                 }
+                field(ui, &mut self.rotate_step_deg, 0.5, 1.0..=180.0, "°");
+                field(ui, &mut self.move_step, 0.05, 0.01..=100.0, "m");
                 if theme::icon_button(ui, icon::SNAP, self.snap, t("sceneview.snap_hint")).clicked() {
                     self.snap = !self.snap;
                 }
