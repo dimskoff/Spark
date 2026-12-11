@@ -251,7 +251,6 @@ impl FrameGraph {
         self.passes.iter().map(|p| p.name).collect()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // the graph's order tests address passes by name
     /// Where the post stages start: the index of the first [PassKind::Post], or the length when the frame declares
     /// no post pass yet. `draw_post` appends its tail there, and a second post draw of the same frame (the capture
     /// path) rewinds to it first so the tail is never declared twice.
@@ -264,12 +263,13 @@ impl FrameGraph {
         self.passes.truncate(index.min(self.passes.len()));
     }
 
+    #[cfg(test)]
     pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
         self.passes.iter().position(|p| p.name == name)
     }
 
     /// Takes the named pass out of the declaration.
-    #[cfg_attr(not(test), allow(dead_code))] // the graph's order tests disable passes through this
+    #[cfg(test)]
     pub(crate) fn remove(&mut self, name: &str) -> Result<(), GraphError> {
         match self.index_of(name) {
             Some(i) => {
@@ -281,7 +281,7 @@ impl FrameGraph {
     }
 
     /// Inserts 'pass' directly after the pass named 'after'.
-    #[cfg_attr(not(test), allow(dead_code))] // the graph's order tests insert passes through this
+    #[cfg(test)]
     pub(crate) fn insert_after(&mut self, after: &str, pass: Pass) -> Result<(), GraphError> {
         match self.index_of(after) {
             Some(i) => {
