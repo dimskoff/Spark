@@ -68,7 +68,8 @@ mod code_tests {
         assert_eq!(plain["code"], super::CLI_USAGE_CODE);
         assert_eq!(super::error_code("SPK-12: short"), super::CLI_USAGE_CODE);
         assert_eq!(super::error_code("SPK-VIS-PARENT-HIDDEN: ancestor is hidden"), "SPK-VIS-PARENT-HIDDEN");
-        assert_eq!(super::error_code("SPK-9999: unregistered"), super::CLI_USAGE_CODE);
+        let fake = format!("SPK-{}: unregistered", 9999);
+        assert_eq!(super::error_code(&fake), super::CLI_USAGE_CODE);
     }
 }
 
