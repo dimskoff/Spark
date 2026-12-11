@@ -783,6 +783,7 @@ impl Renderer {
             scene_format,
             camera_history: None,
             prev_view_proj: Mat4::IDENTITY,
+            history_view_proj: Mat4::IDENTITY,
             seen_level: u64::MAX,
             last_camera: None,
             last_stats: FrameStats::default(),

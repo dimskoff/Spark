@@ -140,6 +140,59 @@ fn spark_ssr_linear(raw: f32) -> f32 {
     return far * near / (near + raw * (far - near));
 }
 
+// The view-projection the history image and depth were drawn with: `prev_view_proj` carries this frame's TAA jitter
+// and `history_shift` is the clip-space translation back to last frame's, so the two are a matrix plus a translation.
+fn spark_history_matrix() -> mat4x4<f32> {
+    var m = frame.prev_view_proj;
+    m[3] = m[3] + vec4<f32>(frame.history_shift.x, frame.history_shift.y, 0.0, 0.0);
+    return m;
+}
+
+// Clip-space position of `p` in the frame the history image and depth were drawn with.
+fn spark_history_clip(p: vec3<f32>) -> vec4<f32> {
+    return spark_history_matrix() * vec4<f32>(p, 1.0);
+}
+
+// Inverse of a 4x4 matrix by Gauss-Jordan elimination with partial pivoting. WGSL stores a matrix by columns, so a
+// column of `m` is a row of its transpose; eliminating those rows fills the identity table with the inverse in
+// column-major order directly. Only SSR needs this: once per reflective pixel, not per step of the trace.
+fn spark_inverse(m: mat4x4<f32>) -> mat4x4<f32> {
+    var a = m;
+    var r = mat4x4<f32>(vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0),
+                        vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        var pivot = i;
+        for (var k = i + 1u; k < 4u; k = k + 1u) {
+            if (abs(a[k][i]) > abs(a[pivot][i])) {
+                pivot = k;
+            }
+        }
+        if (abs(a[pivot][i]) < 1e-12) {
+            // A camera projection is never singular; an empty matrix means "no stored point" to the caller.
+            return mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+        }
+        if (pivot != i) {
+            let t = a[i];
+            a[i] = a[pivot];
+            a[pivot] = t;
+            let tr = r[i];
+            r[i] = r[pivot];
+            r[pivot] = tr;
+        }
+        let inv = 1.0 / a[i][i];
+        a[i] = a[i] * inv;
+        r[i] = r[i] * inv;
+        for (var k = 0u; k < 4u; k = k + 1u) {
+            if (k != i) {
+                let f = a[k][i];
+                a[k] = a[k] - a[i] * f;
+                r[k] = r[k] - r[i] * f;
+            }
+        }
+    }
+    return r;
+}
+
 // The reflection of world point `p` along direction `r`, found in last frame's image: rgb = color, a = confidence
 // (0 = no hit, use the sky). Off (a = 0) while `graphics.ssr` is 0 or no frame is in the history yet.
 fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec4<f32> {
@@ -149,6 +202,8 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
     }
     let size = vec2<f32>(textureDimensions(spark_ssr_depth));
     let max_distance = frame.ibl.z;
+    // Rebuilds the stored surface point for the self-side test below (the history matrix, not this frame's).
+    let history_inv = spark_inverse(spark_history_matrix());
     // Steps grow geometrically: short near the surface, where a reflection of the ground under a sphere or of a wall
     // next to a box is centimetres away and an even step would jump past it, long towards `max_distance`. The first
     // step is chosen so the steps add up to `max_distance`.
@@ -161,11 +216,11 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
     var prev_t = 0.0;
     // Where the ray starts on last frame's screen: a "hit" a few pixels from there is the surface finding itself
     // (a curved surface marched at a grazing angle), which shows as speckle of the surface's own colour.
-    let start_clip = frame.prev_view_proj * vec4<f32>(world_pos, 1.0);
+    let start_clip = spark_history_clip(world_pos);
     let start_px = vec2<f32>(start_clip.x / start_clip.w * 0.5 + 0.5, 0.5 - start_clip.y / start_clip.w * 0.5) * size;
     for (var i = 0u; i < SPARK_SSR_STEPS; i = i + 1u) {
         let q = p + r * t;
-        let clip = frame.prev_view_proj * vec4<f32>(q, 1.0);
+        let clip = spark_history_clip(q);
         if (clip.w <= 1e-4) {
             break;
         }
@@ -179,18 +234,30 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
         // Reversed depth: a smaller value is farther. The ray is behind the stored surface once it is farther.
         if (scene_raw > 0.0 && ndc.z < scene_raw) {
             let gap = spark_ssr_linear(ndc.z) - spark_ssr_linear(scene_raw);
-            // A thin surface stops the ray; a gap thicker than this is the ray passing behind an object. The
-            // acceptance fades over a band instead of a hard cut: on curved and grazing surfaces neighbouring
-            // pixels sit on both sides of a hard threshold, and the hit / sky contrast is speckle TAA cannot settle.
+            // A ray that is behind a stored surface has either crossed it (a thin surface, `gap` small) or is
+            // passing behind an opaque object (`gap` large). Both end the trace on that surface's colour: continuing
+            // lets the ray re-emerge past the object and pick a wrong surface further on (the ripple under a
+            // reflective sphere). Acceptor weight falls smoothly with `gap` instead of cutting at a threshold: a hard
+            // cut makes neighbouring pixels land on opposite sides, and the hit / sky contrast is speckle no TAA can
+            // settle. Never reaching zero also means the ray always terminates here instead of marching on.
             let thickness = step * 1.5 + 0.1;
-            if (gap < thickness * 3.0 && distance(uv * size, start_px) > SPARK_SSR_SELF_PIXELS) {
-                let accept = 1.0 - smoothstep(thickness, thickness * 3.0, gap);
+            let off_self = distance(uv * size, start_px) > SPARK_SSR_SELF_PIXELS;
+            // Rebuild the stored surface point. A hit that lies behind the start point's tangent plane is the same
+            // object's silhouette (a sphere's lower half reflecting past its own rim), not an occluder: the ray leaves
+            // the surface outwards, so screen depth only sees the front face again. Passing those pixels on makes
+            // their reflection reach the floor instead of dropping to the sky, which is the salt-and-pepper on a
+            // smooth sphere. A real occluder sits on the outside of the tangent plane and still ends the ray.
+            let stored_h = history_inv * vec4<f32>(ndc.x, ndc.y, scene_raw, 1.0);
+            let stored = stored_h.xyz / stored_h.w;
+            let self_side = dot(stored - world_pos, n) < 0.0;
+            if (off_self && !self_side) {
+                let accept = min(1.0, thickness * 3.0 / max(gap, 1e-4));
                 // Refine between the last point in front and this one: a hit at step precision smears the reflection.
                 var lo = prev_t;
                 var hi = t;
                 for (var k = 0u; k < 5u; k = k + 1u) {
                     let mid = 0.5 * (lo + hi);
-                    let mc = frame.prev_view_proj * vec4<f32>(p + r * mid, 1.0);
+                    let mc = spark_history_clip(p + r * mid);
                     let mn = mc.xyz / mc.w;
                     let muv = vec2<f32>(mn.x * 0.5 + 0.5, 0.5 - mn.y * 0.5);
                     let mpx = clamp(vec2<i32>(muv * size), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
@@ -200,7 +267,7 @@ fn ssr_trace(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32) -
                         lo = mid;
                     }
                 }
-                let hc = frame.prev_view_proj * vec4<f32>(p + r * hi, 1.0);
+                let hc = spark_history_clip(p + r * hi);
                 let hn = hc.xy / hc.w;
                 let uv = clamp(vec2<f32>(hn.x * 0.5 + 0.5, 0.5 - hn.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
                 let color = textureSampleLevel(spark_ssr_color, spark_sky_sampler, uv, 0.0).rgb;
@@ -237,7 +304,7 @@ fn ssgi_gather(world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     if (strength <= 0.0) {
         return vec4<f32>(0.0);
     }
-    let clip = frame.prev_view_proj * vec4<f32>(world_pos, 1.0);
+    let clip = spark_history_clip(world_pos);
     if (clip.w <= 1e-4) {
         return vec4<f32>(0.0);
     }
@@ -364,7 +431,7 @@ fn contact_shadow(world_pos: vec3<f32>, n: vec3<f32>, to_sun: vec3<f32>) -> f32 
     let jitter = spark_hash_world(world_pos, u32(frame.time.w) ^ 0x9e3779b9u);
     var t = step * (0.5 + jitter);
     for (var i = 0u; i < SPARK_CONTACT_STEPS; i = i + 1u) {
-        let clip = frame.prev_view_proj * vec4<f32>(p + to_sun * t, 1.0);
+        let clip = spark_history_clip(p + to_sun * t);
         if (clip.w <= 1e-4) {
             break;
         }

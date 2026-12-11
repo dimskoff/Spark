@@ -27,6 +27,7 @@ struct Frame {
     shadow_view_proj: mat4x4<f32>, // world -> sun shadow map clip space
     shadow: vec4<f32>,      // enabled (0 / 1), 1 / map size, normal offset (m), shadow distance (m)
     prev_view_proj: mat4x4<f32>, // view_proj of the previous frame (camera motion blur, reprojection)
+    history_shift: vec4<f32>, // xy = clip translation from prev_view_proj to the matrix the history was drawn with; zw unused
     sky_top: vec4<f32>,     // rgb, linear
     sky_bottom: vec4<f32>,  // rgb, linear
     sky: vec4<f32>,         // enabled (0 / 1), cubemap blend (0 = no cubemap), lighting strength, cubemap mip count

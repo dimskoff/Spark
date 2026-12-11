@@ -274,11 +274,18 @@ impl Renderer {
         let t = &world.time;
         let (probes, probes_info) = self.gi_probes.frame_params();
         // Only a new frame moves the history (a screenshot of the same frame keeps it).
-        if self.camera_history.is_none_or(|(f, _)| f != t.frame) {
+        if self.camera_history.is_none_or(|(f, _, _)| f != t.frame) {
             let plain = plain_proj * view;
-            self.prev_view_proj = self.camera_history.map_or(plain, |(_, vp)| vp);
-            self.camera_history = Some((t.frame, plain));
+            self.prev_view_proj = self.camera_history.map_or(plain, |(_, vp, _)| vp);
+            // The image and depth copied for SSR / SSGI / contact shadows were drawn with the frame's own jitter.
+            self.history_view_proj = self.camera_history.map_or(view_proj, |(_, _, vp)| vp);
+            self.camera_history = Some((t.frame, plain, view_proj));
         }
+        // The history image and depth were drawn with last frame's jitter, `prev_view_proj` carries this frame's: the
+        // two matrices differ by a clip-space translation only, so that translation is all the shaders need to
+        // reproject into the history exactly. (Two full history matrices would not fit the frame block's budget.)
+        let prev_uniform = shift * self.prev_view_proj;
+        let history_shift = (self.history_view_proj * prev_uniform.inverse()).w_axis.truncate();
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             view: view.to_cols_array_2d(),
@@ -297,7 +304,9 @@ impl Renderer {
             shadow_view_proj: cascades[0].0.to_cols_array_2d(),
             shadow: [flag(shadows), 1.0 / shadow_size as f32, texel_world * 1.5, rs.shadow_distance],
             // With the shift of this frame: the difference to `view_proj` is the motion alone.
-            prev_view_proj: (shift * self.prev_view_proj).to_cols_array_2d(),
+            prev_view_proj: prev_uniform.to_cols_array_2d(),
+            // Back to the matrix the history was actually rendered with: its jitter, not this frame's.
+            history_shift: history_shift.extend(0.0).to_array(),
             sky_top: sky.map_or([0.0; 4], |s| s.top.to_linear()),
             sky_bottom: sky.map_or([0.0; 4], |s| s.bottom.to_linear()),
             sky: match sky {

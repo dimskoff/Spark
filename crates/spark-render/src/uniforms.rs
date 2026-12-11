@@ -28,6 +28,9 @@ pub(crate) struct FrameUniform {
     /// enabled, 1 / map size, normal offset, shadow distance
     pub(crate) shadow: [f32; 4],
     pub(crate) prev_view_proj: [[f32; 4]; 4],
+    /// x,y = clip-space translation that turns `prev_view_proj` into the matrix the history image and depth were drawn
+    /// with (the difference between last frame's and this frame's TAA jitter). z,w unused.
+    pub(crate) history_shift: [f32; 4],
     pub(crate) sky_top: [f32; 4],
     pub(crate) sky_bottom: [f32; 4],
     /// enabled, cubemap blend, lighting strength, cubemap mip count
@@ -226,7 +229,7 @@ mod tests {
     fn frame_block_and_lights_fit_their_bindings() {
         // RD-04: the frame block must stay small enough to leave room in the 16 KiB uniform binding (clusters,
         // decals, a second object page). Moving the light array out took it from 8,096 to 4,000 bytes; the
-        // image-based lighting word (RD-10) brought it to 4,016.
+        // image-based lighting word (RD-10) brought it to 4,016, and the history reprojection to exactly 4,096.
         assert!(std::mem::size_of::<FrameUniform>() <= 4096);
         // The lights are a storage buffer with a runtime-sized array: one 64-byte element, no padding.
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);

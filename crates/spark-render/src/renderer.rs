@@ -183,8 +183,10 @@ pub struct Renderer {
     /// Format of the 3D scene image and intermediate post images: HDR (Rgba16Float) when supported.
     pub(crate) scene_format: wgpu::TextureFormat,
     /// (frame number, view_proj) of the last drawn frame and the view_proj before it (motion blur).
-    pub(crate) camera_history: Option<(u64, Mat4)>,
+    pub(crate) camera_history: Option<(u64, Mat4, Mat4)>,
     pub(crate) prev_view_proj: Mat4,
+    /// The view-projection the previous frame's image and depth were rendered with (jitter included).
+    pub(crate) history_view_proj: Mat4,
     /// `World::level().generation` the shadow slots and the temporal history belong to.
     pub(crate) seen_level: u64,
     /// Position and direction of the camera last drawn (camera cuts).
