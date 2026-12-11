@@ -29,210 +29,190 @@ impl Workspace {
         }
     }
 
-    /// The top bar: logo and menus on the left, the work-area switch and the play controls in the middle, game state,
-    /// check / build, the command palette and settings on the right.
+    /// Strict 3-zone top bar (s&box style): Left (logo, menus, Save/Undo/Redo, project title),
+    /// Center (unified Play/Pause/Step/Restart), Right (status pill, Check/Build, Ctrl+K palette, AI, Settings).
+    /// Each zone is clipped to its own non-overlapping rectangle so controls never collide at any width.
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let bar = ui.available_rect_before_wrap();
-        let height = 30.0;
+        let height = 28.0;
+        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
         let state = self.game.state();
         let running = state != GameState::Stopped;
         let live = self.game.is_connected();
         let viewport_active = !self.viewport.is_edit();
         let playing = running || viewport_active;
 
-        // Left: logo, menus, project name.
-        ui.horizontal(|ui| {
-            ui.set_height(height);
-            crate::brand::mark(ui, 18.0, theme::ACCENT);
-            ui.add_space(2.0);
-            self.menu_bar(ui, actions);
-            theme::divider(ui);
-            ui.label(RichText::new(&self.project.title).strong().color(theme::TEXT));
-        });
+        // Reserve guaranteed non-overlapping rects: center stays centered when wide, shifts cleanly when narrow.
+        let center_w = 138.0_f32.min((bar.width() * 0.25).max(116.0));
+        let ideal_center_left = bar.center().x - center_w * 0.5;
+        let min_left_w = 240.0_f32.min(bar.width() * 0.42);
+        let center_left = ideal_center_left.max(bar.left() + min_left_w + 6.0);
+        let center_right = (center_left + center_w).min(bar.right() - 120.0);
+        let center_rect =
+            egui::Rect::from_min_max(egui::pos2(center_left, bar.top()), egui::pos2(center_right.max(center_left), bar.bottom()));
+        let left_rect = egui::Rect::from_min_max(bar.min, egui::pos2((center_rect.left() - 6.0).max(bar.left()), bar.bottom()));
+        let right_rect = egui::Rect::from_min_max(egui::pos2((center_rect.right() + 6.0).min(bar.right()), bar.top()), bar.max);
 
-        // Middle: its width is measured each frame, so it can be centered on the window.
-        let center_id = ui.id().with("topbar-center-width");
-        let center_width = ui.ctx().data(|d| d.get_temp::<f32>(center_id)).unwrap_or(420.0);
-        let center = egui::Rect::from_center_size(egui::pos2(bar.center().x, bar.top() + height * 0.5), egui::vec2(center_width, height));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(center).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        let modes = [
-            (icon::SCENE, t("workspace.mode_scene"), t("workspace.mode_scene_hint")),
-            (icon::CODE, t("workspace.mode_script"), t("workspace.mode_script_hint")),
-            (icon::VIEWPORT, t("workspace.mode_game"), t("workspace.mode_game_hint")),
-        ];
-        let current = match self.work_area() {
-            WorkArea::Scene => 0,
-            WorkArea::Script => 1,
-            WorkArea::Game => 2,
-        };
-        match theme::segmented(&mut child, &modes, current) {
-            Some(0) => actions.push(Action::ShowTab(Tab::SceneView)),
-            Some(1) => actions.push(Action::ShowScript),
-            Some(2) => actions.push(Action::ShowTab(Tab::Viewport)),
-            _ => {}
+        // Left zone: logo, menus, compact Save/Undo/Redo, truncated project title.
+        let open = self.scene.is_some();
+        let (can_undo, can_redo, dirty) = self.scene.as_ref().map_or((false, false, false), |d| (d.can_undo(), d.can_redo(), d.is_dirty()));
+        let label = |key: &'static str, l: Option<String>| l.map_or(t(key).to_string(), |l| format!("{}: {l}", t(key)));
+        let undo_hint = label("scene.undo", self.scene.as_ref().and_then(|d| d.undo_label()));
+        let redo_hint = label("scene.redo", self.scene.as_ref().and_then(|d| d.redo_label()));
+        let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        left_ui.set_clip_rect(left_rect);
+        left_ui.spacing_mut().item_spacing.x = 3.0;
+        crate::brand::mark(&mut left_ui, 16.0, theme::ACCENT);
+        left_ui.add_space(2.0);
+        self.menu_bar(&mut left_ui, actions);
+        if left_ui.available_width() > 90.0 {
+            theme::divider(&mut left_ui);
+            left_ui.add_enabled_ui(open && dirty, |ui| {
+                if theme::icon_button_sized(ui, icon::SAVE, false, &format!("{} (Ctrl+S)", t("scene.save")), 22.0).clicked() {
+                    actions.push(Action::SaveScene);
+                }
+            });
+            left_ui.add_enabled_ui(can_undo, |ui| {
+                if theme::icon_button_sized(ui, icon::UNDO, false, &format!("{undo_hint} (Ctrl+Z)"), 22.0).clicked() {
+                    actions.push(Action::SceneUndo);
+                }
+            });
+            left_ui.add_enabled_ui(can_redo, |ui| {
+                if theme::icon_button_sized(ui, icon::REDO, false, &format!("{redo_hint} (Ctrl+Y)"), 22.0).clicked() {
+                    actions.push(Action::SceneRedo);
+                }
+            });
         }
-        child.add_space(10.0);
-        theme::group(&mut child, |ui| {
+        if left_ui.available_width() > 64.0 {
+            theme::divider(&mut left_ui);
+            left_ui.add(egui::Label::new(RichText::new(&self.project.title).size(12.5).strong().color(theme::TEXT_DIM)).truncate());
+        }
+
+        // Center zone: single unified Play / Stop / Pause / Step / Restart group.
+        let mut center_ui = ui.new_child(
+            egui::UiBuilder::new().max_rect(center_rect).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
+        );
+        center_ui.set_clip_rect(center_rect);
+        theme::group(&mut center_ui, |ui| {
             let (glyph, color, hint, action) = if playing {
                 (icon::STOP, theme::ERROR, format!("{} (Shift+F5)", t("game.stop")), Action::Stop)
             } else {
                 (icon::RUN, theme::OK, format!("{} (F5)", t("game.run")), Action::TogglePlay)
             };
-            let button = egui::Button::new(theme::filled(glyph, 15.0).color(color)).frame(false).min_size(egui::vec2(30.0, 24.0));
+            let button = egui::Button::new(theme::filled(glyph, 14.0).color(color)).frame(false).min_size(egui::vec2(26.0, 22.0));
             if ui.add(button).on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 actions.push(action);
             }
             let paused = state == GameState::Paused || self.viewport.is_paused();
             ui.add_enabled_ui(live || viewport_active, |ui| {
                 let hint = if paused { t("game.resume") } else { t("game.pause") };
-                if theme::icon_button(ui, icon::PAUSE, paused, &format!("{hint} (F6)")).clicked() {
+                if theme::icon_button_sized(ui, icon::PAUSE, paused, &format!("{hint} (F6)"), 22.0).clicked() {
                     actions.push(Action::TogglePause);
                 }
-                if theme::icon_button(ui, icon::STEP, false, &format!("{} (F7)", t("game.step"))).clicked() {
+                if theme::icon_button_sized(ui, icon::STEP, false, &format!("{} (F7)", t("game.step")), 22.0).clicked() {
                     actions.push(Action::Step);
                 }
             });
             ui.add_enabled_ui(running, |ui| {
-                if theme::icon_button(ui, icon::RELOAD, false, &format!("{} (Ctrl+F5)", t("game.restart"))).clicked() {
+                if theme::icon_button_sized(ui, icon::RELOAD, false, &format!("{} (Ctrl+F5)", t("game.restart")), 22.0).clicked() {
                     actions.push(Action::Restart);
                 }
             });
         });
-        let measured = child.min_rect().width();
-        if (measured - center_width).abs() > 0.5 {
-            ui.ctx().data_mut(|d| d.insert_temp(center_id, measured));
-            ui.ctx().request_repaint();
-        }
 
-        // Right, drawn from the right edge.
-        let right = egui::Rect::from_min_max(egui::pos2(center.right() + 8.0, bar.top()), egui::pos2(bar.right(), bar.top() + height));
-        let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        // Right zone: right-to-left with responsive progressive disclosure so items never overflow left.
+        let mut right_ui =
+            ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        right_ui.set_clip_rect(right_rect);
+        right_ui.spacing_mut().item_spacing.x = 4.0;
         let ui = &mut right_ui;
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if theme::icon_button(ui, icon::SETTINGS, false, &format!("{} (Ctrl+,)", t("menu.settings"))).clicked() {
+        if theme::icon_button_sized(ui, icon::SETTINGS, false, &format!("{} (Ctrl+,)", t("menu.settings")), 22.0).clicked() {
             actions.push(Action::Settings);
         }
-        if theme::icon_button(ui, icon::ASSISTANT, tab_visible(&self.dock, &Tab::Assistant), &format!("{} (Ctrl+L)", t("tab.assistant")))
-            .clicked()
+        if theme::icon_button_sized(
+            ui,
+            icon::ASSISTANT,
+            tab_visible(&self.dock, &Tab::Assistant),
+            &format!("{} (Ctrl+L)", t("tab.assistant")),
+            22.0,
+        )
+        .clicked()
         {
             actions.push(Action::ShowTab(Tab::Assistant));
         }
-        // The palette button looks like a search box: the one place to find any command, file or node.
-        let search = egui::Frame::new()
-            .fill(theme::SURFACE)
-            .stroke(egui::Stroke::new(1.0, theme::BORDER))
-            .corner_radius(egui::CornerRadius::same(theme::RADIUS))
-            .inner_margin(egui::Margin::symmetric(8, 2))
-            .show(ui, |ui| {
-                // The bar is laid out from the right: the items go in reverse.
-                ui.horizontal(|ui| {
-                    theme::key_chip(ui, "Ctrl+K");
-                    ui.add_space(10.0);
-                    ui.label(RichText::new(t("palette.search")).color(theme::TEXT_DIM));
-                    ui.label(RichText::new(icon::SEARCH).color(theme::TEXT_FAINT));
-                });
-            })
-            .response
-            .interact(egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if search.clicked() {
+        if ui.available_width() > 140.0 {
+            let search = egui::Frame::new()
+                .fill(theme::INPUT_BG)
+                .stroke(egui::Stroke::new(1.0, theme::INPUT_BORDER))
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                .inner_margin(egui::Margin::symmetric(6, 1))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        theme::key_chip(ui, "Ctrl+K");
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(t("palette.search")).size(12.0).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(icon::SEARCH).size(12.0).color(theme::TEXT_FAINT));
+                    });
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if search.clicked() {
+                actions.push(Action::OpenPalette(palette::Mode::Commands));
+            }
+        } else if theme::icon_button_sized(ui, icon::SEARCH, false, &format!("{} (Ctrl+K)", t("palette.title")), 22.0).clicked() {
             actions.push(Action::OpenPalette(palette::Mode::Commands));
         }
-        theme::divider(ui);
-        let building = self.game.is_building();
-        ui.add_enabled_ui(!building, |ui| {
-            if theme::icon_button(ui, icon::BUILD, false, t("game.build_hint")).clicked() {
-                actions.push(Action::Build);
-            }
-        });
-        let checking = self.game.is_checking();
-        ui.add_enabled_ui(!checking, |ui| {
-            if theme::icon_button(ui, icon::CHECK, false, &format!("{} (F8)", t("game.check_hint"))).clicked() {
-                actions.push(Action::Check);
-            }
-        });
-        if checking || building {
-            ui.spinner();
-        }
-        theme::divider(ui);
-        let (color, label) = game::state_label(state);
-        let text = match self.game.fps() {
-            Some(fps) if running => format!("{label} · {fps:.0} FPS"),
-            _ => label.to_string(),
-        };
-        let chip = egui::Frame::new()
-            .fill(color.gamma_multiply(0.14))
-            .corner_radius(egui::CornerRadius::same(10))
-            .inner_margin(egui::Margin::symmetric(8, 2))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.label(RichText::new(text).size(12.0).color(color));
-                    let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.5, color);
-                });
-            })
-            .response
-            .interact(egui::Sense::click())
-            .on_hover_text(t("tab.debug"))
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if chip.clicked() {
-            actions.push(Action::ShowTab(Tab::Debug));
-        }
-    }
-
-    /// The second row (like the Home ribbon of Roblox Studio): undo / redo / save of the scene and one-click insert
-    /// of the common objects.
-    pub(super) fn ribbon(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let open = self.scene.is_some();
-        let (can_undo, can_redo, dirty) = self.scene.as_ref().map_or((false, false, false), |d| (d.can_undo(), d.can_redo(), d.is_dirty()));
-        let label = |key: &'static str, l: Option<String>| l.map_or(t(key).to_string(), |l| format!("{}: {l}", t(key)));
-        let undo_hint = label("scene.undo", self.scene.as_ref().and_then(|d| d.undo_label()));
-        let redo_hint = label("scene.redo", self.scene.as_ref().and_then(|d| d.redo_label()));
-        ui.horizontal(|ui| {
-            ui.set_height(30.0);
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.add_enabled_ui(open && dirty, |ui| {
-                if theme::icon_button(ui, icon::SAVE, false, &format!("{} (Ctrl+S)", t("scene.save"))).clicked() {
-                    actions.push(Action::SaveScene);
-                }
-            });
-            ui.add_enabled_ui(can_undo, |ui| {
-                if theme::icon_button(ui, icon::UNDO, false, &format!("{undo_hint} (Ctrl+Z)")).clicked() {
-                    actions.push(Action::SceneUndo);
-                }
-            });
-            ui.add_enabled_ui(can_redo, |ui| {
-                if theme::icon_button(ui, icon::REDO, false, &format!("{redo_hint} (Ctrl+Y)")).clicked() {
-                    actions.push(Action::SceneRedo);
-                }
-            });
+        if ui.available_width() > 72.0 {
             theme::divider(ui);
-            ui.add_space(4.0);
-            theme::caption(ui, t("insert.caption"));
-            ui.add_space(4.0);
-            ui.add_enabled_ui(open, |ui| {
-                for preset in insert_presets().into_iter().filter(|p| p.ribbon) {
-                    if theme::tool_button(ui, preset.icon, t(preset.label), preset.color, t(preset.hint)).clicked() {
-                        actions.push(Action::SceneCreate(preset.node));
-                    }
-                }
-                theme::divider(ui);
-                let hint = format!("{} (Ctrl+Shift+A)", t("insert.title"));
-                if theme::tool_button(ui, icon::PLUS, t("insert.more"), theme::ACCENT, &hint).clicked() {
-                    actions.push(Action::OpenPalette(palette::Mode::Insert));
+            let building = self.game.is_building();
+            ui.add_enabled_ui(!building, |ui| {
+                if theme::icon_button_sized(ui, icon::BUILD, false, t("game.build_hint"), 22.0).clicked() {
+                    actions.push(Action::Build);
                 }
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if theme::tool_button(ui, icon::FILE_PLUS, t("menu.new_file"), theme::TEXT_DIM, "").clicked() {
-                    actions.push(Action::NewFile(self.project.root.clone()));
-                }
-                if theme::tool_button(ui, icon::SCENE, t("scene.new"), theme::TEXT_DIM, "").clicked() {
-                    actions.push(Action::NewScene(self.project.root.join("scenes")));
+            let checking = self.game.is_checking();
+            ui.add_enabled_ui(!checking, |ui| {
+                if theme::icon_button_sized(ui, icon::CHECK, false, &format!("{} (F8)", t("game.check_hint")), 22.0).clicked() {
+                    actions.push(Action::Check);
                 }
             });
-        });
+            if checking || building {
+                ui.spinner();
+            }
+        }
+        if ui.available_width() > 120.0 {
+            theme::divider(ui);
+            let (color, label) = if self.viewport.is_paused() {
+                (theme::WARN, t("viewport.mode_pause"))
+            } else if viewport_active {
+                (theme::OK, t("viewport.mode_play"))
+            } else {
+                game::state_label(state)
+            };
+            let text = match self.game.fps() {
+                Some(fps) if running => format!("{label} · {fps:.0} FPS"),
+                _ => label.to_string(),
+            };
+            let chip = egui::Frame::new()
+                .fill(color.gamma_multiply(0.14))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(7, 1))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new(text).size(11.5).color(color));
+                        let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.0, color);
+                    });
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_text(t("tab.debug"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if chip.clicked() {
+                actions.push(Action::ShowTab(Tab::Debug));
+            }
+        }
     }
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -336,6 +316,7 @@ impl Workspace {
             out.push(command(icon::SAVE, t("scene.save"), fmt(ctrl, Key::S), Action::SaveScene));
         }
         out.push(command(icon::SAVE, t("menu.save_all"), fmt(ctrl_shift, Key::S), Action::SaveAll));
+        out.push(command(icon::CODE, t("workspace.mode_script"), String::new(), Action::ShowScript));
         out.push(command(icon::SCENE, t("scene.new"), String::new(), Action::NewScene(root.join("scenes"))));
         out.push(command(icon::FILE_PLUS, t("menu.new_file"), String::new(), Action::NewFile(root.clone())));
         out.push(command(icon::FOLDER_PLUS, t("menu.new_folder"), String::new(), Action::NewFolder(root.clone())));

@@ -386,7 +386,15 @@ impl AssistantPanel {
                     self.focus_input = false;
                 }
                 let enter = response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
+                    let action_width = 104.0;
+                    let hint_width = (ui.available_width() - action_width - 8.0).max(0.0);
+                    if hint_width > 60.0 {
+                        ui.allocate_ui_with_layout(egui::vec2(hint_width, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(t("ai.input_keys")).size(11.0).color(theme::TEXT_FAINT)).truncate());
+                        });
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.busy {
                             if ui.button(format!("{}  {}", icon::STOP, t("ai.stop"))).clicked()

@@ -106,7 +106,6 @@ pub mod icon {
     pub const EXTERNAL: &str = p::ARROW_SQUARE_OUT;
     pub const KEYBOARD: &str = p::KEYBOARD;
     pub const LAYOUT: &str = p::LAYOUT;
-    pub const UP_DOWN: &str = p::ARROWS_DOWN_UP;
     pub const KEY: &str = p::KEY;
     pub const SEND: &str = p::PAPER_PLANE_RIGHT;
     pub const CHECK_MARK: &str = p::CHECK;
@@ -407,44 +406,6 @@ pub fn overlay_frame() -> egui::Frame {
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(3))
         .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(90) })
-}
-
-/// A segmented switch (`Scene | Script | Game`). Returns the index that was clicked.
-pub fn segmented(ui: &mut Ui, items: &[(&str, &str, &str)], selected: usize) -> Option<usize> {
-    let mut clicked = None;
-    group(ui, |ui| {
-        for (i, (glyph, label, hint)) in items.iter().enumerate() {
-            let on = i == selected;
-            let font = FontId::proportional(13.0);
-            let text = format!("{glyph}  {label}");
-            let galley = ui.painter().layout_no_wrap(text, font, TEXT);
-            let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 22.0, 24.0), Sense::click());
-            let painter = ui.painter();
-            if on {
-                painter.rect_filled(rect, CornerRadius::same(RADIUS), RAISED);
-                painter.rect_filled(
-                    egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.bottom() - 2.0), vec2(rect.width() - 16.0, 2.0)),
-                    CornerRadius::same(1),
-                    ACCENT,
-                );
-            } else if response.hovered() {
-                painter.rect_filled(rect, CornerRadius::same(RADIUS), Color32::from_white_alpha(8));
-            }
-            let color = if on {
-                Color32::WHITE
-            } else if response.hovered() {
-                TEXT
-            } else {
-                TEXT_DIM
-            };
-            painter.galley(rect.center() - galley.size() * 0.5, galley, color);
-            let response = if hint.is_empty() { response } else { response.on_hover_text(*hint) };
-            if response.clicked() {
-                clicked = Some(i);
-            }
-        }
-    });
-    clicked
 }
 
 /// A short vertical divider inside a horizontal toolbar.

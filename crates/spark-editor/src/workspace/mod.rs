@@ -271,20 +271,16 @@ pub struct Workspace {
     shot_asked: bool,
 }
 
-/// The layout of scene editors (Godot / Roblox Studio style): the scene tree with the project files below it on the
-/// left, the scene / game / code in the middle, the inspector (and the previews of the selection) on the right, and
-/// one bottom dock for everything about the running game: console, problems, debugger, profiler, live scene.
+/// s&box / Source 2 docking layout: Viewport dominates the left & center (~70% width), right column stacks
+/// Hierarchy (42%) over Inspector (58%) without crowded preview tabs, and the full-width bottom dock hosts
+/// Asset Browser (default active) alongside Console, Problems, Debug, Profiler, and Live Scene.
 fn default_layout() -> DockState<Tab> {
-    let mut dock = DockState::new(vec![Tab::SceneView, Tab::Viewport, Tab::Start]);
+    let mut dock = DockState::new(vec![Tab::SceneView, Tab::Viewport]);
     let tree = dock.main_surface_mut();
-    let [center, left] = tree.split_left(NodeIndex::root(), 0.17, vec![Tab::Hierarchy]);
-    let [_hierarchy, _explorer] = tree.split_below(left, 0.55, vec![Tab::Explorer]);
-    let [center, _right] = tree.split_right(
-        center,
-        0.75,
-        vec![Tab::Inspector, Tab::Assistant, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview],
-    );
-    let [_center, _bottom] = tree.split_below(center, 0.72, vec![Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene]);
+    let [top, _bottom] =
+        tree.split_below(NodeIndex::root(), 0.72, vec![Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene]);
+    let [_viewport, right] = tree.split_right(top, 0.70, vec![Tab::Hierarchy]);
+    let [_hierarchy, _inspector] = tree.split_below(right, 0.42, vec![Tab::Inspector]);
     dock
 }
 
@@ -594,23 +590,24 @@ impl Workspace {
         self.shortcuts(ui, &mut actions);
 
         egui::Panel::top("ws-topbar")
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 4 }))
-            .show_separator_line(false)
-            .show(ui, |ui| self.top_bar(ui, &mut actions));
-        egui::Panel::top("ws-ribbon")
             .frame(
                 egui::Frame::new()
                     .fill(theme::PANEL)
-                    .inner_margin(egui::Margin { left: 8, right: 8, top: 2, bottom: 5 })
+                    .inner_margin(egui::Margin { left: 8, right: 8, top: 3, bottom: 3 })
                     .stroke(egui::Stroke::new(1.0, theme::BORDER)),
             )
             .show_separator_line(false)
-            .show(ui, |ui| self.ribbon(ui, &mut actions));
+            .show(ui, |ui| self.top_bar(ui, &mut actions));
         egui::Panel::bottom("ws-status")
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(10, 3)))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .inner_margin(egui::Margin::symmetric(10, 2))
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER)),
+            )
             .show_separator_line(false)
             .show(ui, |ui| self.status_bar(ui, &mut actions));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(4))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(3))).show(ui, |ui| {
             self.dock_ui(ui, settings, &mut actions);
         });
         if self.palette.mode().is_some() {
@@ -1025,22 +1022,22 @@ impl Workspace {
         self.localize_dock();
         // Every leaf is a rounded card on the dark window background; the gaps between them are the separators.
         let mut style = egui_dock::Style::from_egui(ui.style());
-        let top = egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
-        let bottom = egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 };
+        let top = egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
+        let bottom = egui::CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 };
         style.main_surface_border_stroke = egui::Stroke::NONE;
         style.tab_bar.bg_fill = theme::PANEL;
         style.tab_bar.hline_color = theme::BORDER;
-        style.tab_bar.height = 30.0;
+        style.tab_bar.height = 25.0;
         style.tab_bar.corner_radius = top;
-        style.separator.width = 4.0;
+        style.separator.width = 3.0;
         style.separator.extra_interact_width = 4.0;
         style.separator.color_idle = theme::BG;
         style.separator.color_hovered = theme::ACCENT_DIM;
         style.separator.color_dragged = theme::ACCENT;
         style.tab.tab_body.bg_fill = theme::PANEL;
-        style.tab.tab_body.stroke = egui::Stroke::NONE;
+        style.tab.tab_body.stroke = egui::Stroke::new(1.0, theme::BORDER);
         style.tab.tab_body.corner_radius = bottom;
-        style.tab.tab_body.inner_margin = egui::Margin::same(5);
+        style.tab.tab_body.inner_margin = egui::Margin::same(4);
         style.tab.spacing = 2.0;
         style.tab.minimum_width = Some(64.0);
         let tab_style = |bg: egui::Color32, text: egui::Color32| egui_dock::TabInteractionStyle {
@@ -1830,6 +1827,8 @@ impl Workspace {
         let code_leaf = self
             .dock
             .find_tab_from(|t| matches!(t, Tab::Doc(_) | Tab::Asset(_)))
+            .or_else(|| self.dock.find_tab(&Tab::SceneView))
+            .or_else(|| self.dock.find_tab(&Tab::Viewport))
             .or_else(|| self.dock.find_tab(&Tab::Start))
             .map(|at| at.node_path());
         match code_leaf {
@@ -1869,9 +1868,10 @@ impl Workspace {
                 let _ = self.dock.set_active_tab(at);
             }
             None => match &tab {
-                Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
-                    let near =
-                        [Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene].iter().find_map(|t| self.dock.find_tab(t));
+                Tab::Explorer | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
+                    let near = [Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene]
+                        .iter()
+                        .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
                 Tab::Inspector | Tab::Assistant | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => {
@@ -1881,17 +1881,25 @@ impl Workspace {
                     self.push_near(near, tab);
                 }
                 Tab::Hierarchy => {
-                    let near = self.dock.find_tab(&Tab::Explorer);
+                    let near = self.dock.find_tab(&Tab::Inspector);
                     self.push_near(near, tab);
                 }
-                _ => self.dock.main_surface_mut().push_to_first_leaf(tab),
+                Tab::Doc(_) | Tab::Asset(_) | Tab::Start | Tab::SceneView | Tab::Viewport => {
+                    let near = [Tab::SceneView, Tab::Viewport, Tab::Start].iter().find_map(|t| self.dock.find_tab(t));
+                    self.push_near(near, tab);
+                }
             },
         }
     }
 
     fn push_near(&mut self, near: Option<egui_dock::TabPath>, tab: Tab) {
         match near.and_then(|at| self.dock.leaf_mut(at.node_path()).ok()) {
-            Some(leaf) => leaf.append_tab(tab),
+            Some(leaf) => {
+                leaf.append_tab(tab.clone());
+                if let Some(at) = self.dock.find_tab(&tab) {
+                    let _ = self.dock.set_active_tab(at);
+                }
+            }
             None => self.dock.main_surface_mut().push_to_first_leaf(tab),
         }
     }
@@ -2048,7 +2056,7 @@ fn global_shortcuts() -> Vec<(KeyboardShortcut, Action)> {
     ]
 }
 
-/// Something the "Insert" ribbon and picker can add to the scene.
+/// Something the "Insert" picker (Ctrl+Shift+A) and Scene/Hierarchy menus can add to the scene.
 pub(crate) struct InsertPreset {
     pub icon: &'static str,
     pub color: egui::Color32,
@@ -2057,24 +2065,22 @@ pub(crate) struct InsertPreset {
     pub hint: &'static str,
     pub group: Group,
     pub node: NewNode,
-    /// Shown as a button on the ribbon (the rest are one Ctrl+Shift+A away).
-    pub ribbon: bool,
 }
 
 /// Every object the editor can create, in menu order.
 pub(crate) fn insert_presets() -> Vec<InsertPreset> {
     let shape = egui::Color32::from_rgb(0xd8, 0x7a, 0xd0);
-    let preset = |icon, color, label, hint, group, node, ribbon| InsertPreset { icon, color, label, hint, group, node, ribbon };
+    let preset = |icon, color, label, hint, group, node| InsertPreset { icon, color, label, hint, group, node };
     vec![
-        preset(icon::CUBE, shape, "hierarchy.cube", "insert.cube_hint", Group::Shape, NewNode::cube(), true),
-        preset(icon::SPHERE, shape, "hierarchy.sphere", "insert.sphere_hint", Group::Shape, NewNode::sphere(), true),
-        preset(icon::CYLINDER, shape, "hierarchy.cylinder", "insert.cylinder_hint", Group::Shape, NewNode::cylinder(), true),
-        preset(icon::PLANE, shape, "hierarchy.plane", "insert.plane_hint", Group::Shape, NewNode::plane(), true),
-        preset(icon::QUAD, shape, "hierarchy.quad", "insert.quad_hint", Group::Shape, NewNode::quad(), false),
-        preset(icon::POINT_LIGHT, theme::WARN, "hierarchy.point_light", "insert.point_light_hint", Group::Light, NewNode::PointLight, true),
-        preset(icon::SPOT_LIGHT, theme::WARN, "hierarchy.spot_light", "insert.spot_light_hint", Group::Light, NewNode::SpotLight, false),
-        preset(icon::CAMERA, theme::INFO, "hierarchy.camera", "insert.camera_hint", Group::Other, NewNode::Camera, true),
-        preset(icon::EMPTY, theme::TEXT_DIM, "hierarchy.empty", "insert.empty_hint", Group::Other, NewNode::Empty, true),
+        preset(icon::CUBE, shape, "hierarchy.cube", "insert.cube_hint", Group::Shape, NewNode::cube()),
+        preset(icon::SPHERE, shape, "hierarchy.sphere", "insert.sphere_hint", Group::Shape, NewNode::sphere()),
+        preset(icon::CYLINDER, shape, "hierarchy.cylinder", "insert.cylinder_hint", Group::Shape, NewNode::cylinder()),
+        preset(icon::PLANE, shape, "hierarchy.plane", "insert.plane_hint", Group::Shape, NewNode::plane()),
+        preset(icon::QUAD, shape, "hierarchy.quad", "insert.quad_hint", Group::Shape, NewNode::quad()),
+        preset(icon::POINT_LIGHT, theme::WARN, "hierarchy.point_light", "insert.point_light_hint", Group::Light, NewNode::PointLight),
+        preset(icon::SPOT_LIGHT, theme::WARN, "hierarchy.spot_light", "insert.spot_light_hint", Group::Light, NewNode::SpotLight),
+        preset(icon::CAMERA, theme::INFO, "hierarchy.camera", "insert.camera_hint", Group::Other, NewNode::Camera),
+        preset(icon::EMPTY, theme::TEXT_DIM, "hierarchy.empty", "insert.empty_hint", Group::Other, NewNode::Empty),
     ]
 }
 
@@ -2114,9 +2120,13 @@ impl TabViewer for Viewer<'_> {
                 plain(assets::icon_for(path), &name)
             }
             Tab::Console => {
-                let (_, errors) = self.console.counts();
-                if errors > 0 {
+                let (warnings, errors) = self.console.counts();
+                if errors > 0 && warnings > 0 {
+                    RichText::new(format!("{}  {} ({errors}E · {warnings}W)", icon::CONSOLE, t("tab.console"))).color(theme::ERROR).into()
+                } else if errors > 0 {
                     RichText::new(format!("{}  {} ({errors})", icon::CONSOLE, t("tab.console"))).color(theme::ERROR).into()
+                } else if warnings > 0 {
+                    RichText::new(format!("{}  {} ({warnings})", icon::CONSOLE, t("tab.console"))).color(theme::WARN).into()
                 } else {
                     plain(icon::CONSOLE, t("tab.console"))
                 }
@@ -2243,7 +2253,10 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn is_closeable(&self, tab: &Tab) -> bool {
-        !matches!(tab, Tab::Start)
+        !matches!(
+            tab,
+            Tab::Start | Tab::SceneView | Tab::Viewport | Tab::Hierarchy | Tab::Inspector | Tab::Explorer | Tab::Console | Tab::Problems
+        )
     }
 
     fn scroll_bars(&self, _tab: &Tab) -> [bool; 2] {
@@ -2852,7 +2865,6 @@ mod tests {
     fn default_layout_has_every_panel() {
         let dock = default_layout();
         for tab in [
-            Tab::Start,
             Tab::Explorer,
             Tab::Console,
             Tab::Problems,
@@ -2863,12 +2875,12 @@ mod tests {
             Tab::Hierarchy,
             Tab::Inspector,
             Tab::SceneView,
-            Tab::MaterialPreview,
-            Tab::AnimationPreview,
-            Tab::ParticlePreview,
         ] {
             assert!(dock.find_tab(&tab).is_some(), "{tab:?}");
         }
+        assert!(tab_visible(&dock, &Tab::Explorer), "Asset Browser is the default active bottom tab");
+        assert!(tab_visible(&dock, &Tab::Inspector), "Inspector is uncluttered and visible by default");
+        assert!(tab_visible(&dock, &Tab::Hierarchy), "Hierarchy is stacked above Inspector");
     }
 
     /// The in-editor game pays for frame timing only while the Profiler tab is the one showing.
@@ -2892,18 +2904,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The material, animation and particle previews are docked next to the inspector and open on demand.
+    /// The material, animation and particle previews are opt-in (keeping Inspector uncluttered) and dock next to it on demand.
     #[test]
     fn the_preview_panels_are_in_the_layout() {
         let (root, mut ws, mut settings, mut toasts) = workspace("preview-tabs");
-        for tab in [Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview] {
-            assert!(ws.dock.find_tab(&tab).is_some(), "{tab:?} is docked");
-            assert!(!tab_visible(&ws.dock, &tab), "{tab:?} sits behind the inspector by default");
+        for tab in [Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview, Tab::Assistant] {
+            assert!(ws.dock.find_tab(&tab).is_none(), "{tab:?} does not crowd Inspector by default");
         }
 
         ws.handle(Action::ShowTab(Tab::AnimationPreview), &mut settings, &mut toasts);
-        assert!(tab_visible(&ws.dock, &Tab::AnimationPreview), "the panel opens where it is docked");
-        assert!(!tab_visible(&ws.dock, &Tab::MaterialPreview), "the inspector and the other previews stay behind");
+        assert!(tab_visible(&ws.dock, &Tab::AnimationPreview), "the panel opens on demand next to Inspector");
+        assert_eq!(
+            ws.dock.find_tab(&Tab::AnimationPreview).map(|p| p.node_path()),
+            ws.dock.find_tab(&Tab::Inspector).map(|p| p.node_path()),
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3018,7 +3032,7 @@ mod tests {
     fn every_insert_preset_creates_a_node_and_the_ribbon_has_the_common_ones() {
         let (root, mut ws, mut settings, mut toasts) = workspace("insert-presets");
         let presets = insert_presets();
-        assert!(presets.iter().filter(|p| p.ribbon).count() >= 5, "the ribbon shows the common objects");
+        assert!(presets.len() >= 5, "the insert picker offers the common objects");
         for p in presets {
             let before = ws.scene.as_ref().unwrap().node_count();
             ws.handle(Action::SceneCreate(p.node), &mut settings, &mut toasts);
@@ -3057,11 +3071,8 @@ mod tests {
     fn the_game_panels_share_the_bottom_dock() {
         let dock = default_layout();
         let leaf_of = |tab: &Tab| dock.find_tab(tab).map(|p| p.node_path());
-        for tab in [Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene] {
+        for tab in [Tab::Explorer, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene] {
             assert_eq!(leaf_of(&tab), leaf_of(&Tab::Console), "{tab:?}");
-        }
-        for tab in [Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview] {
-            assert_eq!(leaf_of(&tab), leaf_of(&Tab::Inspector), "{tab:?}");
         }
     }
 

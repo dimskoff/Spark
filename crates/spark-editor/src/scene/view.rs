@@ -674,7 +674,21 @@ impl SceneView {
             }
         }
         if let Some(e) = &self.error {
-            painter.text(rect.center(), Align2::CENTER_CENTER, e, FontId::proportional(12.0), theme::ERROR);
+            let short = if e.chars().count() > 96 { format!("{}...", e.chars().take(93).collect::<String>()) } else { e.clone() };
+            let msg = format!("{} {}: {short}", theme::icon::WARN, t("editor_ui.viewport_render_error"));
+            let galley = painter.layout(msg, FontId::proportional(11.5), theme::ERROR, (rect.width() - 48.0).max(120.0));
+            let banner = Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.bottom() - 28.0 - galley.size().y * 0.5),
+                galley.size() + egui::vec2(16.0, 8.0),
+            );
+            painter.rect(
+                banner,
+                6.0,
+                Color32::from_rgba_unmultiplied(0x22, 0x14, 0x16, 0xee),
+                Stroke::new(1.0, theme::ERROR.gamma_multiply(0.75)),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(banner.min + egui::vec2(8.0, 4.0), galley, theme::ERROR);
         }
         let info = format!("{}  ·  {:.1} m/s", doc.game_path(), self.cam.speed);
         let galley = painter.layout_no_wrap(info, FontId::proportional(11.5), Color32::from_gray(210));

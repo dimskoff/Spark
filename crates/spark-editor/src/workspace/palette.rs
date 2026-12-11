@@ -217,7 +217,7 @@ impl Palette {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     theme::key_chip(ui, "Esc");
                     theme::key_chip(ui, "Enter");
-                    theme::key_chip(ui, icon::UP_DOWN);
+                    theme::key_chip(ui, "Up/Down");
                 });
             });
             ui.add_space(4.0);

@@ -617,36 +617,17 @@ impl Viewport {
 
     fn toolbar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            if self.mode == Mode::Edit {
-                if ui
-                    .add(theme::primary_button(format!("{} {}", icon::RUN, t("viewport.play"))))
-                    .on_hover_text(format!("{} (Ctrl+P)", t("viewport.play_hint")))
-                    .clicked()
-                {
-                    actions.push(Action::TogglePlay);
-                }
-            } else if ui.button(format!("{} {}", icon::STOP, t("viewport.stop"))).on_hover_text("Shift+F5").clicked() {
-                actions.push(Action::Stop);
-            }
-            let playing = self.mode != Mode::Edit;
-            let (pause, hint) = if self.mode == Mode::Pause { (icon::RUN, t("game.resume")) } else { (icon::PAUSE, t("game.pause")) };
-            if ui.add_enabled(playing, egui::Button::new(pause)).on_hover_text(format!("{hint} (Ctrl+Shift+P)")).clicked() {
-                actions.push(Action::TogglePause);
-            }
-            if ui.add_enabled(playing, egui::Button::new(icon::STEP)).on_hover_text(t("game.step_hint")).clicked() {
-                actions.push(Action::Step);
-            }
-            if ui.button(icon::RELOAD).on_hover_text(t("viewport.reload_hint")).clicked() {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if theme::icon_button_sized(ui, icon::RELOAD, false, t("viewport.reload_hint"), 22.0).clicked() {
                 actions.push(Action::ReloadViewport);
             }
-            ui.separator();
-            if ui.button(crate::theme::icon::CAMERA_RESET).on_hover_text(t("viewport.camera_reset")).clicked()
+            if theme::icon_button_sized(ui, icon::CAMERA_RESET, false, t("viewport.camera_reset"), 22.0).clicked()
                 && let Some(s) = &self.session
             {
                 self.cam = FlyCam::from_camera(&s.world.scene.camera, self.cam.speed);
             }
-            let sound = if self.mute { crate::theme::icon::MUTE } else { crate::theme::icon::VOLUME };
-            if ui.selectable_label(!self.mute, sound).on_hover_text(t("viewport.sound_hint")).clicked() {
+            let sound = if self.mute { icon::MUTE } else { icon::VOLUME };
+            if theme::icon_button_sized(ui, sound, self.mute, t("viewport.sound_hint"), 22.0).clicked() {
                 self.mute = !self.mute;
                 if self.mode == Mode::Edit {
                     self.build(false);
@@ -655,40 +636,74 @@ impl Viewport {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("?").color(theme::TEXT_DIM)).on_hover_text(t("viewport.help"));
-                let (color, label) = match self.mode {
-                    _ if self.pending.is_some() => (theme::WARN, t("viewport.building").to_string()),
-                    Mode::Edit => (theme::TEXT_DIM, t("viewport.mode_edit").to_string()),
-                    Mode::Play => (theme::OK, format!("{} · {:.0} FPS", t("viewport.mode_play"), self.fps)),
-                    Mode::Pause => (theme::WARN, t("viewport.mode_pause").to_string()),
-                };
-                ui.add(egui::Label::new(RichText::new(format!("{} {label}", icon::DOT)).color(color)).truncate());
+                if self.pending.is_some() {
+                    ui.label(RichText::new(t("viewport.building")).size(11.5).color(theme::WARN));
+                } else if self.mode == Mode::Play {
+                    ui.label(RichText::new(format!("{:.0} FPS", self.fps)).size(11.5).color(theme::OK).monospace());
+                } else if self.mode == Mode::Pause {
+                    ui.label(RichText::new(t("viewport.mode_pause")).size(11.5).color(theme::WARN));
+                }
             });
         });
     }
 
     fn overlay(&self, ui: &mut egui::Ui, rect: Rect, focused: bool) {
         let painter = ui.painter_at(rect);
-        let font = egui::FontId::proportional(12.0);
+        // Play Mode 2px frame around the viewport (s&box / Unreal style).
+        match self.mode {
+            Mode::Play => {
+                painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, theme::OK), egui::StrokeKind::Inside);
+            }
+            Mode::Pause => {
+                painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, theme::WARN), egui::StrokeKind::Inside);
+            }
+            Mode::Edit => {}
+        }
         if let Some(e) = &self.gpu_error {
-            painter.text(rect.center(), egui::Align2::CENTER_CENTER, e, font.clone(), theme::ERROR);
+            let short = if e.chars().count() > 96 { format!("{}...", e.chars().take(93).collect::<String>()) } else { e.clone() };
+            let msg = format!("{} {}: {short}", icon::WARN, t("editor_ui.viewport_render_error"));
+            let galley = painter.layout(msg, egui::FontId::proportional(11.5), theme::ERROR, (rect.width() - 48.0).max(120.0));
+            let banner = Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.top() + 18.0 + galley.size().y * 0.5),
+                galley.size() + egui::vec2(16.0, 8.0),
+            );
+            painter.rect(
+                banner,
+                6.0,
+                egui::Color32::from_rgba_unmultiplied(0x22, 0x14, 0x16, 0xee),
+                egui::Stroke::new(1.0, theme::ERROR.gamma_multiply(0.75)),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(banner.min + egui::vec2(8.0, 4.0), galley, theme::ERROR);
         }
         match self.mode {
-            Mode::Edit | Mode::Pause => {
-                let text = if matches!(self.grab, Grab::Look { .. }) {
-                    tf("viewport.speed", &[("speed", &format!("{:.1}", self.cam.speed))])
-                } else {
-                    t("viewport.hint").to_string()
-                };
-                let pos = rect.left_bottom() + egui::vec2(8.0, -8.0);
-                let galley = painter.layout(text, font, egui::Color32::from_gray(220), (rect.width() - 24.0).max(40.0));
-                let bg = Rect::from_min_size(pos - egui::vec2(4.0, galley.size().y + 4.0), galley.size() + egui::vec2(8.0, 8.0));
-                painter.rect_filled(bg, 4.0, egui::Color32::from_black_alpha(150));
-                painter.galley(pos - egui::vec2(0.0, galley.size().y), galley, egui::Color32::WHITE);
+            Mode::Edit => {
+                let text = t("editor_ui.viewport_press_play");
+                let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(12.0), theme::TEXT_DIM);
+                let pos = egui::pos2(rect.center().x, rect.bottom() - 22.0);
+                let bg = Rect::from_center_size(pos, galley.size() + egui::vec2(18.0, 10.0));
+                painter.rect(
+                    bg,
+                    6.0,
+                    egui::Color32::from_rgba_unmultiplied(0x14, 0x16, 0x1b, 0xcc),
+                    egui::Stroke::new(1.0, theme::BORDER),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(bg.center() - galley.size() * 0.5, galley, theme::TEXT_DIM);
+            }
+            Mode::Pause => {
+                if matches!(self.grab, Grab::Look { .. }) {
+                    let text = tf("viewport.speed", &[("speed", &format!("{:.1}", self.cam.speed))]);
+                    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(11.5), egui::Color32::WHITE);
+                    let pos = rect.left_bottom() + egui::vec2(10.0, -10.0 - galley.size().y);
+                    let bg = Rect::from_min_size(pos - egui::vec2(6.0, 3.0), galley.size() + egui::vec2(12.0, 6.0));
+                    painter.rect_filled(bg, 4.0, egui::Color32::from_black_alpha(150));
+                    painter.galley(pos, galley, egui::Color32::WHITE);
+                }
             }
             Mode::Play if !focused => {
                 let text = t("viewport.click_to_play");
-                let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(15.0), egui::Color32::WHITE);
+                let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), egui::Color32::WHITE);
                 let bg = Rect::from_center_size(rect.center(), galley.size() + egui::vec2(24.0, 14.0));
                 painter.rect_filled(bg, 6.0, egui::Color32::from_black_alpha(170));
                 painter.galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
