@@ -1088,7 +1088,7 @@ fn ensure_packages_dir(game: &Path, stage: &Path) -> Result<(), String> {
 }
 
 fn publish_stage(game: &Path, stage: &Path) -> Result<PathBuf, String> {
-    let suffix = stage.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix(SCRATCH)).expect("scratch stage");
+    let suffix = stage.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix(SCRATCH)).ok_or_else(|| format!("invalid scratch stage path: {}", stage.display()))?;
     let active = game.join(format!("{ACTIVE}{suffix}"));
     durable_rename(stage, &active)?;
     Ok(active)

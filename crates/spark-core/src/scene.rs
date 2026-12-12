@@ -766,7 +766,7 @@ impl Scene {
         }
         let Some(id) = self.active_camera_node() else { return false };
         let (position, rotation) = self.world_pose(id);
-        let lens = self[id].camera.expect("the active camera node has a camera component");
+        let Some(lens) = self[id].camera else { return false };
         self.camera.position = position;
         self.camera.rotation = rotation;
         lens.apply_to(&mut self.camera);

@@ -90,7 +90,7 @@ pub(crate) fn assign_light_shadows(
     for r in &requests {
         let i = match slots.iter().position(|s| s.is_some_and(|s| s.id == r.id)) {
             Some(i) => i,
-            None => slots[..max].iter().position(Option::is_none).expect("a free slot: requests <= max"),
+            None => { let Some(free) = slots[..max].iter().position(Option::is_none) else { continue }; free }
         };
         let fresh = slots[i].is_some_and(|s| s.fresh && s.position.distance_squared(r.position) < 1e-6 && (s.range - r.range).abs() < 1e-4);
         slots[i] = Some(LightSlot { id: r.id, position: r.position, range: r.range, fresh });
@@ -108,10 +108,10 @@ pub(crate) fn assign_light_shadows(
     }
     render
         .into_iter()
-        .map(|i| {
-            let s = slots[i].as_mut().expect("assigned slot");
+        .filter_map(|i| {
+            let s = slots[i].as_mut()?;
             s.fresh = true;
-            (i, s.position, s.range)
+            Some((i, s.position, s.range))
         })
         .collect()
 }
@@ -301,7 +301,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.shadow_bind_group, &[(cascade as u64 * self.light_shadow_stride) as u32]);
             for b in &shadow_batches[start..end] {
                 pass.set_bind_group(1, &self.object_bind_group, &[]);
-                let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
+                let Some(mesh) = self.meshes[b.mesh].as_ref() else { continue };
                 pass.set_vertex_buffer(0, self.batch_vertices(b));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 self.draw_batch(&mut pass, b, mesh.index_count);
@@ -350,7 +350,7 @@ impl Renderer {
                         light_batches.iter().zip(light_owner.iter().zip(light_faces)).filter(|(_, (o, f))| **o == k && **f & bit != 0)
                     {
                         pass.set_bind_group(1, &self.object_bind_group, &[]);
-                        let mesh = self.meshes[b.mesh].as_ref().expect("uploaded mesh"); // candidates filtered to have uploaded meshes
+                        let Some(mesh) = self.meshes[b.mesh].as_ref() else { continue };
                         pass.set_vertex_buffer(0, self.batch_vertices(b));
                         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                         self.draw_batch(&mut pass, b, mesh.index_count);

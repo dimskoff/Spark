@@ -207,7 +207,7 @@ impl Renderer {
         if world.render.postfx.taa {
             return;
         }
-        let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
+        let Some(target) = self.scene_target.as_ref() else { return };
         let view = target.color_view.clone();
         self.draw_scene_layer_into(encoder, world, &view);
     }

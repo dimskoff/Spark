@@ -637,7 +637,9 @@ impl Net {
         }
         let (id, token, backlog, fresh) = match resume {
             Some(t) => {
-                let (id, p) = players.iter_mut().find(|(_, p)| p.token == t).expect("checked above");
+                let Some((id, p)) = players.iter_mut().find(|(_, p)| p.token == t) else {
+                    return;
+                };
                 p.link = Some(link);
                 p.lost_since = None;
                 p.backlog_bytes = 0;

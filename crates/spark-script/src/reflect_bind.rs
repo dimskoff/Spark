@@ -360,7 +360,7 @@ fn what_of(path: &str, lua_name: &str) -> String {
 /// Registers the getter and setter of every bound field on `Obj`.
 pub(crate) fn add_fields<F: UserDataFields<Obj>>(f: &mut F) {
     for (lua_name, path) in bound_fields() {
-        let acc = ACCESSORS.iter().find(|a| a.path == path).expect("filtered by bound_fields");
+        let Some(acc) = ACCESSORS.iter().find(|a| a.path == path) else { continue };
         let (get, stage, set) = (acc.get, acc.stage, acc.set);
         // `obj.layer` is the one bound field that may hand out a collision layer: it goes through the world's
         // authoritative 32-name table like `add_body` / `obj.body = {...}` do.
@@ -397,7 +397,7 @@ pub(crate) fn add_fields<F: UserDataFields<Obj>>(f: &mut F) {
 /// Registers the bound members of `obj.light` (`type`, `color`, `intensity`, `range`, `shadows`).
 pub(crate) fn add_light_fields<F: UserDataFields<LightRef>>(f: &mut F) {
     for (lua_name, path) in bound_light_fields() {
-        let acc = LIGHT_ACCESSORS.iter().find(|a| a.path == path).expect("filtered by bound_light_fields");
+        let Some(acc) = LIGHT_ACCESSORS.iter().find(|a| a.path == path) else { continue };
         let get = acc.get;
         f.add_field_method_get(lua_name, move |lua, this| with_light(lua, this.0, |l| get(lua, l)));
         f.add_field_method_set(lua_name, move |lua, this, v: Value| with_light(lua, this.0, |l| set_light_key(l, lua_name, &v, "light")));

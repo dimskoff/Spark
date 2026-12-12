@@ -45,7 +45,7 @@ impl Renderer {
         while self.meshes.len() < assets.mesh_count() {
             // loop condition guarantees mesh id < assets.mesh_count().
             let id = MeshId(self.meshes.len() as u32);
-            let data = assets.mesh(id).expect("mesh id in range");
+            let Some(data) = assets.mesh(id) else { self.mesh_uids.push(0); self.meshes.push(None); continue; };
             let uid = assets.mesh_uid(id);
             self.mesh_uids.push(uid);
             if let Some(gpu) = old_meshes.remove(&uid) {
@@ -84,7 +84,7 @@ impl Renderer {
         while self.textures.len() < assets.texture_count() {
             // loop condition guarantees texture id < assets.texture_count().
             let id = TextureId(self.textures.len() as u32);
-            let image = assets.texture(id).expect("texture id in range");
+            let Some(image) = assets.texture(id) else { break };
             let uid = assets.texture_uid(id);
             self.texture_uids.push(uid);
             if let Some(gpu) = old_textures.remove(&uid) {
@@ -106,7 +106,7 @@ impl Renderer {
         while self.cubemaps.len() < assets.cubemap_count() {
             // loop condition guarantees cubemap id < assets.cubemap_count().
             let id = CubemapId(self.cubemaps.len() as u32);
-            let faces = assets.cubemap(id).expect("cubemap id in range");
+            let Some(faces) = assets.cubemap(id) else { break };
             let uid = assets.cubemap_uid(id);
             self.cubemap_uids.push(uid);
             if let Some(gpu) = old_cubemaps.remove(&uid) {

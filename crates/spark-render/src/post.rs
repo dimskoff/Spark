@@ -405,7 +405,7 @@ impl Renderer {
         world: &World,
     ) -> u32 {
         let output = (self.width, self.height);
-        let scene_size = self.scene_target.as_ref().expect("scene target").size; // ensure_scene_target() was called
+        let Some(scene_size) = self.scene_target.as_ref().map(|t| t.size) else { return 0 };
         // Temporal upscaling: TAA is on and `graphics.render_scale` (the same knob as `graphics.scale`) renders the
         // 3D image between half and full output size. `graphics.height` keeps its own pixel-art path; values below
         // 0.5 are pixel art too and are stretched by the plain final copy.
@@ -500,8 +500,7 @@ impl Renderer {
         // With TAA the 2D "scene" layer goes after the temporal pass; if that pass did not make it into the chain (its
         // pipeline failed), it goes into the scene image as without TAA.
         let taa_runs = plan.velocity.is_some();
-        if world.render.postfx.taa && !taa_runs {
-            let scene = self.scene_target.as_ref().expect("scene target").color_view.clone();
+        if world.render.postfx.taa && !taa_runs && let Some(scene) = self.scene_target.as_ref().map(|t| t.color_view.clone()) {
             self.draw_scene_layer_into(encoder, world, &scene);
         }
         let game_passes = chain.iter().filter(|c| c.0 != ShaderRef::Copy).count() as u32;
@@ -510,9 +509,8 @@ impl Renderer {
             TextureFilter::Nearest => self.texture_samplers[2].clone(),
             TextureFilter::Linear => self.texture_samplers[3].clone(),
         };
-        let (scene_view, depth_view) = {
-            let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
-            (target.color_view.clone(), target.depth_view.clone())
+        let Some((scene_view, depth_view)) = self.scene_target.as_ref().map(|t| (t.color_view.clone(), t.depth_view.clone())) else {
+            return 0;
         };
         // Timestamps are indexed by EXECUTED pass, not by declared index: a stage the frame skips leaves no query
         // pair, so the resolved times would otherwise be paired with the next pass's name.
@@ -838,7 +836,7 @@ impl Renderer {
                 h.resources = resources;
             }
         }
-        let h = self.taa.as_mut().expect("made above");
+        let Some(h) = self.taa.as_mut() else { return };
         let usable = match h.decided {
             Some((f, usable)) if f == frame => usable,
             _ => {

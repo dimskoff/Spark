@@ -717,12 +717,11 @@ pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
         }
         with(lua, |w| {
             let o = w.scene.get(this.0).ok_or_else(dead)?;
-            if o.body.is_none() {
+            let Some(body) = o.body.as_ref() else {
                 return Err(rt(
                     "move: the object needs a body, e.g. obj:add_body({ type = \"kinematic\", shape = \"capsule\", radius = 0.3, height = 1.8 })",
                 ));
-            }
-            let body = o.body.as_ref().expect("checked above");
+            };
             if body.kind != spark_core::BodyKind::Kinematic {
                 return Err(rt("move: character controller requires a kinematic body"));
             }

@@ -374,7 +374,7 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
     let index = (0..=u16::MAX)
         .map(|i| rep.next_index.wrapping_add(i))
         .find(|i| !rep.sent.iter().any(|s| s.index == *i))
-        .expect("fewer than 65535 replicated");
+        .ok_or_else(|| rt("net.replicate: limit of 65535 replicated objects reached"))?;
     rep.next_index = index.wrapping_add(1);
     let incarnation = rep.next_incarnation;
     rep.next_incarnation = incarnation.wrapping_add(1);

@@ -35,7 +35,7 @@ pub fn set_clip_markers(world: &mut World, root: ObjectId, clip: &str, mut marke
         return Err(format!("marker names must be nonempty and times must be within 0..{duration} seconds"));
     }
     markers.sort_by(|a, b| a.time.total_cmp(&b.time));
-    world.animator.instances.get_mut(&root).expect("instance exists").markers.insert(index, markers);
+    if let Some(inst) = world.animator.instances.get_mut(&root) { inst.markers.insert(index, markers); }
     Ok(())
 }
 
@@ -180,7 +180,7 @@ pub fn set_morph_weights(world: &mut World, root: ObjectId, node: &str, weights:
     if weights.len() != expected || weights.iter().any(|weight| !weight.is_finite()) {
         return Err(format!("model node '{node}' requires {expected} finite morph weights"));
     }
-    let inst = world.animator.instances.get_mut(&root).expect("instance exists");
+    let inst = world.animator.instances.get_mut(&root).ok_or("model instance no longer exists")?;
     inst.morph_evaluated.insert(index, weights.clone());
     inst.morph_weights.insert(index, weights);
     inst.skinned_once = false;
@@ -243,7 +243,7 @@ pub fn play(world: &mut World, root: ObjectId, clip: &str, p: AnimParams) -> Res
             format!("play: no animation '{clip}' (available: {})", names.join(", "))
         }
     })?;
-    let inst = world.animator.instances.get_mut(&root).expect("checked above");
+    let inst = world.animator.instances.get_mut(&root).ok_or("model instance no longer exists")?;
     inst.machine = None;
     inst.matching = None;
     let fade = p.fade.max(0.0);
@@ -314,7 +314,7 @@ pub fn play_layer(world: &mut World, root: ObjectId, name: &str, clip: &str, p: 
         None
     };
     let start = if p.speed < 0.0 { model.clips[index].duration } else { 0.0 };
-    let inst = world.animator.instances.get_mut(&root).expect("instance exists");
+    let inst = world.animator.instances.get_mut(&root).ok_or("model instance no longer exists")?;
     // A replaced layer hands its current weight on, so replacing with a fade does not pop.
     let mut from = 0.0;
     if let Some(old) = inst.layers.remove(name) {
@@ -1293,7 +1293,7 @@ pub fn apply_animator(world: &mut World, root: ObjectId) -> Result<(), String> {
         }
         markers.entry(*clip).or_default().push(ClipMarker { time: m.time, name: m.name.clone(), payload: m.payload.clone() });
     }
-    let inst = world.animator.instances.get_mut(&root).expect("attached above");
+    let inst = world.animator.instances.get_mut(&root).ok_or("model instance no longer exists")?;
     inst.machine = Some(Machine::new(built.states, built.transitions, built.triggers, built.initial));
     inst.matching = None;
     inst.markers = markers;
@@ -1439,7 +1439,7 @@ pub fn set_motion_matching(world: &mut World, root: ObjectId, spec: Option<Motio
         let model = world.assets.model(model_id).ok_or("model was unloaded")?;
         Arc::new(MotionDatabase::build(model, &spec)?)
     };
-    let inst = world.animator.instances.get_mut(&root).expect("checked above");
+    let inst = world.animator.instances.get_mut(&root).ok_or("model instance no longer exists")?;
     inst.machine = None;
     inst.matching = Some(MotionState { database, target: MotionTarget::default(), timer: search, search, blend, searched: false });
     inst.skinned_once = false;

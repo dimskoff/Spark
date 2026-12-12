@@ -695,7 +695,7 @@ impl Assets {
         let target_model = self.model(target).ok_or("target model was unloaded")?;
         let source_model = self.model(source).ok_or("source model was unloaded")?;
         let clip = target_model.retarget_clip(source_model, clip, name, mapping, translation_scale)?;
-        self.models[target.0 as usize].as_mut().expect("target was checked").clips.push(clip);
+        self.models.get_mut(target.0 as usize).and_then(Option::as_mut).ok_or("target model was unloaded")?.clips.push(clip);
         Ok(())
     }
 

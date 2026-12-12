@@ -715,7 +715,7 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
     }
     let res = if info.required { (info.set)(&mut o, "", v) } else { (info.add)(&mut o, Some(&v)) };
     res.map_err(ComponentError::Invalid)?;
-    let full = (info.get)(&o).expect("the component was just stored");
+    let Some(full) = (info.get)(&o) else { return Err(ComponentError::Invalid(ReflectError::WrongType { path: name.to_string(), expected: info.name, got: "none" })); };
     let mut out = strip_transient(info.info(), full, false);
     if let Value::Map(pairs) = &mut out {
         pairs.extend(paths.into_iter().map(|(k, p)| (k, Value::Asset(p))));
@@ -764,7 +764,7 @@ fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
     }
     let mut stack: Vec<ObjectId> = roots.iter().rev().copied().filter(|r| world.scene.get(*r).is_some_and(|o| !o.transient)).collect();
     while let Some(oid) = stack.pop() {
-        let id = world.node_id(oid).expect("the object is alive");
+        let Some(id) = world.node_id(oid) else { continue };
         let obj = world.scene[oid].clone();
         let parent = obj.parent().and_then(|p| world.node_id(p));
         // What the engine made for this run is not part of the file, at any depth (with its own children).
@@ -1045,10 +1045,14 @@ fn build_staged(
     // Children come after their parent in `order`: fold from the back (they arrive reversed).
     let mut root_docs = Vec::new();
     for &i in order.iter().rev() {
-        let mut d = docs[i].take().expect("each node is folded once");
+        let Some(mut d) = docs[i].take() else { continue };
         d.children.reverse();
         match parent_of[i] {
-            Some(p) => docs[p].as_mut().expect("the parent is folded later").children.push(d),
+            Some(p) => {
+                if let Some(parent) = docs.get_mut(p).and_then(Option::as_mut) {
+                    parent.children.push(d);
+                }
+            }
             None => root_docs.push(d),
         }
     }
@@ -1117,7 +1121,7 @@ fn in_place_steps(world: &mut World, docs: Vec<NodeDoc>, old_roots: &[ObjectId])
     let mut child_positions = HashMap::new();
     let mut parents = HashSet::new();
     for doc in docs {
-        let id = doc.id.as_ref().expect("document roots have IDs");
+        let Some(id) = doc.id.as_ref() else { continue };
         let root = world.find_node(id).ok_or_else(|| CommandError::NoSuchNode(id.clone()))?;
         let parent = world.scene[root].parent();
         let mut ancestor = parent;

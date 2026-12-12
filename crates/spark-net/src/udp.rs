@@ -81,6 +81,17 @@ fn channel_byte(c: Channel) -> u8 {
     }
 }
 
+
+fn read_u16_le(buf: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(buf.get(at..at + 2)?.try_into().ok()?))
+}
+fn read_u32_le(buf: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(buf.get(at..at + 4)?.try_into().ok()?))
+}
+fn read_u64_le(buf: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(buf.get(at..at + 8)?.try_into().ok()?))
+}
+
 fn byte_channel(b: u8) -> Option<Channel> {
     match b {
         0 => Some(Channel::Reliable),
@@ -419,7 +430,7 @@ impl Udp {
                 if c.in_flight > 0 && c.in_flight + size > c.window {
                     break;
                 }
-                let (msg, frags) = c.queue.pop_front().expect("front exists");
+                let Some((msg, frags)) = c.queue.pop_front() else { break };
                 c.queue_bytes = c.queue_bytes.saturating_sub(size);
                 c.in_flight += size;
                 for (i, d) in frags.into_iter().enumerate() {
@@ -465,8 +476,9 @@ impl Udp {
         if rest.len() < 6 + 4 + 8 || &rest[..6] != MAGIC {
             return;
         }
-        let proto = u32::from_le_bytes(rest[6..10].try_into().expect("4 bytes"));
-        let nonce = u64::from_le_bytes(rest[10..18].try_into().expect("8 bytes"));
+        let (Some(proto), Some(nonce)) = (read_u32_le(rest, 6), read_u64_le(rest, 10)) else {
+            return;
+        };
         // A scanner reconnecting every 100 ms is normal; a flood of CONNECTs is not. Ignored without an answer, so the
         // host cannot be used for amplification.
         if !self.connect_allowed(from, now) {
@@ -511,7 +523,7 @@ impl Udp {
 
     fn on_answer(&mut self, kind: u8, from: SocketAddr, rest: &[u8], now: Instant) {
         let Role::Client { server, nonce, accepted, .. } = &mut self.role else { return };
-        if from != *server || *accepted || rest.len() < 8 || u64::from_le_bytes(rest[..8].try_into().expect("8 bytes")) != *nonce {
+        if from != *server || *accepted || read_u64_le(rest, 0) != Some(*nonce) {
             return;
         }
         if kind == REFUSE {
@@ -531,9 +543,10 @@ impl Udp {
             return;
         }
         let Some(channel) = byte_channel(rest[0]) else { return };
-        let msg = u32::from_le_bytes(rest[1..5].try_into().expect("4 bytes"));
-        let frag = u16::from_le_bytes(rest[5..7].try_into().expect("2 bytes")) as usize;
-        let count = u16::from_le_bytes(rest[7..9].try_into().expect("2 bytes")) as usize;
+        let (Some(msg), Some(frag), Some(count)) = (read_u32_le(rest, 1), read_u16_le(rest, 5), read_u16_le(rest, 7)) else {
+            return;
+        };
+        let (frag, count) = (frag as usize, count as usize);
         let payload = &rest[9..];
         if count == 0
             || frag >= count
@@ -635,10 +648,11 @@ impl Udp {
         if rest.len() < 2 {
             return;
         }
-        let n = u16::from_le_bytes(rest[..2].try_into().expect("2 bytes")) as usize;
+        let Some(n) = read_u16_le(rest, 0).map(usize::from) else { return };
         let Some(c) = self.conns.get_mut(&peer) else { return };
         for e in rest[2..].as_chunks::<6>().0.iter().take(n) {
-            let key = (u32::from_le_bytes(e[..4].try_into().expect("4 bytes")), u16::from_le_bytes(e[4..6].try_into().expect("2 bytes")));
+            let (Some(k_msg), Some(k_frag)) = (read_u32_le(e, 0), read_u16_le(e, 4)) else { continue };
+            let key = (k_msg, k_frag);
             if let Some(u) = c.unacked.remove(&key) {
                 c.in_flight = c.in_flight.saturating_sub(u.datagram.len());
                 if u.resends == 0 {

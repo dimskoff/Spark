@@ -99,7 +99,7 @@ fn get_field(lua: &Lua, id: ShaderId, key: &str) -> LuaResult<Value> {
             if names.is_empty() { "none - declare `struct Params { ... }` in the shader".to_string() } else { names.join(", ") }
         )));
     };
-    let v = data.param(key).expect("param exists");
+    let Some(v) = data.param(key) else { return Ok(Value::Nil); };
     Ok(match p.ty {
         ParamType::F32 | ParamType::I32 | ParamType::U32 => Value::Number(v[0] as f64),
         ParamType::Vec2 => Value::Vector(Vector::new(v[0], v[1], 0.0)),

@@ -295,8 +295,7 @@ impl Renderer {
                 });
             }
             let state = plan.state();
-            if grown || skinning.uploaded != state {
-                let palette = skinning.palette.as_ref().expect("created above");
+            if (grown || skinning.uploaded != state) && let Some(palette) = skinning.palette.as_ref() {
                 self.queue.write_buffer(&palette.buffer, 0, bytemuck::cast_slice(plan.joints()));
                 skinning.uploaded = state;
             }
@@ -326,7 +325,7 @@ impl Renderer {
                         },
                     );
                 }
-                let draw = skinning.draws.get_mut(&object).expect("created above");
+                let Some(draw) = skinning.draws.get_mut(&object) else { continue };
                 let pose = pose_hash(&plan.joints()[slice.first as usize..][..slice.len as usize]);
                 let source = (inputs.source_uid, inputs.version);
                 if draw.pose == Some(pose) && draw.source == source {

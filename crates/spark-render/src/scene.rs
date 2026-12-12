@@ -58,7 +58,7 @@ impl Renderer {
         self.exposure_begin(rs.postfx.auto_exposure.as_ref(), world.time.dt);
         let samples = self.supported_samples(rs.msaa.max(1));
         self.ensure_scene_target(rs.internal_size(self.width, self.height), samples);
-        let internal = self.scene_target.as_ref().expect("scene target").size; // ensure_scene_target() was called
+        let Some(internal) = self.scene_target.as_ref().map(|t| t.size) else { return Err("scene target not initialized".into()) };
         self.ssr.sync(&self.device, rs.ssr > 0.0 || rs.ssgi > 0.0 || rs.contact_shadows > 0.0, internal, self.scene_format);
         // Culling phase 2: the previous frame's depth, reduced and read back, becomes the pyramid `occluded` tests
         // against below. A failed readback only costs this frame's occlusion, never the frame.
@@ -652,8 +652,8 @@ impl Renderer {
                     let r = &mut cascade_batches[sun_owner];
                     *r = if r.0 == r.1 { (n - 1, n) } else { (r.0, n) };
                 }
-            } else if light_part {
-                *light_faces.last_mut().expect("light batch") |= faces;
+            } else if light_part && let Some(last) = light_faces.last_mut() {
+                *last |= faces;
             }
             scratch.extend_from_slice(bytemuck::bytes_of(&c.uniform));
         }
@@ -853,7 +853,7 @@ impl Renderer {
         if sky.is_some() && opaque {
             self.ensure_sky_pipeline(samples);
         }
-        let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
+        let Some(target) = self.scene_target.as_ref() else { return };
         let blended = |b: &Batch3| b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0;
         {
             let (color_view, resolve, depth_view) = match &target.msaa {

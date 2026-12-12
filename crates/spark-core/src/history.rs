@@ -163,9 +163,8 @@ impl History {
         }
         let steps: Vec<Entry> = self.undo.drain(start..).collect();
         let state = steps.last().map_or(self.base_state, |e| e.state);
-        let (forward, inverse) = if steps.len() == 1 {
-            let e = steps.into_iter().next().expect("one step");
-            (e.forward, e.inverse)
+        let (forward, inverse) = if let [e] = steps.as_slice() {
+            (e.forward.clone(), e.inverse.clone())
         } else {
             let inverses: Vec<Command> = steps.iter().rev().map(|e| e.inverse.clone()).collect();
             (Command::Batch(steps.into_iter().map(|e| e.forward).collect()), Command::Batch(inverses))

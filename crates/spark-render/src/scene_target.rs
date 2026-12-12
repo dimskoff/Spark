@@ -145,7 +145,7 @@ impl Renderer {
                 });
                 self.depth_resolve_pipelines.insert(samples, p);
             }
-            let target = self.scene_target.as_ref().expect("scene target"); // ensure_scene_target() was called
+            let Some(target) = self.scene_target.as_ref() else { return };
             if let Some(bg) = &target.depth_resolve {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("spark depth resolve"),

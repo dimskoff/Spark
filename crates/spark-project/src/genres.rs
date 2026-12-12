@@ -48,7 +48,8 @@ pub(crate) fn platformer_assets(dir: &std::path::Path) -> Result<(), String> {
                 "tilewidth": TILE, "tileheight": TILE, "tilecount": 3, "columns": 3,
                 "tiles": [{"id": 0, "properties": props}, {"id": 1, "properties": props}]}]
         });
-        std::fs::write(&map, serde_json::to_string_pretty(&json).unwrap()).map_err(|e| format!("{}: {e}", map.display()))?;
+        let text = serde_json::to_string_pretty(&json).map_err(|e| format!("{}: {e}", map.display()))?;
+        std::fs::write(&map, text).map_err(|e| format!("{}: {e}", map.display()))?;
     }
     let atlas = dir.join("valley.png");
     if !atlas.exists() {

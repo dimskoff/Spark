@@ -828,7 +828,7 @@ fn load(lua: &Lua, path: String) -> LuaResult<LuaTilemap> {
     with(lua, |w| {
         for (set, image) in tiles.sets.iter_mut().zip(images) {
             let texture = crate::untimed(|| w.assets.load_texture(&image)).map_err(err)?;
-            let data = w.assets.texture(texture).expect("loaded texture");
+            let data = w.assets.texture(texture).ok_or_else(|| err(format!("texture '{image}' could not be read")))?;
             let (columns, rows) = set.atlas_grid(data.width, data.height);
             let capacity = u32::try_from(columns.saturating_mul(rows)).unwrap_or(u32::MAX);
             if columns == 0 || rows == 0 || set.count.is_some_and(|n| n > capacity) {

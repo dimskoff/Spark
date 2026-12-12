@@ -15,7 +15,7 @@ impl Renderer {
     pub(crate) fn sync_shaders(&mut self, assets: &Assets) {
         for i in 0..assets.shader_count() {
             // loop bound is assets.shader_count(), so id is in range.
-            let data = assets.shader(spark_core::ShaderId(i as u32)).expect("shader id in range");
+            let Some(data) = assets.shader(spark_core::ShaderId(i as u32)) else { continue };
             if self.shaders.get(i).is_none_or(|s| s.version != data.version) {
                 let g = gpu_shader(&self.device, &self.shader_layout, &self.texture_samplers, &self.white, &self.textures, data);
                 if i < self.shaders.len() {

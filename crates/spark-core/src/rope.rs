@@ -464,13 +464,13 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
     if length < distance - MIN_LENGTH {
         let dynamic_b = b_real.is_some_and(|id| is_dynamic(world, id));
         let dynamic_a = a_real.is_some_and(|id| is_dynamic(world, id));
-        if dynamic_b {
+        if let Some(b_id) = b_real.filter(|_| dynamic_b) {
             let target = a_point + (b_point - a_point).normalize_or(Vec3::NEG_Y) * length;
-            world.scene.translate_world(b_real.expect("a dynamic end is an object"), target - b_point);
+            world.scene.translate_world(b_id, target - b_point);
             b_point = target;
-        } else if dynamic_a {
+        } else if let Some(a_id) = a_real.filter(|_| dynamic_a) {
             let target = b_point + (a_point - b_point).normalize_or(Vec3::NEG_Y) * length;
-            world.scene.translate_world(a_real.expect("a dynamic end is an object"), target - a_point);
+            world.scene.translate_world(a_id, target - a_point);
             a_point = target;
         } else {
             // Two fixed ends cannot come closer: the only stable rope is one stretched across the whole gap.

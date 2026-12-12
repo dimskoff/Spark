@@ -183,8 +183,8 @@ pub(crate) struct Batch3 {
 /// light boundary), when the draw identity changes, or when the batch reached the instance limit of one draw.
 /// Returns `true` when a batch was started; the caller appends the record to the instance buffer itself.
 pub(crate) fn push_instance(batches: &mut Vec<Batch3>, key: BatchKey, first: u32, capacity: u32, break_run: bool) -> bool {
-    if !break_run && batches.last().is_some_and(|b| b.can_extend(key, capacity)) {
-        batches.last_mut().expect("batch").count += 1; // checked is_some() above
+    if !break_run && let Some(last) = batches.last_mut() && last.can_extend(key, capacity) {
+        last.count += 1;
         return false;
     }
     batches.push(Batch3::start(key, first));

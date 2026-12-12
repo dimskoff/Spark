@@ -310,11 +310,11 @@ impl<'a> ModelSource<'a> {
     fn parse(bytes: &'a [u8]) -> Option<Self> {
         if bytes.starts_with(b"glTF") {
             let header = bytes.get(..20)?;
-            let u32_at = |offset| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
-            if u32_at(4) != 2 || u32_at(8) as usize != bytes.len() || &header[16..20] != b"JSON" {
+            let u32_at = |offset: usize| -> Option<u32> { Some(u32::from_le_bytes(header.get(offset..offset + 4)?.try_into().ok()?)) };
+            if u32_at(4)? != 2 || u32_at(8)? as usize != bytes.len() || &header[16..20] != b"JSON" {
                 return None;
             }
-            let end = 20usize.checked_add(u32_at(12) as usize)?;
+            let end = 20usize.checked_add(u32_at(12)? as usize)?;
             Some(Self { json: serde_json::from_slice(bytes.get(20..end)?).ok()?, binary_tail: Some(bytes.get(end..)?) })
         } else {
             Some(Self { json: serde_json::from_slice(bytes).ok()?, binary_tail: None })
@@ -824,7 +824,7 @@ fn plan_rename(dir: &Path, from: &str, to: &str) -> Result<RenamePlan, String> {
         let text = std::str::from_utf8(original(&path)?).map_err(|e| format!("cannot read '{path}': {e}"))?;
         let mut json = serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .map_err(|error| format!("cannot read Tiled dependencies in '{path}': {error}"))?;
-        let source = TiledSource::of(&path).expect("Tiled source");
+        let Some(source) = TiledSource::of(&path) else { continue };
         let new_owner = if path == from { &to } else { &path };
         let new_folder = new_owner.rsplit_once('/').map_or("", |(folder, _)| folder);
         let mut changed = false;

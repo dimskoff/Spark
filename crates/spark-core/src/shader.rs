@@ -269,9 +269,8 @@ impl ShaderData {
     pub fn recompile(&mut self, code: &str) -> Result<(), String> {
         let mut new = Self::compile(&self.name, code)?;
         for p in &self.params {
-            if new.params.iter().any(|q| q.name == p.name && q.ty == p.ty) {
-                let v = self.param(&p.name).expect("own param");
-                new.set_param(&p.name, &v).expect("same type");
+            if new.params.iter().any(|q| q.name == p.name && q.ty == p.ty) && let Some(v) = self.param(&p.name) {
+                let _ = new.set_param(&p.name, &v);
             }
         }
         new.textures = self.textures;
@@ -324,7 +323,7 @@ impl ShaderData {
         Some(
             (0..p.ty.len())
                 .map(|i| {
-                    let b: [u8; 4] = self.values[at + i * 4..at + i * 4 + 4].try_into().expect("4 bytes");
+                    let b: [u8; 4] = self.values.get(at + i * 4..at + i * 4 + 4).and_then(|s| s.try_into().ok()).unwrap_or([0; 4]);
                     match p.ty {
                         ParamType::I32 => i32::from_le_bytes(b) as f32,
                         ParamType::U32 => u32::from_le_bytes(b) as f32,
