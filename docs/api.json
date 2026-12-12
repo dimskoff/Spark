@@ -12335,7 +12335,7 @@
                 "optional": false
               }
             ],
-            "ret": "()",
+            "ret": "boolean",
             "doc": ""
           }
         },

@@ -31,6 +31,7 @@ Spark Engine flags:
   --screenshot-every N  also save a PNG every N frames (PATH-00042.png next to --screenshot)
   --input FILE          scripted input for headless runs, one event per line:
                         `FRAME key|mouse_button DOWN|UP NAME`, `FRAME mouse X Y`, `FRAME wheel AMOUNT`, `FRAME text STRING`
+  --save-file PATH      use a separate save file for this Luau game, including headless and packed runs
   --bench               headless: draw every frame and print frame times as JSON at exit (see `spark bench`)
   --timeout SECONDS     fail if the run takes longer than this (real time; `none` = no limit)
   --max-fps N           frame limiter (also when vsync is off; minimized windows sleep anyway)
@@ -67,6 +68,8 @@ pub struct RunArgs {
     pub dump_scene_json: Option<PathBuf>,
     pub screenshot_every: Option<u64>,
     pub input: Option<PathBuf>,
+    /// Explicit save destination for Luau games. Headless runs default to memory.
+    pub save_file: Option<PathBuf>,
     /// `--snapshot-ring N`: keep the last N frames of the run as snapshots (`spark_core::SnapshotRing`).
     pub snapshot_ring: Option<usize>,
     /// `--snapshot-out PATH`: save the newest snapshot of the ring at exit.
@@ -143,6 +146,13 @@ impl RunArgs {
                     out.screenshot_every = Some(n.max(1));
                 }
                 "--input" => out.input = Some(PathBuf::from(value("--input")?)),
+                "--save-file" => {
+                    let path = value("--save-file")?;
+                    if path.is_empty() || path.starts_with("--") {
+                        return Err("--save-file needs a file path".into());
+                    }
+                    out.save_file = Some(PathBuf::from(path));
+                }
                 "--snapshot-ring" => {
                     out.snapshot_ring =
                         Some(value("--snapshot-ring")?.parse().map_err(|_| "--snapshot-ring: expected a whole number".to_string())?);
@@ -238,6 +248,7 @@ const FLAGS: &[&str] = &[
     "--dump-scene-json",
     "--screenshot-every",
     "--input",
+    "--save-file",
     "--snapshot-ring",
     "--snapshot-out",
     "--restore",
@@ -805,7 +816,7 @@ fn pass_ms(ms: f32) -> f64 {
 /// The one shutdown path every runner uses: stops audio, writes the requested outputs, says bye to the editor,
 /// drops the renderer once and then the game (whose `Drop` flushes the save). Returns the combined output errors.
 fn shutdown<G: Game>(
-    game: Option<G>,
+    mut game: Option<G>,
     world: &mut World,
     renderer: &mut Option<Renderer>,
     args: &RunArgs,
@@ -827,7 +838,12 @@ fn shutdown<G: Game>(
     }
     // Exactly once, whatever the reason: `take` makes a second call a no-op.
     drop(renderer.take());
-    // The game owns the save file; dropping it flushes the save (and stops its worker threads).
+    // Drop cannot report errors, so ask the game to finish requested outputs before stopping its workers.
+    if let Some(game) = game.as_mut()
+        && let Err(error) = game.flush_outputs()
+    {
+        errors.push(error);
+    }
     drop(game);
     log::info!("run ended (exit {}): {}", reason.exit_code(), reason.message());
     // A failed run always reports why it ended, even when writing an output failed too.
@@ -1743,6 +1759,17 @@ mod input_script_tests {
     }
 
     #[test]
+    fn save_file_accepts_a_separate_headless_slot_but_requires_a_path() {
+        let parse = |a: &[&str]| RunArgs::parse(a.iter().map(|s| s.to_string()));
+        let args = parse(&["game", "--headless", "--save-file", "slot A.dat"]).unwrap();
+        assert_eq!(args.save_file.as_deref(), Some(std::path::Path::new("slot A.dat")));
+        assert!(parse(&["game", "--headless"]).unwrap().save_file.is_none());
+        for invalid in [&["--save-file"][..], &["--save-file", ""], &["--save-file", "--headless"]] {
+            assert!(parse(invalid).is_err());
+        }
+    }
+
+    #[test]
     fn a_run_ends_by_frames_or_timeout() {
         let args = |a: &[&str]| RunArgs::parse(a.iter().map(|s| s.to_string())).unwrap();
         let a = args(&["--frames", "3", "--timeout", "2"]);
@@ -1758,6 +1785,18 @@ mod input_script_tests {
         assert_eq!(EndReason::Frames.exit_code(), 0, "--frames finished its work");
         assert_eq!(EndReason::Timeout.exit_code(), 1, "--timeout is a failed run");
         assert_eq!(EndReason::Error("boom".into()).exit_code(), 1);
+    }
+
+    #[test]
+    fn failed_game_output_makes_a_completed_run_fail() {
+        struct Broken;
+        impl Game for Broken {
+            fn flush_outputs(&mut self) -> Result<(), String> {
+                Err("cannot save".into())
+            }
+        }
+        let err = shutdown(Some(Broken), &mut World::new(), &mut None, &RunArgs::default(), None, &EndReason::Frames, false).unwrap_err();
+        assert_eq!(err, "cannot save");
     }
 
     #[test]

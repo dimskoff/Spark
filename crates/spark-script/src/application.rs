@@ -261,12 +261,29 @@ fn fetch(uri: Uri) -> Result<Json, String> {
 }
 
 fn storage_root(lua: &Lua) -> mlua::Result<PathBuf> {
+    if let Some(storage) = lua.app_data_ref::<save::IsolatedStorage>() {
+        return Ok(storage.0.clone());
+    }
     let save_path = lua.app_data_ref::<save::SavePath>().and_then(|path| path.0.clone());
     save_path
         .as_deref()
         .and_then(Path::parent)
         .map(|parent| parent.join("storage"))
         .ok_or_else(|| rt("storage is available when a game has a persistent save directory"))
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_save_slots_do_not_share_storage() {
+    let lua = Lua::new();
+    assert!(storage_root(&lua).is_err());
+    lua.set_app_data(save::SavePath(Some(PathBuf::from("game/save.json"))));
+    assert_eq!(storage_root(&lua).unwrap(), Path::new("game/storage"));
+    for slot in ["slot.sav", "slot.dat"] {
+        let path = Path::new("game").join(slot);
+        lua.set_app_data(save::IsolatedStorage(save::sibling(&path, ".storage")));
+        assert_eq!(storage_root(&lua).unwrap(), Path::new("game").join(format!("{slot}.storage")));
+    }
 }
 
 fn storage_name(name: &str) -> mlua::Result<String> {

@@ -199,6 +199,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if path.file_name().and_then(|n| n.to_str()).is_some_and(is_guard_name) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "the Spark write guard cannot be replaced"));
     }
+    // A rename would unlink a symlink rather than update the file we read.
+    // Keep unchecked (save game / checkpoint) writes consistent with revision-checked saves.
+    regular_file(path)?;
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let (tmp, mut file) = loop {
         let tmp = parent(path).join(format!(".spark-write-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));

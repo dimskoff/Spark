@@ -353,7 +353,14 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
         }
     }
     let game_name = manifest.save_name.as_deref().unwrap_or(&title).to_string();
-    let save = if headless { None } else { default_save_path(&game_name) };
+    let game = ScriptGame::new(path);
+    let game = if let Some(file) = &app.args().save_file {
+        game.isolated_save_path(file.clone())
+    } else if headless {
+        game
+    } else {
+        game.save_path(default_save_path(&game_name))
+    };
     // Crash reports (`spark-crash.log`) and packed games' `error.log` go to <user data>/SparkGames/<game>/logs.
     engine::paths::set_game_name(&game_name);
     let seed = app.args().effective_seed();
@@ -361,11 +368,9 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
     // past a broken object script, so it still reports the scene and lists the failure.
     let diagnostic = headless && app.args().diagnostic_output();
     app.run(
-        ScriptGame::new(path)
-            .strict(headless)
+        game.strict(headless)
             .strict_objects(!diagnostic)
             .hot_reload(!headless && !packed)
-            .save_path(save)
             .application_services(!headless, manifest.http_hosts)
             .asset_memory_limit(manifest.asset_memory_limit_kib.map(|kib| kib * 1024))
             .seed(seed)

@@ -572,6 +572,10 @@ struct Slot {
     object: Option<Object>,
 }
 
+// A handle must not accidentally resolve in another Scene, including a freshly loaded editor document.
+// Snapshot installation reserves generations here too: the snapshot may come from another process.
+static NEXT_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// All objects plus camera and lighting.
 #[derive(Clone, Debug)]
 pub struct Scene {
@@ -890,9 +894,6 @@ impl Scene {
     /// Adds an object. Prefer `World::spawn`, which also sets mesh bounds.
     pub fn add(&mut self, mut object: Object) -> ObjectId {
         self.revision = next_revision();
-        // A handle must not accidentally resolve in a different Scene, including
-        // a freshly loaded editor document. Allocate generations process-wide.
-        static NEXT_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         #[allow(deprecated)] // `try_update` is newer than our Rust 1.89 minimum.
         let generation = NEXT_GENERATION
             .fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1))
@@ -1388,6 +1389,11 @@ impl Scene {
     /// for a consistent SceneSlots (the snapshot validates its own); the object count follows the slots. The scene's
     /// camera, sun, ambient, background, fog and sky are left alone.
     pub(crate) fn put_slots(&mut self, state: SceneSlots) {
+        // Only reserve after the whole snapshot has passed validation. A free slot also carries a stale
+        // handle that must never become live again. Rewinding an older snapshot cannot lower the counter.
+        if let Some(max) = state.slots.iter().map(|(generation, _)| *generation).max() {
+            NEXT_GENERATION.fetch_max(max + 1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.revision = next_revision();
         let count = state.slots.iter().filter(|(_, o)| o.is_some()).count();
         self.slots = state.slots.into_iter().map(|(generation, object)| Slot { generation, object }).collect();

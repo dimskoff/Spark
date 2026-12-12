@@ -6,6 +6,12 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ## Unreleased
 
+### CLI
+
+- Luau games and packed players accept `--save-file PATH` for isolated persistence, including when run headless.
+  The slot has its own `.storage` directory and reports write failures on exit. Save migrations reject direct
+  writes inside a step to keep rollback atomic. `save.delete` now documents its existing boolean result.
+
 ### Editor
 
 - A new look and a simpler layout, in the spirit of Godot and Roblox Studio: Phosphor icons instead of emoji, rounded

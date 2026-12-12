@@ -36,6 +36,12 @@ pub trait Game {
     /// Called every frame after `late_update`: draw 2D shapes, sprites and text on `world.canvas`.
     fn draw(&mut self, _world: &mut World) {}
 
+    /// Finish explicitly requested persistent outputs before the runner drops the game.
+    /// Returning an error makes the run fail rather than report success for a missing save.
+    fn flush_outputs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The error that currently stops the game, if any (a script error shown on screen).
     /// Tools like Spark Editor display it; `None` = running fine.
     fn error(&self) -> Option<&str> {

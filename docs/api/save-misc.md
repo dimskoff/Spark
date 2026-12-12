@@ -1,6 +1,6 @@
 # Saving, window and platform
 
-> Saving, platforms, the window, the debug overlay and remaining globals.
+> Saving and isolated `--save-file` slots, platforms, the window, the debug overlay and remaining globals.
 
 Spark 1.0.0. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
@@ -10,14 +10,19 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 
 Small persistent key/value storage in `%APPDATA%/SparkGames/<title>/save.json` (Windows),
 `~/Library/Application Support/SparkGames/<title>/` (macOS), `~/.local/share/SparkGames/<title>/` (Linux).
-Headless runs keep it in memory only. Changes are written once at the end of the frame, by a background thread
+Headless runs keep it in memory by default. Launch a loose or packed Luau game with `--save-file PATH` to test
+persistence across process restarts. Use a disposable path outside the game folder, e.g. `--save-file ../slot.dat`.
+This also isolates `storage` in `../slot.dat.storage`. The player reports an output error if the requested save fails.
+Changes are written once at the end of the frame, by a background thread
 (atomically, so a crash never leaves a half-written file; a slow disk does not stall the game), and on exit;
-`save.flush()` writes immediately and waits for the disk. A damaged file is kept as `save.json.bak`.
+`save.flush()` writes immediately and waits for the disk. A damaged file is backed up as `<path>.bak`,
+then `<path>.bak2`, etc., without overwriting earlier backups.
 
 - `save.set(key, value)` - numbers, strings, booleans, vectors and (nested) tables of them; `nil` deletes. Keys may be texts and
   numbers (also with gaps) and come back as what they were; NaN and infinity are errors
 - `save.get(key, default)` -> value or `default`; `save.has(key)`, `save.delete(key)`, `save.clear()`, `save.keys()`, `save.path()`.
-  `save.clear()` removes the game's keys but keeps `save.version()`: the data is still in the current format, so
+  `save.delete(key)` returns whether the key existed. `save.clear()` removes the game's keys but keeps
+  `save.version()`: the data is still in the current format, so
   `save.migrate` does not run its steps again.
 
 ```lua
@@ -28,7 +33,8 @@ save.set("settings", { volume = 0.8, fov = 75 })
 Save format changes between game versions: `save.migrate(version, steps)` at the start of `start()` upgrades an old save
 step by step (`steps[v]` turns version v-1 into v; change `data` in place or return a new table). It runs only the missing
 steps, all or nothing (a failing step leaves the save untouched), and stores the version; `save.version()` reads it. A save
-written by a newer game is an error and is never overwritten.
+written by a newer game is an error and is never overwritten. Only edit the step's `data` table: calling
+`save.set`, `delete`, `clear`, `flush` or `migrate` inside a migration is an error.
 
 ```lua
 save.migrate(2, {
@@ -122,7 +128,7 @@ Signatures, field names, defaults and units for the items on this page. The full
 save.set(key: string, value: any)
 save.get<T>(key: string, default: T?) -> T
 save.has(key: string) -> boolean
-save.delete(key: string)
+save.delete(key: string) -> boolean
 save.clear()
 save.keys() -> { string }
 save.flush()

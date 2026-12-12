@@ -5,8 +5,9 @@
 //! local best = save.get("best", 0)
 //! ```
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 
 use mlua::{Lua, Table, Value};
@@ -18,9 +19,20 @@ use crate::convert::*;
 #[derive(Clone, Default)]
 pub(crate) struct SavePath(pub Option<PathBuf>);
 
+/// An explicit CLI file gets its own storage directory, even when two slots share a parent.
+#[derive(Clone)]
+pub(crate) struct IsolatedStorage(pub PathBuf);
+
+pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
 struct Store {
     path: Option<PathBuf>,
     data: RefCell<Map<String, Json>>,
+    migrating: Rc<Cell<bool>>,
     /// The save file exists but could not be read, or was written by a newer version of the game: nothing is written
     /// over it (the error of every attempt).
     unreadable: RefCell<Option<String>>,
@@ -186,42 +198,49 @@ pub fn default_save_path(game: &str) -> Option<PathBuf> {
 /// The stored values. `Err` when the file is there but cannot be read (no permission, locked by another program): the
 /// game runs with an empty store that is never written, so the player's progress stays on disk.
 fn load(path: &Path) -> Result<Map<String, Json>, String> {
-    let mut bytes = std::fs::read(path);
+    let mut bytes = spark_core::file_tx::read_optional(path);
     // An antivirus or a cloud client holds the file for a moment.
     for _ in 0..10 {
         match &bytes {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) if e.kind() != std::io::ErrorKind::InvalidInput => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => break,
         }
-        bytes = std::fs::read(path);
+        bytes = spark_core::file_tx::read_optional(path);
     }
     let bytes = match bytes {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Ok(Some(b)) => b,
+        Ok(None) => return Ok(Map::new()),
         Err(e) => return Err(format!("save: cannot read '{}': {e}; it is kept as it is and nothing is saved in this run", path.display())),
     };
     match serde_json::from_slice::<Json>(&bytes) {
         Ok(Json::Object(m)) => Ok(m),
         _ => {
             // Keep the damaged file for recovery instead of overwriting it with the next save.
-            let mut bak = path.with_extension("json.bak");
-            for n in 2..100 {
-                if !bak.exists() {
-                    break;
-                }
-                bak = path.with_extension(format!("json.bak{n}"));
-            }
-            std::fs::rename(path, &bak).map_err(|e| {
-                format!(
-                    "save: '{}' is damaged and cannot be moved to '{}': {e}; nothing is saved in this run",
-                    path.display(),
-                    bak.display()
-                )
-            })?;
-            log::warn!("save file '{}' is damaged; moved to '{}', starting fresh", path.display(), bak.display());
+            // Reserve the recovery copy atomically; never overwrite a sibling, even if a different
+            // game process is recovering a slot at the same time. Keep the source until the next save.
+            let bak = backup(path, &bytes)
+                .map_err(|e| format!("save: '{}' is damaged and cannot be backed up: {e}; nothing is saved in this run", path.display()))?;
+            log::warn!("save file '{}' is damaged; backed up to '{}', starting fresh", path.display(), bak.display());
             Ok(Map::new())
         }
     }
+}
+
+fn backup(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    for n in 1..=999 {
+        let bak = if n == 1 { sibling(path, ".bak") } else { sibling(path, &format!(".bak{n}")) };
+        match std::fs::File::create_new(&bak) {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                return Ok(bak);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no unused backup name"))
 }
 
 /// Marks the store changed; the file is written by [`flush`] (end of frame) or on exit.
@@ -232,6 +251,9 @@ fn persist(store: &Store) -> LuaResult<()> {
 
 /// `save.flush()`: writes the save file now if something changed and waits for it. A failed write is an error here.
 pub(crate) fn flush(lua: &Lua) -> LuaResult<()> {
+    if lua.app_data_ref::<Store>().is_some_and(|s| s.migrating.get()) {
+        return Err(rt("save.flush: cannot flush during save.migrate"));
+    }
     match lua.app_data_mut::<Store>() {
         Some(mut s) => s.flush_now().map_err(rt),
         None => Ok(()),
@@ -268,17 +290,10 @@ fn prepare(store: &Store) -> Result<Option<(PathBuf, String)>, String> {
 /// Atomic and durable: temp file, fsync, rename (then fsync of the folder on Unix), so a crash or power loss
 /// leaves either the old or the new save, never a torn one.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("save: cannot create '{}': {e}", dir.display()))?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let err = |e: std::io::Error| format!("save: cannot write '{}': {e}", tmp.display());
-    let mut f = std::fs::File::create(&tmp).map_err(err)?;
-    f.write_all(bytes).map_err(err)?;
-    f.sync_all().map_err(err)?;
-    drop(f);
-    std::fs::rename(&tmp, path).map_err(|e| format!("save: cannot write '{}': {e}", path.display()))?;
+    spark_core::file_tx::write_atomic(path, bytes).map_err(|e| format!("save: cannot write '{}': {e}", path.display()))?;
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         // Makes the rename itself durable.
@@ -455,6 +470,15 @@ fn stored_version(data: &Map<String, Json>) -> u64 {
 /// `save.migrate(target, steps)`: brings the data from its stored version up to `target`, one step at a time
 /// (`steps[v]` turns version v - 1 into v). All or nothing: a failing step leaves the data and its version as they were.
 fn migrate(lua: &Lua, target: u64, steps: &Table) -> LuaResult<u64> {
+    // Drop the Lua app-data borrow before executing arbitrary callbacks. Reset on every exit path.
+    struct Migration(Rc<Cell<bool>>);
+    impl Drop for Migration {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+    let guard = Migration(writable(lua)?.migrating.clone());
+    guard.0.set(true);
     let (from, mut data) = {
         let s = store(lua)?;
         let d = s.data.borrow();
@@ -504,6 +528,14 @@ fn store(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, Store>> {
     lua.app_data_ref::<Store>().ok_or_else(|| rt("save: storage is not available"))
 }
 
+fn writable(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, Store>> {
+    let s = store(lua)?;
+    if s.migrating.get() {
+        return Err(rt("save: change the supplied table instead of the live store during save.migrate"));
+    }
+    Ok(s)
+}
+
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let path = lua.app_data_ref::<SavePath>().map(|p| p.0.clone()).unwrap_or_default();
     let (data, unreadable) = match path.as_deref().map(load) {
@@ -517,6 +549,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     lua.set_app_data(Store {
         path,
         data: RefCell::new(data),
+        migrating: Default::default(),
         unreadable: RefCell::new(unreadable),
         dirty: Default::default(),
         retry_at: Default::default(),
@@ -541,7 +574,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         lua.create_function(|lua, (key, value): (String, Value)| {
             check_key(&key, "save.set")?;
             let j = to_json(&value, &format!("save.set(\"{key}\")"))?;
-            let s = store(lua)?;
+            let s = writable(lua)?;
             if j.is_null() {
                 crate::convert::try_mut(&s.data, "save")?.remove(&key);
             } else {
@@ -564,7 +597,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         "delete",
         lua.create_function(|lua, key: String| {
             check_key(&key, "save.delete")?;
-            let s = store(lua)?;
+            let s = writable(lua)?;
             let had = crate::convert::try_mut(&s.data, "save")?.remove(&key).is_some();
             persist(&s)?;
             Ok(had)
@@ -573,7 +606,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     save.set(
         "clear",
         lua.create_function(|lua, ()| {
-            let s = store(lua)?;
+            let s = writable(lua)?;
             let mut d = crate::convert::try_mut(&s.data, "save")?;
             let version = d.remove(VERSION_KEY);
             d.clear();
@@ -605,6 +638,60 @@ mod tests {
     }
 
     #[test]
+    fn sibling_slots_never_clobber_other_files_or_share_recovery_names() {
+        let dir = temp("slots");
+        let unrelated = dir.join("slot.json.tmp");
+        std::fs::write(&unrelated, b"private").unwrap();
+        for name in ["slot.dat", "slot.sav"] {
+            let path = dir.join(name);
+            std::fs::write(&path, name).unwrap();
+            assert!(load(&path).unwrap().is_empty());
+            assert_eq!(std::fs::read_to_string(dir.join(format!("{name}.bak"))).unwrap(), name);
+            write_atomic(&path, br#"{"score":7}"#).unwrap();
+            assert_eq!(load(&path).unwrap()["score"], 7);
+        }
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"private");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_steps_cannot_mutate_or_flush_the_live_save() {
+        let dir = temp("migration");
+        let path = dir.join("save.json");
+        let lua = Lua::new();
+        lua.set_app_data(SavePath(Some(path.clone())));
+        install(&lua, &lua.globals()).unwrap();
+        lua.load(
+            r#"
+            save.set("level", 4)
+            save.flush()
+            for _, mutation in {
+                function() save.set("level", 8) end,
+                function() save.delete("level") end,
+                function() save.clear() end,
+                function() save.flush() end,
+                function() save.migrate(1, {function(data) data.level = 8 end}) end,
+            } do
+                local ok, err = pcall(save.migrate, 2, {
+                    function(data) data.level = 6; mutation() end,
+                    function() error("too late") end,
+                })
+                assert(not ok and string.find(tostring(err), "during save.migrate", 1, true), tostring(err))
+                assert(save.version() == 0 and save.get("level") == 4)
+            end
+        "#,
+        )
+        .exec()
+        .unwrap();
+        assert_eq!(load(&path).unwrap()["level"], 4);
+        lua.load("save.migrate(1, {function(data) data.level += 1 end}); save.flush()").exec().unwrap();
+        drop(lua);
+        let disk = load(&path).unwrap();
+        assert_eq!((disk["level"].as_u64(), stored_version(&disk)), (Some(5), 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn damaged_files_are_kept_aside_every_time() {
         let dir = temp("damaged");
         let path = dir.join("save.json");
@@ -629,6 +716,7 @@ mod tests {
         let mut store = Store {
             path: Some(path.clone()),
             data: RefCell::new(Map::new()),
+            migrating: Default::default(),
             unreadable: RefCell::new(Some(e)),
             dirty: std::cell::Cell::new(true),
             retry_at: Default::default(),
@@ -645,6 +733,7 @@ mod tests {
         Store {
             path: Some(path.to_path_buf()),
             data: RefCell::new(Map::new()),
+            migrating: Default::default(),
             unreadable: RefCell::new(None),
             dirty: Default::default(),
             retry_at: Default::default(),

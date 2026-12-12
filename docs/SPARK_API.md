@@ -41,7 +41,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Networking and Discord](api/networking.md) - Host/join multiplayer, named messages, the dedicated server and Discord presence.
 - [Assets, scenes and localization](api/assets.md) - Asset ids, scenes and prefabs, localization and loading.
 - [Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
-- [Saving, window and platform](api/save-misc.md) - Saving, platforms, the window, the debug overlay and remaining globals.
+- [Saving, window and platform](api/save-misc.md) - Saving and isolated `--save-file` slots, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
 - [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
 - [Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.
@@ -384,7 +384,7 @@ Tabs, dropdowns, modals, lists, tables, trees, text fields and background jobs.
 
 ## Saving
 
-Small persistent key/value storage, when it is written and how to clear it.
+Persistent key/value storage: isolated slots, migration, backups and flushing.
 
 [Read Saving, window and platform](api/save-misc.md#saving).
 

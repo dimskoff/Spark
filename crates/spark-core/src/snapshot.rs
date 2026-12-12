@@ -9,7 +9,7 @@
 //!
 //! - the scene: every slot with its generation (so an [`ObjectId`] taken before the snapshot resolves again and one
 //!   taken after it does not), each object's name, transform, bounds, visibility, tags, script (path and props), node
-//!   id, parent link, root order, mesh and LOD list, material, body, 2D body, light, particle emitter spec, animator
+//!   id, parent link, child order, root order, mesh and LOD list, material, body, 2D body, light, particle emitter spec, animator
 //!   state machine, camera component, interpolation state and the transient flag; the free list; the script order
 //!   (`scripted`, `script_seq`, `script_epoch`) and the camera node order; and the scene camera, sun, ambient,
 //!   background, fog and sky;
@@ -48,7 +48,7 @@
 //! build is `SPK-1404`, an unreadable, truncated, oversized or corrupt one is `SPK-1405`. The codes live in one
 //! helper so they can be swapped for dedicated ones later.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
 use glam::{Quat, Vec2, Vec3};
@@ -89,6 +89,10 @@ const HEADER_LEN: usize = MAGIC.len() + 4;
 
 /// Largest snapshot accepted or written: 8 MiB. A corrupt header that claims more is refused before any read.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// A restore advances the process-wide ObjectId allocator. Never let a file push it to the brink of
+/// exhaustion: leave at least this many fresh handles for this and other scenes in the process.
+const GENERATION_HEADROOM: u32 = 1 << 20;
 
 /// Deepest script prop value a snapshot keeps; deeper values are stored as `none` (a script prop this deep does not
 /// exist in practice, and a corrupt file must not recurse without a bound).
@@ -170,22 +174,37 @@ impl Snapshot {
         self.objects
     }
 
-    /// The size of [`Snapshot::to_bytes`].
+    /// The raw wire size including the header. Counting a ring's frames does not allocate a second payload.
     pub fn bytes(&self) -> usize {
-        self.to_bytes().len()
+        self.encoded_len().unwrap_or_default()
     }
 
-    /// The file form: the magic, the format version as a little-endian `u32` and the payload as bincode 2.
+    fn encoded_len(&self) -> Result<usize, SnapshotError> {
+        let mut size = bincode::enc::write::SizeWriter::default();
+        bincode::serde::encode_into_writer(&self.payload, &mut size, bincode::config::standard())
+            .map_err(|e| SnapshotError::corrupt(format!("cannot measure snapshot: {e}")))?;
+        Ok(HEADER_LEN + size.bytes_written)
+    }
+
+    /// The raw wire form, including snapshots too large for a file. Use [`Self::save`] for a loadable checkpoint.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER_LEN + 4096);
-        out.extend_from_slice(&MAGIC);
-        out.extend_from_slice(&VERSION.to_le_bytes());
-        // A payload of finite numbers and strings cannot fail to encode with the standard configuration; were it to,
-        // the header alone is not a decodable snapshot, so `from_bytes` reports a corrupt file instead of guessing.
-        if let Ok(payload) = bincode::serde::encode_to_vec(&self.payload, bincode::config::standard()) {
-            out.extend_from_slice(&payload);
+        self.encode(usize::MAX).unwrap_or_default()
+    }
+
+    fn encode(&self, limit: usize) -> Result<Vec<u8>, SnapshotError> {
+        let len = self.encoded_len()?;
+        if len > limit {
+            return Err(SnapshotError::corrupt(format!(
+                "snapshot of {len} bytes exceeds the {} MiB limit including the header",
+                MAX_BYTES / (1024 * 1024)
+            )));
         }
-        out
+        let mut out = vec![0; len];
+        out[..MAGIC.len()].copy_from_slice(&MAGIC);
+        out[MAGIC.len()..HEADER_LEN].copy_from_slice(&VERSION.to_le_bytes());
+        bincode::serde::encode_into_slice(&self.payload, &mut out[HEADER_LEN..], bincode::config::standard())
+            .map_err(|e| SnapshotError::corrupt(format!("cannot encode snapshot: {e}")))?;
+        Ok(out)
     }
 
     /// Reads a snapshot: magic, format version, engine version, then the size-limited payload. Every failure is a
@@ -215,9 +234,12 @@ impl Snapshot {
         }
         let decoded: Result<(Payload, usize), _> =
             bincode::serde::decode_from_slice(&bytes[HEADER_LEN..], bincode::config::standard().with_limit::<MAX_BYTES>());
-        let Ok((payload, read)) = decoded else {
-            return Err(SnapshotError::corrupt("not a snapshot / corrupt: the payload does not decode"));
-        };
+        let (payload, read) = decoded.map_err(|error| match error {
+            bincode::error::DecodeError::LimitExceeded => {
+                SnapshotError::corrupt(format!("decoded snapshot exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)))
+            }
+            _ => SnapshotError::corrupt("not a snapshot / corrupt: the payload does not decode"),
+        })?;
         if read != bytes.len() - HEADER_LEN {
             return Err(SnapshotError::corrupt("trailing bytes after the snapshot payload"));
         }
@@ -232,17 +254,25 @@ impl Snapshot {
         Ok(Snapshot { frame: payload.time.frame, engine_version: payload.engine_version.clone(), objects, payload })
     }
 
-    /// Writes the snapshot to `path`; the number of bytes written.
+    /// Atomically replaces `path` with a loadable snapshot and returns the number of bytes written.
     pub fn save(&self, path: &Path) -> Result<usize, SnapshotError> {
-        let bytes = self.to_bytes();
-        std::fs::write(path, &bytes).map_err(|error| SnapshotError::corrupt(format!("cannot write '{}': {error}", path.display())))?;
+        let bytes = self.encode(MAX_BYTES)?;
+        // The decoder charges variable-length integers at their full type size: even a file that fits on disk
+        // can exceed its decode budget. Validate with the real reader before replacing the previous checkpoint.
+        Self::from_bytes(&bytes)?;
+        crate::file_tx::write_atomic(path, &bytes)
+            .map_err(|error| SnapshotError::corrupt(format!("cannot write '{}': {error}", path.display())))?;
         Ok(bytes.len())
     }
 
     /// Reads the snapshot in `path`. Too small a file is a corrupt snapshot, not an empty one.
     pub fn load(path: &Path) -> Result<Snapshot, SnapshotError> {
-        let size =
-            std::fs::metadata(path).map_err(|error| SnapshotError::corrupt(format!("cannot read '{}': {error}", path.display())))?.len();
+        let metadata = std::fs::symlink_metadata(path)
+            .map_err(|error| SnapshotError::corrupt(format!("cannot read '{}': {error}", path.display())))?;
+        if !metadata.is_file() {
+            return Err(SnapshotError::corrupt(format!("cannot read '{}': not a regular file", path.display())));
+        }
+        let size = metadata.len();
         if size > MAX_BYTES as u64 {
             return Err(SnapshotError::corrupt(format!(
                 "'{}' is {} MiB, more than the {} MiB a snapshot can be",
@@ -1672,30 +1702,92 @@ struct RestorePlan {
     nodes: Vec<(ObjectId, NodeId)>,
 }
 
-fn object_id_at(slots: &[(u32, Option<Object>)], index: usize) -> ObjectId {
-    ObjectId::from_bits((u64::from(slots[index].0) << 32) | index as u64)
-}
-
 /// The slot index an id resolves to, if the snapshot holds that object at that generation.
 fn resolve(slots: &[(u32, Option<Object>)], id: ObjectId) -> Option<usize> {
     let index = id.index() as usize;
     let (generation, object) = slots.get(index)?;
-    let wanted = (id.to_bits() >> 32) as u32;
-    (object.is_some() && *generation == wanted).then_some(index)
+    (object.is_some() && *generation == id.generation()).then_some(index)
+}
+
+/// v1 stores both directions. Child order is attachment order, not slot order. An omitted transient
+/// (e.g. a terrain mesh) leaves an empty slot of the same generation in the original free list.
+fn restore_hierarchy(scene: &SceneSnap, slots: &mut [(u32, Option<Object>)], free: &[bool]) -> Result<(), SnapshotError> {
+    let lookup = |id: ObjectId| {
+        let index = id.index() as usize;
+        scene
+            .slots
+            .get(index)
+            .filter(|slot| slot.generation == id.generation() && (slot.object.is_some() || free[index]))
+            .map(|slot| slot.object.as_ref())
+            .ok_or_else(|| SnapshotError::corrupt(format!("invalid hierarchy reference {:#x}", id.to_bits())))
+    };
+    let mut listed = vec![false; slots.len()];
+    for (index, ((_, object), slot)) in slots.iter_mut().zip(&scene.slots).enumerate() {
+        let (Some(object), Some(snap)) = (object, &slot.object) else { continue };
+        if let Some(parent) = object.parent
+            && lookup(parent)?.is_none()
+        {
+            object.parent = None;
+        }
+        let id = ObjectId::from_raw(index as u32, slot.generation);
+        for &bits in &snap.children {
+            let child = ObjectId::from_bits(bits);
+            let child_snap = lookup(child)?;
+            if std::mem::replace(&mut listed[child.index() as usize], true) {
+                return Err(SnapshotError::corrupt(format!("child {bits:#x} is listed more than once")));
+            }
+            let Some(child_snap) = child_snap else { continue };
+            if child_snap.parent != Some(id.to_bits()) {
+                return Err(SnapshotError::corrupt(format!("child {bits:#x} does not name object {index} as its parent")));
+            }
+            object.children.push(child);
+        }
+    }
+
+    // Every non-root must occur exactly once. With those backlinks checked, anything unreachable
+    // from a root belongs to a cycle or hangs off one. This remains linear even for deep scene trees.
+    let mut stack = Vec::new();
+    let mut remaining = 0usize;
+    for (index, (_, object)) in slots.iter().enumerate() {
+        let Some(object) = object else { continue };
+        remaining += 1;
+        if object.parent.is_none() {
+            stack.push(index);
+        } else if !listed[index] {
+            return Err(SnapshotError::corrupt(format!("object {index} is missing from its parent's children")));
+        }
+    }
+    while let Some(index) = stack.pop() {
+        if let Some(object) = &slots[index].1 {
+            remaining -= 1;
+            stack.extend(object.children.iter().map(|child| child.index() as usize));
+        }
+    }
+    if remaining != 0 {
+        return Err(SnapshotError::corrupt("the parent links form a cycle"));
+    }
+    Ok(())
 }
 
 fn plan_restore(payload: &Payload) -> Result<RestorePlan, SnapshotError> {
     let scene = &payload.scene;
     let mut slots: Vec<(u32, Option<Object>)> = Vec::with_capacity(scene.slots.len());
     let mut nodes: Vec<(ObjectId, NodeId)> = Vec::new();
+    let mut node_ids = HashSet::new();
     for (index, slot) in scene.slots.iter().enumerate() {
+        if slot.generation >= u32::MAX - GENERATION_HEADROOM {
+            return Err(SnapshotError::corrupt(format!("slot {index} would exhaust object generations")));
+        }
         let object = match &slot.object {
             Some(snap) => {
                 if let Some(name) = &snap.node_id {
                     let node = NodeId::new(name)
                         .or_else(|_| NodeId::path(name))
                         .map_err(|error| SnapshotError::corrupt(format!("object {index} has an invalid node id: {error}")))?;
-                    let id = ObjectId::from_bits((u64::from(slot.generation) << 32) | index as u64);
+                    if !node_ids.insert(name.as_str()) {
+                        return Err(SnapshotError::corrupt(format!("object {index} has a duplicate node id")));
+                    }
+                    let id = ObjectId::from_raw(index as u32, slot.generation);
                     nodes.push((id, node));
                 }
                 Some(object_from_snap(snap)?)
@@ -1704,58 +1796,10 @@ fn plan_restore(payload: &Payload) -> Result<RestorePlan, SnapshotError> {
         };
         slots.push((slot.generation, object));
     }
-    // A parent must be a slot this snapshot holds, at the generation it holds it: repaired to a root otherwise (a
-    // link to a destroyed object) and an error when the chains cycle (a corrupt file).
-    for index in 0..slots.len() {
-        let Some(parent) = slots[index].1.as_ref().and_then(|object| object.parent) else {
-            continue;
-        };
-        if resolve(&slots, parent).is_none() {
-            if let Some(object) = slots[index].1.as_mut() {
-                object.parent = None;
-            }
-            continue;
-        }
-        let mut current = Some(parent);
-        let mut steps = 0usize;
-        while let Some(ancestor) = current {
-            steps += 1;
-            if steps > slots.len() {
-                return Err(SnapshotError::corrupt(format!("the parent links of object {index} form a cycle")));
-            }
-            current = slots.get(ancestor.index() as usize).and_then(|(_, object)| object.as_ref()).and_then(|object| object.parent);
-        }
-    }
-    // The child lists are derived from the parent links (the parent is the source of truth); a captured list that
-    // names an object the snapshot does not hold is a corrupt one.
-    for (index, slot) in scene.slots.iter().enumerate() {
-        let Some(snap) = &slot.object else {
-            continue;
-        };
-        for bits in &snap.children {
-            if resolve(&slots, ObjectId::from_bits(*bits)).is_none() {
-                return Err(SnapshotError::corrupt(format!("object {index} lists a child ({bits:#x}) that this snapshot does not hold")));
-            }
-        }
-    }
-    for (_, object) in slots.iter_mut() {
-        if let Some(object) = object {
-            object.children.clear();
-        }
-    }
-    for index in 0..slots.len() {
-        let Some(parent) = slots[index].1.as_ref().and_then(|object| object.parent) else {
-            continue;
-        };
-        let child = object_id_at(&slots, index);
-        if let Some(object) = slots[parent.index() as usize].1.as_mut() {
-            object.children.push(child);
-        }
-    }
     // Free slots: the captured order first, then whatever it did not name, so the next object takes a slot.
     let mut queued = vec![false; slots.len()];
     let mut free: Vec<u32> = Vec::with_capacity(slots.len());
-    let is_free = |index: usize| slots.get(index).is_some_and(|(_, object)| object.is_none());
+    let is_free = |index: usize| scene.slots.get(index).is_some_and(|slot| slot.object.is_none());
     for index in &scene.free {
         let index = *index as usize;
         if is_free(index) && !queued[index] {
@@ -1763,6 +1807,7 @@ fn plan_restore(payload: &Payload) -> Result<RestorePlan, SnapshotError> {
             free.push(index as u32);
         }
     }
+    restore_hierarchy(scene, &mut slots, &queued)?;
     for (index, queued) in queued.iter_mut().enumerate() {
         if is_free(index) && !*queued {
             *queued = true;
@@ -1857,7 +1902,92 @@ mod tests {
         assert_eq!(consumed, body.len());
         assert_eq!(payload.engine_version, "1.0.0");
         assert_eq!(payload.time.frame, 3);
+        plan_restore(&payload).unwrap();
         assert_eq!(bincode::serde::encode_to_vec(&payload, bincode::config::standard()).unwrap(), body);
+    }
+
+    #[test]
+    fn restore_reserves_foreign_generations_including_free_slots_only_on_success() {
+        let mut world = World::new();
+        let live = world.spawn_empty();
+        let old = world.snapshot();
+        let free = world.spawn_empty();
+        assert!(world.destroy_object(free));
+        let mut snapshot = world.snapshot();
+        // Simulate a file from a process that had already allocated many more handles.
+        let imported = free.generation() + 100_000;
+        snapshot.payload.scene.slots[live.index() as usize].generation = imported;
+        snapshot.payload.scene.slots[free.index() as usize].generation = imported + 1;
+        world.restore(&Snapshot::from_bytes(&snapshot.to_bytes()).unwrap()).unwrap();
+        let fresh = world.spawn_empty();
+        assert_eq!(fresh.index(), free.index());
+        assert!(fresh.generation() > imported + 1);
+        assert!(world.destroy_object(ObjectId::from_raw(live.index(), imported)));
+        assert!(world.spawn_empty().generation() > fresh.generation());
+
+        let before = world.snapshot();
+        snapshot.payload.scene.slots[0].generation = u32::MAX - 2;
+        assert_eq!(world.restore(&snapshot).unwrap_err().code(), CODE_CORRUPT);
+        let rejected = u32::MAX - 2 * GENERATION_HEADROOM;
+        snapshot.payload.scene.slots[0].generation = rejected;
+        snapshot.payload.scene.slots[0].object.as_mut().unwrap().node_id = Some("invalid!".into());
+        assert_eq!(world.restore(&snapshot).unwrap_err().code(), CODE_CORRUPT);
+        assert_eq!(world.snapshot(), before);
+        world.restore(&old).unwrap();
+        let next = World::new().spawn_empty().generation();
+        assert!(next > fresh.generation() && next < rejected, "a rewind cannot lower the counter and a failed restore cannot raise it");
+    }
+
+    #[test]
+    fn restore_keeps_attachment_order_and_omits_transient_links() {
+        let mut world = World::new();
+        let root = world.spawn_empty();
+        let first = world.spawn_empty();
+        let helper = world.spawn_empty();
+        let last = world.spawn_empty();
+        let detached = world.spawn_empty();
+        for id in [last, helper, first] {
+            world.scene.set_parent(id, Some(root)).unwrap();
+        }
+        world.scene.set_parent(detached, Some(helper)).unwrap();
+        world.scene[helper].transient = true;
+        let mut snapshot = Snapshot::from_bytes(&world.snapshot().to_bytes()).unwrap();
+        world.restore(&snapshot).unwrap();
+        assert_eq!(world.scene.children(root), [last, first]);
+        assert!(!world.scene.contains(helper));
+        assert_eq!(world.scene[detached].parent(), None);
+        snapshot.payload.scene.slots[helper.index() as usize].generation += 1;
+        assert_eq!(world.restore(&snapshot).unwrap_err().code(), CODE_CORRUPT);
+    }
+
+    #[test]
+    fn restore_rejects_duplicate_node_ids_and_inconsistent_edges_before_installing_slots() {
+        let mut source = World::new();
+        let parent = source.spawn_empty();
+        let child = source.spawn_empty();
+        source.scene.set_parent(child, Some(parent)).unwrap();
+        source.node_id(parent).unwrap();
+        source.node_id(child).unwrap();
+        let mut target = World::new();
+        let sentinel = target.spawn_empty();
+        let node = target.node_id(sentinel).unwrap();
+        let before = target.snapshot();
+        let mut reject = |edit: &dyn Fn(&mut ObjectSnap, &mut ObjectSnap)| {
+            let mut snapshot = source.snapshot();
+            let [a, b] = snapshot.payload.scene.slots.as_mut_slice() else { unreachable!() };
+            edit(a.object.as_mut().unwrap(), b.object.as_mut().unwrap());
+            assert_eq!(target.restore(&snapshot).unwrap_err().code(), CODE_CORRUPT);
+            assert_eq!(target.snapshot(), before);
+            assert_eq!(target.find_node(&node), Some(sentinel));
+        };
+        reject(&|a, b| b.node_id.clone_from(&a.node_id));
+        reject(&|a, _| a.children.push(child.to_bits()));
+        reject(&|a, _| a.children.clear());
+        reject(&|_, b| b.parent = None);
+        reject(&|a, b| {
+            a.parent = Some(child.to_bits());
+            b.children.push(parent.to_bits());
+        });
     }
 
     /// A deterministic game: it moves what is in the scene by `dt` and records one widget whose text is the frame.
@@ -2037,6 +2167,40 @@ mod tests {
         assert_eq!(SnapshotRing::new(0).capacity(), DEFAULT_RING_CAPACITY);
         assert_eq!(SnapshotRing::new(999).capacity(), MAX_RING_CAPACITY);
         assert_eq!(SnapshotRing::default().capacity(), DEFAULT_RING_CAPACITY);
+    }
+
+    #[test]
+    fn oversized_snapshots_leave_the_previous_checkpoint_loadable() {
+        let stamp = crate::clock::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("spark-snapshot-{}-{stamp}.spk", std::process::id()));
+        let mut snapshot = sample_world().snapshot();
+        let original = snapshot.to_bytes();
+        assert_eq!(snapshot.save(&path).unwrap(), original.len());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(Snapshot::load(&path).unwrap(), snapshot);
+
+        let first = |snapshot: &mut Snapshot, len| {
+            snapshot.payload.scene.slots.iter_mut().find_map(|s| s.object.as_mut()).unwrap().name = "x".repeat(len);
+        };
+        first(&mut snapshot, MAX_BYTES);
+        // Keep the length prefix constant. Even a single excess byte in the complete file must be refused.
+        let name_len = MAX_BYTES - (snapshot.bytes() - MAX_BYTES);
+        first(&mut snapshot, name_len + 1);
+        assert_eq!(snapshot.bytes(), MAX_BYTES + 1);
+        let error = snapshot.save(&path).unwrap_err();
+        assert_eq!(error.code(), "SPK-1405");
+        assert!(error.message.contains("8 MiB"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+
+        first(&mut snapshot, name_len);
+        assert_eq!(snapshot.bytes(), MAX_BYTES);
+        let error = snapshot.save(&path).unwrap_err();
+        assert!(error.message.contains("decoded snapshot"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        first(&mut snapshot, 42);
+        snapshot.save(&path).unwrap();
+        assert_eq!(Snapshot::load(&path).unwrap(), snapshot);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

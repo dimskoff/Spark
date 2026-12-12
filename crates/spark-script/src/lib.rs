@@ -165,6 +165,7 @@ pub struct ScriptGame {
     consecutive_restarts: u32,
     /// File behind the `save` global (`None` = memory only).
     save_path: Option<PathBuf>,
+    isolated_save: bool,
     application: application::Settings,
     asset_memory_limit: Option<u64>,
     /// Last seen modification time of every `.wgsl` file loaded by the script (hot reload).
@@ -231,6 +232,7 @@ impl ScriptGame {
             last_restart_frame: None,
             consecutive_restarts: 0,
             save_path: None,
+            isolated_save: false,
             application: application::Settings::default(),
             asset_memory_limit: None,
             shader_mtimes: HashMap::new(),
@@ -349,6 +351,14 @@ impl ScriptGame {
     /// Where `save.set(...)` stores data (see [`default_save_path`]). Default: memory only.
     pub fn save_path(mut self, path: Option<PathBuf>) -> Self {
         self.save_path = path;
+        self.isolated_save = false;
+        self
+    }
+
+    /// Explicit player save slot. Unlike a game's standard save, this also isolates storage by filename.
+    pub fn isolated_save_path(mut self, path: PathBuf) -> Self {
+        self.save_path = Some(path);
+        self.isolated_save = true;
         self
     }
 
@@ -497,6 +507,11 @@ impl ScriptGame {
         lua.set_app_data(self.objects.clone());
         lua.set_app_data::<SharedRuntime>(Rc::default());
         lua.set_app_data(save::SavePath(self.save_path.clone()));
+        if self.isolated_save
+            && let Some(path) = &self.save_path
+        {
+            lua.set_app_data(save::IsolatedStorage(save::sibling(path, ".storage")));
+        }
         lua.set_app_data(self.application.clone());
         self.lua = Some(lua);
         let test_shared = self.test.as_ref().map(|t| t.shared.clone());
@@ -854,6 +869,15 @@ fn call_global(lua: &Lua, name: &str, dt: f32) -> mlua::Result<()> {
 }
 
 impl Game for ScriptGame {
+    fn flush_outputs(&mut self) -> Result<(), String> {
+        if self.isolated_save
+            && let Some(lua) = &self.lua
+        {
+            save::flush(lua).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
     fn start(&mut self, world: &mut World) {
         self.load(world);
     }

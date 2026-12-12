@@ -547,9 +547,9 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "save-misc",
         title: "Saving, window and platform",
-        summary: "Saving, platforms, the window, the debug overlay and remaining globals.",
+        summary: "Saving and isolated `--save-file` slots, platforms, the window, the debug overlay and remaining globals.",
         sections: &[
-            section("Saving", "Small persistent key/value storage, when it is written and how to clear it."),
+            section("Saving", "Persistent key/value storage: isolated slots, migration, backups and flushing."),
             section("Platforms and versions", "The same API on Windows, Linux and macOS, and what `spark build` produces."),
             section("Web (experimental)", "Run a game in a browser with WebGPU: what works, what does not, and how to build it."),
             section("Window", "Fullscreen, title, size, resize and minimum size."),

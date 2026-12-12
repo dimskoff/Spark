@@ -2449,7 +2449,7 @@ declare save: {
     set: (key: string, value: any) -> (),
     get: <T>(key: string, default: T?) -> T,
     has: (key: string) -> boolean,
-    delete: (key: string) -> (),
+    delete: (key: string) -> boolean,
     clear: () -> (),
     keys: () -> { string },
     flush: () -> (),
