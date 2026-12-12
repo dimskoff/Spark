@@ -1,11 +1,11 @@
-//! Autodesk FBX (binary 7.x) import: node hierarchy, meshes (split per material), diffuse / normal textures,
+//! Autodesk FBX 7.x import: node hierarchy, meshes (split per material), diffuse / normal textures,
 //! skins and animation stacks. Produces the same [`ModelData`] as the glTF loader, so spawning, skinning and
 //! animation playback work unchanged.
 //!
-//! Supported: binary FBX 7100..7700, `Lcl` transforms with pre / post rotation (pivots are ignored), unit scale and
+//! Supported: binary FBX 7100..7700 and ASCII FBX 7.x, `Lcl` transforms with pre / post rotation (pivots are ignored), unit scale and
 //! up axis (converted to meters, Y up), polygon meshes (triangulated as fans), normals / UV0 / material layers
 //! (by polygon vertex, vertex, polygon, all-same), skin clusters (4 influences per vertex), animation curves of
-//! translation / rotation / scale per animation stack. Not supported: ASCII FBX, blend shapes, cameras, lights.
+//! translation / rotation / scale per animation stack. Blend shapes, cameras and lights are ignored.
 
 use std::collections::HashMap;
 use std::path::Path;

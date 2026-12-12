@@ -11,14 +11,14 @@
 //! Each cell's nodes live under one invisible root object, so unloading a cell is one subtree (and one `Scene::destroy`).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ops::Range;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use mlua::{Function, Lua, Table, Value};
-use spark_core::doc::{Environment, FileKind, FileNode, SceneFile, asset_path, instantiate};
+use spark_core::assets::LevelAssets;
+use spark_core::doc::{Environment, FileKind, FileNode, SceneFile, asset_path, instantiate, textures_in_use};
 use spark_core::texture_import::{self, TextureMips};
 use spark_core::{CubemapId, ImageData, ModelId, ObjectId, StreamStats, TextureId, World};
 use spark_scene::{CellGrid, FsLoader, WorldManifest, expand, load_scene};
@@ -63,14 +63,15 @@ struct LoadedCell {
 /// two cells survives the first unload and goes when the last user does.
 #[derive(Default)]
 struct Owned {
-    textures: BTreeSet<u32>,
-    models: BTreeSet<u32>,
-    cubemaps: BTreeSet<u32>,
+    // A freed texture slot can be reused by an unrelated asset before the next sweep.
+    textures: BTreeMap<TextureId, u64>,
+    models: BTreeSet<ModelId>,
+    cubemaps: BTreeSet<CubemapId>,
 }
 
 impl Owned {
-    fn add(&mut self, created: Created) {
-        self.textures.extend(created.textures);
+    fn add(&mut self, created: LevelAssets, assets: &spark_core::Assets) {
+        self.textures.extend(created.textures.into_iter().map(|id| (id, assets.texture_uid(id))));
         self.models.extend(created.models);
         self.cubemaps.extend(created.cubemaps);
     }
@@ -80,13 +81,6 @@ impl Owned {
         self.models.clear();
         self.cubemaps.clear();
     }
-}
-
-/// Asset ids a cell appended, by index range (deduplicated assets are already owned by an older cell).
-struct Created {
-    textures: Range<u32>,
-    models: Range<u32>,
-    cubemaps: Range<u32>,
 }
 
 struct Worker {
@@ -321,7 +315,7 @@ impl WorldStream {
                     for warning in warnings {
                         log::warn!("world.stream: cell ({}, {}): {warning}", cell.0, cell.1);
                     }
-                    self.owned.add(created);
+                    self.owned.add(created, &world.assets);
                     self.loaded.insert(cell, LoadedCell { root });
                     world.stream.loads += 1;
                     installed += 1;
@@ -407,51 +401,31 @@ impl WorldStream {
 
     /// Drops owned assets that no remaining object, sky or pinned handle uses.
     fn free_assets(&mut self, world: &mut World) {
-        let mut used_textures: HashSet<TextureId> = HashSet::new();
-        let mut used_cubemaps: HashSet<CubemapId> = HashSet::new();
-        for (_, object) in world.scene.iter() {
-            let m = &object.material;
-            used_textures.extend([m.texture, m.normal_map, m.orm_map, m.emissive_map].into_iter().flatten());
-            if let Some(texture) = object.emitter.and_then(|e| e.texture) {
-                used_textures.insert(texture);
+        let used = textures_in_use(&world.scene);
+        let sky = world.scene.sky.and_then(|s| s.cubemap);
+        self.owned.models.retain(|&id| {
+            world.assets.model(id).is_some()
+                && (world.assets.model_is_pinned(id)
+                    || world.assets.model_texture_in_use(id, &used)
+                    || spark_core::animation::free_model(world, id).is_err())
+        });
+        self.owned.textures.retain(|&id, uid| {
+            if world.assets.texture_uid(id) != *uid {
+                return false;
             }
-        }
-        if let Some(cube) = world.scene.sky.and_then(|s| s.cubemap) {
-            used_cubemaps.insert(cube);
-        }
-        let models: Vec<u32> = self.owned.models.iter().copied().collect();
-        for index in models {
-            let id = ModelId(index);
-            if world.assets.model(id).is_none() {
-                self.owned.models.remove(&index);
-                continue;
+            if used.contains(&id) || world.assets.texture_is_pinned(id) || world.assets.texture_is_embedded(id) {
+                return true;
             }
-            if world.assets.model_is_pinned(id) {
-                continue;
+            world.assets.free_texture(id);
+            false
+        });
+        self.owned.cubemaps.retain(|&id| {
+            if sky == Some(id) || world.assets.cubemap_is_pinned(id) {
+                return true;
             }
-            // Refused while a scene object still animates it; the next unload that drops the user frees it then.
-            if spark_core::animation::free_model(world, id).is_ok() {
-                self.owned.models.remove(&index);
-            }
-        }
-        let textures: Vec<u32> = self.owned.textures.iter().copied().collect();
-        for index in textures {
-            let id = TextureId(index);
-            if used_textures.contains(&id) || world.assets.texture_is_pinned(id) || world.assets.texture_is_embedded(id) {
-                continue;
-            }
-            let _ = world.assets.free_texture(id);
-            self.owned.textures.remove(&index);
-        }
-        let cubemaps: Vec<u32> = self.owned.cubemaps.iter().copied().collect();
-        for index in cubemaps {
-            let id = CubemapId(index);
-            if used_cubemaps.contains(&id) || world.assets.cubemap_is_pinned(id) {
-                continue;
-            }
-            let _ = world.assets.free_cubemap(id);
-            self.owned.cubemaps.remove(&index);
-        }
+            world.assets.free_cubemap(id);
+            false
+        });
     }
 }
 
@@ -543,8 +517,7 @@ fn decode_assets(root: &Path, doc: &SceneFile) -> (PreparedTextures, PreparedMod
     (textures, models)
 }
 
-fn instantiate_cell(world: &mut World, cell: (i32, i32), payload: CellPayload) -> Result<(ObjectId, Created, Vec<String>), String> {
-    let before = (world.assets.texture_count(), world.assets.model_count(), world.assets.cubemap_count());
+fn instantiate_cell(world: &mut World, cell: (i32, i32), payload: CellPayload) -> Result<(ObjectId, LevelAssets, Vec<String>), String> {
     let mark = world.assets.mark();
     // Install the prepared images and models first: the instantiate step then finds them by path and does no decoding.
     for (path, image, mips) in payload.textures {
@@ -571,11 +544,7 @@ fn instantiate_cell(world: &mut World, cell: (i32, i32), payload: CellPayload) -
     match instantiate(&doc, world) {
         Ok(done) => {
             let root = world.find_node(&root_id).ok_or_else(|| format!("the cell root '{root_id}' was not created"))?;
-            let created = Created {
-                textures: before.0 as u32..world.assets.texture_count() as u32,
-                models: before.1 as u32..world.assets.model_count() as u32,
-                cubemaps: before.2 as u32..world.assets.cubemap_count() as u32,
-            };
+            let created = world.assets.additions_since(mark);
             Ok((root, created, done.warnings))
         }
         Err(error) => {

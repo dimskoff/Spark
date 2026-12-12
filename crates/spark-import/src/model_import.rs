@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use glam::{Vec2, Vec3};
 
-use crate::model::{Interpolation, check_tree};
+use crate::model::{Interpolation, UNREAD_DEPENDENCY, check_tree, external_model_path};
 use crate::sink::PreparedModel;
 use spark_types::MeshId;
 use spark_types::clock::SystemTime;
@@ -95,8 +95,10 @@ pub fn decode(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8
     if read != raw.len() || !valid(&model) {
         return None;
     }
+    // An older SPKMDL02 may have cached the runtime fallback, even with a matching image hash.
+    spark_types::panics::caught(|| check_image_dependencies(source, &model.model)).ok()?.ok()?;
     for (name, hash) in &model.model.dependencies {
-        if spark_types::vfs::game_relative(name).ok()?.as_str() != name {
+        if *hash == UNREAD_DEPENDENCY || spark_types::vfs::game_relative(name).ok()?.as_str() != name {
             return None;
         }
         let parent = path.parent()?;
@@ -107,6 +109,66 @@ pub fn decode(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8
     model.path = path.to_path_buf();
     model.stamp = stamp;
     Some(model)
+}
+
+/// Read the JSON fields linking triangle materials to images, without loading buffers or decoding textures.
+/// Checking *all* declared images would break lazy imports, e.g. a material not used by any triangle.
+fn check_image_dependencies(source: &[u8], model: &crate::ModelData) -> Result<(), String> {
+    use gltf::json::{self, validation::Checked};
+
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct References {
+        meshes: Vec<json::Mesh>,
+        materials: Vec<json::Material>,
+        textures: Vec<json::Texture>,
+        images: Vec<json::Image>,
+    }
+
+    let glb;
+    let bytes = if source.starts_with(b"glTF") {
+        glb = gltf::Glb::from_slice(source).map_err(|_| "invalid GLB header")?;
+        glb.json.as_ref()
+    } else {
+        source
+    };
+    let refs: References = json::deserialize::from_slice(bytes).map_err(|_| "invalid glTF materials")?;
+    let mut baked = model.meshes.iter().flatten();
+    for primitive in refs.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+        if primitive.mode != Checked::Valid(json::mesh::Mode::Triangles) {
+            continue;
+        }
+        let material = &baked.next().ok_or("missing triangle primitive")?.material;
+        let Some(id) = primitive.material else { continue };
+        let m = refs.materials.get(id.value()).ok_or("invalid material index")?;
+        let pbr = &m.pbr_metallic_roughness;
+        let specular = m.extensions.as_ref().and_then(|e| e.pbr_specular_glossiness.as_ref());
+        // The interactive loader may warn and substitute an untextured material. A cache
+        // must never turn that fallback into a successful import of the original asset.
+        let slots = [
+            (pbr.base_color_texture.as_ref().map(|t| t.index), material.texture),
+            (pbr.metallic_roughness_texture.as_ref().map(|t| t.index), material.orm_map),
+            (m.normal_texture.as_ref().map(|t| t.index), material.normal_map),
+            (m.occlusion_texture.as_ref().map(|t| t.index), material.orm_map),
+            (m.emissive_texture.as_ref().map(|t| t.index), material.emissive_map),
+            (specular.and_then(|s| s.diffuse_texture.as_ref()).map(|t| t.index), material.texture),
+        ];
+        for (index, loaded) in slots {
+            let Some(index) = index else { continue };
+            let image = refs.textures.get(index.value()).ok_or("invalid texture index")?.source.value();
+            let uri = refs.images.get(image).ok_or("invalid image index")?.uri.as_deref();
+            if let Some(uri) = uri.filter(|u| !u.starts_with("data:")) {
+                let path = external_model_path(uri).ok_or_else(|| format!("unsupported material image URI '{uri}'"))?;
+                let name = path.to_string_lossy().replace('\\', "/");
+                if loaded.is_none() || !model.dependencies.contains_key(&name) {
+                    return Err(format!("missing or undecodable material image '{name}'"));
+                }
+            } else if loaded.is_none() {
+                return Err(format!("cannot decode embedded material image {image}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn valid(prepared: &PreparedModel) -> bool {
@@ -210,8 +272,16 @@ fn valid(prepared: &PreparedModel) -> bool {
 
 pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Result<Vec<u8>, String> {
     let mut prepared = PreparedModel::from_bytes(path.to_path_buf(), None, source)?;
+    if let Some((name, _)) = prepared.model.dependencies.iter().find(|(_, hash)| **hash == UNREAD_DEPENDENCY) {
+        return Err(format!("cannot cache model '{}': failed to read external dependency '{name}'", path.display()));
+    }
     if !valid(&prepared) {
         return Err("model has invalid geometry or animation data".into());
+    }
+    if supported(path) {
+        spark_types::panics::caught(|| check_image_dependencies(source, &prepared.model))
+            .map_err(|_| "malformed glTF material data")?
+            .map_err(|error| format!("cannot cache model '{}': {error}", path.display()))?;
     }
     for (mesh, _) in &mut prepared.meshes {
         bake_tangents(mesh);
@@ -241,13 +311,17 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
             }
         }
     }
-    let data = bincode::serde::encode_to_vec(&prepared, bincode::config::standard()).map_err(|error| error.to_string())?;
+    encode(&prepared, source, simplify.is_some())
+}
+
+fn encode(prepared: &PreparedModel, source: &[u8], lod: bool) -> Result<Vec<u8>, String> {
+    let data = bincode::serde::encode_to_vec(prepared, bincode::config::standard()).map_err(|error| error.to_string())?;
     if data.len() > MAX_DECODED {
         return Err(format!("prepared model is larger than {} MiB", MAX_DECODED >> 20));
     }
     let mut cache = MAGIC.to_vec();
     cache.extend(fingerprint(source));
-    cache.push(u8::from(simplify.is_some()));
+    cache.push(u8::from(lod));
     cache.extend(miniz_oxide::deflate::compress_to_vec_zlib(&data, 6));
     Ok(cache)
 }
@@ -300,6 +374,50 @@ fn bake_tangents(mesh: &mut MeshData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repaired_external_image_replaces_the_runtime_fallback_and_stale_cache() {
+        const SOURCE: &[u8] = br#"{
+          "asset":{"version":"2.0"},
+          "buffers":[{"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA","byteLength":36}],
+          "bufferViews":[{"buffer":0,"byteLength":36}],
+          "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+          "images":[{"uri":"base%20color.png"},{"uri":"unused.png"}],"textures":[{"source":0}],
+          "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+          "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+          "nodes":[{"mesh":0}],"scene":0,"scenes":[{"nodes":[0]}]
+        }"#;
+        let dir = std::env::temp_dir().join(format!("spark-import-repair-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("triangle.gltf");
+        let mut fallback = PreparedModel::from_bytes(path.clone(), None, SOURCE).unwrap();
+        assert!(fallback.model.meshes[0][0].material.texture.is_none());
+        assert_eq!(fallback.model.dependencies.remove("base color.png"), Some(UNREAD_DEPENDENCY));
+        assert!(compile(&path, SOURCE, None).unwrap_err().contains("base color.png"));
+
+        // Recreate the old cache that described the untextured mesh with no external dependencies.
+        let legacy = encode(&fallback, SOURCE, false).unwrap();
+        let image = dir.join("base color.png");
+        // Reading bytes succeeded, but decoding failed. Even a matching SHA must not
+        // bless an old artifact which silently lost a required image.
+        std::fs::write(&image, b"broken").unwrap();
+        let fallback = PreparedModel::from_bytes(path.clone(), None, SOURCE).unwrap();
+        assert_eq!(fallback.model.dependencies["base color.png"], fingerprint(b"broken"));
+        assert!(!is_current(&path, SOURCE, &encode(&fallback, SOURCE, false).unwrap(), false));
+        assert!(compile(&path, SOURCE, None).unwrap_err().contains("base color.png"));
+        let inline = std::str::from_utf8(SOURCE).unwrap().replace("base%20color.png", "data:image/png;base64,YnJva2Vu");
+        assert!(compile(&path, inline.as_bytes(), None).unwrap_err().contains("embedded material image 0"));
+
+        image::RgbaImage::new(1, 1).save(&image).unwrap();
+        assert!(!is_current(&path, SOURCE, &legacy, false));
+        let repaired = compile(&path, SOURCE, None).unwrap();
+        let model = decode(&path, None, SOURCE, &repaired).unwrap();
+        assert!(model.model.meshes[0][0].material.texture.is_some());
+        assert_eq!(model.model.dependencies.len(), 1);
+        std::fs::remove_file(image).unwrap();
+        assert!(!is_current(&path, SOURCE, &repaired, false));
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn reads_skinned_model_cache_from_bincode_2_0_1() {

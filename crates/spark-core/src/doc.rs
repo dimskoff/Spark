@@ -994,33 +994,43 @@ fn instantiate_with_placement(
     done
 }
 
+/// Textures retained by live scene objects when a level or a streaming cell is unloaded.
+/// Particle and trail textures can be in use before their first drawable exists.
+pub fn textures_in_use(scene: &Scene) -> HashSet<crate::assets::TextureId> {
+    scene.iter().flat_map(|(_, object)| object_textures(object)).collect()
+}
+
+pub(crate) fn object_textures(object: &Object) -> impl Iterator<Item = crate::assets::TextureId> {
+    let m = &object.material;
+    [m.texture, m.normal_map, m.orm_map, m.emissive_map, object.emitter.and_then(|e| e.texture), object.trail.and_then(|t| t.texture)]
+        .into_iter()
+        .flatten()
+}
+
 /// After a level was replaced: the textures, models and cubemaps its file loaded that nothing uses any more (and game
 /// code did not load itself) are unloaded; the ones the new level or an object still uses stay with the new level.
 fn unload_old_level(world: &mut World, old: crate::assets::LevelAssets) {
-    use std::collections::HashSet;
-    let mut used: HashSet<crate::assets::TextureId> = HashSet::new();
-    for (_, o) in world.scene.iter() {
-        let m = &o.material;
-        used.extend([m.texture, m.normal_map, m.orm_map, m.emissive_map].into_iter().flatten());
-    }
+    let used = textures_in_use(&world.scene);
     let sky = world.scene.sky.as_ref().and_then(|s| s.cubemap);
     let mut kept = crate::assets::LevelAssets::default();
-    // Models first: they take their own textures with them.
+    // Models first: they take their own textures with them. Recheck pins acquired in on_destroy
+    // between staging the replacement and actually retiring the old level.
     for m in old.models {
-        if crate::animation::free_model(world, m).is_err() {
+        if world.assets.model_is_pinned(m) || world.assets.model_texture_in_use(m, &used) || crate::animation::free_model(world, m).is_err()
+        {
             kept.models.push(m);
         }
     }
     for t in old.textures {
-        if world.assets.texture(t).is_none() {
-            continue;
-        }
-        if used.contains(&t) || !world.assets.free_texture(t) {
+        if used.contains(&t) || world.assets.texture_is_pinned(t) || world.assets.texture_is_embedded(t) {
             kept.textures.push(t);
+        } else {
+            // A model unloaded above may already have returned this slot to the free list.
+            world.assets.free_texture(t);
         }
     }
     for c in old.cubemaps {
-        if Some(c) == sky || !world.assets.free_cubemap(c) {
+        if Some(c) == sky || world.assets.cubemap_is_pinned(c) || !world.assets.free_cubemap(c) {
             kept.cubemaps.push(c);
         }
     }

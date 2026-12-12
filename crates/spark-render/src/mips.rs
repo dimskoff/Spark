@@ -288,6 +288,35 @@ mod tests {
         ImageData { width: w, height: h, pixels }
     }
 
+    #[test]
+    fn imported_colour_mips_do_not_change_linear_material_maps() {
+        use crate::resources::MapRole;
+        use spark_core::{Assets, texture_import};
+        let _gpu = crate::test_support::gpu_guard();
+        let Some(mut r) = crate::test_support::gpu_renderer(4, 4) else { return };
+        let mut assets = Assets::new();
+        let image = ImageData { width: 2, height: 2, pixels: [0, 128, 204, 255, 255, 128, 204, 255].repeat(2) };
+        let source = image.encode_png().unwrap();
+        let cache = texture_import::compile(&source, image.clone(), texture_import::Format::None, None);
+        let (base, mips) = texture_import::decode(&cache, &source).unwrap();
+        let raw = assets.add_texture(image.clone());
+        let imported = assets.insert_prepared_texture("detail.png", base, Some(mips)).unwrap();
+        r.sync_assets(&assets, 1);
+        for role in [MapRole::Data, MapRole::Normal] {
+            let reference = crate::assets::data_mips(&image, role).1;
+            for id in [raw, imported] {
+                r.ensure_data_texture(&assets, Some(id.0 as usize), role);
+                let texture = r.data_textures[&(assets.texture_uid(id), role)].texture();
+                assert_eq!(texture.format(), DATA_FORMAT);
+                assert!(texture.usage().contains(wgpu::TextureUsages::COPY_SRC));
+                let mip = read_level(&r.device, &r.queue, texture, 1);
+                let expected = &reference[image.pixels.len()..];
+                assert_eq!(mip.len(), expected.len());
+                assert!(mip.iter().zip(expected).all(|(&x, &y)| x.abs_diff(y) <= 1), "{role:?}: {mip:?} vs {expected:?}");
+            }
+        }
+    }
+
     /// The GPU chains match the CPU reference within a few steps of 255 (the GPU uses the exact sRGB curve where the CPU
     /// reference uses a power of 2.2, and rounds differently).
     #[test]

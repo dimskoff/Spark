@@ -214,6 +214,11 @@ pub fn morph_weights(world: &mut World, root: ObjectId, node: &str) -> Result<Ve
 pub fn free_model(world: &mut World, id: ModelId) -> Result<(), String> {
     let model = world.assets.model(id).ok_or("the model was freed already")?;
     let mut own: std::collections::HashSet<MeshId> = model.mesh_ids().collect();
+    let mut images = std::collections::HashSet::new();
+    if let Some(path) = world.assets.model_path(id) {
+        own.extend(world.assets.model_recipes(&path).map(|(mesh, _)| mesh));
+        images.extend(world.assets.model_images(&path));
+    }
     let copies: Vec<MeshId> = {
         let a = &world.animator;
         let made = a.instances.values().filter(|i| i.model == id).flat_map(|i| i.parts.iter().map(|p| p.mesh));
@@ -226,6 +231,7 @@ pub fn free_model(world: &mut World, id: ModelId) -> Result<(), String> {
         .filter(|(o, obj)| {
             obj.mesh.is_some_and(|m| own.contains(&m))
                 || obj.lod.iter().any(|l| own.contains(&l.1))
+                || (!images.is_empty() && crate::doc::object_textures(obj).any(|t| images.contains(&t)))
                 || world.animator.instances.get(o).is_some_and(|i| i.model == id)
         })
         .count();

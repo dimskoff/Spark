@@ -12,7 +12,7 @@
 //! that does not exist) with a stable code, its cause and the command that repairs it. `spark build` refuses the same
 //! defects, so an author and the packer never disagree about what a valid corpus is.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -163,45 +163,12 @@ pub fn analyze(dir: &Path) -> Result<Report, String> {
     Ok(Report { registry, scan, changes, refs, cache })
 }
 
-/// Registers every asset of the scan in `spark.import_cache`, drops the entries of files the game no longer has, and
-/// makes the registry copy the guid the cache holds, so the two records of an asset's identity cannot disagree.
-fn sync_import_cache(dir: &Path, scan: &[assets::Entry], registry: &mut Registry) -> Result<ImportCache, String> {
-    let mut store = GuidStore::load(dir)?;
-    // `register` records the path and its hash in the sidecar. A file that was renamed by hand is found again by the
-    // hash of the entry whose path is gone, so a move keeps the identity instead of minting a new one.
-    for e in scan {
-        store.register(&e.path, Some(e.sha256.clone()));
-    }
-    // An entry for a file the game no longer has is not an asset any more (the registry drops its id the same way).
-    let live: BTreeSet<&str> = scan.iter().map(|e| e.path.as_str()).collect();
-    let gone: Vec<AssetGuid> = store.entries().filter(|(_, entry)| !live.contains(entry.path.as_str())).map(|(guid, _)| guid).collect();
-    for guid in gone {
-        store.forget(guid);
-    }
-    for asset in &mut registry.assets {
-        if let Some(guid) = store.guid_for_path(&asset.entry.path) {
-            asset.guid = guid;
-        }
-    }
-    store.save()?;
-    ImportCache::read(dir, scan)
-}
-
-/// `--update`: writes both `spark.assets.toml` and the engine import cache.
+/// Commit the pair together, then report exactly what was published.
 fn update_files(dir: &Path, report: &mut Report) -> Result<(), String> {
-    report.cache =
-        sync_import_cache(dir, &report.scan, &mut report.registry).map_err(|e| format!("cannot write {IMPORT_CACHE_FILE}: {e}"))?;
-    report.registry.save(dir).map_err(|e| format!("cannot write {}: {e}", assets::REGISTRY_FILE))
-}
-
-/// Registers the current files in the engine import cache (the identity an asset has before it moves).
-fn prime(dir: &Path) -> Result<(), String> {
-    let scan = assets::scan(dir)?;
-    let mut store = GuidStore::load(dir)?;
-    for e in &scan {
-        store.register(&e.path, Some(e.sha256.clone()));
-    }
-    store.save().map_err(|e| format!("cannot write {IMPORT_CACHE_FILE}: {e}"))
+    report.registry = assets::update_identities(dir, &report.scan)?;
+    let entries: Vec<_> = report.registry.assets.iter().map(|asset| (asset.guid, asset.entry.path.clone())).collect();
+    report.cache = ImportCache { exists: true, stale: false, assets: entries.len(), entries };
+    Ok(())
 }
 
 /// `--rename OLD NEW`: moves the asset, rewrites the references, keeps the id and the GUID in both files.
@@ -213,30 +180,11 @@ fn rename(dir: PathBuf, from: &str, to: &str, dry_run: bool, json: bool) -> i32 
         eprintln!("spark assets: {e}");
         EXIT_FAILED
     };
-    let had_registry = dir.join(assets::REGISTRY_FILE).is_file();
-    // Remember the asset's identity under its current path before the file moves, so the guid follows the move even
-    // when the cache was never written for this game (a registry from an older Spark).
-    if !dry_run && let Err(e) = prime(dir.as_path()) {
-        return fail(e);
-    }
-    let done = match assets::rename(&dir, from, to, dry_run) {
+    let result = if dry_run { assets::rename(&dir, from, to, true) } else { assets::rename_with_cache(&dir, from, to) };
+    let done = match result {
         Ok(d) => d,
         Err(e) => return fail(e),
     };
-    if !dry_run {
-        let written = (|| -> Result<(), String> {
-            let scan = assets::scan(&dir)?;
-            let mut registry = Registry::load(&dir)?;
-            sync_import_cache(&dir, &scan, &mut registry).map_err(|e| format!("cannot write {IMPORT_CACHE_FILE}: {e}"))?;
-            if had_registry {
-                registry.save(&dir).map_err(|e| format!("cannot write {}: {e}", assets::REGISTRY_FILE))?;
-            }
-            Ok(())
-        })();
-        if let Err(e) = written {
-            return fail(e);
-        }
-    }
     if json {
         let edits: Vec<Value> =
             done.edits.iter().map(|(file, line, old, new)| json!({ "file": file, "line": line, "old": old, "new": new })).collect();
@@ -619,6 +567,37 @@ mod tests {
             report.refs
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moving_a_model_keeps_its_guid_when_uris_change_and_the_old_path_is_reused() {
+        let old = "models/a.gltf";
+        let new = "b.gltf";
+        let dir = game(&[(old, br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"a.bin","byteLength":3}]}"#), ("models/a.bin", b"abc")]);
+        let d = dir.display().to_string();
+        assert_eq!(run(vec![d.clone(), "--update".into()]), EXIT_OK);
+        let before = Registry::load(&dir).unwrap();
+        let original = before.guid_of(old).unwrap();
+        std::fs::write(dir.join("main.luau"), format!("local model = Model.load('{}')", original.reference())).unwrap();
+
+        assert_eq!(run(vec![d.clone(), "--rename".into(), old.into(), new.into()]), EXIT_OK);
+        let moved: Value = serde_json::from_slice(&std::fs::read(dir.join(new)).unwrap()).unwrap();
+        assert_eq!(moved["buffers"][0]["uri"], "models/a.bin");
+        assert_eq!(cache_guid(&dir, new), Some(original.hex()));
+        assert_eq!(run(vec![d.clone(), "--check".into()]), EXIT_OK);
+
+        std::fs::write(dir.join(old), br#"{"asset":{"version":"2.0"}}"#).unwrap();
+        assert_eq!(run(vec![d.clone(), "--update".into()]), EXIT_OK);
+        let after = Registry::load(&dir).unwrap();
+        assert_eq!(after.id_of(new), before.id_of(old));
+        assert_eq!(after.guid_of(new), Some(original));
+        let replacement = after.guid_of(old).unwrap();
+        assert_ne!(replacement, original);
+        let mut cache = GuidStore::load(&dir).unwrap();
+        assert_eq!(cache.resolve_guid(original).unwrap().path, new);
+        assert_eq!(cache.resolve_guid(replacement).unwrap().path, old);
+        assert_eq!(run(vec![d, "--check".into()]), EXIT_OK);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A game whose `spark.assets.toml` and `spark.import_cache` `--update` wrote: the corpus the validator must call

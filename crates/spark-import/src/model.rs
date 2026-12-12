@@ -216,6 +216,9 @@ impl MorphChannel {
     }
 }
 
+/// A watched dependency that could not be read. Never publish this placeholder in an offline cache.
+pub(crate) const UNREAD_DEPENDENCY: [u8; 32] = [0; 32];
+
 /// A loaded model.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ModelData {
@@ -228,7 +231,8 @@ pub struct ModelData {
     pub clips: Vec<Clip>,
     /// Bind-pose bounds in model space.
     pub bounds: Aabb,
-    /// Files read by a glTF model, relative to the model's folder, with their content hashes.
+    /// External glTF files, relative to the model's folder, with their content hashes.
+    /// A zero hash keeps an unreadable texture watched while the runtime shows a fallback.
     pub dependencies: BTreeMap<String, [u8; 32]>,
 }
 
@@ -879,10 +883,13 @@ fn read_uri(dir: &Path, uri: &str, dependencies: &mut BTreeMap<String, [u8; 32]>
     }
     let rel = external_model_path(uri)
         .ok_or_else(|| format!("refusing external file '{uri}': model files may only reference files next to / below the model"))?;
-    let bytes = spark_types::vfs::read(&dir.join(&rel))?;
+    let name = rel.to_string_lossy().replace('\\', "/");
+    let bytes = spark_types::vfs::read(&dir.join(&rel)).inspect_err(|_| {
+        dependencies.insert(name.clone(), UNREAD_DEPENDENCY);
+    })?;
     let mut hash = spark_codecs::sha256::Sha256::new();
     hash.update(&bytes);
-    dependencies.insert(rel.to_string_lossy().replace('\\', "/"), hash.finalize());
+    dependencies.insert(name, hash.finalize());
     Ok(bytes)
 }
 

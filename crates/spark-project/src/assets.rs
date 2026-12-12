@@ -281,9 +281,12 @@ pub fn reconcile(old: &Registry, scan: &[Entry]) -> (Registry, Vec<Change>) {
         }
     }
     let mut next = old.next_id.max(1);
+    let mut occupied: BTreeSet<_> = old.assets.iter().map(|asset| asset.guid).collect();
     for e in fresh {
         changes.push(Change::Added { path: e.path.clone() });
-        result.push(Registered { id: format!("a{next:04}"), guid: AssetGuid::from_path(&e.path), entry: e.clone() });
+        let guid = AssetGuid::available_for_path(&e.path, |id| occupied.contains(&id));
+        occupied.insert(guid);
+        result.push(Registered { id: format!("a{next:04}"), guid, entry: e.clone() });
         next += 1;
     }
     result.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
@@ -686,12 +689,105 @@ fn suggest(text: &str, assets: &[Entry]) -> Option<String> {
     assets.iter().find(|e| name(&e.path) == near).map(|e| e.path.clone())
 }
 
+/// Both indexes form one authoring operation. Keep the original bytes, not a re-serialization:
+/// when the second write fails, the first must go back exactly as it was.
+struct IdentityFiles {
+    registry_before: Option<Vec<u8>>,
+    cache_before: Option<Vec<u8>>,
+    registry: Registry,
+    cache: GuidStore,
+}
+
+impl IdentityFiles {
+    fn read(dir: &Path) -> Result<Self, String> {
+        let read = |name: &str| file_tx::read_optional(&dir.join(name)).map_err(|e| format!("cannot read {name}: {e}"));
+        let registry_before = read(REGISTRY_FILE)?;
+        let cache_before = read(IMPORT_CACHE_FILE)?;
+        let registry = match registry_before.as_deref() {
+            Some(bytes) => Registry::parse(std::str::from_utf8(bytes).map_err(|e| format!("{REGISTRY_FILE}: {e}"))?)
+                .map_err(|e| format!("{REGISTRY_FILE}: {e}"))?,
+            None => Registry::default(),
+        };
+        let cache = match cache_before.as_deref() {
+            Some(bytes) => GuidStore::from_text(dir, std::str::from_utf8(bytes).map_err(|e| format!("{IMPORT_CACHE_FILE}: {e}"))?)?,
+            None => GuidStore::new(dir),
+        };
+        Ok(Self { registry_before, cache_before, registry, cache })
+    }
+
+    fn sync(&mut self, files: &[Entry]) {
+        self.registry = reconcile(&self.registry, files).0;
+        for asset in &mut self.registry.assets {
+            let entry = &asset.entry;
+            asset.guid = self.cache.register_with_hint(&entry.path, Some(entry.sha256.clone()), Some(asset.guid));
+        }
+        let live: BTreeSet<_> = self.registry.assets.iter().map(|a| a.guid).collect();
+        let gone: Vec<_> = self.cache.entries().map(|(guid, _)| guid).filter(|guid| !live.contains(guid)).collect();
+        for guid in gone {
+            self.cache.forget(guid);
+        }
+    }
+
+    /// The caller already holds the root directory guard. Do not acquire it again.
+    fn publish(&self, dir: &Path, write_registry: bool, write_cache: bool) -> Result<(), String> {
+        let registry = self.registry.to_toml();
+        let cache = self.cache.to_text();
+        let registry_path = dir.join(REGISTRY_FILE);
+        let cache_path = dir.join(IMPORT_CACHE_FILE);
+        let registry_changed = write_registry && self.registry_before.as_deref() != Some(registry.as_bytes());
+        let cache_changed = write_cache && self.cache_before.as_deref() != Some(cache.as_bytes());
+        let check = |path: &Path, before: Option<&[u8]>| {
+            let current = file_tx::read_revision(path).map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
+            if current != before.map(Revision::of) {
+                return Err(format!("'{}' changed while updating asset ids; retry", path.display()));
+            }
+            Ok(())
+        };
+        check(&registry_path, self.registry_before.as_deref())?;
+        if registry_changed {
+            write_reference(&registry_path, registry.as_bytes())?;
+        }
+        let publish_cache = || {
+            check(&cache_path, self.cache_before.as_deref())?;
+            if cache_changed {
+                write_reference(&cache_path, cache.as_bytes())?;
+            }
+            Ok::<_, String>(())
+        };
+        if let Err(error) = publish_cache() {
+            if registry_changed {
+                let rollback = check(&registry_path, Some(registry.as_bytes())).and_then(|()| match &self.registry_before {
+                    Some(bytes) => write_reference(&registry_path, bytes),
+                    None => std::fs::remove_file(&registry_path).map_err(|e| format!("cannot remove {REGISTRY_FILE}: {e}")),
+                });
+                if let Err(rollback) = rollback {
+                    return Err(format!("{error}; rollback: {rollback}"));
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+/// Update both indexes for the scan that the CLI has just reported, or fail on a stale scan.
+pub fn update_identities(dir: &Path, expected: &[Entry]) -> Result<Registry, String> {
+    let _guard = DirectoryGuard::acquire(dir).map_err(|e| format!("cannot lock '{}': {e}", dir.display()))?;
+    let mut indexes = IdentityFiles::read(dir)?;
+    if scan(dir)? != expected {
+        return Err("assets changed while updating the registry; retry".into());
+    }
+    indexes.sync(expected);
+    indexes.publish(dir, true, true)?;
+    Ok(indexes.registry)
+}
+
 /// What [`rename`] did (or, with `dry_run`, would do): the source files whose references were rewritten.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Renamed {
     /// The id the asset keeps.
     pub id: Option<String>,
-    /// The engine guid the asset keeps (see `spark.import_cache`); `None` when the game has no registry yet.
+    /// The engine guid the asset keeps; `None` when neither identity file participates.
     pub guid: Option<AssetGuid>,
     /// `(file, line, old text, new text)` of every rewritten reference.
     pub edits: Vec<(String, u32, String, String)>,
@@ -722,7 +818,17 @@ pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed
     plan.commit(dir)
 }
 
+/// CLI rename also creates the import cache for projects that do not yet have one.
+/// Workspace renames update existing indexes without opting a project into a new one.
+pub fn rename_with_cache(dir: &Path, from: &str, to: &str) -> Result<Renamed, String> {
+    let mut plan = plan_rename(dir, from, to)?;
+    plan.create_cache = true;
+    plan.commit(dir)
+}
+
 struct RenamePlan {
+    create_cache: bool,
+    assets: Vec<Entry>,
     from: String,
     to: String,
     moved_revision: Revision,
@@ -881,12 +987,12 @@ fn plan_rename(dir: &Path, from: &str, to: &str) -> Result<RenamePlan, String> {
         edits.push((r.from.clone(), r.line, r.text.clone(), new));
     }
     originals.retain(|file, _| files.contains_key(file));
-    Ok(RenamePlan { from, to, moved_revision, originals, replacements: files, edits })
+    Ok(RenamePlan { create_cache: false, assets, from, to, moved_revision, originals, replacements: files, edits })
 }
 
 impl RenamePlan {
     fn commit(self, dir: &Path) -> Result<Renamed, String> {
-        let Self { from, to, moved_revision, originals, replacements, edits } = self;
+        let Self { create_cache, assets, from, to, moved_revision, originals, replacements, edits } = self;
         let (old_full, new_full) = (dir.join(&from), dir.join(&to));
         let new_parent = new_full.parent().ok_or("rename target has no parent")?;
         std::fs::create_dir_all(new_parent).map_err(|e| format!("cannot create '{}': {e}", new_parent.display()))?;
@@ -904,15 +1010,35 @@ impl RenamePlan {
             .iter()
             .map(|p| DirectoryGuard::acquire(p).map_err(|e| format!("cannot lock '{}': {e}", p.display())))
             .collect::<Result<_, _>>()?;
-        let mut registry = Registry::load(dir)?;
-        // The id and the guid of the asset (like the move itself, they are found again when the registry is behind).
-        let (mut id, mut guid) = (registry.id_of(&from).map(str::to_string), registry.guid_of(&from));
+        let mut indexes = IdentityFiles::read(dir)?;
+        let write_registry = indexes.registry_before.is_some();
+        let write_cache = create_cache || indexes.cache_before.is_some();
 
         check_destination(&from, &to, &old_full, &new_full)?;
         check_revision(&old_full, moved_revision)?;
         for (file, bytes) in &originals {
             check_revision(&dir.join(file), Revision::of(bytes))?;
         }
+
+        // Match any hand renames while the source still exists, then carry its identity explicitly.
+        // Rewriting the moved file's own relative URIs may change its hash.
+        let (id, guid) = if write_registry || write_cache {
+            if scan(dir)? != assets {
+                return Err("assets changed while renaming; review the files and retry".into());
+            }
+            indexes.sync(&assets);
+            indexes.cache.move_path(&from, &to)?;
+            let moved = indexes
+                .registry
+                .assets
+                .iter_mut()
+                .find(|asset| asset.entry.path == from)
+                .ok_or_else(|| format!("'{from}' is missing from the asset scan"))?;
+            moved.entry.path = to.clone();
+            (write_registry.then(|| moved.id.clone()), Some(moved.guid))
+        } else {
+            (None, None)
+        };
 
         std::fs::rename(&old_full, &new_full).map_err(|e| format!("cannot move '{from}' to '{to}': {e}"))?;
         let mut written = Vec::new();
@@ -922,16 +1048,12 @@ impl RenamePlan {
                 write_reference(&full, text)?;
                 written.push((file, full));
             }
-            if dir.join(REGISTRY_FILE).is_file() {
-                if let Some(asset) = registry.assets.iter_mut().find(|asset| asset.entry.path == from) {
-                    asset.entry.path = to.clone();
+            if write_registry || write_cache {
+                indexes.sync(&scan(dir)?);
+                if indexes.registry.guid_of(&to) != guid {
+                    return Err(format!("'{to}' is not a tracked asset after renaming"));
                 }
-                let (next, _) = reconcile(&registry, &scan(dir)?);
-                // A registry that still names the old path of a hand-renamed file: the reconciled one knows the id and
-                // the guid the asset keeps at its new path.
-                id = next.id_of(&to).map(str::to_string);
-                guid = next.guid_of(&to);
-                next.save(dir)?;
+                indexes.publish(dir, write_registry, write_cache)?;
             }
             Ok(())
         })();

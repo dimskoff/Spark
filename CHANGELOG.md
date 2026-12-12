@@ -17,6 +17,8 @@ read the entries below for your old version and the new one, fix the code, then 
 - Reflection probes refresh across frames in interactive runs. The renderer keeps one capture in flight and
   prefilters it on a worker on desktop. Removed, edited or replaced probes cannot publish a stale result.
   Screenshots wait for their probes to settle. Captured face rows now match the reflections' world directions.
+- Imported color mipmaps are no longer used as linear roughness, metallic, occlusion or normal-map data.
+  Terrain atlases keep their per-tile levels to avoid seams.
 - TAA tracks moving opaque models and CPU/GPU-deformed meshes as well as camera motion. Replaced models,
   camera cuts and newly uncovered surfaces reject the previous frame rather than dragging it over the new image.
 

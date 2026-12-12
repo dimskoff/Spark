@@ -11,6 +11,21 @@ impl Assets {
     pub fn refresh_document_files(&mut self, changes: &HashSet<PathBuf>) -> (HashSet<MeshId>, Vec<String>) {
         let mut paths = BTreeSet::new();
         paths.extend(changes.iter().filter(|path| self.uses_file(path)).cloned());
+        // Re-importing with different compression or LOD settings writes only the cache. Refresh the original
+        // asset, not the cache as a source, and deduplicate a simultaneous source + cache edit in the same batch.
+        let import_root = self.root.join(texture_import::DIRECTORY);
+        if changes.iter().any(|path| path.starts_with(&import_root)) {
+            for source in self.texture_paths.keys() {
+                if texture_import::cache_path(&self.root, source).is_some_and(|cache| changes.contains(&cache)) {
+                    paths.insert(source.clone());
+                }
+            }
+            for source in self.model_paths.keys() {
+                if crate::model_import::cache_path(&self.root, source).is_some_and(|cache| changes.contains(&cache)) {
+                    paths.insert(source.clone());
+                }
+            }
+        }
         for (path, &id) in &self.model_paths {
             if let (Some(model), Some(parent)) = (self.model(id), path.parent())
                 && model.dependencies.keys().any(|dependency| changes.contains(&parent.join(dependency)))
@@ -71,11 +86,9 @@ impl Assets {
         let decoded = fresh.load_model(relative)?;
         // Old mesh slots may be held by undo and by more than one recipe after a model starts sharing a primitive.
         let mut stable = vec![Vec::new(); fresh.meshes.len()];
-        for (i, source) in self.mesh_sources.iter().enumerate() {
-            if matches!(source, MeshSource::Asset { asset, .. } | MeshSource::AssetLod { asset, .. } if asset == relative) {
-                let decoded = source.resolve(fresh)?;
-                stable[decoded.0 as usize].push(MeshId(i as u32));
-            }
+        for (slot, source) in self.model_recipes(relative) {
+            let decoded = source.resolve(fresh)?;
+            stable[decoded.0 as usize].push(slot);
         }
         let existing = self.model(id).ok_or_else(|| "hot reload: model slot is empty".to_string())?;
         let mut spare: BTreeSet<_> = existing.mesh_ids().filter(|&mesh| self.mesh_source(mesh) == &MeshSource::RuntimeOnly).collect();
@@ -129,16 +142,7 @@ impl Assets {
             };
             texture_ids.push(texture);
         }
-        for primitive in model.meshes.iter_mut().flatten() {
-            primitive.mesh = mesh_ids[primitive.mesh.0 as usize];
-            for (_, lod) in &mut primitive.lod {
-                *lod = mesh_ids[lod.0 as usize];
-            }
-            let m = &mut primitive.material;
-            for texture in [&mut m.texture, &mut m.normal_map, &mut m.orm_map, &mut m.emissive_map].into_iter().flatten() {
-                *texture = texture_ids[texture.0 as usize];
-            }
-        }
+        remap_model(&mut model, &mesh_ids, &texture_ids);
         self.models[id.0 as usize] = Some(model);
         Ok(updated)
     }
@@ -147,6 +151,41 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_cache_only_changes_add_and_remove_mips_without_replacing_the_handle() {
+        let root = std::env::temp_dir().join(format!("spark-assets-cache-refresh-{}", std::process::id()));
+        let path = root.join("assets/face.v2.png");
+        let cache = texture_import::cache_path(&root, &path).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let image = ImageData::new(4, 4, vec![255; 4 * 4 * 4]);
+        let png = image.encode_png().unwrap();
+        std::fs::write(&path, &png).unwrap();
+        let mut assets = Assets { root: root.clone(), ..Assets::new() };
+        let id = assets.load_texture("assets/face.v2.png").unwrap();
+        let uid = assets.texture_uid(id);
+        assert!(assets.texture_mips(id).is_none());
+
+        std::fs::write(&cache, texture_import::compile(&png, image, texture_import::Format::None, None)).unwrap();
+        let (_, errors) = assets.refresh_document_files(&[cache.clone()].into());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(assets.load_texture("assets/face.v2.png").unwrap(), id);
+        assert_ne!(assets.texture_uid(id), uid);
+        assert!(assets.texture_mips(id).is_some());
+
+        let edits = assets.texture_edits();
+        let (_, errors) = assets.refresh_document_files(&[path, cache.clone()].into());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(assets.texture_edits(), edits + 1, "source and cache must refresh only once");
+
+        std::fs::remove_file(&cache).unwrap();
+        let (_, errors) = assets.refresh_document_files(&[cache].into());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(assets.texture_mips(id).is_none());
+        assert_eq!(assets.load_texture("assets/face.v2.png").unwrap(), id);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn model_dependencies_refresh_meshes_without_invalidating_handles() {
@@ -181,6 +220,17 @@ mod tests {
         assert_eq!(assets.mesh_bounds(mesh).max.x, 2.0);
         assert_eq!(recipe.resolve(&mut assets).unwrap(), mesh);
         assert_eq!(assets.mesh_count(), 1);
+
+        let cache = crate::model_import::cache_path(&root, &model_path).unwrap();
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(&cache, crate::model_import::compile(&model_path, MODEL.as_bytes(), None).unwrap()).unwrap();
+        let version = assets.mesh_version(mesh);
+        let (updated, errors) = assets.refresh_document_files(&[cache].into());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(updated, HashSet::from([mesh]));
+        assert_eq!(assets.mesh_version(mesh), version + 1);
+        assert_eq!(recipe.resolve(&mut assets).unwrap(), mesh);
+        assert_eq!(assets.load_model("tri.gltf").unwrap(), id);
 
         std::fs::write(&model_path, MODEL.replace("piece", "renamed")).unwrap();
         let (updated, errors) = assets.refresh_document_files(&[model_path].into());

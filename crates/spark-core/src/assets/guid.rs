@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::file_tx::{self, Revision};
 use crate::sha256::{Sha256, hex};
 
 /// Name of the import cache inside a game folder.
@@ -47,6 +48,20 @@ impl AssetGuid {
         let mut bytes = [0u8; 16];
         bytes.copy_from_slice(&digest[..16]);
         AssetGuid(bytes)
+    }
+
+    /// The original path-derived id may still belong to a file moved elsewhere.
+    /// Keep that identity and choose a deterministic unused id for this new file.
+    pub fn available_for_path(path: &str, occupied: impl Fn(AssetGuid) -> bool) -> Self {
+        let path = normalize_path(path);
+        let mut guid = Self::from_path(&path);
+        let mut attempt = 0u64;
+        while occupied(guid) {
+            attempt += 1;
+            // A NUL cannot occur in a real project path.
+            guid = Self::from_path(&format!("{path}\0{attempt}"));
+        }
+        guid
     }
 
     pub fn from_bytes(bytes: [u8; 16]) -> AssetGuid {
@@ -173,14 +188,14 @@ pub struct GuidStore {
     entries: BTreeMap<AssetGuid, GuidEntry>,
     /// The entries the sidecar file knows: the only ones a writer may emit as `guid:` references.
     persisted: BTreeSet<AssetGuid>,
-    /// The sidecar this came from ([`None`] when there was none), for error messages.
-    file: Option<PathBuf>,
+    /// The exact bytes read from disk; never overwrite another writer's cache.
+    revision: Option<Revision>,
 }
 
 impl GuidStore {
     /// An empty store for `root` that reads nothing (see [`GuidStore::load`]).
     pub fn new(root: impl AsRef<Path>) -> GuidStore {
-        GuidStore { root: root.as_ref().to_path_buf(), entries: BTreeMap::new(), persisted: BTreeSet::new(), file: None }
+        GuidStore { root: root.as_ref().to_path_buf(), entries: BTreeMap::new(), persisted: BTreeSet::new(), revision: None }
     }
 
     /// Reads `<root>/spark.import_cache`. A missing file is an empty store; a malformed line is an error that names it.
@@ -196,9 +211,10 @@ impl GuidStore {
         if !crate::vfs::is_file(&path) {
             return Ok(store);
         }
-        let text = crate::vfs::read_string(&path)?;
-        store.parse(&text, &path)?;
-        store.file = Some(path);
+        let bytes = crate::vfs::read(&path)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| format!("'{}' is not UTF-8 text", path.display()))?;
+        store.parse(text.trim_start_matches('\u{feff}'), &path)?;
+        store.revision = Some(Revision::of(&bytes));
         Ok(store)
     }
 
@@ -206,8 +222,8 @@ impl GuidStore {
     pub fn from_text(root: impl AsRef<Path>, text: &str) -> Result<GuidStore, String> {
         let mut store = GuidStore::new(root);
         let path = store.file_path();
-        store.parse(text, &path)?;
-        store.file = Some(path);
+        store.parse(text.trim_start_matches('\u{feff}'), &path)?;
+        store.revision = Some(Revision::of(text.as_bytes()));
         Ok(store)
     }
 
@@ -279,18 +295,24 @@ impl GuidStore {
             return guid;
         }
         let sha256 = if self.persisted.is_empty() { None } else { self.sha_of(&path) };
-        self.upsert(&path, sha256)
+        self.upsert(&path, sha256, None)
     }
 
     /// Registers a project path as the sidecar's to keep (`spark assets --update`), with the sha256 it already computed.
     pub fn register(&mut self, path: &str, sha256: Option<String>) -> AssetGuid {
-        let guid = self.upsert(&self.to_relative(path), sha256);
+        self.register_with_hint(path, sha256, None)
+    }
+
+    /// Keep the registry's known identity when rebuilding a missing cache. Existing cache rows
+    /// and recognised moves take precedence over a hint, and no id is assigned twice.
+    pub fn register_with_hint(&mut self, path: &str, sha256: Option<String>, hint: Option<AssetGuid>) -> AssetGuid {
+        let guid = self.upsert(&self.to_relative(path), sha256, hint);
         self.persisted.insert(guid);
         guid
     }
 
     /// Inserts or updates the entry of a path, following a move when the sha256 says the file only changed its name.
-    fn upsert(&mut self, path: &str, sha256: Option<String>) -> AssetGuid {
+    fn upsert(&mut self, path: &str, sha256: Option<String>, hint: Option<AssetGuid>) -> AssetGuid {
         if let Some(entry) = self.entries.values_mut().find(|entry| entry.path == path) {
             if sha256.is_some() {
                 entry.sha256 = sha256;
@@ -300,11 +322,24 @@ impl GuidStore {
         if let Some(guid) = self.guid_of_moved_file(path, sha256.as_deref()) {
             return guid;
         }
-        let guid = AssetGuid::from_path(path);
-        // One path, one id: an entry under this id was made from this path (or moved away from it), so it is the same
-        // asset; do not overwrite a path the cache already moved.
-        self.entries.entry(guid).or_insert(GuidEntry { guid, path: path.to_string(), sha256 });
+        let guid = hint
+            .filter(|guid| !self.entries.contains_key(guid))
+            .unwrap_or_else(|| AssetGuid::available_for_path(path, |id| self.entries.contains_key(&id)));
+        self.entries.insert(guid, GuidEntry { guid, path: path.to_string(), sha256 });
         guid
+    }
+
+    /// Record an explicit move in memory before refreshing hashes. A moved glTF or Tiled file
+    /// can change its own contents when its dependency paths are rewritten.
+    pub fn move_path(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let guid = self.guid_of_path(from).ok_or_else(|| format!("no import cache entry for '{from}'"))?;
+        if self.guid_of_path(to).is_some_and(|other| other != guid) {
+            return Err(format!("'{to}' already has a different asset id"));
+        }
+        let path = self.to_relative(to);
+        let entry = self.entries.get_mut(&guid).ok_or_else(|| format!("no import cache entry for '{from}'"))?;
+        entry.path = path;
+        Ok(())
     }
 
     /// Registers a path *and* writes it to the sidecar on [`GuidStore::save`] (what `spark assets --update` does).
@@ -314,7 +349,7 @@ impl GuidStore {
         let path = self.to_relative(path);
         let sha256 =
             self.sha_of(&path).ok_or_else(|| format!("cannot read '{}' to record its sha256 (root '{}')", path, self.root.display()))?;
-        let guid = self.upsert(&path, Some(sha256));
+        let guid = self.upsert(&path, Some(sha256), None);
         self.persisted.insert(guid);
         Ok(guid)
     }
@@ -335,7 +370,7 @@ impl GuidStore {
             return self.resolve_guid_inner(guid, reference);
         }
         let sha256 = if self.persisted.is_empty() { None } else { self.sha_of(&path) };
-        let guid = self.upsert(&path, sha256);
+        let guid = self.upsert(&path, sha256, None);
         Ok(Resolved { guid, path, moved: false })
     }
 
@@ -349,12 +384,8 @@ impl GuidStore {
     /// Saving twice with no change writes the same bytes, so `spark assets --update` does not dirty a tree.
     pub fn save(&mut self) -> Result<(), String> {
         let path = self.file_path();
-        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
-        }
         let text = self.to_text();
-        std::fs::write(&path, text.as_bytes()).map_err(|e| format!("cannot write '{}': {e}", path.display()))?;
-        self.file = Some(path);
+        self.revision = Some(file_tx::save(&path, self.revision, text.as_bytes()).map_err(|e| e.to_string())?);
         Ok(())
     }
 

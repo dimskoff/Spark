@@ -315,6 +315,35 @@ impl Renderer {
     }
 }
 
+/// Only BC5 needs the surface shader to reconstruct the normal's z component. Its RGBA
+/// fallback already contains z. ORM maps must not reuse either kind of normal mip.
+#[derive(Debug, PartialEq, Eq)]
+enum DataMipUpload<'a> {
+    Bc5(&'a [u8]),
+    RgbaTail(&'a [u8]),
+    Generate(crate::mips::MipMode),
+}
+
+fn data_mip_upload(assets: &Assets, id: TextureId, role: MapRole, bc_supported: bool) -> DataMipUpload<'_> {
+    use texture_import::Format;
+    if let Some(mips) = assets.texture_data_mips(id) {
+        match (mips.format, role) {
+            (Format::Bc5, MapRole::Normal) if bc_supported && !mips.blocks.is_empty() => {
+                return DataMipUpload::Bc5(&mips.blocks);
+            }
+            // Runtime atlases author these levels per tile to prevent seams at every repeat.
+            (Format::None, _) | (Format::Bc5, MapRole::Normal) if !mips.rgba_tail.is_empty() => {
+                return DataMipUpload::RgbaTail(&mips.rgba_tail);
+            }
+            _ => {}
+        }
+    }
+    DataMipUpload::Generate(match role {
+        MapRole::Normal => crate::mips::MipMode::Normal,
+        MapRole::Data => crate::mips::MipMode::Data,
+    })
+}
+
 impl Renderer {
     /// The linear copy of a texture that a material uses as data. Nothing for a texture that cannot be used.
     pub(crate) fn ensure_data_texture(&mut self, assets: &Assets, texture: Option<usize>, role: MapRole) {
@@ -331,69 +360,43 @@ impl Renderer {
             return;
         }
         self.uploads += 1;
-        // A BC5 normal map imports as a two-channel block chain: upload it as stored instead of drawing GPU mips
-        // from pixels whose blue channel is not part of the format (the surface shader rebuilds z from x and y).
-        let bc5 = assets
-            .texture_mips(TextureId(t as u32))
-            .filter(|mips| role == MapRole::Normal && mips.format.two_channel() && !mips.blocks.is_empty())
-            .filter(|_| self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC));
-        if let Some(mips) = bc5 {
-            let texture = self.device.create_texture_with_data(
-                &self.queue,
-                &wgpu::TextureDescriptor {
-                    label: Some("spark data texture"),
-                    size: extent((image.width, image.height)),
-                    mip_level_count: texture_import::levels(image.width, image.height).count() as u32,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Bc5RgUnorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                },
-                wgpu::util::TextureDataOrder::LayerMajor,
-                &mips.blocks,
-            );
-            self.data_textures.insert(key, texture.create_view(&Default::default()));
-            return;
-        }
-        // A runtime atlas (terrain layers) ships an RGBA mip tail generated per tile; drawing GPU mips
-        // would average across the tile borders and paint a pale seam at every texture repeat.
-        let imported = assets
-            .texture_mips(TextureId(t as u32))
-            .filter(|mips| mips.format == texture_import::Format::None && !mips.rgba_tail.is_empty());
-        if let Some(mips) = imported {
-            let chain = [&image.pixels[..], &mips.rgba_tail[..]].concat();
-            let texture = self.device.create_texture_with_data(
-                &self.queue,
-                &wgpu::TextureDescriptor {
-                    label: Some("spark data texture"),
-                    size: extent((image.width, image.height)),
-                    mip_level_count: texture_import::levels(image.width, image.height).count() as u32,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: DATA_FORMAT,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                },
-                wgpu::util::TextureDataOrder::LayerMajor,
-                &chain,
-            );
-            self.data_textures.insert(key, texture.create_view(&Default::default()));
-            return;
-        }
-        let mode = match role {
-            MapRole::Normal => crate::mips::MipMode::Normal,
-            MapRole::Data => crate::mips::MipMode::Data,
+        let bc = self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        let rgba;
+        let (format, bytes) = match data_mip_upload(assets, TextureId(t as u32), role, bc) {
+            DataMipUpload::Bc5(blocks) => (wgpu::TextureFormat::Bc5RgUnorm, blocks),
+            DataMipUpload::RgbaTail(tail) => {
+                rgba = [&image.pixels[..], tail].concat();
+                (DATA_FORMAT, rgba.as_slice())
+            }
+            DataMipUpload::Generate(mode) => {
+                let texture = crate::mips::texture_with_mips(
+                    &self.device,
+                    &self.queue,
+                    &self.mip_gen,
+                    "spark data texture",
+                    (image.width, image.height, 1),
+                    DATA_FORMAT,
+                    mode,
+                    &image.pixels,
+                );
+                self.data_textures.insert(key, texture.create_view(&Default::default()));
+                return;
+            }
         };
-        let texture = crate::mips::texture_with_mips(
-            &self.device,
+        let texture = self.device.create_texture_with_data(
             &self.queue,
-            &self.mip_gen,
-            "spark data texture",
-            (image.width, image.height, 1),
-            DATA_FORMAT,
-            mode,
-            &image.pixels,
+            &wgpu::TextureDescriptor {
+                label: Some("spark data texture"),
+                size: extent((image.width, image.height)),
+                mip_level_count: texture_import::levels(image.width, image.height).count() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytes,
         );
         self.data_textures.insert(key, texture.create_view(&Default::default()));
     }
@@ -408,10 +411,8 @@ impl Renderer {
     /// channels) and the device can sample it - the same predicate that decides the upload.
     pub(crate) fn normal_map_is_two_channel(&self, assets: &Assets, texture: Option<usize>) -> bool {
         let Some(t) = texture else { return false };
-        if !self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
-            return false;
-        }
-        assets.texture_mips(TextureId(t as u32)).is_some_and(|mips| mips.format.two_channel() && !mips.blocks.is_empty())
+        let bc = self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        matches!(data_mip_upload(assets, TextureId(t as u32), MapRole::Normal, bc), DataMipUpload::Bc5(_))
     }
 }
 
@@ -744,6 +745,45 @@ mod texture_upload_tests {
         assert_eq!(NO_BC_SUPPORT, "device has no BC texture support");
     }
 
+    #[test]
+    fn data_maps_ignore_imported_srgb_mips_but_keep_custom_atlas_levels() {
+        use crate::mips::MipMode;
+        let mut assets = Assets::new();
+        let image = ImageData { width: 2, height: 2, pixels: [0, 128, 204, 255, 255, 128, 204, 255].repeat(2) };
+        let source = image.encode_png().unwrap();
+        let raw = assets.add_texture(image.clone());
+        // A requested codec that cannot cover the dimensions also falls back to a colour tail.
+        let cache = texture_import::compile(&source, image.clone(), Format::Bc5, Some(constant_bc5));
+        let (base, mips) = texture_import::decode(&cache, &source).unwrap();
+        assert_eq!(mips.format, Format::None);
+        assert_eq!(mips.rgba_tail[0], 188);
+        assert_eq!(data_mips(&base, MapRole::Data).1[base.pixels.len()], 128);
+        let imported = assets.insert_prepared_texture("detail.png", base, Some(mips)).unwrap();
+        let tail = [64, 128, 237, 255];
+        let atlas = assets.add_texture_with_mips(image, TextureMips { format: Format::None, rgba_tail: tail.to_vec(), blocks: Vec::new() });
+        for bc in [false, true] {
+            for id in [raw, imported] {
+                assert_eq!(data_mip_upload(&assets, id, MapRole::Normal, bc), DataMipUpload::Generate(MipMode::Normal));
+                assert_eq!(data_mip_upload(&assets, id, MapRole::Data, bc), DataMipUpload::Generate(MipMode::Data));
+            }
+            assert_eq!(data_mip_upload(&assets, atlas, MapRole::Normal, bc), DataMipUpload::RgbaTail(&tail));
+        }
+    }
+
+    #[test]
+    fn bc5_upload_and_fallback_are_only_for_the_normal_role() {
+        use crate::mips::MipMode;
+        let mut assets = Assets::new();
+        let (image, mips) = bc5_normal_map(0.5, 0.0);
+        let id = assets.insert_prepared_texture("rock_normal.png", image, Some(mips)).unwrap();
+        let stored = assets.texture_mips(id).unwrap();
+        assert_eq!(data_mip_upload(&assets, id, MapRole::Normal, true), DataMipUpload::Bc5(&stored.blocks));
+        assert_eq!(data_mip_upload(&assets, id, MapRole::Normal, false), DataMipUpload::RgbaTail(&stored.rgba_tail));
+        for bc in [false, true] {
+            assert_eq!(data_mip_upload(&assets, id, MapRole::Data, bc), DataMipUpload::Generate(MipMode::Data));
+        }
+    }
+
     /// One BC5 tile per 4x4 block: two equal endpoints (every 3-bit index then reads a0) and six index bytes. The
     /// red block is the normal's x, the green block its y.
     fn constant_bc5(level: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
@@ -854,7 +894,10 @@ mod texture_upload_tests {
         world.scene.camera.position = Vec3::new(0.0, 0.0, 2.4);
         face_shade(&mut r, &mut world, object, Some(right));
         let shot = r.screenshot(&world).expect("screenshot");
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tex-task/bc5-normal.png");
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let path = target.join("tex-task/bc5-normal.png");
         shot.save_png(&path).expect("the screenshot is written");
         eprintln!("BC5 normal map screenshot: {}", path.display());
     }
