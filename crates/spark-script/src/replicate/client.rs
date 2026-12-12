@@ -122,15 +122,9 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
             let current = with(lua, |w| {
                 Ok(w.scene.get(oid).map(|o| Pose { pos: o.transform.position, rot: o.transform.rotation, scale: o.transform.scale }))
             })?;
-            let measured = acknowledge(&mut obj.pending, acked, host, current, snap);
-            obj.last_ack = Some((acked, host));
-            if let Some(error) = measured.error {
-                obj.error = error;
-            }
-            if measured.snapped {
+            if reconcile(obj, acked, host, current, snap) {
                 // A disagreement this big is a teleport: the body goes there now (smoothing it would fly through
                 // walls), and the moves still unconfirmed are dropped by `acknowledge`.
-                obj.shift = Vec3::ZERO;
                 with(lua, |w| {
                     if let Some(o) = w.scene.get_mut(oid) {
                         o.transform.position = host.pos;
@@ -138,12 +132,6 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
                     }
                     Ok(())
                 })?;
-            } else {
-                // Smaller: position only, removed a little each frame (`net.correction_speed`). A small error does
-                // not turn the body: the rotation of a moved object belongs to the game. The measurement is taken
-                // against the confirmed move, so it is the whole error outstanding at that point: it replaces the
-                // remainder instead of adding to it (adding would count the part already removed again).
-                obj.shift = measured.shift;
             }
             continue;
         }
@@ -201,6 +189,26 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
         }
     }
     Ok(())
+}
+
+/// Record the host's measurement. Returns true only for an immediate teleport.
+pub(super) fn reconcile(obj: &mut Received, acked: u32, host: Pose, current: Option<Pose>, snap: f32) -> bool {
+    // The host can move a body without receiving a newer owner input, so equal
+    // move numbers alone do not identify duplicate acknowledgements.
+    if obj.last_ack == Some((acked, host)) {
+        return false;
+    }
+    let measured = acknowledge(&mut obj.pending, acked, host, current, snap);
+    obj.last_ack = Some((acked, host));
+    if let Some(error) = measured.error {
+        obj.error = error;
+    }
+    // A measurement replaces (never adds to) the remaining shift. A missing
+    // prediction while newer moves are pending is not a measurement of zero.
+    if measured.snapped || measured.error.is_some() {
+        obj.shift = measured.shift;
+    }
+    measured.snapped
 }
 
 /// What an acknowledgement says about the client's prediction.

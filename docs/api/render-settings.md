@@ -78,10 +78,16 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
-  lights, sky), `"reflections"` (where SSR hits), `"probes"` (the diffuse light the irradiance probes gathered). Values
-  are raw: post effects are off while a view is on, so roughness 0.2 reads 51/255 in a screenshot. Custom surface shaders
-  ignore it. Without touching the game:
-  `spark screenshot . --debug-view normals` (any view name).
+  lights, sky), `"reflections"` (where SSR hits), `"probes"` (the diffuse light the irradiance probes gathered) or
+  `"light_complexity"` (local light overlap). Built-in post effects and dithering are off: roughness 0.2 reads 51/255
+  on an opaque surface. Custom surface shaders can ignore the view and custom post passes can change its colors.
+  To inspect a game without editing it, use `spark screenshot . --debug-view light_complexity --out lights.png`.
+  - `graphics.debug_view = "light_complexity"` counts point and spot lights reaching each surface pixel after the
+    renderer's light and cluster limits. **Black** = 0, **blue** = 1, **cyan** = 2–3, **green** = 4–7, **yellow** = 8–15,
+    **red** = 16 or more. Check yellow and red areas for overlapping lights whose range or cone you could narrow.
+  - A light must emit color and the point must be inside its range and, for a spot, inside its outer cone. The map
+    ignores the sun, ambient light, surface orientation, materials and shadow visibility. It measures overlap,
+    not brightness or GPU time. The view adds no shadow samples, but the renderer still prepares normal shadow maps.
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at
@@ -200,7 +206,7 @@ graphics.vignette: VignetteSettings?
 - `contact_shadow_length`: how far (meters) a contact shadow ray looks towards the sun (default 0.4)
 - `fog_falloff`: height fog: how fast fog() thins out above fog_height, per meter (0 = same everywhere; 0.1 = a third 10 m up)
 - `fog_height`: the height (meters) below which the fog has its full strength (default 0)
-- `debug_view`: shows one lighting input instead of the image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes"
+- `debug_view`: shows one lighting input: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "light_complexity" light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
 - `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
 - `dither`: dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)

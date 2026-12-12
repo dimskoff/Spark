@@ -692,6 +692,33 @@ fn spark_debug_data(v: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
+// A cluster lists candidates, not the lights that reach this fragment. Match the range and
+// outer spot cone of both lighting paths before normals, material response or shadow taps.
+// The six bands use RGB endpoints so their display values need no sRGB conversion.
+fn spark_light_complexity(world_pos: vec3<f32>) -> vec3<f32> {
+    let cluster = cluster_light_range(world_pos);
+    var count = 0u;
+    for (var k = 0u; k < cluster.y; k = k + 1u) {
+        let li = lights[clusters[cluster.x + k]];
+        let delta = world_pos - li.position.xyz;
+        let dist = length(delta);
+        if (dist >= li.position.w || !any(li.color.rgb > vec3<f32>(0.0))) {
+            continue;
+        }
+        // Inside iff dot(delta / max(dist, 0.0001), direction) exceeds the outer cosine.
+        if (li.color.w > 0.5 && dot(delta, li.direction.xyz) <= li.direction.w * max(dist, 0.0001)) {
+            continue;
+        }
+        count = count + 1u;
+        if (count >= 16u) { return vec3<f32>(1.0, 0.0, 0.0); }
+    }
+    if (count >= 8u) { return vec3<f32>(1.0, 1.0, 0.0); }
+    if (count >= 4u) { return vec3<f32>(0.0, 1.0, 0.0); }
+    if (count >= 2u) { return vec3<f32>(0.0, 1.0, 1.0); }
+    if (count == 1u) { return vec3<f32>(0.0, 0.0, 1.0); }
+    return vec3<f32>(0.0);
+}
+
 // `graphics.debug_view` (DebugView in spark-core render.rs): one input of the lighting instead of the lit color.
 // Data views write the value so that the sRGB screen shows it as is (roughness 0.2 reads 51/255); post effects are off
 // while a debug view is on (see post.rs).
@@ -707,6 +734,7 @@ fn debug_view(view: u32, world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>, me
             return vec3<f32>(ssr_trace(world_pos, n, reflect(-v, n), rough).a);
         }
         case 7u: { return spark_debug_data(probe_irradiance(world_pos, n).rgb); }
+        case 8u: { return spark_light_complexity(world_pos); }
         default: { return base; }
     }
 }

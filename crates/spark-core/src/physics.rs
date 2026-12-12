@@ -692,7 +692,9 @@ pub fn spawn_ragdoll(world: &mut World, model: ObjectId, options: &RagdollOption
     let mut bones: Vec<usize> = Vec::new();
     for skin in &data.skins {
         for &node in &skin.joints {
-            if !bones.contains(&node) {
+            // The instance wrapper marks nodes outside the selected branch or glTF scene.
+            // A destroyed bone must still fail validation below.
+            if node_objects.get(node) != Some(&model) && !bones.contains(&node) {
                 bones.push(node);
             }
         }

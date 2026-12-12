@@ -71,7 +71,15 @@ read the entries below for your old version and the new one, fix the code, then 
   Keep the hidden build markers in the output directory. If an archive was edited, moved or produced by an older
   build without a receipt, choose a fresh `--out` folder. `--no-zip` leaves the existing archive alone.
 
-### Rendering
+### Runtime and rendering
+
+- Selecting a rigged part of a model spawns the joints required by that part, not its neighbours'
+  geometry. Animation on omitted branches no longer moves the outer object.
+- `light_complexity` visualizes how many clustered local lights reach each surface (including spot cones).
+  Select the view with `--debug-view light_complexity` or `graphics.debug_view`.
+- Removing a parent no longer retires a child rescued by its destruction callback. Stopping a streamed
+  cell prevents another update of its removed scripts. A replicated replacement with the same node ID
+  survives the next frame, and duplicate movement acknowledgements preserve in-progress correction.
 
 - Direct3D 12: the built-in 3D shader now intersects a screen ray with the saved depth plane instead of
   inverting a matrix per pixel, which crashed the Windows FXC compiler. History reprojection accounts for

@@ -1150,10 +1150,16 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
-  lights, sky), `"reflections"` (where SSR hits), `"probes"` (the diffuse light the irradiance probes gathered). Values
-  are raw: post effects are off while a view is on, so roughness 0.2 reads 51/255 in a screenshot. Custom surface shaders
-  ignore it. Without touching the game:
-  `spark screenshot . --debug-view normals` (any view name).
+  lights, sky), `"reflections"` (where SSR hits), `"probes"` (the diffuse light the irradiance probes gathered) or
+  `"light_complexity"` (local light overlap). Built-in post effects and dithering are off: roughness 0.2 reads 51/255
+  on an opaque surface. Custom surface shaders can ignore the view and custom post passes can change its colors.
+  To inspect a game without editing it, use `spark screenshot . --debug-view light_complexity --out lights.png`.
+  - `graphics.debug_view = "light_complexity"` counts point and spot lights reaching each surface pixel after the
+    renderer's light and cluster limits. **Black** = 0, **blue** = 1, **cyan** = 2–3, **green** = 4–7, **yellow** = 8–15,
+    **red** = 16 or more. Check yellow and red areas for overlapping lights whose range or cone you could narrow.
+  - A light must emit color and the point must be inside its range and, for a spot, inside its outer cone. The map
+    ignores the sun, ambient light, surface orientation, materials and shadow visibility. It measures overlap,
+    not brightness or GPU time. The view adds no shadow samples, but the renderer still prepares normal shadow maps.
 - `graphics.scene_width`, `graphics.scene_height` -> current size of the 3D image in pixels (read-only)
 - `graphics.shader` = surface Shader or nil (default lit shader)
 - `graphics.post` = Shader, list of Shaders / `{ shader = s, size = "screen" | "scene" }`, or nil. `size = "scene"` runs the pass at

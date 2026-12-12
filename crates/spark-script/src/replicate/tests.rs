@@ -21,6 +21,36 @@ fn clients_accumulate_credit_and_rotate_dirty_order() {
 }
 
 #[test]
+fn respawning_a_node_before_the_next_host_frame_retires_its_old_owner_and_updates() {
+    let make = |oid, index, owner| Sent {
+        node: NodeId::new("runner").unwrap(),
+        oid,
+        index,
+        incarnation: u32::from(index),
+        last_owned_sequence: None,
+        sync: Vec::new(),
+        owner,
+        validate: None,
+        always: false,
+        pos: [0; 3],
+        rot: quat16(Quat::IDENTITY),
+        scale: Vec3::ONE,
+        fields: Vec::new(),
+    };
+    let mut rep = Replication::new();
+    rep.clients.insert(3, Client::default()); // An observer stays while the runner leaves and rejoins.
+    let (old, next) = (ObjectId::from_bits(0), ObjectId::from_bits(1));
+    track_spawn(&mut rep, make(old, 7, 2));
+    assert_eq!(owner(&rep, old), Some(2));
+    assert_eq!(rep.clients[&3].dirty.get(&7), Some(&ALL));
+    track_spawn(&mut rep, make(next, 8, 4));
+    assert_eq!(rep.sent.len(), 1, "no old node left to despawn after its replacement");
+    assert_eq!(owner(&rep, old), None);
+    assert_eq!(owner(&rep, next), Some(4));
+    assert_eq!(rep.clients[&3].dirty, BTreeMap::from([(8, ALL)]));
+}
+
+#[test]
 fn oversized_sync_fields_are_rejected_instead_of_truncated() {
     let mut fields = serde_json::Map::new();
     fields.insert("payload".into(), json!("x".repeat(MAX_FIELD_BYTES)));
@@ -358,6 +388,28 @@ fn a_big_disagreement_snaps_and_the_window_keeps_64_moves() {
     assert_eq!(window.len(), WINDOW);
     assert_eq!(window.front().map(|(sequence, _)| *sequence), Some(11));
     assert_eq!(window.back().map(|(sequence, _)| *sequence), Some(WINDOW as u32 + 10));
+}
+
+#[test]
+fn duplicate_acknowledgements_neither_cancel_smoothing_nor_repeat_a_snap() {
+    let mut body = Received::new(ObjectId::from_bits(0), 2, pose(0.0), 2, true);
+    predict(&mut body.pending, 5, pose(0.0));
+    predict(&mut body.pending, 6, pose(1.0));
+    body.sent = 6;
+    assert!(!reconcile(&mut body, 5, pose(1.0), Some(pose(0.0)), 4.0));
+    let (_, left) = smooth(body.shift, 2.0, 0.125);
+    body.shift = left;
+    assert_eq!(left.x, 0.75);
+    assert!(!reconcile(&mut body, 5, pose(1.0), Some(pose(0.25)), 4.0));
+    assert_eq!(body.shift, left, "the second copy must not discard the unfinished correction");
+    assert!(!reconcile(&mut body, 5, pose(1.25), Some(pose(0.25)), 4.0));
+    assert_eq!(body.shift, left, "a later sample without a matching prediction cannot measure a new shift");
+    assert_eq!(body.pending.front().unwrap().0, 6);
+    assert!(!reconcile(&mut body, 6, pose(1.0), Some(pose(1.0)), 4.0));
+    assert!(body.pending.is_empty() && body.shift == Vec3::ZERO);
+    // At rest the host can move the body without confirming another move.
+    assert!(reconcile(&mut body, 6, pose(11.0), Some(pose(1.0)), 4.0));
+    assert!(!reconcile(&mut body, 6, pose(11.0), Some(pose(3.0)), 4.0));
 }
 
 /// The client side of the acknowledgement: the disagreement is measured against the prediction, an older one that

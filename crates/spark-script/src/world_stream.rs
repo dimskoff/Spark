@@ -831,6 +831,92 @@ mod tests {
     }
 
     #[test]
+    fn destroying_a_parent_can_rescue_a_child_and_stopping_a_cell_skips_its_update() {
+        use spark_core::Game;
+        use std::fs;
+
+        let stamp = spark_core::clock::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("spark-script-teardown-{}-{stamp}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("main.luau"),
+            r#"
+            function start()
+                local carrier = group({name = "Carrier"})
+                group({name = "First", parent = carrier}):attach_script("actor.luau")
+                carrier:attach_script("actor.luau")
+                group({name = "Kid", parent = carrier}):attach_script("actor.luau")
+                group({name = "Cell"}):attach_script("actor.luau")
+                local old = group({name = "Old"})
+                old:attach_script("actor.luau")
+                group({name = "OldChild", parent = old})
+            end
+            function update()
+                local carrier = find("Carrier")
+                if carrier then
+                    carrier:destroy()
+                    world.stop()
+                end
+            end
+        "#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("actor.luau"),
+            r#"
+            local Actor = {}
+            function Actor:start()
+                self.originalName = self.object.name
+                group({name = "start " .. self.originalName})
+            end
+            function Actor:update()
+                group({name = "update " .. self.object.name})
+            end
+            function Actor:on_destroy()
+                group({name = "destroy " .. self.originalName})
+                if self.originalName == "Carrier" then
+                    find("Kid"):set_parent(nil)
+                    assert(not pcall(function() find("First").parent = nil end))
+                elseif self.originalName == "Cell" then
+                    assert(not self.object:exists())
+                elseif self.originalName == "Old" then
+                    assert(not pcall(function() find("OldChild").parent = nil end))
+                end
+            end
+            return Actor
+        "#,
+        )
+        .unwrap();
+        let mut game = crate::ScriptGame::new(dir.join("main.luau"));
+        let mut world = World::new();
+        game.start(&mut world);
+        // Seed the loaded cell without racing a worker. The script calls the real world.stop in global update.
+        let root = world.scene.find("Cell").unwrap();
+        game.run(&mut world, |lua| {
+            shared(lua)?.borrow_mut().loaded.insert((0, 0), LoadedCell { root });
+            Ok(())
+        });
+        game.update(&mut world, 0.016);
+        game.late_update(&mut world, 0.016);
+        game.update(&mut world, 0.016);
+        assert!(game.error().is_none(), "{:?}", game.error());
+        assert!(world.script_failures().is_empty(), "{:?}", world.script_failures());
+        let count = |name: &str| world.scene.objects().filter(|(_, o)| o.name == name).count();
+        assert_eq!((count("start Kid"), count("update Kid"), count("destroy Kid")), (1, 2, 0));
+        assert_eq!((count("First"), count("destroy First")), (0, 1));
+        assert_eq!((count("Cell"), count("update Cell"), count("destroy Cell")), (0, 0, 1));
+        game.run(&mut world, |lua| {
+            lua.load(r#"scene.restore("[scene]\nformat_version = 2\n[[node]]\nid = 'fresh'\nname = 'Fresh'\n")"#).exec()
+        });
+        assert!(game.error().is_none(), "{:?}", game.error());
+        assert!(world.script_failures().is_empty(), "{:?}", world.script_failures());
+        assert!(world.scene.find("Fresh").is_some());
+        assert!(world.scene.find("OldChild").is_none());
+        assert!(world.scene.find("destroy Kid").is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn stopping_with_a_fresh_burst_keeps_its_image_until_the_tail_expires() {
         let mut world = World::new();
         let texture = world.assets.add_texture(ImageData::solid(spark_core::Color::RED));

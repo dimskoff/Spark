@@ -378,7 +378,7 @@ impl UserData for Obj {
         f.add_field_method_get("parent", |lua, this| read(lua, this.0, |_, o| o.parent().map(Obj)));
         f.add_field_method_set("parent", |lua, this, v: Value| {
             let p = to_parent(&v, "parent")?;
-            with(lua, |w| set_parent(w, this.0, p))
+            crate::object_scripts::reparent(lua, this.0, p)
         });
         crate::physics::add_object_fields(f);
         crate::physics2d::add_object_fields(f);
@@ -446,7 +446,7 @@ impl UserData for Obj {
         m.add_method("place_on", |lua, this, other: UserDataRef<Obj>| with(lua, |w| w.scene.place_on(this.0, other.0).map_err(rt)));
         m.add_method("set_parent", |lua, this, v: Value| {
             let p = to_parent(&v, "set_parent")?;
-            with(lua, |w| set_parent(w, this.0, p))
+            crate::object_scripts::reparent(lua, this.0, p)
         });
         m.add_method("children", |lua, this, ()| {
             must_exist(lua, this.0)?;

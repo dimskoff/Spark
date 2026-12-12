@@ -738,7 +738,7 @@ mod tests {
 
     #[test]
     fn always_probes_follow_off_camera_point_and_spot_lights() {
-        use spark_core::{Color, Light, Material, MeshData, Quat};
+        use spark_core::{Color, Light, Material, MeshData, Quat, render::DebugView};
 
         let _guard = crate::test_support::gpu_guard();
         let Some(mut renderer) = crate::test_support::gpu_renderer(32, 32) else { return };
@@ -816,6 +816,32 @@ mod tests {
         renderer.draw_timed(&world).unwrap();
         assert_eq!(renderer.last_stats().probe_refresh.stale, 1);
         assert!(renderer.probes.captured.iter().all(Option::is_none));
+
+        // Move the spot into the main view. Its 90-degree cone covers 4.5 pixels of the cube
+        // face in each direction; its range alone would cover the whole face. Concentric groups
+        // of points make six adjacent pixels see 16, 8, 4, 2, 1 and 0 lights in a single draw.
+        world.scene[node].reflection_probe = None;
+        world.scene.camera.ortho = Some(2.0);
+        world.render.msaa = 1;
+        world.render.debug_view = DebugView::parse("light_complexity").unwrap();
+        let px = 2.0 / 32.0;
+        let center = Vec3::new(px * 0.5, -px * 0.5, 0.5);
+        world.scene[pivot].transform.position = center + Vec3::Z * (4.5 * px);
+        world.scene[lamp].light = Some(Light::spot(Color::WHITE, 1.0, 1.3, std::f32::consts::FRAC_PI_2, 0.2));
+        for (number, radius) in [(8, 0.5), (4, 1.5), (2, 2.5), (1, 3.5)] {
+            for _ in 0..number {
+                let point = world.spawn_empty();
+                world.scene[point].transform.position = center + Vec3::Z * (0.25 * px);
+                world.scene[point].light = Some(Light::point(Color::WHITE, 1.0, radius * px));
+            }
+        }
+        let black = world.spawn_empty();
+        world.scene[black].light = Some(Light::point(Color::BLACK, 1.0, 2.0));
+        let map = renderer.screenshot(&world).unwrap();
+        let colors = [[255, 0, 0], [255, 255, 0], [0, 255, 0], [0, 255, 255], [0, 0, 255], [0, 0, 0]];
+        for (x, [r, g, b]) in colors.into_iter().enumerate() {
+            assert_eq!(map.pixel(16 + x as u32, 16), [r, g, b, 255], "light overlap at offset {x}");
+        }
     }
 
     fn check_moving_box(renderer: &mut crate::Renderer, world: &mut World, move_to: impl Fn(&mut World, f32)) {

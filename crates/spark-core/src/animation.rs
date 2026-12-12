@@ -12,7 +12,7 @@ use crate::assets::MeshId;
 use crate::material::Material;
 use crate::mesh::MeshData;
 use crate::mesh_source::MeshSource;
-use crate::model::{Clip, ModelData, ModelId, Primitive, Property};
+use crate::model::{Clip, ModelData, ModelId, ModelNode, Primitive, Property};
 use crate::motion::{MotionDatabase, MotionMatchingSpec, MotionTarget};
 use crate::physics::{QueryOptions, RayHit};
 use crate::scene::{Object, ObjectId};
@@ -67,17 +67,57 @@ fn deformed_mesh(world: &mut World, key: (ModelId, usize, usize), base: MeshId) 
     world.assets.add_mesh_with_source(data, source)
 }
 
-/// Like [`spawn_model`], but only the node called `only` (and everything below it) is created, moved to the origin
-/// in X / Z (the offsets of its parents too): models that hold a whole kit of parts (a tree pack, a prop sheet) are spawned one part at a time.
+fn spawn_transform(world: &mut World, node: &ModelNode, parent: ObjectId, center: bool) -> ObjectId {
+    let mut object = Object::empty();
+    object.name = node.name.clone();
+    object.transform.position = if center { Vec3::new(0.0, node.translation.y, 0.0) } else { node.translation };
+    object.transform.rotation = node.rotation;
+    object.transform.scale = node.scale;
+    object.parent = Some(parent);
+    world.scene.add(object)
+}
+
+// A part needs its parent transforms and sometimes a skeleton in another branch. Stop at
+// the first existing ancestor, without spawning that branch's other meshes or children.
+fn spawn_transform_path(
+    world: &mut World,
+    model: &ModelData,
+    root: ObjectId,
+    nodes: &mut [ObjectId],
+    mut next: Option<usize>,
+    kit: bool,
+) -> ObjectId {
+    let mut path = Vec::new();
+    let mut parent = root;
+    while let Some(i) = next {
+        if nodes[i] != root {
+            parent = nodes[i];
+            break;
+        }
+        path.push(i);
+        next = model.nodes[i].parent;
+    }
+    for i in path.into_iter().rev() {
+        let n = &model.nodes[i];
+        // Keep kit centering separate from the authored offsets of external joints.
+        parent = spawn_transform(world, n, parent, kit && i != 0 && n.parent.is_some());
+        nodes[i] = parent;
+    }
+    parent
+}
+
+/// Spawns only the named subtree of a kit, centered in X / Z, plus the transform-only
+/// ancestors and joints it depends on. With no selection this is a full model spawn.
 pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<Material>, only: Option<&str>) -> Option<ObjectId> {
     let model = world.assets.model(model_id)?.clone();
     let mut root_obj = Object::empty();
     root_obj.name = model.name.clone();
     let root = world.scene.add(root_obj);
+    // Keep source indices stable for clips and joint palettes. The wrapper is the marker
+    // for an absent node, never an animation target (also used by attach_as).
     let mut nodes = vec![root; model.nodes.len()];
     let mut parts = Vec::new();
     // Create in hierarchy order so parents exist first.
-    let mut seen = vec![false; model.nodes.len()];
     let mut only_node = None;
     let mut stack: Vec<(usize, ObjectId)> = match only {
         None => model.roots.iter().rev().map(|&n| (n, root)).collect(),
@@ -87,45 +127,16 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
                 return None;
             };
             only_node = Some(ni);
-            let mut chain = Vec::new();
-            let mut c = model.nodes[ni].parent;
-            while let Some(p) = c {
-                chain.push(p);
-                c = model.nodes[p].parent;
-            }
-            chain.reverse();
-            let mut parent = root;
-            for a in chain {
-                let n = &model.nodes[a];
-                let mut o = Object::empty();
-                o.name = n.name.clone();
-                // kit parts sit side by side in the file: drop the X / Z offsets of the whole chain
-                o.transform.position =
-                    if a == 0 || model.nodes[a].parent.is_none() { n.translation } else { Vec3::new(0.0, n.translation.y, 0.0) };
-                o.transform.rotation = n.rotation;
-                o.transform.scale = n.scale;
-                let id = world.scene.add(o);
-                let _ = world.scene.set_parent(id, Some(parent));
-                nodes[a] = id;
-                seen[a] = true;
-                parent = id;
-            }
+            let parent = spawn_transform_path(world, &model, root, &mut nodes, model.nodes[ni].parent, true);
             vec![(ni, parent)]
         }
     };
     while let Some((ni, parent)) = stack.pop() {
-        if ni >= model.nodes.len() || seen[ni] {
+        if ni >= model.nodes.len() || nodes[ni] != root {
             continue;
         }
-        seen[ni] = true;
         let n = &model.nodes[ni];
-        let mut o = Object::empty();
-        o.name = n.name.clone();
-        o.transform.position = if only_node == Some(ni) { Vec3::new(0.0, n.translation.y, 0.0) } else { n.translation };
-        o.transform.rotation = n.rotation;
-        o.transform.scale = n.scale;
-        let id = world.scene.add(o);
-        let _ = world.scene.set_parent(id, Some(parent));
+        let id = spawn_transform(world, n, parent, only_node == Some(ni));
         nodes[ni] = id;
         if let Some(mi) = n.mesh {
             for (pi, p) in model.meshes[mi].iter().enumerate() {
@@ -155,12 +166,24 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
             stack.push((c, id));
         }
     }
+    if only.is_some() {
+        for skin in parts.iter().filter_map(|p| p.skin).collect::<BTreeSet<_>>() {
+            for &joint in &model.skins[skin].joints {
+                if nodes[joint] == root {
+                    spawn_transform_path(world, &model, root, &mut nodes, Some(joint), false);
+                }
+            }
+        }
+    }
     if !model.clips.is_empty() || !parts.is_empty() {
         let morph_weights: BTreeMap<usize, Vec<f32>> = model
             .nodes
             .iter()
             .enumerate()
             .filter_map(|(i, node)| {
+                if nodes[i] == root || world.scene[nodes[i]].mesh.is_none() {
+                    return None;
+                }
                 let count = node.mesh.and_then(|m| model.meshes.get(m)).and_then(|p| p.first()).map_or(0, |p| p.morph_targets.len());
                 (count > 0).then(|| (i, (0..count).map(|j| node.morph_weights.get(j).copied().unwrap_or(0.0)).collect()))
             })
@@ -848,7 +871,11 @@ fn skin_and_pose(world: &mut World, root: ObjectId, first_clip_pose: bool, dt: f
     }
     let model_id = inst.model;
     for (node, (t, r, s)) in pose {
-        if let Some(o) = nodes.get(node).and_then(|&id| world.scene.get_mut(id)) {
+        // A clip may also animate a different glTF scene or a sibling outside the selected subtree.
+        if let Some(&id) = nodes.get(node)
+            && id != root
+            && let Some(o) = world.scene.get_mut(id)
+        {
             o.transform.position = t;
             o.transform.rotation = r;
             o.transform.scale = s;
@@ -1367,13 +1394,27 @@ pub fn bone(world: &mut World, root: ObjectId, name: &str) -> Result<usize, Stri
     attach(world, root);
     let inst = world.animator.instances.get(&root).ok_or(NOT_A_MODEL)?;
     let model = world.assets.model(inst.model).ok_or("the model was unloaded")?;
-    model.node(name).ok_or_else(|| format!("the model has no node '{name}' (see model.nodes)"))
+    let index = model.node(name).ok_or_else(|| format!("the model has no node '{name}' (see model.nodes)"))?;
+    if inst.nodes.get(index).is_none_or(|&id| id == root || !world.scene.contains(id)) {
+        return Err(format!("node '{name}' is not present in this model instance"));
+    }
+    Ok(index)
 }
 
 /// Adds, replaces or removes (`None`) a named inverse kinematics chain.
 pub fn set_ik(world: &mut World, root: ObjectId, name: &str, ik: Option<Ik>) -> Result<(), String> {
     attach(world, root);
     let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    if let Some(k) = &ik {
+        let missing = |bone: usize| inst.nodes.get(bone).is_none_or(|&id| id == root);
+        let invalid = match k {
+            Ik::TwoBone { upper, lower, end, .. } => [*upper, *lower, *end].into_iter().any(missing),
+            Ik::LookAt { bone, .. } => missing(*bone),
+        };
+        if invalid {
+            return Err("IK needs bones present in this model instance".into());
+        }
+    }
     let old = match ik {
         Some(k) => inst.ik.insert(name.to_string(), k),
         None => inst.ik.remove(name),
@@ -1394,6 +1435,11 @@ pub fn set_ik(world: &mut World, root: ObjectId, name: &str, ik: Option<Ik>) -> 
 pub fn set_foot_ik(world: &mut World, root: ObjectId, foot_ik: Option<FootIk>) -> Result<(), String> {
     attach(world, root);
     let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    if let Some(ik) = &foot_ik
+        && foot_ik_bones(ik).into_iter().any(|bone| inst.nodes.get(bone).is_none_or(|&id| id == root))
+    {
+        return Err("foot IK needs bones present in this model instance".into());
+    }
     let old = std::mem::replace(&mut inst.foot_ik, foot_ik);
     inst.foot_ik_state = FootIkState::default();
     inst.skinned_once = false;
@@ -1424,6 +1470,9 @@ pub fn set_foot_ik(world: &mut World, root: ObjectId, foot_ik: Option<FootIk>) -
 pub fn set_root_motion(world: &mut World, root: ObjectId, node: Option<usize>, apply: bool) -> Result<(), String> {
     attach(world, root);
     let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
+    if node.is_some_and(|i| inst.nodes.get(i).is_none_or(|&id| id == root)) {
+        return Err("root motion needs a node present in this model instance".into());
+    }
     inst.root_motion = node.map(|node| RootMotion { node, apply });
     inst.motion = Vec3::ZERO;
     Ok(())
@@ -1497,6 +1546,34 @@ mod tests {
         world.assets.root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ragdoll-demo/assets");
         let model = world.assets.load_model("rig.glb").unwrap();
         (world, model)
+    }
+
+    #[test]
+    fn selecting_a_rig_part_keeps_its_joints_but_never_poses_the_wrapper() {
+        let (mut world, model) = rig_world();
+        world.gpu_skinning = false;
+        // The GLB has two roots: body (mesh) and root (skeleton). The walk clip
+        // also animates spine, which is not part of a separately spawned foot.
+        let whole = spawn_model(&mut world, model, None).unwrap();
+        let body = spawn_model_node(&mut world, model, None, Some("body")).unwrap();
+        let foot = spawn_model_node(&mut world, model, None, Some("foot.L")).unwrap();
+        assert_eq!(world.scene[foot].transform.position, Vec3::ZERO, "idle pose moved the wrapper");
+        let offset = Vec3::new(10.0, 0.0, 2.0);
+        world.scene[foot].transform.position = offset;
+        for root in [whole, body, foot] {
+            play(&mut world, root, "walk", AnimParams::default()).unwrap();
+            seek(&mut world, root, 0.25).unwrap();
+        }
+        assert_eq!(world.scene[foot].transform.position, offset);
+        assert!(bone(&mut world, foot, "spine").is_err());
+        assert!(bone(&mut world, body, "spine").is_ok());
+        let positions = |root: ObjectId| {
+            let mesh = world.animator.instances[&root].parts[0].mesh;
+            world.assets.mesh(mesh).unwrap().vertices.iter().map(|v| v.position).collect::<Vec<_>>()
+        };
+        assert_eq!(positions(body), positions(whole));
+        let doll = crate::physics::spawn_ragdoll(&mut world, foot, &Default::default()).unwrap();
+        assert!(!doll.bodies.contains(&foot));
     }
 
     #[test]

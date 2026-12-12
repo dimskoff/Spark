@@ -73,15 +73,12 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
     rep.next_incarnation = incarnation.wrapping_add(1);
     let (node, mut msg) = spawn_message(lua, oid, index, incarnation)?;
     msg["owner"] = json!(owner);
+    let validate = validate.map(|f| lua.create_registry_value(f)).transpose()?;
     for peer in rep.clients.keys().copied().collect::<Vec<_>>() {
         net.send(spark_net::Target::Peer(peer), SPAWN, &msg, spark_net::Channel::Reliable)
             .map_err(|e| rt(format!("net.replicate: {e}")))?;
     }
-    for c in rep.clients.values_mut() {
-        c.dirty.insert(index, ALL);
-    }
-    let validate = validate.map(|f| lua.create_registry_value(f)).transpose()?;
-    rep.sent.push(Sent {
+    let sent = Sent {
         node,
         oid,
         index,
@@ -95,8 +92,23 @@ pub(crate) fn replicate(lua: &Lua, rep: &mut Replication, net: &mut spark_net::N
         rot: [0; 4],
         scale: Vec3::NAN,
         fields: initial_fields,
-    });
+    };
+    track_spawn(rep, sent);
     Ok(())
+}
+
+/// SPAWN already replaces a client's previous copy of this node. When a game
+/// recreates it between host frames, retire the old registration now: a later
+/// node-only DESPAWN for that object would destroy the replacement as well.
+pub(super) fn track_spawn(rep: &mut Replication, object: Sent) {
+    let replaced = rep.sent.iter().position(|old| old.node == object.node).map(|i| rep.sent.remove(i).index);
+    for client in rep.clients.values_mut() {
+        if let Some(index) = replaced {
+            client.dirty.remove(&index);
+        }
+        client.dirty.insert(object.index, ALL);
+    }
+    rep.sent.push(object);
 }
 
 /// The spawn message of a subtree: its node id, its parent's node id, its number and the scene document.

@@ -22,7 +22,8 @@ Spark Engine flags:
   --headless            run without a window (renders off-screen)
   --frames N            run N frames, then exit (default 1 in headless mode)
   --screenshot PATH     save the final frame as PNG (use with --frames)
-  --debug-view NAME     show albedo, normals, roughness, metallic, lighting or reflections instead of the lit image
+  --debug-view NAME     off, albedo, normals, roughness, metallic, lighting, reflections, probes or light_complexity
+                        light_complexity: 0 black, 1 blue, 2-3 cyan, 4-7 green, 8-15 yellow, 16+ red
   --dump-scene          print all objects (positions, rotations, bounds) at exit
   --dump-scene-json PATH  write the scene as JSON at exit (`-` = stdout)
   --snapshot-ring N     keep the last N frames as snapshots (0 = default 8, at most 64) and report what the ring holds

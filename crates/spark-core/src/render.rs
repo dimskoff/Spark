@@ -138,7 +138,7 @@ pub struct RenderSettings {
 }
 
 /// What the default surface shader outputs instead of the lit color: for finding why a surface looks wrong.
-/// Custom surface shaders ignore it; tonemapping and post still run on the result.
+/// Built-in post effects and dithering are bypassed. Custom shaders may change the result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DebugView {
     /// The lit image (default).
@@ -158,11 +158,13 @@ pub enum DebugView {
     Reflections,
     /// The diffuse light the irradiance probe grid gathered at the surface (see `gi_probes.rs`).
     Probes,
+    /// Per-pixel overlap of point and spot light volumes after cluster selection, before shading or shadows.
+    LightComplexity,
 }
 
 impl DebugView {
     /// Every view in shader order (index = the value the shader reads), with its script name.
-    pub const ALL: [(DebugView, &'static str); 8] = [
+    pub const ALL: [(DebugView, &'static str); 9] = [
         (DebugView::Off, "off"),
         (DebugView::Albedo, "albedo"),
         (DebugView::Normals, "normals"),
@@ -171,6 +173,7 @@ impl DebugView {
         (DebugView::Lighting, "lighting"),
         (DebugView::Reflections, "reflections"),
         (DebugView::Probes, "probes"),
+        (DebugView::LightComplexity, "light_complexity"),
     ];
 
     pub fn name(self) -> &'static str {

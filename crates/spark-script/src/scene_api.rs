@@ -115,12 +115,7 @@ pub(crate) fn spawn_prefab_call(lua: &Lua, path: &str, second: Value, third: Opt
 
 /// The objects of the old level: their scripts get `on_destroy` while the objects still exist, then they go.
 fn leave(lua: &Lua, replaced: Vec<spark_core::ObjectId>) -> LuaResult<()> {
-    let mut said = Ok(());
-    for &oid in &replaced {
-        if let Err(e) = crate::object_scripts::before_destroy(lua, oid) {
-            said = said.and(Err(e));
-        }
-    }
+    let said = crate::object_scripts::before_replace(lua, &replaced);
     // The old level goes in any case: it has no node ids any more.
     with(lua, |w| {
         finish_replacing(w, replaced);

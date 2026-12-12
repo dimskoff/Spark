@@ -1972,7 +1972,8 @@ declare graphics: {
     fog_falloff: number,
     -- the height (meters) below which the fog has its full strength (default 0)
     fog_height: number,
-    -- shows one lighting input instead of the image: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes"
+    -- shows one lighting input: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "light_complexity"
+    -- light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
     debug_view: string,
     scene_width: number,
     scene_height: number,

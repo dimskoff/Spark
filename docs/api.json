@@ -8504,7 +8504,7 @@
           "Field": {
             "name": "debug_view",
             "ty": "string",
-            "doc": "shows one lighting input instead of the image: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\""
+            "doc": "shows one lighting input: \"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\" | \"light_complexity\"\nlight_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red"
           }
         },
         {
