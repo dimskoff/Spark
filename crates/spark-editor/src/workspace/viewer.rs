@@ -1,0 +1,366 @@
+//! Dock tab viewer, global keyboard shortcuts, insert presets, and empty-project start page.
+
+use std::path::Path;
+
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
+use egui_dock::tab_viewer::OnCloseResponse;
+use egui_dock::TabViewer;
+
+use crate::drafts::Drafts;
+use crate::i18n::t;
+use crate::preview;
+use crate::scene::document::{NewNode, SceneDocument};
+use crate::scene::hierarchy::HierarchyPanel;
+use crate::scene::inspector::InspectorPanel;
+use crate::scene::view::SceneView;
+use crate::scene::SceneEvent;
+use crate::settings::Settings;
+use crate::theme::{self, icon};
+
+use super::assets::{self, AssetPreviews};
+use super::console::Console;
+use super::documents::{self, Documents, EditorEvent};
+use super::explorer::{self, Explorer};
+use super::game::GameSession;
+use super::palette::{self, Group};
+use super::problems::Problems;
+use super::profiler::{GameRun, ProfilerPanel};
+use super::viewport::Viewport;
+use super::{Action, Tab};
+
+/// Draws the tabs; borrows the parts of the workspace the panels need.
+pub(super) struct Viewer<'a> {
+    pub(super) root: &'a Path,
+    pub(super) docs: &'a mut Documents,
+    pub(super) drafts: &'a Drafts,
+    pub(super) explorer: &'a mut Explorer,
+    pub(super) console: &'a mut Console,
+    pub(super) problems: &'a mut Problems,
+    pub(super) profiler: &'a mut ProfilerPanel,
+    pub(super) game: &'a mut GameSession,
+    pub(super) viewport: &'a mut Viewport,
+    pub(super) assets: &'a mut AssetPreviews,
+    pub(super) scene: &'a mut Option<SceneDocument>,
+    pub(super) hierarchy: &'a mut HierarchyPanel,
+    pub(super) inspector: &'a mut InspectorPanel,
+    pub(super) scene_view: &'a mut SceneView,
+    pub(super) material_preview: &'a mut preview::material::MaterialPreview,
+    pub(super) animation_preview: &'a mut preview::anim::AnimationPreview,
+    pub(super) particle_preview: &'a mut preview::particles::ParticlePreview,
+    pub(super) assistant: &'a mut crate::ai::panel::AssistantPanel,
+    pub(super) ai_ready: Result<(), String>,
+    pub(super) assistant_action: Option<crate::ai::panel::PanelAction>,
+    pub(super) failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
+    pub(super) scene_events: Vec<SceneEvent>,
+    /// A panel was clicked this frame: `Some(true)` = a scene panel, `Some(false)` = any other.
+    pub(super) clicked_scene: Option<bool>,
+    pub(super) settings: &'a Settings,
+    pub(super) actions: &'a mut Vec<Action>,
+}
+
+/// Whether an action is the undo (the two history actions share one handler).
+pub(super) enum ActionKind {
+    Undo,
+    Other,
+}
+
+/// Who may take a shortcut key this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShortcutScope {
+    /// Works from any panel, also while a text field is edited (save, play, stop).
+    Global,
+    /// Belongs to the scene document and leaves the key to a text field that has focus (its undo).
+    Scene,
+}
+
+/// Whether a shortcut may take its key. A dialog or the playing game owns the keyboard; only scene keys give way to a
+/// text field being edited.
+pub(super) fn shortcut_fires(scope: ShortcutScope, dialog_open: bool, game_has_keyboard: bool, typing: bool) -> bool {
+    !dialog_open && !game_has_keyboard && (scope == ShortcutScope::Global || !typing)
+}
+
+/// The editor-wide keys, drawn from the central table so closing or docking a panel cannot disable them.
+pub(super) fn global_shortcuts() -> Vec<(KeyboardShortcut, Action)> {
+    let none = Modifiers::NONE;
+    let ctrl = Modifiers::COMMAND;
+    let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    vec![
+        (KeyboardShortcut::new(ctrl_shift, Key::S), Action::SaveAll),
+        (KeyboardShortcut::new(ctrl, Key::S), Action::SaveActive),
+        (KeyboardShortcut::new(ctrl, Key::W), Action::CloseActive),
+        (KeyboardShortcut::new(Modifiers::SHIFT, Key::F5), Action::Stop),
+        (KeyboardShortcut::new(ctrl, Key::F5), Action::Restart),
+        (KeyboardShortcut::new(none, Key::F5), Action::TogglePlay),
+        (KeyboardShortcut::new(ctrl, Key::P), Action::TogglePlay),
+        (KeyboardShortcut::new(none, Key::F6), Action::TogglePause),
+        (KeyboardShortcut::new(ctrl_shift, Key::P), Action::TogglePause),
+        (KeyboardShortcut::new(none, Key::F7), Action::Step),
+        (KeyboardShortcut::new(ctrl, Key::R), Action::Reload),
+        (KeyboardShortcut::new(none, Key::F8), Action::Check),
+        (KeyboardShortcut::new(ctrl, Key::Comma), Action::Settings),
+        (KeyboardShortcut::new(ctrl, Key::K), Action::OpenPalette(palette::Mode::Commands)),
+        (KeyboardShortcut::new(ctrl, Key::L), Action::ShowTab(Tab::Assistant)),
+        (KeyboardShortcut::new(ctrl_shift, Key::A), Action::OpenPalette(palette::Mode::Insert)),
+    ]
+}
+
+/// Something the "Insert" picker (Ctrl+Shift+A) and Scene/Hierarchy menus can add to the scene.
+pub(crate) struct InsertPreset {
+    pub icon: &'static str,
+    pub color: egui::Color32,
+    /// Locale keys of the name and of the one-line description.
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub group: Group,
+    pub node: NewNode,
+}
+
+/// Every object the editor can create, in menu order.
+pub(crate) fn insert_presets() -> Vec<InsertPreset> {
+    let shape = egui::Color32::from_rgb(0xd8, 0x7a, 0xd0);
+    let preset = |icon, color, label, hint, group, node| InsertPreset { icon, color, label, hint, group, node };
+    vec![
+        preset(icon::CUBE, shape, "hierarchy.cube", "insert.cube_hint", Group::Shape, NewNode::cube()),
+        preset(icon::SPHERE, shape, "hierarchy.sphere", "insert.sphere_hint", Group::Shape, NewNode::sphere()),
+        preset(icon::CYLINDER, shape, "hierarchy.cylinder", "insert.cylinder_hint", Group::Shape, NewNode::cylinder()),
+        preset(icon::PLANE, shape, "hierarchy.plane", "insert.plane_hint", Group::Shape, NewNode::plane()),
+        preset(icon::QUAD, shape, "hierarchy.quad", "insert.quad_hint", Group::Shape, NewNode::quad()),
+        preset(icon::POINT_LIGHT, theme::WARN, "hierarchy.point_light", "insert.point_light_hint", Group::Light, NewNode::PointLight),
+        preset(icon::SPOT_LIGHT, theme::WARN, "hierarchy.spot_light", "insert.spot_light_hint", Group::Light, NewNode::SpotLight),
+        preset(icon::CAMERA, theme::INFO, "hierarchy.camera", "insert.camera_hint", Group::Other, NewNode::Camera),
+        preset(icon::EMPTY, theme::TEXT_DIM, "hierarchy.empty", "insert.empty_hint", Group::Other, NewNode::Empty),
+    ]
+}
+
+/// What the scene panels show when no scene is open.
+fn no_scene(ui: &mut egui::Ui, root: &Path, actions: &mut Vec<Action>) {
+    theme::empty_state(ui, icon::SCENE, t("scene.none_open"), "");
+    ui.add_space(10.0);
+    ui.vertical_centered(|ui| {
+        if ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("scene.new")))).clicked() {
+            actions.push(Action::NewScene(root.join("scenes")));
+        }
+    });
+}
+
+impl TabViewer for Viewer<'_> {
+    type Tab = Tab;
+
+    fn id(&mut self, tab: &mut Tab) -> egui::Id {
+        egui::Id::new(("ws-tab", &*tab))
+    }
+
+    fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
+        let plain = |glyph: &str, label: &str| -> egui::WidgetText { format!("{glyph}  {label}").into() };
+        match tab {
+            Tab::Start => plain(icon::HOME, t("tab.start")),
+            Tab::Explorer => plain(icon::FOLDER, t("tab.explorer")),
+            Tab::Doc(path) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let (glyph, _) = explorer::path_icon(path);
+                match self.docs.get(path) {
+                    Some(d) if d.is_dirty() => RichText::new(format!("{glyph}  {name} {}", icon::DOT)).color(theme::WARN).into(),
+                    _ => plain(glyph, &name),
+                }
+            }
+            Tab::Asset(path) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                plain(assets::icon_for(path), &name)
+            }
+            Tab::Console => {
+                let (warnings, errors) = self.console.counts();
+                if errors > 0 && warnings > 0 {
+                    RichText::new(format!("{}  {} ({errors}E · {warnings}W)", icon::CONSOLE, t("tab.console"))).color(theme::ERROR).into()
+                } else if errors > 0 {
+                    RichText::new(format!("{}  {} ({errors})", icon::CONSOLE, t("tab.console"))).color(theme::ERROR).into()
+                } else if warnings > 0 {
+                    RichText::new(format!("{}  {} ({warnings})", icon::CONSOLE, t("tab.console"))).color(theme::WARN).into()
+                } else {
+                    plain(icon::CONSOLE, t("tab.console"))
+                }
+            }
+            Tab::Problems => {
+                let n = self.problems.count();
+                if n > 0 {
+                    RichText::new(format!("{}  {} ({n})", icon::WARN, t("tab.problems"))).color(theme::ERROR).into()
+                } else {
+                    plain(icon::WARN, t("tab.problems"))
+                }
+            }
+            Tab::Debug => plain(icon::BUG, t("tab.debug")),
+            Tab::Profiler => plain(icon::PROFILER, t("tab.profiler")),
+            Tab::Scene => plain(icon::LIVE, t("tab.scene")),
+            Tab::Viewport => plain(icon::VIEWPORT, t("tab.viewport")),
+            Tab::Hierarchy => plain(icon::SCENE, t("tab.hierarchy")),
+            Tab::Inspector => plain(icon::INSPECTOR, t("tab.inspector")),
+            Tab::MaterialPreview => plain(icon::MATERIAL, t("tab.material_preview")),
+            Tab::AnimationPreview => plain(icon::ANIMATOR, t("tab.animation_preview")),
+            Tab::ParticlePreview => plain(icon::PARTICLES, t("tab.particle_preview")),
+            Tab::Assistant => plain(icon::ASSISTANT, t("tab.assistant")),
+            Tab::SceneView => match self.scene.as_ref() {
+                Some(d) if d.is_dirty() => {
+                    RichText::new(format!("{}  {} {}", icon::CUBE, d.file_name(), icon::DOT)).color(theme::WARN).into()
+                }
+                Some(d) => plain(icon::CUBE, &d.file_name()),
+                None => plain(icon::CUBE, t("tab.scene_view")),
+            },
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
+            self.clicked_scene = Some(matches!(tab, Tab::Hierarchy | Tab::Inspector | Tab::SceneView));
+        }
+        match tab {
+            Tab::Start => start_page(ui, self.actions),
+            Tab::Explorer => self.explorer.ui(ui, self.settings.show_hidden_files, self.actions),
+            Tab::Doc(path) => match self.docs.get_mut(path) {
+                Some(doc) => {
+                    if let EditorEvent::Save = documents::editor_ui(ui, doc, self.drafts, self.settings.editor_font_size) {
+                        self.actions.push(Action::Save(path.clone()));
+                    }
+                }
+                None => {
+                    ui.label(RichText::new(t("editor.closed")).color(theme::TEXT_DIM));
+                }
+            },
+            Tab::Asset(path) => self.assets.ui(ui, self.root, path, self.actions),
+            Tab::Console => self.console.ui(ui, self.actions),
+            Tab::Problems => self.problems.ui(ui, self.actions),
+            Tab::Debug => {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.game.debug_ui(ui, self.actions));
+            }
+            Tab::Profiler => {
+                let run = if self.viewport.is_edit() {
+                    GameRun::Stopped
+                } else if self.viewport.is_paused() {
+                    GameRun::Paused
+                } else {
+                    GameRun::Playing
+                };
+                self.profiler.ui(ui, self.viewport.profile(), run, self.actions);
+            }
+            Tab::Scene => self.game.scene_ui(ui),
+            Tab::Viewport => self.viewport.ui(ui, &mut *self.actions),
+            Tab::Hierarchy => match self.scene.as_mut() {
+                Some(doc) => self.hierarchy.ui(ui, doc, self.failed_nodes, &mut self.scene_events),
+                None => no_scene(ui, self.root, self.actions),
+            },
+            Tab::Inspector => match self.scene.as_mut() {
+                Some(doc) => {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.inspector.ui(ui, doc, &mut self.scene_events));
+                }
+                None => no_scene(ui, self.root, self.actions),
+            },
+            Tab::SceneView => match self.scene.as_mut() {
+                Some(doc) => self.scene_view.ui(ui, doc, &mut self.scene_events),
+                None => no_scene(ui, self.root, self.actions),
+            },
+            Tab::MaterialPreview => self.material_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::AnimationPreview => self.animation_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::ParticlePreview => self.particle_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::Assistant => {
+                let ready = self.ai_ready.as_ref().map(|_| ()).map_err(String::as_str);
+                self.assistant_action = self.assistant.ui(ui, ready);
+            }
+        }
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        let asset = matches!(tab, Tab::Asset(_));
+        if let Tab::Doc(path) | Tab::Asset(path) = tab {
+            let rel = path.strip_prefix(self.root).unwrap_or(path);
+            response.clone().on_hover_text(rel.display().to_string());
+            if response.middle_clicked() {
+                self.actions.push(if asset { Action::ForceClose(path.clone()) } else { Action::CloseActive });
+            }
+        }
+    }
+
+    fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
+        match tab {
+            Tab::Doc(path) => {
+                if self.docs.get(path).is_some_and(|d| d.is_dirty()) {
+                    // Ask first; the dialog closes the tab (`ForceClose`).
+                    self.actions.push(Action::OpenFile(path.clone()));
+                    self.actions.push(Action::CloseActive);
+                    OnCloseResponse::Focus
+                } else {
+                    self.docs.close(path);
+                    OnCloseResponse::Close
+                }
+            }
+            Tab::Asset(path) => {
+                self.assets.close(path);
+                OnCloseResponse::Close
+            }
+            _ => OnCloseResponse::Close,
+        }
+    }
+
+    fn is_closeable(&self, tab: &Tab) -> bool {
+        !matches!(
+            tab,
+            Tab::Start | Tab::SceneView | Tab::Viewport | Tab::Hierarchy | Tab::Inspector | Tab::Explorer | Tab::Console | Tab::Problems
+        )
+    }
+
+    fn scroll_bars(&self, _tab: &Tab) -> [bool; 2] {
+        // Every panel scrolls itself (the code editor needs its own scroll area for go-to-line).
+        [false, false]
+    }
+
+    fn allowed_in_windows(&self, tab: &mut Tab) -> bool {
+        !matches!(tab, Tab::Start)
+    }
+}
+
+/// The code area when no file is open: what to do next.
+fn start_page(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    ui.add_space(ui.available_height() * 0.14);
+    ui.vertical_centered(|ui| {
+        crate::brand::mark(ui, 42.0, theme::ACCENT);
+        ui.add_space(8.0);
+        ui.label(RichText::new(t("start.title")).size(22.0).color(egui::Color32::WHITE));
+        ui.add_space(4.0);
+        ui.label(RichText::new(t("start.body")).color(theme::TEXT_DIM));
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            let width = 360.0_f32.min(ui.available_width());
+            ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
+            if ui.add(theme::primary_button(format!("{}  {}", icon::RUN, t("game.run")))).clicked() {
+                actions.push(Action::TogglePlay);
+            }
+            if ui.button(format!("{}  {}", icon::COMMAND, t("palette.title"))).clicked() {
+                actions.push(Action::OpenPalette(palette::Mode::Commands));
+            }
+        });
+        ui.add_space(22.0);
+        egui::Frame::new()
+            .fill(theme::PANEL)
+            .stroke(egui::Stroke::new(1.0, theme::BORDER))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                egui::Grid::new("start-shortcuts").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                    for (keys, what) in [
+                        ("Ctrl+K", t("palette.title")),
+                        ("Ctrl+Shift+A", t("insert.title")),
+                        ("F5", t("game.run")),
+                        ("Shift+F5", t("game.stop")),
+                        ("F6", t("game.pause")),
+                        ("F8", t("game.check")),
+                        ("Ctrl+S", t("menu.save")),
+                        ("Ctrl+W", t("menu.close_tab")),
+                    ] {
+                        theme::key_chip(ui, keys);
+                        ui.label(RichText::new(what).color(theme::TEXT_DIM));
+                        ui.end_row();
+                    }
+                });
+            });
+    });
+}
+
