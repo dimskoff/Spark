@@ -19,7 +19,7 @@
 //! | `SPK-14xx` | CLI tools | any command that cannot run (`1400`), `spark logs` (`1401`), `spark state-diff` (`1402`), `spark map` (`1403`) and `spark build --web` (`1406`-`1408`) |
 //! | `SPK-15xx` | render device | `spark_render::init` (the GPU is refused at startup) and `spark_render::resources` (a frame over the instance binding) |
 //! | `SPK-1404`/`1405` | snapshot | `spark state-diff --restore` (a snapshot from another build, an unreadable file) |
-//! | `SPK-16xx` | assets | `spark assets --validate` and the `spark build` refusal (cache and guid health, registry kind) |
+//! | `SPK-16xx` | assets | `spark assets --validate`, `spark import` and `spark build` (cache, GUID, registry, shipping and profile errors) |
 //! | `SPK-17xx` | MCP | `spark mcp` tool errors (bad arguments `1700`, a missing game or scene `1701`, a runtime failure `1702`) |
 //! | `SPK-<AREA>-<NAME>` | diagnose | `spark diagnose` findings (mnemonic, not numbered) |
 //!
@@ -343,6 +343,21 @@ define_codes! {
         "A required asset is omitted from the build",
         "An exported source loads a file that exists locally but is missing from this build's file list. The game could pass a local check and fail on another machine.",
         "Move the asset to a shipped folder such as `assets/` and update its reference, or remove the matching `game.toml` exclude. Rebuild and test the exported game separately.";
+
+    BuildScriptChanged => "SPK-1607", Assets,
+        "A script changed while exporting the game",
+        "A checked Luau script was added, removed or saved again while the player was being prepared. The checked code no longer matches the export.",
+        "Save the project and run `spark build` again. The previous player is unchanged.";
+
+    AssetImportProfile => "SPK-1608", Assets,
+        "Invalid project import profile",
+        "Spark could not read `spark.import.toml`, or a version, path, texture or model rule conflicts with the accepted settings.",
+        "Check `spark schema --json` under `import_profile`, use exact paths from `spark assets .` and resolve the reported conflict. Run `spark import . --check` to inspect caches without writing.";
+
+    AmbiguousAssetMove => "SPK-1609", Assets,
+        "An asset move has more than one possible match",
+        "Missing and newly discovered files share one digest. An update cannot infer which copy should inherit a referenced asset ID or GUID.",
+        "Restore the original paths, then use `spark assets . --rename OLD NEW` for each intended move. Add other copies separately and run `spark assets . --update`.";
 
     McpBadArguments => "SPK-1700", Mcp,
         "MCP tool call has unusable arguments",

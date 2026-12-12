@@ -198,8 +198,10 @@ fn build(args: &[String]) -> Result<Report, String> {
     if !dir.join("main.luau").is_file() {
         return Err(format!("'{}' has no main.luau", dir.display()));
     }
+    let mut checked_scripts = None;
     if !skip_check {
-        let report = crate::check::check_seeded(&dir, 0, 0);
+        let (report, scripts) = crate::check::check_export(&dir, 0);
+        checked_scripts = Some(scripts);
         let count = report.errors.len();
         if count > 0 {
             let plural = if count == 1 { "" } else { "s" };
@@ -243,6 +245,9 @@ fn build(args: &[String]) -> Result<Report, String> {
         }
     }
 
+    if let Some(scripts) = &checked_scripts {
+        scripts.verify_project(&dir)?;
+    }
     let root = source_root()?;
     let emsdk = emsdk()?;
     let bindgen = wasm_bindgen()?;
@@ -260,6 +265,9 @@ fn build(args: &[String]) -> Result<Report, String> {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
         }
         std::fs::copy(dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
+        if let Some(scripts) = &checked_scripts {
+            scripts.verify_copy(rel, &dest)?;
+        }
         names.push(name);
     }
     for link in &links {
@@ -300,6 +308,9 @@ fn build(args: &[String]) -> Result<Report, String> {
     // Compilation may take several minutes. Do not rely on the preflight alone.
     check_web_target(&dir, &out_root, &name)?;
     packages.verify()?;
+    if let Some(scripts) = &checked_scripts {
+        scripts.verify_project(&dir)?;
+    }
     stage.publish(&out_root, std::slice::from_ref(&name))?;
     Ok(Report { out: out_root.join(&name), files: names.len(), wasm_bytes })
 }

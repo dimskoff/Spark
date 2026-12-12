@@ -3,8 +3,8 @@
 //!
 //! - [`scan`] lists the asset files of a game folder with size, SHA-256 and kind.
 //! - [`Registry`] is `spark.assets.toml`: one stable id (`a0001`) per asset. [`reconcile`] compares it with a scan:
-//!   a new path is *added*, a path with a new hash is *modified* (same id), a vanished path whose hash shows up under
-//!   another path is a *rename* (same id), a vanished path alone is *removed*.
+//!   a new path is *added*, a path with a new hash is *modified* (same id), a unique match between a missing and a new
+//!   path is a *rename* (same id). An ambiguous match is never published as a guessed rename.
 //! - [`references`] reads the paths (and the `guid:<32 hex>` identity references) in scripts, scenes, prefabs,
 //!   `game.toml`, glTF and Tiled JSON files and resolves the ones that name an asset; the ones that do not resolve are
 //!   *broken* (with a suggestion where the file went).
@@ -257,41 +257,82 @@ impl Registry {
     }
 }
 
-/// The registry for the files on disk, and what changed against `old`. Ids of renamed and edited files stay; new
-/// files get the next numbers in path order, so the result does not depend on the order of the scan.
-pub fn reconcile(old: &Registry, scan: &[Entry]) -> (Registry, Vec<Change>) {
-    let mut changes = Vec::new();
-    let on_disk: BTreeMap<&str, &Entry> = scan.iter().map(|e| (e.path.as_str(), e)).collect();
-    let known: BTreeMap<&str, &Registered> = old.assets.iter().map(|a| (a.entry.path.as_str(), a)).collect();
+/// A matching hash is evidence of a move only after existing paths have been claimed, and
+/// only if there is exactly one possible source AND destination. Group by digest like GuidStore.
+#[derive(Default)]
+struct HandMoves {
+    destinations: BTreeMap<String, String>,
+    conflict: Option<String>,
+}
 
-    let mut result: Vec<Registered> = Vec::new();
-    let mut vanished: Vec<&Registered> = Vec::new();
-    for a in &old.assets {
-        match on_disk.get(a.entry.path.as_str()) {
-            Some(now) => {
-                if now.sha256 != a.entry.sha256 {
-                    changes.push(Change::Modified { id: a.id.clone(), path: a.entry.path.clone() });
+impl HandMoves {
+    fn infer<'a>(index: &str, old: impl Iterator<Item = (&'a str, Option<&'a str>)>, files: &[Entry]) -> Self {
+        let mut unclaimed: BTreeMap<_, _> = files.iter().map(|e| (e.path.as_str(), e)).collect();
+        let mut missing = BTreeMap::<&str, Vec<&str>>::new();
+        for (path, sha) in old {
+            if unclaimed.remove(path).is_none()
+                && let Some(sha) = sha
+            {
+                missing.entry(sha).or_default().push(path);
+            }
+        }
+        let mut added = BTreeMap::<&str, Vec<&Entry>>::new();
+        for file in unclaimed.into_values().filter(|e| missing.contains_key(e.sha256.as_str())) {
+            added.entry(&file.sha256).or_default().push(file);
+        }
+        let mut moves = Self::default();
+        for (sha, new) in added {
+            let old = &missing[sha];
+            if let ([from], [to]) = (old.as_slice(), new.as_slice()) {
+                if kind_of(from) == Some(to.kind) {
+                    moves.destinations.insert((*from).to_owned(), to.path.clone());
                 }
-                result.push(Registered { id: a.id.clone(), guid: a.guid, entry: (*now).clone() });
+            } else if moves.conflict.is_none() {
+                moves.conflict = Some(format!(
+                    "SPK-1609: ambiguous asset rename in {index}: {} missing path(s) including '{}' and {} new path(s) including '{}' \
+                     share SHA-256 {sha}; restore the original paths, then use 'spark assets . --rename OLD NEW' for each intended move",
+                    old.len(),
+                    old[0],
+                    new.len(),
+                    new[0].path
+                ));
             }
-            None => vanished.push(a),
         }
+        moves
     }
-    let mut fresh: Vec<&Entry> = scan.iter().filter(|e| !known.contains_key(e.path.as_str())).collect();
-    // A vanished file whose content appears under a new path is a rename (first match in path order).
-    for gone in vanished {
-        match fresh.iter().position(|e| e.sha256 == gone.entry.sha256 && e.kind == gone.entry.kind) {
-            Some(i) => {
-                let e = fresh.remove(i);
-                changes.push(Change::Renamed { id: gone.id.clone(), from: gone.entry.path.clone(), to: e.path.clone() });
-                result.push(Registered { id: gone.id.clone(), guid: gone.guid, entry: e.clone() });
-            }
-            None => changes.push(Change::Removed { id: gone.id.clone(), path: gone.entry.path.clone() }),
+
+    fn registry(old: &Registry, files: &[Entry]) -> Self {
+        Self::infer(REGISTRY_FILE, old.assets.iter().map(|a| (a.entry.path.as_str(), Some(a.entry.sha256.as_str()))), files)
+    }
+}
+
+/// A preview shows ambiguous groups as removals and additions, not invented moves. Updating
+/// either index refuses such a group until the author identifies the intended originals.
+pub fn reconcile(old: &Registry, scan: &[Entry]) -> (Registry, Vec<Change>) {
+    reconcile_with(old, scan, &HandMoves::registry(old, scan))
+}
+
+fn reconcile_with(old: &Registry, scan: &[Entry], moves: &HandMoves) -> (Registry, Vec<Change>) {
+    let mut changes = Vec::new();
+    let mut fresh: BTreeMap<&str, &Entry> = scan.iter().map(|e| (e.path.as_str(), e)).collect();
+    let mut result = Vec::new();
+    for a in &old.assets {
+        let path = &a.entry.path;
+        let destination = moves.destinations.get(path).unwrap_or(path);
+        let Some(now) = fresh.remove(destination.as_str()) else {
+            changes.push(Change::Removed { id: a.id.clone(), path: path.clone() });
+            continue;
+        };
+        if destination != path {
+            changes.push(Change::Renamed { id: a.id.clone(), from: path.clone(), to: destination.clone() });
+        } else if now.sha256 != a.entry.sha256 {
+            changes.push(Change::Modified { id: a.id.clone(), path: path.clone() });
         }
+        result.push(Registered { id: a.id.clone(), guid: a.guid, entry: now.clone() });
     }
     let mut next = old.next_id.max(1);
     let mut occupied: BTreeSet<_> = old.assets.iter().map(|asset| asset.guid).collect();
-    for e in fresh {
+    for e in fresh.into_values() {
         changes.push(Change::Added { path: e.path.clone() });
         let guid = AssetGuid::available_for_path(&e.path, |id| occupied.contains(&id));
         occupied.insert(guid);
@@ -793,11 +834,51 @@ impl IdentityFiles {
         Ok(Self { registry_before, cache_before, registry, cache })
     }
 
-    fn sync(&mut self, files: &[Entry]) -> Result<(), String> {
-        self.registry = reconcile(&self.registry, files).0;
+    fn sync(&mut self, files: &[Entry], explicit: Option<&str>) -> Result<(), String> {
+        let registry = HandMoves::registry(&self.registry, files);
+        let cache = HandMoves::infer(IMPORT_CACHE_FILE, self.cache.entries().map(|(_, e)| (e.path.as_str(), e.sha256.as_deref())), files);
+        let conflict = registry.conflict.as_ref().or(cache.conflict.as_ref());
+        if let Some(error) = conflict {
+            // An explicit rename may still move a known original. Keep all pending rows intact;
+            // otherwise even an unrelated rename could silently retire the missing identities.
+            let known = explicit.is_some_and(|path| {
+                (self.registry_before.is_none() || self.registry.id_of(path).is_some())
+                    && (self.cache_before.is_none() || self.cache.guid_of_path(path).is_some())
+            });
+            if !known {
+                return Err(error.clone());
+            }
+        }
+        if conflict.is_some() && self.registry_before.is_some() {
+            // Refresh exact matches (including rewritten references), without inventing ids or
+            // dropping unresolved rows. A cache-only project never publishes this registry.
+            let disk: BTreeMap<_, _> = files.iter().map(|e| (e.path.as_str(), e)).collect();
+            for asset in &mut self.registry.assets {
+                if let Some(&now) = disk.get(asset.entry.path.as_str()) {
+                    asset.entry = now.clone();
+                }
+            }
+            self.registry.assets.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
+        } else {
+            self.registry = reconcile_with(&self.registry, files, &registry).0;
+        }
+        if conflict.is_none() {
+            for (from, to) in cache.destinations {
+                self.cache.move_path(&from, &to)?;
+            }
+        }
+        // Do not let per-file hash inference override the batch decision (e.g. equal bytes of
+        // different asset kinds). Reserve new paths without a hash before refreshing their rows.
+        let indexed: BTreeSet<_> = self.cache.entries().map(|(_, row)| row.path.clone()).collect();
         let mut live = BTreeSet::new();
         for asset in &mut self.registry.assets {
             let entry = &asset.entry;
+            if !indexed.contains(&entry.path) {
+                if conflict.is_some() && self.cache_before.is_some() {
+                    continue;
+                }
+                self.cache.register_with_hint(&entry.path, None, Some(asset.guid));
+            }
             asset.guid = self.cache.register_with_hint(&entry.path, Some(entry.sha256.clone()), Some(asset.guid));
             // Check the reconciled pair, not the inputs: a missing index, an old registry without
             // GUIDs and a hand rename are all supported. Never publish two paths for one identity.
@@ -805,6 +886,9 @@ impl IdentityFiles {
             if !live.insert(asset.guid) || cached.is_none_or(|row| row.path != entry.path || row.sha256.as_ref() != Some(&entry.sha256)) {
                 return Err(format!("inconsistent asset identity for '{}' ({})", entry.path, asset.guid));
             }
+        }
+        if conflict.is_some() {
+            return Ok(());
         }
         let gone: Vec<_> = self.cache.entries().map(|(guid, _)| guid).filter(|guid| !live.contains(guid)).collect();
         for guid in gone {
@@ -862,7 +946,7 @@ pub fn update_identities(dir: &Path, expected: &[Entry]) -> Result<Registry, Str
     if scan(dir)? != expected {
         return Err("assets changed while updating the registry; retry".into());
     }
-    indexes.sync(expected)?;
+    indexes.sync(expected, None)?;
     indexes.publish(dir, true, true)?;
     Ok(indexes.registry)
 }
@@ -895,9 +979,7 @@ fn relative(folder: &str, to: &str) -> String {
 pub fn rename(dir: &Path, from: &str, to: &str, dry_run: bool) -> Result<Renamed, String> {
     let plan = plan_rename(dir, from, to)?;
     if dry_run {
-        let registry = Registry::load(dir)?;
-        let id = registry.id_of(&plan.from).map(str::to_string);
-        let guid = registry.guid_of(&plan.from);
+        let (id, guid) = plan.preview_identity(dir)?;
         return Ok(Renamed { id, guid, edits: plan.edits });
     }
     plan.commit(dir)
@@ -1108,11 +1190,26 @@ fn plan_rename(dir: &Path, from: &str, to: &str) -> Result<RenamePlan, String> {
 }
 
 impl RenamePlan {
+    fn preview_identity(&self, dir: &Path) -> Result<(Option<String>, Option<AssetGuid>), String> {
+        let mut indexes = IdentityFiles::read(dir)?;
+        if indexes.registry_before.is_some() || indexes.cache_before.is_some() {
+            indexes.sync(&self.assets, Some(&self.from))?;
+            indexes.cache.move_path(&self.from, &self.to)?;
+        }
+        let id = indexes.registry_before.as_ref().and_then(|_| indexes.registry.id_of(&self.from)).map(str::to_string);
+        Ok((id, indexes.registry.guid_of(&self.from)))
+    }
+
     fn commit(self, dir: &Path) -> Result<Renamed, String> {
-        let Self { create_cache, assets, from, to, moved_revision, originals, replacements, edits } = self;
-        let (old_full, new_full) = (dir.join(&from), dir.join(&to));
+        let new_full = dir.join(&self.to);
         let new_parent = new_full.parent().ok_or("rename target has no parent")?;
-        std::fs::create_dir_all(new_parent).map_err(|e| format!("cannot create '{}': {e}", new_parent.display()))?;
+        if !new_parent.is_dir() {
+            // Reject a known conflict before making a directory. Check again under the locks below.
+            self.preview_identity(dir)?;
+            std::fs::create_dir_all(new_parent).map_err(|e| format!("cannot create '{}': {e}", new_parent.display()))?;
+        }
+        let Self { create_cache, assets, from, to, moved_revision, originals, replacements, edits } = self;
+        let old_full = dir.join(&from);
 
         // Canonicalize, deduplicate and sort before acquiring any locks. All Spark saves (including at `to`) and
         // other asset renames now wait until this commit or its rollback is done.
@@ -1143,7 +1240,7 @@ impl RenamePlan {
             if scan(dir)? != assets {
                 return Err("assets changed while renaming; review the files and retry".into());
             }
-            indexes.sync(&assets)?;
+            indexes.sync(&assets, Some(&from))?;
             indexes.cache.move_path(&from, &to)?;
             let moved = indexes
                 .registry
@@ -1166,7 +1263,7 @@ impl RenamePlan {
                 written.push((file, full));
             }
             if write_registry || write_cache {
-                indexes.sync(&scan(dir)?)?;
+                indexes.sync(&scan(dir)?, Some(&to))?;
                 if indexes.registry.guid_of(&to) != guid {
                     return Err(format!("'{to}' is not a tracked asset after renaming"));
                 }
@@ -1328,6 +1425,67 @@ mod tests {
         assert_eq!(next.id_of("d.png"), Some("a0004"), "a removed id is not reused");
         assert_eq!(next.next_id, 5);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hand_moves_never_guess_between_identical_assets_or_publish_half_an_identity() {
+        use std::fs;
+
+        for (lost, copies, omit) in [(2, 1, None), (1, 2, None), (2, 2, None), (1, 2, Some(REGISTRY_FILE)), (2, 1, Some(IMPORT_CACHE_FILE))]
+        {
+            let dir = game(&[("a.png", b"same")]);
+            if lost == 2 {
+                fs::copy(dir.join("a.png"), dir.join("b.png")).unwrap();
+            }
+            let old = update_identities(&dir, &scan(&dir).unwrap()).unwrap();
+            if let Some(index) = omit {
+                fs::remove_file(dir.join(index)).unwrap();
+            }
+            fs::rename(dir.join("a.png"), dir.join("x.png")).unwrap();
+            if lost == 2 {
+                fs::remove_file(dir.join("b.png")).unwrap();
+            }
+            if copies == 2 {
+                fs::copy(dir.join("x.png"), dir.join("y.png")).unwrap();
+            }
+            let files = scan(&dir).unwrap();
+            let (preview, changes) = reconcile(&old, &files);
+            assert!(!changes.iter().any(|c| matches!(c, Change::Renamed { .. })));
+            assert!(preview.assets.iter().all(|a| old.assets.iter().all(|b| a.guid != b.guid && a.id != b.id)));
+            let indexes = || [REGISTRY_FILE, IMPORT_CACHE_FILE].map(|name| fs::read(dir.join(name)).ok());
+            let before = indexes();
+            for error in [
+                update_identities(&dir, &files).unwrap_err(),
+                rename(&dir, "x.png", "nested/new.png", true).unwrap_err(),
+                rename_with_cache(&dir, "x.png", "nested/new.png").unwrap_err(),
+            ] {
+                assert!(error.starts_with("SPK-1609:") && error.contains("--rename"), "{error}");
+            }
+            assert_eq!(indexes(), before);
+            assert!(!dir.join("nested").exists());
+            assert_eq!(scan(&dir).unwrap(), files);
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        // One original is still known: it can be renamed explicitly without guessing where its twin went.
+        let dir = game(&[("a.png", b"same"), ("b.png", b"same")]);
+        let old = update_identities(&dir, &scan(&dir).unwrap()).unwrap();
+        fs::rename(dir.join("b.png"), dir.join("x.png")).unwrap();
+        fs::copy(dir.join("x.png"), dir.join("y.png")).unwrap();
+        let moved = rename_with_cache(&dir, "a.png", "chosen.png").unwrap();
+        assert_eq!(moved.guid, old.guid_of("a.png"));
+        assert_eq!(moved.id.as_deref(), old.id_of("a.png"));
+        assert_eq!(Registry::load(&dir).unwrap().id_of("b.png"), old.id_of("b.png"));
+        assert_eq!(GuidStore::load(&dir).unwrap().guid_of_path("b.png"), old.guid_of("b.png"));
+        fs::remove_file(dir.join("y.png")).unwrap();
+        let now = update_identities(&dir, &scan(&dir).unwrap()).unwrap();
+        let cache = GuidStore::load(&dir).unwrap();
+        for (from, to) in [("a.png", "chosen.png"), ("b.png", "x.png")] {
+            assert_eq!(now.id_of(to), old.id_of(from));
+            assert_eq!(now.guid_of(to), old.guid_of(from));
+            assert_eq!(cache.guid_of_path(to), old.guid_of(from));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use spark_core::texture_import::Format;
@@ -13,6 +14,42 @@ use crate::assets::Entry;
 pub const FILE: &str = "spark.import.toml";
 pub const FORMAT_VERSION: i64 = 1;
 pub const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
+pub const INVALID_PROFILE_CODE: &str = "SPK-1608";
+
+const ROOT_KEYS: &[&str] = &["format_version", "require_on_export", "textures", "models"];
+const TEXTURE_KEYS: &[&str] = &["role", "codec"];
+const MODEL_KEYS: &[&str] = &["lod"];
+const ROLES: [TextureRole; 2] = [TextureRole::Color, TextureRole::Normal];
+const CODECS: [Format; 4] = [Format::None, Format::Bc3, Format::Bc5, Format::Bc7];
+
+/// The data-only extension contract for tools. Use the same keys, labels, compatibility
+/// check and source lists that validate an author's file, not a second CLI grammar.
+pub fn schema() -> serde_json::Value {
+    let codecs_by_role: BTreeMap<_, _> = ROLES
+        .into_iter()
+        .map(|role| {
+            let allowed = CODECS.into_iter().filter(|codec| role.allows(*codec)).map(Format::label).collect::<Vec<_>>();
+            (role.label(), allowed)
+        })
+        .collect();
+    serde_json::json!({
+        "file": FILE, "format_version": FORMAT_VERSION, "max_bytes": MAX_PROFILE_BYTES, "invalid_code": INVALID_PROFILE_CODE,
+        "keys": ROOT_KEYS, "required": ["format_version"],
+        "paths": {"base": "game", "case_sensitive": true, "separator": "/", "wildcards": false},
+        "require_on_export": {"default": ImportProfile::default().require_on_export(), "applies_to": ["textures.codec", "models.lod"]},
+        "textures": {
+            "extensions": ImageData::SOURCE_EXTENSIONS, "keys": TEXTURE_KEYS, "required": ["role"],
+            "codecs_by_role": codecs_by_role, "codec_default": "flags"
+        },
+        "models": {"extensions": model_import::SOURCE_EXTENSIONS, "keys": MODEL_KEYS, "required": MODEL_KEYS, "lod": [false, true]}
+    })
+}
+
+/// Use one stable diagnostic for profile errors across editor, import and export.
+/// Selector, cache and source failures are not profile errors.
+pub fn invalid(detail: impl std::fmt::Display) -> String {
+    format!("{INVALID_PROFILE_CODE}: {FILE}: {detail}")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureRole {
@@ -79,42 +116,44 @@ impl ImportProfile {
         let path = root.join(FILE);
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("{FILE}: {e}")),
+            Err(e) => return Err(invalid(e)),
             Ok(m) if !m.is_file() || m.len() > MAX_PROFILE_BYTES => {
-                return Err(format!("{FILE}: expected a regular file of at most 1 MiB"));
+                return Err(invalid("expected a regular file of at most 1 MiB"));
             }
             Ok(_) => {}
         }
-        let text = fs::read_to_string(path).map_err(|e| format!("{FILE}: {e}"))?;
+        // Bound the read itself too: a file may grow between the metadata check and open.
+        let mut text = String::new();
+        fs::File::open(path).map_err(invalid)?.take(MAX_PROFILE_BYTES + 1).read_to_string(&mut text).map_err(invalid)?;
         Self::parse(&text)
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
         if text.len() > MAX_PROFILE_BYTES as usize {
-            return Err(format!("{FILE}: expected at most 1 MiB"));
+            return Err(invalid("expected at most 1 MiB"));
         }
-        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| format!("{FILE}: {e}"))?;
+        let table = text.parse::<toml::Table>().map_err(invalid)?;
         if table.get("format_version").and_then(toml::Value::as_integer) != Some(FORMAT_VERSION) {
-            return Err(format!("{FILE}: expected format_version = {FORMAT_VERSION}"));
+            return Err(invalid(format_args!("expected format_version = {FORMAT_VERSION}")));
         }
-        known(&table, FILE, &["format_version", "require_on_export", "textures", "models"])?;
+        known(&table, ROOT_KEYS).map_err(invalid)?;
         let require_on_export = match table.get("require_on_export") {
-            Some(v) => v.as_bool().ok_or_else(|| format!("{FILE}: require_on_export must be true or false"))?,
+            Some(v) => v.as_bool().ok_or_else(|| invalid("require_on_export must be true or false"))?,
             None => false,
         };
         let mut textures = BTreeMap::new();
         if let Some(value) = table.get("textures") {
-            let entries = value.as_table().ok_or_else(|| format!("{FILE}: expected a [textures] table"))?;
+            let entries = value.as_table().ok_or_else(|| invalid("expected a [textures] table"))?;
             for (path, entry) in entries {
-                let rule = parse_rule(path, entry).map_err(|e| format!("{FILE}: textures[{path:?}]: {e}"))?;
+                let rule = parse_rule(path, entry).map_err(|e| invalid(format_args!("textures[{path:?}]: {e}")))?;
                 textures.insert(path.clone(), rule);
             }
         }
         let mut models = BTreeMap::new();
         if let Some(value) = table.get("models") {
-            let entries = value.as_table().ok_or_else(|| format!("{FILE}: expected a [models] table"))?;
+            let entries = value.as_table().ok_or_else(|| invalid("expected a [models] table"))?;
             for (path, entry) in entries {
-                let rule = parse_model_rule(path, entry).map_err(|e| format!("{FILE}: models[{path:?}]: {e}"))?;
+                let rule = parse_model_rule(path, entry).map_err(|e| invalid(format_args!("models[{path:?}]: {e}")))?;
                 models.insert(path.clone(), rule);
             }
         }
@@ -212,7 +251,7 @@ fn importable(name: &str, kind: &str) -> bool {
 fn check_missing(missing: &BTreeSet<&str>) -> Result<(), String> {
     if let Some(path) = missing.first() {
         let kind = if model_import::supported(Path::new(path)) { "model" } else { "texture" };
-        return Err(format!("{FILE}: no scanned {kind} {path:?}; check the spelling and case, or remove its rule"));
+        return Err(invalid(format_args!("no scanned {kind} {path:?}; check the spelling and case, or remove its rule")));
     }
     Ok(())
 }
@@ -238,11 +277,12 @@ pub fn without_model_rule(text: &str, path: &str) -> Result<String, String> {
 }
 
 fn edit_model_rule(text: &str, path: &str, rule: Option<ModelRule>) -> Result<String, String> {
-    check_model_path(path).map_err(|e| format!("{FILE}: models[{path:?}]: {e}"))?;
+    check_model_path(path).map_err(|e| invalid(format_args!("models[{path:?}]: {e}")))?;
     edit_rule(text, path, "models", rule, |p| &mut p.models, |entry, rule| set(entry, "lod", rule.lod))
 }
 
 fn edit_texture_rule(text: &str, path: &str, rule: Option<TextureRule>) -> Result<String, String> {
+    check_texture_path(path).map_err(|e| invalid(format_args!("textures[{path:?}]: {e}")))?;
     edit_rule(
         text,
         path,
@@ -291,21 +331,21 @@ fn edit_rule<R: Copy + PartialEq>(
     if expected.get(path).copied() == rule {
         return Ok(text.to_owned());
     }
-    let mut doc = text.parse::<DocumentMut>().map_err(|e| format!("{FILE}: {e}"))?;
+    let mut doc = text.parse::<DocumentMut>().map_err(invalid)?;
     let root = doc.as_table_mut();
     root.entry("format_version").or_insert(toml_edit::value(FORMAT_VERSION));
     let entries = root
         .entry(section)
         .or_insert(toml_edit::table())
         .as_table_like_mut()
-        .ok_or_else(|| format!("{FILE}: expected a [{section}] table"))?;
+        .ok_or_else(|| invalid(format_args!("expected a [{section}] table")))?;
     let mut notes = String::new();
     if let Some(rule) = rule {
         if !entries.contains_key(path) {
             entries.insert(path, toml_edit::value(InlineTable::new()));
         }
         let entry =
-            entries.get_mut(path).and_then(Item::as_table_like_mut).ok_or_else(|| format!("{FILE}: expected a rule for {path:?}"))?;
+            entries.get_mut(path).and_then(Item::as_table_like_mut).ok_or_else(|| invalid(format_args!("expected a rule for {path:?}")))?;
         update(entry, rule);
         expected.insert(path.to_owned(), rule);
     } else {
@@ -323,7 +363,7 @@ fn edit_rule<R: Copy + PartialEq>(
     let parsed = ImportProfile::parse(&edited)?;
     // Verify the whole profile: a single override must never change another rule or the export policy.
     if parsed != profile {
-        return Err(format!("{FILE}: could not apply the rule to {path:?}"));
+        return Err(invalid(format_args!("could not apply the rule to {path:?}")));
     }
     Ok(edited)
 }
@@ -362,9 +402,9 @@ fn keep_notes(table: &dyn toml_edit::TableLike, path: &str, notes: &mut String) 
     }
 }
 
-fn known(table: &toml::Table, section: &str, allowed: &[&str]) -> Result<(), String> {
+fn known(table: &toml::Table, allowed: &[&str]) -> Result<(), String> {
     if let Some(key) = table.keys().find(|k| !allowed.contains(&k.as_str())) {
-        return Err(format!("{section}: unknown key {key:?}; expected {}", allowed.join(", ")));
+        return Err(format!("unknown key {key:?}; expected {}", allowed.join(", ")));
     }
     Ok(())
 }
@@ -385,31 +425,34 @@ fn check_model_path(path: &str) -> Result<(), String> {
 fn parse_model_rule(path: &str, entry: &toml::Value) -> Result<ModelRule, String> {
     check_model_path(path)?;
     let table = entry.as_table().ok_or("expected a table with lod")?;
-    known(table, "rule", &["lod"])?;
+    known(table, MODEL_KEYS)?;
     let lod = table.get("lod").and_then(toml::Value::as_bool).ok_or("lod must be true or false")?;
     Ok(ModelRule { lod })
 }
 
-fn parse_rule(path: &str, entry: &toml::Value) -> Result<TextureRule, String> {
+fn check_texture_path(path: &str) -> Result<(), String> {
     if !relative_path(path) || !ImageData::is_source(Path::new(path)) {
         return Err("use a quoted project-relative image path with '/' separators (no wildcards)".into());
     }
+    Ok(())
+}
+
+fn parse_rule(path: &str, entry: &toml::Value) -> Result<TextureRule, String> {
+    check_texture_path(path)?;
     let table = entry.as_table().ok_or("expected a table with role and optional codec")?;
-    known(table, "rule", &["role", "codec"])?;
-    let role = match table.get("role").and_then(toml::Value::as_str) {
-        Some("color") => TextureRole::Color,
-        Some("normal") => TextureRole::Normal,
-        _ => return Err("role must be color or normal".into()),
-    };
+    known(table, TEXTURE_KEYS)?;
+    let role = table
+        .get("role")
+        .and_then(toml::Value::as_str)
+        .and_then(|name| ROLES.into_iter().find(|role| role.label() == name))
+        .ok_or("role must be color or normal")?;
     let codec = match table.get("codec") {
         None => None,
-        Some(v) => Some(match v.as_str() {
-            Some("none") => Format::None,
-            Some("bc3") => Format::Bc3,
-            Some("bc5") => Format::Bc5,
-            Some("bc7") => Format::Bc7,
-            _ => return Err("codec must be none, bc3, bc5 or bc7".into()),
-        }),
+        Some(v) => Some(
+            v.as_str()
+                .and_then(|name| CODECS.into_iter().find(|codec| codec.label() == name))
+                .ok_or("codec must be none, bc3, bc5 or bc7")?,
+        ),
     };
     if let Some(format) = codec
         && !role.allows(format)
@@ -513,6 +556,7 @@ mod tests {
         for path in ["../map.png", "/map.png", "art//map.png", "art/./map.png", r"C:\art\map.png", "art/*.png", "map.glb"] {
             let text = format!("format_version = 1\n[textures]\n'{path}' = {{ role = 'color' }}");
             assert!(ImportProfile::parse(&text).is_err(), "{path}");
+            assert!(without_texture_rule("", path).is_err(), "{path}");
         }
         for fields in [
             "role = 'normal', codec = 'bc7'",

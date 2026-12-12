@@ -8,6 +8,12 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### CLI
 
+- `spark schema --json` describes the supported `spark.import.toml` v1 settings. Import results list
+  the policy and required caches. Invalid rules report `SPK-1608`. When an external move has multiple
+  byte-identical candidates, `SPK-1609` leaves the asset identities untouched until you disambiguate.
+- Native, loose and web exports refuse to publish if checked Luau files changed while the build was running.
+  `SPK-1607` identifies the file. The previous player stays intact.
+
 - `spark assets . --starter courier` adds a skinned character, sprite and pickup sound to a new folder.
   Use `--dry-run` to preview, or select Courier in the editor. MCP `spark_assets` previews kits by default;
   `spark_import` checks prepared assets unless `write: true`. Model import JSON lists clip names and durations.

@@ -323,6 +323,85 @@ pub fn check(path: &Path, frames: u32) -> Report {
 
 /// [`check`] with an explicit `math.random` seed.
 pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
+    check_recording(path, frames, seed, None)
+}
+
+/// Keep digests of the source actually passed to Luau, not a second read after the check.
+/// Only exporters need this guard; a normal check pays no hashing or retention cost.
+#[derive(Default)]
+pub(crate) struct CheckedScripts(std::collections::BTreeMap<PathBuf, Option<[u8; 32]>>);
+
+fn script_digest(source: &[u8]) -> [u8; 32] {
+    let mut hash = engine::sha256::Sha256::new();
+    hash.update(source);
+    hash.finalize()
+}
+
+impl CheckedScripts {
+    fn changed(rel: &Path) -> String {
+        format!("SPK-1607: '{}' changed during build. Save the project and run `spark build` again. Nothing was published.", rel.display())
+    }
+
+    /// Catch edits, renames, additions and removals, including on the web compile's longer path.
+    /// An unreadable script can only get this far under an explicit `--allow-broken` override.
+    pub(crate) fn verify_project(&self, dir: &Path) -> Result<(), String> {
+        let mut current = Vec::new();
+        luau_files(dir, dir, &mut current);
+        for rel in &current {
+            let Some(pin) = self.0.get(rel) else { return Err(Self::changed(rel)) };
+            if engine::vfs::read_string(&dir.join(rel)).ok().map(|s| script_digest(s.as_bytes())) != *pin {
+                return Err(Self::changed(rel));
+            }
+        }
+        if current.len() < self.0.len() {
+            current.sort_unstable();
+            if let Some(rel) = self.0.keys().find(|p| current.binary_search(p).is_err()) {
+                return Err(Self::changed(rel));
+            }
+        }
+        Ok(())
+    }
+
+    fn expected(&self, rel: &Path) -> Result<Option<[u8; 32]>, String> {
+        if let Some(pin) = self.0.get(rel) {
+            return Ok(*pin);
+        }
+        // A newly added module might disappear again by the time we re-check the live project.
+        // A declaration file, hidden path or excluded dependency tree was never executable input.
+        let mut path = rel.iter();
+        if path.next_back().is_some_and(|name| script_name(&name.to_string_lossy())) && path.all(|name| script_dir(&name.to_string_lossy()))
+        {
+            return Err(Self::changed(rel));
+        }
+        Ok(None)
+    }
+
+    /// The file on disk could have changed back since packaging. Compare what actually goes
+    /// into the archive as well. `read_string` strips a single UTF-8 BOM, but the pack keeps it.
+    pub(crate) fn verify_bytes(&self, rel: &Path, bytes: &[u8]) -> Result<(), String> {
+        if let Some(pin) = self.expected(rel)?
+            && script_digest(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)) != pin
+        {
+            return Err(Self::changed(rel));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_copy(&self, rel: &Path, destination: &Path) -> Result<(), String> {
+        if self.expected(rel)?.is_some() {
+            self.verify_bytes(rel, &engine::vfs::read(destination).map_err(|_| Self::changed(rel))?)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn check_export(dir: &Path, frames: u32) -> (Report, CheckedScripts) {
+    let mut scripts = CheckedScripts::default();
+    let report = check_recording(dir, frames, 0, Some(&mut scripts));
+    (report, scripts)
+}
+
+fn check_recording(path: &Path, frames: u32, seed: u64, mut scripts: Option<&mut CheckedScripts>) -> Report {
     let mut report = Report { requested_frames: frames, seed, ..Report::default() };
     let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
     let Some(dir) = main.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).and_then(|d| d.canonicalize().ok())
@@ -370,7 +449,11 @@ pub fn check_seeded(path: &Path, frames: u32, seed: u64) -> Report {
     let mut sources: Vec<(String, String)> = Vec::new();
     for rel in &files {
         let name = rel.to_string_lossy().replace('\\', "/");
-        let source = match engine::vfs::read_string(&dir.join(rel)) {
+        let source = engine::vfs::read_string(&dir.join(rel));
+        if let Some(inputs) = scripts.as_deref_mut() {
+            inputs.0.insert(rel.clone(), source.as_ref().ok().map(|s| script_digest(s.as_bytes())));
+        }
+        let source = match source {
             Ok(s) => s,
             Err(e) => {
                 report.errors.push(problem(&name, None, &format!("cannot read: {e}")));
@@ -768,15 +851,18 @@ pub fn parse_error(text: &str, fallback: &str) -> Problem {
     problem(fallback, None, text)
 }
 
+fn script_dir(name: &str) -> bool {
+    !name.starts_with('.') && !SKIP_DIRS.contains(&name)
+}
+
+fn script_name(name: &str) -> bool {
+    !name.starts_with('.') && name.ends_with(".luau") && !name.ends_with(".d.luau")
+}
+
 /// `.luau` files below `dir` (relative to `root`), sorted, without hidden / build folders.
 fn luau_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     let mut found = Vec::new();
-    crate::util::walk_files(
-        dir,
-        &|name| !name.starts_with('.') && !SKIP_DIRS.contains(&name),
-        &|_, name| !name.starts_with('.') && name.ends_with(".luau") && !name.ends_with(".d.luau"),
-        &mut found,
-    );
+    crate::util::walk_files(dir, &script_dir, &|_, name| script_name(name), &mut found);
     out.extend(found.into_iter().map(|p| p.strip_prefix(root).map(Path::to_path_buf).unwrap_or(p)));
 }
 

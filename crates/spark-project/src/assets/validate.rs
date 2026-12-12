@@ -66,6 +66,8 @@ pub struct Finding {
     pub file: String,
     /// The line of `file` the defect is on, when the defect is a row or a reference.
     pub line: Option<u32>,
+    /// The referenced path, separate from the source file, when the defect concerns a particular dependency.
+    pub target: Option<String>,
     /// What is wrong, in the words an agent acts on.
     pub cause: String,
     /// The command that repairs it, or the manual fix when no command can.
@@ -156,6 +158,7 @@ impl ExportDependencies {
                 report.findings.push(Finding {
                     code: CODE_NOT_SHIPPED,
                     severity: Severity::Error,
+                    target: Some(target.clone()),
                     file,
                     line: Some(line),
                     cause: format!("'{target}' exists locally but is not shipped in this build"),
@@ -222,6 +225,7 @@ fn parse_cache(text: &str, expected: &str, update: &str, findings: &mut Vec<Find
         findings.push(Finding {
             code: CODE_CACHE_STALE,
             severity: Severity::Error,
+            target: None,
             file: IMPORT_CACHE_FILE.to_string(),
             line: Some(line),
             cause,
@@ -277,6 +281,7 @@ fn parse_cache(text: &str, expected: &str, update: &str, findings: &mut Vec<Find
             findings.push(Finding {
                 code: CODE_GUID_DUPLICATE,
                 severity: Severity::Error,
+                target: None,
                 file: IMPORT_CACHE_FILE.to_string(),
                 line: Some(line),
                 cause: format!("'{guid}' already has a row on line {first}; every reference to it is ambiguous"),
@@ -325,6 +330,7 @@ fn check_rows(rows: &[Row], assets: &[Entry], dir: &Path, update: &str, findings
                     findings.push(Finding {
                         code: CODE_CACHE_STALE,
                         severity: Severity::Error,
+                        target: None,
                         file: IMPORT_CACHE_FILE.to_string(),
                         line: Some(row.line),
                         cause: format!("the cache has {sha} for '{}'; the file has {}", row.path, entry.sha256),
@@ -348,6 +354,7 @@ fn check_rows(rows: &[Row], assets: &[Entry], dir: &Path, update: &str, findings
                     findings.push(Finding {
                         code: CODE_CACHE_STALE,
                         severity: Severity::Error,
+                        target: None,
                         file: IMPORT_CACHE_FILE.to_string(),
                         line: Some(row.line),
                         cause: format!(
@@ -362,6 +369,7 @@ fn check_rows(rows: &[Row], assets: &[Entry], dir: &Path, update: &str, findings
                 findings.push(Finding {
                     code: CODE_CACHE_FILE_MISSING,
                     severity: Severity::Error,
+                    target: None,
                     file: IMPORT_CACHE_FILE.to_string(),
                     line: Some(row.line),
                     cause: format!("the cache names '{}', which is not in the game folder", row.path),
@@ -391,6 +399,7 @@ fn check_registry(dir: &Path, registry: &Registry, rows: &[Row], update: &str, f
             findings.push(Finding {
                 code: CODE_CACHE_STALE,
                 severity: Severity::Error,
+                target: None,
                 file: IMPORT_CACHE_FILE.to_string(),
                 line: Some(row.line),
                 cause: format!("'{path}' has GUID '{}' here but '{guid}' in {REGISTRY_FILE}", row.guid),
@@ -409,6 +418,7 @@ fn check_registry(dir: &Path, registry: &Registry, rows: &[Row], update: &str, f
         findings.push(Finding {
             code: CODE_KIND_MISMATCH,
             severity: Severity::Error,
+            target: None,
             file: REGISTRY_FILE.to_string(),
             line: registry_line(&text, id),
             cause: format!("'{path}' is recorded as '{kind}', but its extension says '{actual}'"),
@@ -422,6 +432,7 @@ fn check_registry(dir: &Path, registry: &Registry, rows: &[Row], update: &str, f
             findings.push(Finding {
                 code: CODE_GUID_DUPLICATE,
                 severity: Severity::Error,
+                target: None,
                 file: REGISTRY_FILE.to_string(),
                 line: None,
                 cause: format!("{} and {} are both recorded with guid '{}'", other.id, asset.id, asset.guid),
@@ -459,6 +470,7 @@ fn check_references(
             findings.push(Finding {
                 code: CODE_GUID_UNKNOWN,
                 severity: Severity::Error,
+                target: None,
                 file: r.from.clone(),
                 line: Some(r.line),
                 cause,
@@ -472,6 +484,7 @@ fn check_references(
         findings.push(Finding {
             code: CODE_CACHE_STALE,
             severity: Severity::Error,
+            target: None,
             file: IMPORT_CACHE_FILE.to_string(),
             line: None,
             cause: format!("there is no {IMPORT_CACHE_FILE}, so {} guid: reference(s) cannot resolve", guids.len()),
@@ -489,6 +502,7 @@ fn check_references(
         findings.push(Finding {
             code: CODE_PATH_MISSING,
             severity: Severity::Error,
+            target: Some(r.text.clone()),
             file: r.from.clone(),
             line: Some(r.line),
             cause,

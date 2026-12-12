@@ -270,6 +270,7 @@ pub fn finding_json(f: &validate::Finding) -> Value {
         "cause": f.cause,
         "repair": f.repair,
         "repair_is_command": f.repair_is_command,
+        "target": f.target,
     })
 }
 
@@ -477,10 +478,15 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let cache_existed = report.cache.exists;
     if update && let Err(msg) = update_files(&dir, &mut report) {
         if json {
-            print_json(&json!({
+            let mut error = json!({
                 "command": "assets", "ok": false, "exit_code": EXIT_FAILED,
                 "error": { "code": "cannot_write", "message": msg }
-            }));
+            });
+            if let Some(code) = crate::util::extract_registered_code(&msg) {
+                error["code"] = json!(code);
+                error["error"]["code"] = json!(code);
+            }
+            print_json(&error);
         }
         eprintln!("spark assets: {msg}");
         return EXIT_FAILED;
@@ -840,6 +846,7 @@ mod tests {
         let finding = |n: u32| validate::Finding {
             code: validate::CODE_CACHE_STALE,
             severity: validate::Severity::Error,
+            target: None,
             file: format!("assets/tex{n}.png"),
             line: Some(n),
             cause: "the cache row's sha256 is not the file's".to_string(),

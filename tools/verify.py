@@ -558,14 +558,20 @@ def check_examples(spark, work, env, gate, installed, gpu, example_root=None):
                                                  cwd=work, env=env, timeout=120), needs=copied)
         if scenarios(source):
             gate.check(f"example/{name}/scenario", lambda: test_project(spark, project, work, env), needs=copied)
+        kind = "golden"
         if golden_name := MATRIX["goldens"].get(name):
             golden = ROOT / "examples" / "_golden" / f"{golden_name}.png"
-            gate.check(f"example/{name}/golden",
-                       lambda: run(spark, "golden", project, "--golden", file(golden),
-                                   "--frames", checks["golden_frames"], "--size", checks["golden_size"],
-                                   "--tolerance", checks["golden_tolerance"], "--max-bad", checks["golden_max_bad"],
-                                   cwd=work, env=env, timeout=120),
-                       needs=copied and gpu or "example fixture or GPU probe failed")
+        elif name in gate.report.get("external_goldens", {}):
+            kind = "external-golden"
+            golden = example_root.parent / "goldens" / f"{name}.png"
+        else:
+            continue
+        gate.check(f"example/{name}/{kind}",
+                   lambda: run(spark, "golden", project, "--golden", file(golden),
+                               "--frames", checks["golden_frames"], "--size", checks["golden_size"],
+                               "--tolerance", checks["golden_tolerance"], "--max-bad", checks["golden_max_bad"],
+                               cwd=work, env=env, timeout=120),
+                   needs=copied and gpu or "example fixture or GPU probe failed")
 
 
 def copy_example(source, project):
@@ -1021,16 +1027,87 @@ def pin_files(files, kind):
     return actual
 
 
+def private_inputs(args, gate):
+    """Read an explicit manifest, not any PNG found next to the executable or in the checkout."""
+    root = args.private_inputs
+    for directory in (root, root / "goldens"):
+        meta = directory.lstat()
+        if not stat.S_ISDIR(meta.st_mode) or getattr(meta, "st_file_attributes", 0) & 0x400:
+            raise ValueError("the private input directory must not be a link or reparse point")
+
+    def regular(path):
+        meta = path.lstat()
+        if not stat.S_ISREG(meta.st_mode) or getattr(meta, "st_file_attributes", 0) & 0x400:
+            raise ValueError(f"expected regular private input: {path.name}")
+
+    def reviewed(path, digest, limit):
+        regular(path)
+        with path.open("rb") as stream:
+            data = stream.read(limit + 1)
+        if len(data) > limit or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"unexpected private input size or SHA-256: {path.name}")
+        return data
+
+    regular(root / "scenarios.zip")
+    raw = reviewed(root / "manifest.json", args.private_sha256, 64 * 1024)
+
+    def unique_keys(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError("duplicate key in private input manifest")
+        return values
+
+    try:
+        manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
+    except RecursionError as error:
+        raise ValueError("invalid private input manifest") from error
+    if (not isinstance(manifest, dict) or type(manifest.get("format")) is not int or manifest["format"] != 1
+            or not isinstance(manifest.get("scenario_zip_sha256"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", manifest["scenario_zip_sha256"])
+            or not isinstance(manifest.get("golden_reference"), str)
+            or not re.fullmatch(r"[a-f0-9]{40}", manifest["golden_reference"])
+            or not isinstance(manifest.get("extra_goldens"), dict) or not manifest["extra_goldens"]):
+        raise ValueError("invalid private input manifest")
+    for key in ("bench_sha256", "scenarios_sha256"):
+        if manifest.get(key) != MATRIX["external_fixtures"][key]:
+            raise ValueError(f"private manifest does not match the reviewed {key}")
+
+    # Keep these OUT of examples/_golden, the official matrix, and the second-machine kit.
+    # Require a separate proof for each existing game and never override a committed baseline.
+    goldens = {}
+    projects = set(example_projects(ROOT / "examples"))
+    remaining = 4 * 1024 * 1024
+    for name, digest in manifest["extra_goldens"].items():
+        if (not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or name in MATRIX["goldens"]
+                or name not in projects):
+            raise ValueError(f"unknown or already covered external golden project: {name}")
+        filename = name + ".png"
+        data = reviewed(root / "goldens" / filename, digest, remaining)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError(f"not a PNG: {filename}")
+        remaining -= len(data)
+        goldens[filename] = data
+    gate.report.update(private_manifest_sha256=args.private_sha256,
+                       external_golden_reference=manifest["golden_reference"],
+                       external_goldens=manifest["extra_goldens"],
+                       expected_scenario_zip_sha256=manifest["scenario_zip_sha256"])
+    return root / "scenarios.zip", manifest["scenario_zip_sha256"], root / "bench", goldens
+
+
 def external_inputs(args, gate, stage):
     """Validate all bytes before staging. Never extract a ZIP into the source or run Python from it."""
     limit = 4 * 1024 * 1024
-    with args.scenario_pack.open("rb") as stream:
+    if getattr(args, "private_inputs", None):
+        pack, expected, evaluator, goldens = private_inputs(args, gate)
+    else:
+        pack, expected, evaluator, goldens = args.scenario_pack, args.scenario_sha256, args.bench_dir, {}
+    with pack.open("rb") as stream:
         raw = stream.read(limit + 1)
     if len(raw) > limit:
         raise ValueError("the scenario ZIP is too large")
     gate.report["scenario_zip_sha256"] = hashlib.sha256(raw).hexdigest()
-    if gate.report["scenario_zip_sha256"] != args.scenario_sha256:
-        raise ValueError("the scenario ZIP does not match --scenario-sha256")
+    if gate.report["scenario_zip_sha256"] != expected:
+        raise ValueError("the scenario ZIP does not match its expected SHA-256")
     scripts = {}
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -1053,7 +1130,7 @@ def external_inputs(args, gate, stage):
     # verified bytes in memory and never import, run or re-read the caller's tree.
     bench = {}
     remaining = limit
-    pending = [args.bench_dir]
+    pending = [evaluator]
     while pending:
         path = pending.pop()
         meta = path.lstat()
@@ -1061,7 +1138,7 @@ def external_inputs(args, gate, stage):
             raise ValueError("external evaluator files must not be links or reparse points")
         if stat.S_ISDIR(meta.st_mode):
             pending.extend(p for p in path.iterdir() if p.name != "__pycache__"
-                           and (path != args.bench_dir or p.name in ("bench.py", "README.md", "tasks", "tests")))
+                           and (path != evaluator or p.name in ("bench.py", "README.md", "tasks", "tests")))
             continue
         if not stat.S_ISREG(meta.st_mode):
             raise ValueError("expected only regular evaluator files")
@@ -1070,11 +1147,11 @@ def external_inputs(args, gate, stage):
         remaining -= len(data)
         if remaining < 0:
             raise ValueError("external evaluator is too large")
-        bench[path.relative_to(args.bench_dir).as_posix()] = data
+        bench[path.relative_to(evaluator).as_posix()] = data
     gate.report["bench_sha256"] = pin_files(bench, "bench")
 
     shutil.copytree(ROOT / "examples", stage / "examples", symlinks=True)
-    for parent, files in ((stage, scripts), (stage / "tools/bench", bench)):
+    for parent, files in ((stage, scripts), (stage / "tools/bench", bench), (stage / "goldens", goldens)):
         for name, data in files.items():
             path = parent / name
             if not path.parent.resolve().is_relative_to(parent.resolve()):
@@ -1082,11 +1159,13 @@ def external_inputs(args, gate, stage):
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as stream:
                 stream.write(data)
-    return f"{len(scripts)} scenarios and {len(bench)} evaluator files, both trees matched"
+    summary = f"{len(scripts)} scenarios and {len(bench)} evaluator files, both trees matched"
+    return summary + (f"; {len(goldens)} additional external goldens" if goldens else "")
 
 
 def verify(args):
-    external = getattr(args, "scenario_pack", None) is not None
+    private = getattr(args, "private_inputs", None) is not None
+    external = private or getattr(args, "scenario_pack", None) is not None
     desktop = "desktop-external" if external else "desktop"
     if args.snapshot and not (ROOT / SNAPSHOT).is_file():
         # A failed export must not leave the previous successful release report
@@ -1101,14 +1180,20 @@ def verify(args):
             env = {**os.environ, "CARGO_TARGET_DIR": str(TARGET / "gate-build" / sha[:16]),
                    "SPARK_GATE_ROOT": str(TARGET), "SPARK_GATE_DIGEST": source_digest(dest)}
             cmd = [sys.executable, "-B", str(dest / "tools/verify.py"), "--jobs", str(args.jobs)]
-            if external:
+            if private:
+                cmd.extend(["--snapshot", "--private-inputs", str(args.private_inputs.absolute()),
+                            "--private-sha256", args.private_sha256])
+            elif external:
                 cmd.extend(["--snapshot", "--scenario-pack", str(args.scenario_pack.absolute()),
                             "--scenario-sha256", args.scenario_sha256, "--bench-dir", str(args.bench_dir.absolute())])
             return subprocess.run(cmd, cwd=dest, env=env, check=False).returncode
     gate = Gate("quick" if args.quick else desktop)
     if external:
-        gate.report.update(source="snapshot of HEAD + external fixtures", self_contained=False,
-                           expected_scenario_zip_sha256=args.scenario_sha256)
+        gate.report.update(source="snapshot of HEAD + external fixtures", self_contained=False)
+        if private:
+            gate.report["expected_private_manifest_sha256"] = args.private_sha256
+        else:
+            gate.report["expected_scenario_zip_sha256"] = args.scenario_sha256
     # Replace an older success before doing slow work. An interrupted run must
     # remain incomplete, including if the very first check never returns.
     gate.save()
@@ -1285,8 +1370,15 @@ def main():
     parser.add_argument("--scenario-pack", type=Path, help="private scenario ZIP for extended snapshot checks only")
     parser.add_argument("--scenario-sha256", type=str.lower, help="expected SHA-256 of that ZIP")
     parser.add_argument("--bench-dir", type=Path, help="reviewed external evaluator directory (executes pinned Python)")
+    parser.add_argument("--private-inputs", type=Path, help="reviewed external scenario, evaluator and golden directory")
+    parser.add_argument("--private-sha256", type=str.lower, help="trusted SHA-256 of that directory's manifest.json")
     args = parser.parse_args()
-    if any(v is not None for v in (args.scenario_pack, args.scenario_sha256, args.bench_dir)):
+    legacy = any(v is not None for v in (args.scenario_pack, args.scenario_sha256, args.bench_dir))
+    if args.private_inputs is not None or args.private_sha256 is not None:
+        if (legacy or not args.snapshot or not args.private_inputs
+                or not re.fullmatch(r"[a-f0-9]{64}", args.private_sha256 or "")):
+            parser.error("use --snapshot --private-inputs DIR --private-sha256 SHA256 without other fixture flags")
+    elif legacy:
         if (not args.snapshot or not args.scenario_pack or not args.bench_dir
                 or not re.fullmatch(r"[a-f0-9]{64}", args.scenario_sha256 or "")):
             parser.error("external verification requires --snapshot --scenario-pack ZIP --scenario-sha256 SHA256 --bench-dir DIR")

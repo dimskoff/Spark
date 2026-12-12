@@ -608,9 +608,11 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         return Err(format!("'{}' has no main.luau", dir.display()));
     }
     let mut pending_assets = None;
+    let mut checked_scripts = None;
     // A build that ships a game which cannot even start is a lie to its author and to an agent reading exit code 0.
     if !skip_check {
-        let report = crate::check::check_seeded(&dir, check_frames, 0);
+        let (report, scripts) = crate::check::check_export(&dir, check_frames);
+        checked_scripts = Some(scripts);
         let verdict = verdict(&report, allow_broken);
         let count = report.errors.len();
         let plural = if count == 1 { "" } else { "s" };
@@ -717,6 +719,9 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
                 std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
             }
             bytes += std::fs::copy(dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
+            if let Some(scripts) = &checked_scripts {
+                scripts.verify_copy(rel, &dest)?;
+            }
         }
         log.say(format!("{} ({} files, {:.1} MB + exe)", dir.display(), files.len(), bytes as f64 / 1e6));
         name.clone()
@@ -735,6 +740,9 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
                 ));
             }
             let bytes = std::fs::read(&full).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?;
+            if let Some(scripts) = &checked_scripts {
+                scripts.verify_bytes(rel, &bytes)?;
+            }
             pack.add(&rel.to_string_lossy().replace('\\', "/"), &bytes)?;
         }
         let (count, raw_bytes) = (pack.count(), pack.raw_bytes);
@@ -778,6 +786,9 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         mark_output(&stage.dir.join(&main), LOOSE_OWNER)?;
     }
     packages.verify()?;
+    if let Some(scripts) = &checked_scripts {
+        scripts.verify_project(&dir)?;
+    }
     check_targets(&dir, &out_real, &names, requested_archive)?;
     stage.publish(&out_real, &published)?;
     drop(stage);
@@ -1351,6 +1362,39 @@ mod tests {
         // remove_dir_all removes links, not their targets
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_save_after_validation_cannot_replace_the_checked_scripts() {
+        let (parent, game) = temp_parent("checked-scripts");
+        let entry = Path::new("main.luau");
+        let original = b"\xef\xbb\xbffunction start() end\r\n";
+        std::fs::write(game.join(entry), original).unwrap();
+        let (report, scripts) = crate::check::check_export(&game, 0);
+        assert!(report.ok(), "{:?}", report.errors);
+        scripts.verify_bytes(entry, original).unwrap();
+        scripts.verify_project(&game).unwrap();
+        // The editor atomically saved a different buffer after the script was checked. Even if
+        // the author switches back before publication, a bad copy in the stage must not pass.
+        let changed = b"function start(\n";
+        std::fs::write(game.join(entry), changed).unwrap();
+        let copy = parent.join("copy.luau");
+        std::fs::copy(game.join(entry), &copy).unwrap();
+        let error = scripts.verify_project(&game).unwrap_err();
+        assert!(error.contains("SPK-1607") && error.contains("main.luau"), "{error}");
+        std::fs::write(game.join(entry), original).unwrap();
+        scripts.verify_project(&game).unwrap();
+        assert_eq!(scripts.verify_bytes(entry, changed).unwrap_err(), error);
+        assert_eq!(scripts.verify_copy(entry, &copy).unwrap_err(), error);
+        std::fs::write(game.join("added.luau"), "return 1").unwrap();
+        assert!(scripts.verify_project(&game).unwrap_err().contains("added.luau"));
+        std::fs::remove_file(game.join("added.luau")).unwrap();
+        assert!(scripts.verify_bytes(Path::new("added.luau"), b"return 1").unwrap_err().contains("SPK-1607"));
+        scripts.verify_bytes(Path::new("docs/spark.d.luau"), b"declare x: number").unwrap();
+        scripts.verify_project(&game).unwrap();
+        std::fs::remove_file(game.join(entry)).unwrap();
+        assert_eq!(scripts.verify_project(&game).unwrap_err(), error);
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     /// A game folder `<temp>/<tag>/mygame` (the exe the tests build from is the test binary itself).

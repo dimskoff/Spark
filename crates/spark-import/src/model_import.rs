@@ -53,8 +53,11 @@ impl PreparedModel {
     }
 }
 
+/// Model sources accepted by the cache compiler and the project import profile.
+pub const SOURCE_EXTENSIONS: &[&str] = &["glb", "gltf"];
+
 pub fn supported(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| SOURCE_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known)))
 }
 
 pub fn cache_path(root: &Path, path: &Path) -> Option<PathBuf> {

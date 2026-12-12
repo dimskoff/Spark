@@ -164,6 +164,14 @@ A separate run forcing Direct3D 12 on that same GTX 1660 SUPER passed only 3 of 
 compiler rejected the default surface when compiling the reflection shader; the default Vulkan run
 above did not expose this. Results on that revision are not evidence for any subsequent fixes.
 
+The later `0bb8fc6` working-tree quick check passed 1,218 tests (15 on the GPU) on the same host.
+With a development build of those sources, all ten consecutive 480×270 frames of `showcase/reflections`
+with TAA and SSR passed the image thresholds when comparing D3D12 (FXC) to Vulkan. This is not a full
+D3D12 suite. A smoothly moving `always` probe published 39 captures with none stale in 240 frames;
+the teleport control rejected 239. A standalone player and the loose project matched after streaming,
+saving and restoring two primitives with two LODs each. The editor's Russian GPU profile, asset previews
+and mixed-atlas platformer were inspected at 1366×768 and 1.5× editor scale, not a change to OS DPI.
+
 Earlier headless release runs on `bbea311` (GTX 1660 SUPER, Vulkan, NVIDIA 617.42) measured p95/p99
 after a 10% warm-up. The outdoor rig route at 1920×1080 took 8.350/8.823 ms over 1,383 frames. At 960×540
 the harbour took 5.731/6.276 ms over 2,916 frames and the gallery 2.127/2.419 ms over 1,944 frames.

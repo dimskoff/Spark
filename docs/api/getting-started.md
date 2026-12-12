@@ -99,6 +99,10 @@ A missing export dependency (`SPK-1606`) stops the build before publication. Nat
 says so (`--json` carries the findings as `asset_validation`), `--skip-check` packages without validating, and
 `--check-frames N` also runs N frames of the game. Locked packages and explicitly pinned export caches are still enforced.
 
+You can keep editing while a build runs. A normal export checks the packaged Luau scripts against the versions
+that passed validation. If a checked `.luau` file changes, appears or disappears, `SPK-1607` stops publication.
+Save your changes, then rebuild. This also applies to `--loose` and `--web`. It is not a lock on the editor or on assets.
+
 Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
 `exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:
 the files can be extracted from the exe.

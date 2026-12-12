@@ -263,7 +263,7 @@ impl Report {
     }
 
     /// The object one asset adds to `--json`: the codec and its fallback reason beside status and bytes.
-    fn json(&self) -> serde_json::Value {
+    fn json(&self, require_on_export: bool) -> serde_json::Value {
         let mut report = json!({"path": self.path, "kind": self.kind, "sha256": self.sha256, "status": self.status});
         match &self.profile {
             Some(Pin::Texture(rule, requested)) => {
@@ -272,10 +272,12 @@ impl Report {
                 report["requested_format"] = requested.label().into();
                 let source = if rule.codec.is_some() { import_profile::FILE } else { "flags" };
                 report["codec_source"] = source.into();
+                report["required_on_export"] = (require_on_export && rule.codec.is_some()).into();
             }
             Some(Pin::Model(rule)) => {
                 report["requested_lod"] = rule.lod.into();
                 report["lod_source"] = import_profile::FILE.into();
+                report["required_on_export"] = require_on_export.into();
             }
             None => {}
         }
@@ -390,7 +392,7 @@ fn plan(root: &Path, selected: Option<&str>, no_bc5: bool) -> Result<(ImportProf
     let profile = ImportProfile::load(root)?;
     let entries = profile.import_entries(root, selected)?;
     if no_bc5 && let Some((path, _)) = profile.textures().find(|(_, rule)| rule.codec == Some(Format::Bc5)) {
-        return Err(format!("{}: {path:?} pins bc5; remove --no-bc5 or change its codec to none", import_profile::FILE));
+        return Err(import_profile::invalid(format_args!("{path:?} pins bc5; remove --no-bc5 or change its codec to none")));
     }
     Ok((profile, entries))
 }
@@ -400,6 +402,10 @@ fn fail(json_output: bool, code: i32, error: &str) -> i32 {
         let mut report = crate::util::json_error("import", error);
         report["exit_code"] = code.into();
         report["assets"] = json!([]);
+        if report["code"] == import_profile::INVALID_PROFILE_CODE {
+            report["file"] = import_profile::FILE.into();
+            report["fix"] = spark_api::SpkCode::AssetImportProfile.fix().into();
+        }
         print_json(&report);
     } else {
         eprintln!("spark import: {error}");
@@ -454,11 +460,12 @@ pub fn run(mut args: Vec<String>) -> i32 {
         if !json_output {
             println!("{}", report.text());
         }
-        results.push(report.json());
+        results.push(report.json(settings.profile.require_on_export()));
     }
     if json_output {
         print_json(&json!({
             "command": "import", "ok": ok, "cache_format": 2,
+            "import_profile": {"format_version": import_profile::FORMAT_VERSION, "require_on_export": settings.profile.require_on_export()},
             "color": codecs.color.label(), "normals": codecs.normals.label(), "lod": lod,
             "assets": results,
         }));
@@ -510,7 +517,7 @@ mod tests {
         };
         let cache = |path: &str| texture_import::cache_path(&root, &root.join(path)).unwrap();
         let source = fs::read(root.join("hull.png")).unwrap();
-        let rules = "format_version = 1\n[textures]\n\
+        let rules = "format_version = 1\nrequire_on_export = true\n[textures]\n\
                      'hull.png' = { role = 'normal', codec = 'bc5' }\n\
                      'sign_n.png' = { role = 'color', codec = 'bc7' }\n\
                      'odd.png' = { role = 'normal', codec = 'bc5' }\n\
@@ -542,9 +549,11 @@ mod tests {
             json: true,
         };
         let entries = spark_project::assets::scan(&root).unwrap();
-        let row = |name: &str| settings.report(entries.iter().find(|e| e.path == name).unwrap()).json();
+        let row = |name: &str| settings.report(entries.iter().find(|e| e.path == name).unwrap()).json(settings.profile.require_on_export());
         assert_eq!(row("sign_n.png")["format"], "bc7");
         assert_eq!(row("deck.png")["codec_source"], "flags");
+        assert_eq!(row("sign_n.png")["required_on_export"].as_bool(), Some(true));
+        assert_eq!(row("deck.png")["required_on_export"].as_bool(), Some(false));
         assert_eq!(row("deck.png")["format"], "bc5");
         let odd = row("odd.png");
         assert_eq!(odd["role"], "normal");

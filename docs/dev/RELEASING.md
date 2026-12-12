@@ -74,6 +74,21 @@ The `desktop-external` report and archives go only to `target/release-gate/exter
 The report records the commit, unmodified source digest, ZIP and fixture digests, and `self_contained: false`.
 Even a pass here does not replace the ordinary snapshot report or qualify its archive for publication.
 
+A reviewed set with additional visual references can instead be supplied with:
+
+```sh
+python3 tools/verify.py --snapshot --jobs 2 --private-inputs /private/inputs --private-sha256 "$MANIFEST_SHA256"
+```
+
+The directory contains the same `scenarios.zip` and `bench/` as above, plus `goldens/<game>.png`
+and a UTF-8 `manifest.json`. Obtain its SHA-256 separately from the reviewer. Manifest format 1
+uses `format: 1`, `bench_sha256` and `scenarios_sha256` from the release matrix, `scenario_zip_sha256`,
+`golden_reference` (the reviewed reference commit) and `extra_goldens` (game name → PNG SHA-256).
+Hashes are lowercase hex. Extra images name top-level examples only; they cannot replace official
+baselines. The same tolerances apply. The report lists each as `example/<game>/external-golden`,
+separate from the committed catalog. This mode is still private, never a self-contained release,
+and does not score a model. Neither the distribution nor the install-check kit contains these inputs.
+
 ### Second desktop: test the actual archive without a checkout
 
 After verifying its install, the desktop gate creates a separate `spark-<platform>-<sha12>-install-check.zip`

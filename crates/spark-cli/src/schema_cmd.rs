@@ -162,6 +162,7 @@ pub fn schema() -> Value {
         "specs": specs,
         "aliases": aliases,
         "codes": spark_api::codes_json(),
+        "import_profile": spark_project::import_profile::schema(),
     })
 }
 
@@ -250,6 +251,34 @@ pub fn run(mut args: Vec<String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_contract_matches_parser_and_registered_diagnostic() {
+        use spark_project::import_profile::ImportProfile;
+
+        let s = schema();
+        let profile = &s["import_profile"];
+        let code = spark_api::SpkCode::AssetImportProfile.code();
+        assert_eq!(profile["invalid_code"], code);
+        let version = profile["format_version"].as_i64().unwrap();
+        let roles = &profile["textures"]["codecs_by_role"];
+        for role in ["color", "normal"] {
+            for codec in ["none", "bc3", "bc5", "bc7"] {
+                let doc = format!("format_version = {version}\n[textures]\n'a.png' = {{ role = '{role}', codec = '{codec}' }}");
+                let declared = roles[role].as_array().unwrap().iter().any(|name| name == codec);
+                let parsed = ImportProfile::parse(&doc);
+                assert_eq!(parsed.is_ok(), declared, "{doc}");
+                if let Err(error) = parsed {
+                    assert_eq!(crate::util::error_code(&error), code);
+                }
+            }
+        }
+        for ext in profile["models"]["extensions"].as_array().unwrap() {
+            let path = format!("model.{}", ext.as_str().unwrap());
+            let doc = format!("format_version = {version}\n[models]\n'{path}' = {{ lod = false }}");
+            assert!(!ImportProfile::parse(&doc).unwrap().model(&path).unwrap().lod);
+        }
+    }
 
     /// A component field and a global come from the registry, not from a copy: the test reads the expected values
     /// from `spark_api` (the source that drives `spark api show` and the docs) and compares them with the schema.

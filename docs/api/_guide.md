@@ -97,6 +97,10 @@ A missing export dependency (`SPK-1606`) stops the build before publication. Nat
 says so (`--json` carries the findings as `asset_validation`), `--skip-check` packages without validating, and
 `--check-frames N` also runs N frames of the game. Locked packages and explicitly pinned export caches are still enforced.
 
+You can keep editing while a build runs. A normal export checks the packaged Luau scripts against the versions
+that passed validation. If a checked `.luau` file changes, appears or disappears, `SPK-1607` stops publication.
+Save your changes, then rebuild. This also applies to `--loose` and `--web`. It is not a lock on the editor or on assets.
+
 Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
 `exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:
 the files can be extracted from the exe.
@@ -2728,13 +2732,19 @@ Use the model's `import.animations` array in `spark import . --json` to discover
  that id, so `Texture.load(asset("a0001"))` keeps working after the file is renamed or moved. An unknown id is an error with the closest
  id. The registry file is packed into builds like any other game file.
 
+When you move a file outside Spark, the updater reuses its identity only for a unique match. If multiple
+new or missing copies have the same bytes, the preview shows removals and additions. `SPK-1609` stops
+the update rather than assigning a referenced ID to an arbitrary copy. Restore the original paths,
+move each intended file with `spark assets . --rename OLD NEW`, then add any additional copies.
+
 **Validation.** `spark assets --validate [--json]` reads the files, `spark.assets.toml` and `spark.import_cache` and reports every
 defect with a stable code, the file (and line), the cause and a repair, in one call with a summary count:
 `SPK-1601` (an import cache row whose file is gone), `SPK-1602` (a row whose SHA-256 is not the file's, a cache in another
 format, or a missing cache while a scene names a `guid:`), `SPK-1603` (a `guid:<32 hex>` reference with no cache row),
 `SPK-1604` (two rows claiming one GUID), `SPK-1605` (a registry row whose kind is not the kind of its extension) and
 `SPK-1103` (a path reference to a file that does not exist). `spark assets . --update` is the repair for the
-cache classes; a wrong kind or a duplicate GUID is a manual row edit. A `--json` report is bounded: `items` stops at 100 findings,
+cache classes; a wrong kind or a duplicate GUID is a manual row edit. For missing or excluded dependencies, `target` is the referenced path;
+`file` and `line` identify its source. For other findings `target` is null. A `--json` report is bounded: `items` stops at 100 findings,
 `shown` and `truncated` say so, and `findings`, `errors` and `checked` always count everything. `spark build` refuses to pack a game
 with an error-severity finding (it names the code and the file and exits non-zero); `--allow-broken` packs it anyway and says so.
 
@@ -2797,6 +2807,8 @@ cache entry is missing or stale. A packed source never borrows a cache from the 
 `spark build` emits stable archive order, timestamps and permissions.
 
 Put `spark.import.toml` next to `game.toml` to override 2D texture roles, formats or glTF level-of-detail settings.
+This optional file is UTF-8 TOML (at most 1 MiB), not executable plugin code. Tools can read `import_profile` in
+`spark schema --json` or MCP `spark_schema` for the version, accepted keys, extensions and `textures.codecs_by_role`.
 Use the exact case and slash-separated paths from `spark assets .`:
 
 ```toml
@@ -2816,6 +2828,11 @@ require_on_export = true
 A role without a codec follows the import flags. Pin `none` for uncompressed pixels, `bc3` or `bc7` for color,
 or `bc5` for normals. A BC5 pin conflicts with `--no-bc5`. The importer checks spelling, roles and all paths before
 writing. `spark import . --json` reports `role`, `role_source`, `requested_format` and `codec_source` for texture overrides.
+
+Preview changes with `spark import . --check --json` and the same flags you plan to use for import. The top-level
+`import_profile` reports the effective version and export policy. On a rule's asset, `required_on_export` distinguishes
+a required cache from a role-only override. A rejected profile yields `SPK-1608`, `file` and `fix` before any cache
+writes, even with `--asset`. A valid rule with an out-of-date cache instead reports an error on the asset: reimport it.
 
 For a `.gltf` or `.glb`, `lod = true` requests simplified levels even without `--lod`; `false` keeps the base mesh
 even with `--lod`. Models with no rule still follow the flag. This only affects eligible static meshes, not
