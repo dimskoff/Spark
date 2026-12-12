@@ -173,3 +173,32 @@ mod tests {
         assert!((wall.transform_point3(Vec3::new(-0.5, 0.0, 0.0)).x - 0.5).abs() < 1e-5);
     }
 }
+
+/// Authored decal component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).
+#[derive(Clone, Debug, PartialEq, spark_reflect::Reflect)]
+pub struct DecalComponent {
+    /// Project-relative texture path (empty = solid color rectangle).
+    pub texture: String,
+    /// Surface normal in local/world space.
+    pub normal: Vec3,
+    /// Rotation around `normal` in radians.
+    #[reflect(unit = "rad")]
+    pub rotation: f32,
+    /// Projection box size (width, height, depth) in metres.
+    #[reflect(unit = "m")]
+    pub size: Vec3,
+    /// Tint color (alpha scales coverage).
+    pub color: Color,
+}
+
+impl Default for DecalComponent {
+    fn default() -> Self {
+        Self {
+            texture: String::new(),
+            normal: Vec3::Y,
+            rotation: 0.0,
+            size: Vec3::new(1.0, 1.0, DEFAULT_DEPTH_RATIO),
+            color: Color::WHITE,
+        }
+    }
+}

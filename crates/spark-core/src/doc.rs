@@ -1261,6 +1261,13 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.emitter = o.emitter;
     d.trail = o.trail;
     d.spline = o.spline;
+    d.decal = o.decal;
+    d.reflection_probe = o.reflection_probe;
+    d.camera_rig = o.camera_rig;
+    d.destructible = o.destructible;
+    d.terrain_spec = o.terrain_spec;
+    d.nav_agent = o.nav_agent;
+    d.nav_obstacle = o.nav_obstacle;
     // The animator is plain data of the object (no handles), so a level with one keeps it on the way in; capture reads it
     // back through the registry like every other component, which is what makes a save after a load write it again.
     d.animator = o.animator;

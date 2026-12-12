@@ -180,6 +180,11 @@ pub fn component_icon(name: &str) -> &'static str {
         "particles" => icon::PARTICLES,
         "animator" => icon::ANIMATOR,
         "script" => icon::SCRIPT,
+        "decal" | "reflection_probe" => icon::MATERIAL,
+        "camera_rig" => icon::CAMERA,
+        "destructible" => icon::BODY,
+        "terrain" => icon::MESH,
+        "nav_agent" | "nav_obstacle" => icon::COMPONENT,
         _ => icon::COMPONENT,
     }
 }
@@ -188,10 +193,10 @@ pub fn component_icon(name: &str) -> &'static str {
 pub fn component_color(name: &str) -> Color32 {
     match name {
         "transform" => Color32::from_rgb(0xe0, 0x8a, 0x4a),
-        "mesh" | "material" | "particles" | "cloth" => Color32::from_rgb(0xd8, 0x7a, 0xd0),
-        "body" | "body2d" | "vehicle" => INFO,
+        "mesh" | "material" | "particles" | "cloth" | "decal" | "reflection_probe" | "terrain" => Color32::from_rgb(0xd8, 0x7a, 0xd0),
+        "body" | "body2d" | "vehicle" | "destructible" | "nav_agent" | "nav_obstacle" => INFO,
         "light" => WARN,
-        "camera" => Color32::from_rgb(0x4a, 0xc8, 0xc8),
+        "camera" | "camera_rig" => Color32::from_rgb(0x4a, 0xc8, 0xc8),
         "animator" | "script" => OK,
         _ => TEXT_DIM,
     }

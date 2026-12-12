@@ -854,3 +854,44 @@ pub fn carve_span(regions: &[(Vec3, Vec3)]) -> (Vec3, Vec3) {
 pub fn union_span(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> (Vec3, Vec3) {
     (a.0.min(b.0), a.1.max(b.1))
 }
+
+/// Authored navigation agent component (persisted in `.scene`/`.prefab` and editable in the Inspector).
+#[derive(Clone, Debug, PartialEq, spark_reflect::Reflect)]
+pub struct NavAgent {
+    /// Walking speed in metres per second.
+    #[reflect(unit = "m/s", range = 0.05..=100.0)]
+    pub speed: f32,
+    /// Agent avoidance radius in metres.
+    #[reflect(unit = "m", range = 0.05..=10.0)]
+    pub radius: f32,
+    /// Stopping distance to the target in metres.
+    #[reflect(unit = "m", range = 0.0..=10.0)]
+    pub stop: f32,
+    /// Turns the object along its movement direction.
+    pub turn: bool,
+    /// Local avoidance priority in `0..=1`.
+    #[reflect(range = 0.0..=1.0)]
+    pub priority: f32,
+}
+
+impl Default for NavAgent {
+    fn default() -> Self {
+        Self { speed: 4.0, radius: 0.4, stop: 0.25, turn: true, priority: 0.5 }
+    }
+}
+
+/// Authored navigation obstacle component (persisted in `.scene`/`.prefab` and editable in the Inspector).
+#[derive(Clone, Debug, PartialEq, spark_reflect::Reflect)]
+pub struct NavObstacle {
+    /// Obstacle clearance radius in metres (`0` = derive from object bounds).
+    #[reflect(unit = "m", range = 0.0..=100.0)]
+    pub radius: f32,
+    /// Cuts holes out of the baked navigation surface when true.
+    pub carve: bool,
+}
+
+impl Default for NavObstacle {
+    fn default() -> Self {
+        Self { radius: 0.5, carve: true }
+    }
+}

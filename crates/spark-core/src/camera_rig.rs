@@ -600,3 +600,61 @@ mod tests {
         assert!(rigs.is_empty());
     }
 }
+
+/// Authored camera rig mode (`follow` or `orbit`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, spark_reflect::ReflectEnum)]
+pub enum CameraRigKind {
+    #[default]
+    Follow,
+    Orbit,
+}
+
+/// Authored camera rig component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).
+#[derive(Clone, Copy, Debug, PartialEq, spark_reflect::Reflect)]
+pub struct CameraRigComponent {
+    /// Follow or orbit rig mode.
+    pub mode: CameraRigKind,
+    /// Follow offset from target in metres.
+    #[reflect(unit = "m")]
+    pub offset: Vec3,
+    /// Orbit distance in metres.
+    #[reflect(unit = "m", range = 0.1..=200.0)]
+    pub distance: f32,
+    /// Orbit yaw angle in radians.
+    #[reflect(unit = "rad")]
+    pub yaw: f32,
+    /// Orbit pitch angle in radians.
+    #[reflect(unit = "rad")]
+    pub pitch: f32,
+    /// Position damping rate (`0` = instant).
+    #[reflect(range = 0.0..=50.0)]
+    pub position_damping: f32,
+    /// Look-at damping rate (`0` = instant).
+    #[reflect(range = 0.0..=50.0)]
+    pub look_damping: f32,
+    /// Velocity look-ahead in seconds.
+    #[reflect(range = 0.0..=5.0)]
+    pub look_ahead: f32,
+    /// Pull camera in when geometry blocks the view.
+    pub collision: bool,
+    /// Sphere-cast clearance radius in metres.
+    #[reflect(unit = "m", range = 0.05..=2.0)]
+    pub collision_radius: f32,
+}
+
+impl Default for CameraRigComponent {
+    fn default() -> Self {
+        Self {
+            mode: CameraRigKind::Follow,
+            offset: Vec3::new(0.0, 3.0, 6.0),
+            distance: 6.0,
+            yaw: 0.0,
+            pitch: -0.3,
+            position_damping: 8.0,
+            look_damping: 12.0,
+            look_ahead: 0.0,
+            collision: true,
+            collision_radius: DEFAULT_COLLISION_RADIUS,
+        }
+    }
+}

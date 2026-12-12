@@ -36,17 +36,21 @@ const MAX_DEBRIS_SPEED: f32 = 100.0;
 const MAX_PENDING_EVENTS: usize = 256;
 
 /// Options of `obj:destructible`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, spark_reflect::Reflect)]
 pub struct DestructibleOptions {
     /// How many convex chunks the object breaks into (2..=64).
+    #[reflect(range = 2..=64)]
     pub pieces: u32,
     /// Impact force that breaks it; a contact breaks it when the impulse is above this.
+    #[reflect(range = 0.0..=100000.0)]
     pub strength: f32,
     /// Seed of the fracture pattern: the same seed gives the same chunks.
     pub seed: u64,
     /// Seconds until the chunks are removed (0 = they stay).
+    #[reflect(unit = "s", range = 0.0..=3600.0)]
     pub debris_life: f32,
     /// Multiplier of the speed chunks fly away from the hit point.
+    #[reflect(range = 0.0..=100.0)]
     pub impulse_scale: f32,
 }
 

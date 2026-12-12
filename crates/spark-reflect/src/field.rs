@@ -196,6 +196,25 @@ macro_rules! impl_int {
 }
 impl_int!(i8, i16, i32, i64, u8, u16, u32);
 
+impl ReflectField for u64 {
+    const FIELD_TYPE: FieldType = FieldType::Int;
+    fn to_val(&self) -> Value {
+        Value::Int((*self).min(i64::MAX as u64) as i64)
+    }
+    fn from_val(v: &Value) -> Result<Self, ReflectError> {
+        match v {
+            Value::Int(i) if *i >= 0 => Ok(*i as u64),
+            Value::Int(i) => Err(ReflectError::OutOfRange {
+                path: String::new(),
+                value: *i as f64,
+                min: 0.0,
+                max: i64::MAX as f64,
+            }),
+            _ => Err(mismatch(&Self::FIELD_TYPE, v)),
+        }
+    }
+}
+
 impl ReflectField for f32 {
     const FIELD_TYPE: FieldType = FieldType::Float;
     fn to_val(&self) -> Value {

@@ -1080,3 +1080,28 @@ mod tests {
         assert!(world.terrains.is_empty());
     }
 }
+
+/// Authored terrain component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).
+#[derive(Clone, Debug, PartialEq, spark_reflect::Reflect)]
+pub struct TerrainComponent {
+    /// Terrain width along X in metres.
+    #[reflect(unit = "m", range = 1.0..=10000.0)]
+    pub width: f32,
+    /// Terrain depth along Z in metres.
+    #[reflect(unit = "m", range = 1.0..=10000.0)]
+    pub depth: f32,
+    /// Maximum vertical elevation in metres.
+    #[reflect(unit = "m", range = 0.0..=2000.0)]
+    pub height_scale: f32,
+    /// Chunk grid subdivision size.
+    #[reflect(range = 16..=512)]
+    pub chunk_size: u32,
+    /// Project-relative heightmap image path (empty = flat terrain).
+    pub heightmap: String,
+}
+
+impl Default for TerrainComponent {
+    fn default() -> Self {
+        Self { width: 64.0, depth: 64.0, height_scale: 16.0, chunk_size: 32, heightmap: String::new() }
+    }
+}

@@ -110,6 +110,13 @@ fn restore(node: &NodeId, state: &ComponentState) -> Option<Vec<Json>> {
         ComponentState::Cloth(c) => optional(node, "cloth", c.as_ref()),
         ComponentState::Trail(t) => optional(node, "trail", t.as_ref()),
         ComponentState::Spline(s) => optional(node, "spline", s.as_ref()),
+        ComponentState::Decal(d) => optional(node, "decal", d.as_ref()),
+        ComponentState::ReflectionProbe(p) => optional(node, "reflection_probe", p.as_ref()),
+        ComponentState::CameraRig(r) => optional(node, "camera_rig", r.as_ref()),
+        ComponentState::Destructible(d) => optional(node, "destructible", d.as_ref()),
+        ComponentState::Terrain(t) => optional(node, "terrain", t.as_ref()),
+        ComponentState::NavAgent(a) => optional(node, "nav_agent", a.as_ref()),
+        ComponentState::NavObstacle(o) => optional(node, "nav_obstacle", o.as_ref()),
         ComponentState::Script(Some(s)) => vec![add(node, "script", &s.to_value())],
         ComponentState::Script(None) => vec![remove(node, "script")],
         ComponentState::Mesh(Some(ms)) => {

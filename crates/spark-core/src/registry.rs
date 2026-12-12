@@ -40,6 +40,12 @@ use crate::physics2d::Body2d;
 use crate::scene::{Light, Object, ScriptComponent, Transform};
 use crate::spline::Spline;
 use crate::trail::TrailSpec;
+use crate::camera_rig::CameraRigComponent;
+use crate::decal::DecalComponent;
+use crate::destruction::DestructibleOptions;
+use crate::nav::{NavAgent, NavObstacle};
+use crate::reflection_probe::ReflectionProbeComponent;
+use crate::terrain::TerrainComponent;
 use crate::vehicle::Vehicle;
 
 /// Which Luau object the `lua` names of a component's fields belong to.
@@ -112,6 +118,13 @@ pub fn registry() -> &'static Registry {
             component::<TrailSpec>(),
             component::<Spline>(),
             component::<ScriptComponent>(),
+            component::<DecalComponent>(),
+            component::<ReflectionProbeComponent>(),
+            component::<CameraRigComponent>(),
+            component::<DestructibleOptions>(),
+            component::<TerrainComponent>(),
+            component::<NavAgent>(),
+            component::<NavObstacle>(),
         ],
     };
     &REGISTRY
@@ -283,6 +296,13 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("trail", FieldDecision::Component("trail")),
     ("spline", FieldDecision::Component("spline")),
     ("animator", FieldDecision::Component("animator")),
+    ("decal", FieldDecision::Component("decal")),
+    ("reflection_probe", FieldDecision::Component("reflection_probe")),
+    ("camera_rig", FieldDecision::Component("camera_rig")),
+    ("destructible", FieldDecision::Component("destructible")),
+    ("terrain_spec", FieldDecision::Component("terrain")),
+    ("nav_agent", FieldDecision::Component("nav_agent")),
+    ("nav_obstacle", FieldDecision::Component("nav_obstacle")),
     ("tags", FieldDecision::Free("tags")),
     ("parent", FieldDecision::Hierarchy),
     ("children", FieldDecision::Hierarchy),
@@ -845,6 +865,36 @@ impl Component for ScriptComponent {
     }
 }
 
+macro_rules! impl_optional_component {
+    ($ty:ty, $name:literal, $field:ident) => {
+        impl Component for $ty {
+            const NAME: &'static str = $name;
+            const REQUIRED: bool = false;
+            fn load(o: &Object) -> Option<Self> {
+                o.$field.clone()
+            }
+            fn store(self, o: &mut Object) {
+                o.$field = Some(self);
+            }
+            fn clear(o: &mut Object) -> bool {
+                o.$field.take().is_some()
+            }
+            fn create() -> Option<Self> {
+                Some(Self::default())
+            }
+        }
+    };
+}
+
+impl_optional_component!(DecalComponent, "decal", decal);
+impl_optional_component!(ReflectionProbeComponent, "reflection_probe", reflection_probe);
+impl_optional_component!(CameraRigComponent, "camera_rig", camera_rig);
+impl_optional_component!(DestructibleOptions, "destructible", destructible);
+impl_optional_component!(TerrainComponent, "terrain", terrain_spec);
+impl_optional_component!(NavAgent, "nav_agent", nav_agent);
+impl_optional_component!(NavObstacle, "nav_obstacle", nav_obstacle);
+
+
 impl Component for MeshRef {
     const NAME: &'static str = "mesh";
     const REQUIRED: bool = false;
@@ -904,6 +954,13 @@ mod tests {
             animator,
             script,
             camera,
+            decal,
+            reflection_probe,
+            camera_rig,
+            destructible,
+            terrain_spec,
+            nav_agent,
+            nav_obstacle,
             tags,
             node_id,
             parent,

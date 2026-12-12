@@ -16,7 +16,12 @@ use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
 use crate::spline::Spline;
-use crate::terrain::TerrainId;
+use crate::camera_rig::CameraRigComponent;
+use crate::decal::DecalComponent;
+use crate::destruction::DestructibleOptions;
+use crate::nav::{NavAgent, NavObstacle};
+use crate::reflection_probe::ReflectionProbeComponent;
+use crate::terrain::{TerrainComponent, TerrainId};
 use crate::trail::TrailSpec;
 use crate::vehicle::Vehicle;
 
@@ -172,6 +177,20 @@ pub struct Object {
     /// Animation state machine with its blend spaces and event markers (`None` = none): the `animator` component,
     /// played by [`crate::animation`].
     pub animator: Option<AnimMachine>,
+    /// Authored decal projection component.
+    pub decal: Option<DecalComponent>,
+    /// Authored reflection probe component.
+    pub reflection_probe: Option<ReflectionProbeComponent>,
+    /// Authored camera rig component.
+    pub camera_rig: Option<CameraRigComponent>,
+    /// Authored destructible fracture component.
+    pub destructible: Option<DestructibleOptions>,
+    /// Authored terrain component specification.
+    pub terrain_spec: Option<TerrainComponent>,
+    /// Authored navigation agent component.
+    pub nav_agent: Option<NavAgent>,
+    /// Authored navigation obstacle component.
+    pub nav_obstacle: Option<NavObstacle>,
     /// Script attached to the object (`None` = none). Changed through [`Scene::set_script`] (or set before
     /// [`Scene::add`]) so that the scene can list the scripted objects in spawn order.
     pub(crate) script: Option<ScriptComponent>,
@@ -227,6 +246,13 @@ impl Object {
             trail: None,
             spline: None,
             animator: None,
+            decal: None,
+            reflection_probe: None,
+            camera_rig: None,
+            destructible: None,
+            terrain_spec: None,
+            nav_agent: None,
+            nav_obstacle: None,
             script: None,
             camera: None,
             tags: Vec::new(),

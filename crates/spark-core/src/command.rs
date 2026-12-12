@@ -35,7 +35,13 @@ use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value, did_you_mean, spl
 use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
 use crate::camera::CameraNode;
+use crate::camera_rig::CameraRigComponent;
 use crate::cloth::Cloth;
+use crate::decal::DecalComponent;
+use crate::destruction::DestructibleOptions;
+use crate::nav::{NavAgent, NavObstacle};
+use crate::reflection_probe::ReflectionProbeComponent;
+use crate::terrain::TerrainComponent;
 use crate::doc::{Environment, MAX_DEPTH, asset_path};
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh::Aabb;
@@ -225,6 +231,13 @@ pub struct NodeDoc {
     pub spline: Option<crate::spline::Spline>,
     /// The animation state machine of the object (the `animator` component).
     pub animator: Option<AnimMachine>,
+    pub decal: Option<DecalComponent>,
+    pub reflection_probe: Option<ReflectionProbeComponent>,
+    pub camera_rig: Option<CameraRigComponent>,
+    pub destructible: Option<DestructibleOptions>,
+    pub terrain_spec: Option<TerrainComponent>,
+    pub nav_agent: Option<NavAgent>,
+    pub nav_obstacle: Option<NavObstacle>,
     pub mesh: Option<MeshState>,
     /// The attached script and its props.
     pub script: Option<ScriptComponent>,
@@ -251,6 +264,13 @@ impl Default for NodeDoc {
             trail: None,
             spline: None,
             animator: None,
+            decal: None,
+            reflection_probe: None,
+            camera_rig: None,
+            destructible: None,
+            terrain_spec: None,
+            nav_agent: None,
+            nav_obstacle: None,
             mesh: None,
             script: None,
             camera: None,
@@ -314,6 +334,13 @@ pub enum ComponentState {
     Animator(Option<AnimMachine>),
     Camera(Option<CameraNode>),
     Script(Option<ScriptComponent>),
+    Decal(Option<DecalComponent>),
+    ReflectionProbe(Option<ReflectionProbeComponent>),
+    CameraRig(Option<CameraRigComponent>),
+    Destructible(Option<DestructibleOptions>),
+    Terrain(Option<TerrainComponent>),
+    NavAgent(Option<NavAgent>),
+    NavObstacle(Option<NavObstacle>),
     Mesh(Option<MeshState>),
     /// The scene environment, restored through the node address [`NodeId::ENVIRONMENT`] (it is not a node component).
     Environment(Environment),
@@ -336,6 +363,13 @@ impl ComponentState {
             ComponentState::Animator(_) => "animator",
             ComponentState::Camera(_) => "camera",
             ComponentState::Script(_) => "script",
+            ComponentState::Decal(_) => "decal",
+            ComponentState::ReflectionProbe(_) => "reflection_probe",
+            ComponentState::CameraRig(_) => "camera_rig",
+            ComponentState::Destructible(_) => "destructible",
+            ComponentState::Terrain(_) => "terrain",
+            ComponentState::NavAgent(_) => "nav_agent",
+            ComponentState::NavObstacle(_) => "nav_obstacle",
             ComponentState::Mesh(_) => "mesh",
             ComponentState::Environment(_) => "environment",
         }
@@ -356,6 +390,13 @@ impl ComponentState {
                 | ComponentState::Animator(None)
                 | ComponentState::Camera(None)
                 | ComponentState::Script(None)
+                | ComponentState::Decal(None)
+                | ComponentState::ReflectionProbe(None)
+                | ComponentState::CameraRig(None)
+                | ComponentState::Destructible(None)
+                | ComponentState::Terrain(None)
+                | ComponentState::NavAgent(None)
+                | ComponentState::NavObstacle(None)
                 | ComponentState::Mesh(None)
         )
     }
@@ -556,6 +597,13 @@ impl World {
         o.trail = n.trail;
         o.spline = n.spline.clone();
         o.animator = n.animator.clone();
+        o.decal = n.decal.clone();
+        o.reflection_probe = n.reflection_probe;
+        o.camera_rig = n.camera_rig;
+        o.destructible = n.destructible.clone();
+        o.terrain_spec = n.terrain_spec.clone();
+        o.nav_agent = n.nav_agent.clone();
+        o.nav_obstacle = n.nav_obstacle.clone();
         o.script = n.script.clone();
         o.camera = n.camera;
         o.tags = n.tags.clone();
@@ -622,6 +670,13 @@ impl World {
                 trail: ob.trail,
                 spline: ob.spline.clone(),
                 animator: ob.animator.clone(),
+                decal: ob.decal.clone(),
+                reflection_probe: ob.reflection_probe,
+                camera_rig: ob.camera_rig,
+                destructible: ob.destructible.clone(),
+                terrain_spec: ob.terrain_spec.clone(),
+                nav_agent: ob.nav_agent.clone(),
+                nav_obstacle: ob.nav_obstacle.clone(),
                 mesh: self.mesh_state(ob),
                 script: ob.script.clone(),
                 camera: ob.camera,
@@ -859,6 +914,13 @@ impl World {
             "animator" => ComponentState::Animator(o.animator.clone()),
             "camera" => ComponentState::Camera(o.camera),
             "script" => ComponentState::Script(o.script.clone()),
+            "decal" => ComponentState::Decal(o.decal.clone()),
+            "reflection_probe" => ComponentState::ReflectionProbe(o.reflection_probe),
+            "camera_rig" => ComponentState::CameraRig(o.camera_rig),
+            "destructible" => ComponentState::Destructible(o.destructible.clone()),
+            "terrain" => ComponentState::Terrain(o.terrain_spec.clone()),
+            "nav_agent" => ComponentState::NavAgent(o.nav_agent.clone()),
+            "nav_obstacle" => ComponentState::NavObstacle(o.nav_obstacle.clone()),
             "mesh" => ComponentState::Mesh(self.mesh_state(o)),
             _ => return None,
         })
@@ -887,6 +949,13 @@ impl World {
             ComponentState::Trail(t) => self.scene[oid].trail = t,
             ComponentState::Spline(s) => self.scene[oid].spline = s,
             ComponentState::Animator(a) => self.scene[oid].animator = a,
+            ComponentState::Decal(d) => self.scene[oid].decal = d,
+            ComponentState::ReflectionProbe(p) => self.scene[oid].reflection_probe = p,
+            ComponentState::CameraRig(r) => self.scene[oid].camera_rig = r,
+            ComponentState::Destructible(d) => self.scene[oid].destructible = d,
+            ComponentState::Terrain(t) => self.scene[oid].terrain_spec = t,
+            ComponentState::NavAgent(a) => self.scene[oid].nav_agent = a,
+            ComponentState::NavObstacle(o) => self.scene[oid].nav_obstacle = o,
             ComponentState::Camera(c) => {
                 self.scene.set_camera_node(oid, c);
             }
@@ -1045,5 +1114,59 @@ fn collect_ids(n: &NodeDoc, out: &mut Vec<NodeId>) {
     out.extend(n.id.iter().cloned());
     for c in &n.children {
         collect_ids(c, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spark_reflect::Value;
+
+    #[test]
+    fn undo_redo_all_seven_newly_reflected_components() {
+        let mut w = World::new();
+        let oid = w.spawn_empty();
+        let nid = w.node_id(oid).unwrap();
+
+        let cases: &[(&str, &str, Value)] = &[
+            ("decal", "decal.rotation", Value::Float(1.25)),
+            ("reflection_probe", "reflection_probe.blend", Value::Float(0.5)),
+            ("camera_rig", "camera_rig.distance", Value::Float(12.0)),
+            ("destructible", "destructible.pieces", Value::Int(24)),
+            ("terrain", "terrain.height_scale", Value::Float(32.0)),
+            ("nav_agent", "nav_agent.speed", Value::Float(7.5)),
+            ("nav_obstacle", "nav_obstacle.carve", Value::Bool(false)),
+        ];
+
+        for (comp, field_path, new_val) in cases {
+            // 1. Add component
+            let added = w
+                .apply(&Command::AddComponent { node: nid.clone(), component: (*comp).to_string(), value: None })
+                .unwrap_or_else(|e| panic!("AddComponent({comp}) failed: {e}"));
+            assert!(!w.component_state(oid, comp).unwrap().is_absent(), "{comp} should be present after AddComponent");
+
+            // 2. Set a property on it
+            let edited = w
+                .apply(&Command::SetProperty { node: nid.clone(), path: (*field_path).to_string(), value: new_val.clone() })
+                .unwrap_or_else(|e| panic!("Set({field_path}) failed: {e}"));
+
+            // 3. Undo the property edit -> reverts to default
+            let redone_edit = w.apply(&edited.inverse).unwrap_or_else(|e| panic!("Undo Set({field_path}) failed: {e}"));
+            // 4. Redo the property edit
+            w.apply(&redone_edit.inverse).unwrap_or_else(|e| panic!("Redo Set({field_path}) failed: {e}"));
+
+            // 5. Remove component and undo removal
+            let removed = w
+                .apply(&Command::RemoveComponent { node: nid.clone(), component: (*comp).to_string() })
+                .unwrap_or_else(|e| panic!("RemoveComponent({comp}) failed: {e}"));
+            assert!(w.component_state(oid, comp).unwrap().is_absent(), "{comp} should be absent after RemoveComponent");
+
+            w.apply(&removed.inverse).unwrap_or_else(|e| panic!("Undo RemoveComponent({comp}) failed: {e}"));
+            assert!(!w.component_state(oid, comp).unwrap().is_absent(), "{comp} should be restored after undo");
+
+            // 6. Undo initial AddComponent -> back to clean absent state
+            w.apply(&added.inverse).unwrap_or_else(|e| panic!("Undo AddComponent({comp}) failed: {e}"));
+            assert!(w.component_state(oid, comp).unwrap().is_absent(), "{comp} should be absent after undoing AddComponent");
+        }
     }
 }

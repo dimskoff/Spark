@@ -12,4 +12,5 @@ repository.workspace = true
 [dependencies]
 spark-types = { workspace = true }
 glam.workspace = true
+spark-reflect = { workspace = true, features = ["glam"] }
 log.workspace = true

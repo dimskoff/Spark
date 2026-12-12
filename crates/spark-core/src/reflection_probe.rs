@@ -25,7 +25,7 @@ pub const DEFAULT_PROBE_RESOLUTION: u32 = MAX_PROBE_RESOLUTION;
 pub const DEFAULT_PROBE_SIZE: f32 = 10.0;
 
 /// When a probe captures the scene again.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, spark_reflect::ReflectEnum)]
 pub enum ProbeUpdate {
     /// Once, then again only when the probe changes.
     #[default]
@@ -305,5 +305,32 @@ mod tests {
         assert!(p.box_projected_direction(Vec3::new(3.0, 0.0, 0.0), Vec3::X).is_none(), "outside the box");
         assert!(p.contains(Vec3::new(0.99, 0.0, 0.0)));
         assert!(!p.contains(Vec3::new(1.01, 0.0, 0.0)));
+    }
+}
+
+/// Authored reflection probe component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).
+#[derive(Clone, Copy, Debug, PartialEq, spark_reflect::Reflect)]
+pub struct ReflectionProbeComponent {
+    /// Box side lengths in metres.
+    #[reflect(unit = "m")]
+    pub size: Vec3,
+    /// Blend weight against the sky (`0..=1`).
+    #[reflect(range = 0.0..=1.0)]
+    pub blend: f32,
+    /// Capture cadence (`once` or `realtime`).
+    pub update: ProbeUpdate,
+    /// Cubemap face resolution in pixels (power of two in `32..=512`).
+    #[reflect(range = 32..=512)]
+    pub resolution: u32,
+}
+
+impl Default for ReflectionProbeComponent {
+    fn default() -> Self {
+        Self {
+            size: Vec3::splat(DEFAULT_PROBE_SIZE),
+            blend: 1.0,
+            update: ProbeUpdate::Once,
+            resolution: DEFAULT_PROBE_RESOLUTION,
+        }
     }
 }
