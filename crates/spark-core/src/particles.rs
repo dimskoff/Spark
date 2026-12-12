@@ -420,7 +420,13 @@ pub struct Particles {
 
 impl Particles {
     pub(crate) fn remove_object(&mut self, id: ObjectId) {
-        self.emitters.remove(&id);
+        if let Some(e) = self.emitters.get_mut(&id) {
+            if e.alive.is_empty() && e.drawn.is_none() {
+                self.emitters.remove(&id);
+            } else {
+                e.emitting = false;
+            }
+        }
     }
     pub fn get(&self, owner: ObjectId) -> Option<&Emitter> {
         self.emitters.get(&owner)
@@ -477,7 +483,7 @@ pub fn remove(world: &mut World, owner: ObjectId) -> bool {
 fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
     let Some(e) = world.particles.emitters.remove(&owner) else { return false };
     if let Some((id, mesh)) = e.drawn {
-        world.scene.destroy(id);
+        world.destroy_object(id);
         keep_spare(world, mesh);
     }
     true
@@ -724,7 +730,7 @@ mod tests {
         assert!(!w.scene[obj].visible);
         // A burst, then the object goes: the particles finish, then everything is gone.
         assert!(burst(&mut w, id, 10));
-        w.scene.destroy(id);
+        w.destroy_object(id);
         update(&mut w, 0.1);
         assert_eq!(w.particles.get(id).unwrap().count(), 10);
         update(&mut w, 1.0);

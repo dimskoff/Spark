@@ -572,7 +572,7 @@ fn contact_break(world: &mut World, collision: &Collision) {
 /// game long would otherwise keep every chunk's geometry for good.
 fn free_chunk(world: &mut World, id: ObjectId) {
     let mesh = world.scene.get(id).and_then(|o| o.mesh);
-    world.scene.destroy(id);
+    world.destroy_object(id);
     if let Some(mesh) = mesh {
         world.assets.free_mesh(mesh);
     }

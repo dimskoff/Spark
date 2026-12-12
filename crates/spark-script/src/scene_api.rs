@@ -106,7 +106,7 @@ pub(crate) fn spawn_prefab_call(lua: &Lua, path: &str, second: Value, third: Opt
             log::warn!("spawn(\"{path}\"): {m}");
         }
         if let Err(e) = apply_props(w, root, props) {
-            w.scene.destroy(root);
+            w.destroy_object(root);
             return Err(e);
         }
         Ok(Obj(root))

@@ -158,7 +158,7 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 let id = w.spawn_empty();
                 w.scene.get_mut(id).ok_or_else(dead)?.light = Some(light);
                 if let Err(e) = apply_props(w, id, Some(rest)) {
-                    w.scene.destroy(id);
+                    w.destroy_object(id);
                     return Err(e);
                 }
                 Ok(Obj(id))

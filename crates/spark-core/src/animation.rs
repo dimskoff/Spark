@@ -343,7 +343,7 @@ pub fn spawn_model_node(world: &mut World, model_id: ModelId, material: Option<M
         None => model.roots.iter().rev().map(|&n| (n, root)).collect(),
         Some(name) => {
             let Some(ni) = model.nodes.iter().position(|n| n.name == name) else {
-                world.scene.destroy(root);
+                world.destroy_object(root);
                 return None;
             };
             only_node = Some(ni);

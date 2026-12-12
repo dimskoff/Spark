@@ -127,7 +127,7 @@ pub(crate) fn spawn_model(lua: &Lua, model: ModelId, second: Value, third: Optio
             })
         })?;
         if let Err(e) = crate::types::apply_props(w, id, props) {
-            w.scene.destroy(id);
+            w.destroy_object(id);
             return Err(e);
         }
         Ok(Obj(id))

@@ -497,7 +497,7 @@ impl World {
             Ok(o) => o,
             Err(e) => {
                 if let Some(r) = root {
-                    self.scene.destroy(r);
+                    self.destroy_object(r);
                 }
                 return Err(e);
             }
@@ -587,7 +587,7 @@ impl World {
         let doc = self.capture(oid);
         let mut changed = Vec::new();
         collect_ids(&doc, &mut changed);
-        self.scene.destroy(oid);
+        self.destroy_object(oid);
         Ok(applied(Command::Spawn { subtree: SceneDoc::new(doc), parent: parent_id, index }, changed))
     }
 

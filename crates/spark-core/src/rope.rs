@@ -658,16 +658,16 @@ fn destroy_parts(world: &mut World, rope: &mut Rope) {
         world.physics_mut().remove_joint(id);
     }
     for id in rope.segments.drain(..) {
-        world.scene.destroy(id);
+        world.destroy_object(id);
     }
     if world.scene.contains(rope.root) {
-        world.scene.destroy(rope.root);
+        world.destroy_object(rope.root);
     }
     // The tube was made for this rope alone.
     world.assets.free_mesh(rope.mesh);
     for id in rope.anchors.drain(..) {
         if world.scene.contains(id) {
-            world.scene.destroy(id);
+            world.destroy_object(id);
         }
     }
     rope.b = None;
@@ -801,14 +801,14 @@ pub fn cut(world: &mut World, id: u64, index: u32) -> Result<(), String> {
         world.physics_mut().remove_joint(joint);
     }
     for segment in rope.segments.split_off(index) {
-        world.scene.destroy(segment);
+        world.destroy_object(segment);
     }
     if let Some(b) = rope.b.take()
         && let Some(position) = rope.anchors.iter().position(|&anchor| anchor == b)
     {
         rope.anchors.remove(position);
         if world.scene.contains(b) {
-            world.scene.destroy(b);
+            world.destroy_object(b);
         }
     }
     rope.length = rope.spacing * rope.segments.len() as f32;

@@ -1158,7 +1158,7 @@ pub fn finish_replacing(world: &mut World, replaced: Vec<ObjectId>) {
         return;
     }
     for oid in replaced {
-        world.scene.destroy(oid);
+        world.destroy_object(oid);
     }
     world.scene.sync_camera_from_node();
     if let Some(old) = retiring {

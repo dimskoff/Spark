@@ -1283,7 +1283,7 @@ mod tests {
         assert!(w.scene.world_position(a).distance(p(9.5, 1.5)) < 0.3);
         assert!(nearest > 0.3, "they passed each other, {nearest}");
         assert!(!go(&mut w, a, p(50.0, 50.0), 2.0, 0.4, 0.1, true) && w.nav.agent(a).is_none());
-        w.scene.destroy(b);
+        w.destroy_object(b);
         update(&mut w, 0.1);
         assert!(w.nav.agent(b).is_none());
     }

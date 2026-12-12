@@ -427,6 +427,10 @@ impl Physics2d {
         self.joints.get(&id)
     }
 
+    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+        self.joints.retain(|_, j| j.a != id && j.b != id);
+    }
+
     pub fn remove_joint(&mut self, id: u64) -> bool {
         self.joints.remove(&id).is_some()
     }

@@ -1463,7 +1463,7 @@ mod tests {
 
         let bodies: Vec<_> = world.scene.iter().map(|(id, _)| id).collect();
         for id in bodies {
-            world.scene.destroy(id);
+            world.destroy_object(id);
         }
         assert_eq!(world.physics.layers().len(), MAX_LAYERS, "destroying a body does not free its layer");
 

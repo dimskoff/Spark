@@ -357,7 +357,7 @@ fn is_props(t: &Table) -> LuaResult<bool> {
 
 fn spawn_with(w: &mut World, id: spark_core::ObjectId, props: Option<Table>) -> LuaResult<Obj> {
     if let Err(e) = apply_props(w, id, props) {
-        w.scene.destroy(id);
+        w.destroy_object(id);
         return Err(e);
     }
     Ok(Obj(id))

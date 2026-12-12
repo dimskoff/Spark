@@ -953,7 +953,10 @@ impl Scene {
     }
 
     /// Removes an object and all its children. Returns false if it did not exist.
-    pub fn destroy(&mut self, id: ObjectId) -> bool {
+    /// Crate-internal removal helper; external callers must always use [`crate::World::destroy_object`]
+    /// so every `ObjectId` side-table across all subsystems is purged atomically.
+    #[cfg(test)]
+    pub(crate) fn destroy(&mut self, id: ObjectId) -> bool {
         !self.destroy_collect(id).is_empty()
     }
 

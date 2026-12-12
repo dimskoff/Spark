@@ -184,11 +184,14 @@ impl World {
             return false;
         }
         for oid in removed {
+            self.nodes.remove_object(oid);
             self.animator.remove_object(oid);
             self.destruction.remove_object(oid);
             self.nav.remove_object(oid);
             self.particles.remove_object(oid);
+            self.path_followers.remove_object(oid);
             self.physics.remove_object(oid);
+            self.physics2d.remove_object(oid);
             self.skeletons2d.remove_object(oid);
             self.trails.remove_object(oid);
         }
@@ -484,7 +487,7 @@ mod tests {
         let mut w = World::new();
         let first = w.spawn_empty();
         let second = w.spawn_empty();
-        w.scene.destroy(first);
+        w.destroy_object(first);
         let reused = w.spawn_empty();
         w.reset();
         let fresh = [w.spawn_empty(), w.spawn_empty(), w.spawn_empty()];
@@ -534,13 +537,30 @@ mod tests {
         let parent = w.spawn_empty();
         let child = w.spawn_empty();
         w.scene.set_parent(child, Some(parent)).unwrap();
+        let node_id = w.node_id(child).unwrap();
         crate::particles::attach(&mut w, child, crate::particles::ParticleSpec::default());
+        crate::trail::attach(&mut w, child, crate::trail::TrailSpec::default());
+        w.path_followers.add(crate::spline::PathFollow {
+            object: child,
+            spline: crate::spline::Spline::new(vec![crate::Vec3::ZERO, crate::Vec3::X], false, crate::spline::SplineKind::Catmull),
+            speed: 1.0,
+            looped: false,
+            orient: false,
+            distance: 0.0,
+            finished: false,
+        });
         assert!(w.particles.get(child).is_some());
+        assert!(w.trails.get(child).is_some());
+        assert_eq!(w.path_followers.len(), 1);
+        assert_eq!(w.find_node(&node_id), Some(child));
 
         assert!(w.destroy_object(parent));
         assert!(!w.scene.contains(parent));
         assert!(!w.scene.contains(child));
-        assert!(w.particles.get(child).is_none(), "child side-table entry must be purged on parent destroy");
+        assert!(w.particles.get(child).is_none(), "child particles entry must be purged on parent destroy");
+        assert!(w.trails.get(child).is_none(), "child trail entry must be purged on parent destroy");
+        assert!(w.path_followers.is_empty(), "child path follower must be purged on parent destroy");
+        assert_eq!(w.find_node(&node_id), None, "child node id must be purged on parent destroy");
         assert!(!w.destroy_object(parent), "destroying an already-destroyed object returns false");
     }
 }

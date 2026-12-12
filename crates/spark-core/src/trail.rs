@@ -211,7 +211,7 @@ fn drop_runtime(world: &mut World, owner: ObjectId) -> bool {
     let Some(t) = world.trails.trails.remove(&owner) else { return false };
     if let Some((id, mesh)) = t.drawn {
         if world.scene.contains(id) {
-            world.scene.destroy(id);
+            world.destroy_object(id);
         }
         world.assets.free_mesh(mesh);
     }
@@ -408,7 +408,7 @@ pub fn remove_line(world: &mut World, id: u64) -> bool {
     let Some(line) = world.lines.lines.remove(&id) else { return false };
     if let Some((object, mesh)) = line.drawn {
         if world.scene.contains(object) {
-            world.scene.destroy(object);
+            world.destroy_object(object);
         }
         world.assets.free_mesh(mesh);
     }

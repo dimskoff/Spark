@@ -120,6 +120,10 @@ impl Default for NodeIndex {
 }
 
 impl NodeIndex {
+    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+        self.map.retain(|_, &mut oid| oid != id);
+    }
+
     pub(crate) fn clear(&mut self) {
         self.map.clear();
     }
@@ -242,7 +246,7 @@ mod tests {
         assert_ne!(ia, ib);
         assert_eq!(ia.as_str().len(), 8);
         assert_eq!(w.find_node(&ia), Some(a));
-        w.scene.destroy(a);
+        w.destroy_object(a);
         assert_eq!(w.find_node(&ia), None, "stale entries are validated");
         assert_eq!(w.node_id(a), None);
     }

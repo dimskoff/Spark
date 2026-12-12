@@ -1403,7 +1403,7 @@ mod tests {
         w.scene[o].transform.position = Vec3::new(50.0, 0.0, 0.0);
         let id = w.audio.play_at("a.wav", PlayParams::default(), SoundSource::Object(o), 10.0);
         w.audio.note_position(id, w.scene.world_position(o));
-        w.scene.destroy(o);
+        w.destroy_object(o);
         w.audio.update_spatial(&w.scene, 0.0);
         let Some(AudioCommand::Play { params, .. }) = w.audio.pending().last() else { panic!("not queued") };
         assert_eq!(params.volume, 0.0, "far away, not in the ear of the listener");

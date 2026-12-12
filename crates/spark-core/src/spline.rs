@@ -452,6 +452,10 @@ impl PathFollowers {
         self.list.len() != before
     }
 
+    pub(crate) fn remove_object(&mut self, id: ObjectId) {
+        self.list.retain(|(_, f)| f.object != id);
+    }
+
     pub fn clear(&mut self) {
         self.list.clear();
     }

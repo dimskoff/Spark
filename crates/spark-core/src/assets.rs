@@ -204,6 +204,8 @@ enum Imported {
 #[derive(Debug, Default)]
 pub struct Assets {
     meshes: Vec<(MeshData, Aabb)>,
+    /// Freed mesh slot indices available for reuse by [`Assets::add_mesh`].
+    free_meshes: Vec<u32>,
     /// Bumped when a mesh is edited in place (renderer re-uploads it).
     mesh_versions: Vec<u64>,
     mesh_edits: u64,
@@ -217,6 +219,8 @@ pub struct Assets {
     models: Vec<Option<ModelData>>,
     model_paths: HashMap<PathBuf, ModelId>,
     textures: Vec<ImageData>,
+    /// Freed texture slot indices available for reuse by [`Assets::add_texture`].
+    free_textures: Vec<u32>,
     texture_paths: HashMap<PathBuf, TextureId>,
     texture_mips: HashMap<TextureId, TextureMips>,
     cache_stamps: HashMap<TextureId, Option<SystemTime>>,
@@ -312,17 +316,27 @@ impl Assets {
     }
 
     fn add_prepared_mesh(&mut self, mesh: MeshData, bounds: Aabb, source: MeshSource) -> MeshId {
-        self.meshes.push((mesh, bounds));
-        self.mesh_versions.push(0);
         let uid = self.uid();
-        self.mesh_uids.push(uid);
-        let id = MeshId(self.meshes.len() as u32 - 1);
+        let id = if let Some(slot) = self.free_meshes.pop() {
+            let i = slot as usize;
+            self.meshes[i] = (mesh, bounds);
+            self.mesh_versions[i] += 1;
+            self.mesh_edits += 1;
+            self.mesh_uids[i] = uid;
+            self.mesh_sources[i] = source.clone();
+            MeshId(slot)
+        } else {
+            self.meshes.push((mesh, bounds));
+            self.mesh_versions.push(0);
+            self.mesh_uids.push(uid);
+            self.mesh_sources.push(source.clone());
+            MeshId(self.meshes.len() as u32 - 1)
+        };
         if source != MeshSource::RuntimeOnly
             && let Some(index) = self.by_source.get_mut().unwrap_or_else(|e| e.into_inner()).as_mut()
         {
             index.entry(format!("{source:?}")).or_insert(id);
         }
-        self.mesh_sources.push(source);
         id
     }
 
@@ -423,7 +437,10 @@ impl Assets {
     /// Drops the data of a mesh made by code; objects that still use it draw nothing. The id stays taken. False for meshes
     /// that others may share (from files, primitives).
     pub fn free_mesh(&mut self, id: MeshId) -> bool {
-        if self.mesh_source(id) != &MeshSource::RuntimeOnly || self.mesh(id).is_none() {
+        if self.mesh_source(id) != &MeshSource::RuntimeOnly
+            || self.mesh(id).is_none()
+            || self.free_meshes.contains(&id.0)
+        {
             return false;
         }
         self.drop_mesh(id);
@@ -438,14 +455,21 @@ impl Assets {
             self.mesh_sources[i] = MeshSource::RuntimeOnly;
             self.sources_changed();
             self.mesh_versions[i] += 1;
+            self.mesh_uids[i] = self.uid();
             self.mesh_edits += 1;
+            if !self.free_meshes.contains(&id.0) {
+                self.free_meshes.push(id.0);
+            }
         }
     }
 
-    /// Drops the pixels of a texture: what still uses it is drawn without one (white). The id stays taken; loading the file
-    /// again gives a new id. False for textures inside a model (free the model) and unknown ids.
+    /// Drops the pixels of a texture and returns its slot to the free-list for reuse.
+    /// False for textures inside a model (free the model), already-freed ids, and unknown ids.
     pub fn free_texture(&mut self, id: TextureId) -> bool {
-        if self.texture(id).is_none() || self.embedded.values().any(|t| *t == id) {
+        if self.texture(id).is_none()
+            || self.embedded.values().any(|t| *t == id)
+            || self.free_textures.contains(&id.0)
+        {
             return false;
         }
         self.drop_texture(id);
@@ -466,6 +490,9 @@ impl Assets {
             }
             *t != id
         });
+        if !self.free_textures.contains(&id.0) {
+            self.free_textures.push(id.0);
+        }
     }
 
     /// Number of textures freed so far (the renderer looks for changed [`Assets::texture_uid`]s).
@@ -830,10 +857,18 @@ impl Assets {
     }
 
     pub fn add_texture(&mut self, image: ImageData) -> TextureId {
-        self.textures.push(image);
         let uid = self.uid();
-        self.texture_uids.push(uid);
-        TextureId(self.textures.len() as u32 - 1)
+        if let Some(slot) = self.free_textures.pop() {
+            let i = slot as usize;
+            self.textures[i] = image;
+            self.texture_uids[i] = uid;
+            self.texture_edits += 1;
+            TextureId(slot)
+        } else {
+            self.textures.push(image);
+            self.texture_uids.push(uid);
+            TextureId(self.textures.len() as u32 - 1)
+        }
     }
 
     /// Adds a runtime image with a caller-made mip tail. A tiled atlas uses this to generate every
@@ -1209,6 +1244,7 @@ impl Assets {
     /// Removes everything. Old ids become invalid.
     pub fn clear(&mut self) {
         self.meshes.clear();
+        self.free_meshes.clear();
         self.mesh_versions.clear();
         self.mesh_sources.clear();
         self.sources_changed();
@@ -1218,6 +1254,7 @@ impl Assets {
         self.models.clear();
         self.model_paths.clear();
         self.textures.clear();
+        self.free_textures.clear();
         self.texture_paths.clear();
         self.texture_mips.clear();
         self.cache_stamps.clear();
@@ -1728,5 +1765,27 @@ mod cubemap_tests {
         assert!(a.add_cubemap(std::array::from_fn(|_| face(0, 0))).is_err());
         a.clear();
         assert_eq!(a.cubemap_count(), 0);
+    }
+
+    #[test]
+    fn free_mesh_and_texture_reuse_slots_over_1000_cycles() {
+        let mut assets = Assets::default();
+        let initial_mesh = assets.add_mesh(MeshData::default());
+        let initial_tex = assets.add_texture(ImageData::solid(Color::WHITE));
+        assert!(assets.free_mesh(initial_mesh));
+        assert!(!assets.free_mesh(initial_mesh), "double free_mesh must return false");
+        assert!(assets.free_texture(initial_tex));
+        assert!(!assets.free_texture(initial_tex), "double free_texture must return false");
+
+        for _ in 0..1000 {
+            let m = assets.add_mesh(MeshData::default());
+            let t = assets.add_texture(ImageData::solid(Color::WHITE));
+            assert_eq!(m, initial_mesh, "freed mesh slot must be reused");
+            assert_eq!(t, initial_tex, "freed texture slot must be reused");
+            assert!(assets.free_mesh(m));
+            assert!(assets.free_texture(t));
+        }
+        assert_eq!(assets.mesh_count(), 1, "meshes Vec must not grow across 1000 add/free cycles");
+        assert_eq!(assets.texture_count(), 1, "textures Vec must not grow across 1000 add/free cycles");
     }
 }
