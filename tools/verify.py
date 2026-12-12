@@ -377,7 +377,7 @@ def installer(archive, install, work, env):
     return ["/bin/sh", work / "install.sh"], {**env, "SPARK_ARCHIVE": str(archive)}
 
 
-def install_archive(archive, install, work, env):
+def install_archive(archive, install, work, env, *, candidate=None):
     extract_installer(archive, work)
     command, install_env = installer(archive, install, work, env)
     # Older installers used fixed .new and .failed names and swept every .old* file in SPARK_BIN.
@@ -396,10 +396,11 @@ def install_archive(archive, install, work, env):
 
     run(*command, cwd=work, env=install_env, timeout=180)
     pair = [install / name for name in FILES[:2]]
-    expected = [checksum(RELEASE / path.name) for path in pair]
+    expected = ([candidate["binaries"][path.name] for path in pair] if candidate else
+                [checksum(RELEASE / path.name) for path in pair])
     if [checksum(file(path)) for path in pair] != expected:
         raise ValueError("installed pair differs from the release build")
-    sha = head_sha()
+    sha = candidate["sha"] if candidate else head_sha()
     identity = check_build_identity(*pair, work, env, sha)
     run(*command, cwd=work, env=install_env, timeout=180)
     if [checksum(file(path)) for path in pair] != expected:
@@ -617,6 +618,84 @@ def pack_and_restart_save_demo(spark, work, env):
 
 
 PACK_GOLDEN = TOOLS / MATRIX["checks"]["pack_golden"]
+
+
+def make_install_kit(archive, gate):
+    """Portable companion for a second desktop. Never add private fixtures or toolchains."""
+    host, _ = local_platform()
+    manifest = {
+        "format": 1, "platform": host, "sha": gate.report["sha"], "source_mode": gate.report["mode"],
+        "archive_sha256": checksum(archive), "binaries": {name: checksum(RELEASE / name) for name in FILES[:2]},
+    }
+    inputs = [TOOLS / "verify.py", TOOLS / "release-matrix.toml", ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml",
+              ROOT / ("install.ps1" if WINDOWS else "install.sh"), PACK_GOLDEN,
+              ROOT / "examples/06-save/game.toml", ROOT / "examples/06-save/main.luau"]
+    path = archive.parent / f"spark-{host}-{manifest['sha'][:12]}-install-check.zip"
+    with zipfile.ZipFile(path, "w") as kit:
+        for src in inputs:
+            kit.writestr(zipfile.ZipInfo(src.relative_to(ROOT).as_posix()), file(src).read_bytes(), zipfile.ZIP_DEFLATED)
+        kit.writestr(zipfile.ZipInfo("candidate.json"), json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    digest = checksum(path)
+    path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", encoding="ascii", newline="\n")
+    return {"file": path.name, "sha256": digest, "archive_sha256": manifest["archive_sha256"]}
+
+
+class InstallReceipt(Gate):
+    """Separate evidence: no Git lookup and no inference about how clean or independent the host is."""
+    def __init__(self, candidate):
+        self.dist = Path(tempfile.mkdtemp(prefix="spark-install-receipt-", dir=Path.cwd()))
+        self.report = {
+            "sha": candidate["sha"], "source": "installed desktop archive", "source_mode": candidate["source_mode"],
+            "archive_sha256": candidate["archive_sha256"], "mode": "install-smoke", "self_contained": False,
+            "started_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
+            "architecture": platform.machine(), "gpu": None, "checks": [], "completed": False, "passed": False,
+            "host_tools_on_path": [name for name in ("cargo", "rustc", "rustup") if shutil.which(name)],
+            "independent_host_confirmed": False,
+        }
+
+
+def install_smoke(archive):
+    """Check a trusted kit and candidate with stock Python, without Cargo, Git or a Spark source tree."""
+    candidate = json.loads(file(ROOT / "candidate.json").read_text(encoding="utf-8"))
+    host, config = local_platform()
+    if (candidate.get("format") != 1 or candidate.get("platform") != host
+            or candidate.get("source_mode") not in {"desktop", "desktop-external"}
+            or not re.fullmatch(r"[a-f0-9]{40}", candidate.get("sha", ""))
+            or set(candidate.get("binaries", {})) != set(FILES[:2])
+            or any(not re.fullmatch(r"[a-f0-9]{64}", digest)
+                   for digest in [candidate.get("archive_sha256", ""), *candidate["binaries"].values()])):
+        raise ValueError(f"not a matching {host} desktop verification kit")
+    gate = InstallReceipt(candidate)
+    gate.save()
+    # Keep one private copy from the digest check through installation. On Unix an ordinary /tmp can be noexec.
+    with tempfile.TemporaryDirectory(prefix="Spark install check ", dir=gate.dist) as tmp:
+        work = Path(tmp)
+        local = work / config["archive"]
+
+        def verify_bytes():
+            shutil.copyfile(file(archive), local)
+            if checksum(local) != candidate["archive_sha256"]:
+                raise ValueError("archive SHA-256 differs from the verification kit; installer not run")
+            return candidate["archive_sha256"]
+
+        if not gate.check("archive digest", verify_bytes):
+            return gate.finish()
+        env = {}
+        if not gate.check("isolated profile without Rust", lambda: env.update(artifact_env(work))):
+            return gate.finish()
+        install = work / "installed Spark"
+        spark, editor = (install / name for name in FILES[:2])
+        if not gate.check("shipped installer, identity and binary hashes",
+                          lambda: install_archive(local, install, work, env, candidate=candidate)):
+            return gate.finish()
+        gpu = gate.check("GPU adapter", lambda: probe_gpu(spark, work, env, gate))
+        scene = check_templates(spark, work, env, gate, True)
+        ready = (scene / "game.toml").is_file()
+        gate.check("installed editor opens and renders a project",
+                   lambda: run(editor, "--smoke", scene, cwd=work, env=env, timeout=120), needs=ready and gpu)
+        gate.check("render exported game in isolation", lambda: pack_and_launch(spark, scene, work, env), needs=ready and gpu)
+        gate.check("packed game saves across processes", lambda: pack_and_restart_save_demo(spark, work, env), needs=gpu)
+    return gate.finish()
 
 
 def gpu_minimum():
@@ -1049,6 +1128,7 @@ def verify_candidate(args, gate, fixtures):
         isolated_ok = gate.check("artifact environment without Rust on PATH", isolate)
         installed = gate.check("install release archive", lambda: install_archive(archive, install, work, isolated),
                                needs=packaged and isolated_ok)
+        gate.check("portable install verification kit", lambda: make_install_kit(archive, gate), needs=installed)
         gate.check("installed CLI and editor build identity", lambda: check_build_identity(spark, editor, work, isolated, sha),
                    needs=installed)
         analyzer = {}
@@ -1125,6 +1205,7 @@ def main():
     mode.add_argument("--quick", action="store_true")
     mode.add_argument("--matrix", action="store_true", help="print the GitHub Actions runner matrix")
     mode.add_argument("--install-tools", action="store_true", help="install MSRV toolchains, dependency checkers and luau-lsp")
+    mode.add_argument("--check-archive", type=Path, help="test an archive on a second desktop from its trusted install-check kit")
     mode.add_argument("--snapshot", action="store_true",
                       help="export HEAD and run the full gate there: a shared working tree is not release evidence")
     mode.add_argument("--bless-pack-golden", action="store_true",
@@ -1138,6 +1219,11 @@ def main():
         if (not args.snapshot or not args.scenario_pack or not args.bench_dir
                 or not re.fullmatch(r"[a-f0-9]{64}", args.scenario_sha256 or "")):
             parser.error("external verification requires --snapshot --scenario-pack ZIP --scenario-sha256 SHA256 --bench-dir DIR")
+    if args.check_archive:
+        try:
+            return install_smoke(args.check_archive)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
     if args.jobs is None:
         args.jobs = default_jobs()
     if args.jobs < 1:

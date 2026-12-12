@@ -17,6 +17,33 @@ import verify
 
 
 class VerifyTests(unittest.TestCase):
+    def test_second_machine_kit_keeps_provenance_and_rejects_another_archive_before_installing(self):
+        source = SimpleNamespace(report={"sha": "a" * 40, "mode": "desktop-external"})
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(verify, "RELEASE", Path(tmp)),
+              patch.object(verify, "local_platform", return_value=("test-host", {"archive": "player.zip"})),
+              patch.object(verify, "install_archive", side_effect=AssertionError("ran an unverified installer")),
+              patch.object(verify, "head_sha", side_effect=AssertionError("required Git in the install kit"))):
+            root = Path(tmp)
+            for name in verify.FILES[:2]:
+                (root / name).write_bytes(name.encode())
+            archive = root / "player.zip"
+            archive.write_bytes(b"selected release archive")
+            kit = verify.make_install_kit(archive, source)
+            with verify.zipfile.ZipFile(root / kit["file"]) as bundle:
+                self.assertIn("tools/verify.py", bundle.namelist())
+                self.assertNotIn("tools/bench/bench.py", bundle.namelist())
+                (root / "candidate.json").write_bytes(bundle.read("candidate.json"))
+            archive.write_bytes(b"different build")
+            with patch.object(verify, "ROOT", root), contextlib.chdir(root), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(verify.install_smoke(archive), 1)
+            receipt, = root.glob("spark-install-receipt-*/report.json")
+            result = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertEqual(result["source_mode"], "desktop-external")
+            self.assertEqual(result["mode"], "install-smoke")
+            self.assertTrue(result["completed"])
+            self.assertFalse(result["passed"] or result["independent_host_confirmed"] or result["self_contained"])
+            self.assertIn("installer not run", result["checks"][0]["detail"])
+
     def test_isolated_profile_cannot_trigger_windows_python_provisioning(self):
         inherited = {"SYSTEMROOT": "C:/Windows", "PYTHON_MANAGER_AUTOMATIC_INSTALL": "true",
                      "PYTHONHOME": "user-runtime", "PYTHONPATH": "user-imports", "OPENAI_API_KEY": "not-a-secret"}

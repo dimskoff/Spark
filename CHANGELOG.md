@@ -119,6 +119,8 @@ read the entries below for your old version and the new one, fix the code, then 
 
 ### Tooling
 
+- A desktop candidate now has an install-check companion for testing the shipped installer, editor, GPU,
+  standalone player and save/restart behavior on another machine without a Rust toolchain.
 - `spark diagnose` reports a named gameplay object that is outside this frame's frustum as `info`, with no "move it"
   advice: a pickup, patrol point or door ahead of the player is normally off camera. The `--why` verdict and the
   `SPK-CAM-OUTSIDE` registry text agree.

@@ -74,6 +74,28 @@ The `desktop-external` report and archives go only to `target/release-gate/exter
 The report records the commit, unmodified source digest, ZIP and fixture digests, and `self_contained: false`.
 Even a pass here does not replace the ordinary snapshot report or qualify its archive for publication.
 
+### Second desktop: test the actual archive without a checkout
+
+After verifying its install, the desktop gate creates a separate `spark-<platform>-<sha12>-install-check.zip`
+beside the release archive. Copy **both** archives to the intended platform. Check their SHA-256 values against
+the trusted gate report before running anything; a checksum bundled with an untrusted download is not a signature.
+Extract only the check kit to a fresh, writable, executable directory. From it, using Python 3.11+:
+
+```sh
+python tools/verify.py --check-archive /path/to/spark-windows-x64.zip
+```
+
+On Unix use `python3` and the matching `.tar.gz`. No Git, Cargo, SDK or source checkout is required. The kit
+compares the archive, installed executables and embedded build identities to that exact candidate, checks a hardware
+GPU, creates and runs the templates, briefly opens the editor, compares a standalone player's render against the
+committed golden and verifies two independent save slots across launches. It runs the shipped installer in a temporary
+profile without changing PATH. A changed archive fails **before** its installer runs.
+
+Collect the new `spark-install-receipt-*/report.json` and separately record the host, whether it is a second clean
+machine without Rust, and real keyboard, controller and audio checks. `host_tools_on_path` is an observation, not
+proof that a toolchain is absent. The receipt is explicitly an installation smoke, never a build or platform sign-off.
+A kit made with external fixtures retains `source_mode: desktop-external` and cannot turn that run into a release.
+
 ## 2. Build distribution files
 
 The full gate builds the locked release CLI and GUI editor, packages both executables, tests a fresh install and
